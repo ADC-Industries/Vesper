@@ -1,6 +1,6 @@
 // The slide editor's editing keys, shared by the Edit page and the Library's song Edit:
 // Delete / Backspace, Esc, Enter (edit text in place), arrows (nudge, Shift ×10), Ctrl+A / C /
-// X / V / D, Ctrl+= / − / 0 (zoom). `editorKey` maps a key press to a command (pure);
+// X / V / D (through the Edit menu's dispatcher: `editorTarget`), Ctrl+= / − / 0 (zoom). `editorKey` maps a key press to a command (pure);
 // `handleEditorKey` carries it out on an editor.
 
 import type { PresentationOp } from "$protocol";
@@ -12,6 +12,7 @@ import { uuid } from "../../edit/ids";
 import { boundsOps } from "../../edit/ops";
 import { isTyping } from "../../shell/keyboard";
 import { shell } from "../../state/shell.svelte";
+import type { EditTarget } from "../../shell/editTargets.svelte";
 
 /** What the editor's canvas offers the keys. */
 export interface CanvasHandle {
@@ -95,20 +96,69 @@ export function duplicateSelection(st: EditState): Promise<void> {
   return pasteInto(st, copyElements(slide, st.selection), "Duplicate");
 }
 
-/** Carries out an editing key on the editor (unless a menu, dialog or text field has it). */
+/** The editor as the Edit menu's target (`shell/editTargets`): its selected objects. Cut,
+ *  copy, paste, duplicate, delete and select all reach it through the one dispatcher (the menu
+ *  and the keys), never through `handleEditorKey`. */
+export function editorTarget(st: EditState): EditTarget {
+  return {
+    name: "slide objects",
+    can(cmd) {
+      if (st.conflict || !st.slide || st.editingText) return false;
+      const sel = st.selected;
+      switch (cmd) {
+        case "copy":
+        case "duplicate":
+          return sel.length > 0;
+        case "cut":
+        case "delete":
+          return sel.some((x) => !x.locked);
+        case "paste":
+          return !!getClipboard();
+        case "selectAll":
+          return st.elements.some((x) => !x.locked && !x.hidden);
+      }
+    },
+    async run(cmd) {
+      const slide = st.slide;
+      if (!slide) return;
+      const sel = st.selected;
+      switch (cmd) {
+        case "delete":
+          return deleteSelection(st);
+        case "selectAll":
+          st.select(st.elements.filter((x) => !x.locked && !x.hidden).map((x) => x.id));
+          return;
+        case "copy":
+        case "cut":
+          if (!sel.length) return;
+          setClipboard(copyElements(slide, sel.map((x) => x.id)));
+          if (cmd === "cut") await deleteSelection(st, "Cut");
+          return;
+        case "paste": {
+          const clip = getClipboard();
+          if (clip) await pasteInto(st, clip, "Paste");
+          return;
+        }
+        case "duplicate":
+          return duplicateSelection(st);
+      }
+    },
+  };
+}
+
+/** The commands the Edit menu's dispatcher runs (see `editorTarget`). */
+const MENU_COMMANDS = new Set<EditorKey["cmd"]>(["delete", "selectAll", "copy", "cut", "paste", "duplicate"]);
+
+/** Carries out an editing key on the editor (unless a menu, dialog or text field has it):
+ *  Esc, Enter, nudges and zoom. Cut / copy / paste / duplicate / delete / select all go
+ *  through the Edit menu's dispatcher (`editorTarget`). */
 export async function handleEditorKey(e: KeyboardEvent, st: EditState, canvas: CanvasHandle | null): Promise<void> {
   if (shell.menuOpen || shell.dialogOpen || st.conflict || isTyping(e.target)) return;
   const slide = st.slide;
   const k = editorKey(e);
-  if (!slide || !k) return;
-  const sel = st.selected;
-  const movable = sel.filter((x) => !x.locked);
+  if (!slide || !k || MENU_COMMANDS.has(k.cmd)) return;
+  const movable = st.selected.filter((x) => !x.locked);
   switch (k.cmd) {
-    case "delete":
-      if (!movable.length) return;
-      e.preventDefault();
-      await deleteSelection(st);
-      return;
     case "escape":
       if (canvas?.cancelGesture()) e.preventDefault();
       else if (st.selection.length) {
@@ -137,29 +187,6 @@ export async function handleEditorKey(e: KeyboardEvent, st: EditState, canvas: C
           }),
         ),
       );
-      return;
-    case "selectAll":
-      e.preventDefault();
-      st.select(st.elements.filter((x) => !x.locked && !x.hidden).map((x) => x.id));
-      return;
-    case "copy":
-    case "cut":
-      if (!sel.length) return;
-      e.preventDefault();
-      setClipboard(copyElements(slide, sel.map((x) => x.id)));
-      if (k.cmd === "cut" && movable.length) await deleteSelection(st, "Cut");
-      return;
-    case "paste": {
-      const clip = getClipboard();
-      if (!clip) return;
-      e.preventDefault();
-      await pasteInto(st, clip, "Paste");
-      return;
-    }
-    case "duplicate":
-      if (!sel.length) return;
-      e.preventDefault();
-      await duplicateSelection(st);
       return;
     case "zoomIn":
     case "zoomOut":

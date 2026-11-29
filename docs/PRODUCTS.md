@@ -179,7 +179,7 @@ pages, a dark violet-accented palette and Inter everywhere.
 ## Vesper Launcher
 
 A small app on every machine that installs, launches, updates and monitors the Vesper products
-there, with IDN's command-line tools bundled for setup and troubleshooting.
+there.
 
 **Features**
 - Install, update, remove and start/stop Vesper products; choose the machine's role (presentation
@@ -187,7 +187,9 @@ there, with IDN's command-line tools bundled for setup and troubleshooting.
 - Signed updates from the site's update channel; rollback to the previous version.
 - Health: which apps run, their versions, CPU/GPU/disk, restart on crash.
 - First-run setup: join the default site (shows the join request status).
-- Bundled `idn-cli` tools: `idn doctor`, `find`, `recv`, `ptz`, `codec`.
+- ~~Bundled `idn-cli` tools: `idn doctor`, `find`, `recv`, `ptz`, `codec`.~~ Dropped (owner,
+  2026-11-28): no IDN Node or IDN programs are installed by Vesper; IDN's checks come from its
+  doctor library (IDN Beta24, in use since Vesper's move to Beta25).
 
 **UI requirements**
 - **Tray icon:** status colour (ok / updating / attention), quick launch, open window.
@@ -195,8 +197,10 @@ there, with IDN's command-line tools bundled for setup and troubleshooting.
   Launch, Stop, Update and Logs buttons.
 - **First-run wizard:** choose role(s), join the site, wait for approval, done. Three steps,
   volunteer-friendly.
-- **Diagnostics page:** runs `idn doctor` and shows results in plain language, with "copy report"
-  for support.
+- **Diagnostics page:** Vesper's own checks and IDN's network checks (from IDN's doctor library,
+  in the Launcher's own process) in plain language, with "copy report" for support.
+  Vesper's own checks (server, outputs and GPU, Codex, updates, display boxes) beside
+  it (`docs/MOSAIC-DISPLAY-PLAN.md` §8).
 - Headless mode for servers: the same functions over the API, shown in Oriel's management views.
 
 **Required functionality (first release)**
@@ -270,7 +274,28 @@ configured centrally in Oriel. Technical plan: `docs/MOSAIC-PLAN.md`.
   - Mosaic displays show those channels.
   - The name "Narthex" may stay as the name of the signage feature.
 
-**Decided (owner, 2026-11-25, option A):** a Mosaic box runs the **IDN Node with IDN's display
+**Decided (owner, 2026-11-28): Vesper Mosaic Display.** Display boxes run Vesper's own display
+software, **Vesper Mosaic Display** (`vesper-mosaic-display`), instead of the IDN Node and IDN's
+display service. It **supersedes option A below** (2026-11-25) for the program on the box; the
+site's server still manages the boxes and Oriel is still the UI. Vesper keeps using IDN's
+protocol libraries (receiving, discovery, site trust, frame sync), not the Node or display
+service programs, on a display box. IDN Node display boxes are dropped from Mosaic: the
+Launcher migrates them when an admin chooses. "Mosaic" stays the name of the displays and
+signage system in Oriel.
+
+**Decided (owner, 2026-11-28, later): no IDN Node anywhere in Vesper.** No machine gets an IDN
+Node installer or package (`vesper-idn-node` and its releases are dropped); what Vesper needs
+from the Node is built into its own programs. The site's server uses no Node either: Mosaic's
+channels are Vesper's own mapping (the server tells each box which source to receive, no IDN
+routers) and the logo is pushed through the box's own API. Diagnostics: Vesper's own checks,
+plus IDN's from its doctor library. Technical plan:
+`docs/MOSAIC-DISPLAY-PLAN.md`. **Packaging from 0.2.0:** no `vesper-idn-node` package, no
+`idn-node\` in the Launcher's Windows installer and no `idn-node-v…` releases; machines that have
+them from an earlier release keep them (nothing updates or offers them; old packages in a site's
+channel are listed as retired) until the display box migration removes them
+(`docs/PACKAGING.md`).
+
+**Decided (owner, 2026-11-25, option A; superseded 2026-11-28 for the box's program):** a Mosaic box runs the **IDN Node with IDN's display
 service** (`idn-display --service`, the Node's `apps.display`), not a Vesper server. **Vesper's
 site server manages the boxes** (it finds them among the site's devices and drives each box's
 display service with a token it issues for that box), and **Oriel is the UI**. Vesper does not
@@ -298,10 +323,10 @@ IDN Node with its display service switched on.
     tile.
 
 **Features**
-- Display endpoints on mini PCs or ARM boards running the IDN Node. They join the site, then
-  appear in Oriel. **Setup requirement:** IDN's display service needs a desktop session (it
-  doesn't run headless or on bare KMS): give the box a minimal desktop with auto-login to a light
-  compositor.
+- Display endpoints on mini PCs running Vesper Mosaic Display (since 2026-11-28; ARM boards
+  later, once measured). They join the site, then appear in Oriel. On Linux the box drives its
+  screens directly (KMS, no desktop); Windows boxes sign in automatically. *(Before: the IDN
+  Node with IDN's display service, which needed a desktop session.)*
 - Central source assignment and live switching; name and group screens.
 - **Channels:** site-wide named channels ("Main", "Lobby"), each pointing at a source; a screen
   follows a channel, and changing the channel's source moves every screen following it.
@@ -318,8 +343,8 @@ IDN Node with its display service switched on.
 - **Channels list:** create, rename, set the source, delete.
 - **Wall designer:** drag displays into a grid (outputs of one box or separate boxes alike), set
   bezels, preview the split.
-- **On-screen setup:** the IDN Node's own (join pending, the box's name) and the display
-  service's identify overlay. The box itself has no keyboard workflow.
+- **On-screen setup:** Vesper Mosaic Display's own (join pending, the box's name) and its
+  identify overlay. The box itself has no keyboard workflow.
 - Bulk actions: identify all, test pattern all, power on/off by group.
 
 ### Signage (formerly Vesper Narthex)
@@ -335,8 +360,9 @@ loops and live data on unattended screens.
   feeds many screens.
 - **Showing on Mosaic displays:** they follow the channel, as for any source.
   - Each box keeps showing its fallback (the last picture, then the site's logo) while the
-    server is down; a cached schedule still on the box waits for the display service's
-    fallback content (asked of the IDN maintainers).
+    server is down; with Vesper Mosaic Display the server also pushes the channel's playlist
+    as stills, played on the box while the channel is lost (recommended,
+    `docs/MOSAIC-DISPLAY-PLAN.md` §5).
 
 **Features**
 - Schedules by day, time and date range, with priorities and override slots ("emergency

@@ -65,6 +65,21 @@ Codex kind later changes only where they are stored (owner question 1).
   Admins create, change and delete; operators push and clear the override. `siteChanged`
   (`signage`) announces changes; overrides are audited.
 
+## Video sound (per item)
+
+A video item has a **Play sound** switch (`SignageContent::Video.sound`, off by default and
+then not stored). Switched on, the channel's tick asks for the item's video element to play
+with sound (`element_video::sync_signage_plays`, after every tick): one player in the show's
+element-play registry (`Shared::element_plays`, keyed by the item's stable slide and element
+IDs, so the render thread draws its frames from it, synced), its clock starting when the item
+went live on the channel's screen, its sound a `PlaySource` on the **media layer's group** (the
+media layer's level and mute, like a background video's; the fill's routing), fading in and out
+with the item's transition. The show's own element sounds never end signage's plays and the
+other way round (`ElementPlay::layer`). A channel that stops showing the item, a switched-off
+item, a server that stops being the site's server or a site with no channels ends the play.
+Oriel: a "Play sound" checkbox on video rows of the playlist editor ("(loop, with sound)" in
+labels). Server test `signage::a_video_items_sound_plays_when_switched_on`.
+
 ## Oriel
 
 **Site ▸ Signage** (beside Displays, shown with the `signage` capability): it is site
@@ -85,7 +100,8 @@ confirm, clear). Mosaic's source picker labels signage channels' sources "Signag
    service schedule; Planning Center plans can feed it later, M6).
 3. **Override scope:** channels only this round (recommended); "chosen screens" of Mosaic that
    don't follow a signage channel would need the display service's own overlay (a request to the IDN maintainers).
-4. **Video sound:** signage videos play muted (recommended for lobbies); sound later per item.
+4. **Video sound:** signage videos play muted by default (recommended for lobbies); **done
+   (2026-11-28): sound per item**, see "Video sound" below.
 5. **Who may do what:** admins author (channels, playlists, schedules, feeds, settings);
    operators push and clear an override (recommended as built: an emergency shouldn't need an
    admin).

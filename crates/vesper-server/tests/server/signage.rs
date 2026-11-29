@@ -1,7 +1,8 @@
 //! Signage on the site's server (`docs/SIGNAGE-PLAN.md`): a channel gets its own screen and IDN
 //! output named after it, renders its playlist's items (an announcement, an image) and switches
 //! on its schedule, skips an item it can't show, shows and clears an override (audited), plays a
-//! feed slide from a CSV file on the server, and comes back after a restart.
+//! feed slide from a CSV file on the server, comes back after a restart, and plays a video
+//! item's sound when its switch is on.
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -485,5 +486,168 @@ async fn a_feed_slide_plays_and_a_restart_restores_the_channel() {
         near(f.get_pixel(30, 500), CARD, 8)
     })
     .await;
+    server.shutdown().await.unwrap();
+}
+
+/// Beeps heard on the server's master bus over `ms`.
+async fn beeps(server: &RunningServer, ms: u64) -> usize {
+    let (h, _) = crate::audio::collect_frames(
+        server,
+        std::sync::Arc::new(|_| None),
+        Duration::from_millis(ms),
+    );
+    tokio::task::spawn_blocking(move || h.join().unwrap().audio.len())
+        .await
+        .unwrap()
+}
+
+/// Signage sound per item: a video item plays muted until its "play sound" switch is on; then
+/// it plays one player with its sound on the media layer's group (the media layer's mute
+/// silences it, and so does an override over the channel), and switching it off again ends
+/// the play.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_video_items_sound_plays_when_switched_on() {
+    use model::{Playback, Repeat};
+    let fx = fixture("signage-sound");
+    let looped = Playback {
+        repeat: Repeat::Loop,
+        ..Playback::default()
+    };
+    let clip = crate::audio::video(&fx, "lobby-beeps", 4.0, &[0.5, 1.5, 2.5, 3.5], looped);
+    let server = boot(&fx).await;
+    let addr = server.addr;
+    let mut a = Client::connect(addr, "").await;
+    let item = |sound: bool| {
+        json!({"id": "loop", "content": {"kind": "video", "asset": clip.id.0.to_string(), "sound": sound},
+               "duration": 600, "transition": {"kind": {"type": "cut"}}})
+    };
+    let pl = ok(
+        &call(
+            addr,
+            "POST",
+            "/api/v1/signage/playlists",
+            Some(json!({"name": "Loop", "items": [item(false)]})),
+        )
+        .await,
+        201,
+        "playlist",
+    );
+    // Off by default: not stored.
+    assert!(pl["items"][0]["content"].get("sound").is_none(), "{pl}");
+    let pid = pl["id"].as_str().unwrap().to_string();
+    let ch = ok(
+        &call(
+            addr,
+            "POST",
+            "/api/v1/signage/channels",
+            Some(json!({"name": "Lobby", "defaultPlaylist": pid, "layout": "full"})),
+        )
+        .await,
+        201,
+        "channel",
+    );
+    until_signage(addr, "the video plays", |s| {
+        s["channels"][0]["now"]["health"] == "ok"
+    })
+    .await;
+    let signage_plays = |server: &RunningServer| {
+        server
+            .shared
+            .element_plays
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|p| p.player().is_some())
+            .count()
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(signage_plays(&server), 0, "muted: no play with sound");
+    assert_eq!(beeps(&server, 1300).await, 0, "muted by default");
+
+    // Switched on: one play opens and is heard.
+    let r = call(
+        addr,
+        "PUT",
+        &format!("/api/v1/signage/playlists/{pid}"),
+        Some(json!({"name": "Loop", "items": [item(true)]})),
+    )
+    .await;
+    let pl = ok(&r, 200, "sound on");
+    assert_eq!(pl["items"][0]["content"]["sound"], true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while signage_plays(&server) == 0 {
+        assert!(Instant::now() < deadline, "the item's play never opened");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(server.shared.element_plays.lock().unwrap().len(), 1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while beeps(&server, 1100).await == 0 {
+        assert!(Instant::now() < deadline, "the item's sound is never heard");
+    }
+    // The media layer's mute silences it; unmuted, it is back.
+    a.ok(json!({"type": "setMute", "target": "layer", "layer": "media", "muted": true}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(beeps(&server, 1300).await, 0, "muted media layer");
+    a.ok(json!({"type": "setMute", "target": "layer", "layer": "media", "muted": false}))
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while beeps(&server, 1100).await == 0 {
+        assert!(Instant::now() < deadline, "no sound after unmuting");
+    }
+    // An override hides the item: its sound is muted while it shows (the play goes on, so
+    // it is heard again in step once the override is cleared).
+    ok(
+        &call(
+            addr,
+            "POST",
+            "/api/v1/signage/override",
+            Some(json!({"text": "Please leave by the north doors", "style": "urgent"})),
+        )
+        .await,
+        200,
+        "override",
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server
+        .shared
+        .element_plays
+        .lock()
+        .unwrap()
+        .values()
+        .any(|p| p.heard())
+    {
+        assert!(Instant::now() < deadline, "still heard under the override");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(beeps(&server, 1300).await, 0, "muted under the override");
+    assert_eq!(server.shared.element_plays.lock().unwrap().len(), 1);
+    ok(
+        &call(addr, "DELETE", "/api/v1/signage/override", None).await,
+        204,
+        "clear",
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while beeps(&server, 1100).await == 0 {
+        assert!(Instant::now() < deadline, "no sound after the override");
+    }
+    // Switched off again: the play ends.
+    let r = call(
+        addr,
+        "PUT",
+        &format!("/api/v1/signage/playlists/{pid}"),
+        Some(json!({"name": "Loop", "items": [item(false)]})),
+    )
+    .await;
+    ok(&r, 200, "sound off");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !server.shared.element_plays.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the play never ended");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(beeps(&server, 1300).await, 0, "switched off");
+    let _ = ch;
     server.shutdown().await.unwrap();
 }

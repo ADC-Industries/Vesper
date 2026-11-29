@@ -6,7 +6,7 @@
 //! `codex::api::write_through`, a middleware of the REST routes; every other request is
 //! answered by the box itself):
 //! - **Forwarded** ([`FORWARDED`]): content writes (libraries, presentations, playlists,
-//!   timers, messages, props, stage layouts, themes, media bins, global groups), the item trash (its list and restoring from it)
+//!   timers, messages, props, stage layouts, themes, media bins, global groups), the item trash (its list and restoring from it), the version history (lists, versions, restores)
 //!   and the media relinks that need no disk search here. The box sends [`WRITE`] with the
 //!   request as it came (method, path, query, the `If-Match`, `Content-Type` and `X-Client-Id`
 //!   headers, the body), the client that made it (its key's id and name, or the box's own
@@ -21,7 +21,7 @@
 //!   collection trash, emptying the trash), the relink search under media roots (it reads
 //!   the Codex box's disks for minutes), settings backups (lists, snapshots, restores, Oriel's
 //!   preferences; the box's own snapshot is still offered with `POST
-//!   /codex/backups/snapshots`) and export/import: `409 codexElsewhere` with `codex` (`CodexBox`: the
+//!   /codex/backups/snapshots`), export/import, packages and the history's settings: `409 codexElsewhere` with `codex` (`CodexBox`: the
 //!   Codex box's server ID, name, fingerprint and the addresses this box knows for it) so a
 //!   client can send it there.
 //! - The Codex can't be reached: `503 unavailable` ("edits need the site's server"); the show
@@ -111,6 +111,9 @@ pub const FORWARDED: &[(&str, &str)] = &[
     ("DELETE", "/groups/*"),
     ("GET", "/codex/trash"),
     ("POST", "/codex/trash/*/restore"),
+    ("GET", "/codex/history/*/*"),
+    ("GET", "/codex/history/*/*/*"),
+    ("POST", "/codex/history/*/*/*/restore"),
     ("POST", "/codex/collections/*/media/*/relink"),
     ("POST", "/codex/collections/*/media/match"),
     ("POST", "/codex/collections/*/media/reroot"),
@@ -121,6 +124,13 @@ pub const FORWARDED: &[(&str, &str)] = &[
 
 /// Routes a show box answers with where the Codex box is (`*` method: every method).
 pub const CODEX_BOX: &[(&str, &str)] = &[
+    ("*", "/codex/history/settings"),
+    ("*", "/codex/package-settings"),
+    ("*", "/codex/packages"),
+    ("*", "/codex/packages/*/file"),
+    ("*", "/codex/package-imports"),
+    ("*", "/codex/package-imports/*"),
+    ("*", "/codex/package-imports/*/apply"),
     ("*", "/codex/uploads"),
     ("*", "/codex/uploads/*"),
     ("*", "/codex/uploads/*/finish"),

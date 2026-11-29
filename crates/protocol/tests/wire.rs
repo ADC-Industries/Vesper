@@ -1435,8 +1435,37 @@ fn site_wire_shapes() {
             tries_left: Some(3),
             error: Some("e".into()),
         },
+        idn_node: IdnNodeStatus {
+            mode: IdnNodeMode::Hosted,
+            reason: None,
+            client_only: false,
+            fingerprint: Some("ef".repeat(32)),
+            site_address: Some("192.0.2.20".into()),
+            site_state: Some("enrolled".into()),
+            clock_locked: Some(true),
+            admission_problem: None,
+        },
     };
     agree("SiteStatus", &status);
+    assert_eq!(round_trip(&status)["idnNode"]["mode"], "hosted");
+    assert!(round_trip(&status)["idnNode"].get("clientOnly").is_none());
+    let no_node = SiteStatus {
+        idn_node: IdnNodeStatus {
+            mode: IdnNodeMode::Unavailable,
+            reason: Some("hosting is off".into()),
+            client_only: true,
+            ..Default::default()
+        },
+        ..status.clone()
+    };
+    agree("SiteStatus", &no_node);
+    assert_eq!(round_trip(&no_node)["idnNode"]["clientOnly"], true);
+    assert_eq!(round_trip(&IdnNodeMode::Client), json!("client"));
+    // An older server's status (no `idnNode`) still reads.
+    let mut old = round_trip(&status);
+    old.as_object_mut().unwrap().remove("idnNode");
+    let old: SiteStatus = serde_json::from_value(old).unwrap();
+    assert_eq!(old.idn_node.mode, IdnNodeMode::Unavailable);
     assert_eq!(
         round_trip(&status)["membership"]["state"],
         "waitingForApproval"

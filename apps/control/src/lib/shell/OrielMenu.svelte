@@ -13,8 +13,12 @@
   import { shell } from "../state/shell.svelte";
   import { showView } from "../state/show.svelte";
   import { slidesImport } from "../state/slidesImport.svelte";
+  import { packages } from "../state/packages.svelte";
   import { CLOSED, clickItem, hoverItem, inCategories, paneMenuKey, pickCategory, type MenuItem, type MenuNav } from "./menu";
   import { orielMenu } from "./orielMenu";
+  import { editTargets } from "./editTargets.svelte";
+  import { libraryPage } from "../state/library.svelte";
+  import { sitePage, siteState } from "../state/site.svelte";
 
   const live = useLive();
   const screensEnabled = live.screensEnabled;
@@ -43,6 +47,9 @@
       continuous: $options.continuousPlaylist,
       slideView: showView.slideView,
       mediaVisible: showView.mediaVisible,
+      edit: { can: (c) => editTargets.can(c), run: (c) => editTargets.run(c) },
+      updates: siteState.has("updates"),
+      packageRefusal: { backup: packages.refusal("backup"), import: packages.refusal("import") },
       act: {
         app: (id) => shell.appAction(id),
         newPlaylistFolder: () => void session.newPlaylist(true),
@@ -58,6 +65,13 @@
         about: () => shell.closeDialogs() && (shell.showAbout = true),
         disconnect: () => session.disconnect(),
         importSlides: () => slidesImport.open(),
+        importMedia: () => libraryPage.openMediaImport(),
+        checkUpdates: () => {
+          sitePage.tab = "updates";
+          shell.go("site");
+        },
+        packages: (w) => (w === "import" ? packages.openImport() : w === "playlist" ? packages.openPlaylist() : packages.openCollection()),
+        exportDialog: (k) => shell.closeDialogs() && (shell.exportDialog = k),
       },
     }),
   );
@@ -72,6 +86,9 @@
 
   function open(keyboard: boolean) {
     shell.popover = null;
+    void packages.loadRules();
+    // Copy / Cut follow the text selected now in a field (no signal tells the menu).
+    editTargets.refresh();
     nav = pickCategory(menus, 0);
     if (keyboard) queueMicrotask(() => focusCurrent());
   }

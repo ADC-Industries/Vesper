@@ -353,6 +353,13 @@ pub struct ElementPlay {
     run: u64,
     /// When the slide went live, for this play: its timeline counts from then.
     since: Option<Instant>,
+    /// Whose play it is: the show's live slide (`Slide`: the slide layer's group) or a
+    /// signage channel's video item (`Media`: the media layer's group, see
+    /// [`sync_signage_plays`]).
+    layer: Layer,
+    /// A signage play's channel and its fade in, seconds (its sound fades out with the
+    /// channel's next change, or over this when the channel has none).
+    signage: Option<(String, f64)>,
 }
 
 impl ElementPlay {
@@ -383,7 +390,7 @@ impl ElementPlay {
 
     /// Its source's parameters: the fill's sound settings, muted while it is not heard.
     fn params(&self) -> audio::SourceParams {
-        let mut p = crate::sound::params_of(Layer::Slide, &lock(&self.audio));
+        let mut p = crate::sound::params_of(self.layer, &lock(&self.audio));
         p.muted |= !self.heard();
         p
     }
@@ -566,27 +573,21 @@ fn drawn_elements(
             .layer_build(Layer::Slide)
             .filter(|b| b.slide == slide.id);
         let step = build.map_or(0, |b| b.step.min(model::build::step_count(slide)));
-        // When the step started: step 0 with the slide (see `Step0`); a later step when it
-        // was taken (`None`: taken back to, settled).
-        let started = if step == 0 {
+        let back = build.is_some_and(|b| b.back);
+        // When the move to the step started: step 0 with the slide (see `Step0`); a later
+        // step, or one taken back to, when it was taken (`None`: settled).
+        let started = if step == 0 && !back {
             step0
         } else {
             build.and_then(|b| b.at)
         };
         let elapsed = started.map(|s| now.saturating_duration_since(s).as_secs_f64());
-        // Settled past the step's end, as on the screens.
-        let length = model::build::step_length(&resolved, step);
+        // Settled past the move's end, as on the screens.
+        let length = model::build::move_length(&resolved, step, back);
         let moving = elapsed.filter(|e| *e < length);
-        let (t0, t) = if step == 0 {
-            (moving, None)
-        } else {
-            (None, moving)
-        };
         if let (Some(s), Some(e)) = (started, moving) {
-            recheck = model::build::steps(&resolved)
-                .iter()
-                .filter(|b| b.step == step)
-                .flat_map(|b| [b.start, b.start + b.duration])
+            recheck = model::build::move_marks(&resolved, step, back)
+                .into_iter()
                 .filter(|&at| at > e)
                 .min_by(f64::total_cmp)
                 // Just past it: a build-in shows the element once its progress is above 0.
@@ -594,7 +595,9 @@ fn drawn_elements(
                 // away to be an instant is never checked (H04-1).
                 .and_then(|at| recheck_at(s, at));
         }
-        std::borrow::Cow::Owned(model::build::frame(&resolved, canvas, step, t0, t).into_owned())
+        std::borrow::Cow::Owned(
+            model::build::moving_frame(&resolved, canvas, step, back, moving).into_owned(),
+        )
     };
     let drawn = shown
         .elements
@@ -630,8 +633,10 @@ pub fn sync_plays(
     since: Option<Instant>,
 ) {
     let mut reg = lock(&shared.element_plays);
+    // Signage's plays are not the show's to end (see `sync_signage_plays`).
     let gone: Vec<(SlideId, ElementId)> = reg
         .iter()
+        .filter(|(_, p)| p.layer == Layer::Slide)
         .filter(|(k, p)| {
             (p.failed() && p.run != run)
                 || !wanted
@@ -670,12 +675,118 @@ pub fn sync_plays(
             failed: AtomicBool::new(false),
             run,
             since,
+            layer: Layer::Slide,
+            signage: None,
         });
         reg.insert((w.slide, play.video.element), play.clone());
         start(shared.clone(), w.slide, play, fade, since);
     }
     drop(reg);
     // Stopping a decoder joins it: off the caller's thread.
+    if !dropped.is_empty() {
+        std::thread::spawn(move || drop(dropped));
+    }
+}
+
+/// A signage channel's video item that plays with sound (the item's "play sound" switch).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignageSound {
+    /// The item's slide (its stable ID, see `signage::compose::stamp`).
+    pub slide: SlideId,
+    /// The item's video element.
+    pub video: VideoElement,
+    /// When the item went live on the channel's screen (the render thread's clock for it).
+    pub since: Instant,
+    /// Its sound fades in over this (the item's transition), seconds.
+    pub fade: f64,
+    /// The channel showing it.
+    pub channel: String,
+    /// The item is seen: `false` while an override covers the channel, when it plays on
+    /// muted (heard again, in step, once the override ends).
+    pub heard: bool,
+}
+
+/// What the signage channels play with sound (the last tick's): see [`sync_signage_plays`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SignageSounds {
+    /// The video items playing with sound.
+    pub plays: Vec<SignageSound>,
+    /// Each channel's last change's fade, seconds (0 for a cut): a play that ends goes with
+    /// the change that replaced it, as its picture does.
+    pub fades: HashMap<String, f64>,
+}
+
+/// How long a signage item's sound fades over its transition `t`, seconds (0 for a cut).
+pub fn signage_fade(t: &model::Transition) -> f64 {
+    match t.kind {
+        model::TransitionKind::Cut => 0.0,
+        _ => t.duration.max(0.0),
+    }
+}
+
+/// Keeps the signage channels' plays with sound in step with `wanted` (called after every
+/// signage tick): a video item with its sound switched on plays like a video element of the
+/// live slide (one player, synced clock, the screens draw its frames), its sound on the media
+/// layer's group (the media layer's level and mute, the fill's routing), fading in and out
+/// with the item's transition (in) and the change that replaced it (out), muted while an
+/// override hides it; the rest of the registry (the show's) is left alone.
+pub fn sync_signage_plays(shared: &Arc<crate::Shared>, sounds: SignageSounds) {
+    let SignageSounds {
+        plays: wanted,
+        fades,
+    } = sounds;
+    let mut reg = lock(&shared.element_plays);
+    let gone: Vec<(SlideId, ElementId)> = reg
+        .iter()
+        .filter(|(_, p)| p.layer == Layer::Media)
+        .filter(|(k, p)| {
+            !wanted
+                .iter()
+                .any(|w| (w.slide, w.video.element) == **k && w.video.same_video(&p.video))
+        })
+        .map(|(k, _)| *k)
+        .collect();
+    let mut dropped = Vec::new();
+    for k in gone {
+        if let Some(p) = reg.remove(&k) {
+            let fade = p
+                .signage
+                .as_ref()
+                .map_or(1.0, |(ch, own)| fades.get(ch).copied().unwrap_or(*own));
+            shared.sound.engine.remove_source(p.id, fade);
+            dropped.push(p);
+        }
+    }
+    for w in wanted {
+        if let Some(p) = reg.get(&(w.slide, w.video.element)) {
+            let changed = {
+                let mut a = lock(&p.audio);
+                let changed = *a != w.video.audio || p.heard() != w.heard;
+                *a = w.video.audio.clone();
+                p.heard.store(w.heard, Ordering::Relaxed);
+                changed
+            };
+            if changed {
+                shared.sound.engine.set_params(p.id, p.params());
+            }
+            continue;
+        }
+        let play = Arc::new(ElementPlay {
+            id: SOURCE_ID.fetch_add(1, Ordering::Relaxed),
+            audio: Mutex::new(w.video.audio.clone()),
+            video: w.video,
+            player: Mutex::new(None),
+            heard: AtomicBool::new(w.heard),
+            failed: AtomicBool::new(false),
+            run: 0,
+            since: Some(w.since),
+            layer: Layer::Media,
+            signage: Some((w.channel, w.fade)),
+        });
+        reg.insert((w.slide, play.video.element), play.clone());
+        start(shared.clone(), w.slide, play, w.fade, Some(w.since));
+    }
+    drop(reg);
     if !dropped.is_empty() {
         std::thread::spawn(move || drop(dropped));
     }
@@ -741,7 +852,7 @@ fn start(
                 play.id,
                 v.asset,
                 data.content.asset_name(v.asset),
-                Layer::Slide,
+                play.layer,
                 &path,
                 &match data.content.assets.get(&v.asset) {
                     Some(a) => a.trimmed(&v.playback),
@@ -1027,6 +1138,8 @@ mod tests {
             failed: AtomicBool::new(failed),
             run: 0,
             since,
+            layer: Layer::Slide,
+            signage: None,
         })
     }
 

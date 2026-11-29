@@ -1,4 +1,5 @@
 // Live captions (docs/CAPTIONS-PLAN.md): `GET/PUT /captions/config`, `GET /captions/models`,
+// `GET /captions/gpus` (a synthetic card and a built-in GPU),
 // `POST /captions/lines`, and the state's `captions` (running on the program audio with a
 // synthetic line, so the Show page's captions strip has something to show). A saved
 // configuration switches the state on or off.
@@ -9,6 +10,7 @@
 //   {"gpuFailed": true}  the GPU failed: running on the CPU, with the note saying so
 //   {"onGpu": true}      running on a synthetic GPU
 //   {"reset": true}      running again, as at start (on the CPU)
+//   {"gpuDevice": "7"}   the stored GPU choice set (as from another tool: not in the list)
 
 const MODELS = [
   { name: "tiny.en", sizeMb: 75, note: "fastest, least accurate", downloaded: false },
@@ -16,6 +18,11 @@ const MODELS = [
   { name: "small.en", sizeMb: 466, note: "a good CPU (8 threads or more)", downloaded: false },
   { name: "medium.en", sizeMb: 1500, note: "a GPU, or a very fast CPU", downloaded: false },
   { name: "large-v3-turbo", sizeMb: 1600, note: "a GPU (RTX 3060 or newer): the most accurate", downloaded: false },
+];
+
+const GPUS = [
+  { index: 1, name: "Synthetic Card 8GB", discrete: true, memoryMb: 8192 },
+  { index: 0, name: "Synthetic Built-in GPU", discrete: false, memoryMb: 2048 },
 ];
 
 const RUNNING = {
@@ -64,7 +71,12 @@ export default function captionsRoutes({ state, bump, json, apiError }) {
     }
     if (path === "/__stub/captions" && req.method === "POST") {
       void read(req).then((b) => {
-        if (b.reset) state.state.captions = structuredClone(RUNNING);
+        if (b.reset) {
+          state.state.captions = structuredClone(RUNNING);
+          const { gpuDevice: _, ...rest } = config;
+          config = { ...rest, processor: "cpu" };
+        }
+        if (b.gpuDevice !== undefined) config = { ...config, processor: "gpu", gpuDevice: b.gpuDevice };
         if (b.onGpu) state.state.captions = { ...structuredClone(RUNNING), device: "Synthetic GPU 1", gpu: true, load: 0.08 };
         if (b.gpuFailed)
           state.state.captions = {
@@ -93,6 +105,10 @@ export default function captionsRoutes({ state, bump, json, apiError }) {
         res.end();
         bump();
       });
+      return true;
+    }
+    if (path === "/captions/gpus" && req.method === "GET") {
+      json(res, 200, GPUS);
       return true;
     }
     if (path === "/captions/models" && req.method === "GET") {

@@ -310,7 +310,10 @@ async fn put_audio_device(
 
 /// `GET /displays`: the monitors and projectors attached to this box (also in the state).
 async fn displays(State(app): State<AppState>) -> ApiResult<Vec<protocol::DisplayInfo>> {
-    ok(app.shared.displays.infos(&app.shared.data().outputs))
+    ok(crate::displays::infos(
+        &app.shared.displays,
+        &app.shared.data().outputs,
+    ))
 }
 
 /// `POST /displays/{id}/identify`: a display no output uses shows its name full screen for a
@@ -340,6 +343,7 @@ async fn identify_display(
         height: h,
         interactive: true,
         transparent: false,
+        export: false,
         reply,
     };
     if !shared.send_render(crate::engine::Cmd::Thumbnail(Box::new(job))) {

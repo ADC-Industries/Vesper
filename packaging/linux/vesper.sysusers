@@ -1,5 +1,8 @@
-# The vesper system user (systemd-sysusers): runs the server, owns /var/lib/vesper.
+# The vesper system user (systemd-sysusers): runs the server, owns /var/lib/vesper; its groups.
 u vesper - "Vesper presentation server" /var/lib/vesper /usr/sbin/nologin
 m vesper render
 m vesper video
 m vesper audio
+# The IDN Node hosted in the server shares its socket and memory with group idn (created here
+# when missing; IDN's own installer uses the same group).
+m vesper idn

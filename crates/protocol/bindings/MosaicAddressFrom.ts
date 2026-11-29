@@ -3,4 +3,4 @@
 /**
  * Where a display box's address came from.
  */
-export type MosaicAddressFrom = "admin" | "site" | "join";
+export type MosaicAddressFrom = "admin" | "site" | "join" | "launcher";

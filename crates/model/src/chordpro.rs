@@ -8,8 +8,9 @@
 //!   names), `ccli_license` (the church's licence, [`ChordProSong::license`]), a `copyright`
 //!   that starts with `©` or a year (the year is taken out), and SongSelect's footer as
 //!   comments or plain lines (`CCLI Song # …`, `© …`, the terms line, `CCLI License # …`, the
-//!   authors line next to the song number): metadata, not lyrics. Unknown directives are
-//!   skipped.
+//!   authors line next to the song number: the comment directly before it, or the line
+//!   directly after it when no lyric line follows): metadata, not lyrics. Unknown directives
+//!   are skipped.
 //! - **Sections**: `start_of_verse` / `sov`, `start_of_chorus` / `soc`, `start_of_bridge` /
 //!   `sob`, `start_of_part` and any other `start_of_<kind>` (with an optional label: `{sov:
 //!   Verse 2}`), ended by the matching `end_of_…` (or the next section). `{chorus}` plays the last
@@ -34,7 +35,8 @@
 //!   outside the chords (`[G/B]` is a chord, not a separator).
 //! - **Italic comments**: `{comment_italic: …}` / `{ci: …}` lines inside a stanza are its second
 //!   language (how printed bilingual chord sheets often set a translation under the lyrics; other
-//!   ChordPro programs show them in italics). Vesper's export writes this one.
+//!   ChordPro programs show them in italics; a stanza of these lines alone is second-language
+//!   lines with no lyrics). Vesper's export writes this one.
 //!
 //! These are the splits of Reflow's "Paste two languages" (`apps/control/src/lib/edit/
 //! language.ts` is the reference) plus the comments style. `{meta: language en}` names the
@@ -47,7 +49,8 @@
 //! each section in document order as `{start_of_verse: Verse 1}` /
 //! `{start_of_chorus: …}` / `{start_of_bridge: …}` / `{start_of_part: …}`, a blank line between
 //! slides, the primary text of each slide with its chords inline. Slides with a second text get
-//! it as `{ci: …}` lines after their own lines, and the header names the language and the
+//! it as `{ci: …}` lines after their own lines (a slide with no primary text as a stanza of
+//! its `{ci: …}` lines alone), and the header names the language and the
 //! convention (`{meta: second_language es}`, `{meta: second_language_split comments}`), so the
 //! file reads back the same way.
 
@@ -174,6 +177,7 @@ impl ChordProSong {
             copyright_year: self.year,
             album: self.album.clone(),
             original_key: self.key.clone(),
+            tempo: self.tempo.clone(),
             // A licensed song (it has a CCLI number) shows its copyright line, subject to the
             // show's CCLI settings.
             display: self.ccli.is_some(),
@@ -437,6 +441,10 @@ struct Builder {
     stanza: Vec<Paragraph>,
     /// The open stanza's italic comment lines.
     notes: Vec<String>,
+    /// Italic comment lines while the stanza has no lyric line yet: a stanza of only these is
+    /// a stanza of second-language lines alone (as [`export`] writes a slide with no primary
+    /// text); when lyric lines follow, they are skipped like other comments.
+    lead: Vec<String>,
     counts: Vec<(String, usize)>,
     last_chorus: Option<usize>,
 }
@@ -444,11 +452,16 @@ struct Builder {
 impl Builder {
     /// Ends the open stanza into the open section (a new "Verse N" outside any section).
     fn end_stanza(&mut self) {
-        if self.stanza.is_empty() {
+        let lead = std::mem::take(&mut self.lead);
+        if self.stanza.is_empty() && lead.is_empty() {
             return;
         }
         let st = std::mem::take(&mut self.stanza);
-        let notes = std::mem::take(&mut self.notes);
+        let notes = if st.is_empty() {
+            lead
+        } else {
+            std::mem::take(&mut self.notes)
+        };
         let i = match self.current {
             Some(i) => i,
             None => self.new_section("verse", None),
@@ -513,11 +526,36 @@ fn directive(line: &str) -> Option<(String, String)> {
 
 /// Parses a ChordPro song (see the module docs).
 pub fn parse(text: &str) -> ChordProSong {
+    let mut song = parse_raw(text);
+    // A stanza of italic comments alone is a second language without a first: nothing in one
+    // language.
+    for s in &mut song.sections {
+        let keep: Vec<bool> = s.stanzas.iter().map(|st| !st.is_empty()).collect();
+        retain_stanzas(s, &keep);
+    }
+    tidy(song)
+}
+
+/// Keeps a section's stanzas where `keep` is true (with their parallel second lines and
+/// comments).
+fn retain_stanzas(s: &mut ChordProSection, keep: &[bool]) {
+    let mut k = keep.iter();
+    s.stanzas.retain(|_| *k.next().unwrap_or(&true));
+    let mut k = keep.iter();
+    s.seconds.retain(|_| *k.next().unwrap_or(&true));
+    let mut k = keep.iter();
+    s.comments.retain(|_| *k.next().unwrap_or(&true));
+}
+
+/// The parse before empty stanzas and sections are dropped: a stanza of only italic comments
+/// has no lines (its comments may be its second language, see [`parse_two`]).
+fn parse_raw(text: &str) -> ChordProSong {
     let mut b = Builder {
         song: ChordProSong::default(),
         current: None,
         stanza: Vec::new(),
         notes: Vec::new(),
+        lead: Vec::new(),
         counts: Vec::new(),
         last_chorus: None,
     };
@@ -525,8 +563,11 @@ pub fn parse(text: &str) -> ChordProSong {
     let mut pending_chords: Option<Vec<(u32, String)>> = None;
     // SongSelect's footer: the comment just before (an authors line before the song number),
     // and whether the last footer line was the song number (an authors line after it).
+    // A plain line right after a plain song number: the authors line, unless a lyric line
+    // follows it (then the number wasn't the end of the song, and the line is lyrics).
     let mut last_comment: Option<String> = None;
     let mut after_number = false;
+    let mut after_number_line: Option<String> = None;
     let some = |v: &str| Some(v.trim().to_string()).filter(|v| !v.is_empty());
     let lines: Vec<&str> = text.lines().collect();
     for raw in lines {
@@ -540,11 +581,23 @@ pub fn parse(text: &str) -> ChordProSong {
         if line.trim_start().starts_with('#') {
             continue;
         }
+        if let Some(a) = after_number_line.take() {
+            let lyric = directive(line).is_none()
+                && !line.trim().is_empty()
+                && (line.contains('[') || songselect::footer_line(line).is_none());
+            if lyric {
+                b.stanza.push(parse_inline(&a));
+            } else if b.song.authors.is_none() {
+                b.song.authors = songselect::authors(&a);
+            }
+        }
         if let Some((name, value)) = directive(line) {
             if let Some(c) = pending_chords.take() {
                 b.stanza.push(chords_only(&c));
             }
             let prev_comment = last_comment.take();
+            // Only a footer comment keeps the song number "just read".
+            let was_after_number = std::mem::take(&mut after_number);
             let (name, value) = if name == "meta" {
                 let v = value.trim();
                 match v.find(char::is_whitespace) {
@@ -621,19 +674,23 @@ pub fn parse(text: &str) -> ChordProSong {
                                 b.song.authors = songselect::authors(&a);
                             }
                             after_number = true;
-                        } else {
-                            after_number = false;
                         }
+                        // Footer comments (and an authors comment before them) aren't lyrics.
+                        b.lead.clear();
                         songselect::apply_footer(&mut b.song, &f);
-                    } else if std::mem::take(&mut after_number) && b.song.authors.is_none() {
+                    } else if was_after_number && b.song.authors.is_none() {
                         b.song.authors = songselect::authors(&value);
                     } else if matches!(name.as_str(), "comment_italic" | "ci")
-                        && !b.stanza.is_empty()
                         && let Some(v) = some(&value)
                     {
                         // Only italic comments are a second language; other comments
                         // (performance notes like "repeat 2x") are skipped.
-                        b.notes.push(v);
+                        if b.stanza.is_empty() {
+                            b.lead.push(v.clone());
+                            last_comment = Some(v);
+                        } else {
+                            b.notes.push(v);
+                        }
                     } else {
                         last_comment = some(&value);
                     }
@@ -660,6 +717,8 @@ pub fn parse(text: &str) -> ChordProSong {
             }
             continue;
         }
+        // The authors comment before a song number comes directly before it.
+        last_comment = None;
         if line.trim().is_empty() {
             if let Some(c) = pending_chords.take() {
                 b.stanza.push(chords_only(&c));
@@ -676,6 +735,7 @@ pub fn parse(text: &str) -> ChordProSong {
                 b.stanza.push(chords_only(&c));
             }
             after_number = matches!(f, songselect::FooterLine::SongNumber(_));
+            b.lead.clear();
             // The authors line right before the number, alone in its stanza.
             if after_number
                 && b.song.authors.is_none()
@@ -689,11 +749,14 @@ pub fn parse(text: &str) -> ChordProSong {
             continue;
         }
         // The authors line right after the number (a footer line, even when `{author}` already
-        // named them).
-        if std::mem::take(&mut after_number) && b.stanza.is_empty() && !line.contains('[') {
-            if b.song.authors.is_none() {
-                b.song.authors = songselect::authors(line);
-            }
+        // named them), decided by the line after it.
+        if std::mem::take(&mut after_number)
+            && b.stanza.is_empty()
+            && !line.contains('[')
+            && chord_line(line).is_none()
+            && heading(line).is_none()
+        {
+            after_number_line = Some(line.to_string());
             continue;
         }
         if let Some(c) = pending_chords.take() {
@@ -720,8 +783,17 @@ pub fn parse(text: &str) -> ChordProSong {
     if let Some(c) = pending_chords.take() {
         b.stanza.push(chords_only(&c));
     }
+    if let Some(a) = after_number_line
+        && b.song.authors.is_none()
+    {
+        b.song.authors = songselect::authors(&a);
+    }
     b.end_stanza();
-    let mut song = b.song;
+    b.song
+}
+
+/// Drops sections that got no stanzas.
+fn tidy(mut song: ChordProSong) -> ChordProSong {
     // Drop sections that got no lines (a heading followed by nothing), keeping the order valid.
     let keep: Vec<bool> = song
         .sections
@@ -749,7 +821,7 @@ pub fn parse(text: &str) -> ChordProSong {
 /// Parses a two-language ChordPro song: [`parse`], then each stanza's second language taken
 /// out by `split` (see the module docs) into [`ChordProSection::seconds`].
 pub fn parse_two(text: &str, split: &SecondSplit) -> ChordProSong {
-    let mut song = parse(text);
+    let mut song = parse_raw(text);
     let split = match split {
         SecondSplit::Auto => song.second_split.clone().unwrap_or_else(|| {
             let has_line = song
@@ -773,8 +845,17 @@ pub fn parse_two(text: &str, split: &SecondSplit) -> ChordProSong {
             sec.stanzas[i] = first;
             sec.seconds[i] = second;
         }
+        // A stanza of italic comments alone keeps its slide only when they are its second
+        // language.
+        let keep: Vec<bool> = sec
+            .stanzas
+            .iter()
+            .zip(&sec.seconds)
+            .map(|(st, second)| !st.is_empty() || !second.is_empty())
+            .collect();
+        retain_stanzas(sec, &keep);
     }
-    song
+    tidy(song)
 }
 
 /// One stanza → its first-language lines (with their chords) and its second-language lines.
@@ -893,6 +974,7 @@ pub fn export(
     meta("copyright", info.publisher.clone());
     meta("year", info.copyright_year.map(|y| y.to_string()));
     meta("key", info.original_key.clone());
+    meta("tempo", info.tempo.clone());
     meta("ccli", info.ccli_number.clone());
     if let Some(l) = &p.language {
         out.push_str(&format!("{{meta: language {l}}}\n"));
@@ -955,14 +1037,25 @@ pub fn export(
                 .split(|p| blank(p))
                 .filter(|piece| !piece.is_empty())
                 .collect();
-            if pieces.is_empty() {
-                continue;
-            }
             let second: Vec<&str> = second
                 .iter()
                 .map(|l| l.trim())
                 .filter(|l| !l.is_empty())
                 .collect();
+            if pieces.is_empty() {
+                // No primary text: a stanza of its `{ci:}` lines alone, which reads back as a
+                // slide of second-language lines only.
+                if !second.is_empty() {
+                    if !first {
+                        out.push('\n');
+                    }
+                    first = false;
+                    for line in &second {
+                        out.push_str(&format!("{{ci: {}}}\n", line.replace(['{', '}'], "")));
+                    }
+                }
+                continue;
+            }
             let paired = second.len() == pieces.iter().map(|p| lyric_lines(p)).sum::<usize>();
             let mut next = 0;
             for (k, piece) in pieces.iter().enumerate() {
@@ -1027,6 +1120,7 @@ mod tests {
 {composer: A. Writer}
 {key: G}
 {capo: 2}
+{tempo: 72}
 {ccli: 1234567}
 # a comment line
 
@@ -1073,6 +1167,7 @@ mod tests {
         );
         let info = s.song_info().unwrap();
         assert_eq!(info.original_key.as_deref(), Some("G"));
+        assert_eq!(info.tempo.as_deref(), Some("72"));
         assert_eq!(info.ccli_number.as_deref(), Some("1234567"));
         // Two lines per slide: the verse is one slide; stanzas never share a slide.
         let slides = s.slides(2);
@@ -1242,6 +1337,7 @@ G  D  Em
             (paras, Vec::new())
         });
         assert!(text.contains("{key: G}"));
+        assert!(text.contains("{tempo: 72}"));
         assert!(text.contains("{start_of_chorus: Chorus}\n[C]Sing, [G/B]sing\n"));
         let again = parse(&text);
         assert_eq!(again.sections.len(), 3);
@@ -1677,5 +1773,116 @@ Only the first
         assert_eq!(parse(&text).language.as_deref(), Some("pt-BR"));
         p.language = None;
         assert!(!export(&p, |_| (Vec::new(), Vec::new())).contains("language"));
+    }
+
+    /// A song number near the top is not SongSelect's footer: the line after the next
+    /// directive keeps its place (R8 H04-1).
+    #[test]
+    fn a_song_number_at_the_top_keeps_the_lines_after_it() {
+        let s = parse(
+            "{title: Harbour Lights}\n{c: CCLI Song # 1234567}\n{c: Verse 1}\nG      D     Em\nShining over water\n",
+        );
+        assert_eq!(s.ccli.as_deref(), Some("1234567"));
+        assert_eq!(s.authors, None);
+        let st = &s.sections[0].stanzas[0];
+        assert_eq!(st.len(), 1);
+        assert_eq!(
+            line(&st[0]),
+            (
+                "Shining over water".to_string(),
+                vec![(0, "G"), (7, "D"), (13, "Em")]
+            )
+        );
+
+        // A plain number followed by lyric lines: the line after it is lyrics, not authors.
+        let s = parse("CCLI Song # 1234567\nShining over water\nCalling us home\n");
+        assert_eq!(s.authors, None);
+        let lines: Vec<String> = s.sections[0].stanzas[0]
+            .iter()
+            .map(Paragraph::plain_text)
+            .collect();
+        assert_eq!(lines, ["Shining over water", "Calling us home"]);
+
+        // SongSelect's footer at the end still gives the authors.
+        let s = parse(
+            "[A]Words\n\nCCLI Song # 1234567\nAlex Example | Jamie Sample\n© 2019 Example Music\n",
+        );
+        assert_eq!(s.authors.as_deref(), Some("Alex Example, Jamie Sample"));
+        let s = parse("[A]Words\n\nCCLI Song # 1234567\nAlex Example | Jamie Sample\n");
+        assert_eq!(s.authors.as_deref(), Some("Alex Example, Jamie Sample"));
+        assert_eq!(s.sections.len(), 1);
+    }
+
+    /// Only the comment directly before the song number is its authors line (R8 H04-2,
+    /// R2-2).
+    #[test]
+    fn an_earlier_comment_is_not_the_authors_line() {
+        let s = parse(
+            "{c: Repeat 2x}\nShining over water\n\n{comment: CCLI Song # 1234567}\n{c: © 2019 Example Music}\n",
+        );
+        assert_eq!(s.ccli.as_deref(), Some("1234567"));
+        assert_eq!(s.authors, None);
+        let s = parse("Words\n{c: Repeat last line twice}\n\n{c: CCLI Song # 1234567}\n");
+        assert_eq!(s.authors, None);
+        // Directly before: still the authors.
+        let s = parse("Words\n\n{c: Alex Example | Jamie Sample}\n{c: CCLI Song # 1234567}\n");
+        assert_eq!(s.authors.as_deref(), Some("Alex Example, Jamie Sample"));
+    }
+
+    /// A slide with second-language lines and no primary text survives an export and import
+    /// (R8 X2-1).
+    #[test]
+    fn export_keeps_a_slide_of_second_lines_only() {
+        let s = parse_two("One\n---\nUno\n\n---\nDos\n", &SecondSplit::Line);
+        let mut p = Presentation::new("Harbour Song");
+        let mut section = crate::Section::new("Verse 1");
+        for (paras, second) in s.slides_two(0).into_iter().flatten() {
+            let mut slide = crate::Slide::new();
+            let el = crate::Element::text(
+                crate::Rect::new(0.0, 0.0, 10.0, 10.0),
+                crate::TextBox {
+                    // As the server builds it: one empty paragraph.
+                    paragraphs: if paras.is_empty() {
+                        vec![paragraph("")]
+                    } else {
+                        paras
+                    },
+                    ..crate::TextBox::default()
+                },
+            );
+            slide.translation = Some(crate::SlideTranslation {
+                language: "es".into(),
+                texts: vec![crate::ElementTranslation {
+                    element: el.id,
+                    paragraphs: second.iter().map(|t| paragraph(t)).collect(),
+                }],
+                ..Default::default()
+            });
+            slide.elements.push(el);
+            section.slides.push(slide);
+        }
+        p.sections.push(section);
+        let text = export_two(&p);
+        assert!(text.contains("{ci: Dos}"), "{text}");
+        let again = parse_two(&text, &SecondSplit::Auto);
+        let slides: Vec<(Vec<String>, Vec<String>)> = again.slides_two(0)[0]
+            .iter()
+            .map(|(p, b)| (p.iter().map(Paragraph::plain_text).collect(), b.clone()))
+            .collect();
+        assert_eq!(
+            slides,
+            [
+                (vec!["One".to_string()], vec!["Uno".to_string()]),
+                (vec![], vec!["Dos".to_string()]),
+            ]
+        );
+        // In one language the slide has nothing, and an italic comment before lyrics is
+        // skipped as before.
+        assert_eq!(parse(&text).sections[0].stanzas.len(), 1);
+        let s = parse_two(
+            "{meta: second_language_split comments}\n{ci: Softly}\nWords\n",
+            &SecondSplit::Auto,
+        );
+        assert_eq!(s.slides_two(0)[0], [(vec![paragraph("Words")], vec![])]);
     }
 }

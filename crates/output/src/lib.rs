@@ -36,6 +36,9 @@
 //! For verification there is also a minimal receiver ([`IdnFinder`], [`IdnReceiver`]): find a
 //! source, receive RGBA video frames and audio ([`recv`]). It is not an input layer.
 //!
+//! [`tile`] holds the tile maths on CPU frames (crop, scale, Edge Blend ramps, a video wall
+//! tile's crop) shared by the server's output workers and the display sinks.
+//!
 //! `ffmpeg`/`ffplay` are spawned as processes; the IDN Open Protocol library and `idn-omt`
 //! (with its VMX codec) are compiled in.
 
@@ -48,6 +51,7 @@ pub mod idn_live;
 pub mod omt;
 pub mod png_sink;
 pub mod recv;
+pub mod tile;
 mod worker;
 
 use anyhow::{Result, ensure};

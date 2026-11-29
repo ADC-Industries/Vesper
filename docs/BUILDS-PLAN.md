@@ -13,6 +13,7 @@ Status at the end.
 | Field | |
 |---|---|
 | `element` | the element it moves (`ElementId`) |
+| `paragraph` | optional: one paragraph of the element's text (index from 0): a per-paragraph build (section 1.1) |
 | `mode` | `in` (hidden until it builds in) or `out` (shown until it builds out) |
 | `start` | `onNext` (default), `withPrevious`, `afterPrevious`, `withSlide` |
 | `delay` | seconds after its start point (default 0) |
@@ -41,12 +42,27 @@ started hides its element, an `out` build finished hides it. In motion:
   laid out again; `in` grows from 0, `out` shrinks from 2×);
 - `wipe`: plays as a dissolve in this version (an element clip is future work).
 
+### 1.1 Per-paragraph builds (`childBuilds`)
+
+A build with `paragraph` builds one paragraph of a text element instead of the whole element,
+with the same start modes, delays and steps as element builds (a text's lines build one by one,
+each on Next, or after the previous). It fades the paragraph in place: every transition kind
+plays as a dissolve, and the paragraph keeps its room in the layout (nothing reflows). A build
+of a paragraph the text no longer has, or of an element without text, is skipped like a build
+of a missing element. `frame` sets the transient `TextBox::paragraph_opacity` (never stored or
+sent); the renderer fades that paragraph's glyphs, their outline (and so the text shadow made
+from them), underlines, highlights and line-mask boxes (`render::text` `SpanInfo::ink`,
+`raster`).
+
 ## 2. Engine (Next steps through builds)
 
 `ShowState.build: Option<BuildState { layer, slide, step, steps, at }>` follows the slide
 that went live (`go`): `step` 0, `steps` its number of onNext steps. `next` takes the next
 build step while one remains (no layer change: the layer keeps its picture and only the
-elements move); `prev` takes one back (the elements cut back to the earlier step). Past the
+elements move); `prev` takes one back, **replaying the step it leaves in reverse**
+(`model::build::moving_frame` with `back`: the step's timing mirrored, so an in-build leaves the
+way it came, an out-build comes back, and the build that finished last goes first; a step with
+nothing that moves, all cuts, cuts back at once). Past the
 last step, `next` goes to the next slide as before; at step 0 `prev` goes to the previous
 slide. Look-ahead (`cursor`, prefetch) ignores builds. Triggering a slide (by click, hotkey,
 playlist) starts it at step 0.
@@ -76,8 +92,11 @@ Thumbnails, `/render` and the editor show every element (as authored).
 
 `pro-import` maps each element's `buildIn` / `buildOut` (start, delay, transition through
 the shared transition mapping) and orders them by the slide's `elementBuildOrder` (builds it
-does not list follow in element order). `childBuilds` (per-paragraph builds) and the text
-reveal stay in `import.unmapped`.
+does not list follow in element order). A text element's `childBuilds` become per-paragraph
+builds in (`index` → `paragraph`, start and delay mapped; a child build has no transition of
+its own, so it takes the element's build-in effect, else a cut), ordered by their UUIDs in the
+same `elementBuildOrder`; the element's own build-in stays as it is. `childBuilds` of an
+element without text, and the text reveal, stay in `import.unmapped`.
 
 ## 5. Other items of this lane
 
@@ -87,8 +106,8 @@ reveal stay in `import.unmapped`.
 
 ## 6. Owner questions (answered with a recommendation)
 
-- *Does Previous replay a build backwards?* No: it cuts back to the earlier step (the source
-  program does the same for most effects); Next always animates.
+- *Does Previous replay a build backwards?* Yes (owner, 2026-11-28): Previous replays the step
+  it leaves in reverse, timing mirrored; a step of cuts cuts back.
 - *Stage "next" during builds?* The next slide, not the next build step: the performers see
   what comes after this slide.
 
@@ -101,13 +120,17 @@ reveal stay in `import.unmapped`.
 
 | 2 | Sound for video elements | **not built**: planned in TRANSITIONS-PLAN, "Video element sound" (move element players to the actor's registry with a synced clock and a slide-group audio source; `FillKind::Media.audio`; a mute and level in the Shape tab) |
 | 3 | Masks on stage screens (`Screen.mask`) and the transparent keyhole | done: LOOKS-MASKS-PLAN section 9 (render and server tests; no Oriel picker yet) |
+| 4 | Previous replays a step's builds in reverse (`BuildState::back`, `model::build::moving_frame` / `move_length` / `move_marks`; engine, element sound and the screens follow it); model unit test, server test `builds::next_steps_through_builds_then_slides` (green dissolves out on Previous) | done |
+| 5 | Per-paragraph builds (`Build::paragraph`, `TextBox::paragraph_opacity`, the renderer's paragraph ink), `childBuilds` import, Oriel Build tab: "By paragraph" and a whole-object / paragraph choice per row; model and importer unit tests, vitest, shot `edit-builds-paragraphs` | done |
 
 Touched outside the new files (stage 1): `engine.rs` (`Content::Slide::build`, `Side::Slide`'s built
 frame, `Track::building`, same-key updates keep the build), `show.rs` (`ShowState::build`,
 `live_build`, `build_step`, `ScreenPlan::builds`), `stage.rs` (`picture_source`); nothing in
 `crates/render`.
 
-Not done (later): Previous replaying a build backwards; per-paragraph text builds
-(`childBuilds`, kept in `import.unmapped`); a wipe clip per element (plays as a dissolve);
+Not done (later): per-paragraph builds play every effect as a dissolve (no per-paragraph
+motion) and the editor's step preview shows a text built by paragraph whole; the importer's
+reading of `childBuilds` (paragraph index, the element's build-in effect) is inferred from the
+schema, not checked against files from the source program; a wipe clip per element (plays as a dissolve);
 builds on props, messages and theme-override renders (they show every element); the editor's
 Preview plays the motion (it shows each step settled).

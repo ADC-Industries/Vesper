@@ -725,7 +725,7 @@ mod tests {
 
     /// A real window under the desktop session this test runs in (`DISPLAY` or
     /// `WAYLAND_DISPLAY`; on this build machine: `xvfb-run`). Run by hand:
-    /// `xvfb-run -s "-screen 0 1280x720x24" cargo test -p vesper-server --lib window_probe --
+    /// `xvfb-run -s "-screen 0 1280x720x24" cargo test -p displays --lib window_probe --
     /// --ignored --nocapture` (`VESPER_TEST_SOFTWARE=1` renders and presents on the software adapter, for an X
     /// server the GPU driver can't present to, such as Xvfb without DRI3).
     #[test]

@@ -10,7 +10,9 @@
 //! gate.
 //!
 //! Launchers are kept in memory: each reports every 30 seconds, so the list is back within a
-//! report interval after a restart. Queued actions are given out once, with the next report.
+//! report interval after a restart. Queued actions are given out once, with the next report;
+//! an "Add app" install waits while its package is being brought in from GitHub
+//! ([`INSTALL_HOLD`]), and for a Launcher too old to understand it.
 
 use protocol::{
     ApiError, AvailableUpdate, ErrorCode, LauncherAction, LauncherEntry, LauncherReport,
@@ -40,6 +42,23 @@ struct Known {
     report: LauncherReport,
     seen: Instant,
     pending: Vec<LauncherAction>,
+    /// "Add app" installs held back until their package is in the channel (the server is
+    /// bringing it in from GitHub), at most until then; by product.
+    held: BTreeMap<String, Instant>,
+}
+
+/// How long an "Add app" install whose package the server is bringing in from GitHub waits
+/// for it in the channel before it is given out anyway (the Launcher then tries GitHub
+/// itself, or says why it can't).
+pub const INSTALL_HOLD: Duration = Duration::from_secs(30 * 60);
+
+/// The first Vesper Launcher that understands the "Add app" install action.
+pub const MIN_LAUNCHER_INSTALL: &str = "0.1.1";
+
+/// Whether a Launcher of `version` can run an "Add app" install (an older one fails to read
+/// the whole answer to its report, losing every action in it).
+fn launcher_installs(version: &str) -> bool {
+    !compare_versions(version, MIN_LAUNCHER_INSTALL).is_lt()
 }
 
 /// The update channel.
@@ -219,6 +238,7 @@ impl Updates {
                 format!("a Launcher reports at most {MAX_PRODUCTS} products"),
             ));
         }
+        let packages = self.list();
         let mut all = lock(&self.launchers);
         all.retain(|_, k| k.seen.elapsed() < FORGET_AFTER);
         if !all.contains_key(&r.machine_id) && all.len() >= MAX_LAUNCHERS {
@@ -231,10 +251,57 @@ impl Updates {
             report: r.clone(),
             seen: Instant::now(),
             pending: Vec::new(),
+            held: BTreeMap::new(),
         });
         k.report = r;
         k.seen = Instant::now();
-        Ok(std::mem::take(&mut k.pending))
+        let now = Instant::now();
+        let platform = k.report.platform.clone();
+        let installs_ok = launcher_installs(&k.report.launcher_version);
+        let mut out = Vec::new();
+        for a in std::mem::take(&mut k.pending) {
+            let LauncherAction::Install { product, version } = &a else {
+                out.push(a);
+                continue;
+            };
+            // A Launcher from before "Add app" can't read the action (and would drop every
+            // action given with it): kept until it is updated.
+            if !installs_ok {
+                k.pending.push(a);
+                continue;
+            }
+            // The channel's package, as signed: the Launcher finds it there.
+            let in_channel = packages.iter().find(|p| {
+                &p.product == product
+                    && p.platform == platform
+                    && package::same_version(&p.version, version)
+            });
+            match in_channel {
+                Some(p) => {
+                    k.held.remove(product);
+                    out.push(LauncherAction::Install {
+                        product: product.clone(),
+                        version: p.version.clone(),
+                    });
+                }
+                None if k.held.get(product).is_some_and(|until| now < *until) => {
+                    k.pending.push(a);
+                }
+                None => {
+                    k.held.remove(product);
+                    out.push(a);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Holds `machine`'s pending "Add app" install of `product` back until its package is in
+    /// the channel, for at most `hold` ([`INSTALL_HOLD`]).
+    pub fn hold_install(&self, machine: &str, product: &str, hold: Duration) {
+        if let Some(k) = lock(&self.launchers).get_mut(machine) {
+            k.held.insert(product.to_string(), Instant::now() + hold);
+        }
     }
 
     fn entry(&self, k: &Known, packages: &[UpdatePackage]) -> LauncherEntry {
@@ -312,9 +379,21 @@ impl Updates {
                     format!("{} already has {product}", k.report.machine_name),
                 ));
             }
-            if !k.pending.contains(&a) {
-                k.pending.push(a);
+            if !launcher_installs(&k.report.launcher_version) {
+                return Err(api(
+                    ErrorCode::Conflict,
+                    format!(
+                        "{}'s Vesper Launcher ({}) can't add apps: update it to {MIN_LAUNCHER_INSTALL} or newer first",
+                        k.report.machine_name, k.report.launcher_version
+                    ),
+                ));
             }
+            // One install per product: a newer request replaces one not given out yet.
+            k.pending.retain(
+                |p| !matches!(p, LauncherAction::Install { product: q, .. } if q == product),
+            );
+            k.held.remove(product);
+            k.pending.push(a);
             return Ok(self.entry(k, &packages));
         }
         let p = k
@@ -328,13 +407,16 @@ impl Updates {
                     format!("{} doesn't manage {product:?}", k.report.machine_name),
                 )
             })?;
-        match &a {
+        let mut a = a.clone();
+        match &mut a {
             LauncherAction::Update { version, .. } => {
-                if !packages.iter().any(|c| {
+                // Queued as the channel's package is signed (`0.3.8~beta23` for a tag's
+                // `0.3.8-beta23`).
+                let Some(c) = packages.iter().find(|c| {
                     &c.product == product
-                        && &c.version == version
+                        && package::same_version(&c.version, version)
                         && c.platform == k.report.platform
-                }) {
+                }) else {
                     return Err(api(
                         ErrorCode::Conflict,
                         format!(
@@ -342,7 +424,8 @@ impl Updates {
                             k.report.platform
                         ),
                     ));
-                }
+                };
+                *version = c.version.clone();
             }
             LauncherAction::Install { .. } => {}
             LauncherAction::Rollback { .. } => {

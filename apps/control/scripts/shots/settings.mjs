@@ -57,7 +57,24 @@ export default async function ({ page, stub, settle, shot, step }) {
             await settle(400);
             if (!(await page.getByTestId("captions-gpu-hint").isVisible())) throw new Error("no GPU warning");
             await shot("settings-captions-gpu");
+            // The GPU list (asked of the server): Auto, any GPU, and each GPU it found.
+            const gpu = page.getByTestId("captions-gpu-device");
+            if ((await gpu.locator("option").count()) !== 4) throw new Error("not every GPU choice is offered");
+            await gpu.selectOption("1");
+            await page.getByTestId("captions-gpu-device").scrollIntoViewIfNeeded();
+            await settle(200);
+            await shot("settings-captions-gpu-list");
             await page.getByTestId("captions-processor").selectOption("cpu");
+            // A GPU chosen elsewhere (not on this machine now): kept and shown, not cleared.
+            await captions(stub.url, { gpuDevice: "7" });
+            await nav.getByRole("button", { name: "CCLI", exact: true }).click();
+            await settle(200);
+            await nav.getByRole("button", { name: "Captions", exact: true }).click();
+            await settle(500);
+            if ((await page.getByTestId("captions-gpu-device").inputValue()) !== "7") throw new Error("the GPU set elsewhere was not kept");
+            await page.getByTestId("captions-gpu-device").scrollIntoViewIfNeeded();
+            await settle(200);
+            await shot("settings-captions-gpu-elsewhere");
           } finally {
             await captions(stub.url, { reset: true });
             await settle(200);

@@ -58,7 +58,7 @@ function build() {
     name: "Morning Light",
     canvasSize: { width: 1920, height: 1080 },
     transition: { kind: { type: "dissolve" }, duration: 0.5 },
-    songInfo: { title: "Morning Light", authors: "A. Sample (words and music)", publisher: "Example Songs", copyrightYear: 2024, originalKey: "G", transpose: 2 },
+    songInfo: { title: "Morning Light", authors: "A. Sample (words and music)", publisher: "Example Songs", copyrightYear: 2024, originalKey: "G", tempo: "72", transpose: 2 },
     sections: [
       {
         id: sid(1),

@@ -5,9 +5,10 @@
 # Administrators and is readable and writable only by SYSTEM and Administrators; what another
 # user put there before (Users may create folders under ProgramData) is never loaded.
 # -Secure makes the state folder so (the installer runs it before it writes launcher.json).
-# -Stop ends the Launcher, the tray icons and the bundled IDN programs of this folder (an upgrade
-# replaces their files) and disables the task, noting which signed-in users ran the IDN session
-# agent (the display service) and a tray; -Install secures the state folder, registers the task
+# -Stop ends the Launcher, the tray icons and the IDN programs in this folder's idn-node\ (which
+# only an earlier version installed: 0.2.0 and later bundle no IDN Node; an upgrade replaces the
+# Launcher's files and leaves that folder as it is) and disables the task, noting which
+# signed-in users ran the IDN session agent (the display service) and a tray; -Install secures the state folder, registers the task
 # again, enables and starts it, starts the IDN Node's service again when it runs this folder's
 # copy, and starts the session agents and trays it ended again in their users' sessions.
 # -Remove also removes the IDN Node's service when it runs this folder's copy.
@@ -26,6 +27,7 @@ $ErrorActionPreference = 'Stop'
 $name = 'Vesper Launcher'
 $dir = if ($Dir) { $Dir.TrimEnd('\') } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $state = Join-Path $env:ProgramData 'Vesper Launcher'
+# The IDN Node an earlier version bundled (kept on upgrade for display boxes not migrated yet).
 $idn = Join-Path $dir 'idn-node'
 # What -Stop ended in users' sessions, started again by -Install.
 $restart = Join-Path $state 'restart-after-upgrade.json'
@@ -40,8 +42,8 @@ function Stop-FolderProcesses([string]$folder, [string[]]$names) {
     }
 }
 
-# The IDN Node's service, when it runs this folder's copy (the Launcher installed it for a
-# display box), or $null.
+# The IDN Node's service, when it runs this folder's copy (an earlier Launcher installed it for
+# a display box), or $null.
 function Get-OurNodeService {
     $svc = Get-CimInstance Win32_Service -Filter "Name = 'idn-node'" -ErrorAction SilentlyContinue
     if ($svc -and $svc.PathName -and $svc.PathName.Trim('"').StartsWith($idn, [StringComparison]::OrdinalIgnoreCase)) {

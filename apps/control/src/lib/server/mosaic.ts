@@ -3,6 +3,7 @@
 // the site-wide channels, and the video walls.
 
 import type {
+  DisplayMode,
   MosaicChannel,
   MosaicFeed,
   MosaicServiceMode,
@@ -32,6 +33,8 @@ export class MosaicClient {
   forgetBox = (machine: string) => this.rest.request<void>("DELETE", `/mosaic/boxes/${enc(machine)}`);
   setFeed = (machine: string, n: number, feed: MosaicFeed) => this.rest.request<MosaicState>("PUT", this.screen(machine, n, "feed"), feed);
   setSettings = (machine: string, n: number, s: MosaicScreenSettings) => this.rest.request<MosaicState>("PUT", this.screen(machine, n, "settings"), s);
+  /** A Vesper Mosaic Display screen's display mode (`null`: the display's preferred one). */
+  setMode = (machine: string, n: number, mode: DisplayMode | null) => this.rest.request<MosaicState>("PUT", this.screen(machine, n, "mode"), { mode });
   identify = (machine: string, n: number, body: MosaicIdentify = {}) => this.rest.request<void>("POST", this.screen(machine, n, "identify"), body);
   testPattern = (machine: string, n: number, body: MosaicTestPattern) => this.rest.request<void>("POST", this.screen(machine, n, "test-pattern"), body);
   identifyAll = (body: MosaicIdentify = {}) => this.rest.request<void>("POST", "/mosaic/identify", body);

@@ -124,6 +124,17 @@ footer .grow { flex: 1; }
 .items .mk { width: 14px; flex: none; text-align: center; font-weight: 700; }
 .items .ok .mk { color: var(--ok-text); } .items .warning .mk { color: var(--live); } .items .problem .mk { color: var(--danger-text); }
 .items .info { color: var(--text-meta); }
+.items .skipped .mk { color: var(--text-meta); } .items .failed .mk { color: var(--danger-text); }
+.items .what { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.items .ttl { color: var(--text); font-weight: 600; }
+.items .fix { color: var(--text); }
+.items .fix b { font-weight: 600; }
+details.section > summary { list-style: none; display: flex; align-items: baseline; gap: 8px; color: var(--text); font-size: var(--fs); }
+details.section > summary::-webkit-details-marker { display: none; }
+details.section > summary::before { content: "▸"; color: var(--text-meta); width: 10px; }
+details.section[open] > summary::before { content: "▾"; }
+.section .state { font-size: var(--fs-sm); color: var(--text-meta); }
+.section .state.warning { color: var(--live); } .section .state.failed { color: var(--danger-text); }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; font-size: var(--fs-sm); }
 .kv .k { color: var(--text-label); } .kv .v { color: var(--text-2); overflow-wrap: anywhere; } .kv .v.problem { color: var(--danger-text); }
 details summary { cursor: pointer; color: var(--text-label); font-size: var(--fs-sm); }
@@ -158,6 +169,8 @@ const ROLE_NOTE = {
 };
 const ROLE_DONE = { presentation: "Presentation server", display: "Display box" };
 const MARK = { done: "✓", failed: "✕", skipped: "–", pending: "·", ok: "✓", warning: "!", problem: "✕", info: "·" };
+// A group's state in words (IDN's statuses).
+const GROUP_STATE = { ok: "all fine", skipped: "not checked", warning: "worth checking", failed: "needs fixing" };
 const LIGHT = { ok: "All good", updating: "Working…", attention: "Needs attention" };
 
 let ov = null;            // the last overview
@@ -312,19 +325,24 @@ function diagView() {
     return `<div class="app diag">${top}<main>${diag.error ? `<div class="err">${esc(diag.error)}</div>` : `<div class="wait"><div class="spinner"></div><p>Checking this machine and the network…</p><p class="hint">This takes a few seconds.</p></div>`}</main></div>`;
   }
   const doc = d.doctor;
-  const sections = doc.sections.map((s) => `<div class="card section"><h3>${esc(s.title)}</h3>
-    ${s.about ? `<div class="about">${esc(s.about)}</div>` : ""}
-    <ul class="items">${s.items.map((i) => `<li class="${esc(i.level)}"><span class="mk">${MARK[i.level] ?? "·"}</span><span>${esc(i.text)}</span></li>`).join("")}</ul></div>`).join("");
+  // IDN's groups, problems first: open when something needs looking at, collapsed when fine.
+  const check = (c) => `<li class="${esc(c.status)}"><span class="mk">${MARK[c.status] ?? "·"}</span><span class="what">
+    <span><span class="ttl">${esc(c.title)}${c.subject ? ` (${esc(c.subject)})` : ""}</span>: ${esc(c.explanation)}</span>
+    ${c.fix ? `<span class="fix"><b>Fix:</b> ${esc(c.fix)}</span>` : ""}</span></li>`;
+  const sections = doc.groups.map((g) => `<details class="card section" data-group="${esc(g.id)}" ${g.status === "warning" || g.status === "failed" ? "open" : ""}>
+    <summary><h3>${esc(g.title)}</h3><span class="state ${esc(g.status)}">${esc(GROUP_STATE[g.status] ?? g.status)}</span></summary>
+    <div class="about">${esc(g.about)}</div>
+    <ul class="items">${g.checks.map(check).join("")}</ul></details>`).join("");
   return `<div class="app diag">${top}<main>
     <div class="card headline"><span class="badge ${esc(doc.level)}">${MARK[doc.level] ?? "?"}</span><div><div class="t">${esc(doc.headline)}</div>
-      ${doc.problem ? `<div class="meta problem">${esc(doc.problem)}</div>` : doc.summary ? `<div class="meta">IDN's network check: ${esc(doc.summary)}</div>` : ""}</div></div>
+      ${doc.problem ? `<div class="meta problem">${esc(doc.problem)}</div>` : doc.ran ? `<div class="meta">IDN's network checks: ${doc.problems} problem${doc.problems === 1 ? "" : "s"}, ${doc.warnings} worth checking, in ${(doc.durationMs / 1000).toFixed(1)} s.</div>` : ""}</div></div>
     <div class="row"><button class="btn primary" data-act="diag-copy">Copy report</button><button class="btn" data-act="diag-run" ${diag.running ? "disabled" : ""}>${diag.running ? "Checking…" : "Check again"}</button>
       <span class="grow"></span>${diag.copied ? `<span class="copied">Copied: paste it into your message to support.</span>` : ""}</div>
     ${diag.error ? `<div class="err">${esc(diag.error)}</div>` : ""}
-    <div class="label">Network (IDN doctor)</div>${sections || `<div class="empty">${esc(doc.problem ?? "No results.")}</div>`}
+    <div class="label">Network (IDN's checks)</div>${sections || `<div class="empty">${esc(doc.problem ?? "No results.")}</div>`}
     <div class="label">This machine</div>
     <div class="card kv">${d.launcher.map(([k, v, bad]) => `<span class="k">${esc(k)}</span><span class="v ${bad ? "problem" : ""}">${esc(v)}</span>`).join("")}</div>
-    ${doc.output ? `<details><summary>IDN doctor's own words</summary><pre>${esc(doc.output)}</pre></details>` : ""}
+    ${doc.ran ? `<details><summary>What IDN found out about this machine</summary><pre>${esc(JSON.stringify(doc.facts, null, 2))}</pre></details>` : ""}
   </main></div>`;
 }
 

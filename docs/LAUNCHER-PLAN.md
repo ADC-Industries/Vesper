@@ -208,6 +208,32 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   removed whenever the display role isn't wanted, so a run that stopped partway is set right when
   the roles change back. A failed `idn-node join` never shows its code (`join ******`). The
   window shows the steps.
+
+  **Since 0.2.0 (lane D4)** the display box role sets up **Vesper Mosaic Display** on every
+  Linux machine except a display box an earlier Launcher set up with the IDN Node an earlier
+  release installed (that one keeps the steps above until it is migrated,
+  `docs/MOSAIC-DISPLAY-PLAN.md` §7; a leftover `idn-node` alone, as the 0.1.x Launcher's
+  `Recommends` left on most machines, doesn't count): the server stopped and disabled;
+  `mosaicInstall` (the newest `vesper-mosaic-display` for the machine's platform in the site's
+  channel, else on GitHub, installed as "Add app" installs a product: verified, health-checked
+  on `http://127.0.0.1:5558/api/v1/box`, rolled back on a failed check; the package doesn't start
+  its service, so the Launcher enables and starts it after every install while the role has it);
+  `mosaicOn` (a drop-in `/etc/systemd/system/vesper-mosaic-display.service.d/vesper-launcher.conf`
+  hands the service the Launcher's machine ID as `VESPER_MACHINE_ID`, since the Launcher's state
+  folder isn't readable by the service's user; then `systemctl enable --now`); `mosaicJoin` (a
+  code from `POST /api/v1/updates/launchers/{machineId}/join-code`, named `idn-join` before 0.2.0
+  and still asked there once when the new path answers 401, 404 or 405 (an older server refuses
+  a path it doesn't let Launcher keys reach with 401), handed over with `vesper-mosaic-display --idn-node
+  client-only join CODE --site HOST`, HOST being the Launcher's own site server (bug run 10:
+  never left to the box's old address or a site search), tried again while the service's Node
+  starts but not when the box says it is another IDN Node's client (its `GET state` warning:
+  the step says to remove that Node); done once the box's
+  `GET box` reports a fingerprint, else a clear error after `mosaicJoinWaitSecs`, 90 s; a box
+  already in a site is left alone). Started before the join, so the join never hosts a Node as
+  root in the service's state folder. A service already running when the machine ID's drop-in
+  is written or changed is restarted, so it reports the Launcher's machine ID (bug run 10). Undone with `mosaicOff`: the service stopped and disabled,
+  the package and the box's site membership kept. Windows has no Vesper Mosaic Display yet: the
+  role says "Windows display boxes come in a later release" and changes nothing (lane D11).
 - **Updates managed by Vesper** (lane I, owner decision (a) 2026-11-26; IDN Beta14). Vesper
   owns IDN Node updates where its Node is installed: the IDN Node is updated with Vesper's
   packages through Vesper's update channel, never by the site's Site Manager. Linux (bug run 7,
@@ -240,10 +266,13 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   the same step the display box role runs. The parsing and the decision are pure functions with
   unit tests (`idn_node.rs`); the Windows reading is cross-clippied only, not run on a real PC.
 - **Diagnostics** (`GET /launcher/v1/diagnostics`, the window's footer and the tray's
-  "Diagnostics"): the bundled `idn doctor --seconds 3` parsed into its sections (each with a
-  sentence on what it checks) and marks, a headline in plain words, the Launcher's and the
+  "Diagnostics"): IDN's network checks from its doctor library (IDN Beta24; formerly the bundled
+  `idn doctor` parsed), each group with a sentence on what it checks, problems first with IDN's
+  explanation and fix, a headline in plain words, the Launcher's and the
   products' status, the role run, the site and the disk, and "Copy report" (keys, tokens,
-  passphrases and long key-like strings redacted).
+  passphrases and long key-like strings redacted). A Node the server or Vesper Mosaic Display
+  should host but couldn't start (as their loopback `GET site` / `GET state` say) is a failed
+  check with their reasons, not "not used by this machine" (bug run 10).
 - **Self-update.** The Launcher is a product of its own (`"self": true`, health
   `GET /launcher/v1/version`). Its update goes through a helper (`selfupdate.rs`): a copy of the
   running Launcher started outside its service (Linux: `systemd-run`; Windows: the one-time task
@@ -283,8 +312,10 @@ package is refused and removed.
   default (failures back off from 5 minutes, at most to the interval), for each product and
   platform the site has (its Launchers' reports, the server itself, what "Add app" asked for):
   the newest release in the channel the channel doesn't have yet comes in as if an admin
-  uploaded it, with "from GitHub" as its source; the two newest per product and platform are
-  kept. Oriel's Site ▸ Updates shows the last check, the error, the next check, what came in,
+  uploaded it, with "from GitHub" as its source; per product and platform, the one brought in
+  last, the newest one older than it and any newer ones (betas, after going back to stable) are
+  kept. The release list is read page by page (up to 1,000 releases); a release without a
+  usable `manifest.json` is skipped. A check under way stops when the server stops. Oriel's Site ▸ Updates shows the last check, the error, the next check, what came in,
   and the settings (on/off, stable/beta, how often, the repository; admins). Installing stays an
   admin's action (or the install window), with the Launcher's rules and rollback. Errors are
   logged once per kind, not at every try.
@@ -298,8 +329,12 @@ package is refused and removed.
   signature is never fetched elsewhere. Configuration: `"github": {"enabled", "repository",
   "channel", "intervalHours", "api", "directAfterSecs"}` in `launcher.json` (all optional).
 - **"Add app".** The catalogue (`GET /api/v1/updates/catalogue`, the Launcher's `GET
-  /launcher/v1/catalogue`): per product the newest stable version, a newer beta, the platforms,
-  and where it comes from (the site's channel, GitHub). A machine is offered only what it can
+  /launcher/v1/catalogue`): per product and platform the newest stable version with a package
+  for that platform, a newer beta, and where it comes from (the site's channel, GitHub); for a
+  machine, its platform's entries, so a version is only offered where it has a package
+  (without a machine, the server lists one entry per product for every platform). A version
+  in the channel is shown and queued as its package is signed (`0.3.8~beta23` for the tag's
+  `0.3.8-beta23`: one rule, `package::same_version`). A machine is offered only what it can
   run and doesn't have: a package for its platform, not the Launcher or its tray (they come with
   the Launcher), no Vesper server on a display box, and what the Launcher knows how to install
   there (`github::template`: the server as `.deb` or NSIS, the bundled IDN Node and Oriel as
@@ -309,8 +344,11 @@ package is refused and removed.
   downloads (the church server if it has the package, else GitHub), verifies, installs, and
   manages the product from then on (`added-products.json` in its state folder; a product whose
   first install failed is forgotten again). In Oriel: "Add app to <machine>…" queues an
-  `install` action for the machine's Launcher; a version only GitHub has is brought into the
-  channel at once.
+  `install` action for the machine's Launcher (refused for a Launcher older than 0.1.1, which
+  can't read it; one per product, a newer request replacing the older); a version only GitHub
+  has is brought into the channel at once, and the install is given to the Launcher once the
+  package is there (after 30 minutes at most, when the Launcher tries GitHub itself). A second
+  install of a product already added is nothing to do, not a failed update.
 
 Packages are installed with apt (`apt-get install ./<pkg>.deb`, non-interactive, never removing
 a package), so adding the Vesper server to a machine without FFmpeg's libraries brings them from

@@ -176,6 +176,25 @@ pub struct LauncherReport {
     pub failed_installs: Vec<FailedInstall>,
     /// Health numbers.
     pub health: MachineHealth,
+    /// Vesper Mosaic Display on this machine, as it answers on loopback (`GET box`; absent:
+    /// not installed, or not answering): the site's server reaches the box with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mosaic_display: Option<LauncherMosaicDisplay>,
+}
+
+/// Vesper Mosaic Display on a Launcher's machine (`LauncherReport.mosaicDisplay`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherMosaicDisplay {
+    /// The box's fingerprint in the site (its embedded Node's; absent: not enrolled yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fingerprint: Option<String>,
+    /// Its HTTPS port on the network (`mosaic_box::HTTPS_PORT` by default).
+    pub port: u16,
+    /// Its version.
+    pub version: String,
 }
 
 /// An "Add app" install that failed on a machine, with the Launcher's reason.
@@ -229,9 +248,10 @@ pub struct LauncherActions {
     pub actions: Vec<LauncherAction>,
 }
 
-/// An IDN join code minted for a Launcher's machine (`POST
-/// /api/v1/updates/launchers/{machineId}/idn-join`): a display box's IDN Node joins the site
-/// with it (`idn-node join CODE`), without a second code for anyone to type.
+/// A join code minted for a Launcher's machine (`POST
+/// /api/v1/updates/launchers/{machineId}/join-code`, `…/idn-join` before 0.2.0): a display
+/// box's IDN Node joins the site with it (`vesper-mosaic-display join CODE`), without a second
+/// code for anyone to type.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherJoinCode {

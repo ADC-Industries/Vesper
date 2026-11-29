@@ -9,6 +9,7 @@
   import { createLive, LIVE_KEY } from "../live";
   import { isTauri } from "../tauri";
   import { keyAction } from "./keyboard";
+  import { editTargets } from "./editTargets.svelte";
   import Header from "./Header.svelte";
   import Banners from "./Banners.svelte";
   import Toasts from "./Toasts.svelte";
@@ -18,6 +19,9 @@
   import DiagnosticsPanel from "../components/DiagnosticsPanel.svelte";
   import AboutDialog from "../components/AboutDialog.svelte";
   import SlidesImportDialog from "../components/SlidesImportDialog.svelte";
+  import PackageDialog from "../components/PackageDialog.svelte";
+  import VersionHistoryDialog from "../components/VersionHistoryDialog.svelte";
+  import ExportDialog from "../components/ExportDialog.svelte";
   import UnlockDialog from "../pages/site/UnlockDialog.svelte";
   import { sitePage } from "../state/site.svelte";
   import ContextMenu from "../components/ContextMenu.svelte";
@@ -54,11 +58,19 @@
 
   onMount(() => {
     songSelectWatch.start();
-    return shell.initRouting();
+    const stopEdit = editTargets.install();
+    const stopRouting = shell.initRouting();
+    return () => {
+      stopEdit();
+      stopRouting?.();
+    };
   });
 
   function onKeydown(e: KeyboardEvent) {
     if (shell.menuOpen) return;
+    // Cut / Copy / Paste / Duplicate / Delete / Select All on the focused view (the Edit menu's
+    // dispatcher; a text field keeps these keys).
+    if (!shell.dialogOpen && editTargets.key(e)) return;
     const action = keyAction(e, {
       dialogOpen: shell.dialogOpen,
       editing: shell.route === "edit" || shell.pageEditing,
@@ -133,6 +145,9 @@
   {/if}
   {#if shell.showAbout}<AboutDialog />{/if}
   {#if shell.showSlidesImport}<SlidesImportDialog />{/if}
+  {#if shell.showPackages}<PackageDialog />{/if}
+  {#if shell.showVersions}<VersionHistoryDialog />{/if}
+  {#if shell.exportDialog}{#key shell.exportDialog}<ExportDialog kind={shell.exportDialog} />{/key}{/if}
   {#if sitePage.ask}<UnlockDialog ask={sitePage.ask} />{/if}
   {#if shell.messageEditor}{#key shell.messageEditor}<MessageDialog />{/key}{/if}
   {#if shell.chordPro}{#key shell.chordPro}<ChordProDialog />{/key}{/if}

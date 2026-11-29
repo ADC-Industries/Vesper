@@ -128,7 +128,12 @@ Every 5 s (`--sample-secs`) a row of `soak.csv`:
 - **Operators:** heartbeat (`ping`/`pong`) and command round trips, refusals.
 - **The output, end to end:** the probe receives the first audience output like any receiver on
   the network: frames, gaps in its timecodes, and while the sync clip plays every beep paired
-  with its flash (audio − video timecode; one row per play in `av.csv`).
+  with its flash (audio − video timecode; one row per play in `av.csv`). **Each timecode gap**
+  is also a row of `gaps.csv`, written when it happens (so a run that dies keeps them): soak
+  seconds and UTC time (to find it in the server's log), frames missing and their length in ms,
+  the receiver (the output's source name), the timecodes on either side, the scenario's phase
+  and whether the sync clip was playing. A burst shows as one row with many frames, scattered
+  single frames as many rows; the harness prints each as it comes and the total at the end.
 
 ## Pass/fail (`summary.txt`)
 
@@ -321,6 +326,8 @@ few runs are in.
     or dropped frame then and logged nothing; the GPU run had none. Not attributable from these
     numbers (the probe's receiver in the harness, or the network path at start); the harness
     logs only a total, so it should log each gap's time and length to tell a burst from many.
+    **Done (2026-11-28):** `gaps.csv` (above) has each gap's time, length, receiver and phase;
+    unit tested with synthetic timecodes, not yet used in a run.
 
 ## Not covered yet
 

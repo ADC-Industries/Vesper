@@ -1,8 +1,9 @@
 //! Vesper's releases on GitHub (`docs/PACKAGING.md`, "Releases").
 //!
 //! One repository, one release line per product told apart by the tag's prefix
-//! (`server-v0.2.0`, `oriel-v0.2.0`, `launcher-v0.2.0`, `idn-node-v0.3.8-beta18`); a GitHub
-//! pre-release is a beta. Each release has its packages, a minisign signature beside each
+//! (`server-v0.2.0`, `oriel-v0.2.0`, `launcher-v0.2.0`, `mosaic-display-v0.1.0`); a GitHub
+//! pre-release is a beta. The `idn-node-v…` line of earlier releases is retired ([`RETIRED`]): the server hosts the
+//! machine's IDN Node since 0.2.0. Each release has its packages, a minisign signature beside each
 //! (`<file>.minisig`) and `manifest.json` (per asset its signed product and platform), made by
 //! `scripts/release.sh`.
 //!
@@ -26,6 +27,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The repository releases come from unless configured otherwise.
@@ -38,8 +40,10 @@ pub const MAX_PACKAGE: u64 = 2 << 30;
 pub const MAX_SIGNATURE: u64 = 4096;
 /// The largest manifest.
 const MAX_MANIFEST: u64 = 256 << 10;
-/// The largest release list.
+/// The largest page of the release list.
 const MAX_LISTING: u64 = 16 << 20;
+/// The most pages of 100 releases listed (all lines share one repository).
+pub const MAX_PAGES: usize = 10;
 /// How long a rate limit without a reset time is waited out.
 const RATE_LIMIT_WAIT: Duration = Duration::from_secs(3600);
 /// The manifest's file name in a release.
@@ -65,14 +69,26 @@ pub const LINES: &[Line] = &[
         products: &["vesper-launcher", "vesper-launcher-tray"],
     },
     Line {
-        prefix: "idn-node",
-        products: &["vesper-idn-node"],
-    },
-    Line {
         prefix: "oriel",
         products: &["vesper-oriel"],
     },
+    Line {
+        prefix: "mosaic-display",
+        products: &["vesper-mosaic-display"],
+    },
 ];
+
+/// Products no longer released or offered: their packages still in a site's update channel are
+/// listed (as retired, [`product_name`]) but never offered to add ([`merge_channel`]), and no
+/// line brings newer ones from GitHub. `vesper-idn-node`: the IDN Node the Launcher bundled
+/// before 0.2.0 (the server hosts the machine's Node since; boxes that have the package keep it
+/// until they are migrated).
+pub const RETIRED: &[&str] = &["vesper-idn-node"];
+
+/// Whether `product` is [`RETIRED`].
+pub fn retired(product: &str) -> bool {
+    RETIRED.contains(&product)
+}
 
 /// The release line carrying `product`.
 pub fn line_of(product: &str) -> Option<&'static Line> {
@@ -85,8 +101,9 @@ pub fn product_name(product: &str) -> String {
         "vesper" => "Vesper".into(),
         "vesper-launcher" => "Vesper Launcher".into(),
         "vesper-launcher-tray" => "Vesper Launcher tray".into(),
-        "vesper-idn-node" => "IDN Node (bundled)".into(),
+        "vesper-idn-node" => "IDN Node (retired)".into(),
         "vesper-oriel" => "Vesper Oriel".into(),
+        "vesper-mosaic-display" => "Vesper Mosaic Display".into(),
         p => p.to_string(),
     }
 }
@@ -100,11 +117,11 @@ pub fn parse_tag(tag: &str) -> Option<(&'static Line, String)> {
     })
 }
 
-/// Whether a signed version is a release's (`0.3.8~beta18` is `idn-node-v0.3.8-beta18`'s: a tag
+/// Whether a signed version is a release's (`0.3.0~beta1` is `server-v0.3.0-beta1`'s: a tag
 /// can't hold `~`).
+/// [`package::same_version`].
 pub fn same_version(signed: &str, release: &str) -> bool {
-    let n = |v: &str| v.to_ascii_lowercase().replace('~', "-");
-    n(signed) == n(release)
+    package::same_version(signed, release)
 }
 
 /// A release's asset.
@@ -265,6 +282,8 @@ pub struct GitHub {
     manifests: Mutex<HashMap<String, Manifest>>,
     /// No request before then (a rate limit), seconds since the epoch.
     blocked_until: Mutex<u64>,
+    /// [`GitHub::cancel`] was called: requests and downloads stop.
+    cancelled: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -317,6 +336,7 @@ impl GitHub {
             listing: Mutex::new(None),
             manifests: Mutex::new(HashMap::new()),
             blocked_until: Mutex::new(0),
+            cancelled: AtomicBool::new(false),
         })
     }
 
@@ -325,11 +345,26 @@ impl GitHub {
         &self.repository
     }
 
+    /// Stops what this client is doing (the program is stopping): a download under way ends
+    /// within one read (its partial file removed) and every request after fails, with
+    /// [`CheckError::Other`]. For good: make a new client to ask GitHub again.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    fn check_cancelled(&self) -> Result<(), CheckError> {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err(CheckError::Other("stopped".into()));
+        }
+        Ok(())
+    }
+
     fn get(
         &self,
         url: &str,
         etag: Option<&str>,
     ) -> Result<ureq::http::Response<ureq::Body>, CheckError> {
+        self.check_cancelled()?;
         let until = *lock(&self.blocked_until);
         if until > unix_now() {
             return Err(CheckError::RateLimited { until });
@@ -391,64 +426,81 @@ impl GitHub {
     }
 
     /// The repository's releases of Vesper's lines (drafts and other tags left out), newest
-    /// version first per line. Asks GitHub with the last list's ETag: unchanged, the list kept
-    /// is returned.
+    /// version first per line. GitHub lists 100 per page: the pages after the first are
+    /// followed (its `Link: rel="next"`, at most [`MAX_PAGES`]), so a line not released lately
+    /// isn't lost behind newer releases of the others. Asks for the first page with the last
+    /// list's ETag: unchanged, the list kept is returned.
     pub fn releases(&self) -> Result<Vec<Release>, CheckError> {
-        let url = format!(
+        let first = format!(
             "{}/repos/{}/releases?per_page=100",
             self.api, self.repository
         );
         let etag = lock(&self.listing).as_ref().map(|(e, _)| e.clone());
-        let mut r = self.get(&url, etag.as_deref())?;
-        match r.status().as_u16() {
+        let mut r = self.get(&first, etag.as_deref())?;
+        let etag = match r.status().as_u16() {
             304 => {
                 if let Some((_, l)) = lock(&self.listing).as_ref() {
                     return Ok(l.clone());
                 }
-                Err(CheckError::Other(
+                return Err(CheckError::Other(
                     "GitHub answered 304 to a first request".into(),
-                ))
+                ));
             }
-            200 => {
-                let etag = r
-                    .headers()
-                    .get("etag")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_string);
-                let body = r
-                    .body_mut()
-                    .with_config()
-                    .limit(MAX_LISTING)
-                    .read_to_string()
-                    .map_err(|e| CheckError::Offline(e.to_string()))?;
-                let raw: Vec<RawRelease> = serde_json::from_str(&body).map_err(|e| {
-                    CheckError::Other(format!("GitHub's release list can't be read: {e}"))
-                })?;
-                let mut list: Vec<Release> = raw
-                    .into_iter()
-                    .filter(|r| !r.draft)
-                    .filter_map(|r| {
-                        let (line, version) = parse_tag(&r.tag_name)?;
-                        Some(Release {
-                            tag: r.tag_name,
-                            line,
-                            version,
-                            prerelease: r.prerelease,
-                            assets: r.assets,
-                        })
-                    })
-                    .collect();
-                list.sort_by(|a, b| {
-                    a.line
-                        .prefix
-                        .cmp(b.line.prefix)
-                        .then_with(|| compare_versions(&b.version, &a.version))
-                });
-                *lock(&self.listing) = etag.map(|e| (e, list.clone()));
-                Ok(list)
+            200 => r
+                .headers()
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string),
+            _ => return Err(Self::fail(r)),
+        };
+        let mut raw: Vec<RawRelease> = Vec::new();
+        let mut pages = 0;
+        loop {
+            pages += 1;
+            let next = next_page(&r).filter(|n| n.starts_with(&format!("{}/", self.api)));
+            let body = r
+                .body_mut()
+                .with_config()
+                .limit(MAX_LISTING)
+                .read_to_string()
+                .map_err(|e| CheckError::Offline(e.to_string()))?;
+            let page: Vec<RawRelease> = serde_json::from_str(&body).map_err(|e| {
+                CheckError::Other(format!("GitHub's release list can't be read: {e}"))
+            })?;
+            let empty = page.is_empty();
+            raw.extend(page);
+            let Some(next) = next else { break };
+            if empty || pages >= MAX_PAGES {
+                break;
             }
-            _ => Err(Self::fail(r)),
+            r = self.get(&next, None)?;
+            if r.status().as_u16() != 200 {
+                return Err(Self::fail(r));
+            }
         }
+        let mut list: Vec<Release> = raw
+            .into_iter()
+            .filter(|r| !r.draft)
+            .filter_map(|r| {
+                let (line, version) = parse_tag(&r.tag_name)?;
+                Some(Release {
+                    tag: r.tag_name,
+                    line,
+                    version,
+                    prerelease: r.prerelease,
+                    assets: r.assets,
+                })
+            })
+            .collect();
+        list.sort_by(|a, b| {
+            a.line
+                .prefix
+                .cmp(b.line.prefix)
+                .then_with(|| compare_versions(&b.version, &a.version))
+        });
+        list.dedup_by(|a, b| a.tag == b.tag);
+        *lock(&self.listing) = etag.map(|e| (e, list.clone()));
+        Ok(list)
     }
 
     /// A release's manifest (kept per tag).
@@ -479,14 +531,33 @@ impl GitHub {
         Ok(m)
     }
 
-    /// `r`'s package for `product` on `platform`, with its signature (`None`: it has none).
+    /// A release's manifest, or `None` when the release has none or it can't be read (a
+    /// release made by hand, an asset removed): such a release offers nothing, and the search
+    /// goes on with older ones. Errors only when GitHub can't be asked (offline, the rate
+    /// limit, GitHub's own failure): then an older release must not be picked instead.
+    pub fn usable_manifest(&self, r: &Release) -> Result<Option<Manifest>, CheckError> {
+        match self.manifest(r) {
+            Ok(m) => Ok(Some(m)),
+            Err(e @ (CheckError::Offline(_) | CheckError::RateLimited { .. })) => Err(e),
+            Err(CheckError::Http(s, m)) if s >= 500 => Err(CheckError::Http(s, m)),
+            Err(e) => {
+                tracing::warn!("{}: skipped ({e})", r.tag);
+                Ok(None)
+            }
+        }
+    }
+
+    /// `r`'s package for `product` on `platform`, with its signature (`None`: it has none, or
+    /// the release has no usable manifest, [`GitHub::usable_manifest`]).
     pub fn candidate(
         &self,
         r: &Release,
         product: &str,
         platform: &str,
     ) -> Result<Option<Candidate>, CheckError> {
-        let m = self.manifest(r)?;
+        let Some(m) = self.usable_manifest(r)? else {
+            return Ok(None);
+        };
         Ok(m.assets
             .iter()
             .filter(|a| a.product == product && a.platform == platform)
@@ -566,6 +637,7 @@ impl GitHub {
         let mut buf = vec![0u8; 256 * 1024];
         let mut total = 0u64;
         loop {
+            self.check_cancelled()?;
             let n = reader
                 .read(&mut buf)
                 .map_err(|e| CheckError::Offline(e.to_string()))?;
@@ -646,6 +718,23 @@ impl GitHub {
     }
 }
 
+/// The next page's URL from a response's `Link` header (`<url>; rel="next"`).
+fn next_page(r: &ureq::http::Response<ureq::Body>) -> Option<String> {
+    let link = r.headers().get("link")?.to_str().ok()?;
+    link.split(',').find_map(|part| {
+        let (url, params) = part.trim().split_once(';')?;
+        params
+            .split(';')
+            .any(|p| p.trim().eq_ignore_ascii_case("rel=\"next\""))
+            .then(|| {
+                url.trim()
+                    .trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .to_string()
+            })
+    })
+}
+
 /// The trusted comment must name what was asked for.
 fn check_meta(v: &Verified, c: &Candidate) -> Result<(), CheckError> {
     let m = &v.meta;
@@ -658,52 +747,71 @@ fn check_meta(v: &Verified, c: &Candidate) -> Result<(), CheckError> {
     Ok(())
 }
 
-/// The products the releases offer: per product, the newest stable version, the newest beta
-/// when newer, and the platforms of the newest release (from its manifest).
+/// The newest releases of a line looked at for the catalogue (their manifests are kept, so a
+/// check after the first asks for new releases' only).
+pub const CATALOGUE_DEPTH: usize = 10;
+
+/// The products the releases offer, one entry per product and platform (`platforms` holds
+/// that one platform): the newest stable release with a package for that platform, and the
+/// newest beta with one when newer. A version is only ever offered for a platform it has a
+/// package for. Filter the entries by a machine's platform to offer it what it can install;
+/// [`combine`] them for every platform.
+/// The [`CATALOGUE_DEPTH`] newest releases of each line are looked at.
 pub fn catalogue(gh: &GitHub, releases: &[Release]) -> Result<Vec<CatalogueProduct>, CheckError> {
-    let mut out: BTreeMap<String, CatalogueProduct> = BTreeMap::new();
+    // (product, platform) → (stable, beta): the newest of each, as (version, its release).
+    let mut found: BTreeMap<(String, String), (Option<String>, Option<String>)> = BTreeMap::new();
     for line in LINES {
         let mut rs: Vec<&Release> = releases.iter().filter(|r| r.line == line).collect();
         rs.sort_by(|a, b| compare_versions(&b.version, &a.version));
-        let stable = rs.iter().find(|r| !r.prerelease);
-        let beta = rs
-            .iter()
-            .find(|r| r.prerelease)
-            .filter(|b| stable.is_none_or(|s| compare_versions(&b.version, &s.version).is_gt()));
-        for product in line.products {
-            let mut platforms = Vec::new();
-            for r in [stable, beta].into_iter().flatten() {
-                for a in gh.manifest(r)?.assets {
-                    if a.product == *product && !platforms.contains(&a.platform) {
-                        platforms.push(a.platform);
-                    }
+        for r in rs.into_iter().take(CATALOGUE_DEPTH) {
+            let Some(m) = gh.usable_manifest(r)? else {
+                continue;
+            };
+            for a in m.assets {
+                if !line.products.contains(&a.product.as_str()) || !package::valid_word(&a.platform)
+                {
+                    continue;
+                }
+                let e = found.entry((a.product, a.platform)).or_default();
+                // Newest first: the first seen of each kind is the newest.
+                let slot = if r.prerelease { &mut e.1 } else { &mut e.0 };
+                if slot.is_none() {
+                    *slot = Some(r.version.clone());
                 }
             }
-            if platforms.is_empty() {
-                continue;
-            }
-            platforms.sort();
-            out.insert(
-                product.to_string(),
-                CatalogueProduct {
-                    product: product.to_string(),
-                    name: product_name(product),
-                    stable: stable.map(|r| r.version.clone()),
-                    beta: beta.map(|r| r.version.clone()),
-                    platforms,
-                    sources: vec!["github".into()],
-                },
-            );
         }
     }
-    Ok(out.into_values().collect())
+    Ok(found
+        .into_iter()
+        .map(|((product, platform), (stable, beta))| {
+            let beta = beta.filter(|b| {
+                stable
+                    .as_deref()
+                    .is_none_or(|s| compare_versions(b, s).is_gt())
+            });
+            CatalogueProduct {
+                name: product_name(&product),
+                product,
+                stable,
+                beta,
+                platforms: vec![platform],
+                sources: vec!["github".into()],
+            }
+        })
+        .collect())
 }
 
-/// Adds the site's update channel's packages to a catalogue: per product the newest version
-/// there (as stable) and its platforms; a product in both shows both sources.
+/// Adds the site's update channel's packages to a [`catalogue`] (one entry per product and
+/// platform): per product and platform the newest version there (as stable; the channel's
+/// spelling when it is GitHub's version, `0.3.8~beta23`); one in both shows both sources.
+/// [`RETIRED`] products are left out: nothing offers them to add.
 pub fn merge_channel(cat: &mut Vec<CatalogueProduct>, packages: &[UpdatePackage]) {
-    for p in packages {
-        let i = match cat.iter().position(|c| c.product == p.product) {
+    cat.retain(|c| !retired(&c.product));
+    for p in packages.iter().filter(|p| !retired(&p.product)) {
+        let i = match cat
+            .iter()
+            .position(|c| c.product == p.product && c.platforms == [p.platform.clone()])
+        {
             Some(i) => i,
             None => {
                 cat.push(CatalogueProduct {
@@ -711,23 +819,21 @@ pub fn merge_channel(cat: &mut Vec<CatalogueProduct>, packages: &[UpdatePackage]
                     name: product_name(&p.product),
                     stable: None,
                     beta: None,
-                    platforms: Vec::new(),
+                    platforms: vec![p.platform.clone()],
                     sources: Vec::new(),
                 });
                 cat.len() - 1
             }
         };
         let c = &mut cat[i];
-        if !c.platforms.contains(&p.platform) {
-            c.platforms.push(p.platform.clone());
-            c.platforms.sort();
-        }
         if !c.sources.iter().any(|s| s == "channel") {
             c.sources.insert(0, "channel".into());
         }
+        // The channel's spelling when the same (`0.3.8~beta23`, not the tag's): what is
+        // queued from the catalogue then names the package as it is signed.
         if c.stable
             .as_deref()
-            .is_none_or(|v| compare_versions(&p.version, v).is_gt())
+            .is_none_or(|v| compare_versions(&p.version, v).is_gt() || same_version(&p.version, v))
         {
             c.stable = Some(p.version.clone());
         }
@@ -739,7 +845,72 @@ pub fn merge_channel(cat: &mut Vec<CatalogueProduct>, packages: &[UpdatePackage]
             c.beta = None;
         }
     }
-    cat.sort_by_key(|c| c.name.to_lowercase());
+    cat.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.platforms.cmp(&b.platforms))
+    });
+}
+
+/// A catalogue of entries per platform ([`catalogue`], [`merge_channel`]) as one entry per
+/// product, for every platform: its platforms, the newest stable of any, the newest beta when
+/// newer, and every source. Not for choosing what to install on a machine (the versions may be
+/// another platform's): filter the per-platform entries for its platform then.
+pub fn combine(cat: &[CatalogueProduct]) -> Vec<CatalogueProduct> {
+    let mut out: Vec<CatalogueProduct> = Vec::new();
+    for e in cat {
+        let i = match out.iter().position(|c| c.product == e.product) {
+            Some(i) => i,
+            None => {
+                out.push(CatalogueProduct {
+                    product: e.product.clone(),
+                    name: e.name.clone(),
+                    stable: None,
+                    beta: None,
+                    platforms: Vec::new(),
+                    sources: Vec::new(),
+                });
+                out.len() - 1
+            }
+        };
+        let c = &mut out[i];
+        for p in &e.platforms {
+            if !c.platforms.contains(p) {
+                c.platforms.push(p.clone());
+            }
+        }
+        for s in &e.sources {
+            if !c.sources.contains(s) {
+                c.sources.push(s.clone());
+            }
+        }
+        let newer = |have: &Option<String>, v: &Option<String>| match (have, v) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(h), Some(v)) => compare_versions(v, h).is_gt(),
+        };
+        if newer(&c.stable, &e.stable) {
+            c.stable = e.stable.clone();
+        }
+        if newer(&c.beta, &e.beta) {
+            c.beta = e.beta.clone();
+        }
+    }
+    for c in &mut out {
+        c.platforms.sort();
+        // "channel" first, as the per-platform entries have it.
+        c.sources.sort_by_key(|s| s != "channel");
+        if c.beta
+            .as_deref()
+            .zip(c.stable.as_deref())
+            .is_some_and(|(b, s)| !compare_versions(b, s).is_gt())
+        {
+            c.beta = None;
+        }
+    }
+    out.sort_by_key(|c| c.name.to_lowercase());
+    out
 }
 
 /// When the next check is due: `interval` after the last attempt, sooner after a failure (5
@@ -795,8 +966,25 @@ mod tests {
     fn tags_name_their_line_and_version() {
         let (l, v) = parse_tag("server-v0.2.0").unwrap();
         assert_eq!((l.prefix, v.as_str()), ("server", "0.2.0"));
-        let (l, v) = parse_tag("idn-node-v0.3.8-beta18").unwrap();
-        assert_eq!((l.prefix, v.as_str()), ("idn-node", "0.3.8-beta18"));
+        let (l, v) = parse_tag("oriel-v0.3.8-beta18").unwrap();
+        assert_eq!((l.prefix, v.as_str()), ("oriel", "0.3.8-beta18"));
+        let (l, v) = parse_tag("mosaic-display-v0.1.0").unwrap();
+        assert_eq!((l.prefix, v.as_str()), ("mosaic-display", "0.1.0"));
+        assert_eq!(l.products, ["vesper-mosaic-display"]);
+        assert_eq!(
+            line_of("vesper-mosaic-display").map(|l| l.prefix),
+            Some("mosaic-display")
+        );
+        assert_eq!(
+            product_name("vesper-mosaic-display"),
+            "Vesper Mosaic Display"
+        );
+        assert!(parse_tag("mosaic-v0.1.0").is_none());
+        // The IDN Node's line is retired: its tags are no release of Vesper's any more.
+        assert!(parse_tag("idn-node-v0.3.8-beta18").is_none());
+        assert!(line_of("vesper-idn-node").is_none());
+        assert!(retired("vesper-idn-node") && !retired("vesper"));
+        assert_eq!(product_name("vesper-idn-node"), "IDN Node (retired)");
         assert!(parse_tag("v0.2.0").is_none());
         assert!(parse_tag("server-0.2.0").is_none());
         assert!(parse_tag("server-vnext").is_none());
@@ -850,28 +1038,66 @@ mod tests {
             uploaded_at: String::new(),
             source: None,
         };
-        let mut cat = vec![CatalogueProduct {
-            product: "vesper".into(),
-            name: "Vesper".into(),
-            stable: Some("0.2.0".into()),
-            beta: Some("0.3.0-beta1".into()),
-            platforms: vec!["linux-x86_64".into()],
-            sources: vec!["github".into()],
-        }];
+        let entry = |product: &str, stable: Option<&str>, beta: Option<&str>, platform: &str| {
+            CatalogueProduct {
+                product: product.into(),
+                name: product_name(product),
+                stable: stable.map(Into::into),
+                beta: beta.map(Into::into),
+                platforms: vec![platform.into()],
+                sources: vec!["github".into()],
+            }
+        };
+        let mut cat = vec![
+            entry("vesper", Some("0.2.0"), Some("0.3.0-beta1"), "linux-x86_64"),
+            entry("vesper", Some("0.2.0"), None, "windows-x86_64"),
+            entry("vesper-oriel", None, Some("0.3.8-beta23"), "windows-x86_64"),
+            // (A catalogue made before the Node's line was retired.)
+            entry(
+                "vesper-idn-node",
+                Some("0.3.8-beta23"),
+                None,
+                "linux-x86_64",
+            ),
+        ];
         merge_channel(
             &mut cat,
             &[
-                pkg("vesper", "0.3.0", "windows-x86_64"),
+                pkg("vesper", "0.4.0", "windows-x86_64"),
                 pkg("vesper-oriel", "0.1.0", "linux-x86_64"),
+                pkg("vesper-oriel", "0.3.8~beta23", "windows-x86_64"),
+                pkg("vesper-idn-node", "0.3.8~beta23", "linux-x86_64"),
             ],
         );
-        assert_eq!(cat.len(), 2);
-        assert_eq!(cat[0].product, "vesper");
-        assert_eq!(cat[0].stable.as_deref(), Some("0.3.0"));
-        assert_eq!(cat[0].beta, None, "the beta is older than the channel's");
-        assert_eq!(cat[0].platforms, ["linux-x86_64", "windows-x86_64"]);
-        assert_eq!(cat[0].sources, ["channel", "github"]);
-        assert_eq!(cat[1].name, "Vesper Oriel");
-        assert_eq!(cat[1].sources, ["channel"]);
+        let find = |product: &str, platform: &str| {
+            cat.iter()
+                .find(|c| c.product == product && c.platforms == [platform])
+                .unwrap()
+        };
+        // Per platform: Windows has the channel's 0.4.0, Linux keeps GitHub's versions.
+        let w = find("vesper", "windows-x86_64");
+        assert_eq!(w.stable.as_deref(), Some("0.4.0"));
+        assert_eq!(w.sources, ["channel", "github"]);
+        let l = find("vesper", "linux-x86_64");
+        assert_eq!(l.stable.as_deref(), Some("0.2.0"));
+        assert_eq!(l.beta.as_deref(), Some("0.3.0-beta1"));
+        assert_eq!(l.sources, ["github"]);
+        // The channel's spelling of GitHub's version (R8 X1-3).
+        let n = find("vesper-oriel", "windows-x86_64");
+        assert_eq!(n.stable.as_deref(), Some("0.3.8~beta23"));
+        assert_eq!(n.beta, None);
+        assert_eq!(find("vesper-oriel", "linux-x86_64").sources, ["channel"]);
+        // The retired IDN Node isn't offered, though the channel still has its package.
+        assert!(!cat.iter().any(|c| c.product == "vesper-idn-node"));
+
+        // Every platform in one entry per product.
+        let all = combine(&cat);
+        let ids: Vec<&str> = all.iter().map(|c| c.product.as_str()).collect();
+        assert_eq!(ids, ["vesper", "vesper-oriel"]);
+        let v = &all[0];
+        assert_eq!(v.stable.as_deref(), Some("0.4.0"));
+        assert_eq!(v.beta, None, "older than the newest stable");
+        assert_eq!(v.platforms, ["linux-x86_64", "windows-x86_64"]);
+        assert_eq!(v.sources, ["channel", "github"]);
     }
 }

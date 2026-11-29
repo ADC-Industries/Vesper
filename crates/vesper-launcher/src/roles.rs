@@ -4,7 +4,8 @@
 //! | Role | Made true | Undone |
 //! |---|---|---|
 //! | presentation server | the Vesper server's service enabled and started (`vesper.service`, or `vesper-display.service` when that one is enabled; Windows: the "Vesper" task) | disabled and stopped |
-//! | display box (Mosaic) | no Vesper server (disabled and stopped); the bundled IDN Node installed as the system's service (`idn-node install`); joined to the site with a code the site's server makes for this machine ([`crate::channel::Channel::idn_join_code`], so nobody types a second code); its display service switched on (`apps-display=on` and `apps-display-boot=on` on Linux: from boot, headless; `apps-display=on` on Windows, which needs a signed-in session) | the display service off; the Node's service removed when the Launcher installed it (`idn-node uninstall` keeps its state) |
+//! | display box (Mosaic) | no Vesper server (disabled and stopped); Vesper Mosaic Display installed (the "Add app" machinery: the site's channel, else GitHub), its service told the Launcher's machine ID (a systemd drop-in) and enabled and started, then joined to the site with a code the site's server makes for this machine ([`crate::channel::Channel::join_code`], so nobody types a second code; `vesper-mosaic-display --idn-node client-only join CODE`, which hands it to the Node the service hosts) | its service stopped and disabled (the package stays installed, with the box's site membership) |
+//! | display box, IDN Node from an earlier release | no Vesper server; that Node installed as the system's service (`idn-node install`); joined with the site's code; its display service switched on (`apps-display=on` and `apps-display-boot=on` on Linux: from boot, headless; `apps-display=on` on Windows, which needs a signed-in session) | the display service off; the Node's service removed when the Launcher installed it (`idn-node uninstall` keeps its state) |
 //!
 //! Only roles chosen in the wizard (or with `PUT /launcher/v1/setup`) are acted on, never the
 //! configuration file's default, so an admin's own service setup isn't touched until someone
@@ -13,6 +14,13 @@
 //! soon as the machine joins the site. A role whose undo has begun leaves `applied` at once, and
 //! a Node service the Launcher installed is removed whenever the display role isn't wanted, so a
 //! run that stopped partway never leaves the machine half set up when the roles change back.
+//!
+//! Since 0.2.0 no IDN Node is installed with the Launcher (the server and Vesper Mosaic Display
+//! host the machine's Node; `docs/MOSAIC-DISPLAY-PLAN.md` §6a, §7): a display box an earlier
+//! Launcher set up with the Node an earlier release installed (`idn-node` in
+//! [`crate::config::SystemConfig::idn_dir`]) keeps the old steps until it is migrated; every
+//! other display box gets Vesper Mosaic Display ([`display_way`]). Windows has no Vesper Mosaic Display yet: the role says so
+//! ([`WINDOWS_LATER`]) and changes nothing.
 
 use crate::config::InstallKind;
 use crate::launcher::{Launcher, LauncherError, lock};
@@ -26,12 +34,40 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a failed run waits before it is tried again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(60);
 
-/// How the bundled IDN Node is updated, as the diagnostics page says (H04-2 / R3-2).
-const UPDATED_BY: &str = if cfg!(windows) {
-    "it comes with the Launcher's installer: updating the Launcher from Site ▸ Updates updates it"
-} else {
-    "Site ▸ Updates: the Launcher installs newer vesper-idn-node packages"
-};
+/// How often the display box role's join looks again (the box's Node starting, the box in the
+/// site).
+const JOIN_RETRY: Duration = Duration::from_millis(500);
+
+/// Vesper Mosaic Display's product and unit.
+const MOSAIC: &str = crate::mosaic_display::PRODUCT_ID;
+const MOSAIC_UNIT: &str = crate::mosaic_display::UNIT;
+
+/// The drop-in that hands Vesper Mosaic Display's service the machine ID.
+fn mosaic_drop_in(machine_id: &str) -> String {
+    format!(
+        "# Written by the Vesper Launcher (display box role): the box reports the Launcher's\n# machine ID to the site's server.\n[Service]\nEnvironment=VESPER_MACHINE_ID={machine_id}\n"
+    )
+}
+
+/// How the bundled IDN Node is updated, as the diagnostics page says (H04-2 / R3-2): no longer,
+/// since its package was retired.
+const UPDATED_BY: &str = "no longer updated: Vesper 0.2.0 retired the separately installed IDN Node (the Vesper server hosts the machine's Node), so this box keeps the one an earlier release installed until it is migrated";
+
+/// Why the old display box steps can't go on: the IDN Node an earlier release installed is
+/// gone (Launchers from 0.2.0 on install none). The run is planned again with Vesper Mosaic
+/// Display when it is retried.
+pub const NO_NODE: &str = "the IDN Node an earlier Vesper release installed here is gone (this Launcher installs none: Vesper Mosaic Display hosts the display box's Node). The role sets up Vesper Mosaic Display instead when it is tried again";
+
+/// Why the display box role changes nothing on Windows (no IDN Node from an earlier release):
+/// Vesper Mosaic Display has no Windows package yet.
+pub const WINDOWS_LATER: &str = "Windows display boxes come in a later release: this Vesper release has Vesper Mosaic Display for Linux only (and no IDN Node from an earlier release is installed on this PC). Nothing was changed here; choose another role for this PC, or make a Linux machine the display box";
+
+/// The drop-in the display box role writes for Vesper Mosaic Display's unit (in
+/// [`crate::config::SystemConfig::systemd_dir`]).
+pub const MOSAIC_DROP_IN: &str = "vesper-mosaic-display.service.d/vesper-launcher.conf";
+
+/// Marks (in the Launcher's state folder) a `daemon-reload` still owed for [`MOSAIC_DROP_IN`].
+const MOSAIC_RELOAD_PENDING: &str = "mosaic-drop-in.reload-pending";
 
 /// The IDN Node's service is put back on the bundled `idn-node` at most this often (another
 /// product fighting over it isn't restarted every check).
@@ -51,6 +87,10 @@ pub struct RolesFile {
     /// role goes).
     #[serde(default)]
     pub node_installed: bool,
+    /// The display box role set up Vesper Mosaic Display (its service is the Launcher's to
+    /// enable, start after an install, and stop again when the role goes).
+    #[serde(default)]
+    pub mosaic: bool,
     /// The run towards these roles (`target`), with the steps done so far.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RoleRun>,
@@ -77,8 +117,9 @@ pub struct RoleRun {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleStep {
-    /// Its ID (`serverOn`, `serverOff`, `nodeInstall`, `nodeJoin`, `displayOn`, `displayOff`,
-    /// `nodeUninstall`).
+    /// Its ID (`serverOn`, `serverOff`, `mosaicInstall`, `mosaicOn`, `mosaicJoin`,
+    /// `mosaicOff`; for a box with an earlier release's IDN Node `nodeInstall`, `nodeJoin`,
+    /// `displayOn`, `displayOff`, `nodeUninstall`).
     pub id: String,
     /// What it does, for people.
     pub label: String,
@@ -116,6 +157,26 @@ pub enum Step {
     DisplayOff,
     /// `idn-node uninstall` (only when the Launcher installed it).
     NodeUninstall,
+    /// Vesper Mosaic Display installed ("Add app": the site's channel, else GitHub).
+    MosaicInstall,
+    /// Its service told the machine ID, enabled and started.
+    MosaicOn,
+    /// A join code from the site's server, handed to the box's Node; done once the box
+    /// reports a fingerprint in the site.
+    MosaicJoin,
+    /// Its service stopped and disabled (the package stays).
+    MosaicOff,
+}
+
+/// How a display box is set up on this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayWay {
+    /// Vesper Mosaic Display (since 0.2.0).
+    Mosaic,
+    /// The IDN Node an earlier release installed, kept until the box is migrated.
+    Node,
+    /// Neither (Windows, no earlier Node): the role says why and changes nothing.
+    Unavailable,
 }
 
 impl Step {
@@ -128,6 +189,10 @@ impl Step {
             Step::DisplayOn => "displayOn",
             Step::DisplayOff => "displayOff",
             Step::NodeUninstall => "nodeUninstall",
+            Step::MosaicInstall => "mosaicInstall",
+            Step::MosaicOn => "mosaicOn",
+            Step::MosaicJoin => "mosaicJoin",
+            Step::MosaicOff => "mosaicOff",
         }
     }
 
@@ -141,21 +206,41 @@ impl Step {
             Step::DisplayOn => "Switch the display service on (from boot, no desktop)",
             Step::DisplayOff => "Switch the display service off",
             Step::NodeUninstall => "Remove the IDN Node service",
+            Step::MosaicInstall => "Install Vesper Mosaic Display",
+            Step::MosaicOn => "Start Vesper Mosaic Display (from boot, no desktop)",
+            Step::MosaicJoin => "Join the display box to the site",
+            Step::MosaicOff => "Stop Vesper Mosaic Display (it stays installed)",
         }
     }
 }
 
+/// What the machine has of the display box role, for [`plan`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayState {
+    /// [`RolesFile::node_installed`].
+    pub node_installed: bool,
+    /// [`RolesFile::mosaic`].
+    pub mosaic: bool,
+    /// How the role is made true here.
+    pub way: DisplayWay,
+}
+
 /// The steps from `applied` to `target`: what goes is undone first, then what comes is made
 /// true.
-pub fn plan(applied: &[String], target: &[String], node_installed: bool) -> Vec<Step> {
+pub fn plan(applied: &[String], target: &[String], d: DisplayState) -> Vec<Step> {
     let has = |v: &[String], r: &str| v.iter().any(|x| x == r);
     let mut steps = Vec::new();
-    // A Node service the Launcher installed while the display role isn't wanted (a run towards
-    // it stopped partway, or its undo stopped partway) is undone too.
-    if (has(applied, "display") || node_installed) && !has(target, "display") {
-        steps.push(Step::DisplayOff);
-        if node_installed {
-            steps.push(Step::NodeUninstall);
+    // What the Launcher set up while the display role isn't wanted (a run towards it stopped
+    // partway, or its undo stopped partway) is undone too.
+    if !has(target, "display") {
+        if d.mosaic {
+            steps.push(Step::MosaicOff);
+        }
+        if (has(applied, "display") && !d.mosaic) || d.node_installed {
+            steps.push(Step::DisplayOff);
+            if d.node_installed {
+                steps.push(Step::NodeUninstall);
+            }
         }
     }
     if has(applied, "presentation") && !has(target, "presentation") {
@@ -165,12 +250,45 @@ pub fn plan(applied: &[String], target: &[String], node_installed: bool) -> Vec<
         steps.push(Step::ServerOn);
     }
     if has(target, "display") && !has(applied, "display") {
+        // Nothing is stopped for a role that can't be set up here (not even the Vesper server
+        // of the role it replaces): its one step says why.
+        if d.way == DisplayWay::Unavailable {
+            steps.retain(|s| *s != Step::ServerOff);
+            steps.push(Step::MosaicInstall);
+            return steps;
+        }
         if !steps.contains(&Step::ServerOff) {
             steps.push(Step::ServerOff);
         }
-        steps.extend([Step::NodeInstall, Step::NodeJoin, Step::DisplayOn]);
+        steps.extend(match d.way {
+            DisplayWay::Node => [Step::NodeInstall, Step::NodeJoin, Step::DisplayOn],
+            // Started before the join: the join is handed to the Node the service hosts (a
+            // Node hosted by a join run as root would leave root's files in its state).
+            _ => [Step::MosaicInstall, Step::MosaicOn, Step::MosaicJoin],
+        });
     }
     steps
+}
+
+/// How the display box role is made true: with the IDN Node an earlier release installed only
+/// on a box an earlier Launcher set up that way (it installed the Node's service, or applied the
+/// display role without Vesper Mosaic Display) while that `idn-node` (`node_binary`) is still
+/// here; else with Vesper Mosaic Display (Linux only, so far). On Linux a bare leftover
+/// `idn-node` (0.1.x Launchers recommended its package on every machine) doesn't count (R9
+/// X2-4); Windows has no Vesper Mosaic Display yet, so there any `idn-node` still here does.
+pub fn display_way(
+    node_binary: bool,
+    node_installed: bool,
+    node_display_applied: bool,
+    windows: bool,
+) -> DisplayWay {
+    if node_binary && (node_installed || node_display_applied || windows) {
+        DisplayWay::Node
+    } else if windows {
+        DisplayWay::Unavailable
+    } else {
+        DisplayWay::Mosaic
+    }
 }
 
 /// The roles that are acted on (the others are only recorded): sorted.
@@ -193,6 +311,23 @@ async fn run(program: &Path, args: &[&str]) -> Result<String, String> {
 /// [`run`], with `shown_args` in place of the arguments in what it says (a secret kept out of
 /// the logs, `roles.json` and the report).
 async fn run_shown(program: &Path, args: &[&str], shown_args: &str) -> Result<String, String> {
+    run_coded(program, args, shown_args)
+        .await
+        .map_err(|(_, e)| e)
+}
+
+/// `vesper-mosaic-display join`'s exit codes the Launcher waits on: the site took the code and
+/// waits for approval; no answer from the site within the command's `--wait`.
+const MOSAIC_JOIN_WAITING: i32 = 4;
+const MOSAIC_JOIN_NO_ANSWER: i32 = 6;
+
+/// As [`run_shown`], a failure with the program's exit code (`None`: it didn't start, timed
+/// out or was killed).
+async fn run_coded(
+    program: &Path,
+    args: &[&str],
+    shown_args: &str,
+) -> Result<String, (Option<i32>, String)> {
     let name = program
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -202,18 +337,24 @@ async fn run_shown(program: &Path, args: &[&str], shown_args: &str) -> Result<St
         STEP_TIMEOUT,
         tokio::process::Command::new(program)
             .args(args)
+            // Its error text is read (and shown) in English (R10 B5-2).
+            .env(crate::install::C_LOCALE.0, crate::install::C_LOCALE.1)
+            .env_remove("LANGUAGE")
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
             .output(),
     )
     .await
     .map_err(|_| {
-        format!(
-            "`{shown}` didn't finish within {} s",
-            STEP_TIMEOUT.as_secs()
+        (
+            None,
+            format!(
+                "`{shown}` didn't finish within {} s",
+                STEP_TIMEOUT.as_secs()
+            ),
         )
     })?
-    .map_err(|e| format!("`{shown}` didn't start: {e}"))?;
+    .map_err(|e| (None, format!("`{shown}` didn't start: {e}")))?;
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
     if out.status.success() {
         Ok(text(&out.stdout))
@@ -225,12 +366,43 @@ async fn run_shown(program: &Path, args: &[&str], shown_args: &str) -> Result<St
             err
         };
         let tail: Vec<&str> = err.lines().rev().take(3).collect();
-        Err(format!(
-            "`{shown}` failed ({}): {}",
-            out.status,
-            tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
+        Err((
+            out.status.code(),
+            format!(
+                "`{shown}` failed ({}): {}",
+                out.status,
+                tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
+            ),
         ))
     }
+}
+
+/// `vesper-mosaic-display join`'s arguments for `code` and the site's server `host`, and what
+/// the step shows of them (the code is a secret until it's used: never shown).
+fn mosaic_join_args(code: &str, host: &str) -> (Vec<String>, String) {
+    let args = [
+        "--idn-node",
+        "client-only",
+        "join",
+        code,
+        "--site",
+        host,
+        "--wait",
+        "10",
+    ];
+    let shown = format!("--idn-node client-only join ****** --site {host} --wait 10");
+    (args.iter().map(|a| a.to_string()).collect(), shown)
+}
+
+/// The display box role's join failed because the box's service is another IDN Node's client
+/// (`warning`: the box's own words; `e`: what the join said).
+fn another_node_error(warning: &str, e: &str) -> String {
+    format!(
+        "the box can't join the site: another IDN Node runs on this machine and the box's \
+         service uses it ({warning}). Remove that IDN Node (`idn-node uninstall`, or the package \
+         that installed it), then restart the box's service (systemctl restart \
+         vesper-mosaic-display); the role is tried again. (The join said: {e})"
+    )
 }
 
 /// The host of a server URL (`http://host:port` → `host`, IPv6 without brackets).
@@ -281,11 +453,20 @@ impl Launcher {
             return;
         };
         let target = acted(&chosen);
-        let (applied, node_installed, mut run) = {
+        let (applied, node_installed, mosaic, mut run) = {
             let f = lock(&self.roles_file);
-            (acted(&f.applied), f.node_installed, f.run.clone())
+            (acted(&f.applied), f.node_installed, f.mosaic, f.run.clone())
         };
-        let steps = plan(&applied, &target, node_installed);
+        let way = self.display_way();
+        let steps = plan(
+            &applied,
+            &target,
+            DisplayState {
+                node_installed,
+                mosaic,
+                way,
+            },
+        );
         if steps.is_empty() {
             // Nothing to do. A run that stopped partway towards other roles is over: what it
             // undid is no longer in `applied` (so going back redoes it), and it isn't retried.
@@ -305,8 +486,10 @@ impl Launcher {
         {
             return;
         }
-        // A run towards the same roles keeps the steps it finished.
-        let same = run.as_ref().is_some_and(|r| r.target == target);
+        // A run towards the same roles, the same way, keeps the steps it finished.
+        let same = run.as_ref().is_some_and(|r| {
+            r.target == target && steps.iter().all(|s| r.steps.iter().any(|x| x.id == s.id()))
+        });
         if !same {
             run = None;
         }
@@ -326,7 +509,7 @@ impl Launcher {
             at: crate::launcher::now(),
         });
         r.state = "applying".into();
-        if target.iter().any(|t| t == "display") && cfg!(windows) {
+        if target.iter().any(|t| t == "display") && cfg!(windows) && way == DisplayWay::Node {
             r.notes = vec![WINDOWS_AUTOLOGON_NOTE.into()];
         }
         self.record_run(&r);
@@ -349,6 +532,12 @@ impl Launcher {
             if matches!(r.steps[i].state.as_str(), "done" | "skipped") {
                 continue;
             }
+            // A step tried again shows as under way, not with its last failure.
+            if r.steps[i].state == "failed" {
+                r.steps[i].state = "pending".into();
+                r.steps[i].message = None;
+                self.record_run(&r);
+            }
             match self.step(*s).await {
                 Ok(note) => {
                     r.steps[i].state = if note.as_deref().is_some_and(|n| n.starts_with('-')) {
@@ -361,7 +550,7 @@ impl Launcher {
                     // A role whose undo has begun is no longer made true: a later run (back
                     // to it, or on) plans from what the machine really has.
                     let undone = match s {
-                        Step::DisplayOff | Step::NodeUninstall => Some("display"),
+                        Step::DisplayOff | Step::NodeUninstall | Step::MosaicOff => Some("display"),
                         Step::ServerOff if !target.iter().any(|t| t == "presentation") => {
                             Some("presentation")
                         }
@@ -581,19 +770,7 @@ impl Launcher {
     async fn step(self: &Arc<Self>, s: Step) -> Result<Option<String>, String> {
         let sys = self.config().system.clone();
         let node = sys.idn_program("idn-node");
-        let node_missing = || {
-            if cfg!(windows) {
-                format!(
-                    "the IDN Node isn't installed with the Launcher here ({} is missing): run the Vesper Launcher installer again",
-                    node.display()
-                )
-            } else {
-                format!(
-                    "the IDN Node isn't installed here ({} is missing): install the vesper-idn-node package",
-                    node.display()
-                )
-            }
-        };
+        let node_missing = || format!("{NO_NODE} ({} is missing)", node.display());
         match s {
             Step::ServerOn | Step::ServerOff => self.server_service(s == Step::ServerOn).await,
             Step::NodeInstall => {
@@ -615,7 +792,7 @@ impl Launcher {
                 };
                 let channel = self.channel().ok_or("no site to join")?;
                 let machine = self.machine_id().to_string();
-                let code = tokio::task::spawn_blocking(move || channel.idn_join_code(&machine))
+                let code = tokio::task::spawn_blocking(move || channel.join_code(&machine))
                     .await
                     .map_err(|e| e.to_string())?
                     .map_err(|e| format!("the site's server didn't make a join code: {e}"))?;
@@ -654,6 +831,351 @@ impl Launcher {
                 self.save_roles(&f);
                 Ok(None)
             }
+            Step::MosaicInstall => self.mosaic_install().await,
+            Step::MosaicOn => {
+                if cfg!(windows) {
+                    return Err(WINDOWS_LATER.into());
+                }
+                self.start_mosaic().await?;
+                self.hold(MOSAIC, false);
+                Ok(None)
+            }
+            Step::MosaicJoin => self.mosaic_join().await,
+            Step::MosaicOff => {
+                if cfg!(windows) || !self.mosaic_installed().await {
+                    self.set_mosaic(false);
+                    return Ok(Some("-Vesper Mosaic Display isn't installed".into()));
+                }
+                run(&sys.systemctl, &["disable", "--now", MOSAIC_UNIT]).await?;
+                self.set_mosaic(false);
+                self.hold(MOSAIC, true);
+                Ok(None)
+            }
+        }
+    }
+
+    /// How the display box role is made true here ([`display_way`]).
+    fn display_way(&self) -> DisplayWay {
+        let node = self.config().system.idn_program("idn-node").is_file();
+        let f = lock(&self.roles_file);
+        display_way(
+            node,
+            f.node_installed,
+            f.applied.iter().any(|r| r == "display") && !f.mosaic,
+            cfg!(windows),
+        )
+    }
+
+    fn set_mosaic(&self, on: bool) {
+        let mut f = lock(&self.roles_file);
+        if f.mosaic != on {
+            f.mosaic = on;
+            let f2 = f.clone();
+            drop(f);
+            self.save_roles(&f2);
+        }
+    }
+
+    /// Whether `product` is a service the roles run (Vesper Mosaic Display on a display box
+    /// the role set up): it is enabled and started after each install, so its health check
+    /// (and a first install's) can pass.
+    pub(crate) fn role_runs(&self, product: &str) -> bool {
+        product == MOSAIC && lock(&self.roles_file).mosaic
+    }
+
+    /// Whether `product` is a service the roles have stopped: Vesper Mosaic Display while no
+    /// display role runs it ([`Launcher::role_runs`]) and its service isn't running (an
+    /// admin's own start of it is still health checked). Its install neither starts it nor
+    /// is checked by its health URL.
+    pub(crate) async fn role_stopped(&self, product: &str) -> bool {
+        if cfg!(windows) || product != MOSAIC || self.role_runs(product) {
+            return false;
+        }
+        let systemctl = self.config().system.systemctl.clone();
+        // `is-active` exits 0 only for an active unit.
+        run(&systemctl, &["is-active", "--quiet", MOSAIC_UNIT])
+            .await
+            .is_err()
+    }
+
+    /// [`Launcher::role_runs`]'s service enabled and started (after an install).
+    pub(crate) async fn start_for_role(&self) -> Result<(), String> {
+        if cfg!(windows) {
+            return Ok(());
+        }
+        self.start_mosaic().await
+    }
+
+    /// Vesper Mosaic Display's service enabled and started with the Launcher's machine ID in
+    /// its unit ([`Launcher::mosaic_machine_id`]). A service already running when that drop-in
+    /// was written or changed (an admin started it, or the ID changed) read its machine ID at
+    /// its start, and `enable --now` doesn't restart it: it is restarted, so the box reports
+    /// the Launcher's ID and the site confirms the Launcher's claim (R10 X2-2).
+    async fn start_mosaic(&self) -> Result<(), String> {
+        let systemctl = self.config().system.systemctl.clone();
+        let changed = self.mosaic_machine_id().await?;
+        // `is-active` exits 0 only for an active unit.
+        let running = changed
+            && run(&systemctl, &["is-active", "--quiet", MOSAIC_UNIT])
+                .await
+                .is_ok();
+        run(&systemctl, &["enable", "--now", MOSAIC_UNIT]).await?;
+        if running {
+            run(&systemctl, &["restart", MOSAIC_UNIT]).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether Vesper Mosaic Display is installed: dpkg's word (its package), else the
+    /// Launcher's record when dpkg can't be asked. A record dpkg contradicts (the package
+    /// removed outside the Launcher, `apt remove`) is forgotten, so the role installs it again
+    /// rather than counting it as installed and failing on its masked unit for ever (R9 A3-1).
+    async fn mosaic_installed(&self) -> bool {
+        let dpkg = self.config().dpkg.clone();
+        let state =
+            tokio::task::spawn_blocking(move || crate::install::deb_package_state(&dpkg, MOSAIC))
+                .await
+                .ok()
+                .flatten();
+        match state {
+            Some(Some(_)) => true,
+            Some(None) => {
+                let i = self.installed(MOSAIC);
+                // (Not while an update of it is under way: dpkg has it half installed then.)
+                if i.in_progress.is_some() {
+                    return i.version.is_some();
+                }
+                if let Some(v) = i.version {
+                    tracing::info!(
+                        "{MOSAIC}: {v} was removed outside the Launcher (dpkg has none): forgotten"
+                    );
+                    self.set_installed(MOSAIC, |i| i.version = None);
+                }
+                false
+            }
+            None => self.installed(MOSAIC).version.is_some(),
+        }
+    }
+
+    /// The machine ID handed to Vesper Mosaic Display's service (a systemd drop-in, with
+    /// `daemon-reload` when it changed): the Launcher's state folder, where its ID file is,
+    /// isn't readable by the service's user, and the box must report the Launcher's ID.
+    /// Whether the drop-in was written (or its reload was owed): a running service then still
+    /// has the ID it started with.
+    async fn mosaic_machine_id(&self) -> Result<bool, String> {
+        let sys = self.config().system.clone();
+        let id = self.machine_id().to_string();
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(format!(
+                "the machine ID {id:?} can't be handed to Vesper Mosaic Display"
+            ));
+        }
+        let path = sys.systemd_dir.join(MOSAIC_DROP_IN);
+        let text = mosaic_drop_in(&id);
+        // Marked before the drop-in is written and cleared once systemd has reloaded, so a
+        // reload that failed (or a Launcher stopped between the two) is done at the next call
+        // although the file is already right (R9 A3-4).
+        let pending = self.config().state_dir.join(MOSAIC_RELOAD_PENDING);
+        if std::fs::read_to_string(&path).ok().as_deref() == Some(text.as_str())
+            && !pending.exists()
+        {
+            return Ok(false);
+        }
+        let write = || -> std::io::Result<()> {
+            std::fs::write(&pending, b"")?;
+            std::fs::create_dir_all(path.parent().unwrap_or(&sys.systemd_dir))?;
+            let tmp = path.with_extension("conf.tmp");
+            std::fs::write(&tmp, &text)?;
+            std::fs::rename(&tmp, &path)
+        };
+        write().map_err(|e| format!("can't write {}: {e}", path.display()))?;
+        run(&sys.systemctl, &["daemon-reload"]).await?;
+        let _ = std::fs::remove_file(&pending);
+        Ok(true)
+    }
+
+    /// Vesper Mosaic Display installed, as "Add app" installs a product: the newest version
+    /// for this machine in the site's channel, else on GitHub, verified, installed and health
+    /// checked (its service is started for that: [`Launcher::role_runs`]).
+    async fn mosaic_install(self: &Arc<Self>) -> Result<Option<String>, String> {
+        if cfg!(windows) {
+            return Err(WINDOWS_LATER.into());
+        }
+        // From now on the service is the role's: started after the install, stopped when the
+        // role goes (also when this run stops partway).
+        // (The machine ID goes into the unit before the service first starts:
+        // [`Launcher::start_for_role`].)
+        self.set_mosaic(true);
+        if self.mosaic_installed().await {
+            let v = self.installed(MOSAIC).version;
+            return Ok(Some(match v {
+                Some(v) => format!("-already installed ({v})"),
+                None => "-already installed".into(),
+            }));
+        }
+        let l = self.clone();
+        let (version, from) = tokio::task::spawn_blocking(move || l.newest_mosaic())
+            .await
+            .map_err(|e| e.to_string())??;
+        let action = protocol::LauncherAction::Install {
+            product: MOSAIC.into(),
+            version: version.clone(),
+        };
+        match crate::channel::run_action(self, &action).await {
+            Ok(o) if o.result == protocol::UpdateResult::Installed => {
+                Ok(Some(format!("{} installed from {from}", o.to)))
+            }
+            Ok(o) => Err(format!(
+                "Vesper Mosaic Display {version} wasn't installed: {}",
+                o.message
+            )),
+            Err(e) => Err(format!(
+                "Vesper Mosaic Display {version} wasn't installed: {e}"
+            )),
+        }
+    }
+
+    /// The newest Vesper Mosaic Display for this machine, and where it is: the site's update
+    /// channel, else GitHub (blocking).
+    fn newest_mosaic(&self) -> Result<(String, &'static str), String> {
+        let mut why = Vec::new();
+        match self.channel() {
+            Some(c) => match c.packages() {
+                Ok(pkgs) => {
+                    let best = pkgs
+                        .iter()
+                        .filter(|p| p.product == MOSAIC && p.platform == self.platform())
+                        .max_by(|a, b| {
+                            vesper_releases::package::compare_versions(&a.version, &b.version)
+                        });
+                    if let Some(p) = best {
+                        return Ok((p.version.clone(), "the site's update channel"));
+                    }
+                    why.push("the site's update channel has none".to_string());
+                }
+                Err(e) => why.push(format!("the site's update channel: {e}")),
+            },
+            None => why.push("no site's update channel".into()),
+        }
+        let cfg = &self.config().github;
+        if cfg.enabled {
+            let found = self
+                .github_releases()
+                .map_err(|e| e.to_string())
+                .and_then(|(gh, rs)| {
+                    gh.latest(&rs, MOSAIC, self.platform(), cfg.channel)
+                        .map_err(|e| e.to_string())
+                });
+            match found {
+                Ok(Some(c)) => return Ok((c.version, "GitHub")),
+                Ok(None) => why.push("GitHub has none".into()),
+                Err(e) => why.push(format!("GitHub: {e}")),
+            }
+        } else {
+            why.push("checking GitHub is off".into());
+        }
+        Err(format!(
+            "no Vesper Mosaic Display package for {} was found ({}): add one to the site's update channel (Site ▸ Updates), then the role is tried again",
+            self.platform(),
+            why.join("; ")
+        ))
+    }
+
+    /// The box joined to the site: a join code from the site's server for this machine,
+    /// handed to the Node the box's service hosts (`vesper-mosaic-display --idn-node
+    /// client-only join CODE --site HOST`, the site this Launcher is in; tried again while that
+    /// Node starts, not when the service is another IDN Node's client), then done once the box
+    /// reports a fingerprint in the site; within [`SystemConfig::mosaic_join_wait_secs`], else
+    /// a clear error. A box already in a site is left as it is.
+    ///
+    /// [`SystemConfig::mosaic_join_wait_secs`]: crate::config::SystemConfig::mosaic_join_wait_secs
+    async fn mosaic_join(self: &Arc<Self>) -> Result<Option<String>, String> {
+        let sys = self.config().system.clone();
+        let addr = sys.mosaic_display_addr;
+        let probe = move || async move {
+            tokio::task::spawn_blocking(move || crate::mosaic_display::probe_at(addr))
+                .await
+                .ok()
+                .flatten()
+        };
+        if let Some(fp) = probe().await.and_then(|b| b.fingerprint) {
+            return Ok(Some(format!("-already in the site (fingerprint {fp})")));
+        }
+        let Some(site) = self.site() else {
+            return Err("join this machine to the site first (the setup's second step): the display box then joins with a code from the site's server".into());
+        };
+        let channel = self.channel().ok_or("no site to join")?;
+        let machine = self.machine_id().to_string();
+        let code = tokio::task::spawn_blocking(move || channel.join_code(&machine))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("the site's server didn't make a join code: {e}"))?;
+        let wait = Duration::from_secs(sys.mosaic_join_wait_secs);
+        let until = Instant::now() + wait;
+        let program = sys.mosaic_display.clone();
+        // The site this Launcher is in (its server's host, the site's discovery server at its
+        // default port, as the IDN Node role's `server=` is set): not left to the box's own
+        // address or a site search, which finds none, or several sites (R10 B1-3).
+        let host = url_host(&site.server).ok_or_else(|| format!("{} has no host", site.server))?;
+        let (args, shown) = mosaic_join_args(&code.code, &host);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // The box's service is another IDN Node's client: no join through it, however long
+        // it is tried (R10 B3-4).
+        let other_node = move || async move {
+            tokio::task::spawn_blocking(move || crate::mosaic_display::warning_at(addr))
+                .await
+                .ok()
+                .flatten()
+                .filter(|w| crate::mosaic_display::another_node(w))
+        };
+        let said = loop {
+            let r = run_coded(&program, &args, &shown).await;
+            if let Err((_, e)) = &r
+                && let Some(w) = other_node().await
+            {
+                return Err(another_node_error(&w, e));
+            }
+            match r {
+                Ok(said) => break said,
+                // The service (or its Node) is still starting: tried again.
+                Err((_, e)) if e.contains("no IDN Node to join with") && Instant::now() < until => {
+                    tokio::time::sleep(JOIN_RETRY).await;
+                }
+                // Taken: the site waits for an admin's approval (4), or hasn't answered within
+                // the command's wait (6). The box joins once the site says so.
+                Err((Some(MOSAIC_JOIN_WAITING | MOSAIC_JOIN_NO_ANSWER), e)) => {
+                    break e
+                        .rsplit_once("): ")
+                        .map(|(_, why)| why.to_string())
+                        .unwrap_or(e);
+                }
+                // Refused (a wrong or expired code, denied, …): said as the box said it.
+                Err((_, e)) => return Err(format!("the box didn't take the site's code: {e}")),
+            }
+        };
+        loop {
+            if let Some(fp) = probe().await.and_then(|b| b.fingerprint) {
+                return Ok(Some(format!(
+                    "joined through {} (fingerprint {fp})",
+                    site.server_name
+                )));
+            }
+            if Instant::now() >= until {
+                return Err(format!(
+                    "the box took the site's code ({}), but it isn't in the site after {} s: if the site asks for approval, approve it in Site ▸ Devices; the role is tried again with a new code",
+                    if said.is_empty() {
+                        "no answer"
+                    } else {
+                        said.as_str()
+                    },
+                    wait.as_secs()
+                ));
+            }
+            tokio::time::sleep(JOIN_RETRY).await;
         }
     }
 
@@ -733,35 +1255,185 @@ mod tests {
         r.iter().map(|s| s.to_string()).collect()
     }
 
+    fn node(node_installed: bool) -> DisplayState {
+        DisplayState {
+            node_installed,
+            mosaic: false,
+            way: DisplayWay::Node,
+        }
+    }
+
+    fn mosaic(on: bool) -> DisplayState {
+        DisplayState {
+            node_installed: false,
+            mosaic: on,
+            way: DisplayWay::Mosaic,
+        }
+    }
+
+    /// A box with an earlier release's IDN Node keeps the old steps.
     #[test]
     fn plans_make_roles_true_and_undo_what_goes() {
         use Step::*;
-        assert_eq!(plan(&[], &v(&["presentation"]), false), vec![ServerOn]);
         assert_eq!(
-            plan(&[], &v(&["display"]), false),
+            plan(&[], &v(&["presentation"]), node(false)),
+            vec![ServerOn]
+        );
+        assert_eq!(
+            plan(&[], &v(&["display"]), node(false)),
             vec![ServerOff, NodeInstall, NodeJoin, DisplayOn]
         );
         assert_eq!(
-            plan(&v(&["presentation"]), &v(&["display"]), false),
+            plan(&v(&["presentation"]), &v(&["display"]), node(false)),
             vec![ServerOff, NodeInstall, NodeJoin, DisplayOn]
         );
         assert_eq!(
-            plan(&v(&["display"]), &v(&["presentation"]), true),
+            plan(&v(&["display"]), &v(&["presentation"]), node(true)),
             vec![DisplayOff, NodeUninstall, ServerOn]
         );
         assert_eq!(
-            plan(&v(&["display"]), &v(&["presentation"]), false),
+            plan(&v(&["display"]), &v(&["presentation"]), node(false)),
             vec![DisplayOff, ServerOn]
         );
-        assert_eq!(plan(&v(&["presentation"]), &[], false), vec![ServerOff]);
-        assert!(plan(&v(&["display"]), &v(&["display"]), true).is_empty());
-        // A Node service left from a run that stopped partway goes with the role.
-        assert_eq!(plan(&[], &[], true), vec![DisplayOff, NodeUninstall]);
         assert_eq!(
-            plan(&[], &v(&["presentation"]), true),
+            plan(&v(&["presentation"]), &[], node(false)),
+            vec![ServerOff]
+        );
+        assert!(plan(&v(&["display"]), &v(&["display"]), node(true)).is_empty());
+        // A Node service left from a run that stopped partway goes with the role.
+        assert_eq!(plan(&[], &[], node(true)), vec![DisplayOff, NodeUninstall]);
+        assert_eq!(
+            plan(&[], &v(&["presentation"]), node(true)),
             vec![DisplayOff, NodeUninstall, ServerOn]
         );
         assert_eq!(acted(&v(&["mixer", "display"])), v(&["display"]));
+    }
+
+    /// Every other display box gets Vesper Mosaic Display: installed, started, then joined;
+    /// undone by stopping it (the package stays). Where it can't be set up, nothing is
+    /// stopped: the one step says why.
+    #[test]
+    fn display_boxes_get_vesper_mosaic_display() {
+        use Step::*;
+        assert_eq!(
+            plan(&[], &v(&["display"]), mosaic(false)),
+            vec![ServerOff, MosaicInstall, MosaicOn, MosaicJoin]
+        );
+        assert_eq!(
+            plan(&v(&["presentation"]), &v(&["display"]), mosaic(false)),
+            vec![ServerOff, MosaicInstall, MosaicOn, MosaicJoin]
+        );
+        assert!(plan(&v(&["display"]), &v(&["display"]), mosaic(true)).is_empty());
+        assert_eq!(
+            plan(&v(&["display"]), &v(&["presentation"]), mosaic(true)),
+            vec![MosaicOff, ServerOn]
+        );
+        assert_eq!(plan(&v(&["display"]), &[], mosaic(true)), vec![MosaicOff]);
+        // A run that stopped partway (the service the role's already) is undone too.
+        assert_eq!(plan(&[], &[], mosaic(true)), vec![MosaicOff]);
+        assert_eq!(
+            plan(&[], &v(&["presentation"]), mosaic(true)),
+            vec![MosaicOff, ServerOn]
+        );
+        assert!(plan(&[], &[], mosaic(false)).is_empty());
+        // A box migrated half-way (both): both undone.
+        let both = DisplayState {
+            node_installed: true,
+            mosaic: true,
+            way: DisplayWay::Mosaic,
+        };
+        assert_eq!(
+            plan(&v(&["display"]), &[], both),
+            vec![MosaicOff, DisplayOff, NodeUninstall]
+        );
+        let windows = DisplayState {
+            node_installed: false,
+            mosaic: false,
+            way: DisplayWay::Unavailable,
+        };
+        assert_eq!(
+            plan(&v(&["presentation"]), &v(&["display"]), windows),
+            vec![MosaicInstall]
+        );
+        assert_eq!(plan(&[], &v(&["display"]), windows), vec![MosaicInstall]);
+    }
+
+    /// The old Node steps only on a box an earlier Launcher set up with that Node; a leftover
+    /// `idn-node` alone (the 0.1.x Launcher's Recommends) gets Vesper Mosaic Display.
+    #[test]
+    fn only_boxes_set_up_with_the_old_node_keep_it() {
+        assert_eq!(display_way(true, false, false, false), DisplayWay::Mosaic);
+        // Windows has nothing else: any Node still there.
+        assert_eq!(display_way(true, false, false, true), DisplayWay::Node);
+        assert_eq!(display_way(true, true, false, false), DisplayWay::Node);
+        assert_eq!(display_way(true, false, true, false), DisplayWay::Node);
+        assert_eq!(display_way(true, true, true, true), DisplayWay::Node);
+        // The Node gone: Vesper Mosaic Display (the run is planned again with it).
+        assert_eq!(display_way(false, true, true, false), DisplayWay::Mosaic);
+        assert_eq!(
+            display_way(false, false, false, true),
+            DisplayWay::Unavailable
+        );
+    }
+
+    /// A `daemon-reload` that failed after the drop-in was written is done again at the next
+    /// call, although the file is already right; then no more (R9 A3-4).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_reload_after_the_drop_in_is_done_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (calls, fail) = (root.join("calls"), root.join("fail"));
+        let systemctl = root.join("systemctl");
+        std::fs::write(
+            &systemctl,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\n[ -e '{}' ] && exit 1\nexit 0\n",
+                calls.display(),
+                fail.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg: crate::config::Config = serde_json::from_value(serde_json::json!({
+            "stateDir": root.join("state"),
+            "keyDir": null,
+            "products": [],
+            "github": {"enabled": false},
+            "system": {"systemctl": systemctl, "systemdDir": root.join("systemd")},
+        }))
+        .unwrap();
+        let l = Launcher::open(cfg).unwrap();
+        let reloads = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| *l == "daemon-reload")
+                .count()
+        };
+        std::fs::write(&fail, "").unwrap();
+        assert!(l.mosaic_machine_id().await.is_err());
+        assert_eq!(reloads(), 1);
+        assert!(root.join("systemd").join(MOSAIC_DROP_IN).is_file());
+        std::fs::remove_file(&fail).unwrap();
+        l.mosaic_machine_id().await.unwrap();
+        assert_eq!(reloads(), 2, "the reload owed is done");
+        l.mosaic_machine_id().await.unwrap();
+        assert_eq!(reloads(), 2, "nothing owed: no reload");
+    }
+
+    #[test]
+    fn the_drop_in_hands_over_the_machine_id() {
+        let t = mosaic_drop_in("m-1");
+        assert!(
+            t.contains("[Service]\nEnvironment=VESPER_MACHINE_ID=m-1\n"),
+            "{t}"
+        );
+        assert!(
+            t.lines()
+                .all(|l| l.starts_with('#') || !l.contains(' ') || l.is_empty())
+        );
     }
 
     /// A join code never shows in what a failed step says (the journal, `roles.json`, the

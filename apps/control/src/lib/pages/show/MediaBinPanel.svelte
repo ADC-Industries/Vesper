@@ -19,6 +19,8 @@
   import { createLazyObserver, type LazyObserver } from "../../lazy";
   import { drag } from "../../dnd.svelte";
   import { mediaDrops } from "./slideActions";
+  import { shell } from "../../state/shell.svelte";
+  import { libraryPage } from "../../state/library.svelte";
 
   let { conn }: { conn: Connection } = $props();
 
@@ -95,13 +97,17 @@
   function kindIcon(it: MediaBinItemInfo) {
     return it.kind === "video" ? Film : it.kind === "audio" ? Music : ImageIcon;
   }
+
+  // Importing media is the Library's (uploads into the Codex): these buttons open it.
+  let canImport = $derived(shell.available("library"));
+  let importTitle = $derived(canImport ? "Import media files (in the Library)" : "Importing media needs the Codex (the Library page)");
 </script>
 
 <section class="bin" aria-label={bin ? `Media: ${bin.name}` : "Media"}>
   <div class="scroll" {@attach scroller}>
     {#if !bin || items.length === 0}
       <div class="tile-empty">
-        <button class="tile" disabled title="Uploading media comes later" aria-label="Import Media"><ArrowDown size={44} strokeWidth={1.3} /></button>
+        <button class="tile" disabled={!canImport} title={importTitle} aria-label="Import Media" onclick={() => libraryPage.openMediaImport()}><ArrowDown size={44} strokeWidth={1.3} /></button>
         <span>{bin && showView.mediaFilter ? "No matches" : "Import Media"}</span>
       </div>
     {:else if lazy}
@@ -159,7 +165,7 @@
   </div>
 
   <div class="bottom">
-    <button class="ibtn" disabled title="Uploading media comes later" aria-label="Add media"><Plus size={16} /></button>
+    <button class="ibtn" disabled={!canImport} title={importTitle} aria-label="Add media" onclick={() => libraryPage.openMediaImport()}><Plus size={16} /></button>
     <span class="bsep"></span>
     <span class="meta">{bin ? `${bin.name} · ${bin.items.length} item${bin.items.length === 1 ? "" : "s"}` : ""}</span>
     <span class="grow"></span>

@@ -138,6 +138,11 @@ pub struct SiteConfig {
     /// A pairing waiting for approval whose client hasn't asked for its answer this long ends
     /// ([`pairing::PAIRING_IDLE`]; a waiting client asks every second or so).
     pub pairing_idle: Duration,
+    /// How long the server opens the approval window for its own IDN Node (2 minutes).
+    pub own_node_window: Duration,
+    /// While its Node still isn't in, the server opens that window again at most this often
+    /// (5 minutes).
+    pub own_node_reopen: Duration,
 }
 
 impl Default for SiteConfig {
@@ -158,6 +163,8 @@ impl Default for SiteConfig {
             unused_key_sweep: Duration::from_secs(3600),
             start_retry: Duration::from_secs(15),
             pairing_idle: pairing::PAIRING_IDLE,
+            own_node_window: joins::OWN_NODE_WINDOW,
+            own_node_reopen: joins::OWN_NODE_REOPEN,
         }
     }
 }
@@ -377,7 +384,8 @@ pub fn site_role(r: Role) -> SiteRole {
     }
 }
 
-fn idn_role(r: SiteRole) -> Role {
+/// The protocol's role as IDN's.
+pub fn idn_role(r: SiteRole) -> Role {
     match r {
         SiteRole::Viewer => Role::Viewer,
         SiteRole::Operator => Role::Operator,
@@ -499,6 +507,19 @@ struct State {
     restarting: HashMap<String, (Instant, bool)>,
     /// The approval window as last told (`siteChanged` `status` when it opens or closes).
     pairing_open: bool,
+    /// When the server last opened the approval window for its own IDN Node
+    /// ([`Site::admit_own_node`]).
+    own_window_at: Option<Instant>,
+    /// The window open now is the server's own for its Node, until when (an admin opening or
+    /// closing it takes it over, and it is no longer the server's once seen closed or past
+    /// that time: the server then leaves it alone).
+    own_window: Option<Instant>,
+    /// The windows the server opened for its own Node without the Node getting in, and what
+    /// they were for (its fingerprint, its site state, the join mode): after
+    /// [`joins::OWN_NODE_TRIES`] the server stops opening them until that changes.
+    own_window_tries: (u32, String),
+    /// Why the server stopped opening the window for its own Node (`IdnNodeStatus`).
+    own_node_problem: Option<String>,
     recent: VecDeque<SiteEvent>,
     /// Paired clients unlocked with the PIN → their last admin action (or the unlock).
     unlocks: HashMap<String, Instant>,
@@ -565,7 +586,14 @@ pub struct Site {
     /// Serializes marking pairing relays ([`relays`]); holds the Vesper boxes approved here
     /// and not enrolled yet (by fingerprint).
     relay_marking: Mutex<BTreeSet<String>>,
+    /// The machine's IDN Node as the server has it (`SiteStatus.idnNode`), set by the server
+    /// ([`Site::report_idn_node`]).
+    idn_node: RwLock<Option<IdnNodeReport>>,
 }
+
+/// Reads the machine's IDN Node's status for `SiteStatus.idnNode` (blocking allowed: the
+/// status is read on a blocking thread).
+pub type IdnNodeReport = Arc<dyn Fn() -> protocol::IdnNodeStatus + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -634,6 +662,10 @@ impl Site {
                 launcher_codes: HashMap::new(),
                 restarting: HashMap::new(),
                 pairing_open: false,
+                own_window_at: None,
+                own_window: None,
+                own_window_tries: (0, String::new()),
+                own_node_problem: None,
                 recent: VecDeque::new(),
                 unlocks: HashMap::new(),
                 pin_tries: HashMap::new(),
@@ -657,6 +689,7 @@ impl Site {
             coded_approvals: Mutex::new(()),
             own_services: Mutex::new(BTreeSet::new()),
             relay_marking: Mutex::new(BTreeSet::new()),
+            idn_node: RwLock::new(None),
         }))
     }
 

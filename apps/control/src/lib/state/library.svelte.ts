@@ -321,6 +321,17 @@ class LibraryPageState {
     if (v) this.deletedCollections = v;
   }
 
+  /** Set to open the media column's Import panel (Import ▸ Media Files…, the media bin's
+   *  import buttons); the panel clears it. */
+  importPending = $state(false);
+
+  /** Opens the Library's media import: the page, its Images view and the Import panel. */
+  openMediaImport() {
+    if (!shell.go("library")) return;
+    if (this.view.kind !== "media") this.go({ kind: "media", media: "image" });
+    this.importPending = true;
+  }
+
   go(view: LibraryView) {
     if (this.mode === "edit") void this.endEdit();
     this.view = view;

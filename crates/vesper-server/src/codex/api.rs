@@ -15,6 +15,8 @@
 //! | `GET /codex/collections/{id}/changes?since=&limit=` | `CollectionChanges`: the change log after `since` |
 //! | `GET /codex/trash`, `DELETE /codex/trash` | `TrashItem[]`, newest first; purge (admins) → `TrashPurged` |
 //! | `POST /codex/trash/{id}/restore` | `TrashRestored`: back with their IDs (a content edit: any paired client) |
+//! | `GET`, `PUT /codex/history/settings`, `GET /codex/history/{kind}/{id}[/{version}]`, `POST …/{version}/restore` | per-document version history ([`history`]) |
+//! | `GET`, `PUT /codex/package-settings`, `POST /codex/packages`, `GET …/packages/{id}/file`, `POST /codex/package-imports`, `GET`, `DELETE …/package-imports/{id}`, `POST …/{id}/apply` | Vesper packages: a collection or a playlist with its media in one file ([`package`]) |
 //! | `GET/POST /codex/uploads` | `UploadInfo[]`; start one (`CreateUpload`) → `201 UploadInfo` |
 //! | `GET/PUT/DELETE /codex/uploads/{id}` | where it stands; a chunk (`Content-Range`, no body limit; `409 {offset}`); cancel → `204` |
 //! | `POST /codex/uploads/{id}/finish` | `FinishUpload {sha256?}` → `201 UploadFinished` |
@@ -41,7 +43,9 @@
 mod adopt;
 mod backups;
 mod export;
+mod history;
 mod media_prep;
+mod package;
 mod pptx;
 
 use super::writer;
@@ -129,6 +133,8 @@ pub fn routes() -> Router<AppState> {
         .route("/codex/library", get(library_items))
         .merge(backups::routes())
         .merge(export::routes())
+        .merge(history::routes())
+        .merge(package::routes())
         .merge(adopt::routes())
         .merge(media_prep::routes())
         .merge(pptx::routes())
@@ -253,10 +259,35 @@ pub(crate) async fn admin(
     action: &str,
     detail: &Value,
 ) -> Result<Actor, Error> {
+    allowed(app, access, peer, Role::Admin, action, detail).await
+}
+
+/// Like [`admin`], with the least role a setting names (Vesper packages: operator or admin).
+pub(crate) async fn at_least(
+    app: &AppState,
+    access: &Access,
+    peer: SocketAddr,
+    role: protocol::SiteRole,
+    action: &str,
+    detail: &Value,
+) -> Result<Actor, Error> {
+    let role = crate::site::idn_role(role);
+    allowed(app, access, peer, role, action, detail).await
+}
+
+/// The caller's actor when they have at least `role`; a refusal is audited.
+async fn allowed(
+    app: &AppState,
+    access: &Access,
+    peer: SocketAddr,
+    role: Role,
+    action: &str,
+    detail: &Value,
+) -> Result<Actor, Error> {
     let actor = app.shared.site.actor(access, peer.ip());
     let site = app.shared.site.clone();
     let a = actor.clone();
-    let checked = tokio::task::spawn_blocking(move || site.require(&a, Role::Admin))
+    let checked = tokio::task::spawn_blocking(move || site.require(&a, role))
         .await
         .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
     match checked {

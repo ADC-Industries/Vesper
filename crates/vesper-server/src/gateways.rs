@@ -1244,7 +1244,7 @@ fn feed_video(
                     let planes = if w as u32 == f.width {
                         to_planes(&f.data, w, h, &mut uyvy)
                     } else {
-                        let (_, _, px) = crate::outputs::crop_rgba(
+                        let (_, _, px) = output::tile::crop_rgba(
                             &f.data,
                             f.width,
                             f.height,

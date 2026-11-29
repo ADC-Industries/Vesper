@@ -4,17 +4,17 @@
 #
 #   scripts/release.sh <product> <version> [--beta] [--dry-run] [--no-build]
 #
-#   <product>   server | oriel | launcher | idn-node
-#   <version>   the product's version (what its sources say; refused otherwise). The IDN Node's
-#               is the pinned IDN release's, as its package names it (0.3.8~beta18) or as the
-#               tag does (0.3.8-beta18).
+#   <product>   server | oriel | launcher | mosaic-display
+#   <version>   the product's version (what its sources say; refused otherwise)
 #   --beta      a beta: published as a GitHub pre-release (the "beta" channel)
 #   --dry-run   everything but publishing: builds, signs, writes the manifest, prints the
 #               gh command it would run
 #   --no-build  packages already in packaging/out/ (built by the scripts below)
 #
 # One release line per product on one repository, told apart by the tag's prefix:
-# server-v<version>, oriel-v<version>, launcher-v<version>, idn-node-v<version>.
+# server-v<version>, oriel-v<version>, launcher-v<version>, mosaic-display-v<version> (Vesper
+# Mosaic Display, the display box program: a .deb only, no Windows package yet). (The idn-node-v
+# line of earlier releases is retired: the server hosts the machine's IDN Node since 0.2.0.)
 #
 # Packages come from the existing scripts: packaging/linux/build-deb.sh (the .debs),
 # packaging/windows/build-server.sh and build-launcher.sh (the Windows installers),
@@ -47,7 +47,7 @@ fi
 out="${VESPER_PACKAGES_DIR:-$root/packaging/out}"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
-usage() { echo "usage: $0 server|oriel|launcher|idn-node <version> [--beta] [--dry-run] [--no-build]" >&2; exit 2; }
+usage() { echo "usage: $0 server|oriel|launcher|mosaic-display <version> [--beta] [--dry-run] [--no-build]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 product="$1"; version="$2"; shift 2
 beta=0; dry=0; build=1
@@ -66,26 +66,29 @@ channel=stable; [[ $beta == 1 ]] && channel=beta
 cargo_version() { sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/$1/Cargo.toml" | head -n1; }
 arch_platform() { case "$1" in amd64) echo linux-x86_64 ;; arm64) echo linux-aarch64 ;; *) echo "linux-$1" ;; esac; }
 
-# The newest revision of a .deb in packaging/out ($1: the file name up to the revision).
+# The newest revision of a .deb in packaging/out ($1: the file name up to the revision, e.g.
+# vesper_0.2.0). Only "$1-<revision>_amd64.deb" with a numeric revision (what build-deb.sh
+# writes) counts: the glob alone also matches a pre-release of the same base version left in
+# packaging/out (vesper_0.2.0-beta1-2_amd64.deb), which sort -V would put last.
 newest_deb() {
-  local f
-  f="$(compgen -G "$out/$1-*_amd64.deb" | sort -V | tail -n1 || true)"
-  [[ -n "$f" ]] || { echo "no $1-*_amd64.deb in $out (build first, or drop --no-build)" >&2; exit 1; }
-  printf '%s' "$f"
+  local f base rev best="" best_rev=-1
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    base="$(basename "$f")"
+    rev="${base#"$1-"}"; rev="${rev%_amd64.deb}"
+    [[ "$base" == "$1-${rev}_amd64.deb" && "$rev" =~ ^[0-9]+$ ]] || continue
+    if (( 10#$rev > best_rev )); then best="$f"; best_rev=$((10#$rev)); fi
+  done < <(compgen -G "$out/$1-*_amd64.deb" || true)
+  [[ -n "$best" ]] || { echo "no $1-<revision>_amd64.deb in $out (build first, or drop --no-build)" >&2; exit 1; }
+  printf '%s' "$best"
 }
 
 # What the sources say, and the tag's version (a "~" can't be in a git tag).
 case "$product" in
   server) name="Vesper"; want="$(cargo_version vesper-server)" ;;
   launcher) name="Vesper Launcher"; want="$(cargo_version vesper-launcher)" ;;
+  mosaic-display) name="Vesper Mosaic Display"; want="$(cargo_version vesper-mosaic-display)" ;;
   oriel) name="Vesper Oriel"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/control/src-tauri/tauri.conf.json" | head -n1)" ;;
-  idn-node)
-    name="IDN Node (bundled)"
-    idn_tag="$(sed -n 's/.*idn-open-protocol", tag = "\([^"]*\)".*/\1/p' "$root/crates/audio/Cargo.toml" | head -n1)"
-    # v0.3.8-Beta21 → 0.3.8~beta21, as build-deb.sh names the package.
-    want="$(printf '%s' "${idn_tag#v}" | sed 's/-\(.*\)$/~\1/' | tr '[:upper:]' '[:lower:]')"
-    version="$(printf '%s' "$version" | sed 's/-/~/' | tr '[:upper:]' '[:lower:]')"
-    ;;
   *) usage ;;
 esac
 [[ "$version" == "$want" ]] \
@@ -101,9 +104,8 @@ if [[ $build == 1 ]]; then
     launcher)
       "$root/packaging/linux/build-deb.sh"
       "$root/packaging/windows/build-launcher.sh" ;;
-    idn-node)
-      "$root/packaging/idn-node/build.sh" linux
-      "$root/packaging/linux/build-deb.sh" --no-build ;;
+    mosaic-display)
+      "$root/packaging/linux/build-deb.sh" --only vesper-mosaic-display ;;
     oriel)
       "$root/packaging/oriel/build.sh" linux
       "$root/packaging/oriel/build.sh" windows ;;
@@ -130,8 +132,8 @@ case "$product" in
     add_deb vesper-launcher vesper-launcher
     add_deb vesper-launcher-tray vesper-launcher-tray
     assets+=("$out/vesper-launcher-$version-setup.exe|vesper-launcher-$version-setup.exe|vesper-launcher|windows-x86_64") ;;
-  idn-node)
-    add_deb vesper-idn-node vesper-idn-node ;;
+  mosaic-display)
+    add_deb vesper-mosaic-display vesper-mosaic-display ;;
   oriel)
     # Tauri's names have a space; GitHub would rename them, so they are published without one.
     assets+=("$out/Vesper Oriel_${version}_amd64.deb|vesper-oriel_${version}_amd64.deb|vesper-oriel|$linux")

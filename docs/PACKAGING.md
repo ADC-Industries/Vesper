@@ -5,12 +5,19 @@ Everything is built on Linux (Ubuntu LTS, amd64); the Windows packages are cross
 
 | Package | Built by | Output (in `packaging/out/`) |
 |---|---|---|
-| Vesper server, Launcher, tray and bundled IDN Node, Linux | `packaging/linux/build-deb.sh` | `vesper_<version>-2_amd64.deb`, `vesper-launcher_<version>-2_amd64.deb`, `vesper-launcher-tray_<version>-2_amd64.deb`, `vesper-idn-node_<idn version>-1_amd64.deb` |
+| Vesper server, Launcher and tray, Linux | `packaging/linux/build-deb.sh` | `vesper_<version>-2_amd64.deb`, `vesper-launcher_<version>-2_amd64.deb`, `vesper-launcher-tray_<version>-2_amd64.deb` |
 | Vesper server, Windows | `packaging/windows/build-server.sh` | `vesper-server-<version>-setup.exe` |
-| Vesper Launcher (with its tray and the IDN Node), Windows | `packaging/windows/build-launcher.sh` | `vesper-launcher-<version>-setup.exe` |
-| The bundled IDN Node's programs | `packaging/idn-node/build.sh linux\|windows` | `idn-node-linux/`, `idn-node-windows/` (programs + licences) |
+| Vesper Launcher (with its tray), Windows | `packaging/windows/build-launcher.sh` | `vesper-launcher-<version>-setup.exe` |
 | Vesper Oriel, Linux | `packaging/oriel/build.sh linux` | `Vesper Oriel_<version>_amd64.deb`, `Vesper Oriel_<version>_amd64.AppImage` |
 | Vesper Oriel, Windows | `packaging/oriel/build.sh windows` | `Vesper Oriel_<version>_x64-setup.exe` |
+
+**No IDN Node package** (0.2.0 and later; owner, 2026-11-28): the server hosts the machine's IDN
+Node in its own process (`docs/MOSAIC-DISPLAY-PLAN.md` §6a), so no installer or package of
+Vesper's installs an IDN Node. The `vesper-idn-node` package and the Launcher's bundled
+`idn-node\` folder of earlier releases are retired: machines that have them keep them (a display
+box's Node service runs from them) until the display box migration removes them, nothing
+updates or offers them any more, and old `vesper-idn-node` packages in a site's update channel
+are listed as "IDN Node (retired)".
 
 `packaging/out/` and `packaging/downloads/` are gitignored: never commit packages or downloads.
 The scripts honour `CARGO_TARGET_DIR`. They are heavy builds; on a machine shared with other
@@ -26,7 +33,7 @@ when they are already there (`crates/pro-import/PROTO.md`).
 sudo apt install build-essential pkg-config clang cmake dpkg-dev libasound2-dev \
   libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
   libvulkan-dev glslc
-packaging/linux/build-deb.sh            # the schemas, cargo build --release, npm run build, the IDN Node, then the .debs
+packaging/linux/build-deb.sh            # the schemas, cargo build --release, npm run build, then the .debs
 packaging/linux/build-deb.sh --no-build # package what is already built
 packaging/linux/smoke-test.sh           # install them in throwaway containers (podman) and run them
 ```
@@ -59,7 +66,6 @@ Launcher-only machines install alone:
 | | `/etc/vesper/launcher.json` | its configuration (itself as a product, for its self-update); a conffile; more products in `/etc/vesper/launcher.d/*.json` |
 | | `/var/lib/vesper-launcher/` | its state: kept packages, its manifest, the site's Launcher key, `roles.json` |
 | `vesper-launcher-tray` | `/usr/bin/vesper-launcher-tray`, `/etc/xdg/autostart/vesper-launcher-tray.desktop` | the tray icon and window, started at every log-in (desktops) |
-| `vesper-idn-node` | `/usr/lib/vesper-idn-node/` (`idn-node`, `idn-session`, `idn`, `idn-display`, the marker `idn-updates-managed-by`) | the IDN Node and tools the Launcher bundles (display boxes, diagnostics); licences in `/usr/share/doc/vesper-idn-node/` |
 
 **Dependencies.** `Depends` is what the binary links, found by `dpkg-shlibdeps` (`ldd` mapped to
 packages, with minimum versions): FFmpeg's runtime libraries (`libavcodec`, `libavformat`,
@@ -79,13 +85,27 @@ out over IDN Open Protocol (compatible with NDI®). It runs
 `vesper --data /var/lib/vesper --ui-dir /usr/share/vesper/ui $VESPER_ARGS` as `vesper`, restarts
 after a crash, and stops cleanly on SIGTERM. Logs: `journalctl -u vesper` (the pairing code is in
 it). Hardening: a read-only system (`ProtectSystem=strict`; only `/var/lib/vesper`,
-`/var/cache/vesper` and a private `/tmp` are writable), no home folders, no capabilities, no new
+`/var/cache/vesper`, `/run/idn-node` and a private `/tmp` are writable), no home folders, one
+capability (`CAP_NET_BIND_SERVICE`, for the hosted IDN Node's PTP ports 319/320), no new
 privileges, kernel tunables/modules/logs/clock protected, `DevicePolicy=closed` with only the GPU
 (`char-drm`) and the sound cards (`char-alsa`) allowed, address families limited to IP, netlink
 and Unix sockets. Left off on purpose: `MemoryDenyWriteExecute` (the GPU drivers' shader
 compilers generate code), `PrivateDevices` (it hides `/dev/dri` and `/dev/snd`),
 `RestrictRealtime` (audio threads) and any network restriction (it is a network server: API on
 5555/tcp, the site on 5959 and 29202, mDNS on 5353/udp, IDN's own ports).
+
+**The machine's IDN Node** runs inside the server (`docs/MOSAIC-DISPLAY-PLAN.md` §6a): no separate
+IDN Node program is installed for it. Its state is in `/var/lib/vesper/idn-node` and it listens at
+the machine's endpoint `/run/idn-node/node.sock`. That folder is the machine's, shared with a
+separately installed Node, so no unit declares it as its `RuntimeDirectory=` (systemd would re-own
+it and the socket in it to the unit's user at every start): each package that hosts the Node ships
+a tmpfiles.d line, `d /run/idn-node 0770 root idn -` (made at boot, in postinst and again before
+the service starts), and the units only add it to `ReadWritePaths=`; `vesper` is in group `idn` (`vesper.sysusers` creates the group when missing), so
+IDN programs of that group on the machine use it. One Node per machine: when an IDN Node already
+runs (one installed by hand, or an earlier Launcher's), the server is its client and leaves it
+running (`After=idn-node.service`). `VESPER_ARGS="--idn-node client-only"` never hosts it (for a
+machine whose admin keeps a separately installed Node). Site ▸ Displays and `GET /api/v1/site`
+(`idnNode`) show which it is.
 
 **Upgrades and removal.** An upgrade restarts the service and keeps `/etc/default/vesper`, and an
 admin's `systemctl disable vesper` stays in force. `apt remove` stops it; installing again
@@ -113,12 +133,13 @@ whichever of the two units is enabled. On a box with displays that should stay o
 **Smoke test** (`packaging/linux/smoke-test.sh`, podman, never the host): in a clean container of
 the build machine's Ubuntu release, `apt` installs the `.deb` with its dependencies, `vesper
 --help` runs, the user, groups and data folder exist, `systemd-analyze verify` accepts the unit,
-and nothing in `ldd` is missing; under the Launcher's package repacked as 0.1.0, dpkg refuses the
-IDN Node's package and apt installs the two together. Then a container boots systemd (the
+and nothing in `ldd` is missing, and nothing of the retired IDN Node package is installed. Then
+a container boots systemd (the
 Launcher configured with GitHub checks off, so it makes no network calls of its own): the
 service starts by itself (Mesa's software renderer, no GPU there), serves the UI and `GET
-/api/v1/server` on 5555, the Launcher installs signed packages from its local API, and `apt
-purge` keeps `/var/lib/vesper`.
+/api/v1/server` on 5555 and hosts the machine's IDN Node (`idnNode.mode` hosted, its socket in
+`/run/idn-node`), the Launcher installs signed packages from its local API and has no IDN Node
+product, and `apt purge` keeps `/var/lib/vesper`.
 
 ## Bible translations
 
@@ -441,7 +462,7 @@ The Launcher (`docs/LAUNCHER-PLAN.md`) installs, updates and monitors the Vesper
 machine, acts on its role (presentation server, display box) and runs IDN's diagnostics.
 
 **Linux:** its own package, `vesper-launcher`, which the server's package depends on; alone it
-makes a display box or a control PC (`apt install ./vesper-launcher_*.deb ./vesper-idn-node_*.deb`).
+makes a display box or a control PC (`apt install ./vesper-launcher_*.deb`).
 `vesper-launcher.service` runs as root (it installs packages with apt and starts and stops the
 products' units), with `KillMode=process` so an install it started finishes even if the Launcher itself is
 stopped meanwhile (the Launcher waits for that install at its next start). The package enables it on
@@ -459,49 +480,37 @@ the install fails with apt's reason), an edited `/etc/default/vesper` or
 as `*.dpkg-dist`. Revision 2 of the packages moved the Launcher out of
 `vesper` (`Replaces`/`Breaks: vesper (<< 0.1.0-2)`): upgrading from revision 1 installs both.
 The released revision 1 (`vesper_0.1.0-1`) has no Launcher, so such a machine is upgraded by hand once
-(`apt install ./vesper_*.deb ./vesper-launcher_*.deb ./vesper-idn-node_*.deb`); from then on the
+(`apt install ./vesper_*.deb ./vesper-launcher_*.deb`); from then on the
 Launcher updates it from the site's channel. `vesper` needs `vesper-launcher (>= 0.1.0)`, the
 oldest Launcher it works with, never the Launcher's own newest version, so a server update never
 waits for a Launcher update. When a product's package needs another product of the Launcher's at
 a newer version than installed (its `Depends`), the Launcher downloads the newest one meeting it
 from the channel and installs both in one apt run (refused, saying what it needs, when the
 channel has none). Versions for the first release: the Launcher (and its tray) 0.1.1, every
-other product 0.1.0. The bundled IDN Node's package `Breaks: vesper-launcher (<< 0.1.1)`
-(`idn_min_launcher` in `build-deb.sh`): under an older Launcher dpkg refuses it, so the Launcher
-is updated first (by hand, `apt install` both packages together: apt orders them).
+other product 0.1.0.
 
 **Products** come from `/etc/vesper/launcher.json` (the Launcher itself) and
 `/etc/vesper/launcher.d/*.json`, one product per file, which each product's package installs (the
-server's `vesper.json`: its units `vesper.service` and `vesper-display.service`; the Launcher's own
-package `vesper-idn-node.json`, the bundled IDN Node); a product in the main file wins over a file
+server's `vesper.json`: its units `vesper.service` and `vesper-display.service`); a product in the
+main file wins over a file
 with the same ID. A product file read at the Launcher's start: a product added by hand counts
 after `systemctl restart vesper-launcher`. `/etc/vesper/update-keys/*.pub` adds trusted
 signing keys.
 
-**The bundled IDN Node** (`vesper-idn-node`, recommended by the Launcher): IDN's `idn-node`,
-`idn-session`, `idn` and `idn-display` at the release Vesper is pinned to, built by
-`packaging/idn-node/build.sh linux` from a fresh shallow clone of the public IDN repository at
-that tag (`packaging/downloads/idn-src-<tag>/`, its own target folder `packaging/downloads/
-idn-target/`). The package only installs the programs: the
-Launcher runs `idn-node install` when the machine becomes a display box (and `idn-node
-uninstall` when it stops being one); removing the package removes a Node service that runs its
-copy (the machine's IDN state in `/var/lib/idn-node` stays). Its build needs `build-essential
-pkg-config clang libclang-dev cmake glslc libasound2-dev libxkbcommon-dev libwayland-dev
-libudev-dev`. **Vesper updates this Node, not the Site Manager** (lane I, IDN Beta14): the package
-also installs `idn-updates-managed-by` (first line `Vesper`) beside `idn-node`, so the Node reports
-its updates as managed by Vesper and the Site Manager doesn't push IDN Media updates to it (they
-would overwrite the package's programs); the Launcher puts the marker back if it goes missing
-(`docs/LAUNCHER-PLAN.md`). Windows: the Launcher's installer puts the same marker in `idn-node\`.
-**Its updates come through Vesper's update channel** (bug run 7, H04-2 / R3-2): `vesper-idn-node`
-is one of the Launcher's products (`/etc/vesper/launcher.d/vesper-idn-node.json`, shipped by
-`vesper-launcher` so a box's Launcher learns it with its own update, whatever Node package the box
-has): a package of programs, with `"healthUrl": ""` (no health URL: up while dpkg has it
-installed, healthy once dpkg has the new version, else put back; no Launch or Stop; its Logs are
-`idn-node.service`'s). Sign a newer `vesper-idn-node_*.deb` as product `vesper-idn-node` and upload
-it to Site ▸ Updates: each box's Launcher installs it like the server's package (its postinst
-restarts a Node service running its copy). Windows: the Node is part of the Launcher's installer,
-so a newer Launcher setup uploaded to Site ▸ Updates updates it (the installer stops the Node's
-service and starts it again on the new copy).
+**The IDN Node bundled before 0.2.0** (retired): Launchers before 0.2.0 came with IDN's
+`idn-node`, `idn-session`, `idn` and `idn-display` (Linux: the `vesper-idn-node` package in
+`/usr/lib/vesper-idn-node/`, recommended by the Launcher; Windows: `idn-node\` in the Launcher's
+folder) and installed the Node's service when the machine became a display box. Since 0.2.0
+nothing installs them: the Launcher's package no longer ships `launcher.d/vesper-idn-node.json`
+(dpkg keeps the file on an upgraded machine as an obsolete conffile, so its Launcher still knows
+the installed package), the Windows installer leaves an existing `idn-node\` folder and its
+firewall rules as they are on upgrade (the uninstaller removes both), and Site ▸ Updates no
+longer brings in or offers the package. On a box that has it, the Launcher still drives the
+Node for the display box role (`idn-node join`, the display service), keeps the marker
+`idn-updates-managed-by` (first line `Vesper`) beside `idn-node` so the IDN Site Manager doesn't
+update it, and puts the Node's service back on that copy when another IDN install replaced it.
+A display box role on a machine without such a Node says that the Launcher no longer installs
+one. The display box migration (`docs/MOSAIC-DISPLAY-PLAN.md` §7) removes it.
 
 **A server installed with apt.** The Launcher takes the version dpkg has installed as the
 server's (also after an `apt install` by hand), and never offers or runs an update to the same
@@ -524,13 +533,15 @@ vesper-launcher join                 # the only server on the network; waits for
 
 The code is the pairing code the site's server shows (Oriel ▸ Site); without it the join waits
 for an admin's approval in Oriel ▸ Site (the pairing is named `Vesper Launcher – <machine>`).
-`--role display` makes the box a display box: no Vesper server, the IDN Node installed and
-joined to the site with a code the site's server makes for it, its display service on from boot
-without a desktop (Linux). The same over the local API: `POST /launcher/v1/setup/join`
+`--role display` makes the box a display box: no Vesper server, its IDN Node joined to the site
+with a code the site's server makes for it, its display service on from boot without a desktop
+(Linux). Since 0.2.0 that needs a Node an earlier release installed (none is installed any
+more; the role says so on a machine without one) until the role sets up Vesper Mosaic Display
+(`docs/MOSAIC-DISPLAY-PLAN.md` §7). The same over the local API: `POST /launcher/v1/setup/join`
 `{"server", "code"}`, `PUT /launcher/v1/setup` `{"roles": ["display"]}`.
 
-**Diagnostics:** the window's "Diagnostics" (and the tray's) runs the bundled `idn doctor` and
-explains it, with the Launcher's status and "Copy report" (keys and tokens redacted);
+**Diagnostics:** the window's "Diagnostics" (and the tray's) runs IDN's network checks (its
+doctor library, in the Launcher's own process; no IDN program needed) and explains them, with the Launcher's status and "Copy report" (keys and tokens redacted);
 `curl -s http://127.0.0.1:5556/launcher/v1/diagnostics` on a headless box.
 
 **Tray app** (`apps/launcher-tray`, Tauri, excluded from the workspace like Oriel's shell): a
@@ -542,15 +553,17 @@ apps/launcher-tray/shots.mjs <folder>` after `cargo build -p vesper-launcher`.
 
 **Windows** (`packaging/windows/build-launcher.sh`, cross-built like the server):
 `vesper-launcher-<version>-setup.exe` (NSIS, administrator) installs `vesper-launcher.exe`, the
-tray `vesper-launcher-tray.exe` (with `WebView2Loader.dll`), `launcher-task.ps1` and the IDN
-programs (`idn-node\`, with their licences) into `C:\Program Files\Vesper Launcher`; registers the
+tray `vesper-launcher-tray.exe` (with `WebView2Loader.dll`) and `launcher-task.ps1` into
+`C:\Program Files\Vesper Launcher` (no IDN programs since 0.2.0); registers the
 scheduled task **"Vesper Launcher"** (SYSTEM, at startup, started again every minute, `--config
 %ProgramData%\Vesper Launcher\launcher.json`); writes that configuration if missing (the Launcher
 itself, `"install": {"kind": "nsis", "task": "Vesper Launcher"}`); makes `%ProgramData%\Vesper
 Launcher` SYSTEM- and Administrators-only (the site's key is there); starts the tray at every
-sign-in (HKLM `Run`); adds the firewall rule "Vesper IDN Node" for `idn-node.exe`, `idn.exe` and
-`idn-display.exe`. An upgrade ends the Launcher, the trays, the IDN programs of its folder and a
-Node service running them, and starts them again: the trays and the IDN session agent (the
+sign-in (HKLM `Run`); creates the local group `idn` (the Vesper programs on the machine share its
+IDN Node with it) and adds the installing user, as the server's installer does. An upgrade ends
+the Launcher, the trays, the IDN programs in an `idn-node\` folder an earlier version installed
+(left in place, with its "Vesper IDN Node" firewall rules) and a Node service running them, and
+starts them again: the trays and the IDN session agent (the
 display service on a display box) in the sessions of the users who ran them (a one-time task as
 that user). Before it writes the configuration, the installer makes the state folder safe
 (`launcher-task.ps1 -Secure`): links in it are removed, a file another user owns (Users may
@@ -559,8 +572,8 @@ and never loaded, and everything is given to Administrators. The server's instal
 `launcher.d` SYSTEM- and Administrators-only too. The server's installer adds the server as a
 product (`launcher.d\vesper.json`, its task "Vesper"). A display box on Windows runs IDN's display
 service in a signed-in session (`apps-display=on`): set the PC to sign in automatically.
-Uninstalling removes a Node service that runs its copy (`launcher-task.ps1 -Remove`), the task,
-the `Run` value and the rule,
+Uninstalling removes a Node service that runs an earlier version's `idn-node\` copy
+(`launcher-task.ps1 -Remove`), that folder and its firewall rules, the task, the `Run` value,
 and keeps `%ProgramData%\Vesper Launcher`. The Launcher's self-update on Windows runs the new setup
 silently from the one-time task "Vesper Launcher Update" (SYSTEM) and goes back to the kept one
 when the new Launcher doesn't answer. Not tested on a Windows PC yet (cross-built, imports checked;
@@ -572,16 +585,18 @@ Windows checklist (Launcher):
    ▸ "Vesper Launcher": running as SYSTEM, at startup, repeating every minute.
    `http://127.0.0.1:5556/` in a browser shows the Launcher's window.
 2. Sign out and in: the tray icon appears and opens the first-run wizard.
-3. Diagnostics (tray menu): `idn doctor` runs and is explained; "Copy report" copies text.
-4. Choose "Display box", join the site with the server's code: the window shows the steps done
-   (IDN Node service "idn-node" installed and running, joined), and Oriel ▸ Displays lists the
-   box. Turn on automatic sign-in, restart: the display service shows the box's screen.
-5. Switch the role back to none/presentation: the display service stops, the Node service is
-   removed.
+3. Diagnostics (tray menu): IDN's network checks run and are explained (problems open with their
+   fix, fine groups collapsed); "Copy report" copies text. `net localgroup idn` lists the
+   installing user.
+4. Choose "Display box" on a fresh install: the role's step says the Launcher no longer installs
+   the IDN Node. Over a 0.1.x display box (upgrade): `idn-node\` and its firewall rules are still
+   there, the Node service runs again after the upgrade and the box keeps showing its screen.
+5. Switch that box's role back to none/presentation: the display service stops, the Node service
+   is removed.
 6. Upload a newer signed Launcher setup to Site ▸ Updates and update it from Oriel: the Launcher
    restarts on the new version (its window shows it); with a broken one, it goes back.
-7. Uninstall: the task, the tray's `Run` value, the firewall rule and the program folder are
-   gone; `%ProgramData%\Vesper Launcher` stays.
+7. Uninstall: the task, the tray's `Run` value, the firewall rules and the program folder (with
+   an earlier version's `idn-node\`) are gone; `%ProgramData%\Vesper Launcher` stays.
 
 ## Releases
 
@@ -592,16 +607,16 @@ per product told apart by the tag's prefix:
 |---|---|---|
 | Vesper server | `server-v<version>` | `vesper_<version>-<rev>_amd64.deb` (`vesper`, `linux-x86_64`), `vesper-server-<version>-setup.exe` (`vesper`, `windows-x86_64`) |
 | Vesper Launcher | `launcher-v<version>` | `vesper-launcher_…deb` (`vesper-launcher`, `linux-x86_64`), `vesper-launcher-tray_…deb` (`vesper-launcher-tray`, `linux-x86_64`), `vesper-launcher-<version>-setup.exe` (`vesper-launcher`, `windows-x86_64`) |
-| Bundled IDN Node | `idn-node-v<version>` | `vesper-idn-node_<version>-<rev>_amd64.deb` (`vesper-idn-node`, `linux-x86_64`; on Windows the Node is in the Launcher's installer) |
 | Vesper Oriel | `oriel-v<version>` | `vesper-oriel_<version>_amd64.deb` (`vesper-oriel`, `linux-x86_64`), `…_amd64.AppImage` (`linux-x86_64-appimage`, to download by hand), `…_x64-setup.exe` (`windows-x86_64`) |
+| Vesper Mosaic Display | `mosaic-display-v<version>` | `vesper-mosaic-display_<version>-<rev>_amd64.deb` (`vesper-mosaic-display`, `linux-x86_64`); no Windows package yet |
 
 A normal release is the **stable** channel, a GitHub pre-release the **beta** channel. Every asset
 has its minisign signature beside it (`<file>.minisig`), made with the **automation key**
 (A05D75D53CB6819A, public half `packaging/keys/vesper-automation.pub`, compiled into the
 Launcher's and the server's trusted keys) and the trusted comment the Launcher checks:
-`vesper-package product=<product> version=<version> platform=<platform>`. The IDN Node's version
-is its package's (`0.3.8~beta21`); its tag spells the `~` as `-` (`idn-node-v0.3.8-beta21`), which
-git allows, and its file is published as `vesper-idn-node_0.3.8.beta21-1_amd64.deb`: GitHub renames
+`vesper-package product=<product> version=<version> platform=<platform>`. A version with a `~`
+(a Debian pre-release, `0.3.0~beta1`) is spelled with `-` in its tag (`server-v0.3.0-beta1`),
+and its file is published with `.` (`vesper_0.3.0.beta1-2_amd64.deb`): GitHub renames
 an asset with a `~` (or a space) in its name, and the checkers find files by the manifest's names,
 so `scripts/release.sh` publishes GitHub's spelling and refuses any other name GitHub would change.
 Each release also has `manifest.json`: the product, version and channel, and per
@@ -613,12 +628,13 @@ asset its signed product, platform, file name, size and SHA-256.
 scripts/release.sh server 0.2.0 --dry-run    # build, sign, write the manifest, print the gh command
 scripts/release.sh server 0.2.0              # the same, then publish (gh release create)
 scripts/release.sh oriel 0.2.0 --beta        # a beta: a GitHub pre-release
-scripts/release.sh idn-node 0.3.8-beta18 --no-build   # packages already in packaging/out/
+scripts/release.sh launcher 0.2.0 --no-build   # packages already in packaging/out/
 ```
 
 The version must be what the product's sources say (`crates/vesper-server/Cargo.toml`,
-`crates/vesper-launcher/Cargo.toml`, `apps/control/src-tauri/tauri.conf.json`, the IDN tag in
-`crates/audio/Cargo.toml`): change it there first. The script builds with the scripts above
+`crates/vesper-launcher/Cargo.toml`, `apps/control/src-tauri/tauri.conf.json`): change it there
+first. The `idn-node-v…` line of earlier releases (the bundled IDN Node, `vesper-idn-node`) is
+retired: no more releases, and the checkers ignore its tags. The script builds with the scripts above
 (`--no-build` takes what is in `packaging/out/`, the newest revision of each `.deb`), signs each
 asset with `minisign -S -s ~/.config/vesper-release/vesper-automation.key` (another key with
 `VESPER_RELEASE_KEY`; only its path is passed to minisign, nothing reads, prints or copies it),
@@ -659,7 +675,8 @@ uploading the release's files (the package and its `.minisig`) in Site ▸ Updat
   attribution).
 - Bible translations: public domain texts (see [Bible translations](#bible-translations)), their
   sources listed in `SCRIPTURE-SOURCES.txt`.
-- The bundled IDN Node programs (`vesper-idn-node`, the Launcher's `idn-node\` on Windows): IDN
+- The IDN Node programs bundled before 0.2.0 (`vesper-idn-node`, the Launcher's `idn-node\` on
+  Windows; retired, no longer built or shipped): IDN
   Open Protocol, MIT OR Apache-2.0 (© ADC Industries), no GPL and no FFmpeg; on Linux they use
   the system's ALSA (LGPL-2.1) dynamically. They ship IDN's licence texts, a notice and
   `THIRD-PARTY-CRATES.txt` (every crate compiled in, with its licence expression, from `cargo

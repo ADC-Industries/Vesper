@@ -144,6 +144,16 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
         .then_with(|| natural(&ar, &br))
 }
 
+/// Whether two spellings name the same version: the one rule for matching a version asked for
+/// (an "Add app", an update, a GitHub release's tag) with a package's signed one. Case aside,
+/// a pre-release's `~` (Debian's mark, in the IDN Node's signed `0.3.8~beta23`) is the `-` a
+/// git tag must use (`idn-node-v0.3.8-beta23`). A Debian revision stays apart: `0.3.8-1` is
+/// not `0.3.8~1`.
+pub fn same_version(a: &str, b: &str) -> bool {
+    let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+    a.replace('~', "-") == b.replace('~', "-") && compare_versions(&a, &b).is_eq()
+}
+
 fn numbers(v: &str) -> Vec<u64> {
     v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
@@ -239,5 +249,22 @@ mod tests {
             );
         }
         assert_eq!(compare_versions("0.2.0-01", "0.2.0-1"), Ordering::Equal);
+    }
+
+    /// A tag's `-` is a signed version's `~` for a pre-release; nothing else is the same
+    /// (R8 X1-3, X3-5).
+    #[test]
+    fn a_tags_spelling_is_the_signed_version() {
+        assert!(same_version("0.3.8~beta23", "0.3.8-beta23"));
+        assert!(same_version("0.3.8-beta23", "0.3.8~beta23"));
+        assert!(same_version("0.3.8~Beta23", "0.3.8-beta23"));
+        assert!(same_version("0.2.0", "0.2.0"));
+        assert!(
+            !same_version("0.3.8~1", "0.3.8-1"),
+            "a revision isn't a pre-release"
+        );
+        assert!(!same_version("0.3.8", "0.3.8-beta23"));
+        assert!(!same_version("0.3.8~beta2", "0.3.8-beta23"));
+        assert!(!same_version("0.2.0", "0.2.0-1"));
     }
 }

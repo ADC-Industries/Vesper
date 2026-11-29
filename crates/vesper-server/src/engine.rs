@@ -20,6 +20,11 @@
 //!   never blocks the queue. Thumbnails use the renderer's separate scratch caches (slide
 //!   layers, uploaded images), so they cannot evict the live screens' cached textures. JPEG
 //!   encoding happens elsewhere (the frame is handed back).
+//! - **Export frames** ([`ThumbJob::export`], up to 3840 px wide) are prefetch-priority jobs
+//!   that never block the thread: one at a time is submitted to the GPU and its readback
+//!   polled between live passes ([`render::Renderer::submit_offscreen`]), so a tick that
+//!   arrives meanwhile is rendered at once instead of waiting for a 4K render and readback.
+//!   Other prefetch jobs wait while an export frame is in flight.
 //! - **One clock thread per screen** runs at the screen's portable frame rate and offers the
 //!   screen's latest frame to each of its outputs on every tick, re-sending the same frame
 //!   while nothing changes (network video receivers expect a continuous stream). Outputs are offered the
@@ -123,6 +128,10 @@ pub struct ThumbJob {
     pub interactive: bool,
     /// Keep alpha (transparent where the slide draws nothing) instead of flattening on black.
     pub transparent: bool,
+    /// An export frame (large): submitted without waiting for its readback and collected
+    /// between live passes, one at a time, so live screens never wait for it (see
+    /// [`render_loop`]).
+    pub export: bool,
     /// Where the frame goes.
     pub reply: tokio::sync::oneshot::Sender<anyhow::Result<RenderedFrame>>,
 }
@@ -588,6 +597,76 @@ struct LiveScreen {
     live: render::live::LiveUse,
     /// The last look change ([`ShowState::look_change`]) this screen followed.
     look_seq: u64,
+    /// The mask drawn over every layer, and the change into it.
+    mask: MaskTrack,
+}
+
+/// A screen's finished mask picture: content key, picture, keyhole erase ([`mask_picture`]).
+type MaskPicture = (u64, ImageSource, Option<ImageSource>);
+
+/// The mask a screen shows and the transition into it: a mask that changes with a new look
+/// (or an edit of the live look) plays the look's transition, like the layers the look
+/// changes; any other change (an edit of the mask itself, a fresh screen) cuts.
+#[derive(Default)]
+struct MaskTrack {
+    /// The mask shown (`None`: no mask).
+    current: Option<MaskPicture>,
+    /// The change into it while it plays.
+    trans: Option<MaskTrans>,
+}
+
+struct MaskTrans {
+    /// The mask before.
+    from: Option<MaskPicture>,
+    start: Instant,
+    /// Seconds (more than 0).
+    duration: f64,
+    /// The style the renderer draws (renderable).
+    kind: model::TransitionKind,
+    easing: model::Easing,
+    /// Key of the texture the renderer keeps the blend in.
+    store: u64,
+}
+
+impl MaskTrack {
+    /// Follows the mask the screen should show now; `look`: a new look change that caused
+    /// it (its transition plays).
+    fn follow(&mut self, mask: Option<MaskPicture>, look: Option<&crate::show::LayerChange>) {
+        let key = |m: &Option<MaskPicture>| m.as_ref().map(|m| m.0);
+        if key(&mask) == key(&self.current) {
+            // The same mask (a picture finished decoding keeps its key).
+            self.current = mask;
+            return;
+        }
+        let from = std::mem::replace(&mut self.current, mask);
+        self.trans = look.and_then(|l| {
+            let t = l.transition.renderable();
+            let duration = match t.kind {
+                model::TransitionKind::Cut => 0.0,
+                _ => t.duration.max(0.0),
+            };
+            (duration > 0.0).then(|| MaskTrans {
+                from,
+                start: l.at,
+                duration,
+                kind: t.kind.clone(),
+                easing: t.easing,
+                store: STORE_KEY.fetch_add(1, Ordering::Relaxed),
+            })
+        });
+    }
+
+    /// The eased progress of the change at `at`; `None` once it has finished (it is then
+    /// dropped).
+    fn progress(&mut self, at: Instant) -> Option<f32> {
+        let t = self.trans.as_ref()?;
+        let p = at.saturating_duration_since(t.start).as_secs_f64() / t.duration;
+        if p >= 1.0 {
+            self.trans = None;
+            return None;
+        }
+        Some(t.easing.apply(p.max(0.0)) as f32)
+    }
 }
 
 /// One layer of one screen (or one prop of the props layer): its content and the transition
@@ -697,9 +776,10 @@ impl Content {
         else {
             return false;
         };
-        let started = if b.step == 0 { *since } else { b.at };
+        let started = if b.step == 0 && !b.back { *since } else { b.at };
         started.is_some_and(|s| {
-            at.saturating_duration_since(s).as_secs_f64() < model::build::step_length(slide, b.step)
+            at.saturating_duration_since(s).as_secs_f64()
+                < model::build::move_length(slide, b.step, b.back)
         })
     }
 
@@ -863,17 +943,28 @@ fn render_loop(mut renderer: Renderer, shared: &Shared, rx: Receiver<Cmd>) {
     let mut data_deadline: Option<Instant> = None;
     // The renderer's device generation the screens were last drawn on.
     let mut device_generation = renderer.device_generation();
+    // The export frame on the GPU (at most one), and the target export frames are drawn on.
+    let mut export: Option<ExportInFlight> = None;
+    let mut export_target: Option<render::ScreenTarget> = None;
 
     'run: loop {
-        let idle = !live_pending && interactive.is_empty() && prefetch.is_empty();
+        // Prefetch jobs wait while an export frame is in flight.
+        let idle =
+            !live_pending && interactive.is_empty() && (prefetch.is_empty() || export.is_some());
         let mut incoming = Vec::new();
         if idle {
             // Wake up now and then even without messages (a dropped Tick must not freeze
-            // an animated pattern), and when live data changes.
+            // an animated pattern), and when live data changes; soon while an export frame
+            // is being read back.
+            let most = if export.is_some() {
+                EXPORT_POLL
+            } else {
+                Duration::from_millis(500)
+            };
             let wait = data_deadline
                 .map(|d| d.saturating_duration_since(Instant::now()))
-                .unwrap_or(Duration::from_millis(500))
-                .min(Duration::from_millis(500));
+                .unwrap_or(most)
+                .min(most);
             match rx.recv_timeout(wait) {
                 Ok(c) => incoming.push(c),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -959,8 +1050,37 @@ fn render_loop(mut renderer: Renderer, shared: &Shared, rx: Receiver<Cmd>) {
             }
             continue;
         }
-        if let Some(job) = interactive.pop_front().or_else(|| prefetch.pop_front()) {
+        if let Some(e) = export.take() {
+            match poll_export(&mut renderer, export_target.as_mut(), e, device_generation) {
+                ExportPoll::Pending(e) => export = Some(e),
+                ExportPoll::Done(job, res) => {
+                    merge_report(&mut renderer, shared, Vec::new());
+                    let _ = job.reply.send(res);
+                }
+                // Drawn without an image still decoding, or on a replaced device: again
+                // (first in line; parked by `start_export` while its images still decode).
+                ExportPoll::Again(job) => prefetch.push_front(job),
+            }
+        }
+        let next = interactive.pop_front().or_else(|| {
+            if export.is_none() {
+                prefetch.pop_front()
+            } else {
+                None
+            }
+        });
+        if let Some(job) = next {
             if job.reply.is_closed() {
+                continue;
+            }
+            if job.export {
+                match start_export(&mut renderer, shared, &mut export_target, job) {
+                    ExportStart::Submitted(e) => export = Some(e),
+                    ExportStart::Failed(job, e) => {
+                        let _ = job.reply.send(Err(e));
+                    }
+                    ExportStart::Decoding(job) => parked.push(job),
+                }
                 continue;
             }
             match render_thumbnail(&mut renderer, shared, &job) {
@@ -973,7 +1093,13 @@ fn render_loop(mut renderer: Renderer, shared: &Shared, rx: Receiver<Cmd>) {
         }
     }
     // Pending thumbnail requests get a clear error instead of a dropped channel.
-    for j in interactive.into_iter().chain(prefetch).chain(parked) {
+    let in_flight = export.map(|e| e.job);
+    for j in interactive
+        .into_iter()
+        .chain(prefetch)
+        .chain(parked)
+        .chain(in_flight)
+    {
         let _ = j
             .reply
             .send(Err(anyhow::anyhow!("the renderer is stopping")));
@@ -1535,19 +1661,15 @@ fn built(
     at: Instant,
 ) -> (Arc<Slide>, u64) {
     let secs = |s: Option<Instant>| s.map(|s| at.saturating_duration_since(s).as_secs_f64());
-    let length = model::build::step_length(slide, b.step);
-    // Past the step's end it is settled: the same picture (and fingerprint) every frame.
-    let moving = |t: Option<f64>| t.filter(|t| *t < length);
-    let (t0, t) = if b.step == 0 {
-        (moving(secs(since)), None)
-    } else {
-        (None, moving(secs(b.at)))
-    };
+    let length = model::build::move_length(slide, b.step, b.back);
+    // Past the move's end it is settled: the same picture (and fingerprint) every frame.
+    let started = if b.step == 0 && !b.back { since } else { b.at };
+    let elapsed = secs(started).filter(|t| *t < length);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     b.step.hash(&mut h);
-    t0.map(f64::to_bits).hash(&mut h);
-    t.map(f64::to_bits).hash(&mut h);
-    let s = match model::build::frame(slide, canvas, b.step, t0, t) {
+    b.back.hash(&mut h);
+    elapsed.map(f64::to_bits).hash(&mut h);
+    let s = match model::build::moving_frame(slide, canvas, b.step, b.back, elapsed) {
         std::borrow::Cow::Owned(s) => Arc::new(s),
         std::borrow::Cow::Borrowed(_) => slide.clone(),
     };
@@ -1683,6 +1805,7 @@ fn render_live(
             planned: false,
             live: render::live::LiveUse::default(),
             look_seq: state.look_change.as_ref().map_or(0, |c| c.seq),
+            mask: MaskTrack::default(),
         });
         if ls.config != config {
             ls.target = renderer.create_screen(config);
@@ -1715,6 +1838,8 @@ fn render_live(
             .then(|| identify_lines(screen, &rt.outputs()));
         let blank: bool;
         let mut pictures_waiting = false;
+        // A new look change this plan follows (a mask it changes plays its transition).
+        let mut new_look: Option<crate::show::LayerChange> = None;
         if replan {
             // A signage channel's screen draws its channel, never the show.
             let mut plan = match &screen.kind {
@@ -1744,6 +1869,7 @@ fn render_live(
                     .look_change
                     .as_ref()
                     .filter(|c| c.seq != ls.look_seq && !stage && own_changes.is_none());
+                new_look = look_change.cloned();
                 if let Some(c) = &state.look_change {
                     ls.look_seq = c.seq;
                 }
@@ -1919,10 +2045,24 @@ fn render_live(
         } else {
             None
         };
+        // A blank screen or a test pattern shows no mask: the mask cuts back in after it.
+        if pattern.is_none() && !blank {
+            ls.mask.follow(mask, new_look.as_ref());
+        } else {
+            ls.mask = MaskTrack::default();
+        }
+        let mask_progress = ls.mask.progress(at);
+        if mask_progress.is_some() {
+            rt.animated.store(true, Ordering::Relaxed);
+        }
 
         // Fingerprint: the picture.
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        mask.as_ref().map(|(k, _, _)| *k).hash(&mut h);
+        ls.mask.current.as_ref().map(|(k, _, _)| *k).hash(&mut h);
+        if let (Some(p), Some(t)) = (mask_progress, &ls.mask.trans) {
+            t.from.as_ref().map(|(k, _, _)| *k).hash(&mut h);
+            p.to_bits().hash(&mut h);
+        }
         match pattern {
             Some(p) => {
                 serde_json::to_vec(p).unwrap_or_default().hash(&mut h);
@@ -2012,24 +2152,8 @@ fn render_live(
                 }
             }
         }
-        if let Some((_, img, erase)) = &mask {
-            if let Some(e) = erase {
-                // The mask is drawn last: labelled with the top-most layer (captions), it
-                // stays after every layer's content when the renderer sorts them.
-                layers.push(LayerContent {
-                    layer: model::Layer::Captions,
-                    source: render::LayerSource::Erase { image: e.clone() },
-                    opacity: 1.0,
-                });
-            }
-            layers.push(LayerContent {
-                layer: model::Layer::Captions,
-                source: render::LayerSource::Media {
-                    image: img.clone(),
-                    display: MediaDisplay::default(),
-                },
-                opacity: 1.0,
-            });
+        if pattern.is_none() && !blank {
+            mask_layers(&ls.mask, mask_progress, &mut layers);
         }
         if let Some(o) = &overlay {
             layers.extend(o.layers());
@@ -2103,6 +2227,58 @@ struct Pictures {
     masks: std::cell::RefCell<VecDeque<(u64, ImageSource, Option<ImageSource>)>>,
 }
 
+/// The layers that draw a screen's mask (last: labelled with the top-most layer, captions,
+/// they stay after every layer's content when the renderer sorts them). While a change plays
+/// (`progress`), the two masks mix with the look's transition, and a keyhole's erase picture
+/// fades from the old mask's to the new one's.
+fn mask_layers(mask: &MaskTrack, progress: Option<f32>, layers: &mut Vec<LayerContent<'_>>) {
+    let picture = |m: &MaskPicture| render::LayerSource::Media {
+        image: m.1.clone(),
+        display: MediaDisplay::default(),
+    };
+    let erase = |m: &Option<MaskPicture>, opacity: f32, layers: &mut Vec<LayerContent<'_>>| {
+        if let Some((_, _, Some(e))) = m
+            && opacity > 0.0
+        {
+            layers.push(LayerContent {
+                layer: model::Layer::Captions,
+                source: render::LayerSource::Erase { image: e.clone() },
+                opacity,
+            });
+        }
+    };
+    match (progress, &mask.trans) {
+        (Some(p), Some(t)) => {
+            erase(&t.from, 1.0 - p, layers);
+            erase(&mask.current, p, layers);
+            let input = |m: &Option<MaskPicture>| match m {
+                Some(m) => render::MixInput::Content(picture(m), 1.0),
+                None => render::MixInput::Empty,
+            };
+            layers.push(LayerContent::mix(
+                model::Layer::Captions,
+                render::LayerMix {
+                    from: input(&t.from),
+                    to: input(&mask.current),
+                    progress: p,
+                    store: t.store,
+                    kind: t.kind.clone(),
+                },
+            ));
+        }
+        _ => {
+            erase(&mask.current, 1.0, layers);
+            if let Some(m) = &mask.current {
+                layers.push(LayerContent {
+                    layer: model::Layer::Captions,
+                    source: picture(m),
+                    opacity: 1.0,
+                });
+            }
+        }
+    }
+}
+
 /// Mask pictures kept (a few screens, each with its current and previous mask).
 const MAX_MASKS: usize = 8;
 
@@ -2120,7 +2296,7 @@ fn mask_picture(
     size: (u32, u32),
     pictures: &Pictures,
     waiting: &mut bool,
-) -> Option<(u64, ImageSource, Option<ImageSource>)> {
+) -> Option<MaskPicture> {
     let id = match screen.kind {
         model::ScreenKind::Audience => {
             let look = state
@@ -2464,6 +2640,118 @@ fn prefetch_next(
     }
 }
 
+/// How often the render thread polls an export frame's readback while it has nothing else
+/// to do.
+const EXPORT_POLL: Duration = Duration::from_millis(2);
+
+/// An export frame submitted to the GPU ([`ThumbJob::export`]).
+struct ExportInFlight {
+    job: Box<ThumbJob>,
+    /// The renderer's device generation it was submitted on.
+    generation: u64,
+    /// It was drawn while one of its images was still decoding: drawn again when it is.
+    incomplete: bool,
+}
+
+enum ExportStart {
+    Submitted(ExportInFlight),
+    /// An image is still decoding: park the job.
+    Decoding(Box<ThumbJob>),
+    Failed(Box<ThumbJob>, anyhow::Error),
+}
+
+enum ExportPoll {
+    Pending(ExportInFlight),
+    Done(Box<ThumbJob>, anyhow::Result<RenderedFrame>),
+    /// Draw it again (after its images are decoded, or on the new device).
+    Again(Box<ThumbJob>),
+}
+
+/// A thumbnail job's layers (its background picture, then the slide).
+fn thumb_layers<'a>(
+    job: &'a ThumbJob,
+    resolver: &'a dyn render::MediaResolver,
+) -> Vec<LayerContent<'a>> {
+    let mut layers = Vec::new();
+    if let Some((path, display)) = &job.background {
+        layers.push(LayerContent::media(
+            ImageSource::Path(path.clone()),
+            display.clone(),
+        ));
+    }
+    layers.push(LayerContent::slide_with_media(
+        &job.slide, job.canvas, resolver,
+    ));
+    layers
+}
+
+fn thumb_config(job: &ThumbJob) -> ScreenConfig {
+    if job.transparent {
+        ScreenConfig::transparent(job.width, job.height)
+    } else {
+        ScreenConfig::opaque(job.width, job.height)
+    }
+}
+
+/// Submits an export frame without waiting for it (on `target`, made again when the size
+/// changes).
+fn start_export(
+    renderer: &mut Renderer,
+    shared: &Shared,
+    target: &mut Option<render::ScreenTarget>,
+    job: Box<ThumbJob>,
+) -> ExportStart {
+    let res = {
+        let data = shared.data();
+        let resolver =
+            |id: model::MediaAssetId| data.content.asset_path(id).ok().map(ImageSource::Path);
+        let layers = thumb_layers(&job, &resolver);
+        if renderer.request_images(&layers, (job.width, job.height), DecodePriority::Thumbnail) > 0
+        {
+            None
+        } else {
+            let config = thumb_config(&job);
+            let t = match target {
+                Some(t) if t.config() == config => t,
+                _ => target.insert(renderer.create_screen(config)),
+            };
+            Some(renderer.submit_offscreen(t, &layers))
+        }
+    };
+    match res {
+        None => ExportStart::Decoding(job),
+        Some(Err(e)) => ExportStart::Failed(job, e),
+        Some(Ok(_)) => ExportStart::Submitted(ExportInFlight {
+            job,
+            generation: renderer.device_generation(),
+            incomplete: renderer.missing_images() > 0,
+        }),
+    }
+}
+
+/// The export frame, if its readback has finished.
+fn poll_export(
+    renderer: &mut Renderer,
+    target: Option<&mut render::ScreenTarget>,
+    e: ExportInFlight,
+    generation: u64,
+) -> ExportPoll {
+    let Some(target) = target else {
+        return ExportPoll::Again(e.job);
+    };
+    // Frames in flight on a replaced device are dropped with it.
+    if e.generation != generation || renderer.device_generation() != e.generation {
+        let _ = renderer.poll(target);
+        return ExportPoll::Again(e.job);
+    }
+    match renderer.poll(target) {
+        Ok(None) => ExportPoll::Pending(e),
+        Ok(Some(_)) if e.incomplete => ExportPoll::Again(e.job),
+        Ok(Some(frame)) => ExportPoll::Done(e.job, Ok(frame)),
+        Err(err) => ExportPoll::Done(e.job, Err(err)),
+    }
+}
+
 /// Renders a thumbnail, or `None` when one of its images is still decoding (the decode is
 /// queued at thumbnail priority; retry after the decoder's next notification).
 fn render_thumbnail(
@@ -2474,26 +2762,12 @@ fn render_thumbnail(
     let data = shared.data();
     let resolver =
         |id: model::MediaAssetId| data.content.asset_path(id).ok().map(ImageSource::Path);
-    let mut layers = Vec::new();
-    if let Some((path, display)) = &job.background {
-        layers.push(LayerContent::media(
-            ImageSource::Path(path.clone()),
-            display.clone(),
-        ));
-    }
-    layers.push(LayerContent::slide_with_media(
-        &job.slide, job.canvas, &resolver,
-    ));
+    let layers = thumb_layers(job, &resolver);
     let size = (job.width, job.height);
     if renderer.request_images(&layers, size, DecodePriority::Thumbnail) > 0 {
         return None;
     }
-    let config = if job.transparent {
-        ScreenConfig::transparent(job.width, job.height)
-    } else {
-        ScreenConfig::opaque(job.width, job.height)
-    };
-    let res = renderer.render_layers(config, &layers);
+    let res = renderer.render_layers(thumb_config(job), &layers);
     // An image evicted between the check and the render: wait for it again.
     if res.is_ok() && renderer.missing_images() > 0 {
         return None;

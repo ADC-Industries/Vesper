@@ -1,0 +1,7 @@
+# The vesper-mosaic-display system user (systemd-sysusers): runs Vesper Mosaic Display, owns
+# /var/lib/vesper-mosaic-display; its groups.
+u vesper-mosaic-display - "Vesper Mosaic Display" /var/lib/vesper-mosaic-display /usr/sbin/nologin
+m vesper-mosaic-display video
+m vesper-mosaic-display render
+# The hosted IDN Node shares its socket and memory with group idn (created here when missing).
+m vesper-mosaic-display idn

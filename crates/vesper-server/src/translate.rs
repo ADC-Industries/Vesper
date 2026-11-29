@@ -74,6 +74,9 @@ pub struct Translation {
     jobs: Arc<Mutex<HashMap<String, Job>>>,
     /// Held while a preview translates: one at a time.
     running: Arc<Mutex<()>>,
+    /// When an admin last stopped each pair's download: a preview queued before that never
+    /// starts it again.
+    stops: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -125,6 +128,7 @@ impl Translation {
             marian,
             jobs: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::new(Mutex::new(())),
+            stops: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -179,6 +183,7 @@ impl Translation {
     /// Stops fetching pair `id` (waits for its thread: call from a blocking thread).
     pub fn stop(&self, id: &str) -> Result<TranslationModel, String> {
         self.store.pair(id).ok_or("no such language pair")?;
+        lock(&self.stops).insert(id.to_string(), Instant::now());
         self.store.stop(id);
         self.model_of(id)
             .ok_or_else(|| "no such language pair".into())
@@ -275,6 +280,8 @@ impl Translation {
             id: id.clone(),
             jobs: self.jobs.clone(),
             running: self.running.clone(),
+            stops: self.stops.clone(),
+            queued: Instant::now(),
             store: self.store.clone(),
             engine: self.engine.clone(),
             pair,
@@ -326,6 +333,9 @@ struct Run {
     id: String,
     jobs: Arc<Mutex<HashMap<String, Job>>>,
     running: Arc<Mutex<()>>,
+    stops: Arc<Mutex<HashMap<String, Instant>>>,
+    /// When the preview was asked for.
+    queued: Instant,
     store: Arc<Store>,
     engine: Arc<dyn Translator>,
     pair: Pair,
@@ -360,8 +370,9 @@ impl Run {
             return self.end(TranslateJobStatus::Cancelled, None);
         }
         // The model first, when it is not on the box. Once this job has seen the download
-        // run (its own, or one the admin started), its end is final: a stop is never undone
-        // by starting it again.
+        // run (its own, or one the admin started), or the admin stopped it after the job was
+        // asked for (while it waited for another preview), its end is final: a stop is never
+        // undone by starting it again.
         let mut started = false;
         let mut seen = false;
         loop {
@@ -382,6 +393,16 @@ impl Run {
                             "the {} model could not be fetched: {why}",
                             self.pair.id
                         )),
+                    );
+                }
+                State::Failed(_) | State::NotDownloaded
+                    if lock(&self.stops)
+                        .get(&self.pair.id)
+                        .is_some_and(|t| *t >= self.queued) =>
+                {
+                    return self.end(
+                        TranslateJobStatus::Failed,
+                        Some(format!("the {} model download was stopped", self.pair.id)),
                     );
                 }
                 State::NotDownloaded if seen => {
@@ -615,6 +636,42 @@ mod tests {
             t.model_of("xx-yy").unwrap().status,
             TranslationModelStatus::NotDownloaded
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// R8 R3-2: a preview queued behind the one that saw the download (waiting for its turn)
+    /// doesn't start it again after the admin's stop either; one asked for after the stop does.
+    #[test]
+    fn an_admins_stop_is_not_undone_by_a_queued_preview() {
+        let (t, root) = translation(Fake::new(false), 400 * 1024, Duration::from_millis(2));
+        let first = t.preview(input()).ok().expect("room");
+        wait(&t, &first.id, |j| {
+            j.status == TranslateJobStatus::Downloading
+        });
+        let second = t.preview(input()).ok().expect("room");
+        assert_eq!(
+            t.job(&second.id).unwrap().status,
+            TranslateJobStatus::Queued,
+            "waits for the first"
+        );
+        t.stop("xx-yy").unwrap();
+        for id in [&first.id, &second.id] {
+            let j = wait(&t, id, ended);
+            assert_eq!(j.status, TranslateJobStatus::Failed, "{id}");
+            assert!(j.detail.unwrap_or_default().contains("stopped"));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            t.model_of("xx-yy").unwrap().status,
+            TranslationModelStatus::NotDownloaded
+        );
+        // Asked for after the stop: it fetches the model again.
+        let third = t.preview(input()).ok().expect("room");
+        wait(&t, &third.id, |j| {
+            j.status == TranslateJobStatus::Downloading
+        });
+        t.cancel(&third.id);
+        wait(&t, &third.id, ended);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

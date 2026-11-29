@@ -18,10 +18,13 @@
 //! Paired clients' site keys across several Vesper servers of one site, joining another
 //! server's site and leaving it: [`keys`]. The site's server marking its Vesper boxes pairing
 //! relays: [`relays`]. Mosaic's display boxes and channels against a fake display service:
-//! [`mosaic`].
+//! [`mosaic`]. How the server has the machine's IDN Node (`SiteStatus.idnNode`): [`idn_node`].
+//! IDN's network checks (`GET /api/v1/diagnostics/idn`) and who may run them: [`idn_doctor`].
 
 mod codex_member;
 mod hardening;
+mod idn_doctor;
+mod idn_node;
 pub(crate) mod keys;
 mod mosaic;
 mod relays;
@@ -1673,5 +1676,199 @@ async fn join_code_expires_after_ten_minutes() {
         matches!(s, TrustState::CodeExpired)
     })
     .await;
+    server.shutdown().await.unwrap();
+}
+
+/// Backing up a collection (its Vesper package) and importing a package are an operator's by
+/// default; the site's admin may make either admin-only (`PUT /codex/package-settings`,
+/// audited). A viewer may do neither.
+#[tokio::test]
+async fn package_rules_default_to_operators_and_the_admin_chooses() {
+    let fx = fixture("site-package-roles");
+    let server = start_site(&fx, false).await;
+    let addr = server.addr;
+    let a = pair(&server, "Booth").await;
+    let a = Some(a.as_str());
+    for (name, role) in [("root", "admin"), ("alice", "operator"), ("vic", "viewer")] {
+        ok(
+            &call(
+                addr,
+                "PUT",
+                &format!("/api/v1/site/users/{name}"),
+                a,
+                Some(json!({"role": role, "password": format!("{name}-password")})),
+            )
+            .await,
+            200,
+            "add user",
+        );
+    }
+    ok(&set_access(addr, a, "users", None).await, 200, "users");
+    let signed_in = async |user: &str| {
+        let t = pair(&server, user).await;
+        ok(
+            &call(
+                addr,
+                "POST",
+                "/api/v1/site/session",
+                Some(&t),
+                Some(json!({"user": user, "password": format!("{user}-password")})),
+            )
+            .await,
+            200,
+            "sign in",
+        );
+        t
+    };
+    let root = signed_in("root").await;
+    let alice = signed_in("alice").await;
+    let vic = signed_in("vic").await;
+    // Not a package: a caller allowed gets past the role check to the file's own refusal.
+    let upload = |t: String| async move {
+        call(
+            addr,
+            "POST",
+            "/api/v1/codex/package-imports",
+            Some(&t),
+            Some(json!({"not": "a zip"})),
+        )
+        .await
+    };
+    let apply = |t: String| async move {
+        call(
+            addr,
+            "POST",
+            "/api/v1/codex/package-imports/nope/apply",
+            Some(&t),
+            Some(json!({})),
+        )
+        .await
+    };
+    let backup = |t: String| async move {
+        call(
+            addr,
+            "POST",
+            "/api/v1/codex/packages",
+            Some(&t),
+            Some(json!({})),
+        )
+        .await
+    };
+    let settings = |t: String, body: Value| async move {
+        call(
+            addr,
+            "PUT",
+            "/api/v1/codex/package-settings",
+            Some(&t),
+            Some(body),
+        )
+        .await
+    };
+
+    // The defaults, readable by anyone paired (a viewer too).
+    let s = ok(
+        &call(
+            addr,
+            "GET",
+            "/api/v1/codex/package-settings",
+            Some(&vic),
+            None,
+        )
+        .await,
+        200,
+        "settings",
+    );
+    assert_eq!(s, json!({"backup": "operator", "import": "operator"}));
+    // Operators by default: both pass the role check; a viewer neither.
+    let r = upload(alice.clone()).await;
+    assert_eq!(r.status, 400, "{}", String::from_utf8_lossy(&r.body));
+    ok(&backup(alice.clone()).await, 201, "an operator backs up");
+    for r in [
+        upload(vic.clone()).await,
+        apply(vic.clone()).await,
+        backup(vic.clone()).await,
+    ] {
+        assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
+    }
+
+    // Only the admin changes them; a viewer as the least role is refused.
+    let both_admin = json!({"backup": "admin", "import": "admin"});
+    assert_eq!(
+        settings(alice.clone(), both_admin.clone()).await.status,
+        403
+    );
+    assert_eq!(settings(vic.clone(), both_admin.clone()).await.status, 403);
+    let r = settings(root.clone(), json!({"import": "viewer"})).await;
+    assert_eq!(r.status, 400, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(r.json()["error"]["field"], "import");
+    let s = ok(
+        &settings(root.clone(), both_admin.clone()).await,
+        200,
+        "set",
+    );
+    assert_eq!(s, both_admin);
+    let s = ok(
+        &call(
+            addr,
+            "GET",
+            "/api/v1/codex/package-settings",
+            Some(&alice),
+            None,
+        )
+        .await,
+        200,
+        "settings again",
+    );
+    assert_eq!(s, both_admin);
+    assert!(
+        fx.dir.join("codex/package-settings.json").is_file(),
+        "kept on the Codex box"
+    );
+
+    // Admin only now: the operator is refused, the admin allowed.
+    for r in [
+        upload(alice.clone()).await,
+        apply(alice.clone()).await,
+        backup(alice.clone()).await,
+    ] {
+        assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
+    }
+    let r = upload(root.clone()).await;
+    assert_eq!(r.status, 400, "{}", String::from_utf8_lossy(&r.body));
+    ok(&backup(root.clone()).await, 201, "the admin backs up");
+
+    // One of them back to operators: the other stays the admin's.
+    ok(
+        &settings(root.clone(), json!({"backup": "operator"})).await,
+        200,
+        "backup to operators",
+    );
+    ok(
+        &backup(alice.clone()).await,
+        201,
+        "an operator backs up again",
+    );
+    assert_eq!(upload(alice.clone()).await.status, 403);
+
+    // Changes and refusals are audited.
+    let audit = ok(
+        &call(addr, "GET", "/api/v1/site/audit?n=500", Some(&root), None).await,
+        200,
+        "audit",
+    );
+    assert!(audit_has(&audit, "codex.packageSettings", |e| e["user"]
+        == "root"
+        && e["ok"] == true
+        && e["detail"]["import"] == "admin"));
+    assert!(audit_has(&audit, "codex.packageSettings", |e| e["user"]
+        == "alice"
+        && e["ok"] == false));
+    assert!(audit_has(&audit, "codex.package", |e| e["user"] == "alice"
+        && e["ok"] == false));
+    assert!(audit_has(&audit, "codex.packageUpload", |e| e["user"]
+        == "alice"
+        && e["ok"] == false));
+    assert!(audit_has(&audit, "codex.package", |e| e["user"] == "alice"
+        && e["ok"] == true));
     server.shutdown().await.unwrap();
 }

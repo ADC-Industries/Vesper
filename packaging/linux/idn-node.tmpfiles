@@ -1,0 +1,6 @@
+# The machine's IDN Node endpoint folder (/run/idn-node/node.sock), shared by every IDN Node on
+# the machine: the one hosted in a Vesper program, or a separately installed one. Created once
+# for group idn and never re-owned by a Vesper unit (a unit's RuntimeDirectory= would chown it
+# and everything in it to its own user at every start). Shipped by each package whose program
+# hosts the Node (vesper, vesper-mosaic-display); an installed Node's own unit may also use it.
+d /run/idn-node 0770 root idn -

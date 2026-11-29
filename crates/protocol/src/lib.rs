@@ -19,6 +19,8 @@
 //! - [`updates`]: the site's update channel and the Vesper Launchers' reports (G10).
 //! - [`media_prep`]: media preparation (house-format conversion, loudness, poster, trim).
 //! - [`reports`]: reports (CCLI song usage).
+//! - [`idn_doctor`]: IDN's network checks as Vesper shows them (feature `idn-doctor`: from IDN's
+//!   doctor report).
 //! - [`discover`] (feature `discover`): find servers on the LAN over mDNS.
 //! - [`bindings`]: TypeScript export (used by the bindings test).
 //!
@@ -45,11 +47,15 @@ pub mod command;
 pub mod discover;
 pub mod edit;
 pub mod export;
+pub mod idn_doctor;
 pub mod media_prep;
 pub mod messages;
 pub mod mosaic;
+pub mod mosaic_box;
+pub mod package;
 pub mod presence;
 pub mod preview;
+pub mod print;
 pub mod remote;
 pub mod reports;
 pub mod rest;
@@ -68,11 +74,16 @@ pub use codex::*;
 pub use command::*;
 pub use edit::*;
 pub use export::*;
+pub use idn_doctor::{
+    IdnCheckStatus, IdnDoctorCheck, IdnDoctorGroup, IdnDoctorLevel, IdnDoctorReport,
+};
 pub use media_prep::*;
 pub use messages::*;
 pub use mosaic::*;
+pub use package::*;
 pub use presence::*;
 pub use preview::{PREVIEW_HEADER_LEN, PreviewFrameHeader};
+pub use print::*;
 pub use remote::*;
 pub use reports::*;
 pub use rest::*;

@@ -98,8 +98,10 @@ pub mod displays;
 pub mod edit;
 pub mod element_video;
 pub mod engine;
+pub mod exports;
 pub mod gateways;
 pub mod heap;
+pub mod idn_doctor;
 pub mod inputs;
 pub mod live;
 pub mod live_sound;
@@ -212,6 +214,9 @@ pub struct ServerConfig {
     /// How live captions' speech engine runs: the program whisper runs in (see
     /// [`captions::CaptionsOptions`]; the `vesper` binary passes itself).
     pub captions: captions::CaptionsOptions,
+    /// What makes the IDN doctor report of `GET /api/v1/diagnostics/idn` (`None`: IDN's checks
+    /// on this machine, [`idn_doctor::run_checks`]; tests pass a synthetic report).
+    pub idn_doctor: Option<idn_doctor::DoctorRun>,
 }
 
 impl ServerConfig {
@@ -240,6 +245,7 @@ impl ServerConfig {
             slide_pictures: pptx_import::render::Renderer::Auto,
             translation: translate::TranslateOptions::default(),
             captions: captions::CaptionsOptions::default(),
+            idn_doctor: None,
         }
     }
 }
@@ -354,6 +360,10 @@ pub struct Shared {
     pub render_caches: Mutex<Vec<render::CacheSize>>,
     /// Installed font families and the fallback family (set once the renderer is up).
     pub fonts: Mutex<(Vec<render::FontFamily>, String)>,
+    /// The sans-serif face of printouts' text ([`exports`]), from the renderer's fonts.
+    pub print_fonts: exports::PrintFonts,
+    /// Slide exports: their spool folder, one at a time.
+    pub slide_exports: exports::SlideExports,
     /// The renderer's image decoder (set once the renderer is up; counters for diagnostics
     /// and tests).
     pub decoder: std::sync::OnceLock<Arc<render::ImageDecoder>>,
@@ -414,6 +424,8 @@ pub struct Shared {
     pub signage: Arc<signage::Signage>,
     /// Machine translation: the model store and previews (see [`translate`]).
     pub translate: translate::Translation,
+    /// IDN's network checks on this machine (see [`idn_doctor`]).
+    pub idn_doctor: idn_doctor::IdnDoctor,
 }
 
 impl Shared {
@@ -1067,6 +1079,16 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     let site =
         tokio::task::spawn_blocking(move || site::Site::load(&dir, &name, site_cfg, tx_events))
             .await??;
+    // The machine's IDN Node (hosted here, a client, or none), for `SiteStatus.idnNode` and
+    // Mosaic.
+    let mosaic_nodes: Arc<dyn mosaic::Nodes> = config
+        .mosaic_nodes
+        .clone()
+        .unwrap_or_else(|| Arc::new(mosaic::IdnNodes::new(false)));
+    site.report_idn_node({
+        let nodes = mosaic_nodes.clone();
+        Arc::new(move || nodes.status())
+    });
 
     let mut ropts = config.renderer.clone();
     ropts.font_substitutions = data.font_substitutions.clone();
@@ -1103,6 +1125,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         adapter: Mutex::new(None),
         render_caches: Mutex::new(Vec::new()),
         fonts: Mutex::new((Vec::new(), String::new())),
+        print_fonts: exports::PrintFonts::new(ropts.font_dirs.clone(), ropts.system_fonts),
+        slide_exports: exports::SlideExports::new(config.data_dir.join("export-spool")),
         font_options: ropts.clone(),
         measurer: std::sync::OnceLock::new(),
         wake: Mutex::new(tx.clone()),
@@ -1114,14 +1138,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             config.github_api.clone(),
         )),
         mosaic: {
-            let mut m = mosaic::Mosaic::load(
-                &config.data_dir,
-                config.mosaic_poll,
-                config
-                    .mosaic_nodes
-                    .clone()
-                    .unwrap_or_else(|| Arc::new(mosaic::IdnNodes::new(false))),
-            );
+            let mut m =
+                mosaic::Mosaic::load(&config.data_dir, config.mosaic_poll, mosaic_nodes.clone());
             m.logo_settle = config.mosaic_logo_settle;
             m
         },
@@ -1150,6 +1168,25 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         gateways: gateways::Gateways::load(&config.data_dir),
         ccli: ccli::CcliLog::new(&config.data_dir),
         translate: translate::Translation::new(&data.root, &config.translation),
+        idn_doctor: idn_doctor::IdnDoctor::new(
+            config.idn_doctor.clone(),
+            {
+                let nodes = mosaic_nodes.clone();
+                Arc::new(move || {
+                    if let Some(why) = nodes.hosting_failed() {
+                        idn_doctor::MachineNode::Failed(why)
+                    } else if nodes.status().mode != protocol::IdnNodeMode::Unavailable {
+                        idn_doctor::MachineNode::InUse
+                    } else {
+                        idn_doctor::MachineNode::NotUsed
+                    }
+                })
+            },
+            {
+                let nodes = mosaic_nodes.clone();
+                Arc::new(move || nodes.doctor_node())
+            },
+        ),
     });
     shared.live_sources.bind(Arc::downgrade(&shared));
     shared.captions.bind(Arc::downgrade(&shared));

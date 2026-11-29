@@ -58,7 +58,7 @@
   }
 </script>
 
-<div class="ui-backdrop" role="presentation" onclick={onclose}></div>
+<div class="ui-backdrop" role="presentation" onclick={onclose} data-edit-neutral></div>
 <div
   class="ui-dialog"
   role="dialog"

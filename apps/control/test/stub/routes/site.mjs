@@ -15,6 +15,7 @@
 //                                    that reason (null: with it again)
 //   {"settingsDamaged": true|false} the server started from a damaged site.json (until a
 //                                    settings save, as on the server)
+//   {"idnNode": {…}}                the machine's IDN Node as the server has it (`idnNode`)
 
 // Times count back from the moment the stub (or a reset) set the site up.
 let NOW = Date.now();
@@ -58,6 +59,7 @@ function initial() {
     settingsDamaged: false,
     joinMode: "code_or_approval",
     pairingOpen: false,
+    idnNode: { mode: "hosted", fingerprint: "fp-booth", siteAddress: "192.0.2.10", siteState: "enrolled", clockLocked: true },
     revision: "r12",
     devices: [
       { fingerprint: "fp-codex", name: "Codex", kind: "app", admin: false, health: "online", problems: [], restarting: [], services: [], node: false, builtIn: true },
@@ -300,6 +302,8 @@ export default function siteRoutes(ctx) {
     you: you(),
     revision: site.revision,
     membership: site.membership,
+    // The machine's IDN Node, hosted in the server (synthetic values).
+    idnNode: site.idnNode,
   });
   const exportStatus = () => ({
     settings: site.exportSettings,
@@ -330,6 +334,7 @@ export default function siteRoutes(ctx) {
         if (b.exportDelay !== undefined) site.exportDelay = b.exportDelay;
         if (b.apiError !== undefined) site.apiError = b.apiError;
         if (b.settingsDamaged !== undefined) site.settingsDamaged = b.settingsDamaged;
+        if (b.idnNode) site.idnNode = b.idnNode;
         json(res, 200, { ok: true });
       });
       return true;

@@ -5,7 +5,7 @@
 // sources for the feed picker. Changes go through `sitePage.admin`, so a 403 asks for the PIN or
 // a sign-in.
 
-import type { DisplayInfo, MosaicFeed, MosaicScreenSettings, MosaicServiceMode, MosaicState, OutputEntry, PutMosaicWall, ScreenEntry } from "$protocol";
+import type { DisplayInfo, DisplayMode, MosaicFeed, MosaicScreenSettings, MosaicServiceMode, MosaicState, OutputEntry, PutMosaicWall, ScreenEntry } from "$protocol";
 import { changes } from "./events";
 import { session } from "./session.svelte";
 import { sitePage } from "./site.svelte";
@@ -99,6 +99,7 @@ class MosaicPageState {
 
   setFeed = (machine: string, n: number, feed: MosaicFeed) => this.run("Changing the display's feed", (c) => c.setFeed(machine, n, feed));
   setSettings = (machine: string, n: number, s: MosaicScreenSettings) => this.run("Changing the display's settings", (c) => c.setSettings(machine, n, s));
+  setMode = (machine: string, n: number, mode: DisplayMode | null) => this.run("Changing the display's mode", (c) => c.setMode(machine, n, mode));
   identify = (machine: string, n: number) => this.run("Identifying the display", (c) => c.identify(machine, n));
   testPattern = (machine: string, n: number, on: boolean) => this.run("The test pattern", (c) => c.testPattern(machine, n, { on }));
   identifyAll = () => this.run("Identifying every display", (c) => c.identifyAll());

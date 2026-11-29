@@ -1,6 +1,6 @@
 // Live captions in Oriel (docs/CAPTIONS-PLAN.md): the status line of the Show page's captions
 // strip and Settings ▸ Captions, and the source / model choices.
-import type { CaptionModel, CaptionProcessor, CaptionSource, CaptionsConfig, CaptionsState } from "$protocol";
+import type { CaptionGpu, CaptionModel, CaptionProcessor, CaptionSource, CaptionsConfig, CaptionsState } from "$protocol";
 
 /** One line for the strip: what the engine is doing. */
 export function captionStatus(c: CaptionsState | null): { cls: "off" | "ok" | "busy" | "bad"; text: string } {
@@ -84,6 +84,27 @@ export const PROCESSOR_OPTIONS: { value: CaptionProcessor; label: string }[] = [
   { value: "gpu", label: "GPU" },
 ];
 
+/** The GPU choices (`CaptionsConfig.gpuDevice`, IDN's GPU choice as text): Auto (`""`, a card of
+ * its own, else the CPU), any GPU, then each GPU the server lists (by index). A stored value that
+ * is none of these (a name, or a GPU not on this machine now) is kept and shown as set elsewhere,
+ * never cleared. `gpus` null: the list is still being asked for. */
+export function gpuOptions(gpus: CaptionGpu[] | null, current: string | undefined): { value: string; label: string }[] {
+  const opts = [
+    { value: "", label: "Auto: a graphics card of its own, else the CPU" },
+    { value: "integrated", label: "Any GPU, a built-in one too" },
+  ];
+  for (const g of gpus ?? []) {
+    const mem = g.memoryMb >= 1024 ? `${Math.round(g.memoryMb / 1024)} GB` : `${g.memoryMb} MB`;
+    opts.push({ value: String(g.index), label: `${g.name} (${g.discrete ? "card" : "built-in"}, ${mem}${g.discrete ? "" : " shared"})` });
+  }
+  const cur = current ?? "";
+  if (!opts.some((o) => o.value === cur)) {
+    const what = /^\d+$/.test(cur) ? `GPU ${cur}` : cur.replace(/^name:/, "");
+    opts.push({ value: cur, label: gpus === null ? what : `${what} (set elsewhere, not on this machine now)` });
+  }
+  return opts;
+}
+
 /** What speech recognition runs on now ("GPU · NAME" or "CPU (N threads)"), while it runs;
  * null otherwise. Servers before GPU captions send no `gpu` (shown as the device alone). */
 export function processorInUse(c: CaptionsState | null): string | null {
@@ -101,6 +122,7 @@ export function withDefaults(c: CaptionsConfig): CaptionsConfig {
     language: c.language ?? "en",
     model: c.model ?? "auto",
     processor: c.processor ?? "cpu",
+    gpuDevice: c.gpuDevice ?? "",
     words: c.words ?? "",
     keepMusic: c.keepMusic ?? false,
     maxLines: c.maxLines ?? 2,

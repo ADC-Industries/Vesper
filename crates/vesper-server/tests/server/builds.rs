@@ -1,5 +1,5 @@
 //! Object builds (G18): `next` takes a slide's build steps before the next slide, `prev` takes
-//! them back, the show state reports the progress, a build dissolves on the screen clock
+//! them back (replaying a step's builds in reverse), the show state reports the progress, a build dissolves on the screen clock
 //! without a layer transition, and `setSlide` stores and validates the build order.
 
 use crate::common::*;
@@ -128,14 +128,42 @@ async fn next_steps_through_builds_then_slides() {
     a.ok(json!({"type": "next"})).await;
     assert_eq!(build(&a.state)["step"], 2);
     wait_frame(&server, 0, "blue gone", |img| level(img, 2, 2) < 30.0).await;
-    // Prev: blue comes back (the step before, settled).
+    // Prev: blue comes back at once (the step it undoes was a cut).
     a.ok(json!({"type": "prev"})).await;
     assert_eq!(build(&a.state)["step"], 1);
     wait_frame(&server, 0, "blue back", |img| {
         level(img, 2, 2) > 240.0 && level(img, 1, 1) > 240.0
     })
     .await;
+    // Prev again: the green dissolve plays backwards (green fades out on the screen clock).
+    let start = Instant::now();
+    a.ok(json!({"type": "prev"})).await;
+    assert_eq!(build(&a.state)["step"], 0);
+    assert_eq!(a.state["layers"]["slide"]["slideIndex"], 0);
+    let frames = record(&server, Duration::from_millis(1000)).await;
+    let greens: Vec<(f64, f64)> = frames
+        .iter()
+        .map(|(t, f)| ((*t - start).as_secs_f64(), level(f, 1, 1)))
+        .collect();
+    assert!(greens.len() >= 8, "{} frames: {greens:?}", greens.len());
+    assert!(
+        greens.windows(2).all(|w| w[1].1 <= w[0].1 + 3.0),
+        "green only fades: {greens:?}"
+    );
+    assert!(
+        greens.iter().any(|g| g.1 > 40.0 && g.1 < 215.0),
+        "a frame mid-dissolve: {greens:?}"
+    );
+    let last = greens.last().unwrap();
+    assert!(last.1 < 15.0, "green gone: {greens:?}");
+    assert!(
+        (0.45..0.9).contains(&last.0),
+        "renders stop once it settles: {greens:?}"
+    );
+    assert!(frames.iter().all(|(_, f)| level(f, 0, 0) > 240.0));
     a.ok(json!({"type": "next"})).await;
+    a.ok(json!({"type": "next"})).await;
+    assert_eq!(build(&a.state)["step"], 2);
     // Past the last step: the next slide, which has no builds.
     a.ok(json!({"type": "next"})).await;
     assert_eq!(a.state["layers"]["slide"]["slideIndex"], 1);
@@ -417,6 +445,90 @@ async fn live_data_keeps_the_slides_clock() {
     assert!(
         greens.last().is_some_and(|g| g.1 > 240.0),
         "green in full: {greens:?}"
+    );
+    server.shutdown().await.unwrap();
+}
+
+/// Bright (text) pixels of `img` in rows `y0..y1`, and red ones (the outline).
+fn ink(img: &image::RgbaImage, y0: u32, y1: u32) -> (usize, usize) {
+    let (mut white, mut red) = (0, 0);
+    for y in y0..y1 {
+        for x in 0..W {
+            let p = img.get_pixel(x, y).0;
+            if p[0] > 200 && p[1] > 200 && p[2] > 200 {
+                white += 1;
+            } else if p[0] > 150 && p[1] < 80 && p[2] < 80 {
+                red += 1;
+            }
+        }
+    }
+    (white, red)
+}
+
+/// Per-paragraph builds: a text's second line builds in on Next while its first shows with the
+/// slide; until then the second line draws nothing, its outline included, and keeps its place
+/// (the first line does not move).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn paragraphs_build_one_by_one() {
+    let fx = fixture("builds-paragraphs");
+    let lines: model::Element = serde_json::from_value(json!({
+        "id": uuid::Uuid::new_v4().to_string(),
+        "bounds": {"x": 100.0, "y": 100.0, "width": 1720.0, "height": 880.0},
+        "kind": {"type": "text", "shape": {"type": "rectangle"}, "text": {
+            "paragraphs": [{"runs": [{"text": "FIRST LINE"}]}, {"runs": [{"text": "SECOND LINE"}]}],
+            "defaultStyle": {"fontFamily": "DejaVu Sans", "size": 160, "color": {"r": 1.0, "g": 1.0, "b": 1.0}},
+            "verticalAlign": "middle",
+            "outline": {"enabled": true, "width": 6.0, "color": {"r": 1.0, "g": 0.0, "b": 0.0}}
+        }}
+    }))
+    .unwrap();
+    let mut s1 = Slide::new();
+    s1.builds = vec![Build::paragraph(
+        lines.id,
+        1,
+        BuildMode::In,
+        Transition::CUT,
+    )];
+    s1.elements = vec![lines];
+    let mut sec = Section::new("Lines");
+    sec.slides = vec![s1];
+    let p = Presentation {
+        library: Some(fx.library.id),
+        sections: vec![sec],
+        ..Presentation::new("Paragraph builds")
+    };
+    let pid = p.id.0.to_string();
+    write_doc(&fx.dir, "portable", "presentation", &pid, &p);
+    let server = start_server(&fx, true, false).await;
+    let mut a = Client::connect(server.addr, "").await;
+    a.ok(json!({"type": "setLook", "look": fx.plain_look.id.0.to_string()}))
+        .await;
+    a.ok(json!({"type": "triggerSlide", "presentation": pid, "index": 0}))
+        .await;
+    assert_eq!(build(&a.state)["steps"], 1, "{}", build(&a.state));
+    let (top, bottom) = ((0, H / 2), (H / 2, H));
+    let before = wait_frame(&server, 0, "the first line alone", |img| {
+        ink(img, top.0, top.1).0 > 500 && ink(img, bottom.0, bottom.1) == (0, 0)
+    })
+    .await;
+    let _ = before.save(fx.dir.join("paragraph-step-0.png"));
+    let first = ink(&before, top.0, top.1);
+    assert!(first.1 > 100, "the first line has its outline: {first:?}");
+    a.ok(json!({"type": "next"})).await;
+    let after = wait_frame(&server, 0, "both lines", |img| {
+        ink(img, bottom.0, bottom.1).0 > 500
+    })
+    .await;
+    let _ = after.save(fx.dir.join("paragraph-step-1.png"));
+    assert!(
+        ink(&after, bottom.0, bottom.1).1 > 100,
+        "the second line's outline"
+    );
+    // The first line stayed where it was.
+    let again = ink(&after, top.0, top.1);
+    assert!(
+        again.0.abs_diff(first.0) < first.0 / 50 + 5,
+        "the first line did not move: {first:?} vs {again:?}"
     );
     server.shutdown().await.unwrap();
 }

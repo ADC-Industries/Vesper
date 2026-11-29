@@ -69,7 +69,7 @@ function initial() {
         name: "Sunday morning",
         items: [
           item("it-4", { kind: "feed", feed: "fd-news", rows: 3 }, 15),
-          item("it-5", { kind: "video", asset: "a1b2c3d4-0000-4000-8000-00000000000b" }, 30, { kind: { type: "dissolve" }, duration: 2 }),
+          item("it-5", { kind: "video", asset: "a1b2c3d4-0000-4000-8000-00000000000b", sound: true }, 30, { kind: { type: "dissolve" }, duration: 2 }),
           item("it-6", { kind: "text", title: "Nursery open", body: "For ages 0–3, down the hall to the left." }, 10),
         ],
       },

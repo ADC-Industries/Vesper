@@ -290,6 +290,11 @@ pub struct PlaylistItemDetail {
     /// What to show in the list: the item's own name, else the presentation / media / header
     /// name.
     pub display_name: String,
+    /// The item's own name as stored (a rename over the presentation / media name; absent when
+    /// it has none): what a copy of the item keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
     /// Disabled items are skipped by `next` / `prev`.
     pub enabled: bool,
     /// The item as stored.

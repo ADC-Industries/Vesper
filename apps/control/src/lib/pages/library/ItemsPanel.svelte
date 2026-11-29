@@ -35,6 +35,8 @@
   import { binsPage, type BinTarget } from "../../state/bins.svelte";
   import { binLabel, mediaPlaylists } from "./bins";
   import { binDrag } from "./binDrag.svelte";
+  import { editTarget, type EditTarget } from "../../shell/editTargets.svelte";
+  import { listClipboard } from "../../edit/listClipboard.svelte";
 
   let { conn, readOnly }: { conn: Connection; readOnly: boolean } = $props();
 
@@ -209,6 +211,13 @@
     binView ? binCount : view.kind === "media" ? media.length : view.kind === "trash" ? libraryPage.trash.length : view.kind === "collections" ? libraryPage.collections.length : rows.length,
   );
   let importOpen = $state(false);
+  // Import ▸ Media Files… (and the media bin's import buttons) open the Import panel.
+  $effect(() => {
+    if (libraryPage.importPending && view.kind === "media") {
+      libraryPage.importPending = false;
+      importOpen = true;
+    }
+  });
   let dropping = $state(false);
   let storageLine = $derived.by(() => {
     const st = libraryPage.storage;
@@ -241,6 +250,19 @@
   function select(id: string) {
     libraryPage.select(id);
   }
+
+  // Edit ▸ Copy (Ctrl+C) on a song of this collection: pasted into the Show page's playlist
+  // list, it becomes a playlist item.
+  const songsTarget: EditTarget = {
+    name: "songs",
+    can(cmd) {
+      return cmd === "copy" && view.kind === "songs" && rows.some((r) => r.id === libraryPage.selected && !r.collectionName);
+    },
+    run(cmd) {
+      const r = rows.find((x) => x.id === libraryPage.selected && !x.collectionName);
+      if (cmd === "copy" && r && view.kind === "songs") listClipboard.clip = { kind: "presentations", presentations: [{ id: r.id, name: r.title }] };
+    },
+  };
 
   function add(r: Row) {
     if (r.collectionName || view.kind !== "songs") return;
@@ -421,7 +443,7 @@
       </div>
       <div class="body">
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="rows" bind:this={listEl} role="listbox" aria-label={title} tabindex="-1" onkeydown={onListKey}>
+        <div class="rows" bind:this={listEl} role="listbox" aria-label={title} tabindex="-1" onkeydown={onListKey} {@attach editTarget(songsTarget)}>
           {#each sorted as r (r.id + (r.collectionName ?? ""))}
             <button
               type="button"

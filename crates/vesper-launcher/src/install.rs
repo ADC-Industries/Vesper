@@ -37,7 +37,8 @@ pub fn run_system_installer(
             c.args(APT_INSTALL)
                 .args(with.iter().map(|p| local_deb(p)))
                 .arg(local_deb(package))
-                .envs(APT_ENV);
+                .envs(APT_ENV)
+                .env_remove("LANGUAGE");
             c
         }
         InstallKind::Nsis { args, .. } => {
@@ -88,6 +89,7 @@ pub fn run_system_installer(
             let updated = std::process::Command::new(&dpkg.apt)
                 .args(["update", "-q"])
                 .envs(APT_ENV)
+                .env_remove("LANGUAGE")
                 .stdin(std::process::Stdio::null())
                 .output();
             match updated {
@@ -132,8 +134,14 @@ pub const APT_ENV: [(&str, &str); 4] = [
     ("DEBIAN_FRONTEND", "noninteractive"),
     ("APT_LISTCHANGES_FRONTEND", "none"),
     ("NEEDRESTART_SUSPEND", "1"),
-    ("LC_ALL", "C.UTF-8"),
+    C_LOCALE,
 ];
+
+/// The locale of every dpkg, apt and systemctl run whose output (or error text) the Launcher
+/// reads: C, so the English words it looks for are there on a machine in another language
+/// (dpkg and systemctl translate theirs; systemd hands services the system locale), with
+/// `LANGUAGE` (which gettext may prefer to it) removed (R10 B5-2).
+pub const C_LOCALE: (&str, &str) = ("LC_ALL", "C.UTF-8");
 
 /// What dpkg and apt say when another run holds the lock.
 const LOCKED: [&str; 3] = [
@@ -244,6 +252,8 @@ pub fn satisfies(have: &str, op: &str, want: &str) -> bool {
 /// has none here: apt says what is wrong with it.
 pub fn deb_depends(dpkg: &DpkgConfig, package: &Path) -> Vec<DebDepend> {
     match std::process::Command::new(&dpkg.deb)
+        .env(C_LOCALE.0, C_LOCALE.1)
+        .env_remove("LANGUAGE")
         .arg("-f")
         .arg(package)
         .arg("Depends")
@@ -269,17 +279,28 @@ pub fn deb_depends(dpkg: &DpkgConfig, package: &Path) -> Vec<DebDepend> {
 /// The version of Debian package `package` dpkg has installed (blocking): `None` when it
 /// isn't installed (or only its configuration files are left), or dpkg can't be asked.
 pub fn deb_installed_version(dpkg: &DpkgConfig, package: &str) -> Option<String> {
+    deb_package_state(dpkg, package).flatten()
+}
+
+/// What dpkg says of Debian package `package` (blocking): `Some(Some(version))` installed,
+/// `Some(None)` not installed (never, removed, or only its configuration files left), `None`
+/// when dpkg can't be asked (no `dpkg-query`, or it failed otherwise).
+pub fn deb_package_state(dpkg: &DpkgConfig, package: &str) -> Option<Option<String>> {
     let out = std::process::Command::new(&dpkg.query)
+        .env(C_LOCALE.0, C_LOCALE.1)
+        .env_remove("LANGUAGE")
         .args(["-W", "-f=${db:Status-Status}\t${Version}", package])
         .stdin(std::process::Stdio::null())
         .output()
         .ok()?;
     if !out.status.success() {
-        return None;
+        // A package dpkg has never known: "no packages found matching …" (exit 1).
+        let err = String::from_utf8_lossy(&out.stderr);
+        return (out.status.code() == Some(1) && err.contains("no packages found")).then_some(None);
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let (status, version) = text.trim().split_once('\t')?;
-    (status == "installed" && !version.is_empty()).then(|| version.to_string())
+    Some((status == "installed" && !version.is_empty()).then(|| version.to_string()))
 }
 
 /// Waits until no dpkg or apt run holds dpkg's lock, at most until `deadline` (blocking);
@@ -345,6 +366,8 @@ pub fn apt_cached(dpkg: &DpkgConfig, package: &str, version: &str) -> Option<Pat
 pub fn service(kind: &InstallKind, start: bool) -> Result<(), String> {
     let run = |program: &str, args: &[&str]| -> Result<std::process::Output, String> {
         std::process::Command::new(program)
+            .env(C_LOCALE.0, C_LOCALE.1)
+            .env_remove("LANGUAGE")
             .args(args)
             .output()
             .map_err(|e| format!("{program} didn't start: {e}"))
@@ -574,6 +597,32 @@ mod tests {
         assert_eq!(local_deb(Path::new("p.deb")), Path::new("./p.deb"));
         assert_eq!(local_deb(Path::new("./p.deb")), Path::new("./p.deb"));
         assert_eq!(local_deb(Path::new("d/p.deb")), Path::new("./d/p.deb"));
+    }
+
+    /// dpkg-query in another language says "no packages found" in that language: it is run
+    /// in the C locale, so a package it doesn't know reads as not installed rather than as
+    /// "dpkg can't be asked" (R10 B5-2).
+    #[cfg(unix)]
+    #[test]
+    fn dpkg_query_is_read_in_the_c_locale() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let query = dir.path().join("dpkg-query");
+        // English only in the C locale, as dpkg's translations do.
+        std::fs::write(
+            &query,
+            "#!/bin/sh\ncase \"$LC_ALL\" in\n  C|C.*) echo \"dpkg-query: no packages found matching $3\" >&2 ;;\n  *) echo \"dpkg-query: keine Pakete gefunden, die auf $3 passen\" >&2 ;;\nesac\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&query, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dpkg = DpkgConfig {
+            query,
+            ..DpkgConfig::default()
+        };
+        assert_eq!(
+            deb_package_state(&dpkg, "vesper-mosaic-display"),
+            Some(None)
+        );
     }
 
     #[test]

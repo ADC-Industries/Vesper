@@ -133,12 +133,13 @@ async fn songselect_files_and_pasted_lyrics() {
     );
 
     // ChordPro from SongSelect: chords and the footer's metadata.
-    let cho = "{title: Paper Lanterns}\n{key: A}\n\n{c: Verse 1}\n[A]Paper lanterns [E]high\n\n{c: Alex Example}\n{c: CCLI Song # 1234568}\n";
+    let cho = "{title: Paper Lanterns}\n{key: A}\n{tempo: 84}\n\n{c: Verse 1}\n[A]Paper lanterns [E]high\n\n{c: Alex Example}\n{c: CCLI Song # 1234568}\n";
     let r = parse(json!({"text": cho})).await;
     let parsed = r.json();
     assert_eq!(parsed["format"], "chordPro");
     assert_eq!(parsed["chordLines"], 1);
     assert_eq!(parsed["presentation"]["songInfo"]["ccliNumber"], "1234568");
+    assert_eq!(parsed["presentation"]["songInfo"]["tempo"], "84");
 
     // Refused: no lyrics, not base64, too large, nothing given.
     for body in [

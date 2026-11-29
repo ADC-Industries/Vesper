@@ -326,11 +326,166 @@ fn the_catalogue_lists_the_products_by_channel_and_platform() {
     let fake = site();
     let gh = client(&fake);
     let rs = gh.releases().unwrap();
-    let cat = github::catalogue(&gh, &rs).unwrap();
+    let cat = github::combine(&github::catalogue(&gh, &rs).unwrap());
     let names: Vec<&str> = cat.iter().map(|c| c.product.as_str()).collect();
     assert_eq!(names, ["vesper", "vesper-oriel"]);
     assert_eq!(cat[0].stable.as_deref(), Some("0.2.0"));
     assert_eq!(cat[0].beta.as_deref(), Some("0.3.0-beta1"));
     assert_eq!(cat[0].platforms, [LINUX, WINDOWS]);
     assert_eq!(cat[1].platforms, [WINDOWS]);
+}
+
+/// A release without a usable manifest (made by hand, or an unreadable one) offers nothing: the
+/// search goes on with older releases, and the catalogue still lists the products (R8 H02-4).
+#[test]
+fn a_release_without_a_usable_manifest_is_skipped() {
+    let fake = site();
+    fake.raw_release(
+        "server-v0.2.2",
+        false,
+        false,
+        vec![("vesper_0.2.2-1_amd64.deb".into(), b"no manifest".to_vec())],
+    );
+    fake.raw_release(
+        "server-v0.2.1",
+        false,
+        false,
+        vec![("manifest.json".into(), b"{not json".to_vec())],
+    );
+    let gh = client(&fake);
+    let rs = gh.releases().unwrap();
+    let c = gh
+        .latest(&rs, "vesper", LINUX, ReleaseChannel::Stable)
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.tag, "server-v0.2.0");
+    assert!(gh.find(&rs, "vesper", "0.2.2", LINUX).unwrap().is_none());
+    let cat = github::combine(&github::catalogue(&gh, &rs).unwrap());
+    let names: Vec<&str> = cat.iter().map(|c| c.product.as_str()).collect();
+    assert_eq!(names, ["vesper", "vesper-oriel"]);
+    assert_eq!(
+        cat[0].stable.as_deref(),
+        Some("0.2.0"),
+        "not the broken 0.2.2"
+    );
+}
+
+/// More releases than fit one page: the pages after the first are followed, so an old release
+/// of a quiet line is still found (R8 H02-5).
+#[test]
+fn every_page_of_the_release_list_is_read() {
+    let fake = site();
+    for i in 0..7 {
+        let v = format!("0.4.{i}");
+        fake.release(
+            &format!("oriel-v{v}"),
+            &v,
+            false,
+            &[(
+                "vesper-oriel",
+                WINDOWS,
+                &format!("vesper-oriel_{v}_x64-setup.exe"),
+                v.as_bytes(),
+            )],
+        );
+    }
+    fake.page_size(3);
+    let gh = client(&fake);
+    let rs = gh.releases().unwrap();
+    assert_eq!(rs.len(), 10, "{rs:?}");
+    let c = gh
+        .latest(&rs, "vesper", WINDOWS, ReleaseChannel::Stable)
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.tag, "server-v0.2.0");
+    assert!(fake.listings().iter().any(|r| r.path.contains("page=4")));
+    // Unchanged: the first page's ETag answers for the whole list.
+    let before = fake.listings().len();
+    assert_eq!(gh.releases().unwrap().len(), 10);
+    assert_eq!(fake.listings().len(), before + 1);
+    assert_eq!(fake.listings().last().unwrap().status, 304);
+}
+
+/// A cancelled client (the program is stopping) asks nothing more and downloads nothing, and
+/// leaves no partial file (R8 R1-2).
+#[test]
+fn a_cancelled_client_stops() {
+    let fake = site();
+    let gh = client(&fake);
+    let dir = tempfile::tempdir().unwrap();
+    let rs = gh.releases().unwrap();
+    let c = gh
+        .latest(&rs, "vesper", WINDOWS, ReleaseChannel::Stable)
+        .unwrap()
+        .unwrap();
+    let asked = fake.requests().len();
+    gh.cancel();
+    let e = gh.download(&c, dir.path(), &keys(&fake)).unwrap_err();
+    assert!(
+        matches!(&e, CheckError::Other(m) if m == "stopped"),
+        "{e:?}"
+    );
+    assert!(gh.releases().is_err());
+    assert_eq!(fake.requests().len(), asked);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+/// Each platform's entry has that platform's versions: a stable release without a Windows
+/// package isn't offered for Windows, nor a beta's platforms with the stable's version
+/// (R8 X1-1).
+#[test]
+fn the_catalogue_offers_each_platform_its_own_versions() {
+    let fake = site();
+    fake.release(
+        "server-v0.2.5",
+        "0.2.5",
+        false,
+        &[(
+            "vesper",
+            LINUX,
+            "vesper_0.2.5-1_amd64.deb",
+            b"server 0.2.5 linux",
+        )],
+    );
+    fake.release(
+        "oriel-v0.3.0-beta1",
+        "0.3.0-beta1",
+        true,
+        &[(
+            "vesper-oriel",
+            LINUX,
+            "vesper-oriel_0.3.0-beta1_amd64.deb",
+            b"oriel beta",
+        )],
+    );
+    let gh = client(&fake);
+    let rs = gh.releases().unwrap();
+    let cat = github::catalogue(&gh, &rs).unwrap();
+    let entry = |product: &str, platform: &str| {
+        cat.iter()
+            .find(|c| c.product == product && c.platforms == [platform])
+            .unwrap_or_else(|| panic!("{product} {platform}: {cat:?}"))
+            .clone()
+    };
+    let l = entry("vesper", LINUX);
+    assert_eq!(
+        (l.stable.as_deref(), l.beta.as_deref()),
+        (Some("0.2.5"), Some("0.3.0-beta1"))
+    );
+    let w = entry("vesper", WINDOWS);
+    assert_eq!(
+        (w.stable.as_deref(), w.beta.as_deref()),
+        (Some("0.2.0"), None)
+    );
+    // Oriel: stable on Windows only, the beta on Linux only.
+    let ow = entry("vesper-oriel", WINDOWS);
+    assert_eq!(
+        (ow.stable.as_deref(), ow.beta.as_deref()),
+        (Some("0.2.0"), None)
+    );
+    let ol = entry("vesper-oriel", LINUX);
+    assert_eq!(
+        (ol.stable.as_deref(), ol.beta.as_deref()),
+        (None, Some("0.3.0-beta1"))
+    );
 }

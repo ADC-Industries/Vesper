@@ -11,7 +11,8 @@
   import { allSlides } from "../../edit/ops";
   import { session } from "../../state/session.svelte";
   import { Tabs } from "../../ui";
-  import { handleEditorKey, type CanvasHandle } from "../editor/keys";
+  import { editorTarget, handleEditorKey, type CanvasHandle } from "../editor/keys";
+  import { editTarget } from "../../shell/editTargets.svelte";
   import InspPanel from "../editor/InspPanel.svelte";
   import InspArrange from "../editor/InspArrange.svelte";
   import StyleButtons from "../editor/StyleButtons.svelte";
@@ -66,7 +67,10 @@
   let slide = $derived(st.slide);
   let textEl = $derived(st.selected.find((e) => e.kind?.type === "text") ?? null);
 
-  // The slide editor's editing keys (Delete, arrows, Enter, Esc, Ctrl+A/C/X/V/D, zoom).
+  // The slide editor's editing keys (arrows, Enter, Esc, zoom); Delete and Ctrl+A/C/X/V/D come
+  // through the Edit menu's dispatcher (the editor's objects as its target).
+  // svelte-ignore state_referenced_locally
+  const objects = editorTarget(st);
   function onKeydown(e: KeyboardEvent) {
     void handleEditorKey(e, st, canvasRef);
   }
@@ -74,7 +78,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<div class="songedit" data-edit-view>
+<div class="songedit" data-edit-view {@attach editTarget(objects, { fallback: true })}>
   <div class="canvas"><EditCanvas {conn} {st} bind:this={canvasRef} /></div>
   <aside class="panel" aria-label="Slide editor panel">
     <div class="objects">

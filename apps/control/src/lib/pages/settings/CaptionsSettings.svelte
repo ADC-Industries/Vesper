@@ -3,13 +3,13 @@
   // program audio or a live source turned into text on the server (whisper, on its GPU or CPU),
   // or lines from another captioner; the language, the model, the processor, words to spell
   // right, the box's style and where captions go. Stored on the server and applied at once.
-  import type { CaptionModel, CaptionsConfig, CaptionPosition, Color } from "$protocol";
+  import type { CaptionGpu, CaptionModel, CaptionsConfig, CaptionPosition, Color } from "$protocol";
   import Button from "../../ui/Button.svelte";
   import { ApiRequestError } from "../../server";
   import { session } from "../../state/session.svelte";
   import { sourcesState } from "../../state/sources.svelte";
   import { useLive } from "../../live";
-  import { PROCESSOR_OPTIONS, captionStatus, downloadBar, modelOptions, processorInUse, sourceOf, sourceValue, withDefaults } from "../show/captions";
+  import { PROCESSOR_OPTIONS, captionStatus, downloadBar, gpuOptions, modelOptions, processorInUse, sourceOf, sourceValue, withDefaults } from "../show/captions";
   import { sourceName } from "../show/sources";
 
   const captions = useLive().captions;
@@ -17,6 +17,10 @@
   let saved = $state.raw<CaptionsConfig | null>(null);
   let draft = $state<CaptionsConfig | null>(null);
   let models = $state.raw<CaptionModel[]>([]);
+  // The GPUs the server's speech worker can use: asked for once the GPU is chosen (it starts a
+  // worker, so it takes a moment). null: not known yet.
+  let gpus = $state.raw<CaptionGpu[] | null>(null);
+  let gpusAsked = false;
   let loading = $state(true);
   let saving = $state(false);
   let error = $state<string | null>(null);
@@ -27,6 +31,16 @@
   let dirty = $derived(!!draft && !!saved && JSON.stringify(draft) !== JSON.stringify(saved));
   let source = $derived(sourceValue(draft?.source));
   let options = $derived(modelOptions(models, draft?.language ?? "en"));
+  let gpuChoices = $derived(gpuOptions(gpus, draft?.gpuDevice));
+  $effect(() => {
+    if (draft?.processor !== "gpu" || gpusAsked || !session.conn) return;
+    gpusAsked = true;
+    session.conn.rest
+      .captionGpus()
+      .then((list) => (gpus = list))
+      // A server before the GPU choice, or the worker didn't start: the choices without a list.
+      .catch(() => (gpus = []));
+  });
   let sources = $derived.by(() => {
     const names = sourcesState.list.map((s) => s.name);
     const cur = draft?.source?.type === "liveSource" ? draft.source.name : null;
@@ -160,6 +174,19 @@
         <span class="in-use" data-testid="captions-in-use">{inUse ?? "—"}</span>
       </div>
       {#if draft.processor === "gpu" && source !== "external"}
+        <label class="fld wide">
+          <span>GPU</span>
+          <select bind:value={draft.gpuDevice} data-testid="captions-gpu-device">
+            {#each gpuChoices as o (o.value)}
+              <option value={o.value}>{o.label}</option>
+            {/each}
+          </select>
+        </label>
+        {#if gpus === null}
+          <p class="hint-meta wide" data-testid="captions-gpus-loading">Looking for this server's GPUs…</p>
+        {:else if gpus.length === 0}
+          <p class="hint-meta wide" data-testid="captions-gpus-none">The server found no GPU for captions: they run on the CPU.</p>
+        {/if}
         <p class="hint wide" data-testid="captions-gpu-hint">
           On the GPU, speech recognition shares the graphics chip with the screens. Where the screens render on the same GPU
           (a built-in one above all), frames come late while someone speaks over video. Choose the GPU only for a separate card
@@ -321,6 +348,11 @@
     color: var(--warn);
     font-size: 12.5px;
     line-height: 1.45;
+  }
+  .hint-meta {
+    margin: -4px 0 0;
+    color: var(--text-meta);
+    font-size: 12.5px;
   }
   .in-use {
     min-height: 28px;

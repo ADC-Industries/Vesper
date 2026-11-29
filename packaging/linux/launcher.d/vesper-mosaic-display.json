@@ -1,0 +1,6 @@
+{
+  "product": "vesper-mosaic-display",
+  "name": "Vesper Mosaic Display",
+  "install": { "kind": "deb", "units": ["vesper-mosaic-display.service"] },
+  "healthUrl": "http://127.0.0.1:5558/api/v1/box"
+}

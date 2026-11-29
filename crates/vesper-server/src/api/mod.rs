@@ -19,8 +19,10 @@
 //! | `GET  /api/v1/presentations/{id}` | the full presentation document |
 //! | `GET  /api/v1/presentations/{id}/slides/{slideId}/thumbnail?w=320` | JPEG (ETag) |
 //! | `POST /api/v1/presentations/{id}/thumbnails?w=320` | prefetch every slide thumbnail |
+//! | `GET  /api/v1/presentations/{id}/export?format=pdf\|png\|jpeg&w=1920` | the enabled slides as one PDF or a zip of images ([`crate::exports`]) |
 //! | `GET  /api/v1/playlists` | folder / playlist tree |
 //! | `GET  /api/v1/playlists/{id}` | a playlist with its items resolved |
+//! | `GET  /api/v1/playlists/{id}/order-of-service`, `….pdf` | the playlist as an order of service (words, CCLI lines, notes as asked), JSON or PDF ([`crate::exports`]) |
 //! | `GET  /api/v1/looks`, `/clear-groups` | documents |
 //! | `POST /api/v1/looks`, `GET/PUT/DELETE /api/v1/looks/{id}`, `…/duplicate` | looks (with revisions; edits use `If-Match`; the live look can't be deleted) |
 //! | `GET/POST /api/v1/masks`, `GET/PUT/DELETE /api/v1/masks/{id}`, `…/duplicate` | masks (same rules; a mask that looks use is deleted only with `?detach=true`) |
@@ -37,6 +39,7 @@
 //! | `GET  /api/v1/media-bins`, `/media-bins/{id}` | media bin tree; a bin's items |
 //! | `GET  /api/v1/media/{id}/used-by`, `/props/{id}/used-by` | `DocumentUse[]`: the documents that use it |
 //! | `GET  /api/v1/diagnostics` | render and load issues |
+//! | `GET  /api/v1/diagnostics/idn` | IDN's network checks on this machine (operator) |
 //! | `GET/PUT /api/v1/captions/config`, `POST /api/v1/captions/lines`, `GET /api/v1/captions/models` | live captions ([`crate::captions`]) |
 //! | `GET  /api/v1/server/details` | this Vesper's version, OS, CPU, GPU, uptime and products (G9) |
 //! | `GET  /api/v1/server/stats` | health counters: frame pacing per screen, video decoders, process memory, threads, files (soak) |
@@ -68,6 +71,7 @@ mod chordpro;
 mod details;
 mod docs;
 mod edit;
+mod exports;
 mod inputs;
 mod library;
 mod looks;
@@ -210,6 +214,7 @@ pub const CAPABILITIES: &[&str] = &[
     "mosaic",
     "signage",
     "translate",
+    "exports",
 ];
 
 /// Builds the router.
@@ -250,6 +255,7 @@ pub fn router(app: AppState) -> Router {
         .merge(show::routes())
         .merge(library::routes())
         .merge(thumbnails::routes())
+        .merge(exports::routes())
         .merge(docs::routes())
         .merge(stage::routes())
         .merge(screens::routes())

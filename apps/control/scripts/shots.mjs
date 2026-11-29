@@ -109,7 +109,7 @@ for (const [w, h] of SIZES) {
   page.on("console", (m) => {
     if (m.type() === "error" && !/WebSocket|ERR_EMPTY_RESPONSE|ERR_CONNECTION|501|404|423/.test(m.text())) console.error(`[${w}] console: ${m.text()}`);
   });
-  page.on("pageerror", (e) => console.error(`[${w}] page error: ${e.message}`));
+  page.on("pageerror", (e) => console.error(`[${w}] page error: ${e.message}\n${e.stack}`));
   const esc = async () => {
     await page.keyboard.press("Escape");
     await settle(page, 250);

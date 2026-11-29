@@ -2,7 +2,8 @@
 // slides have several objects (test/stub/routes/edit.mjs): nothing selected (Presentation tab
 // and its transitions grid; a push upwards, then a zoom), the Slide tab (group select), the Actions tab, a text object (Text
 // tab, then Copy / Paste Style; a scrolling text ticker and its Scrolling section), a shape (Shape tab; a double stroke; a media fill's video settings; a live source fill, then a video input as the fill) and several objects (Arrange tab);
-// the Build tab (build order, step preview, a build out added) and the Show page's build progress;
+// the Build tab (build order, step preview, a build out added, a verse built by paragraph) and the
+// Show page's build progress;
 // the song's artwork (Presentation tab), the Live text menu, an object's visibility conditions (a
 // video input among them).
 import { editStub } from "../../test/stub/routes/edit.mjs";
@@ -112,6 +113,24 @@ export default async function ({ page, settle, shot, stub, step }) {
       await shot("edit-builds-added");
       await page.keyboard.press("Escape");
       await settle(200);
+      // A verse's two-line lyrics built by paragraph: one build per line, each on Next.
+      const slides = page.locator("[data-slide-row]");
+      await slides.nth(1).click();
+      await settle(500);
+      await row("Lyrics").click();
+      await settle(300);
+      await tab("Build").click();
+      await settle(200);
+      const mark = editStub.edits.length;
+      await page.locator('[data-action="build-paragraphs"]').click();
+      await settle(800);
+      const per = editStub.edits.slice(mark).flatMap((e) => e.ops).find((o) => o.type === "setSlide" && Array.isArray(o.builds));
+      if (!per || per.builds.map((b) => b.paragraph).join() !== "0,1") throw new Error(`no paragraph builds sent: ${JSON.stringify(per)}`);
+      if ((await page.locator('[data-field="build-paragraph"]').count()) !== 2) throw new Error("the rows show no paragraph choice");
+      await shot("edit-builds-paragraphs");
+      await page.keyboard.press("Escape");
+      await slides.nth(0).click();
+      await settle(500);
       // Back to the tab the next steps start from.
       await tab("Actions").click();
       await settle(200);

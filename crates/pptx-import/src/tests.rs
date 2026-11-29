@@ -448,6 +448,82 @@ fn a_broken_slide_size_is_refused() {
     }
 }
 
+/// A crafted slide list (one slide part named over and over, or millions of entries) is
+/// refused instead of reading the same part again for every entry.
+#[test]
+fn a_crafted_slide_list_is_refused() {
+    let plain = synthetic::build(&one(SlideSpec {
+        shapes: synthetic::title(2, "Only slide"),
+        ..SlideSpec::default()
+    }));
+    let with_list = |entries: usize| {
+        rebuild(
+            &plain,
+            |name, data| {
+                if name != "ppt/presentation.xml" {
+                    return data;
+                }
+                let xml = String::from_utf8(data).unwrap();
+                let (a, rest) = xml.split_once("<p:sldIdLst>").unwrap();
+                let (_, b) = rest.split_once("</p:sldIdLst>").unwrap();
+                let ids: String = (0..entries)
+                    .map(|i| format!(r#"<p:sldId id="{}" r:id="rId11"/>"#, 256 + i))
+                    .collect();
+                format!("{a}<p:sldIdLst>{ids}</p:sldIdLst>{b}").into_bytes()
+            },
+            &[],
+        )
+    };
+    let e = import(&with_list(2), &off(), &mut |_, _, _| {})
+        .err()
+        .expect("refused");
+    assert!(format!("{e:#}").contains("more than once"), "{e:#}");
+    let e = import(&with_list(MAX_SLIDES + 1), &off(), &mut |_, _, _| {})
+        .err()
+        .expect("refused");
+    assert!(format!("{e:#}").contains("at most"), "{e:#}");
+    // One entry still imports.
+    let d = import(&with_list(1), &off(), &mut |_, _, _| {}).expect("imports");
+    assert_eq!(d.presentation.slides().count(), 1);
+}
+
+/// A layout with many decorations is copied onto every slide: past [`MAX_OBJECTS`] in all,
+/// the deck is refused before memory grows as slides × decorations.
+#[test]
+fn a_deck_with_too_many_objects_is_refused() {
+    let per_layout = 2_000;
+    let slides = MAX_OBJECTS / per_layout + 1;
+    let deck = synthetic::build(&DeckSpec {
+        slides: (0..slides)
+            .map(|i| SlideSpec {
+                shapes: synthetic::title(2, &format!("Slide {i}")),
+                ..SlideSpec::default()
+            })
+            .collect(),
+        ..DeckSpec::default()
+    });
+    let shapes: String = (0..per_layout)
+        .map(|i| synthetic::shape(100 + i as u32, "Dot", "rect", (0, 0, 10, 10), ""))
+        .collect();
+    let heavy = rebuild(
+        &deck,
+        |name, data| {
+            if name != "ppt/slideLayouts/slideLayout1.xml" {
+                return data;
+            }
+            String::from_utf8(data)
+                .unwrap()
+                .replace("</p:spTree>", &format!("{shapes}</p:spTree>"))
+                .into_bytes()
+        },
+        &[],
+    );
+    let e = import(&heavy, &off(), &mut |_, _, _| {})
+        .err()
+        .expect("refused");
+    assert!(format!("{e:#}").contains("too many objects"), "{e:#}");
+}
+
 #[test]
 fn not_a_presentation() {
     let e = import(b"not a zip at all, just text", &off(), &mut |_, _, _| {})
@@ -567,7 +643,6 @@ fn a_failing_renderer_doesnt_stop_the_import() {
     assert_eq!(d.report.slides[0].approximated.len(), 1);
 }
 
-#[cfg(unix)]
 /// Rebuilds the package `bytes` with `edit(name, data)` applied to each part, plus `extra`.
 fn rebuild(
     bytes: &[u8],

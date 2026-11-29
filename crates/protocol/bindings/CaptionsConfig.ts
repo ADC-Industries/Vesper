@@ -37,6 +37,15 @@ model?: string,
  */
 processor?: CaptionProcessor, 
 /**
+ * Which GPU, when `processor` is the GPU (IDN's GPU choice, as text): empty or `auto` (the
+ * default: a graphics card of its own, the most memory first; without one the CPU, never a
+ * GPU built into the processor, which also renders the screens), `integrated` (any GPU, a
+ * built-in one too; a card still first), a GPU's index (`GET /api/v1/captions/gpus`) or a
+ * name (the first GPU whose name contains it). One not on this machine is kept: whisper
+ * takes the `auto` choice meanwhile.
+ */
+gpuDevice?: string, 
+/**
  * Names and words to spell right ("Pastor Example, Ephesians").
  */
 words?: string, 

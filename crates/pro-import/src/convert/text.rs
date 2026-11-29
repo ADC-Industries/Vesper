@@ -116,6 +116,7 @@ pub fn text_box(ctx: &mut ImportContext, t: &pp::graphics::Text) -> TextImport {
         line_mask: LineMask::default(),
         fill: Default::default(),
         chords: Default::default(),
+        paragraph_opacity: Vec::new(),
     };
 
     // Run outlines that deviate from the box outline.

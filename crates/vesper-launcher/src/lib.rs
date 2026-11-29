@@ -18,7 +18,8 @@
 //! - [`setup`]: the first-run wizard's state, joining the site, this machine's Launcher key.
 //! - [`roles`]: acting on the machine's roles (the Vesper server, a display box's IDN Node).
 //! - [`idn_node`]: the bundled IDN Node stays Vesper's to update (its marker, the service guard).
-//! - [`diagnostics`]: the bundled `idn doctor` in plain language, and a report for support.
+//! - [`diagnostics`]: IDN's network checks (its doctor library) in plain language, and a report
+//!   for support.
 //! - [`github`]: Vesper's releases on GitHub when there is no church server; "Add app".
 //! - [`selfupdate`]: the Launcher's own update, through a helper that outlives its restart.
 //! - [`http`]: a minimal HTTP/1.0 client for the LAN.
@@ -37,6 +38,7 @@ pub mod http;
 pub mod idn_node;
 pub mod install;
 pub mod launcher;
+pub mod mosaic_display;
 pub mod roles;
 pub mod selfupdate;
 pub mod setup;

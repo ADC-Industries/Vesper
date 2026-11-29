@@ -1177,7 +1177,33 @@ async fn video_walls_across_display_boxes() {
         "the screen that left has no tile"
     );
     assert!(!posts_for(&fb, "settings", 2, fb_from).is_empty());
-    assert!(posts_for(&fa, "settings", 1, fa_from).len() == 1);
+    // The moved tile goes to its screen once, not again on every poll. A poll that read the box
+    // just before the wall's own send may send the same tile too (both see it missing), so the
+    // count is taken once it has stopped growing (R10: it failed once under load).
+    let moved = {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut seen = posts_for(&fa, "settings", 1, fa_from).len();
+        loop {
+            // Five polls.
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            let now = posts_for(&fa, "settings", 1, fa_from).len();
+            if now == seen {
+                break now;
+            }
+            assert!(Instant::now() < deadline, "still sent: {now}");
+            seen = now;
+        }
+    };
+    let sent = posts_for(&fa, "settings", 1, fa_from);
+    assert!(
+        (1..=2).contains(&moved),
+        "the moved tile, once (twice at most, racing a poll): {sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .all(|p| p["wall"]["col"] == 1 && p["wall"]["cols"] == 3),
+        "each time the new tile: {sent:?}"
+    );
     assert_eq!(
         feed_of(&fb, 2),
         "BOOTH (Program)",
@@ -2005,6 +2031,52 @@ async fn the_logo_is_pushed_and_the_display_service_switched() {
     }
     assert!(nodes.replaced.lock().unwrap().iter().all(|r| *r));
 
+    // R8 H06-1 / R4-1: a logo put while the box is still fetching the one before waits for
+    // it (never a second transfer of the same name at once); once that one has arrived, the
+    // new one goes under the other name.
+    *nodes.transfer_state.lock().unwrap() = Some("offered".into());
+    assert_eq!(
+        put_bytes(addr, "/api/v1/mosaic/logo", png(60, 30, 50)).await,
+        200
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while nodes.sent.lock().unwrap().len() < 5 {
+        assert!(Instant::now() < deadline, "the fourth logo wasn't sent");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        nodes.sent.lock().unwrap()[4].0,
+        fx.dir.join("node-media").join("logo-b.png")
+    );
+    assert_eq!(
+        put_bytes(addr, "/api/v1/mosaic/logo", png(62, 31, 70)).await,
+        200
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        nodes.sent.lock().unwrap().len(),
+        5,
+        "nothing else sent while logo-b.png is on its way"
+    );
+    *nodes.transfer_state.lock().unwrap() = None;
+    until_state(addr, "the fifth logo on the box", |s| {
+        s["logo"]["width"] == 62 && s["boxes"][0]["logoState"] == "onBox"
+    })
+    .await;
+    assert_eq!(nodes.sent.lock().unwrap().len(), 6);
+    assert_eq!(
+        nodes.sent.lock().unwrap()[5].0,
+        fx.dir.join("node-media").join("logo-a.png"),
+        "the other name: the screens were pointed at logo-b.png"
+    );
+    for n in [1, 2] {
+        assert_eq!(
+            fake.lock().unwrap().settings[&n]["fallback"]["logo"],
+            "logo-a.png",
+            "screen {n}"
+        );
+    }
+
     // A box from before Beta14 refuses a replacement: the logo goes under a name of its own
     // (its Node never overwrites a file) and its screens are given that name.
     nodes
@@ -2015,14 +2087,14 @@ async fn the_logo_is_pushed_and_the_display_service_switched() {
         200
     );
     let deadline = Instant::now() + Duration::from_secs(30);
-    while nodes.sent.lock().unwrap().len() < 5 {
+    while nodes.sent.lock().unwrap().len() < 7 {
         assert!(
             Instant::now() < deadline,
             "the logo wasn't sent to the old box"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let own = nodes.sent.lock().unwrap()[4]
+    let own = nodes.sent.lock().unwrap()[6]
         .0
         .file_name()
         .unwrap()
@@ -2032,7 +2104,7 @@ async fn the_logo_is_pushed_and_the_display_service_switched() {
         own.starts_with("logo-") && own.ends_with(".png") && own.len() == 25,
         "{own}"
     );
-    assert!(!nodes.replaced.lock().unwrap()[4]);
+    assert!(!nodes.replaced.lock().unwrap()[6]);
     until_fake(&fake, "the screens moved to the old box's logo name", |f| {
         [1, 2]
             .iter()
@@ -2209,4 +2281,1218 @@ async fn routers_keep_the_current_source_across_a_restart() {
     assert!(st["routingProblem"].is_null());
     assert_eq!(nodes.applied.lock().unwrap().len(), n, "nothing sent again");
     server.shutdown().await.unwrap();
+}
+
+// ---------------------------------------------------------------------------------------------
+// D3: Vesper Mosaic Display boxes (`docs/MOSAIC-DISPLAY-PLAN.md` §6): found through their
+// machine's Launcher report, driven through the box API (`protocol::mosaic_box`) with tokens
+// for `app:vesper-mosaic-display` pinned to the box, settings sent only per capability, kept by
+// the Launcher's machine ID; and the site's server approving its own hosted IDN Node.
+
+/// A fake Vesper Mosaic Display box (plain HTTP on loopback): it checks every token as the
+/// real box does (`TokenCheck::from_enrollment(AUDIENCE, its enrollment).pinned()`).
+struct FakeBox {
+    check: Arc<idn_open_protocol::web::TokenCheck>,
+    /// The Launcher machine ID it says it is (`GET box`).
+    machine: String,
+    capabilities: Vec<&'static str>,
+    /// The machines the accepted tokens were for, and the refusals.
+    accepted: Vec<String>,
+    refused: Vec<String>,
+    /// Every change: (command, body).
+    posts: Vec<(String, Value)>,
+    /// Screen 1's feed and settings (the box's own shape).
+    feed: Option<String>,
+    settings: Value,
+    /// Its media folder: name → bytes.
+    media: HashMap<String, Vec<u8>>,
+}
+
+type FakeBoxState = Arc<Mutex<FakeBox>>;
+
+fn hd() -> Value {
+    json!({"width": 1920, "height": 1080, "refreshMhz": 60000})
+}
+
+/// `Some`: the refusal (no token, or one the box doesn't take).
+fn box_token(h: &HeaderMap, f: &FakeBoxState) -> Option<Response> {
+    let tok = h
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("")
+        .to_string();
+    let mut fb = f.lock().unwrap();
+    match fb.check.check(&tok) {
+        Ok(c) => {
+            fb.accepted.push(format!("{:?}", c));
+            None
+        }
+        Err(e) => {
+            fb.refused.push(e.to_string());
+            Some(
+                (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({"error": e.to_string()})),
+                )
+                    .into_response(),
+            )
+        }
+    }
+}
+
+async fn box_info(State(f): State<FakeBoxState>, h: HeaderMap) -> Response {
+    if let Some(r) = box_token(&h, &f) {
+        return r;
+    }
+    let (caps, machine) = {
+        let f = f.lock().unwrap();
+        (f.capabilities.clone(), f.machine.clone())
+    };
+    axum::Json(
+        json!({"product": "vesper-mosaic-display", "version": "0.1.0", "api": 1,
+        "capabilities": caps, "fingerprint": "ignored", "machine": machine}),
+    )
+    .into_response()
+}
+
+async fn box_state(State(f): State<FakeBoxState>, h: HeaderMap) -> Response {
+    if let Some(r) = box_token(&h, &f) {
+        return r;
+    }
+    let fb = f.lock().unwrap();
+    let mut screen = json!({
+        "connector": "HDMI-A-1", "number": 1, "name": "Example Monitor", "connected": true,
+        "modes": [hd(), {"width": 1280, "height": 720, "refreshMhz": 60000}],
+        "currentMode": hd(), "settings": fb.settings, "status": "idle",
+    });
+    if let Some(feed) = &fb.feed {
+        screen["feed"] = json!(feed);
+        screen["status"] = json!("showing");
+    }
+    axum::Json(json!({"screens": [screen]})).into_response()
+}
+
+async fn box_post(
+    State(f): State<FakeBoxState>,
+    axum::extract::Path(cmd): axum::extract::Path<String>,
+    h: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(r) = box_token(&h, &f) {
+        return r;
+    }
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    let mut fb = f.lock().unwrap();
+    fb.posts.push((cmd.clone(), v.clone()));
+    match cmd.as_str() {
+        "feed" => fb.feed = v["source"].as_str().map(str::to_string),
+        "settings" => {
+            // Only the fields sent change (`BoxSettings::apply`).
+            let p: protocol::mosaic_box::BoxSettings = serde_json::from_value(v).unwrap();
+            let mut s: protocol::mosaic_box::BoxScreenSettings =
+                serde_json::from_value(fb.settings.clone()).unwrap();
+            p.apply(&mut s);
+            fb.settings = serde_json::to_value(&s).unwrap();
+        }
+        _ => {}
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn box_media(State(f): State<FakeBoxState>, h: HeaderMap) -> Response {
+    if let Some(r) = box_token(&h, &f) {
+        return r;
+    }
+    use sha2::Digest;
+    let media: Vec<Value> = f
+        .lock()
+        .unwrap()
+        .media
+        .iter()
+        .map(|(n, b)| {
+            let d = sha2::Sha256::digest(b);
+            json!({"name": n, "size": b.len(), "sha256": d.iter().map(|x| format!("{x:02x}")).collect::<String>()})
+        })
+        .collect();
+    axum::Json(json!({"media": media})).into_response()
+}
+
+async fn box_put_media(
+    State(f): State<FakeBoxState>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    h: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(r) = box_token(&h, &f) {
+        return r;
+    }
+    f.lock().unwrap().media.insert(name, body.to_vec());
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// The fake box for `machine` on a free port.
+async fn fake_box(machine: &Arc<Enrollment>) -> (FakeBoxState, SocketAddr) {
+    let check = idn_open_protocol::web::TokenCheck::from_enrollment(
+        protocol::mosaic_box::AUDIENCE,
+        machine.clone(),
+    )
+    .pinned();
+    let f: FakeBoxState = Arc::new(Mutex::new(FakeBox {
+        check,
+        machine: "machine-lobby".into(),
+        capabilities: vec![],
+        accepted: vec![],
+        refused: vec![],
+        posts: vec![],
+        feed: None,
+        settings: json!({"fit": "fit", "rotation": 0, "overscan": 0.0, "fallback": "logo",
+                         "fallbackAfterSeconds": 5}),
+        media: HashMap::new(),
+    }));
+    let app = Router::new()
+        .route("/api/v1/box", get(box_info))
+        .route("/api/v1/state", get(box_state))
+        .route("/api/v1/media", get(box_media))
+        .route("/api/v1/media/{name}", axum::routing::put(box_put_media))
+        .route("/api/v1/{cmd}", post(box_post))
+        .with_state(f.clone());
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(l, app).await;
+    });
+    (f, addr)
+}
+
+/// A Launcher's report for machine `id` with Vesper Mosaic Display `fp` on `port`.
+async fn launcher_reports(addr: SocketAddr, id: &str, fp: &str, port: u16) {
+    let r = call(
+        addr,
+        "PUT",
+        &format!("/api/v1/updates/launchers/{id}"),
+        None,
+        Some(json!({
+            "machineId": id, "machineName": "LOBBY", "launcherVersion": "0.1.0",
+            "platform": "linux-x86_64", "roles": ["display"], "products": [],
+            "health": {"cpus": 4},
+            "mosaicDisplay": {"fingerprint": fp, "port": port, "version": "0.1.0"},
+        })),
+    )
+    .await;
+    assert_eq!(r.status, 200, "the report: {:?}", r.body);
+}
+
+fn fake_box_posts(f: &FakeBoxState, cmd: &str) -> Vec<Value> {
+    f.lock()
+        .unwrap()
+        .posts
+        .iter()
+        .filter(|(c, _)| c == cmd)
+        .map(|(_, b)| b.clone())
+        .collect()
+}
+
+async fn until_box(f: &FakeBoxState, what: &str, pred: impl Fn(&FakeBox) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !pred(&f.lock().unwrap()) {
+        assert!(
+            Instant::now() < deadline,
+            "{what}: posts {:?}, refused {:?}",
+            f.lock().unwrap().posts,
+            f.lock().unwrap().refused
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vesper_mosaic_display_box_is_found_and_driven() {
+    let fx = fixture("site-mosaic-vesper-box");
+    let nodes = Arc::new(FakeNodes {
+        media: fx.dir.join("node-media"),
+        ..Default::default()
+    });
+    let server = start(ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        trust_localhost: true,
+        mdns: false,
+        site: SiteConfig::loopback(),
+        mosaic_poll: Duration::from_millis(200),
+        mosaic_nodes: Some(nodes),
+        ..ServerConfig::new(&fx.dir)
+    })
+    .await
+    .expect("server starts");
+    let addr = server.addr;
+    until_state(addr, "managed", |s| s["managed"] == true).await;
+    let ds = get_json(addr, "/api/v1/site").await["discoveryPort"]
+        .as_u64()
+        .unwrap() as u16;
+    let code = ok(
+        &call(addr, "POST", "/api/v1/site/join-code", None, None).await,
+        201,
+        "code",
+    );
+    let lobby = machine(&fx, ds, "LOBBY");
+    lobby
+        .join_with_code(code["code"].as_str().unwrap())
+        .unwrap();
+    until(&lobby, "LOBBY joins", |s| {
+        matches!(s, TrustState::Enrolled { .. })
+    })
+    .await;
+    let fp = lobby.fingerprint();
+    let (fb, box_addr) = fake_box(&lobby).await;
+
+    // Its Launcher reports it: listed as a Vesper box, at the report's address (HTTPS, which
+    // the plain fake doesn't speak: not reached there).
+    launcher_reports(addr, "machine-lobby", &fp, box_addr.port()).await;
+    let st = until_state(addr, "listed", |s| {
+        s["boxes"][0]["machine"] == fp.as_str() && s["boxes"][0]["problem"].is_string()
+    })
+    .await;
+    let b = &st["boxes"][0];
+    assert_eq!(b["kind"], "vesperMosaicDisplay", "{b}");
+    assert_eq!(b["addressFrom"], "launcher", "{b}");
+    assert_eq!(b["address"], "127.0.0.1", "{b}");
+    assert_eq!(b["launcherMachine"], "machine-lobby", "{b}");
+    assert_eq!(b["version"], "0.1.0", "{b}");
+    assert_eq!(b["reachable"], false, "{b}");
+
+    // An admin's address overrides it (plain HTTP to this machine, as a test can).
+    let box_path = format!("/api/v1/mosaic/boxes/{fp}");
+    ok(
+        &call(
+            addr,
+            "PUT",
+            &box_path,
+            None,
+            Some(json!({"address": format!("http://{box_addr}")})),
+        )
+        .await,
+        200,
+        "address",
+    );
+    let st = until_state(addr, "read", |s| s["boxes"][0]["reachable"] == true).await;
+    let b = &st["boxes"][0];
+    assert_eq!(b["addressFrom"], "admin");
+    let sc = &b["screens"][0];
+    assert_eq!(sc["name"], "Example Monitor");
+    assert_eq!(sc["connected"], true);
+    assert_eq!(sc["modes"].as_array().unwrap().len(), 2, "{sc}");
+    assert_eq!(sc["currentMode"], hd());
+    // Every token was for the box's audience and this box alone (the fake checks pinned).
+    {
+        let f = fb.lock().unwrap();
+        assert!(f.refused.is_empty(), "{:?}", f.refused);
+        assert!(!f.accepted.is_empty());
+    }
+
+    // A feed.
+    ok(
+        &call(
+            addr,
+            "PUT",
+            &format!("{box_path}/screens/1/feed"),
+            None,
+            Some(json!({"kind": "source", "source": "STUDIO (Program)"})),
+        )
+        .await,
+        200,
+        "feed",
+    );
+    assert_eq!(fb.lock().unwrap().feed.as_deref(), Some("STUDIO (Program)"));
+
+    // Settings with sound: the box can't do sound, so it isn't sent ("update this box").
+    let r = call(
+        addr,
+        "PUT",
+        &format!("{box_path}/screens/1/settings"),
+        None,
+        Some(json!({"rotation": 90, "sound": {"device": "HDMI 1", "volumeDb": 0, "mute": false}})),
+    )
+    .await;
+    assert_eq!(r.status, 503, "{:?}", r.body);
+    let sent = fake_box_posts(&fb, "settings");
+    let last = sent.last().unwrap();
+    assert_eq!(last["rotation"], 90, "{last}");
+    assert!(last.get("sound").is_none(), "not sent: {last}");
+    let st = until_state(addr, "update this box", |s| {
+        s["boxes"][0]["updateNeeded"]
+            .as_str()
+            .is_some_and(|u| u.contains("sound"))
+    })
+    .await;
+    assert_eq!(st["boxes"][0]["screens"][0]["status"], "error");
+    // Updated: it says it has sound now, and gets it on the next round.
+    fb.lock().unwrap().capabilities = vec!["audio"];
+    until_box(&fb, "the sound sent", |f| {
+        f.posts
+            .iter()
+            .any(|(c, b)| c == "settings" && b["sound"]["device"] == "HDMI 1")
+    })
+    .await;
+    until_state(addr, "no update needed", |s| {
+        s["boxes"][0]["updateNeeded"].is_null()
+    })
+    .await;
+
+    // A display mode: one the screen offers; another is refused.
+    let r = call(
+        addr,
+        "PUT",
+        &format!("{box_path}/screens/1/mode"),
+        None,
+        Some(json!({"mode": {"width": 1234, "height": 567, "refreshMhz": 60000}})),
+    )
+    .await;
+    assert_eq!(r.status, 400, "{:?}", r.body);
+    let hd720 = json!({"width": 1280, "height": 720, "refreshMhz": 60000});
+    ok(
+        &call(
+            addr,
+            "PUT",
+            &format!("{box_path}/screens/1/mode"),
+            None,
+            Some(json!({"mode": hd720})),
+        )
+        .await,
+        200,
+        "mode",
+    );
+    assert_eq!(fb.lock().unwrap().settings["mode"], hd720);
+    let st = until_state(addr, "the mode", |s| {
+        s["boxes"][0]["screens"][0]["mode"] == hd720
+    })
+    .await;
+    assert_eq!(st["boxes"][0]["screens"][0]["settings"]["rotation"], 90);
+
+    // The logo goes by `PUT media/logo.png`, only to a box that keeps media (R9 X2-2): one
+    // that doesn't is a note, not a problem.
+    let logo = png(64, 32, 200);
+    assert_eq!(
+        put_bytes(addr, "/api/v1/mosaic/logo", logo.clone()).await,
+        200
+    );
+    until_state(addr, "the logo not kept", |s| {
+        s["boxes"][0]["logoState"] == "notKept"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let st = until_state(addr, "still not kept", |s| {
+        s["boxes"][0]["logoState"] == "notKept"
+    })
+    .await;
+    assert!(st["logoProblem"].is_null(), "{st}");
+    assert!(fb.lock().unwrap().media.is_empty());
+    fb.lock().unwrap().capabilities = vec!["audio", "media"];
+    until_box(&fb, "the logo put", |f| {
+        f.media.get("logo.png") == Some(&logo)
+    })
+    .await;
+    until_state(addr, "logo on the box", |s| {
+        s["boxes"][0]["logoState"] == "onBox"
+    })
+    .await;
+
+    // Re-joined under a new fingerprint (same machine): its screens follow it, and the box is
+    // driven with tokens for the new fingerprint.
+    let code = ok(
+        &call(addr, "POST", "/api/v1/site/join-code", None, None).await,
+        201,
+        "code",
+    );
+    let lobby2 = machine(&fx, ds, "LOBBY-AGAIN");
+    lobby2
+        .join_with_code(code["code"].as_str().unwrap())
+        .unwrap();
+    until(&lobby2, "joins again", |s| {
+        matches!(s, TrustState::Enrolled { .. })
+    })
+    .await;
+    let fp2 = lobby2.fingerprint();
+    fb.lock().unwrap().check = idn_open_protocol::web::TokenCheck::from_enrollment(
+        protocol::mosaic_box::AUDIENCE,
+        lobby2.clone(),
+    )
+    .pinned();
+    fb.lock().unwrap().feed = None;
+    // The old identity is gone from the site (a box that was moved while its old fingerprint is
+    // still online keeps what it had: two boxes, R9 X1-1).
+    drop(lobby);
+    until_state(addr, "the old fingerprint offline", |s| {
+        s["boxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["machine"] == fp.as_str() && b["health"] == "offline")
+    })
+    .await;
+    launcher_reports(addr, "machine-lobby", &fp2, box_addr.port()).await;
+    // Only a claim until the box itself confirms it (R9 A2-2): nothing moves yet.
+    let kept = read_kept(&fx);
+    assert_eq!(kept["boxes"][&fp]["machineId"], "machine-lobby", "{kept}");
+    // Reached (the plain fake through an admin's address), it says it is machine-lobby's:
+    // the screens follow it.
+    until_state(addr, "the new fingerprint listed", |s| {
+        s["boxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["machine"] == fp2.as_str())
+    })
+    .await;
+    ok(
+        &call(
+            addr,
+            "PUT",
+            &format!("/api/v1/mosaic/boxes/{fp2}"),
+            None,
+            Some(json!({"address": format!("http://{box_addr}")})),
+        )
+        .await,
+        200,
+        "address",
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let kept = loop {
+        let kept = read_kept(&fx);
+        if kept["boxes"].get(&fp).is_none() {
+            break kept;
+        }
+        assert!(Instant::now() < deadline, "not moved: {kept}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(kept["version"], 2);
+    assert!(kept["boxes"].get(&fp).is_none(), "{kept}");
+    assert_eq!(kept["boxes"][&fp2]["machineId"], "machine-lobby", "{kept}");
+    assert_eq!(kept["boxes"][&fp2]["screens"]["1"]["mode"], hd720, "{kept}");
+    assert_eq!(
+        kept["launchers"]["machine-lobby"]["fingerprint"],
+        fp2.as_str()
+    );
+    until_box(&fb, "its feed again, for the new fingerprint", |f| {
+        f.feed.as_deref() == Some("STUDIO (Program)")
+    })
+    .await;
+    let st = until_state(addr, "the new box read", |s| {
+        s["boxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["machine"] == fp2.as_str() && b["reachable"] == true)
+    })
+    .await;
+    assert!(
+        !st["boxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["machine"] == fp.as_str()),
+        "{st}"
+    );
+    drop(server);
+}
+
+fn read_kept(fx: &Fixture) -> Value {
+    serde_json::from_slice(&std::fs::read(fx.dir.join("machine").join("mosaic.json")).unwrap())
+        .unwrap()
+}
+
+/// R9 A2-2 / X1-1 / X2-1: a Launcher's report proves its machine, not the box's fingerprint.
+/// Another machine's Launcher claiming a box (and then a junk fingerprint) changes nothing kept
+/// for it; a box that says it is another machine's than the Launcher reporting it is not driven
+/// and isn't bound to that machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launcher_cant_claim_another_machines_box() {
+    let fx = fixture("site-mosaic-claims");
+    let server = start(ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        trust_localhost: true,
+        mdns: false,
+        site: SiteConfig::loopback(),
+        mosaic_poll: Duration::from_millis(200),
+        mosaic_nodes: Some(Arc::new(FakeNodes {
+            media: fx.dir.join("node-media"),
+            ..Default::default()
+        })),
+        ..ServerConfig::new(&fx.dir)
+    })
+    .await
+    .expect("server starts");
+    let addr = server.addr;
+    until_state(addr, "managed", |s| s["managed"] == true).await;
+    let ds = get_json(addr, "/api/v1/site").await["discoveryPort"]
+        .as_u64()
+        .unwrap() as u16;
+    let join = async |name: &str| {
+        let code = ok(
+            &call(addr, "POST", "/api/v1/site/join-code", None, None).await,
+            201,
+            "code",
+        );
+        let m = machine(&fx, ds, name);
+        m.join_with_code(code["code"].as_str().unwrap()).unwrap();
+        until(&m, "joins", |s| matches!(s, TrustState::Enrolled { .. })).await;
+        m
+    };
+    let set_address = async |fp: &str, at: SocketAddr| {
+        ok(
+            &call(
+                addr,
+                "PUT",
+                &format!("/api/v1/mosaic/boxes/{fp}"),
+                None,
+                Some(json!({"address": format!("http://{at}")})),
+            )
+            .await,
+            200,
+            "address",
+        );
+    };
+    let box_of = |s: &Value, fp: &str| {
+        s["boxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["machine"] == fp)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+
+    // The lobby box, confirmed for machine-lobby, with a feed kept.
+    let lobby = join("LOBBY").await;
+    let fp = lobby.fingerprint();
+    let (fb, box_addr) = fake_box(&lobby).await;
+    launcher_reports(addr, "machine-lobby", &fp, box_addr.port()).await;
+    until_state(addr, "listed", |s| box_of(s, &fp).is_object()).await;
+    set_address(&fp, box_addr).await;
+    until_state(addr, "read", |s| box_of(s, &fp)["reachable"] == true).await;
+    assert_eq!(read_kept(&fx)["boxes"][&fp]["machineId"], "machine-lobby");
+    ok(
+        &call(
+            addr,
+            "PUT",
+            &format!("/api/v1/mosaic/boxes/{fp}/screens/1/feed"),
+            None,
+            Some(json!({"kind": "source", "source": "STUDIO (Program)"})),
+        )
+        .await,
+        200,
+        "feed",
+    );
+
+    // Another machine's Launcher claims it, then a junk fingerprint: nothing kept moves, the
+    // box stays machine-lobby's and driven.
+    launcher_reports(addr, "machine-side", &fp, 9).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let junk = "f".repeat(64);
+    launcher_reports(addr, "machine-side", &junk, 9).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let kept = read_kept(&fx);
+    assert_eq!(kept["boxes"][&fp]["machineId"], "machine-lobby", "{kept}");
+    assert_eq!(
+        kept["boxes"][&fp]["screens"]["1"]["feed"]["source"], "STUDIO (Program)",
+        "{kept}"
+    );
+    assert!(
+        kept["boxes"]
+            .get(&junk)
+            .is_none_or(|b| b["screens"].as_object().is_none_or(|s| s.is_empty())),
+        "{kept}"
+    );
+    let st = until_state(addr, "still driven", |s| {
+        box_of(s, &fp)["reachable"] == true
+    })
+    .await;
+    let b = box_of(&st, &fp);
+    assert_eq!(b["launcherMachine"], "machine-lobby", "{b}");
+    assert_eq!(b["addressFrom"], "admin", "{b}");
+    assert_eq!(b["kind"], "vesperMosaicDisplay", "{b}");
+
+    // A new machine claimed by a Launcher whose box says it is another machine's (its service
+    // started before its Launcher's machine ID reached it): not bound to that machine, but
+    // driven by its own fingerprint as before claims, with a note (R10 X1-1).
+    let side = join("SIDE").await;
+    let fp_s = side.fingerprint();
+    let (fb2, box2) = fake_box(&side).await;
+    fb2.lock().unwrap().machine = "machine-elsewhere".into();
+    launcher_reports(addr, "machine-side", &fp_s, box2.port()).await;
+    until_state(addr, "side listed", |s| box_of(s, &fp_s).is_object()).await;
+    set_address(&fp_s, box2).await;
+    let st = until_state(addr, "driven, with a note", |s| {
+        box_of(s, &fp_s)["reachable"] == true
+            && box_of(s, &fp_s)["note"]
+                .as_str()
+                .is_some_and(|p| p.contains("says it is machine machine-elsewhere"))
+    })
+    .await;
+    let b = box_of(&st, &fp_s);
+    assert!(b["problem"].is_null(), "{b}");
+    assert_eq!(b["kind"], "vesperMosaicDisplay", "{b}");
+    ok(
+        &call(
+            addr,
+            "PUT",
+            &format!("/api/v1/mosaic/boxes/{fp_s}/screens/1/feed"),
+            None,
+            Some(json!({"kind": "source", "source": "STUDIO (Side)"})),
+        )
+        .await,
+        200,
+        "the side box's feed",
+    );
+    until_box(&fb2, "the side box shows it", |f| {
+        f.feed.as_deref() == Some("STUDIO (Side)")
+    })
+    .await;
+    assert!(read_kept(&fx)["boxes"][&fp_s]["machineId"].is_null());
+    assert!(fb.lock().unwrap().refused.is_empty());
+    // Restarted with its Launcher's machine ID: the claim is confirmed, the note goes.
+    fb2.lock().unwrap().machine = "machine-side".into();
+    until_state(addr, "confirmed", |s| box_of(s, &fp_s)["note"].is_null()).await;
+    until_kept(&fx, "bound", |k| {
+        k["boxes"][&fp_s]["machineId"] == "machine-side"
+    })
+    .await;
+    drop(server);
+}
+
+/// Waits until what `mosaic.json` keeps matches.
+async fn until_kept(fx: &Fixture, what: &str, pred: impl Fn(&Value) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let k = read_kept(fx);
+        if pred(&k) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}: {k}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// R10 B4-1: an admin set a new Vesper box's address (adding it as a display box) before its
+/// Launcher reported it: the box still confirms the Launcher's claim when read through it, and
+/// is then driven as Vesper Mosaic Display.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_box_added_before_its_launcher_reported_confirms_the_claim() {
+    let fx = fixture("site-mosaic-claim-added");
+    let server = start(ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        trust_localhost: true,
+        mdns: false,
+        site: SiteConfig::loopback(),
+        mosaic_poll: Duration::from_millis(200),
+        mosaic_nodes: Some(Arc::new(FakeNodes {
+            media: fx.dir.join("node-media"),
+            ..Default::default()
+        })),
+        ..ServerConfig::new(&fx.dir)
+    })
+    .await
+    .expect("server starts");
+    let addr = server.addr;
+    until_state(addr, "managed", |s| s["managed"] == true).await;
+    let ds = get_json(addr, "/api/v1/site").await["discoveryPort"]
+        .as_u64()
+        .unwrap() as u16;
+    let code = ok(
+        &call(addr, "POST", "/api/v1/site/join-code", None, None).await,
+        201,
+        "code",
+    );
+    let lobby = machine(&fx, ds, "LOBBY");
+    lobby
+        .join_with_code(code["code"].as_str().unwrap())
+        .unwrap();
+    until(&lobby, "joins", |s| {
+        matches!(s, TrustState::Enrolled { .. })
+    })
+    .await;
+    let fp = lobby.fingerprint();
+    let (fb, box_addr) = fake_box(&lobby).await;
+    let box_of = |s: &Value| {
+        s["boxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["machine"] == fp.as_str())
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    ok(
+        &call(
+            addr,
+            "PUT",
+            &format!("/api/v1/mosaic/boxes/{fp}"),
+            None,
+            Some(json!({"address": format!("http://{box_addr}")})),
+        )
+        .await,
+        200,
+        "address",
+    );
+    let st = until_state(addr, "added", |s| box_of(s).is_object()).await;
+    assert_eq!(box_of(&st)["kind"], "idnDisplayService");
+    assert_eq!(box_of(&st)["added"], true);
+    launcher_reports(addr, "machine-lobby", &fp, box_addr.port()).await;
+    let st = until_state(addr, "a Vesper box, read", |s| {
+        box_of(s)["kind"] == "vesperMosaicDisplay" && box_of(s)["reachable"] == true
+    })
+    .await;
+    let b = box_of(&st);
+    assert_eq!(b["launcherMachine"], "machine-lobby", "{b}");
+    assert_eq!(b["added"], false, "{b}");
+    assert!(b["note"].is_null(), "{b}");
+    let kept = read_kept(&fx);
+    assert_eq!(kept["boxes"][&fp]["machineId"], "machine-lobby", "{kept}");
+    // Read as a display service before (its token refused), then as Vesper Mosaic Display.
+    assert!(!fb.lock().unwrap().accepted.is_empty());
+    drop(server);
+}
+
+/// A stand-in for this machine's IDN Node with a given fingerprint.
+#[derive(Debug)]
+struct OwnNode(String);
+
+impl vesper_server::mosaic::Nodes for OwnNode {
+    fn own(&self) -> Option<String> {
+        Some(self.0.clone())
+    }
+    fn source_name(&self, name: &str) -> String {
+        format!("SITE ({name})")
+    }
+    fn apply(
+        &self,
+        _site: &vesper_server::site::Site,
+        _machine: &str,
+        _settings: serde_json::Map<String, Value>,
+    ) -> Result<(), String> {
+        Err("not in this test".into())
+    }
+    fn report(
+        &self,
+        _site: &vesper_server::site::Site,
+        _machine: &str,
+    ) -> Option<idn_open_protocol::xml::Element> {
+        None
+    }
+    fn media_dir(&self) -> Result<std::path::PathBuf, String> {
+        Err("not in this test".into())
+    }
+    fn send_media(
+        &self,
+        _file: &std::path::Path,
+        _to: &str,
+        _replace: bool,
+    ) -> Result<Option<String>, String> {
+        Err("not in this test".into())
+    }
+    fn transfer(&self, _offer: &str, _to: &str) -> Option<vesper_server::mosaic::Transfer> {
+        None
+    }
+}
+
+/// The site's server approves its own hosted IDN Node's join request (its fingerprint from the
+/// Node, never from a client) and a member Vesper server's hosted Node as that server reports
+/// it; any other machine asking stays waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_site_server_approves_its_own_hosted_node() {
+    let fx = fixture("site-mosaic-own-node");
+    let ds_dir = fx.dir.join("machines");
+    std::fs::create_dir_all(&ds_dir).unwrap();
+    // The Node's identity is made first (its key), so the server knows its fingerprint.
+    let own_fp = {
+        let probe = machine(&fx, 1, "SITE-NODE");
+        let fp = probe.fingerprint();
+        drop(probe);
+        fp
+    };
+    let server = start(ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        trust_localhost: true,
+        mdns: false,
+        site: SiteConfig::loopback(),
+        mosaic_poll: Duration::from_millis(200),
+        mosaic_nodes: Some(Arc::new(OwnNode(own_fp.clone()))),
+        ..ServerConfig::new(&fx.dir)
+    })
+    .await
+    .expect("server starts");
+    let addr = server.addr;
+    until_state(addr, "managed", |s| s["managed"] == true).await;
+    let ds = get_json(addr, "/api/v1/site").await["discoveryPort"]
+        .as_u64()
+        .unwrap() as u16;
+    // A member Vesper server (enrolled by code) and a stranger.
+    let code = ok(
+        &call(addr, "POST", "/api/v1/site/join-code", None, None).await,
+        201,
+        "code",
+    );
+    let member = machine(&fx, ds, "MEMBER");
+    member
+        .join_with_code(code["code"].as_str().unwrap())
+        .unwrap();
+    until(&member, "the member joins", |s| {
+        matches!(s, TrustState::Enrolled { .. })
+    })
+    .await;
+    ok(
+        &call(
+            addr,
+            "POST",
+            "/api/v1/site/pairing",
+            None,
+            Some(json!({"seconds": 120})),
+        )
+        .await,
+        204,
+        "open window",
+    );
+    let own = machine(&fx, ds, "SITE-NODE");
+    assert_eq!(own.fingerprint(), own_fp);
+    let member_node = machine(&fx, ds, "MEMBER-NODE");
+    let stranger = machine(&fx, ds, "STRANGER");
+    until(&own, "its own Node is approved", |s| {
+        matches!(s, TrustState::Enrolled { .. })
+    })
+    .await;
+    until(&stranger, "the stranger asks", |s| {
+        matches!(s, TrustState::Pending { .. })
+    })
+    .await;
+    until(&member_node, "the member's Node asks", |s| {
+        matches!(s, TrustState::Pending { .. })
+    })
+    .await;
+    // The member reports its hosted Node (as its presence report does): approved; a Node
+    // "reported" by a machine that isn't in the site is not.
+    server
+        .shared
+        .mosaic
+        .note_vesper_node("fp-not-in-the-site", &stranger.fingerprint(), "NOBODY");
+    server.shared.mosaic.note_vesper_node(
+        &member.fingerprint(),
+        &member_node.fingerprint(),
+        "MEMBER",
+    );
+    until(&member_node, "the member's Node is approved", |s| {
+        matches!(s, TrustState::Enrolled { .. })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        matches!(stranger.state(), TrustState::Pending { .. }),
+        "{:?}",
+        stranger.state()
+    );
+    let reqs = get_json(addr, "/api/v1/site/join-requests").await;
+    let names: Vec<&str> = reqs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["name"].as_str())
+        .collect();
+    assert!(names.iter().any(|n| n.contains("STRANGER")), "{reqs}");
+    drop(server);
+}
+
+/// With no admin about, the site's server opens the approval window itself for its own hosted
+/// IDN Node, approves only that Node (a stranger asking meanwhile waits for an admin: its
+/// request isn't cancelled, so the window stays open while it waits, R10 B2-1), closes the
+/// window once its Node is in and nobody else waits, and records it all in the site's audit as
+/// the server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_site_server_lets_its_own_node_in_without_an_admin() {
+    let fx = fixture("site-mosaic-own-window");
+    std::fs::create_dir_all(fx.dir.join("machines")).unwrap();
+    let own_fp = {
+        let probe = machine(&fx, 1, "SITE-NODE");
+        let fp = probe.fingerprint();
+        drop(probe);
+        fp
+    };
+    let server = start(ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        trust_localhost: true,
+        mdns: false,
+        site: SiteConfig::loopback(),
+        mosaic_poll: Duration::from_millis(200),
+        mosaic_nodes: Some(Arc::new(OwnNode(own_fp.clone()))),
+        ..ServerConfig::new(&fx.dir)
+    })
+    .await
+    .expect("server starts");
+    let addr = server.addr;
+    until_state(addr, "managed", |s| s["managed"] == true).await;
+    // Its Node isn't in: the server opens the window by itself (no admin call).
+    let until_site = |what: &'static str, pred: fn(&Value) -> bool| async move {
+        let t = Instant::now();
+        loop {
+            let s = get_json(addr, "/api/v1/site").await;
+            if pred(&s) {
+                return s;
+            }
+            assert!(t.elapsed() < Duration::from_secs(20), "{what}: {s}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let site = until_site("the server opens the window", |s| s["pairingOpen"] == true).await;
+    let ds = site["discoveryPort"].as_u64().unwrap() as u16;
+    // A stranger asking meanwhile waits for an admin.
+    let stranger = machine(&fx, ds, "STRANGER");
+    until(&stranger, "the stranger asks", |s| {
+        matches!(s, TrustState::Pending { .. })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        matches!(stranger.state(), TrustState::Pending { .. }),
+        "{:?}",
+        stranger.state()
+    );
+    // The server's own Node asks: in without an admin.
+    let own = machine(&fx, ds, "SITE-NODE");
+    assert_eq!(own.fingerprint(), own_fp);
+    until(&own, "its own Node is approved", |s| {
+        matches!(s, TrustState::Enrolled { .. })
+    })
+    .await;
+    // The stranger still waits for an admin: the server doesn't close the window on it
+    // (closing would cancel its request).
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(
+        matches!(stranger.state(), TrustState::Pending { .. }),
+        "{:?}",
+        stranger.state()
+    );
+    assert_eq!(get_json(addr, "/api/v1/site").await["pairingOpen"], true);
+    let reqs = get_json(addr, "/api/v1/site/join-requests").await;
+    let waiting = reqs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["fingerprint"] == stranger.fingerprint().as_str())
+        .unwrap_or_else(|| panic!("the stranger's request waits: {reqs}"));
+    // The admin denies it: nobody else waits, so the server closes its window.
+    let id = waiting["id"].as_u64().unwrap();
+    ok(
+        &call(
+            addr,
+            "POST",
+            &format!("/api/v1/site/join-requests/{id}/deny"),
+            None,
+            None,
+        )
+        .await,
+        204,
+        "deny the stranger",
+    );
+    until_site("the window closes", |s| s["pairingOpen"] == false).await;
+    assert!(
+        !matches!(stranger.state(), TrustState::Enrolled { .. }),
+        "{:?}",
+        stranger.state()
+    );
+    let devices = get_json(addr, "/api/v1/site/devices").await;
+    let fps: Vec<&str> = devices
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|d| d["fingerprint"].as_str())
+        .collect();
+    assert!(fps.contains(&own_fp.as_str()), "{devices}");
+    assert!(!fps.contains(&stranger.fingerprint().as_str()), "{devices}");
+    // The audit: the window opened and closed by the server, for its Node.
+    let audit = get_json(addr, "/api/v1/site/audit?n=200").await;
+    let ours = |action: &str| {
+        audit.as_array().unwrap().iter().any(|e| {
+            e["action"] == action
+                && e["ok"] == true
+                && e["client"] == "server machine"
+                && e["detail"]["fingerprint"] == own_fp.as_str()
+        })
+    };
+    assert!(ours("own_node/window_open"), "{audit}");
+    assert!(ours("own_node/window_close"), "{audit}");
+    // It stays closed: the Node is in, so the server doesn't open it again.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(get_json(addr, "/api/v1/site").await["pairingOpen"], false);
+    drop(server);
+}
+
+/// The probe's fingerprint for machine `name` (its Node made once and dropped).
+fn probe_fingerprint(fx: &Fixture, name: &str) -> String {
+    std::fs::create_dir_all(fx.dir.join("machines")).unwrap();
+    let probe = machine(fx, 1, name);
+    let fp = probe.fingerprint();
+    drop(probe);
+    fp
+}
+
+/// `GET /api/v1/site` until `pred` holds (20 s at most).
+async fn until_site_status(
+    addr: std::net::SocketAddr,
+    what: &str,
+    pred: impl Fn(&Value) -> bool,
+) -> Value {
+    let t = Instant::now();
+    loop {
+        let s = get_json(addr, "/api/v1/site").await;
+        if pred(&s) {
+            return s;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "{what}: {s}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The server's own-Node window ran out without its Node: a window opened later by someone else
+/// (here straight on the site's authority, as IDN's own admin panel would) isn't the server's,
+/// so the server leaves it open when its Node then gets in (R10 B2-3).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_site_server_never_closes_a_window_it_did_not_open() {
+    let fx = fixture("site-mosaic-own-window-stale");
+    let own_fp = probe_fingerprint(&fx, "SITE-NODE");
+    let server = start(ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        trust_localhost: true,
+        mdns: false,
+        site: SiteConfig {
+            // IDN's shortest window.
+            own_node_window: Duration::from_secs(10),
+            own_node_reopen: Duration::from_secs(600),
+            ..SiteConfig::loopback()
+        },
+        mosaic_poll: Duration::from_millis(200),
+        mosaic_nodes: Some(Arc::new(OwnNode(own_fp.clone()))),
+        ..ServerConfig::new(&fx.dir)
+    })
+    .await
+    .expect("server starts");
+    let addr = server.addr;
+    until_state(addr, "managed", |s| s["managed"] == true).await;
+    let site = until_site_status(addr, "the server opens its window", |s| {
+        s["pairingOpen"] == true
+    })
+    .await;
+    let ds = site["discoveryPort"].as_u64().unwrap() as u16;
+    until_site_status(addr, "its window runs out", |s| s["pairingOpen"] == false).await;
+    // Someone else opens a window, not through Vesper's API.
+    server
+        .shared
+        .site
+        .handle()
+        .expect("the Site Manager runs")
+        .authority()
+        .open_pairing(Duration::from_secs(120));
+    until_site_status(addr, "the other window is seen", |s| {
+        s["pairingOpen"] == true
+    })
+    .await;
+    let own = machine(&fx, ds, "SITE-NODE");
+    assert_eq!(own.fingerprint(), own_fp);
+    until(&own, "its own Node is approved", |s| {
+        matches!(s, TrustState::Enrolled { .. })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(get_json(addr, "/api/v1/site").await["pairingOpen"], true);
+    let audit = get_json(addr, "/api/v1/site/audit?n=200").await;
+    assert!(
+        !audit
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == "own_node/window_close"),
+        "{audit}"
+    );
+    drop(server);
+}
+
+/// A Node that never asks (it belongs to another site, or the join mode needs a code): the
+/// server opens its window a few times, then stops and says why in `idnNode.admissionProblem`,
+/// until the Node gets in another way (R10 X1-3).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_site_server_stops_opening_windows_for_a_node_that_never_asks() {
+    let fx = fixture("site-mosaic-own-window-tries");
+    let own_fp = probe_fingerprint(&fx, "SITE-NODE");
+    let server = start(ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        trust_localhost: true,
+        mdns: false,
+        site: SiteConfig {
+            own_node_window: Duration::from_secs(10),
+            own_node_reopen: Duration::from_millis(1500),
+            ..SiteConfig::loopback()
+        },
+        mosaic_poll: Duration::from_millis(200),
+        mosaic_nodes: Some(Arc::new(OwnNode(own_fp.clone()))),
+        ..ServerConfig::new(&fx.dir)
+    })
+    .await
+    .expect("server starts");
+    let addr = server.addr;
+    until_state(addr, "managed", |s| s["managed"] == true).await;
+    // Each window the server opens, an admin closes (sooner than IDN's shortest window runs
+    // out; the server counts it as one without its Node all the same).
+    let t = Instant::now();
+    let site = loop {
+        let s = get_json(addr, "/api/v1/site").await;
+        if s["idnNode"]["admissionProblem"].is_string() {
+            break s;
+        }
+        if s["pairingOpen"] == true {
+            ok(
+                &call(addr, "DELETE", "/api/v1/site/pairing", None, None).await,
+                204,
+                "close window",
+            );
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(20),
+            "the server gives up: {s}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let ds = site["discoveryPort"].as_u64().unwrap() as u16;
+    let opened = || async move {
+        let audit = get_json(addr, "/api/v1/site/audit?n=500").await;
+        audit
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["action"] == "own_node/window_open")
+            .count()
+    };
+    assert_eq!(opened().await, 3);
+    // No more windows.
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert_eq!(opened().await, 3);
+    assert_eq!(get_json(addr, "/api/v1/site").await["pairingOpen"], false);
+    // An admin opens the window and the Node asks: in, and the problem is gone.
+    ok(
+        &call(
+            addr,
+            "POST",
+            "/api/v1/site/pairing",
+            None,
+            Some(json!({"seconds": 120})),
+        )
+        .await,
+        204,
+        "open window",
+    );
+    let own = machine(&fx, ds, "SITE-NODE");
+    until(&own, "its own Node is approved", |s| {
+        matches!(s, TrustState::Enrolled { .. })
+    })
+    .await;
+    until_site_status(addr, "the problem clears", |s| {
+        s["idnNode"].get("admissionProblem").is_none()
+    })
+    .await;
+    drop(server);
 }

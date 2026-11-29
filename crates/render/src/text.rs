@@ -38,6 +38,13 @@ pub const SUBSCRIPT_DROP: f32 = 0.15;
 /// Small-caps size of lowercase letters relative to the run size.
 pub const SMALL_CAPS_SIZE: f32 = 0.75;
 
+/// The opacity paragraph `i` of `tb` is drawn at (per-paragraph builds; 1 = as authored).
+fn paragraph_ink(tb: &TextBox, i: usize) -> f32 {
+    tb.paragraph_opacity
+        .get(i)
+        .map_or(1.0, |o| o.clamp(0.0, 1.0) as f32)
+}
+
 /// Per-span rendering info (indexed by cosmic-text `metadata`).
 #[derive(Clone, Debug)]
 pub(crate) struct SpanInfo {
@@ -53,6 +60,8 @@ pub(crate) struct SpanInfo {
     pub descent: f32,
     pub faux_bold: bool,
     pub faux_italic: bool,
+    /// Opacity of the span's paragraph (per-paragraph builds: `TextBox::paragraph_opacity`).
+    pub ink: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -74,6 +83,8 @@ pub(crate) struct PlacedGlyph {
 pub(crate) struct DecoRect {
     pub rect: RectF,
     pub color: Color,
+    /// Opacity of its paragraph (fades the colour and the outline around it).
+    pub ink: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -84,6 +95,8 @@ pub(crate) struct TextLayout {
     pub highlights: Vec<DecoRect>,
     /// One box per laid-out line: x from the line's first to last glyph, y the line box.
     pub lines: Vec<RectF>,
+    /// The opacity of each line's paragraph (as `lines`).
+    pub line_ink: Vec<f32>,
     /// The content box (element rect minus margins), frame px.
     pub content: RectF,
     /// Applied fit scale (1 = authored size).
@@ -350,6 +363,7 @@ impl TextEngine {
                 if x_min.is_finite() {
                     out.lines
                         .push(RectF::new(x_min, y + line.top, x_max - x_min, line.height));
+                    out.line_ink.push(paragraph_ink(tb, i));
                 }
             }
             y += p.height;
@@ -406,15 +420,18 @@ impl TextEngine {
                         out.decorations.push(DecoRect {
                             rect: RectF::new(x0, center - th * 1.5, x1 - x0, th),
                             color: span.color,
+                            ink: span.ink,
                         });
                         out.decorations.push(DecoRect {
                             rect: RectF::new(x0, center + th * 0.5, x1 - x0, th),
                             color: span.color,
+                            ink: span.ink,
                         });
                     }
                     _ => out.decorations.push(DecoRect {
                         rect: RectF::new(x0, center - th * 0.5, x1 - x0, th),
                         color: span.color,
+                        ink: span.ink,
                     }),
                 }
             };
@@ -429,6 +446,7 @@ impl TextEngine {
                 out.highlights.push(DecoRect {
                     rect: RectF::new(x0, line.y, x1 - x0, line.h),
                     color: h,
+                    ink: span.ink,
                 });
             }
             i = j;
@@ -447,7 +465,8 @@ impl TextEngine {
         let mut list_counter: Vec<usize> = Vec::new();
         // Chord rows: every line gets one when the box shows chords and any line has some.
         let chord_rows = tb.chords.show && tb.paragraphs.iter().any(|p| p.has_chords());
-        for p in &tb.paragraphs {
+        for (i, p) in tb.paragraphs.iter().enumerate() {
+            let first_span = spans.len();
             let ps = tb.paragraph_style(p);
             let marker = match &ps.list {
                 Some(l) if l.kind != ListKind::None => {
@@ -464,6 +483,10 @@ impl TextEngine {
             paras.push(self.layout_paragraph(
                 tb, p, &ps, marker, width, size_scale, scale, chord_rows, &mut spans,
             ));
+            let ink = paragraph_ink(tb, i);
+            for s in &mut spans[first_span..] {
+                s.ink = ink;
+            }
         }
         (paras, spans)
     }
@@ -594,6 +617,7 @@ impl TextEngine {
                 descent: desc * base_size,
                 faux_bold: res.faux_bold,
                 faux_italic: res.faux_italic,
+                ink: 1.0,
             });
             piece_attrs.push(PieceAttrs {
                 text: text.clone(),
@@ -801,6 +825,7 @@ impl TextEngine {
             descent: desc * size,
             faux_bold: res.faux_bold,
             faux_italic: res.faux_italic,
+            ink: 1.0,
         });
         let gap = size * 0.35;
         // The chords' x (left edge) per laid-out line, in order.

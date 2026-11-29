@@ -95,6 +95,9 @@ impl Server for Shared {
     ) -> Result<ContentPlanned, ConfigError> {
         recreate(content, kind, doc)
     }
+    fn check_show_doc(&self, kind: DocumentKind, doc: &Value) -> Result<(), ConfigError> {
+        crate::showdocs::check_document(kind, doc)
+    }
     fn presence_serve(&self, fingerprint: &str, kind: &str, payload: &[u8]) -> Reply {
         super::site_presence::serve(self, fingerprint, kind, payload)
     }

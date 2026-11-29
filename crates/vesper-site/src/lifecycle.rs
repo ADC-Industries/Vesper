@@ -311,6 +311,10 @@ impl Site {
                 self.save(&st);
             }
             st.pairing_open = open;
+            if !open {
+                // The server's own window, if it was, ran out or was closed.
+                st.own_window = None;
+            }
             changed
         };
         if changed {

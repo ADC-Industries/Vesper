@@ -511,13 +511,18 @@ async fn library_and_playlist_crud() {
         {"type": "addItem", "after": "11111111-1111-4111-8111-111111111111",
             "item": {"id": "22222222-2222-4222-8222-222222222222", "kind": {"type": "header", "name": "Worship", "color": {"r": 1, "g": 0.5, "b": 0}}}},
         {"type": "moveItem", "item": "22222222-2222-4222-8222-222222222222"},
-        {"type": "setItem", "item": "22222222-2222-4222-8222-222222222222", "name": "Welcome"}
+        {"type": "setItem", "item": "22222222-2222-4222-8222-222222222222", "name": "Welcome"},
+        {"type": "setItem", "item": "11111111-1111-4111-8111-111111111111", "name": "Opening Song"}
     ]}))).await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     let inverse = r.json()["inverse"].clone();
     let d = get_json(addr, &format!("/api/v1/playlists/{plid}")).await;
     assert_eq!(d["items"][0]["displayName"], "Welcome");
-    assert_eq!(d["items"][1]["displayName"], "Test Song");
+    assert_eq!(d["items"][1]["displayName"], "Opening Song");
+    // The item's own name as stored (what Oriel's Copy keeps; R8 H07-1), absent without one
+    // (a header's rename is its kind's name).
+    assert_eq!(d["items"][1]["name"], "Opening Song");
+    assert!(d["items"][0].get("name").is_none());
     let r = http(
         addr,
         "POST",

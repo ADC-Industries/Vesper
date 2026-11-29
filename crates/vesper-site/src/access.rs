@@ -368,6 +368,9 @@ impl Site {
 
     /// `GET /api/v1/site`.
     pub fn status(&self, actor: &Actor) -> SiteStatus {
+        // Before the state lock: the Node's status must never hold up site operations.
+        let mut idn_node = self.idn_node_status();
+        idn_node.admission_problem = self.own_node_problem();
         let h = self.handle();
         let st = lock(&self.state);
         let settings = self.settings_of(&st);
@@ -396,6 +399,28 @@ impl Site {
             you: actor.session(),
             revision: settings.revision.unwrap_or_default(),
             membership: self.membership(),
+            idn_node,
+        }
+    }
+
+    /// Where `SiteStatus.idnNode` comes from (the server, once its Node is open).
+    pub fn report_idn_node(&self, report: IdnNodeReport) {
+        *self.idn_node.write().unwrap_or_else(|p| p.into_inner()) = Some(report);
+    }
+
+    /// The machine's IDN Node as the server reported it (none reported: unavailable).
+    pub fn idn_node_status(&self) -> protocol::IdnNodeStatus {
+        let report = self
+            .idn_node
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        match report {
+            Some(f) => f(),
+            None => protocol::IdnNodeStatus {
+                reason: Some("this server doesn't use the machine's IDN Node".into()),
+                ..Default::default()
+            },
         }
     }
 

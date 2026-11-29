@@ -10,7 +10,9 @@
 //! update keys (the trusted comment must name the product, version and platform), then added
 //! as if an admin uploaded it, with `github` as its source. Installing stays an admin's action
 //! (or a machine's install window), with the Launcher's rules (never while live, rollback).
-//! Of the packages that came from GitHub, the two newest per product and platform are kept.
+//! Of the packages that came from GitHub, per product and platform, the one brought in last,
+//! the newest one older than it and any newer ones (betas, after going back to stable) are
+//! kept.
 //!
 //! The settings live in `<data>/updates/github.json`. The server checks only with an API
 //! address ([`crate::ServerConfig::github_api`]: the `vesper` binary passes GitHub's; tests a
@@ -22,9 +24,11 @@ use protocol::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use vesper_releases::github::{self, CheckError, GitHub, Schedule};
+use vesper_releases::package::compare_versions;
 
 /// The most packages listed as brought in.
 const MAX_ADDED: usize = 20;
@@ -77,6 +81,8 @@ pub struct Releases {
     platform: String,
     state: Mutex<State>,
     wake: tokio::sync::Notify,
+    /// The server is stopping ([`Releases::stop`]).
+    stopping: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -108,6 +114,7 @@ impl Releases {
                 ..State::default()
             }),
             wake: tokio::sync::Notify::new(),
+            stopping: AtomicBool::new(false),
         }
     }
 
@@ -190,7 +197,8 @@ impl Releases {
     }
 
     /// "Add app" asked for `product` on `platform`: looked for from the next check (at once).
-    pub fn want(&self, product: &str, platform: &str) {
+    /// Whether the server is checking GitHub (so the package may come into the channel).
+    pub fn want(&self, product: &str, platform: &str) -> bool {
         let w = Wanted {
             product: product.into(),
             platform: platform.into(),
@@ -206,14 +214,16 @@ impl Releases {
                 s.saved = saved;
             }
             if !s.saved.settings.enabled || self.api.is_none() {
-                return;
+                return false;
             }
             s.ask();
         }
         self.wake.notify_one();
+        true
     }
 
-    /// The products GitHub offers (as of the last check), with the channel's.
+    /// The products GitHub offers (as of the last check), with the channel's: one entry per
+    /// product and platform ([`github::catalogue`]).
     pub fn catalogue(&self, packages: &[UpdatePackage]) -> Vec<CatalogueProduct> {
         let mut cat = lock(&self.state).catalogue.clone();
         github::merge_channel(&mut cat, packages);
@@ -243,16 +253,36 @@ impl Releases {
             if let Some(req) = due {
                 let shared = shared.clone();
                 let me = self.clone();
-                let r = tokio::task::spawn_blocking(move || me.check(&shared.updates))
-                    .await
-                    .unwrap_or_else(|e| Err(CheckError::Other(e.to_string())));
-                self.finish(r, req);
+                let mut task = tokio::task::spawn_blocking(move || me.check(&shared.updates));
+                let r = tokio::select! {
+                    r = &mut task => Some(r),
+                    _ = stop.wait_for(|s| *s) => None,
+                };
+                let Some(r) = r else {
+                    // A download can take many minutes: stop it (within one read) so the
+                    // server's shutdown doesn't wait for it.
+                    self.stop();
+                    let _ = task.await;
+                    break;
+                };
+                self.finish(
+                    r.unwrap_or_else(|e| Err(CheckError::Other(e.to_string()))),
+                    req,
+                );
             }
             tokio::select! {
                 _ = tokio::time::sleep(tick) => {}
                 _ = self.wake.notified() => {}
                 _ = stop.wait_for(|s| *s) => break,
             }
+        }
+    }
+
+    /// The server is stopping: the check under way ends at once, no other starts.
+    fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        if let Some(c) = &lock(&self.state).client {
+            c.cancel();
         }
     }
 
@@ -331,6 +361,9 @@ impl Releases {
                 }
             }
         };
+        if self.stopping.load(Ordering::SeqCst) {
+            gh.cancel();
+        }
         let releases = gh.releases()?;
         match github::catalogue(&gh, &releases) {
             Ok(c) => lock(&self.state).catalogue = c,
@@ -381,7 +414,7 @@ impl Releases {
                             );
                             added.push(format!("{} {} for {}", p.product, p.version, p.platform));
                             self.got(&product, &platform);
-                            self.prune(updates, &product, &platform);
+                            self.prune(updates, &p);
                         }
                         Err(e) => problems.push(e.message),
                     }
@@ -425,18 +458,23 @@ impl Releases {
         }
     }
 
-    /// Keeps the [`KEEP`] newest packages from GitHub of a product and platform.
-    fn prune(&self, updates: &Updates, product: &str, platform: &str) {
+    /// After `added` came in: of the older packages from GitHub of its product and platform,
+    /// keeps the newest so that [`KEEP`] remain with it. Never `added` itself nor anything newer:
+    /// back on the stable channel, the stable release brought in can be older than the betas
+    /// the beta channel brought in, and deleting it would bring it in again at every check.
+    fn prune(&self, updates: &Updates, added: &UpdatePackage) {
         // `list` is newest first per product and platform.
         let old: Vec<String> = updates
             .list()
             .into_iter()
             .filter(|p| {
-                p.product == product
-                    && p.platform == platform
+                p.product == added.product
+                    && p.platform == added.platform
+                    && p.id != added.id
                     && p.source.as_deref() == Some("github")
+                    && compare_versions(&p.version, &added.version).is_lt()
             })
-            .skip(KEEP)
+            .skip(KEEP.saturating_sub(1))
             .map(|p| p.id)
             .collect();
         for id in old {

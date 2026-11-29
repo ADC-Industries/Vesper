@@ -8,7 +8,7 @@
 const uuid = (n) => `c0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 function parse(text) {
-  const out = { title: null, key: null, second: null, sections: [] };
+  const out = { title: null, key: null, tempo: null, second: null, sections: [] };
   let cur = null;
   let stanza = [];
   let notes = [];
@@ -39,6 +39,7 @@ function parse(text) {
       else if ((n === "ci" || n === "comment_italic") && stanza.length && value?.trim()) notes.push(value.trim());
       else if (n === "title" || n === "t") out.title = value?.trim() || null;
       else if (n === "key") out.key = value?.trim() || null;
+      else if (n === "tempo") out.tempo = value?.trim() || null;
       else if (n === "soc" || n === "start_of_chorus") open("chorus", value);
       else if (n === "sov" || n === "start_of_verse") open("verse", value);
       else if (n === "sob" || n === "start_of_bridge") open("bridge", value);
@@ -143,7 +144,7 @@ export default function chordsRoutes({ json, apiError }) {
             schemaVersion: 2,
             id: uuid(999),
             name: song.title ?? "Untitled",
-            ...(song.key ? { songInfo: { title: song.title ?? undefined, originalKey: song.key } } : {}),
+            ...(song.key || song.tempo ? { songInfo: { title: song.title ?? undefined, originalKey: song.key ?? undefined, tempo: song.tempo ?? undefined } } : {}),
             canvasSize: { width: 1920, height: 1080 },
             sections,
           },

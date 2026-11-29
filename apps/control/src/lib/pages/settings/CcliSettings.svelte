@@ -10,7 +10,7 @@
   import { session } from "../../state/session.svelte";
   import { sitePage } from "../../state/site.svelte";
   import { songSelectWatch } from "../../state/songselectWatch.svelte";
-  import { SHOW_ON, licenceOffer, licenceValue, showOnValue } from "./ccli";
+  import { SHOW_ON, ccliToSave, licenceOffer, licenceValue, showOnValue } from "./ccli";
 
   let status = $state<CcliLicenseStatus | null>(null);
   let error = $state("");
@@ -35,7 +35,7 @@
   async function save(change: Partial<CcliLicense>) {
     const rest = session.conn?.rest;
     if (!rest || !status) return;
-    const next: CcliLicense = { ...status.settings, ...change };
+    const next = ccliToSave(status.settings, change);
     busy = true;
     try {
       const r = await sitePage.admin("Changing the CCLI settings", () => rest.saveCcliSettings(next));

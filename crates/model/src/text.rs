@@ -133,6 +133,13 @@ pub struct TextBox {
     #[serde(skip_serializing_if = "is_default")]
     #[cfg_attr(feature = "ts", ts(as = "Option<_>", optional))]
     pub chords: crate::chords::ChordDisplay,
+    /// Drawing only, never stored or sent: the opacity of each paragraph, by index (a missing
+    /// entry is fully opaque), while per-paragraph object builds fade or hide them
+    /// ([`crate::build::frame`]). It fades a paragraph's glyphs, outline, shadow, decorations
+    /// and line mask, and keeps its place in the layout.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub paragraph_opacity: Vec<f64>,
 }
 
 impl Default for TextBox {
@@ -150,6 +157,7 @@ impl Default for TextBox {
             line_mask: LineMask::default(),
             fill: Fill::default(),
             chords: Default::default(),
+            paragraph_opacity: Vec::new(),
         }
     }
 }

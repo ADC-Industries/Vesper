@@ -980,9 +980,9 @@ fn line_key(s: &str) -> String {
         .join(" ")
 }
 
-/// Largest ChordPro text accepted, by `applyChordPro` and `POST /chordpro/parse` (a long song
-/// is a few KB).
-pub(crate) const MAX_CHORDPRO_TEXT: usize = 1 << 20;
+/// Largest ChordPro text accepted, by `applyChordPro`, `POST /chordpro/parse` and
+/// `POST /songselect/parse` (a long song is a few KB): the SongSelect watcher's limit too.
+pub(crate) const MAX_CHORDPRO_TEXT: usize = model::songselect::MAX_TEXT_BYTES;
 
 /// `applyChordPro` (see `PresentationOp::ApplyChordPro`).
 fn apply_chordpro(p: &Presentation, text: &str) -> R<Vec<Op>> {

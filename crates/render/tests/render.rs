@@ -1500,3 +1500,136 @@ fn double_stroke_draws_two_lines_with_a_gap() {
         assert!(f.pixel(100, 200)[0] > 240, "{shape:?}: solid");
     }
 }
+
+/// An off-screen frame (an export) is submitted without waiting for its readback and comes
+/// back through `poll`, the same picture `render_layers` draws.
+#[test]
+fn offscreen_frames_are_collected_without_blocking() {
+    let slide = slide_with(vec![Element::text(
+        Rect::new(0.0, 0.0, W as f64, H as f64),
+        text_box("Export", 120.0),
+    )]);
+    let layers = [LayerContent::slide(&slide, canvas())];
+    let mut r = shared();
+    let expected = r
+        .render_layers(ScreenConfig::opaque(W, H), &layers)
+        .expect("render");
+    let mut target = r.create_screen(ScreenConfig::opaque(W, H));
+    r.submit_offscreen(&mut target, &layers).expect("submit");
+    let start = std::time::Instant::now();
+    let frame = loop {
+        if let Some(f) = r.poll(&mut target).expect("poll") {
+            break f;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "frame never came"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert_eq!((frame.width, frame.height), (W, H));
+    assert!(frame.data == expected.data, "same picture as render_layers");
+}
+
+/// R8 H09-1: a scrolling strip is measured again when the font substitutions change (its
+/// length depends on the font): the ticker then looks as if the new font had been asked for
+/// from the start, not drawn in the new font at the old font's length.
+#[test]
+fn a_ticker_is_measured_again_after_a_font_substitution() {
+    let ticker = |family: &str| {
+        let mut tb = text_box("iiiiiiiiiiii", 60.0);
+        tb.default_style.font_family = Some(family.into());
+        let mut e = Element::text(Rect::new(0.0, 200.0, W as f64, 100.0), tb);
+        e.scroll = model::TextScroll {
+            enabled: true,
+            direction: model::ScrollDirection::Left,
+            speed: 100.0,
+            start: model::ScrollStart::Onscreen,
+            repeat: true,
+            gap: 40.0,
+        };
+        slide_with(vec![e])
+    };
+    let at = |r: &mut Renderer, slide: &Slide| {
+        r.render_layers(
+            ScreenConfig::opaque(W, H),
+            &[LayerContent {
+                layer: Layer::Slide,
+                source: render::LayerSource::Slide {
+                    slide,
+                    canvas: canvas(),
+                    media: None,
+                    time: Some(3.0),
+                    videos: Vec::new(),
+                },
+                opacity: 1.0,
+            }],
+        )
+        .unwrap()
+    };
+    let mut r = Renderer::new(test_options()).unwrap();
+    let missing = ticker("No Such Ticker Font");
+    // Measured in the fallback face (DejaVu Sans: narrow i's).
+    let _ = at(&mut r, &missing);
+    r.set_font_substitutions(FontSubstitutionTable {
+        rules: vec![FontSubstitution {
+            family: Some("No Such Ticker Font".into()),
+            replacement_family: "DejaVu Sans Mono".into(),
+            ..FontSubstitution::default()
+        }],
+        ..FontSubstitutionTable::default()
+    });
+    let substituted = at(&mut r, &missing);
+    let direct = at(&mut r, &ticker("DejaVu Sans Mono"));
+    let white = |p: [u8; 4]| p[0] > 200 && p[1] > 200 && p[2] > 200;
+    let ink = |f: &RenderedFrame| {
+        (0..W)
+            .filter(|&x| (200..300).any(|y| white(f.pixel(x, y))))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ink(&substituted),
+        ink(&direct),
+        "the same columns as the new font asked for directly"
+    );
+}
+
+/// R8 H09-3: a paragraph halfway through its build fade looks like the paragraph drawn whole
+/// and faded: its outline doesn't show through the glyphs (white text, blue outline, over
+/// red: the inside of a glyph is half white, half red, with no blue in it).
+#[test]
+fn a_part_faded_paragraphs_outline_does_not_show_through_its_glyphs() {
+    let glyph = |outline: bool| {
+        let mut tb = text_box("\u{2588}", 200.0);
+        tb.paragraph_opacity = vec![0.5];
+        if outline {
+            tb.outline = TextOutline {
+                enabled: true,
+                width: 12.0,
+                color: Color::rgb(0.0, 0.0, 1.0),
+            };
+        }
+        let mut back = Element::text(Rect::new(0.0, 0.0, W as f64, H as f64), TextBox::default());
+        back.fill = Fill::enabled(FillKind::Color {
+            color: Color::rgb(1.0, 0.0, 0.0),
+        });
+        slide_with(vec![
+            back,
+            Element::text(Rect::new(0.0, 0.0, W as f64, H as f64), tb),
+        ])
+    };
+    let plain = render(&glyph(false));
+    let outlined = render(&glyph(true));
+    // The block's middle: well inside the glyph.
+    let whiteish = |p: [u8; 4]| p[1] > 60;
+    let (x0, y0, x1, y1) = bbox(&plain, whiteish).expect("the block");
+    let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
+    let (a, b) = (plain.pixel(cx, cy), outlined.pixel(cx, cy));
+    assert!(
+        close(a, b, 3),
+        "inside the glyph: {a:?} without, {b:?} with the outline"
+    );
+    // The outline itself still shows around the glyph, faded.
+    let blue = |p: [u8; 4]| p[2] > 60 && p[1] < 40;
+    assert!(bbox(&outlined, blue).is_some(), "the outline is drawn");
+}

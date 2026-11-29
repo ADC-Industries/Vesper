@@ -8,7 +8,9 @@
 //! recording, captions when a model is given, two operators editing and triggering, and
 //! operators' connections dropped and made again. Meanwhile it watches the server (memory,
 //! files, threads, frame pacing, recording growth, WebSocket round trips) and the A/V sync at an
-//! output, writes `soak.csv` every few seconds and `summary.txt` with pass/fail at the end.
+//! output, writes `soak.csv` every few seconds, `gaps.csv` with each output-receiver timecode gap
+//! (when, how long, which receiver, what was playing) as it happens, and `summary.txt` with
+//! pass/fail at the end.
 //!
 //! ```text
 //! sg render -c "target/release/vesper-soak --duration 1h"
@@ -444,10 +446,12 @@ fn soak(
     let camera_full = Arc::new(Mutex::new(camera_name.clone()));
     let av = Arc::new(AtomicBool::new(false));
     let probe_stats = Arc::new(probe::ProbeStats::default());
+    *probe_stats.gap_log.lock().unwrap() = Some(probe::GapLog::create(&out.join("gaps.csv")));
     let probe = probe::spawn(
         lib.outputs[0].clone(),
         t0,
         av.clone(),
+        ctx.phase.clone(),
         ctx.stop.clone(),
         probe_stats.clone(),
     );
@@ -607,6 +611,16 @@ fn soak(
     std::fs::write(out.join("summary.txt"), &text)?;
     println!("{text}");
     println!("CSV: {}", out.join("soak.csv").display());
+    let gaps = probe_stats
+        .gap_log
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map_or(0, |l| l.events().len());
+    println!(
+        "Timecode gaps: {gaps}, each in {}",
+        out.join("gaps.csv").display()
+    );
     Ok(pass)
 }
 

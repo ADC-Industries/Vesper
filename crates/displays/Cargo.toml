@@ -1,0 +1,32 @@
+[package]
+name = "displays"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Physical displays: KMS/DRM scan-out (Linux), borderless windows (Windows, Linux desktops), Fill/Key flip pairs, hot-plug watch"
+
+[dependencies]
+model = { path = "../model" }
+output = { path = "../output" }
+render = { path = "../render" }
+anyhow = "1.0.104"
+tracing = "0.1.44"
+# The hot-plug watch (`watch`) runs on the program's tokio runtime.
+tokio = { version = "1.53.3", features = ["rt", "macros", "sync", "time"] }
+
+# OS error codes (KMS).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+# DRM connectors and their modes (the same crate wgpu's DRM surfaces use).
+[target.'cfg(target_os = "linux")'.dependencies]
+drm = "0.15"
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+# Displays as windows (Windows, Linux desktops): one event loop thread, a window per output,
+# presented from the renderer's shared GPU device. X11 and Wayland are loaded at run time
+# (dlopen), so a headless box needs neither.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

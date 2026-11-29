@@ -21,7 +21,7 @@
 //! - **Region / tile:** an output shows its `region` of the screen, else its `tile` of a
 //!   Grouped / Edge Blend screen ([`model::ScreenArrangement`]): the worker crops it, scales
 //!   it to the output's size (its resolution override, else the crop's size) and, in an Edge
-//!   Blend screen, multiplies the tile's inner edges by the blend ramps ([`apply_blend`],
+//!   Blend screen, multiplies the tile's inner edges by the blend ramps ([`output::tile::apply_blend`],
 //!   gamma-aware), before Fill/Key. A placeholder output (no hardware yet) never runs.
 //! - **Target:** `fill` / `key` make the output one half of a Fill/Key pair for a hardware
 //!   keyer: after scaling, the worker turns the frame into the fill (the colour over black:
@@ -217,71 +217,6 @@ impl Delivery {
     }
 }
 
-/// Copies the `(x, y, w, h)` part of a `sw` × `sh` RGBA8 frame (clamped to the frame).
-pub fn crop_rgba(
-    src: &[u8],
-    sw: u32,
-    sh: u32,
-    (x, y, w, h): (u32, u32, u32, u32),
-) -> (u32, u32, Vec<u8>) {
-    let x = x.min(sw.saturating_sub(1));
-    let y = y.min(sh.saturating_sub(1));
-    let w = w.min(sw - x).max(1);
-    let h = h.min(sh - y).max(1);
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    for row in y..y + h {
-        let a = ((row * sw + x) * 4) as usize;
-        out.extend_from_slice(&src[a..a + (w * 4) as usize]);
-    }
-    (w, h, out)
-}
-
-/// Multiplies the edges of an RGBA8 frame by Edge Blend ramps, in place. `edges` are the
-/// ramp widths of the left, right, top and bottom edges in this frame's pixels; at `t`
-/// (0 at the edge, 1 at the ramp's inner end, sampled at pixel centres) the colour is
-/// multiplied by [`BlendCurve::factor`] (gamma-aware); where two ramps meet (a corner) the
-/// factors multiply. Alpha is untouched.
-pub fn apply_blend(px: &mut [u8], w: u32, h: u32, edges: [f64; 4], curve: &BlendCurve) {
-    // Factors in 16.16 fixed point (65536 = 1).
-    let table = |n: u32, lo: f64, hi: f64| -> Vec<u32> {
-        (0..n)
-            .map(|i| {
-                let c = i as f64 + 0.5;
-                let mut f = 1.0;
-                if lo > 0.0 && c < lo {
-                    f *= curve.factor(c / lo);
-                }
-                let d = n as f64 - c;
-                if hi > 0.0 && d < hi {
-                    f *= curve.factor(d / hi);
-                }
-                (f * 65536.0).round().clamp(0.0, 65536.0) as u32
-            })
-            .collect()
-    };
-    let fx = table(w, edges[0], edges[1]);
-    let fy = table(h, edges[2], edges[3]);
-    let ramp_cols: Vec<usize> = (0..w as usize).filter(|&x| fx[x] < 65536).collect();
-    for y in 0..h as usize {
-        let row = &mut px[y * w as usize * 4..(y + 1) * w as usize * 4];
-        let mul = |p: &mut [u8], f: u32| {
-            for c in &mut p[..3] {
-                *c = ((*c as u32 * f + 32768) >> 16) as u8;
-            }
-        };
-        if fy[y] < 65536 {
-            for x in 0..w as usize {
-                let f = ((fx[x] as u64 * fy[y] as u64) >> 16) as u32;
-                mul(&mut row[x * 4..x * 4 + 4], f);
-            }
-        } else {
-            for &x in &ramp_cols {
-                mul(&mut row[x * 4..x * 4 + 4], fx[x]);
-            }
-        }
-    }
-}
-
 /// The fill or key of a premultiplied RGBA8 frame (`dst` is resized): see
 /// [`OutputTarget`]. `alpha` is the output's alpha type: `premultiplied` gives a shaped fill
 /// (premultiplied colour over black), anything else an unshaped one (straight colour).
@@ -307,72 +242,9 @@ pub struct SinkWorker {
     stats: Arc<SinkStats>,
 }
 
-/// Bilinear scale of a premultiplied RGBA8 frame (premultiplied colour interpolates
-/// correctly). Integer arithmetic: a few ms for 1080p → 720p.
-pub fn scale_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
-    let (sw, sh, dw, dh) = (
-        sw as usize,
-        sh as usize,
-        dw.max(1) as usize,
-        dh.max(1) as usize,
-    );
-    let mut out = vec![0u8; dw * dh * 4];
-    if sw == 0 || sh == 0 {
-        return out;
-    }
-    // 16.16 fixed point source coordinates of each destination column, centre-aligned.
-    let map = |d: usize, sn: usize, dn: usize| -> (usize, usize, u32) {
-        let f = ((d as f64 + 0.5) * sn as f64 / dn as f64 - 0.5).max(0.0);
-        let i = (f.floor() as usize).min(sn - 1);
-        let j = (i + 1).min(sn - 1);
-        (i, j, ((f - i as f64) * 256.0) as u32)
-    };
-    let cols: Vec<(usize, usize, u32)> = (0..dw).map(|x| map(x, sw, dw)).collect();
-    for y in 0..dh {
-        let (y0, y1, fy) = map(y, sh, dh);
-        let r0 = &src[y0 * sw * 4..(y0 + 1) * sw * 4];
-        let r1 = &src[y1 * sw * 4..(y1 + 1) * sw * 4];
-        let o = &mut out[y * dw * 4..(y + 1) * dw * 4];
-        for (x, &(x0, x1, fx)) in cols.iter().enumerate() {
-            for c in 0..4 {
-                let a = r0[x0 * 4 + c] as u32;
-                let b = r0[x1 * 4 + c] as u32;
-                let cc = r1[x0 * 4 + c] as u32;
-                let d = r1[x1 * 4 + c] as u32;
-                let top = a * (256 - fx) + b * fx;
-                let bot = cc * (256 - fx) + d * fx;
-                o[x * 4 + c] = ((top * (256 - fy) + bot * fy + 32768) >> 16) as u8;
-            }
-        }
-    }
-    out
-}
-
-/// The crop, scale and blend of one frame for an output of `out` px.
-fn reshape_frame(f: &RenderedFrame, d: &Delivery, (w, h): (u32, u32)) -> Vec<u8> {
-    let (cw, ch, cropped) = match d.crop {
-        Some(c) => {
-            let (cw, ch, px) = crop_rgba(&f.data, f.width, f.height, c);
-            (cw, ch, std::borrow::Cow::Owned(px))
-        }
-        None => (f.width, f.height, std::borrow::Cow::Borrowed(&f.data[..])),
-    };
-    let mut px = if (w, h) != (cw, ch) {
-        scale_rgba(&cropped, cw, ch, w, h)
-    } else {
-        cropped.into_owned()
-    };
-    if let Some((edges, curve)) = &d.blend {
-        let (sx, sy) = (w as f64 / cw as f64, h as f64 / ch as f64);
-        let e = [
-            edges[0] as f64 * sx,
-            edges[1] as f64 * sx,
-            edges[2] as f64 * sy,
-            edges[3] as f64 * sy,
-        ];
-        apply_blend(&mut px, w, h, e, curve);
-    }
-    px
+/// The crop, scale and blend of one frame for an output of `out` px ([`output::tile`]).
+fn reshape_frame(f: &RenderedFrame, d: &Delivery, out: (u32, u32)) -> Vec<u8> {
+    output::tile::reshape(&f.data, f.width, f.height, d.crop, d.blend.as_ref(), out)
 }
 
 impl SinkWorker {
@@ -913,58 +785,5 @@ mod tests {
         // Shortening the delay drops the oldest frames at once.
         assert_eq!(d.push(8, 1), 7);
         assert_eq!(d.len(), 2);
-    }
-
-    #[test]
-    fn blend_ramps_meet_in_light_and_leave_alpha() {
-        let curve = BlendCurve::default();
-        // Two 8 px wide white tiles whose 4 px edges overlap.
-        let mut left = [255u8, 255, 255, 255].repeat(8 * 2);
-        let mut right = left.clone();
-        apply_blend(&mut left, 8, 2, [0.0, 4.0, 0.0, 0.0], &curve);
-        apply_blend(&mut right, 8, 2, [4.0, 0.0, 0.0, 0.0], &curve);
-        let light = |v: u8| (v as f64 / 255.0).powf(curve.gamma);
-        for k in 0..4 {
-            let (a, b) = (&left[(4 + k) * 4..], &right[k * 4..]);
-            assert!((light(a[0]) + light(b[0]) - 1.0).abs() < 0.02, "column {k}");
-            assert_eq!((a[3], b[3]), (255, 255));
-        }
-        assert_eq!(
-            &left[0..4],
-            &[255, 255, 255, 255],
-            "the outer edge is untouched"
-        );
-        assert_eq!(&left[32..36], &left[0..4], "the second row matches");
-    }
-
-    #[test]
-    fn crop_takes_the_rectangle() {
-        let src: Vec<u8> = (0..4 * 3).flat_map(|i| [i as u8, 0, 0, 255]).collect();
-        let (w, h, out) = crop_rgba(&src, 4, 3, (1, 1, 2, 2));
-        assert_eq!((w, h), (2, 2));
-        let reds: Vec<u8> = out.chunks(4).map(|p| p[0]).collect();
-        assert_eq!(reds, vec![5, 6, 9, 10]);
-    }
-
-    #[test]
-    fn scaling_keeps_flat_colours_and_halves() {
-        let src: Vec<u8> = [10u8, 200, 30, 255].repeat(8 * 4);
-        let out = scale_rgba(&src, 8, 4, 4, 2);
-        assert_eq!(out.len(), 4 * 2 * 4);
-        assert!(out.chunks(4).all(|p| p == [10, 200, 30, 255]));
-        // A left/right split stays split.
-        let mut src = Vec::new();
-        for _ in 0..4 {
-            for x in 0..8 {
-                src.extend_from_slice(if x < 4 {
-                    &[0, 0, 0, 255]
-                } else {
-                    &[255, 255, 255, 255]
-                });
-            }
-        }
-        let out = scale_rgba(&src, 8, 4, 4, 2);
-        assert_eq!(&out[0..4], &[0, 0, 0, 255]);
-        assert_eq!(&out[12..16], &[255, 255, 255, 255]);
     }
 }

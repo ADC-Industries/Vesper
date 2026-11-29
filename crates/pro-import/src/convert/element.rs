@@ -28,9 +28,10 @@
 //!   - `dataLinks` → [`data_links`] (one `DataLink`, any number of `VisibilityCondition`s; extra
 //!     data links → `import.unmapped.dataLinks`, unmodelled kinds → `DataLink::Unsupported` /
 //!     `VisibilityCondition::Unsupported`);
-//!   - `buildIn` / `buildOut` → the slide's `builds` ([`builds`], ordered by the slide's
-//!     `elementBuildOrder`);
-//!   - `childBuilds` / `textScroller` (when not ProPresenter's default
+//!   - `buildIn` / `buildOut` and a text element's `childBuilds` (per-paragraph builds in,
+//!     with the element's build-in effect) → the slide's `builds` ([`builds`], ordered by the
+//!     slide's `elementBuildOrder`);
+//!   - `childBuilds` of an element without text / `textScroller` (when not ProPresenter's default
 //!     scroller, or on a ticker) / `revealType` → `import.unmapped` via
 //!     `ctx.keep_unmapped("element.<field>", ctx.to_json(..))`.
 //! - [`graphics_element`]: a bare `Graphics.Element` (mask shapes).
@@ -106,7 +107,6 @@ pub fn builds(
     out: &[Element],
     order: &[pp::Uuid],
 ) -> Vec<model::Build> {
-    use pp::slide::element::build::Start;
     let mut found: Vec<(String, model::Build)> = Vec::new();
     for (i, el) in els.iter().enumerate() {
         let Some(e) = out.len().checked_sub(i + 1).and_then(|k| out.get(k)) else {
@@ -119,13 +119,7 @@ pub fn builds(
             let Some(b) = b.filter(|b| **b != pp::slide::element::Build::default()) else {
                 continue;
             };
-            let start = match Start::try_from(b.start) {
-                Ok(Start::OnClick) => model::BuildStart::OnNext,
-                Ok(Start::WithPrevious) => model::BuildStart::WithPrevious,
-                Ok(Start::AfterPrevious) => model::BuildStart::AfterPrevious,
-                Ok(Start::WithSlide) => model::BuildStart::WithSlide,
-                Err(_) => model::BuildStart::OnNext,
-            };
+            let start = start_of(b.start);
             let transition = match b.transition.as_ref() {
                 Some(t) => common::transition(ctx, t),
                 None => model::Transition::CUT,
@@ -139,12 +133,43 @@ pub fn builds(
                 uuid,
                 model::Build {
                     element: e.id,
+                    paragraph: None,
                     mode,
                     start,
                     delay: b.delay_time.max(0.0),
                     transition,
                 },
             ));
+        }
+        // Per-paragraph builds of a text element: each builds its paragraph in, with the
+        // element's build-in effect (a child build has none of its own).
+        if e.text_box().is_some() {
+            let transition = el
+                .build_in
+                .as_ref()
+                .and_then(|b| b.transition.as_ref())
+                .map(|t| common::transition(ctx, t))
+                .unwrap_or(model::Transition::CUT);
+            for c in &el.child_builds {
+                let uuid = c
+                    .uuid
+                    .as_ref()
+                    .map(|u| u.string.clone())
+                    .unwrap_or_default();
+                found.push((
+                    uuid,
+                    model::Build {
+                        start: start_of(c.start),
+                        delay: c.delay_time.max(0.0),
+                        ..model::Build::paragraph(
+                            e.id,
+                            c.index,
+                            model::BuildMode::In,
+                            transition.clone(),
+                        )
+                    },
+                ));
+            }
         }
     }
     let mut builds = Vec::with_capacity(found.len());
@@ -158,6 +183,18 @@ pub fn builds(
     }
     builds.extend(found.into_iter().map(|(_, b)| b));
     builds
+}
+
+/// A build start of the source format.
+fn start_of(start: i32) -> model::BuildStart {
+    use pp::slide::element::build::Start;
+    match Start::try_from(start) {
+        Ok(Start::OnClick) => model::BuildStart::OnNext,
+        Ok(Start::WithPrevious) => model::BuildStart::WithPrevious,
+        Ok(Start::AfterPrevious) => model::BuildStart::AfterPrevious,
+        Ok(Start::WithSlide) => model::BuildStart::WithSlide,
+        Err(_) => model::BuildStart::OnNext,
+    }
 }
 
 pub fn elements(ctx: &mut ImportContext, els: &[pp::slide::Element]) -> Vec<Element> {
@@ -237,7 +274,8 @@ pub fn element(ctx: &mut ImportContext, el: &pp::slide::Element, slots: &mut Slo
     }
 
     // Builds (mapped by [`builds`]), reveal, scroller.
-    if !el.child_builds.is_empty() {
+    // Per-paragraph builds of a text element are mapped too ([`builds`]).
+    if !el.child_builds.is_empty() && e.text_box().is_none() {
         let v = el.child_builds.iter().map(|b| ctx.to_json(b)).collect();
         ctx.keep_unmapped(&mut e.import, "element.childBuilds", Value::Array(v));
     }
@@ -1752,5 +1790,84 @@ mod tests {
         // Without an order they follow in element order.
         let b = builds(&mut ctx, &els, &out, &[]);
         assert_eq!(b[0].element, first);
+    }
+
+    #[test]
+    fn child_builds_build_paragraphs() {
+        use pp::slide::element::{Build, ChildBuild, build::Start};
+        let mut ctx = ctx();
+        const B1: &str = "11111111-2A7C-4E0A-9F1C-0D6C9E7F1A23";
+        const C1: &str = "33333333-2A7C-4E0A-9F1C-0D6C9E7F1A23";
+        const C2: &str = "44444444-2A7C-4E0A-9F1C-0D6C9E7F1A23";
+        let mut g = graphics("Lines");
+        g.text = Some(pp::graphics::Text {
+            rtf_data: br"{\rtf1\ansi{\fonttbl\f0\fnil ArialMT;}\f0\fs100 One\par Two\par Three}"
+                .to_vec(),
+            ..Default::default()
+        });
+        let child = |u: &str, start: Start, delay: f64, index: u32| ChildBuild {
+            uuid: uuid(u),
+            start: start as i32,
+            delay_time: delay,
+            index,
+        };
+        let els = vec![pp::slide::Element {
+            element: Some(g),
+            build_in: Some(Build {
+                uuid: uuid(B1),
+                element_uuid: uuid(U1),
+                start: Start::WithSlide as i32,
+                delay_time: 0.0,
+                transition: Some(pp::Transition {
+                    duration: 0.5,
+                    ..Default::default()
+                }),
+            }),
+            child_builds: vec![
+                child(C1, Start::OnClick, 0.0, 1),
+                child(C2, Start::AfterPrevious, 0.25, 2),
+            ],
+            ..Default::default()
+        }];
+        let out = elements(&mut ctx, &els);
+        assert_eq!(out[0].text_box().unwrap().paragraphs.len(), 3);
+        // The slide's order puts the second paragraph's build first.
+        let order = vec![uuid(B1).unwrap(), uuid(C2).unwrap(), uuid(C1).unwrap()];
+        let b = builds(&mut ctx, &els, &out, &order);
+        let got: Vec<_> = b
+            .iter()
+            .map(|b| (b.paragraph, b.mode, b.start, b.delay))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    None,
+                    model::BuildMode::In,
+                    model::BuildStart::WithSlide,
+                    0.0
+                ),
+                (
+                    Some(2),
+                    model::BuildMode::In,
+                    model::BuildStart::AfterPrevious,
+                    0.25
+                ),
+                (
+                    Some(1),
+                    model::BuildMode::In,
+                    model::BuildStart::OnNext,
+                    0.0
+                ),
+            ]
+        );
+        // Child builds play with the element's build-in effect, and are not left unmapped.
+        assert_eq!(b[1].transition, model::Transition::dissolve(0.5));
+        assert!(
+            out[0]
+                .import
+                .as_ref()
+                .is_none_or(|i| i.unmapped.get("element.childBuilds").is_none())
+        );
     }
 }

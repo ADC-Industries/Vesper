@@ -32,6 +32,7 @@ mod chords;
 mod codex;
 mod displays;
 mod editing;
+mod exports;
 mod idn_e2e;
 mod images;
 mod language;

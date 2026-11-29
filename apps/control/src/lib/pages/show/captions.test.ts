@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CaptionsState } from "$protocol";
-import { captionStatus, downloadBar, lastLine, modelOptions, processorInUse, sourceOf, sourceValue, withDefaults } from "./captions";
+import { captionStatus, downloadBar, gpuOptions, lastLine, modelOptions, processorInUse, sourceOf, sourceValue, withDefaults } from "./captions";
 
 const base: CaptionsState = { enabled: true, status: "running", detail: null, progress: null, downloaded: null, downloadSize: null, model: "base.en", device: "CPU (6 threads)", gpu: false, note: null, load: 0.31, lines: [] };
 
@@ -67,5 +67,30 @@ describe("captions", () => {
     const c = withDefaults({ schemaVersion: 2, enabled: true, maxLines: 3 });
     expect(c).toMatchObject({ enabled: true, maxLines: 3, language: "en", model: "auto", processor: "cpu", source: { type: "program" }, audience: true, stage: false });
     expect(withDefaults(c)).toEqual(c);
+  });
+
+  it("offers Auto, any GPU and the server's GPUs, keeping a choice set elsewhere", () => {
+    const gpus = [
+      { index: 1, name: "Synthetic Card", discrete: true, memoryMb: 8192 },
+      { index: 0, name: "Synthetic Built-in GPU", discrete: false, memoryMb: 512 },
+    ];
+    const vals = (o: { value: string }[]) => o.map((x) => x.value);
+    expect(vals(gpuOptions(gpus, ""))).toEqual(["", "integrated", "1", "0"]);
+    expect(gpuOptions(gpus, undefined)[0]?.label).toMatch(/^Auto/);
+    expect(gpuOptions(gpus, "1")[2]?.label).toBe("Synthetic Card (card, 8 GB)");
+    expect(gpuOptions(gpus, "1")[3]?.label).toBe("Synthetic Built-in GPU (built-in, 512 MB shared)");
+    // Not on this machine now (another box's index, or a name): kept and marked, not cleared.
+    const other = gpuOptions(gpus, "5");
+    expect(vals(other)).toEqual(["", "integrated", "1", "0", "5"]);
+    expect(other[4]?.label).toBe("GPU 5 (set elsewhere, not on this machine now)");
+    expect(gpuOptions(gpus, "name:3060").at(-1)).toEqual({ value: "name:3060", label: "3060 (set elsewhere, not on this machine now)" });
+    // The list not known yet: the stored choice is shown as it is.
+    expect(gpuOptions(null, "1").at(-1)).toEqual({ value: "1", label: "GPU 1" });
+    expect(vals(gpuOptions([], "integrated"))).toEqual(["", "integrated"]);
+  });
+
+  it("fills in the GPU choice's default", () => {
+    expect(withDefaults({ schemaVersion: 1 } as never).gpuDevice).toBe("");
+    expect(withDefaults({ schemaVersion: 1, gpuDevice: "1" } as never).gpuDevice).toBe("1");
   });
 });

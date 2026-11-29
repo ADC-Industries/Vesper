@@ -53,6 +53,10 @@ pub struct Writer {
     /// Changes on disk that neither reached a collection's change log nor could be noted as
     /// pending (a full disk): appended first at its next append.
     unlogged: Mutex<HashMap<CollectionId, Vec<(NewChange, ChangeBy)>>>,
+    /// The version history's settings, once read ([`super::history`]).
+    history: Mutex<Option<protocol::HistorySettings>>,
+    /// Who may back up a collection and import packages, once read ([`super::package`]).
+    packages: Mutex<Option<protocol::PackageSettings>>,
 }
 
 impl Default for Writer {
@@ -83,6 +87,8 @@ pub struct Planned {
     pub trashed: Option<(DocumentKind, Vec<Value>)>,
     /// A document it creates with a given ID (a restore or an undo): out of the trash.
     pub recreated: Option<uuid::Uuid>,
+    /// Keep the replaced versions in the history even within its interval (a restore).
+    pub force_history: bool,
 }
 
 impl Planned {
@@ -94,6 +100,7 @@ impl Planned {
             events,
             trashed: None,
             recreated: None,
+            force_history: false,
         }
     }
 }
@@ -219,6 +226,8 @@ impl Writer {
             logs: Mutex::new(HashMap::new()),
             trash: Mutex::new(None),
             unlogged: Mutex::new(HashMap::new()),
+            history: Mutex::new(None),
+            packages: Mutex::new(None),
         }
     }
 
@@ -431,9 +440,26 @@ impl Writer {
             .collect();
         // The changes are noted as pending before the documents are written: a stop before
         // they reach the log leaves them noted, and they are logged at the next start.
-        let lp = log::path(&sh.codex().layout.collection(collection));
+        let col_dir = sh.codex().layout.collection(collection);
+        let lp = log::path(&col_dir);
         let (note, nb) = (changes.clone(), by.clone());
+        let (hist, force) = (self.history_settings(sh), planned.force_history);
         let (stored, noted) = tokio::task::spawn_blocking(move || {
+            // The versions these writes replace, into the history (a failure doesn't stop
+            // the write).
+            let now = SystemTime::now();
+            for w in writes.iter().filter(|w| w.doc.is_some()) {
+                if !super::history::KINDS.contains(&w.kind) {
+                    continue;
+                }
+                let Ok(old) = std::fs::read(w.path(&root)) else {
+                    continue;
+                };
+                let dir = super::history::dir(&col_dir, w.kind, w.id);
+                if let Err(e) = super::history::keep(&dir, &old, &nb, now, &hist, force) {
+                    tracing::warn!(id = %w.id, "keeping the version history failed: {e}");
+                }
+            }
             let noted = log::note_pending(&lp, &note, &nb)
                 .inspect_err(|e| tracing::warn!("noting pending changes: {e}"))
                 .ok();
@@ -776,6 +802,467 @@ impl Writer {
         })
     }
 
+    /// The version history's settings ([`super::history`]).
+    pub fn history_settings(&self, sh: &Shared) -> protocol::HistorySettings {
+        crate::lock(&self.history)
+            .get_or_insert_with(|| {
+                super::history::load_settings(&super::history::settings_path(
+                    &sh.codex().layout.codex(),
+                ))
+            })
+            .clone()
+    }
+
+    /// `PUT /codex/history/settings` (admins): stored, then the histories pruned to them.
+    pub async fn set_history_settings(
+        &self,
+        sh: &Arc<Shared>,
+        update: protocol::UpdateHistorySettings,
+    ) -> Result<protocol::HistorySettings, ApiError> {
+        let _w = self.lock.lock().await;
+        let current = self.history_settings(sh);
+        let new = super::history::updated(&current, &update)?;
+        let codex = sh.codex();
+        let path = super::history::settings_path(&codex.layout.codex());
+        let dirs: Vec<PathBuf> = codex
+            .collections
+            .iter()
+            .map(|c| codex.layout.collection(c.collection.id))
+            .collect();
+        let s = new.clone();
+        tokio::task::spawn_blocking(move || {
+            super::history::save_settings(&path, &s)?;
+            for d in dirs {
+                super::history::prune_collection(&d, &s, SystemTime::now());
+            }
+            Ok::<_, std::io::Error>(())
+        })
+        .await
+        .map_err(join_err)?
+        .map_err(|e| ApiError::new(ErrorCode::Internal, format!("saving failed: {e}")))?;
+        *crate::lock(&self.history) = Some(new.clone());
+        Ok(new)
+    }
+
+    /// Who may back up a collection and import packages ([`super::package`]).
+    pub fn package_settings(&self, sh: &Shared) -> protocol::PackageSettings {
+        *crate::lock(&self.packages).get_or_insert_with(|| {
+            super::package::load_settings(&super::package::settings_path(
+                &sh.codex().layout.codex(),
+            ))
+        })
+    }
+
+    /// `PUT /codex/package-settings` (admins): stored.
+    pub async fn set_package_settings(
+        &self,
+        sh: &Arc<Shared>,
+        update: protocol::UpdatePackageSettings,
+    ) -> Result<protocol::PackageSettings, ApiError> {
+        let _w = self.lock.lock().await;
+        let new = super::package::updated_settings(&self.package_settings(sh), &update)?;
+        let path = super::package::settings_path(&sh.codex().layout.codex());
+        tokio::task::spawn_blocking(move || super::package::save_settings(&path, &new))
+            .await
+            .map_err(join_err)?
+            .map_err(|e| ApiError::new(ErrorCode::Internal, format!("saving failed: {e}")))?;
+        *crate::lock(&self.packages) = Some(new);
+        Ok(new)
+    }
+
+    /// The collection a history route acts on (this box's active one, or the forwarding
+    /// box's), and the document's current revision (`None`: not in it now).
+    fn history_target(
+        &self,
+        sh: &Shared,
+        kind: DocumentKind,
+        id: uuid::Uuid,
+    ) -> Result<(CollectionId, Arc<CollectionContent>, Option<String>), ConfigError> {
+        super::history::check_kind(kind)?;
+        let collection = sh.forwarded_collection().unwrap_or(sh.codex().active);
+        let content = self.content_of(sh, collection)?;
+        let current = match kind {
+            DocumentKind::Presentation => content
+                .presentation(model::PresentationId(id))
+                .map(revision),
+            _ => content.playlists.get(&model::PlaylistId(id)).map(revision),
+        };
+        Ok((collection, content, current))
+    }
+
+    /// `GET /codex/history/{kind}/{id}`: a document's earlier versions, newest first.
+    pub async fn versions(
+        &self,
+        sh: &Arc<Shared>,
+        kind: DocumentKind,
+        id: uuid::Uuid,
+    ) -> Result<protocol::DocumentVersions, ConfigError> {
+        let (collection, _, current) = self.history_target(sh, kind, id)?;
+        let dir = super::history::dir(&sh.codex().layout.collection(collection), kind, id);
+        let versions = tokio::task::spawn_blocking(move || super::history::list(&dir, kind))
+            .await
+            .map_err(join_err)?;
+        Ok(protocol::DocumentVersions {
+            collection,
+            kind,
+            id: id.to_string(),
+            current,
+            versions,
+            settings: self.history_settings(sh),
+        })
+    }
+
+    /// `GET /codex/history/{kind}/{id}/{version}`: one version with its document.
+    pub async fn version(
+        &self,
+        sh: &Arc<Shared>,
+        kind: DocumentKind,
+        id: uuid::Uuid,
+        version: String,
+    ) -> Result<protocol::DocumentVersionContent, ConfigError> {
+        let (collection, _, _) = self.history_target(sh, kind, id)?;
+        let dir = super::history::dir(&sh.codex().layout.collection(collection), kind, id);
+        let read = tokio::task::spawn_blocking(move || super::history::read(&dir, kind, &version))
+            .await
+            .map_err(join_err)?
+            .map_err(|e| {
+                err(
+                    ErrorCode::Internal,
+                    format!("reading the version failed: {e}"),
+                )
+            })?;
+        let (version, document) =
+            read.ok_or_else(|| err(ErrorCode::NotFound, "no such version"))?;
+        Ok(protocol::DocumentVersionContent { version, document })
+    }
+
+    /// `POST /codex/history/{kind}/{id}/{version}/restore`: the version becomes the document
+    /// again as a new change (validated, logged, `documentChanged`), keeping the version it
+    /// replaces first. A presentation keeps its current library and place in it, a playlist
+    /// its current folder and place.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn restore_version(
+        &self,
+        sh: &Arc<Shared>,
+        show: &dyn Show,
+        kind: DocumentKind,
+        id: uuid::Uuid,
+        version: String,
+        client_id: Option<String>,
+        by: ChangeBy,
+    ) -> Result<protocol::VersionRestored, ConfigError> {
+        let _w = self.hold().await?;
+        writable(sh)?;
+        let (collection, content, current) = self.history_target(sh, kind, id)?;
+        let Some(current) = current else {
+            return Err(err(
+                ErrorCode::Conflict,
+                "the document is deleted: restore it from the trash first",
+            ));
+        };
+        let col_dir = sh.codex().layout.collection(collection);
+        let dir = super::history::dir(&col_dir, kind, id);
+        let d = dir.clone();
+        let read = tokio::task::spawn_blocking(move || super::history::read(&d, kind, &version))
+            .await
+            .map_err(join_err)?
+            .map_err(|e| {
+                err(
+                    ErrorCode::Internal,
+                    format!("reading the version failed: {e}"),
+                )
+            })?;
+        let (_, document) = read.ok_or_else(|| err(ErrorCode::NotFound, "no such version"))?;
+        let (write, change, rev) = match kind {
+            DocumentKind::Presentation => {
+                let cur = content
+                    .presentation(model::PresentationId(id))
+                    .ok_or_else(|| err(ErrorCode::NotFound, "no such presentation"))?;
+                let mut p: model::Presentation = decode(document)?;
+                p.id = cur.id;
+                p.library = cur.library;
+                p.sort_key = cur.sort_key.clone();
+                let rev = revision(&p);
+                let write =
+                    DocWrite::put(&p).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
+                let change = ContentChange {
+                    presentations: vec![(p.id, Some(Arc::new(p)))],
+                    ..Default::default()
+                };
+                (write, change, rev)
+            }
+            _ => {
+                let cur = content
+                    .playlists
+                    .get(&model::PlaylistId(id))
+                    .ok_or_else(|| err(ErrorCode::NotFound, "no such playlist"))?;
+                let mut p: model::PlaylistNode = decode(document)?;
+                if std::mem::discriminant(&p.kind) != std::mem::discriminant(&cur.kind) {
+                    return Err(err(
+                        ErrorCode::Conflict,
+                        "that version is a folder and this a playlist, or the other way round",
+                    ));
+                }
+                p.id = cur.id;
+                p.parent = cur.parent;
+                p.sort_key = cur.sort_key.clone();
+                let rev = revision(&p);
+                let write =
+                    DocWrite::put(&p).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
+                let change = ContentChange {
+                    playlists: vec![(p.id, Some(p))],
+                    ..Default::default()
+                };
+                (write, change, rev)
+            }
+        };
+        if rev == current {
+            return Ok(protocol::VersionRestored {
+                collection,
+                kind,
+                id: id.to_string(),
+                revision: rev,
+                kept: None,
+            });
+        }
+        let before: Vec<String> = super::history::list(&dir, kind)
+            .into_iter()
+            .map(|v| v.id)
+            .collect();
+        let event = ChangeEvent {
+            kind,
+            id,
+            change: DocumentChange::Changed,
+            revision: Some(rev.clone()),
+            ops: None,
+        };
+        let mut planned = Planned::new(vec![write], CollectionUpdate::Content(change), vec![event]);
+        planned.force_history = true;
+        self.commit(sh, show, collection, &content, planned, client_id, &by)
+            .await?;
+        let kept = super::history::list(&dir, kind)
+            .into_iter()
+            .map(|v| v.id)
+            .find(|v| !before.contains(v));
+        Ok(protocol::VersionRestored {
+            collection,
+            kind,
+            id: id.to_string(),
+            revision: rev,
+            kept,
+        })
+    }
+
+    /// Adds documents to a collection (a package's import, [`super::package`]), in the
+    /// order given (parents first): one it lacks is created with its ID (validated as a
+    /// trash restore is: one that can't be is skipped with why), one it has with the same
+    /// content is left alone, one with other content is replaced when `replace` (else
+    /// kept). Content documents go in one write, then timers, messages, props and stage
+    /// layouts in a second; each logged and announced as any edit.
+    pub async fn merge(
+        &self,
+        sh: &Arc<Shared>,
+        show: &dyn Show,
+        collection: CollectionId,
+        docs: Vec<(DocumentKind, Value)>,
+        replace: bool,
+        by: ChangeBy,
+    ) -> Result<protocol::PackageImported, ConfigError> {
+        let _w = self.hold().await?;
+        writable(sh)?;
+        let content = self.content_of(sh, collection)?;
+        let mut out = protocol::PackageImported {
+            collection,
+            ..Default::default()
+        };
+        let mut cur = (*content).clone();
+        let mut change = ContentChange::default();
+        let (mut writes, mut events) = (Vec::new(), Vec::new());
+        let mut show_docs: Vec<(DocumentKind, Value)> = Vec::new();
+        let name_of = |v: &Value| {
+            v.get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        for (kind, mut v) in docs {
+            if kind == DocumentKind::MediaAsset {
+                imported_asset(&mut v);
+            }
+            let Some(id) = v
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<uuid::Uuid>().ok())
+            else {
+                continue;
+            };
+            let skip = |out: &mut protocol::PackageImported, reason: String| {
+                out.skipped.push(protocol::PackageSkipped {
+                    kind,
+                    id: id.to_string(),
+                    name: name_of(&v),
+                    reason,
+                })
+            };
+            if matches!(
+                kind,
+                DocumentKind::Timer
+                    | DocumentKind::Message
+                    | DocumentKind::Prop
+                    | DocumentKind::StageLayout
+            ) {
+                show_docs.push((kind, v));
+                continue;
+            }
+            let existing = current_revision(&cur, kind, id);
+            let Some(existing) = existing else {
+                let created = if kind == DocumentKind::MediaAsset {
+                    decode::<model::MediaAsset>(v.clone()).and_then(|mut a| {
+                        if let Ok(j) = serde_json::to_value(&a) {
+                            a.schema_version = model::version_for(&j);
+                        }
+                        let rev = revision(&a);
+                        let w = DocWrite::put(&a)
+                            .map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
+                        Ok(crate::host::ContentPlanned {
+                            change: ContentChange {
+                                assets: vec![(a.id, Some(a))],
+                                ..Default::default()
+                            },
+                            writes: vec![w],
+                            events: vec![ChangeEvent {
+                                kind,
+                                id,
+                                change: DocumentChange::Added,
+                                revision: Some(rev),
+                                ops: None,
+                            }],
+                        })
+                    })
+                } else {
+                    sh.recreate(&cur, kind, v.clone())
+                };
+                match created {
+                    Ok(plan) => {
+                        cur = cur.with_change(&plan.change);
+                        merge_change(&mut change, plan.change);
+                        writes.extend(plan.writes);
+                        events.extend(plan.events);
+                        out.added += 1;
+                    }
+                    Err(e) => skip(&mut out, e.error.message.clone()),
+                }
+                continue;
+            };
+            // As a history restore: a playlist node keeps its folder and place, a presentation
+            // its library and place; a folder doesn't become a playlist (or back).
+            if let Err(why) = kind_kept(&cur, kind, &v) {
+                skip(&mut out, why);
+                continue;
+            }
+            let v = as_replacement(&cur, kind, &v);
+            let replaced = match replacement(kind, v.clone()) {
+                Ok(r) => r,
+                Err(e) => {
+                    skip(&mut out, e.error.message.clone());
+                    continue;
+                }
+            };
+            let (rev, w, c) = replaced;
+            if rev == existing {
+                out.same += 1;
+                continue;
+            }
+            if !replace {
+                out.kept += 1;
+                continue;
+            }
+            cur = cur.with_change(&c);
+            merge_change(&mut change, c);
+            writes.push(w);
+            events.push(ChangeEvent {
+                kind,
+                id,
+                change: DocumentChange::Changed,
+                revision: Some(rev),
+                ops: None,
+            });
+            out.replaced += 1;
+        }
+        if !writes.is_empty() {
+            let planned = Planned::new(writes, CollectionUpdate::Content(change), events);
+            self.commit(sh, show, collection, &content, planned, None, &by)
+                .await?;
+        }
+        if !show_docs.is_empty() {
+            let content = self.content_of(sh, collection)?;
+            let (mut timers, mut props, mut messages, mut layouts) = (
+                (*content.timers).clone(),
+                (*content.props).clone(),
+                (*content.messages).clone(),
+                (*content.stage_layouts).clone(),
+            );
+            let (mut writes, mut events) = (Vec::new(), Vec::new());
+            for (kind, v) in show_docs {
+                let name = name_of(&v);
+                if let Err(e) = sh.check_show_doc(kind, &v) {
+                    out.skipped.push(protocol::PackageSkipped {
+                        kind,
+                        id: v
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        name,
+                        reason: e.error.message.clone(),
+                    });
+                    continue;
+                }
+                let r = match kind {
+                    DocumentKind::Timer => merge_list(&mut timers, v, replace),
+                    DocumentKind::Prop => merge_list(&mut props, v, replace),
+                    DocumentKind::Message => merge_list(&mut messages, v, replace),
+                    _ => merge_list(&mut layouts, v, replace),
+                };
+                match r {
+                    Ok((Merged::Same, _)) => out.same += 1,
+                    Ok((Merged::Kept, _)) => out.kept += 1,
+                    Ok((m, Some((w, ev)))) => {
+                        if m == Merged::Added {
+                            out.added += 1;
+                        } else {
+                            out.replaced += 1;
+                        }
+                        writes.push(w);
+                        events.push(ev);
+                    }
+                    Ok((_, None)) => {}
+                    Err((id, e)) => out.skipped.push(protocol::PackageSkipped {
+                        kind,
+                        id,
+                        name,
+                        reason: e,
+                    }),
+                }
+            }
+            if !writes.is_empty() {
+                let planned = Planned::new(
+                    writes,
+                    CollectionUpdate::ShowDocs {
+                        timers: Some(timers),
+                        props: Some(props),
+                        messages: Some(messages),
+                        stage_layouts: Some(layouts),
+                    },
+                    events,
+                );
+                self.commit(sh, show, collection, &content, planned, None, &by)
+                    .await?;
+            }
+        }
+        Ok(out)
+    }
+
     /// `DELETE /codex/trash`: empties the trash for good. Returns how many entries went.
     pub async fn purge(&self, sh: &Arc<Shared>) -> TrashPurged {
         let _w = self.lock.lock().await;
@@ -817,6 +1304,9 @@ impl Writer {
             // (A show box: its own Codex is dormant, kept as it is.)
             return;
         }
+        // Packages made or uploaded and left an hour go, whether or not another comes.
+        let root = sh.data().root.clone();
+        let _ = tokio::task::spawn_blocking(move || super::package::sweep(&root)).await;
         let index: Vec<TrashEntry> = self.trash_index(sh).iter().flatten().cloned().collect();
         let mut gone = trash::expired(&index, now);
         let t = self.trash_dir(sh);
@@ -859,6 +1349,18 @@ impl Writer {
                 }
             }
         }
+        let hist = self.history_settings(sh);
+        let dirs: Vec<PathBuf> = codex
+            .collections
+            .iter()
+            .map(|c| codex.layout.collection(c.collection.id))
+            .collect();
+        let _ = tokio::task::spawn_blocking(move || {
+            for d in dirs {
+                super::history::prune_collection(&d, &hist, now);
+            }
+        })
+        .await;
         let s = sh.clone();
         match tokio::task::spawn_blocking(move || super::storage::clean_thumbs(&s)).await {
             Ok(n) if n > 0 => tracing::info!(thumbs = n, "Codex: thumbnails of gone media removed"),
@@ -1658,6 +2160,228 @@ pub async fn changes(
                 format!("reading the change log failed: {e}"),
             )
         })
+}
+
+/// The current revision of a document in `c` (`None`: it has none, or isn't of a kind a
+/// package holds).
+pub fn current_revision(
+    c: &CollectionContent,
+    kind: DocumentKind,
+    id: uuid::Uuid,
+) -> Option<String> {
+    match kind {
+        DocumentKind::Library => c.libraries.get(&model::LibraryId(id)).map(revision),
+        DocumentKind::Presentation => c.presentation(model::PresentationId(id)).map(revision),
+        DocumentKind::PlaylistNode => c.playlists.get(&model::PlaylistId(id)).map(revision),
+        DocumentKind::Theme => c.themes.get(&model::ThemeId(id)).map(revision),
+        DocumentKind::MediaAsset => c.assets.get(&model::MediaAssetId(id)).map(revision),
+        DocumentKind::MediaBin => c.media_bins.iter().find(|b| b.id.0 == id).map(revision),
+        DocumentKind::GlobalGroup => c.global_groups.iter().find(|g| g.id.0 == id).map(revision),
+        DocumentKind::Timer => c.timers.iter().find(|d| d.id.0 == id).map(revision),
+        DocumentKind::Message => c.messages.iter().find(|d| d.id.0 == id).map(revision),
+        DocumentKind::Prop => c.props.iter().find(|d| d.id.0 == id).map(revision),
+        DocumentKind::StageLayout => c.stage_layouts.iter().find(|d| d.id.0 == id).map(revision),
+        _ => None,
+    }
+}
+
+/// The revision a document of a package has (as its kind's writer computes it).
+pub fn doc_revision(kind: DocumentKind, v: &Value) -> Option<String> {
+    fn r<T: Document>(v: &Value) -> Option<String> {
+        serde_json::from_value::<T>(v.clone())
+            .ok()
+            .map(|d| revision(&d))
+    }
+    match kind {
+        DocumentKind::Library => r::<model::Library>(v),
+        DocumentKind::Presentation => r::<model::Presentation>(v),
+        DocumentKind::PlaylistNode => r::<model::PlaylistNode>(v),
+        DocumentKind::Theme => r::<model::Theme>(v),
+        DocumentKind::MediaAsset => r::<model::MediaAsset>(v),
+        DocumentKind::MediaBin => r::<model::MediaBin>(v),
+        DocumentKind::GlobalGroup => r::<model::GlobalGroup>(v),
+        DocumentKind::Timer => r::<model::Timer>(v),
+        DocumentKind::Message => r::<model::Message>(v),
+        DocumentKind::Prop => r::<model::Prop>(v),
+        DocumentKind::StageLayout => r::<model::StageLayout>(v),
+        _ => None,
+    }
+}
+
+fn put_change<T: Document + serde::de::DeserializeOwned>(
+    v: Value,
+    add: impl FnOnce(T, &mut ContentChange),
+) -> Result<(String, DocWrite, ContentChange), ConfigError> {
+    let d: T = decode(v)?;
+    let rev = revision(&d);
+    let w = DocWrite::put(&d).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
+    let mut c = ContentChange::default();
+    add(d, &mut c);
+    Ok((rev, w, c))
+}
+
+/// A package's document as it replaces the collection's own one with its ID (`v` itself when
+/// `c` has none): a playlist node keeps its current folder and place, a presentation its
+/// library and place, as [`Writer::restore_version`] does. (A playlist package holds its
+/// playlist at the top level; a collection's folders and libraries are its own.) The
+/// preview compares this with the current document.
+pub fn as_replacement(c: &CollectionContent, kind: DocumentKind, v: &Value) -> Value {
+    let id = v
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse::<uuid::Uuid>().ok());
+    let Some(id) = id else { return v.clone() };
+    let out = match kind {
+        DocumentKind::PlaylistNode => c.playlists.get(&model::PlaylistId(id)).and_then(|cur| {
+            let mut p: model::PlaylistNode = serde_json::from_value(v.clone()).ok()?;
+            p.parent = cur.parent;
+            p.sort_key = cur.sort_key.clone();
+            serde_json::to_value(&p).ok()
+        }),
+        DocumentKind::Presentation => c.presentation(model::PresentationId(id)).and_then(|cur| {
+            let mut p: model::Presentation = serde_json::from_value(v.clone()).ok()?;
+            p.library = cur.library;
+            p.sort_key = cur.sort_key.clone();
+            serde_json::to_value(&p).ok()
+        }),
+        _ => None,
+    };
+    out.unwrap_or_else(|| v.clone())
+}
+
+/// A replacement may not turn a playlist folder into a playlist or back (a folder's children
+/// would be left without one; a playlist's items lost): why, when it would.
+fn kind_kept(c: &CollectionContent, kind: DocumentKind, v: &Value) -> Result<(), String> {
+    if kind != DocumentKind::PlaylistNode {
+        return Ok(());
+    }
+    let Ok(p) = serde_json::from_value::<model::PlaylistNode>(v.clone()) else {
+        return Ok(());
+    };
+    match c.playlists.get(&p.id) {
+        Some(cur) if std::mem::discriminant(&cur.kind) != std::mem::discriminant(&p.kind) => {
+            Err("it is a folder here and a playlist in the package, or the other way round".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A media asset from elsewhere (a package): a location (or its original's) that would name a
+/// file outside where its kind keeps files becomes unresolved (relinked like any missing
+/// file) rather than reaching that file ([`crate::data::location_stays_inside`]).
+fn imported_asset(v: &mut Value) {
+    use crate::data::location_stays_inside as inside;
+    let Ok(mut a) = serde_json::from_value::<model::MediaAsset>(v.clone()) else {
+        return;
+    };
+    let mut changed = false;
+    if !inside(&a.location) {
+        a.location = model::AssetLocation::Unresolved;
+        changed = true;
+    }
+    if let Some(p) = a.prep.as_mut()
+        && p.original.as_ref().is_some_and(|o| !inside(&o.location))
+    {
+        p.original = None;
+        changed = true;
+    }
+    if changed && let Ok(new) = serde_json::to_value(&a) {
+        tracing::warn!(asset = %a.id.0, "Codex: an imported asset's location left its folder: unresolved");
+        *v = new;
+    }
+}
+
+/// A content document replacing the one with its ID: its revision, write and change.
+fn replacement(
+    kind: DocumentKind,
+    v: Value,
+) -> Result<(String, DocWrite, ContentChange), ConfigError> {
+    match kind {
+        DocumentKind::Library => {
+            put_change(v, |d: model::Library, c| c.libraries.push((d.id, Some(d))))
+        }
+        DocumentKind::Presentation => put_change(v, |d: model::Presentation, c| {
+            c.presentations.push((d.id, Some(Arc::new(d))))
+        }),
+        DocumentKind::PlaylistNode => put_change(v, |d: model::PlaylistNode, c| {
+            c.playlists.push((d.id, Some(d)))
+        }),
+        DocumentKind::Theme => put_change(v, |d: model::Theme, c| c.themes.push((d.id, Some(d)))),
+        DocumentKind::MediaAsset => {
+            put_change(v, |d: model::MediaAsset, c| c.assets.push((d.id, Some(d))))
+        }
+        DocumentKind::MediaBin => put_change(v, |d: model::MediaBin, c| {
+            c.media_bins.push((d.id, Some(d)))
+        }),
+        DocumentKind::GlobalGroup => put_change(v, |d: model::GlobalGroup, c| {
+            c.global_groups.push((d.id, Some(d)))
+        }),
+        other => Err(err(
+            ErrorCode::Conflict,
+            format!("{other:?} documents aren't imported"),
+        )),
+    }
+}
+
+fn merge_change(into: &mut ContentChange, c: ContentChange) {
+    into.presentations.extend(c.presentations);
+    into.libraries.extend(c.libraries);
+    into.playlists.extend(c.playlists);
+    into.assets.extend(c.assets);
+    into.themes.extend(c.themes);
+    into.media_bins.extend(c.media_bins);
+    into.global_groups.extend(c.global_groups);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Merged {
+    Added,
+    Replaced,
+    Same,
+    Kept,
+}
+
+/// One show document merged into its list.
+#[allow(clippy::type_complexity)]
+fn merge_list<T>(
+    list: &mut Vec<T>,
+    v: Value,
+    replace: bool,
+) -> Result<(Merged, Option<(DocWrite, ChangeEvent)>), (String, String)>
+where
+    T: Document + Clone + serde::Serialize + serde::de::DeserializeOwned,
+{
+    let id = v
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let doc: T = decode(v).map_err(|e| (id.clone(), e.error.message.clone()))?;
+    let rev = revision(&doc);
+    let pos = list.iter().position(|d| d.id() == doc.id());
+    let m = match pos {
+        Some(i) if revision(&list[i]) == rev => return Ok((Merged::Same, None)),
+        Some(_) if !replace => return Ok((Merged::Kept, None)),
+        Some(_) => Merged::Replaced,
+        None => Merged::Added,
+    };
+    let w = DocWrite::put(&doc).map_err(|e| (id.clone(), format!("{e:#}")))?;
+    let ev = ChangeEvent {
+        kind: T::KIND,
+        id: doc.id(),
+        change: if m == Merged::Added {
+            DocumentChange::Added
+        } else {
+            DocumentChange::Changed
+        },
+        revision: Some(rev),
+        ops: None,
+    };
+    match pos {
+        Some(i) => list[i] = doc,
+        None => list.push(doc),
+    }
+    Ok((m, Some((w, ev))))
 }
 
 /// A stored document read back as `T` (`409` when it can't be).

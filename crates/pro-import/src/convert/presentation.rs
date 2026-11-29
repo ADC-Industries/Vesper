@@ -585,6 +585,7 @@ pub fn song_info(
         album: text(&ccli.album),
         display: ccli.display,
         original_key: None,
+        tempo: None,
         transpose: 0,
         artwork: None,
     };

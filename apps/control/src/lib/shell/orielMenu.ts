@@ -10,6 +10,7 @@
 import type { MenuDef, MenuItem } from "./menu";
 import { PAGES, type Mode, type Route } from "./pages";
 import { shortcutLabel, type AppActionId } from "./shortcuts";
+import { EDIT_KEYS, type EditCommand } from "./editTargets.svelte";
 
 export const LATER = "coming later";
 
@@ -28,6 +29,13 @@ export interface OrielMenuContext {
   continuous: boolean;
   slideView: "grid" | "text" | "list";
   mediaVisible: boolean;
+  /** The Edit menu's Cut … Select All on the focused view (`editTargets`). */
+  edit: { can: (cmd: EditCommand) => boolean; run: (cmd: EditCommand) => void };
+  /** The server has the update channel (Site ▸ Updates, with the Launcher). */
+  updates: boolean;
+  /** Why this user may not back up the Codex / import Codex export files (the Codex's package
+   *  settings and the user's site role), or null. */
+  packageRefusal?: { backup: string | null; import: string | null };
   act: {
     app: (id: AppActionId) => void;
     newPlaylistFolder: () => void;
@@ -44,6 +52,14 @@ export interface OrielMenuContext {
     disconnect: () => void;
     /** Import ▸ PowerPoint / Keynote / Google Slides…. */
     importSlides: () => void;
+    /** Import ▸ Media Files…: the Library's media import. */
+    importMedia: () => void;
+    /** Settings ▸ Check for Updates…: Site ▸ Updates. */
+    checkUpdates: () => void;
+    /** Vesper packages: Back Up Codex…, Package Playlist…, Import ▸ Codex Export File…. */
+    packages: (what: "collection" | "playlist" | "import") => void;
+    /** File ▸ Print… and Export's slides and order of service (the export dialog). */
+    exportDialog: (kind: "pdf" | "images" | "order" | "print") => void;
   };
 }
 
@@ -56,6 +72,13 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
   const later = (id: string, label: string): MenuItem => item(id, label, { disabled: true, note: LATER, title: `${label.replace(/…$/, "")}: ${LATER}` });
   const app = (id: string, label: string, action: AppActionId, opts: Partial<Item> = {}): MenuItem =>
     item(id, label, { shortcut: shortcutLabel(action, c.desktop), run: () => c.act.app(action), ...opts });
+  const edit = (id: string, label: string, cmd: EditCommand): MenuItem => {
+    const ok = c.edit.can(cmd);
+    return item(id, label, { shortcut: EDIT_KEYS[cmd], disabled: !ok, title: ok ? undefined : `Nothing to ${label.toLowerCase()} here`, run: () => c.edit.run(cmd) });
+  };
+  /** A package item refused to this user: disabled, with the reason and a short note. */
+  const refused = (why: string | null | undefined): Partial<Item> =>
+    why ? { disabled: true, title: why, note: why.startsWith("Only the site's admins") ? "admins only" : "not for viewers" } : {};
   const mode = (m: Mode, label: string, action: AppActionId) => app(`v-${m}`, label, action, { checked: c.route === m });
   const page = (id: (typeof PAGES)[number]["id"], label: string) => {
     const def = PAGES.find((p) => p.id === id)!;
@@ -73,8 +96,8 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
         item("new-folder", "New Playlist Folder…", { run: c.act.newPlaylistFolder }),
         item("new-library", "New Library…", { run: c.act.newLibrary }),
         sep,
-        later("package", "Package Playlist…"),
-        later("print", "Print…"),
+        item("package", "Package Playlist…", { title: "The open playlist with its presentations and media in one file", run: () => c.act.packages("playlist") }),
+        item("print", "Print…", { title: "The open presentation's slides or the playlist's order of service", run: () => c.act.exportDialog("print") }),
         sep,
         item("disconnect", "Disconnect / Switch Server", { run: c.act.disconnect }),
       ],
@@ -92,12 +115,12 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
           title: c.redoLabel ? undefined : "Nothing to redo",
         }),
         sep,
-        later("cut", "Cut"),
-        later("copy", "Copy"),
-        later("paste", "Paste"),
-        later("duplicate", "Duplicate"),
-        later("delete", "Delete"),
-        later("select-all", "Select All"),
+        edit("cut", "Cut", "cut"),
+        edit("copy", "Copy", "copy"),
+        edit("paste", "Paste", "paste"),
+        edit("duplicate", "Duplicate", "duplicate"),
+        edit("delete", "Delete", "delete"),
+        edit("select-all", "Select All", "selectAll"),
         sep,
         app("find", "Find in Library…", "findInLibrary", { disabled: !c.available("library"), title: c.available("library") ? undefined : PAGES[1]!.missing }),
       ],
@@ -144,8 +167,12 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
       items: [
         app("lyrics", "Lyrics from Text…", "newPresentation", { shortcut: undefined, title: "A new presentation opens in Reflow: type or paste the lyrics" }),
         app("chordpro", "ChordPro Song…", "importChordPro", { title: "A song with chords from a .cho / .chordpro / .pro file or pasted text" }),
-        later("media-files", "Media Files…"),
-        later("codex-import", "Codex Export File…"),
+        item("media-files", "Media Files…", {
+          disabled: !c.available("library"),
+          title: c.available("library") ? "Images, videos and sounds into the Codex (the Library's media import)" : PAGES[1]!.missing,
+          run: c.act.importMedia,
+        }),
+        item("codex-import", "Codex Export File…", { title: "A .vespercollection or .vesperplaylist file: checked, previewed, then imported", run: () => c.act.packages("import"), ...refused(c.packageRefusal?.import) }),
         sep,
         app("songselect", "Song from SongSelect…", "importSongSelect", { title: "Songs downloaded from CCLI SongSelect (lyrics .txt, ChordPro, .usr) or pasted SongSelect lyrics" }),
         later("word", "Lyrics from Word…"),
@@ -162,14 +189,14 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
       id: "export",
       label: "Export",
       items: [
-        later("codex-backup", "Back Up Codex…"),
+        item("codex-backup", "Back Up Codex…", { title: "The collection this Vesper shows, with its media, in one file", run: () => c.act.packages("collection"), ...refused(c.packageRefusal?.backup) }),
         sep,
-        later("pdf-out", "Presentation as PDF…"),
-        later("images-out", "Presentation as Images…"),
+        item("pdf-out", "Presentation as PDF…", { run: () => c.act.exportDialog("pdf") }),
+        item("images-out", "Presentation as Images…", { run: () => c.act.exportDialog("images") }),
         later("video-out", "Presentation as Video…"),
         sep,
-        later("order", "Playlist as Order of Service…"),
-        later("package-out", "Package Playlist…"),
+        item("order", "Playlist as Order of Service…", { run: () => c.act.exportDialog("order") }),
+        item("package-out", "Package Playlist…", { title: "The open playlist with its presentations and media in one file", run: () => c.act.packages("playlist") }),
       ],
     },
     {
@@ -186,8 +213,13 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
         item("s-media", "Media Preparation…", { run: () => c.act.settings("Media") }),
         later("s-labels", "Slide Labels…"),
         item("s-ccli", "Licenses (CCLI)…", { run: () => c.act.settings("Ccli") }),
+        item("s-packages", "Backup & Import…", { title: "Who may back up the Codex and import Codex export files", run: () => c.act.settings("Packages") }),
         sep,
-        later("updates", "Check for Updates…"),
+        item("updates", "Check for Updates…", {
+          disabled: !c.updates || !c.available("site"),
+          title: c.updates && c.available("site") ? "Site ▸ Updates" : "Updates come through the Vesper Launcher: this server has no update channel",
+          run: c.act.checkUpdates,
+        }),
       ],
     },
     {

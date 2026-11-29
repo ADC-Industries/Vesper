@@ -1,0 +1,11 @@
+[package]
+name = "vesper-idn-host"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The machine's IDN Node for a Vesper program: hosted in the program's own process, or a client of a Node that already runs"
+
+[dependencies]
+idn-node = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta26" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta26" }
+tracing = "0.1"

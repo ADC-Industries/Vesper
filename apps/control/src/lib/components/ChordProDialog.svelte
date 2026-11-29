@@ -13,6 +13,7 @@
   import { session } from "../state/session.svelte";
   import { libraryState } from "../state/library.svelte";
   import type { ChordProParsed, SecondSplit } from "$protocol";
+  import { tempoLabel } from "../pages/show/sections";
 
   const req = $derived(shell.chordPro!);
   let text = $state("");
@@ -131,7 +132,7 @@
     </Field>
     {#if preview}
       <p class="ok" data-testid="chordpro-preview">
-        “{preview.presentation.name}”: {preview.sections} section{preview.sections === 1 ? "" : "s"} ({preview.presentation.sections?.map((s) => s.name).join(", ")}), {preview.slides} slide{preview.slides === 1 ? "" : "s"}, {preview.chordLines} line{preview.chordLines === 1 ? "" : "s"} with chords{preview.secondLanguageSlides ? `, ${preview.secondLanguageSlides} slide${preview.secondLanguageSlides === 1 ? "" : "s"} with a second language${secondCode(preview) ? ` (${secondCode(preview)})` : ""}` : ""}{preview.presentation.songInfo?.originalKey ? `, key ${preview.presentation.songInfo.originalKey}` : ""}.{unpairedNote(preview)}
+        “{preview.presentation.name}”: {preview.sections} section{preview.sections === 1 ? "" : "s"} ({preview.presentation.sections?.map((s) => s.name).join(", ")}), {preview.slides} slide{preview.slides === 1 ? "" : "s"}, {preview.chordLines} line{preview.chordLines === 1 ? "" : "s"} with chords{preview.secondLanguageSlides ? `, ${preview.secondLanguageSlides} slide${preview.secondLanguageSlides === 1 ? "" : "s"} with a second language${secondCode(preview) ? ` (${secondCode(preview)})` : ""}` : ""}{preview.presentation.songInfo?.originalKey ? `, key ${preview.presentation.songInfo.originalKey}` : ""}{preview.presentation.songInfo?.tempo ? `, ${tempoLabel(preview.presentation.songInfo.tempo).replace(/^Tempo /, "tempo ")}` : ""}.{unpairedNote(preview)}
       </p>
     {/if}
     {#if error}<p class="err" role="alert">{error}</p>{/if}

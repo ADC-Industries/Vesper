@@ -4,6 +4,8 @@ set -e
 if [ "$1" = "configure" ]; then
     # The vesper user and its groups (render, video, audio).
     systemd-sysusers /usr/lib/sysusers.d/vesper.conf
+    # The machine's IDN Node endpoint folder, /run/idn-node (root:idn 0770; group idn exists now).
+    systemd-tmpfiles --create /usr/lib/tmpfiles.d/vesper.conf || true
     # The data folder (systemd also creates it on start: StateDirectory=vesper; the server
     # creates portable/ in an empty one itself).
     install -d -o vesper -g vesper -m 0750 /var/lib/vesper /var/lib/vesper/portable

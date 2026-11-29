@@ -1,11 +1,13 @@
 <script lang="ts">
   // The server's diagnostics (`GET /diagnostics`) in the redesign's look: the renderer and
   // uptime on top, then one check card per area (missing media, fonts, and what isn't
-  // supported or couldn't be loaded when there is any), each with its state and its entries.
+  // supported or couldn't be loaded when there is any), each with its state and its entries;
+  // then IDN's network checks on the server's machine (IdnDoctorSection).
   import { onMount } from "svelte";
   import type { DiagnosticsReport } from "$protocol";
   import Dialog from "../ui/Dialog.svelte";
   import Badge from "../ui/Badge.svelte";
+  import IdnDoctorSection from "./IdnDoctorSection.svelte";
   import type { Connection } from "../server";
   import { shell } from "../state/shell.svelte";
 
@@ -99,6 +101,8 @@
           </ul>
         </section>
       {/if}
+
+      <IdnDoctorSection {conn} />
     </div>
   {/if}
 </Dialog>

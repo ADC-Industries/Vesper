@@ -8,7 +8,9 @@
 // identified (each tile's row and column), a wall's Delete asking first, and a wall whose
 // display box left the site, its cells kept "(not listed now)". Batch 15 (M3): a box's address
 // (from the site) and its display service, "Other machines of the site" with "Use as a display
-// box", the channels' routers, and the site logo card.
+// box", the channels' routers, and the site logo card. This server's IDN Node above the channels
+// (hosted in Vesper; none, with hosting off). D3: a Vesper Mosaic Display box's panel (its
+// program and version, a display mode per screen; R10: a note, the box says it is another machine).
 import { screensStub } from "../../test/stub/routes/screens.mjs";
 
 const ctl = (url, body) => fetch(`${url}/api/v1/__stub/mosaic`, { method: "POST", body: JSON.stringify(body) });
@@ -122,6 +124,7 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await page.getByRole("button", { name: "Create channel" }).click();
       await page.getByTestId("mosaic-channels").getByText("Overflow", { exact: true }).waitFor({ timeout: 5000 });
       await page.getByTestId("mosaic-channels").scrollIntoViewIfNeeded();
+      await page.getByTestId("mosaic-idn-node").getByText("runs inside Vesper").waitFor({ timeout: 5000 });
       await settle(400);
       await shot("site-displays-channels");
       const own = page.getByTestId("mosaic-own");
@@ -130,6 +133,25 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
         await settle(200);
         await shot("site-displays-own");
       }
+    });
+    await step("site displays: this server without an IDN Node (client only)", async () => {
+      await fetch(`${stub.url}/api/v1/__stub/site`, {
+        method: "POST",
+        body: JSON.stringify({ idnNode: { mode: "unavailable", clientOnly: true, reason: "hosting the IDN Node is off on this machine (client only) and no IDN Node runs here" } }),
+      });
+      await openPage("Library");
+      await openPage("Site");
+      await page.getByTestId("site-tab-displays").click();
+      const note = page.getByTestId("mosaic-idn-node");
+      await note.getByText("has no IDN Node").waitFor({ timeout: 5000 });
+      await note.scrollIntoViewIfNeeded();
+      await settle(400);
+      await shot("site-displays-idn-node-none");
+      await fetch(`${stub.url}/api/v1/__stub/site`, { method: "POST", body: JSON.stringify({ reset: true }) });
+      await openPage("Library");
+      await openPage("Site");
+      await page.getByTestId("site-tab-displays").click();
+      await page.getByTestId("mosaic-grid").waitFor({ timeout: 5000 });
     });
     await step("site displays: a box's address and display service (M3)", async () => {
       await page.getByTestId("mosaic-grid").scrollIntoViewIfNeeded();
@@ -142,6 +164,23 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await settle(300);
       await shot("site-displays-box-service");
     });
+    await step("site displays: a Vesper Mosaic Display box (D3)", async () => {
+      // Its program and version, a display mode picked from its display's modes, no display
+      // service switch.
+      const foyer = page.getByTestId("mosaic-tile").filter({ hasText: "Foyer Display" });
+      await foyer.scrollIntoViewIfNeeded();
+      await foyer.click();
+      const mode = page.getByTestId("mosaic-screen-mode");
+      await mode.waitFor({ timeout: 5000 });
+      await page.getByTestId("mosaic-box-product").getByText("Vesper Mosaic Display 0.1.0").waitFor({ timeout: 3000 });
+      await page.getByTestId("mosaic-box-note").getByText("the box says it is machine").waitFor({ timeout: 3000 });
+      if (await page.getByTestId("mosaic-box-service").count()) throw new Error("a Vesper box has no display service switch");
+      await mode.getByRole("combobox").selectOption({ label: "1280×720 · 60 Hz" });
+      await mode.getByText("Shows 1280×720 now").waitFor({ timeout: 5000 });
+      await page.getByTestId("mosaic-detail").scrollIntoViewIfNeeded();
+      await settle(400);
+      await shot("site-displays-vesper-box");
+    });
     await step("site displays: other machines and the site logo (M3)", async () => {
       const machines = page.getByTestId("mosaic-machines");
       await machines.scrollIntoViewIfNeeded();
@@ -151,7 +190,7 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await page.getByTestId("mosaic-waiting").getByText("Hall Mini PC").waitFor({ timeout: 5000 });
       const logo = page.getByTestId("mosaic-logo");
       await logo.scrollIntoViewIfNeeded();
-      await logo.getByText("on 1 of 4 display boxes (1 sending)").waitFor({ timeout: 5000 });
+      await logo.getByText("on 1 of 5 display boxes (1 sending, 1 can't keep one yet)").waitFor({ timeout: 5000 });
       await settle(400);
       await shot("site-displays-logo");
     });

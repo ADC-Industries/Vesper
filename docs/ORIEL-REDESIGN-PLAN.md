@@ -49,6 +49,18 @@ Windows and Linux, as the desktop app and in a browser.
 - Imports other than typed lyrics and media files (PowerPoint, PDF, Word, SongSelect, another
   app's library through the API), exports of presentations and playlists (PDF, images, video,
   order of service, packages), printing: menu items shown disabled with "coming later".
+  **Since 2026-11-28:** File ▸ Print… and Export ▸ Presentation as PDF… / as Images… and
+  Playlist as Order of Service… work (one export dialog, `components/ExportDialog.svelte`; the
+  server renders and writes the files, `crates/vesper-server/src/exports/`; printing is a page
+  for paper through the system's print dialog, `lib/print/printDoc.ts`). *Deferred:*
+  Presentation as Video… stays "coming later": the recording gateway encodes a live screen in
+  real time, so a video of a presentation needs an offline render of each slide's time on
+  screen with its transitions, builds, video backgrounds and sound, fed to an encoder at its
+  own pace (not small). Also deferred: video backgrounds in exported slides (left out, as in
+  thumbnails); handout layouts with notes in the PDF; the order of service PDF's text is one
+  face without shaping or font fallback (Latin, Greek, Cyrillic print; scripts that need
+  shaping and characters the face lacks don't), where Oriel's printed page uses the system's
+  fonts and has neither limit.
 - The phone/tablet "stage manager" layout (*suggested* in PRODUCTS.md).
 - Features waiting on rendering work in the server: scrolling text, push/wipe/zoom transitions,
   video elements on slides, object builds (G16, G18).
@@ -621,6 +633,28 @@ rounds 1–7, 9 and 10 against a real server (four Oriel fixes, two server fixes
 - Diagnostics, conflict and prompt dialogs: finish the restyle.
 - Check the export download (`<a download>` blob) in the desktop app on Windows (WebView2).
 - Smoke-test rounds 8, 11 and 12 against a real server (two-box site for the Site page).
+
+**Menus and leftovers (2026-11-28, lane C):**
+- **Edit menu works.** Cut / Copy / Paste / Duplicate / Delete / Select All act on the focused
+  view (`shell/editTargets.svelte.ts`): the view the pointer or focus went into last (clicks in
+  the header, menus and dialogs don't change it). Targets: the slide editor's objects (the
+  fallback on the Edit page and the Library's song Edit), the editor's slide list, the Show
+  page's selected slide (Delete asks first), playlist items (paste takes copied items or
+  presentations), a library's presentations (copy, duplicate, delete) and the Library page's
+  songs (copy, to paste into a playlist). A text field keeps its own keys; from the menu it gets
+  the browser's cut / copy / paste / select all. One dispatcher (MainView) runs the keys,
+  including Backspace as Delete; the editor's own key handler no longer handles them. Select All
+  only where there is a multiple selection (editor objects, text fields).
+- Import ▸ Media Files… and the media bin's import buttons open the Library's media import;
+  Settings ▸ Check for Updates… opens Site ▸ Updates (disabled, saying why, without the update
+  channel); the Library song editor's Video button inserts a video element.
+- Still "coming later" (nothing to wire yet): Settings ▸ Slide Labels… (the server has per-slide
+  labels but no label list), Import ▸ Lyrics from Word…, PDF…, Library from Another App…
+  (the importer is a command-line tool), Bible Translation…, Help ▸ Oriel Help, the editor's
+  Pen and Web buttons, the Audio bin's import tile and new Audio/Props playlists. Lanes B and D
+  own the export, package, backup and print items.
+- `SongInfo.tempo` (ChordPro / SongSelect `{tempo}`), shown beside the key; the SongSelect
+  download notice moved bottom left, off the media bin's zoom slider.
 
 
 **Parallel work (up to 3 agents in git worktrees).** Rounds 1 and 2 run alone: they touch every

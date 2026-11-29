@@ -278,6 +278,22 @@ fn validate_stage_layout(l: &StageLayout) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// Checks a stored timer, message, prop or stage layout (a package's, before its import) as
+/// its create or update does: it must read as its kind and pass that kind's checks.
+pub fn check_document(kind: DocumentKind, v: &Value) -> Result<(), ConfigError> {
+    fn read<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, ConfigError> {
+        serde_json::from_value(v.clone())
+            .map_err(|e| ApiError::invalid("document", format!("it can't be read: {e}")).into())
+    }
+    match kind {
+        DocumentKind::Timer => validate_timer(&read(v)?),
+        DocumentKind::Message => validate_message(&read(v)?),
+        DocumentKind::Prop => validate_prop(&read(v)?),
+        DocumentKind::StageLayout => validate_stage_layout(&read(v)?),
+        other => Err(ApiError::invalid("kind", format!("{other:?} is not a show document")).into()),
+    }
+}
+
 /// The ID of a create body (given or new); `409` when it exists.
 fn new_id(
     m: &serde_json::Map<String, Value>,

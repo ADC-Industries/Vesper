@@ -1,4 +1,5 @@
-//! Server info, pairing, the clients from before site keys, diagnostics and fonts.
+//! Server info, pairing, the clients from before site keys, diagnostics (Vesper's own and
+//! IDN's network checks) and fonts.
 
 use super::*;
 
@@ -15,6 +16,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/clients", get(clients))
         .route("/clients/{id}", delete(revoke_client))
         .route("/diagnostics", get(diagnostics))
+        .route("/diagnostics/idn", get(idn_diagnostics))
         .route("/fonts", get(fonts))
 }
 
@@ -241,6 +243,24 @@ async fn revoke_client(
 async fn diagnostics(State(app): State<AppState>) -> ApiResult<protocol::DiagnosticsReport> {
     let r = crate::lock(&app.shared.diagnostics).report(&app.shared);
     ok(r)
+}
+
+/// `GET /api/v1/diagnostics/idn`: IDN's network checks on this machine (operators and
+/// admins: the checks listen on the network for a few seconds; see [`crate::idn_doctor`]).
+async fn idn_diagnostics(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+) -> ApiResult<protocol::IdnDoctorReport> {
+    let actor = app.shared.site.actor(&access, peer.ip());
+    let site = app.shared.site.clone();
+    tokio::task::spawn_blocking(move || {
+        site.require(&actor, idn_site_manager::users::Role::Operator)
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+    .map_err(Error)?;
+    ok(app.shared.idn_doctor.report().await)
 }
 
 async fn fonts(State(app): State<AppState>) -> ApiResult<protocol::FontList> {

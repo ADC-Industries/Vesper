@@ -16,6 +16,8 @@
 //!                                        rules as before: atomic writes, never over a newer
 //!                                        schema)
 //!   collections/<id>/changes.jsonl       the collection's change log ([`log`])
+//!   collections/<id>/history/<kind>/<doc>/   earlier versions of a document ([`history`])
+//!   history.json                         how many versions are kept ([`history`])
 //!   library/                             the Codex's media library: IDN's site media library,
 //!                                        a folder per collection, items by lasting ID
 //!                                        ([`library`]; IDN keeps its index in `library/.library/`)
@@ -67,6 +69,8 @@
 //! - [`log`]: each collection's change log (`changes.jsonl`: seq, compaction, resync).
 //! - [`trash`]: deleted documents, restorable for 30 days with their IDs.
 //! - [`collection_trash`]: deleted collections, kept intact until restored or deleted for good.
+//! - [`package`]: Vesper packages: a collection or a playlist with its media in one file.
+//! - [`history`]: earlier versions of presentations and playlists, listed and restored.
 //!
 //! - [`library`]: the Codex's media library (IDN's), its items' files, "in use" marks, serving.
 //! - [`media_migration`]: the old managed media store moved into the library.
@@ -103,6 +107,7 @@ pub mod collection_trash;
 pub mod data;
 pub mod disk;
 pub mod export;
+pub mod history;
 pub mod host;
 pub mod library;
 pub mod link;
@@ -111,6 +116,7 @@ pub mod media_migration;
 pub mod member;
 pub mod migration;
 pub mod mirror;
+pub mod package;
 pub mod prep;
 pub mod relink;
 pub mod search;

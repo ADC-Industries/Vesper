@@ -9,7 +9,10 @@
   // their designer (WallsSection): the grid's screens drag into a wall's cells. A box's address
   // is set in the screen's panel (any box: one that moved keeps its screens listed, X1-3) or,
   // for a box never read, in "Not reached yet". It comes from the site (where the Site Manager
-  // sees the box's IDN Node); one typed here overrides it (M3-2).
+  // sees the box's IDN Node); one typed here overrides it (M3-2). A box's panel names its
+  // program (Vesper Mosaic Display and its version, or IDN's display service, to be migrated);
+  // a Vesper box's screens get a display mode from their display's modes, and the display
+  // service switch is only for IDN boxes (D3).
   import { onDestroy, onMount } from "svelte";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import MonitorIcon from "lucide-svelte/icons/monitor";
@@ -17,8 +20,9 @@
   import { Button, Select, StatusDot } from "../../ui";
   import { ICON_SIZE, ICON_STROKE } from "../../ui/types";
   import { mosaicPage } from "../../state/mosaic.svelte";
+  import { sitePage } from "../../state/site.svelte";
   import { shell } from "../../state/shell.svelte";
-  import { addressNote, boxLogoNote, logoNote, serviceNote, updatesNote, boxesWithoutScreens, conflicts, displaySources, displayTiles, editableSettings, feedChoices, feedLabel, feedValue, ownDisplays, parseFeed, sameSettings, SCREEN_DRAG, screenLabel, screenStatus, settingsToSave, type DisplayTile } from "./mosaic";
+  import { boxProduct, modeChoices, modeValue, parseMode, addressNote, boxLogoNote, idnNodeNote, logoNote, serviceNote, updatesNote, boxesWithoutScreens, conflicts, displaySources, displayTiles, editableSettings, feedChoices, feedLabel, feedValue, ownDisplays, parseFeed, sameSettings, SCREEN_DRAG, screenLabel, screenStatus, settingsToSave, type DisplayTile } from "./mosaic";
   import WallsSection from "./WallsSection.svelte";
 
   onMount(() => mosaicPage.open());
@@ -27,6 +31,9 @@
   let st = $derived(mosaicPage.state);
   let tiles = $derived(displayTiles(st));
   let channels = $derived(st?.channels ?? []);
+  // This server's IDN Node (hosted in Vesper, a client of an installed one, or none): the
+  // channels' routers are on it.
+  let nodeNote = $derived(idnNodeNote(sitePage.status?.idnNode));
   let waiting = $derived(boxesWithoutScreens(st));
   let clashes = $derived(conflicts(st));
   let own = $derived(ownDisplays(mosaicPage.displays, mosaicPage.outputs, mosaicPage.screens));
@@ -144,7 +151,7 @@
 
 {#if mosaicPage.loaded && st?.managed && tiles.length === 0 && waiting.length === 0}
   <p class="st-note" data-testid="mosaic-empty">
-    No display box in the site yet. A display box is a small computer behind a projector or TV running the IDN Node with its display service on (Launcher role "display box (Mosaic)"); once it has joined the site, its screens appear here.
+    No display box in the site yet. A display box is a small computer behind a projector or TV running Vesper Mosaic Display (Launcher role "display box (Mosaic)"); once it has joined the site, its screens appear here.
   </p>
 {/if}
 
@@ -196,6 +203,12 @@
       <Button size="sm" onclick={() => sel && mosaicPage.testPattern(sel.box.machine, sel.screen.number, !sel.screen.testPattern)}>{sel.screen.testPattern ? "Test pattern off" : "Test pattern"}</Button>
     </div>
     {#if sel.screen.problem}<p class="st-problem">{sel.screen.problem}</p>{/if}
+    <div class="st-row" data-testid="mosaic-box-product">
+      <span class="lbl">Program</span>
+      <span class={sel.box.kind === "vesperMosaicDisplay" ? "st-strong" : "st-meta"}>{boxProduct(sel.box)}</span>
+      {#if sel.box.updateNeeded}<span class="st-problem" data-testid="mosaic-update-needed">{sel.box.updateNeeded}</span>{/if}
+    </div>
+    {#if sel.box.note}<p class="st-meta" data-testid="mosaic-box-note">{sel.box.note}</p>{/if}
     <div class="st-row">
       <span class="lbl">Shows</span>
       <Select label="What this screen shows" options={feedChoices(sources, channels, sel.screen.feed)} value={feedValue(sel.screen.feed)} onchange={(v) => sel && choose(sel, v)} disabled={!!sel.screen.wall} data-testid="mosaic-feed" />
@@ -209,6 +222,13 @@
       <label>After (s)<input type="number" min="0" max="3600" bind:value={draft.fallbackAfterSeconds} /></label>
       <Button size="sm" variant="primary" onclick={saveSettings}>Save settings</Button>
     </div>
+    {#if sel.box.kind === "vesperMosaicDisplay"}
+      <div class="st-row" data-testid="mosaic-screen-mode">
+        <span class="lbl">Mode</span>
+        <Select label={`${screenLabel(sel)}'s display mode`} options={modeChoices(sel.screen)} value={modeValue(sel.screen.mode)} onchange={(v) => sel && mosaicPage.setMode(sel.box.machine, sel.screen.number, parseMode(v))} disabled={!sel.screen.modes?.length} />
+        <span class="st-meta">{sel.screen.connected === false ? "No display plugged in" : sel.screen.currentMode ? `Shows ${sel.screen.currentMode.width}×${sel.screen.currentMode.height} now` : ""}</span>
+      </div>
+    {/if}
     <div class="st-row" data-testid="mosaic-box-address">
       <span class="lbl">Address</span>
       <input type="text" class="addr" placeholder="From the site" value={addresses[sel.box.machine] ?? (sel.box.addressFrom === "admin" ? sel.box.address : "") ?? ""} oninput={(e) => sel && (addresses = { ...addresses, [sel.box.machine]: e.currentTarget.value })} aria-label={`${sel.box.name}'s address (override)`} />
@@ -216,11 +236,13 @@
       {#if sel.box.addressFrom === "admin"}<Button size="sm" onclick={() => sel && ((addresses = { ...addresses, [sel.box.machine]: "" }), mosaicPage.setAddress(sel.box.machine, ""))}>Use the site's</Button>{/if}
       <span class="st-meta addr-from" data-testid="mosaic-address-from">{sel.box.address ? `${sel.box.address} · ` : ""}{addressNote(sel.box)}</span>
     </div>
+    {#if sel.box.kind !== "vesperMosaicDisplay"}
     <div class="st-row" data-testid="mosaic-box-service">
       <span class="lbl">Service</span>
       <Select label={`${sel.box.name}'s display service`} options={serviceChoices(sel.box.headlessOk ?? false, sel.box.serviceMode)} value={sel.box.serviceMode ?? ""} onchange={(v) => sel && v && mosaicPage.setService(sel.box.machine, v as MosaicServiceMode)} />
       <span class="st-meta">{serviceNote(sel.box)}</span>
     </div>
+    {/if}
     {#if updatesNote(sel.box)}
       <div class="st-row" data-testid="mosaic-box-updates">
         <span class="lbl">IDN Node</span>
@@ -244,7 +266,7 @@
       <tbody>
         {#each waiting as b (b.machine)}
           <tr>
-            <td><span class="st-two"><span class="st-strong">{b.name}</span><span class="st-meta">Display service: {b.service || "added by hand"}</span></span></td>
+            <td><span class="st-two"><span class="st-strong">{b.name}</span><span class="st-meta">{b.kind === "vesperMosaicDisplay" ? boxProduct(b) : `Display service: ${b.service || "added by hand"}`}</span></span></td>
             <td class="why">{b.problem ?? "Not read yet"}</td>
             <td><span class="st-two"><input type="text" placeholder={b.address ?? "From the site"} value={addresses[b.machine] ?? (b.addressFrom === "admin" ? b.address : "") ?? ""} oninput={(e) => (addresses = { ...addresses, [b.machine]: e.currentTarget.value })} aria-label={`${b.name}'s address (override)`} /><span class="st-meta">{addressNote({ ...b, reachable: true })}</span></span></td>
             <td class="actions"><Button size="sm" onclick={() => mosaicPage.setAddress(b.machine, addresses[b.machine] ?? (b.addressFrom === "admin" ? (b.address ?? "") : ""))}>Set address</Button></td>
@@ -286,7 +308,7 @@
       {#if logoUrl}<img src={logoUrl} alt="The site's logo" />{:else}<span class="none">No logo</span>{/if}
     </span>
     <span class="st-two logo-text">
-      <span>What every display box shows when its feed goes (after the fallback delay). Sent to each box's media folder by its IDN Node, so it shows while this server is down too.</span>
+      <span>What every display box shows when its feed goes (after the fallback delay). Sent to each box's media folder, so it shows while this server is down too.</span>
       <span class="st-meta" data-testid="mosaic-logo-note">{logoNote(st)}</span>
       {#if st.logoProblem}<span class="st-problem">{st.logoProblem}</span>{/if}
     </span>
@@ -298,6 +320,7 @@
 
 <h2 class="st-section">Channels</h2>
 <p class="st-note">A channel is a named feed for the whole site ("Main", "Lobby"): screens follow it, and changing its source moves every one of them. Each channel is an IDN router on this server, so a new source is one switch for all its screens.</p>
+{#if nodeNote}<p class={nodeNote.problem ? "st-problem" : "st-meta"} data-testid="mosaic-idn-node">{nodeNote.text}</p>{/if}
 {#if st?.routingProblem}<p class="st-problem" data-testid="mosaic-routing-problem">{st.routingProblem}</p>{/if}
 <div class="st-table-wrap">
   <table class="st" data-testid="mosaic-channels">

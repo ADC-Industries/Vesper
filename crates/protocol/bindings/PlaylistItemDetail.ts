@@ -17,6 +17,11 @@ id: PlaylistItemId,
  */
 displayName: string, 
 /**
+ * The item's own name as stored (a rename over the presentation / media name; absent when
+ * it has none): what a copy of the item keeps.
+ */
+name?: string, 
+/**
  * Disabled items are skipped by `next` / `prev`.
  */
 enabled: boolean, 

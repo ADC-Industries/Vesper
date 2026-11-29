@@ -61,6 +61,11 @@ pub(crate) struct TextRaster {
     pub fill: Vec<u8>,
     /// Union of the stroked outline and the fill coverage (R8), when an outline is drawn.
     pub outline: Option<Vec<u8>>,
+    /// The outline's coverage to draw with when a paragraph is faded part way by a build (the
+    /// shadow is still made from [`TextRaster::outline`]): under such a paragraph's glyphs it
+    /// is reduced so that outline then fill, each drawn at the paragraph's opacity, add up to
+    /// the paragraph drawn whole and then faded (the outline doesn't show through the glyphs).
+    pub outline_draw: Option<Vec<u8>>,
 }
 
 impl TextRaster {
@@ -268,35 +273,73 @@ impl GlyphRasterizer {
         let h = ((y1 - y0) as u32).min(max_side);
         let mut fill = vec![0u8; (w * h * 4) as usize];
         let mut out = outline.map(|_| vec![0u8; (w * h) as usize]);
+        // Paragraphs faded part way, with an outline: their glyphs' own fill and outline
+        // coverage (at full ink) and their ink, per pixel, and the outline of the rest.
+        let part_way = out.is_some()
+            && items.iter().any(|it| {
+                (0.0..1.0).contains(&layout.spans[it.span].ink) && layout.spans[it.span].ink > 0.0
+            });
+        let mut faded = part_way.then(|| Faded {
+            fill: vec![0u8; (w * h) as usize],
+            outline: vec![0u8; (w * h) as usize],
+            ink: vec![0f32; (w * h) as usize],
+            rest: vec![0u8; (w * h) as usize],
+        });
         for it in &items {
             let span = &layout.spans[it.span];
-            let col = color8(span.color);
+            // A paragraph faded by a build: its glyphs and their outline (and so the shadow
+            // made from them) by the same amount.
+            let ink = span.ink.clamp(0.0, 1.0);
+            if ink <= 0.0 {
+                continue;
+            }
+            let mut col = color8(span.color);
+            col[3] *= ink;
             if let Some(b) = &it.fill {
                 let ox = it.x + b.left - x0;
                 let oy = it.y - b.top - y0;
                 blit(b, ox, oy, w, h, |idx, c| {
                     over_straight(&mut fill[idx * 4..idx * 4 + 4], col, c);
                     if let Some(o) = out.as_mut() {
-                        o[idx] = o[idx].max(c);
+                        o[idx] = o[idx].max(inked(c, ink));
+                    }
+                    if let Some(f) = faded.as_mut() {
+                        f.add(idx, ink, Some(c), c);
                     }
                 });
             }
             if let (Some(b), Some(o)) = (&it.stroke, out.as_mut()) {
                 let ox = it.x + b.left - x0;
                 let oy = it.y - b.top - y0;
-                blit(b, ox, oy, w, h, |idx, c| o[idx] = o[idx].max(c));
+                blit(b, ox, oy, w, h, |idx, c| {
+                    o[idx] = o[idx].max(inked(c, ink));
+                    if let Some(f) = faded.as_mut() {
+                        f.add(idx, ink, None, c);
+                    }
+                });
             }
         }
         for d in &layout.decorations {
-            let col = color8(d.color);
+            let ink = d.ink.clamp(0.0, 1.0);
+            if ink <= 0.0 {
+                continue;
+            }
+            let mut col = color8(d.color);
+            col[3] *= ink;
             let r = d.rect.translate(-x0 as f32, -y0 as f32);
             fill_rect(r, w, h, |idx, c| {
                 over_straight(&mut fill[idx * 4..idx * 4 + 4], col, c)
             });
             if let Some(o) = out.as_mut() {
-                fill_rect(r.outset(half), w, h, |idx, c| o[idx] = o[idx].max(c));
+                fill_rect(r.outset(half), w, h, |idx, c| {
+                    o[idx] = o[idx].max(inked(c, ink));
+                    if let Some(f) = faded.as_mut() {
+                        f.rest[idx] = f.rest[idx].max(inked(c, ink));
+                    }
+                });
             }
         }
+        let outline_draw = faded.map(Faded::outline_draw);
         Some(TextRaster {
             x: x0,
             y: y0,
@@ -304,7 +347,69 @@ impl GlyphRasterizer {
             h,
             fill,
             outline: out,
+            outline_draw,
         })
+    }
+}
+
+/// The parts of a text raster in paragraphs faded part way (see
+/// [`TextRaster::outline_draw`]).
+struct Faded {
+    /// Glyph fill coverage of faded paragraphs, at full ink.
+    fill: Vec<u8>,
+    /// Their outline coverage (stroke and fill), at full ink.
+    outline: Vec<u8>,
+    /// Their ink (0: no faded glyph there).
+    ink: Vec<f32>,
+    /// The outline coverage of everything else, as drawn.
+    rest: Vec<u8>,
+}
+
+impl Faded {
+    /// Coverage `c` of the outline (and `fill` of the glyph) at `idx`, of a paragraph at
+    /// `ink`.
+    fn add(&mut self, idx: usize, ink: f32, fill: Option<u8>, c: u8) {
+        if ink >= 1.0 {
+            self.rest[idx] = self.rest[idx].max(c);
+            return;
+        }
+        if let Some(f) = fill {
+            self.fill[idx] = self.fill[idx].max(f);
+        }
+        self.outline[idx] = self.outline[idx].max(c);
+        self.ink[idx] = self.ink[idx].max(ink);
+    }
+
+    /// The outline coverage to draw: under a faded paragraph `k·(1−F)·O / (1−k·F)` (F, O
+    /// its fill and outline coverage at full ink, k its ink), so that outline then fill at
+    /// `k·F` give `k·(F + (1−F)·O)`'s colours, as the paragraph drawn whole and faded would.
+    fn outline_draw(self) -> Vec<u8> {
+        let mut out = self.rest;
+        for (i, o) in out.iter_mut().enumerate() {
+            let k = self.ink[i];
+            if k <= 0.0 {
+                continue;
+            }
+            let f = self.fill[i] as f32 / 255.0;
+            let ol = self.outline[i] as f32 / 255.0;
+            let d = 1.0 - k * f;
+            let v = if d <= 1e-4 {
+                0.0
+            } else {
+                (k * (1.0 - f) * ol / d).clamp(0.0, 1.0)
+            };
+            *o = (*o).max((v * 255.0).round() as u8);
+        }
+        out
+    }
+}
+
+/// Coverage `c` at opacity `ink` (1 = unchanged).
+fn inked(c: u8, ink: f32) -> u8 {
+    if ink >= 1.0 {
+        c
+    } else {
+        (c as f32 * ink).round() as u8
     }
 }
 

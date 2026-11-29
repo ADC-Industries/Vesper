@@ -32,6 +32,10 @@
   import { withoutAudioPlaylists } from "./audio";
   import { KIND_DOT, nodePlace, summaryMeta, treeMove } from "./sections";
   import { moveNode } from "./slideActions";
+  import { editTarget, type EditTarget } from "../../shell/editTargets.svelte";
+  import { itemCopy, itemsFromClip, listClipboard } from "../../edit/listClipboard.svelte";
+  import { uuid } from "../../edit/ids";
+  import type { PlaylistOp } from "$protocol";
 
   const live = useLive();
   const livePlaylistItem = live.livePlaylistItem;
@@ -88,6 +92,74 @@
     const pl = session.playlist;
     if (pl) void session.run({ type: "triggerPlaylistItem", playlist: pl.id, item: it.id });
   }
+
+  // The Edit menu and its keys (after a click in the list): playlist items can be cut, copied,
+  // pasted (items, or presentations copied from a library), duplicated and removed; a library's
+  // presentations copied (to paste into a playlist), duplicated and deleted.
+  let selItem = $derived(session.playlist && showView.listSource === "playlist" ? (session.playlist.items.find((i) => i.id === showView.selectedItemId) ?? null) : null);
+  let selPres = $derived(libraryState.libraryItems.find((p) => p.id === showView.selectedPresentationId) ?? null);
+  const itemsTarget: EditTarget = {
+    name: "playlist items",
+    can(cmd) {
+      if (!session.playlist) return false;
+      switch (cmd) {
+        case "copy":
+        case "cut":
+        case "duplicate":
+        case "delete":
+          return !!selItem;
+        case "paste":
+          return listClipboard.clip?.kind === "items" || listClipboard.clip?.kind === "presentations";
+        case "selectAll":
+          return false;
+      }
+    },
+    async run(cmd) {
+      const pl = session.playlist;
+      const it = selItem;
+      if (!pl) return;
+      switch (cmd) {
+        case "copy":
+        case "cut":
+          if (!it) return;
+          listClipboard.clip = { kind: "items", items: [itemCopy(it)] };
+          // Undo brings a cut item back, so no question.
+          if (cmd === "cut") await session.edit("Cut", (e) => e.editPlaylist(pl.id, "Cut", [{ type: "removeItem", item: it.id }]));
+          return;
+        case "duplicate":
+          if (it) await session.duplicateItem(it);
+          return;
+        case "delete":
+          if (it) await session.removeItem(it);
+          return;
+        case "paste": {
+          const clip = listClipboard.clip;
+          if (!clip) return;
+          let after = it?.id ?? pl.items[pl.items.length - 1]?.id ?? null;
+          const ops: PlaylistOp[] = [];
+          for (const item of itemsFromClip(clip, uuid)) {
+            ops.push({ type: "addItem", item, ...(after ? { after } : {}) });
+            after = item.id;
+          }
+          if (ops.length) await session.edit("Paste", (e) => e.editPlaylist(pl.id, "Paste", ops));
+          return;
+        }
+      }
+    },
+  };
+  const presentationsTarget: EditTarget = {
+    name: "presentations",
+    can(cmd) {
+      return !!selPres && (cmd === "copy" || cmd === "duplicate" || cmd === "delete");
+    },
+    async run(cmd) {
+      const p = selPres;
+      if (!p) return;
+      if (cmd === "copy") listClipboard.clip = { kind: "presentations", presentations: [{ id: p.id, name: p.name }] };
+      else if (cmd === "duplicate") await session.duplicatePresentation(p.id);
+      else if (cmd === "delete") await session.deletePresentation(p.id, p.name);
+    },
+  };
 
   function pickPresentation(p: PresentationSummary) {
     if (drag.consumeClick()) return;
@@ -416,7 +488,7 @@
 
     <div class="items">
       {#if fromLibrary}
-        <ul class="list" aria-label="Presentations">
+        <ul class="list" aria-label="Presentations" {@attach editTarget(presentationsTarget)}>
           {#each presentations as p (p.id)}
             {@const isLive = $liveSlide?.presentation === p.id}
             {@const on = showView.selectedPresentationId === p.id}
@@ -445,7 +517,7 @@
           {/each}
         </ul>
       {:else if session.playlist}
-        <ul class="list pl" aria-label="Playlist items" data-drop-list>
+        <ul class="list pl" aria-label="Playlist items" data-drop-list {@attach editTarget(itemsTarget)}>
           {#each playlistItems as it (it.id)}
             {@const dragging = drag.payload?.kind === "item" && drag.payload.id === it.id}
             {#if it.kind.type === "header"}

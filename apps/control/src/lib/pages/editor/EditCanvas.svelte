@@ -414,6 +414,7 @@
   let linkMenu = $state(false);
   let timerSub = $state(false);
   let imagePicker = $state(false);
+  let videoPicker = $state(false);
 
   function addText() {
     void insertText(st, (id) => editText(id, true));
@@ -433,6 +434,12 @@
 
   function addImage(it: MediaBinItemInfo) {
     imagePicker = false;
+    void insertImage(st, conn, it);
+  }
+
+  /** A video element: a rectangle with the video as its fill (looping), like an image. */
+  function addVideo(it: MediaBinItemInfo) {
+    videoPicker = false;
     void insertImage(st, conn, it);
   }
 
@@ -887,11 +894,14 @@
       <button class="ib" disabled title="Pen (vector paths): coming later" aria-label="Pen (coming later)"><PenTool size={21} strokeWidth={2} /></button>
       <span class="isep"></span>
       <div class="pop-anchor">
-        <button class="ib" onclick={() => (imagePicker = !imagePicker)} title="Image from the media bins" aria-label="Insert image" disabled={!slide}><ImageIcon size={22} strokeWidth={2} /></button>
+        <button class="ib" onclick={() => ((imagePicker = !imagePicker), (videoPicker = false))} title="Image from the media bins" aria-label="Insert image" disabled={!slide}><ImageIcon size={22} strokeWidth={2} /></button>
         {#if imagePicker}<MediaPicker {conn} onpick={addImage} onclose={() => (imagePicker = false)} />{/if}
       </div>
       <span class="isep"></span>
-      <button class="ib" disabled title="Video elements in slides arrive in a later version" aria-label="Video (coming later)"><Video size={22} strokeWidth={2} /></button>
+      <div class="pop-anchor">
+        <button class="ib" onclick={() => ((videoPicker = !videoPicker), (imagePicker = false))} title="Video from the media bins" aria-label="Insert video" disabled={!slide}><Video size={22} strokeWidth={2} /></button>
+        {#if videoPicker}<MediaPicker {conn} kind="video" onpick={addVideo} onclose={() => (videoPicker = false)} />{/if}
+      </div>
       <span class="isep"></span>
       <button class="ib" disabled title="Web elements: not available yet" aria-label="Web (not available)"><Globe size={21} strokeWidth={2} /></button>
     </div>

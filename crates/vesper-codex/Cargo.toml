@@ -13,8 +13,8 @@ protocol = { path = "../protocol" }
 # Probing uploaded media and their thumbnails (the media worker).
 media = { path = "../media" }
 # The site media library, the box-to-Codex channel and the Site Manager's backup format.
-idn-site-manager = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta21" }
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta21" }
+idn-site-manager = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta26" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta26" }
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -28,6 +28,8 @@ tracing = "0.1.44"
 uuid = { version = "1.28.0", features = ["serde", "v4"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+# Vesper packages (a collection or a playlist with its media, `package`): stored entries only.
+zip = { version = "9.8.2", default-features = false }
 
 # Free disk space (uploads and storage) and low-priority media workers.
 [target.'cfg(unix)'.dependencies]

@@ -1016,7 +1016,7 @@ impl Launcher {
         std::fs::rename(&tmp, &path).map_err(io)
     }
 
-    fn set_installed(&self, product: &str, f: impl FnOnce(&mut Installed)) {
+    pub(crate) fn set_installed(&self, product: &str, f: impl FnOnce(&mut Installed)) {
         let mut m = lock(&self.manifest);
         f(m.products.entry(product.to_string()).or_default());
         if let Err(e) = self.save_manifest(&m) {
@@ -1039,8 +1039,31 @@ impl Launcher {
             .join(version)
     }
 
-    /// The stored package of `product` `version` (the file other than its signature).
+    /// The version as stored of `product` `version` ([`package::same_version`]: a tag's
+    /// `0.3.8-beta23` is the stored `0.3.8~beta23`), when a package of it is stored.
+    pub fn stored_version(&self, product: &str, version: &str) -> Option<String> {
+        if self.stored_file(product, version).is_some() {
+            return Some(version.to_string());
+        }
+        let dir = self.cfg.state_dir.join("packages").join(product);
+        std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .find(|v| package::same_version(v, version) && self.stored_file(product, v).is_some())
+    }
+
+    /// The stored package of `product` `version` (the file other than its signature), the
+    /// version as [`Launcher::stored_version`] matches it.
     pub fn stored_package(&self, product: &str, version: &str) -> Option<PathBuf> {
+        let v = self.stored_version(product, version)?;
+        self.stored_file(product, &v)
+    }
+
+    fn stored_file(&self, product: &str, version: &str) -> Option<PathBuf> {
+        if !package::valid_word(version) {
+            return None;
+        }
         std::fs::read_dir(self.package_dir(product, version))
             .ok()?
             .flatten()
@@ -1136,7 +1159,15 @@ impl Launcher {
                     install::run_system_installer(&kind, &package, &with, &dpkg)
                 })
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())??;
+                // A service the machine's roles run, whose package doesn't start it (Vesper
+                // Mosaic Display on a display box): started, so its health check can pass.
+                if self.role_runs(&p.product) {
+                    self.start_for_role()
+                        .await
+                        .map_err(|e| format!("installed, but its service didn't start: {e}"))?;
+                }
+                Ok(())
             }
         }
     }
@@ -1157,7 +1188,10 @@ impl Launcher {
 
     async fn healthy(&self, p: &ProductConfig, version: &str) -> Result<(), String> {
         let (url, version) = (p.health_url.clone(), version.to_string());
-        if url.is_empty() {
+        // A service the machine's roles have stopped (Vesper Mosaic Display after the display
+        // role went) stays stopped through an update, so nothing answers its health URL: like
+        // a package of programs, healthy once dpkg has the version (R9 A3-3).
+        if url.is_empty() || self.role_stopped(&p.product).await {
             // A package of programs: healthy once dpkg has the version installed.
             let (dpkg, name) = (self.cfg.dpkg.clone(), p.product.clone());
             let have =
@@ -1918,6 +1952,13 @@ impl Launcher {
             products,
             failed_installs: lock(&self.failed_adds).clone(),
             health: crate::health::machine(&self.cfg.state_dir),
+            // Only where the box is installed (a short loopback ask; nothing otherwise).
+            mosaic_display: self
+                .installed(crate::mosaic_display::PRODUCT_ID)
+                .version
+                .is_some()
+                .then(|| crate::mosaic_display::probe_at(self.cfg.system.mosaic_display_addr))
+                .flatten(),
         }
     }
 }

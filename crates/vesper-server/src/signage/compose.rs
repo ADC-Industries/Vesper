@@ -147,7 +147,7 @@ pub fn item(
                 .ok_or_else(|| format!("{} has no slide {}", p.name, slide + 1))?;
             Ok(fit_slide(sl, p.canvas_size, zone, size))
         }
-        SignageContent::Image { asset } | SignageContent::Video { asset } => {
+        SignageContent::Image { asset } | SignageContent::Video { asset, .. } => {
             let id = asset
                 .parse::<uuid::Uuid>()
                 .map(MediaAssetId)

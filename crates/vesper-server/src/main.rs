@@ -110,6 +110,11 @@ struct Args {
     /// (`POST /api/v1/site/join`) is then in no site and can't pair clients.
     #[arg(long)]
     no_site_manager: bool,
+    /// The machine's IDN Node: `host` runs it inside this server when no IDN Node runs on the
+    /// machine yet (else the server is that Node's client); `client-only` never hosts it, for
+    /// machines whose admin keeps a separately installed Node.
+    #[arg(long, value_name = "MODE", default_value = "host")]
+    idn_node: vesper_idn_host::Hosting,
     /// The site's discovery server port (IDN: 5959).
     #[arg(long, value_name = "PORT", default_value_t = vesper_server::site::SiteConfig::default().discovery_port)]
     site_discovery_port: u16,
@@ -285,12 +290,26 @@ async fn run() -> anyhow::Result<()> {
                 .map_err(|e| anyhow::anyhow!("can't read the update key {}: {e}", f.display()))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
+    let data_dir = a.data.unwrap_or_else(default_data_dir);
+    // The machine's IDN Node: hosted here, or a client of one already running (blocking: a
+    // hosted Node is up when it returns).
+    let idn_node = {
+        let opts = vesper_idn_host::Options {
+            data_dir: data_dir.clone(),
+            hosting: a.idn_node,
+            // The Site Manager shows a Node hosted here as managed by Vesper.
+            product: Some(vesper_server::mosaic::node::APP_NAME.into()),
+        };
+        std::sync::Arc::new(
+            tokio::task::spawn_blocking(move || vesper_idn_host::MachineNode::open(opts)).await?,
+        )
+    };
     let config = ServerConfig {
         update_keys,
         // Vesper's releases on GitHub for the site's update channel (off in Site ▸ Updates).
         github_api: Some(vesper_releases::github::DEFAULT_API.to_string()),
         github_tick: std::time::Duration::from_secs(60),
-        data_dir: a.data.unwrap_or_else(default_data_dir),
+        data_dir,
         listen: a.listen,
         dev: DevOutputs {
             png_dir: a.png_dir,
@@ -317,16 +336,18 @@ async fn run() -> anyhow::Result<()> {
         mosaic_logo_settle: vesper_server::mosaic::LOGO_SETTLE,
         // Machine translation: OPUS-MT from its publisher, the real engine.
         translation: Default::default(),
+        // IDN's network checks on this machine (`GET /api/v1/diagnostics/idn`).
+        idn_doctor: None,
         slide_pictures: match (a.no_slide_pictures, a.soffice) {
             (true, _) => pptx_import::render::Renderer::Off,
             (_, Some(p)) => pptx_import::render::Renderer::Program(p),
             _ => pptx_import::render::Renderer::Auto,
         },
         // This machine's IDN Node (which Node is this Vesper's; the site's server's routers
-        // and logo push), when one runs here.
-        mosaic_nodes: Some(std::sync::Arc::new(vesper_server::mosaic::IdnNodes::new(
-            true,
-        ))),
+        // and logo push): the one hosted here, or the one already running it is a client of.
+        mosaic_nodes: Some(std::sync::Arc::new(
+            vesper_server::mosaic::IdnNodes::hosting(idn_node.clone()),
+        )),
         audio_device: a.audio_device,
         scripture_dir,
         site: vesper_server::site::SiteConfig {
@@ -362,5 +383,9 @@ async fn run() -> anyhow::Result<()> {
     vesper_server::heap::start_trimmer();
     shutdown_signal().await;
     server.shutdown().await?;
+    // The hosted Node last (its routers and the site link go with it); a client's is left.
+    if let Err(e) = tokio::task::spawn_blocking(move || idn_node.stop()).await? {
+        tracing::warn!("the hosted IDN Node didn't stop cleanly: {e}");
+    }
     Ok(())
 }

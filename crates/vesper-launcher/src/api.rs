@@ -28,7 +28,7 @@
 //! | `GET  /launcher/v1/catalogue` | `Catalogue`: the products this machine can add, from the site's channel and GitHub |
 //! | `POST /launcher/v1/packages?file=NAME` | a package as the body, its `.minisig` base64 in `X-Vesper-Signature` → stored after verification: `{product, version, platform, keyId}` |
 //! | `GET  /launcher/v1/products/{product}/logs?lines=200` | its log, as text |
-//! | `GET  /launcher/v1/diagnostics` | `Diagnostics`: `idn doctor` run and explained, the Launcher's status, a report to copy (keys and tokens redacted) |
+//! | `GET  /launcher/v1/diagnostics` | `Diagnostics`: IDN's network checks (its doctor library: groups, problems first, each with its explanation and fix; `doctor` is a `protocol::IdnDoctorReport`), the Launcher's status, a report to copy (keys and tokens redacted) |
 //! | `GET  /launcher/v1/version` | `{version}`: the Launcher's own health check (its self-update) |
 //!
 //! Errors are `{"error": {"code", "message"}}`, as on the Vesper server.

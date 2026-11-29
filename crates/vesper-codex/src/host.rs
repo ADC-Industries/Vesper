@@ -80,6 +80,9 @@ pub trait Server: Send + Sync + 'static {
         kind: DocumentKind,
         doc: Value,
     ) -> Result<ContentPlanned, ConfigError>;
+    /// Checks a timer, message, prop or stage layout from elsewhere (a package's import) as
+    /// its create or update would (names, sizes, durations, tokens).
+    fn check_show_doc(&self, kind: DocumentKind, doc: &Value) -> Result<(), ConfigError>;
     /// A show box's presence report or lock request over the link (on the Codex box).
     fn presence_serve(&self, fingerprint: &str, kind: &str, payload: &[u8]) -> Reply;
     /// The site's presence list pushed by the Codex (on a show box).
@@ -156,6 +159,9 @@ impl<T: Server + ?Sized> Server for Arc<T> {
         doc: Value,
     ) -> Result<ContentPlanned, ConfigError> {
         (**self).recreate(content, kind, doc)
+    }
+    fn check_show_doc(&self, kind: DocumentKind, doc: &Value) -> Result<(), ConfigError> {
+        (**self).check_show_doc(kind, doc)
     }
     fn presence_serve(&self, fingerprint: &str, kind: &str, payload: &[u8]) -> Reply {
         (**self).presence_serve(fingerprint, kind, payload)

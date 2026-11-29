@@ -3,4 +3,4 @@
 /**
  * Error codes. REST responses use the HTTP status in brackets.
  */
-export type ErrorCode = "badRequest" | "unauthorized" | "forbidden" | "notFound" | "conflict" | "locked" | "liveShow" | "insufficientStorage" | "notImplemented" | "rateLimited" | "incompatibleProtocol" | "wsOnly" | "unavailable" | "internal" | "codexElsewhere" | "unknown";
+export type ErrorCode = "badRequest" | "unauthorized" | "forbidden" | "notFound" | "conflict" | "locked" | "liveShow" | "insufficientStorage" | "notImplemented" | "rateLimited" | "incompatibleProtocol" | "wsOnly" | "unavailable" | "internal" | "codexElsewhere" | "otherIdnNode" | "unknown";

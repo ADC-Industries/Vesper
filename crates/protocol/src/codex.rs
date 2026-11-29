@@ -1134,3 +1134,119 @@ pub struct DormantUpload {
     #[ts(optional)]
     pub finished_at: Option<String>,
 }
+
+/// Per-document version history (`/api/v1/codex/history/...`): how much of it the Codex keeps
+/// (`GET`, `PUT /codex/history/settings`; changing it is the site's admin's). A document's
+/// earlier version is kept when it is changed, at most one per `minIntervalMinutes` (the edits
+/// of one sitting make one version), the newest `keep` of them and none older than
+/// `maxAgeDays`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HistorySettings {
+    /// Versions kept per document (1–200; default 20).
+    pub keep: u32,
+    /// Versions older than this many days go (1–3650; default 90).
+    pub max_age_days: u32,
+    /// A new version is kept only when the newest one is at least this old (0–1440 minutes;
+    /// default 10; 0: every change).
+    pub min_interval_minutes: u32,
+}
+
+impl Default for HistorySettings {
+    fn default() -> Self {
+        HistorySettings {
+            keep: 20,
+            max_age_days: 90,
+            min_interval_minutes: 10,
+        }
+    }
+}
+
+/// `PUT /api/v1/codex/history/settings` (admins): omitted fields are kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateHistorySettings {
+    /// Versions kept per document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub keep: Option<u32>,
+    /// Oldest version kept, days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_age_days: Option<u32>,
+    /// Least time between two kept versions, minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub min_interval_minutes: Option<u32>,
+}
+
+/// One earlier version of a document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentVersion {
+    /// The version's ID (in the document's history).
+    pub id: String,
+    /// When it was replaced, i.e. kept (RFC 3339 UTC).
+    pub saved_at: String,
+    /// The document's revision in that version.
+    pub revision: String,
+    /// The document's name in that version.
+    pub name: String,
+    /// Its size, bytes.
+    pub size: u64,
+    /// Who made the change that replaced it.
+    pub replaced_by: ChangeBy,
+}
+
+/// `GET /api/v1/codex/history/{kind}/{id}`: a document's earlier versions, newest first.
+/// Kinds with a history: `presentation`, `playlistNode`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentVersions {
+    /// The collection.
+    pub collection: CollectionId,
+    /// The document's kind.
+    pub kind: DocumentKind,
+    /// The document's ID.
+    pub id: String,
+    /// Its current revision (absent: the document is deleted; restore it from the trash
+    /// first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub current: Option<String>,
+    /// Earlier versions, newest first.
+    pub versions: Vec<DocumentVersion>,
+    /// What the Codex keeps.
+    pub settings: HistorySettings,
+}
+
+/// `GET /api/v1/codex/history/{kind}/{id}/{version}`: one version with its document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentVersionContent {
+    /// The version.
+    pub version: DocumentVersion,
+    /// The document as it was.
+    #[ts(type = "unknown")]
+    pub document: serde_json::Value,
+}
+
+/// `POST /api/v1/codex/history/{kind}/{id}/{version}/restore`: the version is the document
+/// again, as a new change (the version it replaced is kept first, so the restore can be undone
+/// the same way). A presentation keeps its current library and a playlist its current place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionRestored {
+    /// The collection.
+    pub collection: CollectionId,
+    /// The document's kind.
+    pub kind: DocumentKind,
+    /// The document's ID.
+    pub id: String,
+    /// Its new revision.
+    pub revision: String,
+    /// The version that kept what it replaced (absent when nothing changed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kept: Option<String>,
+}

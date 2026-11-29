@@ -7,13 +7,20 @@
 #                                                   an Oriel control PC)
 #   vesper-launcher-tray_<version>-<rev>_amd64.deb  its tray icon and window (desktops), started
 #                                                   at every log-in
-#   vesper-idn-node_<idn version>-<rev>_amd64.deb   the IDN Node and tools the Launcher bundles
-#                                                   (display boxes, diagnostics)
+#   vesper-mosaic-display_<version>-<rev>_amd64.deb Vesper Mosaic Display, the program on a
+#                                                   Mosaic display box (its own release line)
 #
-#   packaging/linux/build-deb.sh [--no-build]
+# No IDN Node package (0.2.0 and later): the server hosts the machine's IDN Node in its own
+# process (docs/MOSAIC-DISPLAY-PLAN.md §6a). Machines that have the vesper-idn-node package of
+# an earlier release keep it until the display box migration removes it.
+#
+#   packaging/linux/build-deb.sh [--no-build] [--only vesper-mosaic-display]
+#
+# --only vesper-mosaic-display builds and packages that package alone (it needs nothing of the
+# others' builds).
 #
 # --no-build packages what is already built: the binaries in $CARGO_TARGET_DIR/release (default
-# target/) and the IDN programs in packaging/out/idn-node-linux (packaging/idn-node/build.sh).
+# target/).
 # The ProPresenter 7 schemas the build needs come from scripts/fetch-propresenter-proto.sh.
 # The bundled Bible translations come from scripts/fetch-scripture.sh ($CARGO_TARGET_DIR/scripture,
 # or $VESPER_SCRIPTURE_DIR): run when building, else they must be there already.
@@ -28,15 +35,24 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 here="$root/packaging/linux"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 build=1
-for arg in "$@"; do
-  case "$arg" in
+only=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --no-build) build=0 ;;
-    *) echo "unknown option: $arg" >&2; exit 2 ;;
+    --only) only="${2:-}"; shift ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
+  shift
 done
+case "$only" in
+  ""|vesper-mosaic-display) ;;
+  *) echo "--only: only vesper-mosaic-display is built alone" >&2; exit 2 ;;
+esac
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/vesper-server/Cargo.toml" | head -n1)"
 launcher_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/vesper-launcher/Cargo.toml" | head -n1)"
+mosaic_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/vesper-mosaic-display/Cargo.toml" | head -n1)"
+mosaic_revision="${VESPER_MOSAIC_DEB_REVISION:-1}"
 # Revision 2: the Launcher moved out of the server's package into its own.
 revision="${VESPER_DEB_REVISION:-2}"
 # The oldest Launcher the server's package works with (what it needs of the Launcher: its
@@ -45,16 +61,14 @@ revision="${VESPER_DEB_REVISION:-2}"
 # product at a time; it installs a needed product's package with it when the bound is raised).
 # Raise it only when the server needs something a newer Launcher brings.
 min_launcher="0.1.0"
-# The oldest Launcher the bundled IDN Node's package works with: 0.1.1, the first release's
-# (Launchers before it were test builds that installed with dpkg -i, without the dependencies
-# apt brings). Its package `Breaks:` older ones, so dpkg refuses it under an old Launcher and
-# apt upgrades the Launcher first (packaging/linux/smoke-test.sh checks both).
-idn_min_launcher="0.1.1"
 arch="$(dpkg --print-architecture)"
 # Reproducible timestamps: the last commit's time.
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct)}"
 
 if [[ $build == 1 ]]; then
+  (cd "$root" && cargo build --release --locked -p vesper-mosaic-display --bin vesper-mosaic-display)
+fi
+if [[ $build == 1 && -z $only ]]; then
   # The ProPresenter 7 schemas the server's importer is built from (not in the repository).
   "$root/scripts/fetch-propresenter-proto.sh"
   (cd "$root" && cargo build --release --locked -p vesper-server --bin vesper -p vesper-launcher --bin vesper-launcher)
@@ -62,21 +76,22 @@ if [[ $build == 1 ]]; then
   (cd "$root/apps/launcher-tray/src-tauri" && cargo build --release --locked --target-dir "$target_dir")
   (cd "$root/apps/control" && { [[ -d node_modules ]] || npm ci --prefer-offline; } && npm run build)
   [[ -n "${VESPER_SCRIPTURE_DIR:-}" ]] || "$root/scripts/fetch-scripture.sh"
-  "$root/packaging/idn-node/build.sh" linux
 fi
 bin="$target_dir/release/vesper"
 launcher="$target_dir/release/vesper-launcher"
 tray="$target_dir/release/vesper-launcher-tray"
-idn="$root/packaging/out/idn-node-linux"
 ui="$root/apps/control/dist"
 scripture="${VESPER_SCRIPTURE_DIR:-$target_dir/scripture}"
-for f in "$bin" "$launcher" "$tray"; do
-  [[ -x "$f" ]] || { echo "missing $f (build first)" >&2; exit 1; }
-done
-[[ -x "$idn/idn-node" ]] || { echo "missing $idn (packaging/idn-node/build.sh linux)" >&2; exit 1; }
-[[ -f "$ui/index.html" ]] || { echo "missing $ui (npm run build in apps/control)" >&2; exit 1; }
-compgen -G "$scripture/*.vbible" > /dev/null \
-  || { echo "no Bible translations in $scripture (scripts/fetch-scripture.sh)" >&2; exit 1; }
+mosaic="$target_dir/release/vesper-mosaic-display"
+[[ -x "$mosaic" ]] || { echo "missing $mosaic (build first)" >&2; exit 1; }
+if [[ -z $only ]]; then
+  for f in "$bin" "$launcher" "$tray"; do
+    [[ -x "$f" ]] || { echo "missing $f (build first)" >&2; exit 1; }
+  done
+  [[ -f "$ui/index.html" ]] || { echo "missing $ui (npm run build in apps/control)" >&2; exit 1; }
+  compgen -G "$scripture/*.vbible" > /dev/null \
+    || { echo "no Bible translations in $scripture (scripts/fetch-scripture.sh)" >&2; exit 1; }
+fi
 
 out="$root/packaging/out"
 work="$out/deb"
@@ -115,6 +130,50 @@ finish() {
   echo "$deb"
 }
 
+# ---- vesper-mosaic-display: the display box program ------------------------------------------
+pkg="$work/vesper-mosaic-display"
+mkdir -p "$pkg/DEBIAN"
+install -D -m 0755 "$mosaic" "$pkg/usr/bin/vesper-mosaic-display"
+strip --strip-unneeded "$pkg/usr/bin/vesper-mosaic-display"
+install -D -m 0644 "$here/vesper-mosaic-display.service" "$pkg/usr/lib/systemd/system/vesper-mosaic-display.service"
+install -D -m 0644 "$here/vesper-mosaic-display.sysusers" "$pkg/usr/lib/sysusers.d/vesper-mosaic-display.conf"
+install -D -m 0644 "$here/idn-node.tmpfiles" "$pkg/usr/lib/tmpfiles.d/vesper-mosaic-display.conf"
+mdoc="$pkg/usr/share/doc/vesper-mosaic-display"
+install -D -m 0644 "$root/COPYRIGHT" "$mdoc/copyright"
+install -m 0644 "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$mdoc/"
+install -m 0644 "$here/vesper-mosaic-display.README" "$mdoc/README"
+for s in postinst prerm postrm; do install -m 0755 "$here/debian/vesper-mosaic-display.$s" "$pkg/DEBIAN/$s"; done
+# The Launcher's product file: updates through the site's channel, health check, rollback.
+install -D -m 0644 "$here/launcher.d/vesper-mosaic-display.json" "$pkg/etc/vesper/launcher.d/vesper-mosaic-display.json"
+printf '%s\n' /etc/vesper/launcher.d/vesper-mosaic-display.json > "$pkg/DEBIAN/conffiles"
+deps="$(shlibs "$pkg/usr/bin/vesper-mosaic-display")"
+# Loaded at run time, so invisible to ldd: the Vulkan loader and Mesa's drivers (wgpu) and the
+# VA-API drivers (H.264 / HEVC cameras decoded through the system FFmpeg, whose libraries
+# dpkg-shlibdeps finds: decoders only, from apt).
+finish "$pkg" "$out/vesper-mosaic-display_${mosaic_version}-${mosaic_revision}_${arch}.deb" <<EOF
+Package: vesper-mosaic-display
+Version: ${mosaic_version}-${mosaic_revision}
+Architecture: ${arch}
+Maintainer: Dylan Charpentier <info@adcnetwork.org>
+Depends: ${deps}, libvulkan1, mesa-vulkan-drivers, mesa-va-drivers, systemd, init-system-helpers
+Recommends: intel-media-va-driver, vesper-launcher
+Section: video
+Priority: optional
+Description: Vesper Mosaic Display (the program on a Mosaic display box)
+ Shows the site's sources (IDN Open Protocol, compatible with NDI®) full screen
+ on this box's displays with kernel mode setting, without a desktop, and keeps
+ showing them while the site's server is away. The site's Vesper server manages
+ its screens (Site > Displays) through the box's API on port 5557. The machine's
+ IDN Node runs inside it (the box's site membership).
+ .
+ Runs as vesper-mosaic-display.service, which the Vesper Launcher's display box
+ role enables.
+EOF
+if [[ -n $only ]]; then
+  rmdir "$work" 2>/dev/null || true
+  exit 0
+fi
+
 # ---- vesper: the server ---------------------------------------------------------------------
 pkg="$work/vesper"
 mkdir -p "$pkg/DEBIAN"
@@ -123,6 +182,7 @@ strip --strip-unneeded "$pkg/usr/bin/vesper"
 install -D -m 0644 "$here/vesper.service" "$pkg/usr/lib/systemd/system/vesper.service"
 install -D -m 0644 "$here/vesper-display.service" "$pkg/usr/lib/systemd/system/vesper-display.service"
 install -D -m 0644 "$here/vesper.sysusers" "$pkg/usr/lib/sysusers.d/vesper.conf"
+install -D -m 0644 "$here/idn-node.tmpfiles" "$pkg/usr/lib/tmpfiles.d/vesper.conf"
 install -D -m 0644 "$here/vesper.default" "$pkg/etc/default/vesper"
 # The server as one of the Launcher's products (docs/LAUNCHER-PLAN.md).
 install -D -m 0644 "$here/launcher.d/vesper.json" "$pkg/etc/vesper/launcher.d/vesper.json"
@@ -176,16 +236,13 @@ strip --strip-unneeded "$pkg/usr/bin/vesper-launcher"
 install -D -m 0644 "$here/vesper-launcher.service" "$pkg/usr/lib/systemd/system/vesper-launcher.service"
 install -D -m 0644 "$here/launcher.json" "$pkg/etc/vesper/launcher.json"
 install -d "$pkg/etc/vesper/launcher.d"
-# The bundled IDN Node (the vesper-idn-node package) as one of the Launcher's products: a
-# package of programs (no health URL, nothing to Launch or Stop), so a newer vesper-idn-node
-# uploaded to Site ▸ Updates is installed by the Launcher like the server's package (Vesper
-# owns this Node's updates: H04-2 / R3-2). Shipped here, not in vesper-idn-node: a box's
-# Launcher learns it with its own update from the channel, whatever IDN Node package it has.
-install -m 0644 "$here/launcher.d/vesper-idn-node.json" "$pkg/etc/vesper/launcher.d/vesper-idn-node.json"
+# (No vesper-idn-node.json any more: the IDN Node package is retired. On a machine upgraded from
+# a Launcher that shipped it, dpkg keeps the file as an obsolete conffile, so the Launcher there
+# still knows an installed vesper-idn-node package until the migration removes it.)
 install -D -m 0644 "$root/COPYRIGHT" "$pkg/usr/share/doc/vesper-launcher/copyright"
 install -m 0644 "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$pkg/usr/share/doc/vesper-launcher/"
 for s in postinst prerm postrm; do install -m 0755 "$here/debian/vesper-launcher.$s" "$pkg/DEBIAN/$s"; done
-printf '%s\n' /etc/vesper/launcher.json /etc/vesper/launcher.d/vesper-idn-node.json > "$pkg/DEBIAN/conffiles"
+printf '%s\n' /etc/vesper/launcher.json > "$pkg/DEBIAN/conffiles"
 deps="$(shlibs "$pkg/usr/bin/vesper-launcher")"
 finish "$pkg" "$out/vesper-launcher_${launcher_version}-${revision}_${arch}.deb" <<EOF
 Package: vesper-launcher
@@ -193,7 +250,6 @@ Version: ${launcher_version}-${revision}
 Architecture: ${arch}
 Maintainer: Dylan Charpentier <info@adcnetwork.org>
 Depends: ${deps}, systemd, init-system-helpers
-Recommends: vesper-idn-node
 Replaces: vesper (<< 0.1.0-2)
 Breaks: vesper (<< 0.1.0-2)
 Section: admin
@@ -237,54 +293,6 @@ Description: Vesper Launcher tray icon and window
  A tray icon in the Vesper Launcher's status colour and a small window with the
  products on this machine (Launch, Stop, Update, Logs), the first-run setup
  (role, joining the site) and the diagnostics page. Started at every log-in.
-EOF
-
-# ---- vesper-idn-node: the bundled IDN Node and tools -----------------------------------------
-idn_tag="$(sed -n 's/^IDN Open Protocol.*, release \([^ ]*\) .*/\1/p' "$idn/VERSION.txt")"
-[[ -n "$idn_tag" ]] || { echo "no release in $idn/VERSION.txt" >&2; exit 1; }
-# v0.3.8-Beta21 → 0.3.8~beta21 (a pre-release sorts before 0.3.8).
-idn_version="$(printf '%s' "${idn_tag#v}" | sed 's/-\(.*\)$/~\1/' | tr '[:upper:]' '[:lower:]')"
-idn_revision="${VESPER_IDN_DEB_REVISION:-1}"
-pkg="$work/vesper-idn-node"
-mkdir -p "$pkg/DEBIAN"
-for p in idn-node idn-session idn idn-display; do
-  install -D -m 0755 "$idn/$p" "$pkg/usr/lib/vesper-idn-node/$p"
-done
-# Vesper updates this IDN Node, not the Site Manager (IDN Beta14: the marker beside idn-node,
-# first line the product; the Node reports it and the Site Manager leaves the machine out of its
-# updates). A package file: removed with the package; the Launcher puts it back if it goes
-# missing. The package is one of the Launcher's products (vesper-launcher ships its product
-# file), so a newer vesper-idn-node uploaded to Site ▸ Updates is installed by the Launcher.
-printf 'Vesper\n' > "$pkg/usr/lib/vesper-idn-node/idn-updates-managed-by"
-chmod 0644 "$pkg/usr/lib/vesper-idn-node/idn-updates-managed-by"
-doc="$pkg/usr/share/doc/vesper-idn-node"
-install -d "$doc"
-install -m 0644 "$idn/licenses/"* "$idn/VERSION.txt" "$doc/"
-{
-  cat "$idn/licenses/IDN-NOTICE.txt"
-  printf '\nThe licence texts and the list of the crates compiled in are in this folder.\n'
-} > "$doc/copyright"
-chmod 0644 "$doc/copyright"
-for s in postinst prerm; do install -m 0755 "$here/debian/vesper-idn-node.$s" "$pkg/DEBIAN/$s"; done
-deps="$(shlibs "$pkg"/usr/lib/vesper-idn-node/*)"
-# Loaded at run time: the Vulkan loader and Mesa's drivers (idn-display draws with wgpu).
-finish "$pkg" "$out/vesper-idn-node_${idn_version}-${idn_revision}_${arch}.deb" <<EOF
-Package: vesper-idn-node
-Version: ${idn_version}-${idn_revision}
-Architecture: ${arch}
-Maintainer: Dylan Charpentier <info@adcnetwork.org>
-Depends: ${deps}, libvulkan1, mesa-vulkan-drivers, systemd
-Breaks: vesper-launcher (<< ${idn_min_launcher})
-Section: video
-Priority: optional
-Description: IDN Node and tools, as bundled with the Vesper Launcher
- IDN Open Protocol (compatible with NDI®) ${idn_tag}: the IDN Node (idn-node,
- idn-session), the command-line tools (idn: doctor, find, recv, ptz, …) and
- the display service (idn-display), in /usr/lib/vesper-idn-node. The Vesper
- Launcher installs the Node's service when the machine becomes a display box,
- and runs idn doctor on its diagnostics page. Vesper updates this Node (the
- Launcher installs newer vesper-idn-node packages from the site's update
- channel): the site's IDN Site Manager doesn't (idn-updates-managed-by).
 EOF
 
 rmdir "$work" 2>/dev/null || true

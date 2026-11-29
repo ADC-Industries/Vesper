@@ -1,7 +1,8 @@
 <script lang="ts">
   // Inspector, Build tab (plan G18, docs/BUILDS-PLAN.md): the slide's build order, one row per
   // build (step, object, in / out, trigger, effect with direction, duration, delay; move up /
-  // down, remove), "Build in" / "Build out" for the selected object, and a step preview that
+  // down, remove; for a text object, the whole object or one paragraph), "Build in" / "Build
+  // out" / "By paragraph" for the selected object, and a step preview that
   // shows the canvas as the audience sees it after each `next`. Every change is one
   // `setSlide {builds}`.
   import type { Build, BuildStart, Direction, Slide, TransitionKind } from "$protocol";
@@ -9,7 +10,7 @@
   import { elementName } from "../../edit/elements";
   import Button from "../../ui/Button.svelte";
   import Num from "./Num.svelte";
-  import { EFFECTS, TRIGGERS, buildSteps, effectOf, moveBuild, newBuild, stepCount, withEffect, type BuildEffect } from "./builds";
+  import { EFFECTS, TRIGGERS, buildSteps, effectOf, moveBuild, newBuild, paragraphBuilds, paragraphCount, stepCount, withEffect, type BuildEffect } from "./builds";
   import { DIRECTIONS } from "./transitions";
   import { shown, type Sent } from "../../edit/optimistic";
 
@@ -23,7 +24,10 @@
   let steps = $derived(stepCount({ ...slide, builds }));
   let names = $derived(new Map((slide.elements ?? []).map((e) => [e.id, e.name || elementName(e)])));
   let sel = $derived(st.selected.length === 1 ? st.selected[0] : null);
-  let selModes = $derived(new Set(builds.filter((b) => b.element === sel?.id).map((b) => b.mode ?? "in")));
+  let selModes = $derived(new Set(builds.filter((b) => b.element === sel?.id && b.paragraph == null).map((b) => b.mode ?? "in")));
+  let paragraphs = $derived(new Map((slide.elements ?? []).map((e) => [e.id, paragraphCount(e)])));
+  let selParagraphs = $derived(sel ? (paragraphs.get(sel.id) ?? 0) : 0);
+  let selByParagraph = $derived(builds.some((b) => b.element === sel?.id && b.paragraph != null));
 
   function save(label: string, next: Build[]) {
     const mine = { key: slide.id, value: next };
@@ -86,6 +90,15 @@
           <button class="ic" disabled={i === builds.length - 1} onclick={() => save("Move Build", moveBuild(builds, i, 1))} aria-label="Move down" title="Move down">↓</button>
           <button class="ic" onclick={() => save("Remove Build", builds.filter((_, k) => k !== i))} aria-label="Remove build" title="Remove">✕</button>
         </div>
+        {#if (paragraphs.get(b.element) ?? 0) > 1 || b.paragraph != null}
+          <div class="line">
+            <span class="lab">Builds</span>
+            <select value={b.paragraph == null ? "" : String(b.paragraph)} onchange={(e) => setAt(i, "Build Paragraph", { paragraph: e.currentTarget.value === "" ? undefined : Number(e.currentTarget.value) })} aria-label="Whole object or one paragraph" data-field="build-paragraph">
+              <option value="">The whole object</option>
+              {#each Array.from({ length: Math.max(paragraphs.get(b.element) ?? 0, (b.paragraph ?? -1) + 1) }, (_, k) => k) as k (k)}<option value={String(k)}>Paragraph {k + 1}</option>{/each}
+            </select>
+          </div>
+        {/if}
         <div class="line">
           <select value={b.start ?? "onNext"} onchange={(e) => setAt(i, "Build Trigger", { start: e.currentTarget.value === "onNext" ? undefined : (e.currentTarget.value as BuildStart) })} aria-label="Starts" data-field="build-start">
             {#each TRIGGERS as t (t.id)}<option value={t.id}>{t.label}</option>{/each}
@@ -123,6 +136,9 @@
   <div class="line">
     <Button size="sm" disabled={!sel || selModes.has("in")} onclick={() => sel && save("Add Build", [...builds, newBuild(sel.id, "in")])} data-action="build-in">Build in</Button>
     <Button size="sm" disabled={!sel || selModes.has("out")} onclick={() => sel && save("Add Build", [...builds, newBuild(sel.id, "out")])} data-action="build-out">Build out</Button>
+    {#if selParagraphs > 1}
+      <Button size="sm" disabled={selByParagraph} onclick={() => sel && save("Add Builds", [...builds, ...paragraphBuilds(sel.id, selParagraphs)])} title="One build in per paragraph, each on Next" data-action="build-paragraphs">By paragraph</Button>
+    {/if}
     {#if !sel}<span class="note">Select one object to add a build.</span>{/if}
   </div>
 </section>
@@ -140,7 +156,7 @@
       <Button size="sm" disabled={st.buildPreview >= steps} onclick={() => preview((st.buildPreview ?? 0) + 1)} aria-label="Next step">▶</Button>
     {/if}
   </div>
-  <p class="note">The canvas shows each step settled; the Show page plays the motion.</p>
+  <p class="note">The canvas shows each step settled (a text built by paragraph shows whole); the Show page plays the motion.</p>
 </section>
 
 <style>
@@ -238,5 +254,9 @@
   }
   .pair .lab {
     min-width: 0;
+  }
+  .lab {
+    color: var(--text-meta);
+    font-size: 12px;
   }
 </style>

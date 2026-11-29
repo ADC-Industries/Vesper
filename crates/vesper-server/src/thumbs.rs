@@ -342,6 +342,7 @@ impl Thumbnails {
             height: spec.height,
             interactive,
             transparent: false,
+            export: false,
             reply,
         };
         if !self.shared.send_render(Cmd::Thumbnail(Box::new(job))) {
@@ -425,6 +426,7 @@ impl Thumbnails {
             height,
             interactive: true,
             transparent: true,
+            export: false,
             reply,
         };
         if !self.shared.send_render(Cmd::Thumbnail(Box::new(job))) {

@@ -1,0 +1,28 @@
+Vesper Mosaic Display: the program on a Mosaic display box.
+
+It shows the site's sources (IDN Open Protocol, compatible with NDI(R)) full screen on the
+box's displays with kernel mode setting (no desktop), and is managed by the site's Vesper
+server (Site > Displays) through its API: https://<box>:5557/api/v1/ (site tokens only) and
+http://127.0.0.1:5558/api/v1/ (read-only for the Vesper Launcher, and the join code).
+
+  systemctl enable --now vesper-mosaic-display   the Launcher's display box role does this
+  vesper-mosaic-display join CODE                joins the site with the code it shows for
+     [--site HOST[:PORT]]                        this machine (as root or the service user):
+                                                 hands it to the running service (loopback
+                                                 POST /api/v1/join), else joins itself;
+                                                 --site when the box has no site address and
+                                                 several sites are found
+  vesper-mosaic-display leave                    leaves the site (with the service stopped)
+
+  join and leave run as root (sudo) or as the service user; run as root they switch to the
+  service user (vesper-mosaic-display, with its groups) first, so the IDN Node they may host
+  writes the box's state as that user. Only root and the service user may hand the running
+  service a code: its loopback POST /api/v1/join needs the secret in
+  /var/lib/vesper-mosaic-display/loopback-secret (made at each start, readable by them alone).
+  journalctl -u vesper-mosaic-display            the log
+
+The box reports the Vesper Launcher's machine ID (VESPER_MACHINE_ID, set by the Launcher in
+/etc/systemd/system/vesper-mosaic-display.service.d/vesper-launcher.conf).
+
+State: /var/lib/vesper-mosaic-display (screens.json: each screen's feed and settings by
+connector; idn-node/: the IDN Node hosted in the program, the box's site membership).

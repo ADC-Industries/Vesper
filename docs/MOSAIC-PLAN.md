@@ -1,5 +1,15 @@
 # Vesper Mosaic: displays and channels (plan)
 
+> **Superseded in part (owner, 2026-11-28):** display boxes will run Vesper's own **Vesper
+> Mosaic Display** instead of the IDN Node and IDN's display service; IDN Node display boxes are
+> migrated by the Launcher, which also removes the Node package. **No IDN Node anywhere in
+> Vesper** (later the same day): the site's server stops using its Node too, so channels on IDN
+> routers become Vesper's own mapping and the logo goes through the box's API. The plan is
+> `docs/MOSAIC-DISPLAY-PLAN.md`. The model, `mosaic.json`, the API, walls and Oriel's Site ▸
+> Displays below stay; what this document says about the box's program, its token, the
+> display-service API, routers and the logo's `media_send` describes what is built today
+> (option A) and is kept as history.
+
 **Owner's decision (2026-11-25, option A):** a Mosaic box runs the **IDN Node with IDN's display
 service** (`idn-display --service`, the Node's `apps.display`). **Vesper's site server manages the
 boxes; Oriel is the UI.** Vesper does not run or render on a Mosaic box. `docs/PRODUCTS.md`

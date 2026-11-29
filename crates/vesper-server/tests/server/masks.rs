@@ -1,6 +1,7 @@
 //! Masks (G3): CRUD with validation, looks that name them, deleting a mask in use (refused, or
 //! detached), and the picture: an overlay mask drawn over every layer, a keyhole mask that
-//! shows the screen only through its shapes, and a feathered edge.
+//! shows the screen only through its shapes, and a feathered edge; a mask change plays the
+//! look's transition.
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -322,6 +323,84 @@ async fn masks_are_drawn_over_the_screen() {
         row.windows(2).all(|w| w[1] + 6 >= w[0]),
         "brighter towards the outside: {row:?}"
     );
+    server.shutdown().await.unwrap();
+}
+
+/// A mask that a new look brings plays the look's transition (here a dissolve), like the
+/// layers the look changes; a look without a transition still cuts (above).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mask_changes_play_the_look_transition() {
+    use std::time::{Duration, Instant};
+    let fx = fixture("masks-transition");
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    let mut a = Client::connect(addr, "").await;
+    let aud = fx.audience.id.0.to_string();
+    a.ok(json!({"type": "setLook", "look": fx.plain_look.id.0.to_string()}))
+        .await;
+    a.ok(json!({"type": "triggerSlide", "presentation": fx.second.id.0.to_string(), "index": 0}))
+        .await;
+    wait_frame(&server, 0, "no red", |img| {
+        mean(img, 0, W / 2, 0, H)[0] < 120.0
+    })
+    .await;
+    let r = send(
+        addr,
+        "POST",
+        "/api/v1/masks",
+        json!({"name": "Red left", "size": {"width": W, "height": H}, "slide": left_half()}),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", body(&r));
+    let overlay = r.json()["id"].as_str().unwrap().to_string();
+    let r = send(
+        addr,
+        "POST",
+        "/api/v1/looks",
+        json!({"name": "Fading", "screens": [{"screen": aud, "mask": overlay}],
+               "transition": {"kind": {"type": "dissolve"}, "duration": 0.6}}),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", body(&r));
+    let look_id = r.json()["id"].as_str().unwrap().to_string();
+
+    let start = Instant::now();
+    a.ok(json!({"type": "setLook", "look": look_id})).await;
+    let mut reds: Vec<(f64, f64)> = Vec::new();
+    let mut last = None;
+    while start.elapsed() < Duration::from_millis(1100) {
+        let f = server.shared.screens()[0].latest.lock().unwrap().clone();
+        if let Some(f) = f
+            && Some(f.sequence) != last
+        {
+            last = Some(f.sequence);
+            let img = f.to_straight_rgba();
+            reds.push((start.elapsed().as_secs_f64(), mean(&img, 0, W / 2, 0, H)[0]));
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(reds.len() >= 6, "{} frames: {reds:?}", reds.len());
+    assert!(
+        reds.iter().any(|r| r.1 > 60.0 && r.1 < 200.0),
+        "a frame mid-dissolve: {reds:?}"
+    );
+    assert!(
+        reds.windows(2).all(|w| w[1].1 >= w[0].1 - 3.0),
+        "the mask only fades in: {reds:?}"
+    );
+    let end = reds.last().unwrap();
+    assert!(end.1 > 245.0, "the mask in full: {reds:?}");
+    assert!(
+        (0.4..1.0).contains(&end.0),
+        "renders stop once it has played: {reds:?}"
+    );
+    // Back to the plain look: the mask dissolves out with that look's transition (a cut).
+    a.ok(json!({"type": "setLook", "look": fx.plain_look.id.0.to_string()}))
+        .await;
+    wait_frame(&server, 0, "mask gone", |img| {
+        mean(img, 0, W / 2, 0, H)[0] < 120.0
+    })
+    .await;
     server.shutdown().await.unwrap();
 }
 

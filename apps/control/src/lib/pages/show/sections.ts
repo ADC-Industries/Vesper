@@ -316,6 +316,13 @@ export const KIND_DOT: Record<PresentationKind, string> = {
   media: "#8A8E9A",
 };
 
+/** A song's tempo as Oriel shows it: a bare number is beats per minute ("72 BPM"), anything
+ *  else as the file gave it. */
+export function tempoLabel(tempo: string): string {
+  const t = tempo.trim();
+  return /^\d+(\.\d+)?$/.test(t) ? `${t} BPM` : `Tempo ${t}`;
+}
+
 /** The section header's second line: authors and year for songs, else the slide count. */
 export function sectionMeta(p: Presentation | null | undefined): string {
   const si = p?.songInfo;
@@ -324,6 +331,7 @@ export function sectionMeta(p: Presentation | null | undefined): string {
   else if (si?.copyrightYear) parts.push(String(si.copyrightYear));
   if (si?.ccliNumber) parts.push(`CCLI ${si.ccliNumber}`);
   if (si?.originalKey) parts.push(`Key of ${si.originalKey}`);
+  if (si?.tempo?.trim()) parts.push(tempoLabel(si.tempo));
   const w = p?.canvasSize?.width;
   const h = p?.canvasSize?.height;
   if (w && h && Math.abs(w / h - 16 / 9) > 0.01) parts.push(`${w}×${h}`);

@@ -35,15 +35,18 @@ Rust workspace crates:
 | `vesper-server` | Vesper, the daemon (binary `vesper`): show state machine, render engine, output routing, API (`src/api/`, one module per area with its own routes), mDNS. Re-exports `vesper-codex` as `codex` (with `data`, `store`) and adds the server's side of it in `src/codex/`: the `/api/v1/codex` routes and write-through middleware, the `codex::Server`/`codex::Show` implementations and the content writes it plans, presence over the box-to-Codex link. |
 | `vesper-codex` | Vesper Codex, the site's content store: loading the data folder (`data`) and atomic document writes (`store`), collections and the one serialized writer, change logs and trash, the media library (IDN's), uploads and the media worker, search, settings backups, encrypted exports, migrations, the box-to-Codex link, show boxes' mirrors, adopt, write-through. Reaches the server only through two traits: `codex::Server` (the server's state) and `codex::Show` (the show actor). |
 | `vesper-site` | The server's site (re-exported by `vesper-server` as `site`, its `auth` as `auth`): its IDN Site Manager as a module, joins, devices, users, paired clients' keys, who a request comes from, the `/api/v1/site` routes. |
+| `vesper-idn-host` | The machine's IDN Node for a Vesper program (`docs/MOSAIC-DISPLAY-PLAN.md` §6a): hosted in the program's own process (`idn_node::host`, `Config::hosted`, state in `<data>/idn-node`), or a client of a Node already running; `--idn-node client-only` never hosts. Used by the server (Mosaic's own Node, `SiteStatus.idnNode`) and, later, Vesper Mosaic Display; a crate of its own so the display program needn't take the site's crates. |
 | `vesper-core` | What the server's crates share: API errors as HTTP responses, request/response helpers, document revisions (`ConfigError`, `check_revision`). |
-
-The server's crates: `vesper-core` ← `vesper-site` ← `vesper-codex` ← `vesper-server`.
-| `output`     | Frame sinks: IDN Open Protocol (compatible with NDI®; compiled in, see Licensing), PNG, ffmpeg pipe, OMT (`idn-omt`, compiled in); live IDN and OMT inputs. A verification receiver and the `idn_*` probe tools. |
+| `output`     | Frame sinks: IDN Open Protocol (compatible with NDI®; compiled in, see Licensing), PNG, ffmpeg pipe, OMT (`idn-omt`, compiled in); live IDN and OMT inputs; the tile maths on CPU frames (`tile`: crop, scale, Edge Blend ramps, a video wall tile's crop). A verification receiver and the `idn_*` probe tools. |
+| `displays`   | Physical displays, split out of the server for it and the planned display box program (`docs/MOSAIC-DISPLAY-PLAN.md`): display sources (`Kms` on Linux, borderless `WindowDisplays`, `FakeDisplays`, `NoDisplays`), Fill/Key flip pairs (`FlipPair`), the hot-plug `watch` and identify labels. Depends on `model`, `output` and `render` only; what it needs of the program (its outputs, what to rebuild on a change) comes through its `Host` trait. The server re-exports it as `displays` and keeps the `--displays` choice and the API around it. |
 | `pro-import` | Reads ProPresenter 7 files (`.pro`, playlists, `.probundle`) via protobuf (prost) and converts them into `model`. |
 | `render`     | Headless wgpu renderer: layers, slides, still media and video frames (YUV → RGB on the GPU), per-layer transitions → premultiplied sRGB RGBA8 frames, with async readback per screen. |
 | `media`      | Video and sound decoding through IDN's `idn-ffmpeg` `media` module (system FFmpeg, GPU first): one player per video over IDN's decode-ahead `VideoReader` with nearest-frame selection, media clocks, video thumbnails; sound read through IDN's `AudioReader` (48 kHz float) into lock-free rings. |
 | `audio`      | The program audio bus: mixer (gain, equal-power fades, channel routing, soft clip, meters), one engine thread that drives the output (a sound card through IDN's `idn-audio`: ALSA over the system `libasound` on Linux, WASAPI on Windows; or a null output that keeps time), program-audio taps for network outputs. |
 | `control`    | Tauri v2 app. Rust shell plus a web frontend (Svelte or Solid). Talks to the server **only** through the public API. |
+
+The server's crates: `vesper-core` ← `vesper-site` ← `vesper-codex` ← `vesper-server`. Displays:
+`model`, `output`, `render` ← `displays` ← `vesper-server` (and the display box program to come).
 
 The control app contains no show logic. Anything it can do, a browser, a Stream Deck/Companion module or a script can do through the same API.
 
@@ -141,6 +144,7 @@ data/
                                             playlists, themes, media assets, bins, media roots,
                                             global groups, timers, messages, props, macros,
                                             clear groups, stage layouts
+    collections/<id>/history/<kind>/<id>/   earlier versions of presentations and playlists
     library/                  the Codex's media library: IDN's site media library (items with
                               lasting IDs and SHA-256s, a folder per collection), served to the
                               site's machines; media assets refer to items as {id, sha256}
@@ -155,6 +159,10 @@ data/
     media/                    IDN's library cache: the media its playlists and bins use, and
                               what was triggered (size-capped, 32 GiB by default)
   codex-import/               uploaded Codex exports waiting for their import (an hour)
+  codex-packages/             Vesper packages made for download and uploaded for import (an
+                              hour), and their staging while one is applied
+  export-spool/               slide exports (PDF, image zips) while they are written and sent
+                              (removed once sent; cleared at start)
   fonts/                      extra fonts (optional)
   cache/thumbnails/           generated slide thumbnails (safe to delete)
 ```
@@ -270,7 +278,8 @@ All rendering happens in the Vesper server; every UI is a remote front end. The 
 - **Vesper Transept** (video switcher): product UI and workflow on IDN's `idn-switcher` engine (IDN roadmap R.15).
 - **Vesper Cantor** (audio mixing console): product UI and workflow on IDN's `idn-mixer` engine (IDN roadmap R.16).
 - **Vesper Codex** (library): hosts the content for Vesper/Oriel and signage (presentations, songs, media, themes) as **collections**, e.g. per campus, ministry or room (the sidebar shelves of presentations stay **libraries**, as in ProPresenter). It also stores the **settings backups** for Vesper, Oriel, Mosaic, Cantor, Transept and Herald. Codex is a **module of the Vesper server**; there is **one Codex per site**, on the site's server (the Site Manager box), which other buildings reach over the church VPN (routed, without NAT). There are no replicas: show boxes cache what they have scheduled and always play from local disk, edits are written through to the Codex, and a scheduled encrypted export protects it (documents and settings backups; the media folder needs its own backup). Machines move files over IDN's file channel between site machines. Plan: `docs/CODEX-PLAN.md`. Everything works on the LAN without the internet (internet outages are common); LAN outages are rare and are not a design priority, since the systems are remote-controlled anyway.
-- `idn-cli` is bundled with Vesper Launcher as support tools (`idn doctor`, `find`, `recv`, `ptz`). `idn-industrial` is out of scope.
+- No IDN programs are bundled (owner, 2026-11-28): since 0.2.0 no installer or package of Vesper's installs the IDN Node or `idn-cli` (the `vesper-idn-node` package and the Launcher's Windows `idn-node\` folder are retired; machines that have them keep them until the display box migration). The server hosts the machine's Node (`vesper-idn-host`).
+- IDN's network checks come from its doctor library (`idn_open_protocol::doctor`, IDN Beta24; the GPU's from `idn_ffmpeg::doctor`), not the `idn doctor` program: the Vesper Launcher's diagnostics page and the server's `GET /api/v1/diagnostics/idn` (Oriel's Diagnostics dialog) run it in their own process and map its report with `protocol::idn_doctor` (groups problems first, IDN's explanation and fix per check; without a Node running on the machine, hosted or installed, its Node checks read "not used by this machine yet"). `idn-industrial` is out of scope.
 - **Vesper Herald** (intercom): product UI and workflow on IDN Voice (`idn-voice`).
 - **Vesper Launcher:** installs, launches, updates and monitors the Vesper apps on each machine.
 - **IDN components Vesper adopts:**

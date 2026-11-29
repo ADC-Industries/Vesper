@@ -61,7 +61,7 @@ async fn report(
     products: Value,
 ) {
     let body = json!({
-        "machineId": id, "machineName": name, "launcherVersion": "0.1.0", "platform": platform,
+        "machineId": id, "machineName": name, "launcherVersion": "0.1.1", "platform": platform,
         "roles": roles, "products": products, "health": {"cpus": 4, "gpus": []},
     });
     let r = http(
@@ -388,7 +388,7 @@ async fn add_app_is_queued_for_a_machine_that_can_run_it() {
     }
     // The machine's Launcher gets the install with its next report.
     let body = json!({
-        "machineId": "m-chapel", "machineName": "Chapel Box", "launcherVersion": "0.1.0", "platform": LINUX,
+        "machineId": "m-chapel", "machineName": "Chapel Box", "launcherVersion": "0.1.1", "platform": LINUX,
         "roles": ["display"], "products": [], "health": {"cpus": 4, "gpus": []},
     });
     let r = http(
@@ -403,5 +403,410 @@ async fn add_app_is_queued_for_a_machine_that_can_run_it() {
         r.json()["actions"],
         json!([{"type": "install", "product": "vesper-oriel", "version": "0.2.0"}])
     );
+    server.shutdown().await.unwrap();
+}
+
+/// Back on the stable channel after betas came in: the stable release brought in stays in the
+/// channel (it is older than the betas, but never pruned as it comes in), and isn't
+/// downloaded again at the next check (R8 H02-2, R1-1).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stable_release_older_than_the_betas_stays_in_the_channel() {
+    let fx = fixture("releases-back-to-stable");
+    let fake = FakeGitHub::start();
+    let win = |tag: &str, version: &str, beta: bool, bytes: &[u8]| {
+        fake.release(
+            tag,
+            version,
+            beta,
+            &[(
+                "vesper",
+                WINDOWS,
+                &format!("vesper-server-{version}-setup.exe"),
+                bytes,
+            )],
+        )
+    };
+    win("server-v0.2.0", "0.2.0", false, b"synthetic server 0.2.0");
+    win(
+        "server-v0.3.0-beta1",
+        "0.3.0-beta1",
+        true,
+        b"synthetic beta 1",
+    );
+    let server = start_with(&fx, &fake).await;
+    report(&server, "m-lobby", "Lobby PC", WINDOWS, &["presentation"], json!([
+        {"product": "vesper", "name": "Vesper", "version": "0.1.0", "state": "running", "restarts": 0}
+    ])).await;
+    let settings = |channel: &str| json!({"enabled": true, "repository": "example/vesper", "channel": channel, "intervalHours": 6});
+    let windows = |all: Vec<(String, String, String, String)>| -> Vec<String> {
+        let mut v: Vec<String> = all
+            .into_iter()
+            .filter(|p| p.0 == "vesper" && p.2 == WINDOWS)
+            .map(|p| p.1)
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(set(&server, settings("beta")).await.status, 200);
+    check(&server).await;
+    win(
+        "server-v0.3.0-beta2",
+        "0.3.0-beta2",
+        true,
+        b"synthetic beta 2",
+    );
+    check(&server).await;
+    assert_eq!(
+        windows(packages(&server).await),
+        ["0.3.0-beta1", "0.3.0-beta2"]
+    );
+
+    assert_eq!(set(&server, settings("stable")).await.status, 200);
+    let g = check(&server).await;
+    assert_eq!(g["error"], Value::Null, "{g}");
+    assert_eq!(
+        windows(packages(&server).await),
+        ["0.2.0", "0.3.0-beta1", "0.3.0-beta2"],
+        "the stable release stays"
+    );
+    let downloads = || {
+        fake.requests()
+            .iter()
+            .filter(|r| r.path.ends_with("vesper-server-0.2.0-setup.exe"))
+            .count()
+    };
+    let before = downloads();
+    check(&server).await;
+    assert_eq!(downloads(), before, "not downloaded again");
+    assert!(windows(packages(&server).await).contains(&"0.2.0".to_string()));
+    server.shutdown().await.unwrap();
+}
+
+/// A tag can't hold a signed `~`: once the package is in the channel, the catalogue offers the
+/// channel's spelling and an "Add app" with the tag's spelling is queued as the package is
+/// signed, which the Launcher finds in the channel (R8 X1-3, X3-5).
+#[tokio::test(flavor = "multi_thread")]
+async fn add_app_queues_the_version_as_the_channels_package_is_signed() {
+    let fx = fixture("releases-tilde");
+    let fake = FakeGitHub::start();
+    fake.release(
+        "oriel-v0.3.0-beta1",
+        "0.3.0~beta1",
+        true,
+        &[(
+            "vesper-oriel",
+            LINUX,
+            "vesper-oriel_0.3.0.beta1_amd64.deb",
+            b"synthetic oriel",
+        )],
+    );
+    let server = start_with(&fx, &fake).await;
+    // A machine running an older Oriel: the server looks for Oriel on Linux.
+    report(&server, "m-stage", "Stage PC", LINUX, &["presentation"], json!([
+        {"product": "vesper-oriel", "name": "Vesper Oriel", "version": "0.2.0", "state": "running", "restarts": 0}
+    ])).await;
+    report(
+        &server,
+        "m-chapel",
+        "Chapel Box",
+        LINUX,
+        &["display"],
+        json!([]),
+    )
+    .await;
+    assert_eq!(
+        set(&server, json!({"enabled": true, "repository": "example/vesper", "channel": "beta", "intervalHours": 6})).await.status,
+        200
+    );
+    let g = check(&server).await;
+    assert_eq!(g["error"], Value::Null, "{g}");
+    assert!(
+        packages(&server).await.contains(&(
+            "vesper-oriel".into(),
+            "0.3.0~beta1".into(),
+            LINUX.into(),
+            "github".into()
+        )),
+        "{:?}",
+        packages(&server).await
+    );
+    let cat = get_json(server.addr, "/api/v1/updates/catalogue?machine=m-chapel").await;
+    let oriel = cat["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["product"] == "vesper-oriel")
+        .cloned()
+        .unwrap_or_else(|| panic!("{cat}"));
+    assert_eq!(oriel["stable"], json!("0.3.0~beta1"), "{oriel}");
+    let r = http(
+        server.addr,
+        "POST",
+        "/api/v1/updates/launchers/m-chapel/actions",
+        &[],
+        Some(json!({"type": "install", "product": "vesper-oriel", "version": "0.3.0-beta1"})),
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.json());
+    assert_eq!(
+        r.json()["pending"],
+        json!([{"type": "install", "product": "vesper-oriel", "version": "0.3.0~beta1"}])
+    );
+    // An update named with the tag's spelling, too.
+    let r = http(
+        server.addr,
+        "POST",
+        "/api/v1/updates/launchers/m-stage/actions",
+        &[],
+        Some(json!({"type": "update", "product": "vesper-oriel", "version": "0.3.0-beta1"})),
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.json());
+    assert_eq!(
+        r.json()["pending"],
+        json!([{"type": "update", "product": "vesper-oriel", "version": "0.3.0~beta1"}])
+    );
+    server.shutdown().await.unwrap();
+}
+
+/// The IDN Node package the Launcher bundled before 0.2.0 is retired (the server hosts the
+/// machine's Node): a newer release on its old GitHub line isn't brought in for a machine that
+/// still has the package, a package of it already in the channel stays listed (named as
+/// retired), and "Add app" neither offers nor installs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_retired_idn_node_is_listed_but_never_offered() {
+    let fx = fixture("releases-retired-node");
+    let fake = FakeGitHub::start();
+    fake.release(
+        "idn-node-v0.3.8-beta23",
+        "0.3.8~beta23",
+        true,
+        &[(
+            "vesper-idn-node",
+            LINUX,
+            "vesper-idn-node_0.3.8.beta23-1_amd64.deb",
+            b"synthetic idn node",
+        )],
+    );
+    let server = start_with(&fx, &fake).await;
+    // An earlier release's package, uploaded by an admin before the Node was retired.
+    let bytes = b"synthetic idn node 22";
+    let sig = fake.sign(bytes, "vesper-idn-node", "0.3.8~beta22", LINUX);
+    let h = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sig);
+    let r = http_bytes(
+        server.addr,
+        "POST",
+        "/api/v1/updates/packages?file=vesper-idn-node_0.3.8~beta22-1_amd64.deb",
+        &[("X-Vesper-Signature", h.as_str())],
+        bytes,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.json());
+    // A display box set up the old way: it reports its Node package.
+    report(&server, "m-chapel", "Chapel Box", LINUX, &["display"], json!([
+        {"product": "vesper-idn-node", "name": "IDN Node (bundled)", "version": "0.3.8~beta22", "state": "running", "restarts": 0}
+    ])).await;
+    assert_eq!(
+        set(&server, json!({"enabled": true, "repository": "example/vesper", "channel": "beta", "intervalHours": 6})).await.status,
+        200
+    );
+    let g = check(&server).await;
+    assert_eq!(g["error"], Value::Null, "{g}");
+    assert_eq!(
+        packages(&server).await,
+        [(
+            "vesper-idn-node".to_string(),
+            "0.3.8~beta22".to_string(),
+            LINUX.to_string(),
+            "upload".to_string()
+        )],
+        "only the uploaded package: nothing brought in from the retired line"
+    );
+    for q in ["", "?machine=m-chapel"] {
+        let cat = get_json(server.addr, &format!("/api/v1/updates/catalogue{q}")).await;
+        assert!(
+            !cat["products"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["product"] == "vesper-idn-node"),
+            "{cat}"
+        );
+    }
+    let r = http(
+        server.addr,
+        "POST",
+        "/api/v1/updates/launchers/m-chapel/actions",
+        &[],
+        Some(json!({"type": "install", "product": "vesper-idn-node", "version": "0.3.8~beta22"})),
+    )
+    .await;
+    assert_eq!(r.status, 409, "{}", r.json());
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("retired"),
+        "{}",
+        r.json()
+    );
+    server.shutdown().await.unwrap();
+}
+
+/// "Add app" offers and accepts only a version that has a package for the machine's platform:
+/// a newer release for Linux only isn't offered to a Windows machine (R8 X1-1).
+#[tokio::test(flavor = "multi_thread")]
+async fn add_app_offers_the_machines_platform_its_own_version() {
+    let fx = fixture("releases-per-platform");
+    let fake = site();
+    fake.release(
+        "server-v0.2.5",
+        "0.2.5",
+        false,
+        &[(
+            "vesper",
+            LINUX,
+            "vesper_0.2.5-1_amd64.deb",
+            b"synthetic server 0.2.5 linux",
+        )],
+    );
+    let server = start_with(&fx, &fake).await;
+    assert_eq!(
+        set(&server, json!({"enabled": true, "repository": "example/vesper", "channel": "stable", "intervalHours": 6})).await.status,
+        200
+    );
+    report(
+        &server,
+        "m-lobby",
+        "Lobby PC",
+        WINDOWS,
+        &["presentation"],
+        json!([]),
+    )
+    .await;
+    check(&server).await;
+    let cat = get_json(server.addr, "/api/v1/updates/catalogue?machine=m-lobby").await;
+    let server_entry = cat["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["product"] == "vesper")
+        .cloned()
+        .unwrap_or_else(|| panic!("{cat}"));
+    assert_eq!(server_entry["stable"], json!("0.2.0"), "{cat}");
+    assert_eq!(server_entry["platforms"], json!([WINDOWS]));
+    // Every platform: the newest of any.
+    let all = get_json(server.addr, "/api/v1/updates/catalogue").await;
+    let v = all["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["product"] == "vesper")
+        .cloned()
+        .unwrap();
+    assert_eq!(v["stable"], json!("0.2.5"), "{all}");
+    assert_eq!(v["platforms"], json!([LINUX, WINDOWS]));
+
+    let path = "/api/v1/updates/launchers/m-lobby/actions";
+    let queue = |body: Value| http(server.addr, "POST", path, &[], Some(body));
+    let r = queue(json!({"type": "install", "product": "vesper", "version": "0.2.5"})).await;
+    assert_eq!(r.status, 409, "{}", r.json());
+    let r = queue(json!({"type": "install", "product": "vesper", "version": "0.2.0"})).await;
+    assert_eq!(r.status, 202, "{}", r.json());
+    server.shutdown().await.unwrap();
+}
+
+/// "Add app" for a package only GitHub has: the install waits on the server until the package
+/// is in the channel, instead of reaching the Launcher before it (R8 H02-3); one install per
+/// product is queued, the newer request replacing the older (R8 H02-6); a Launcher from before
+/// "Add app" is refused, since it can't read the action (R8 X1-2).
+#[tokio::test(flavor = "multi_thread")]
+async fn add_app_waits_for_its_package_and_for_a_launcher_that_can_add() {
+    let fx = fixture("releases-add-app-hold");
+    let fake = site();
+    let server = start_with(&fx, &fake).await;
+    assert_eq!(
+        set(&server, json!({"enabled": true, "repository": "example/vesper", "channel": "stable", "intervalHours": 6})).await.status,
+        200
+    );
+    check(&server).await;
+    let launcher = |version: &str| {
+        json!({
+            "machineId": "m-chapel", "machineName": "Chapel Box", "launcherVersion": version,
+            "platform": LINUX, "roles": ["display"], "products": [], "health": {"cpus": 4, "gpus": []},
+        })
+    };
+    let put = |body: Value| {
+        http(
+            server.addr,
+            "PUT",
+            "/api/v1/updates/launchers/m-chapel",
+            &[],
+            Some(body),
+        )
+    };
+    let path = "/api/v1/updates/launchers/m-chapel/actions";
+    let queue = |body: Value| http(server.addr, "POST", path, &[], Some(body));
+    let oriel = json!({"type": "install", "product": "vesper-oriel", "version": "0.2.0"});
+
+    // The first Launcher had no "Add app".
+    assert_eq!(put(launcher("0.1.0")).await.status, 200);
+    let r = queue(oriel.clone()).await;
+    assert_eq!(r.status, 409, "{}", r.json());
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("update it"),
+        "{}",
+        r.json()
+    );
+
+    // GitHub can't be reached now: the package doesn't come in, and the install waits.
+    let reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    fake.rate_limit(Some(reset));
+    assert_eq!(put(launcher("0.1.1")).await.status, 200);
+    let r = queue(json!({"type": "install", "product": "vesper-oriel", "version": "0.1.9"})).await;
+    assert_eq!(r.status, 409, "GitHub has no 0.1.9: {}", r.json());
+    let r = queue(oriel.clone()).await;
+    assert_eq!(r.status, 202, "{}", r.json());
+    let r = queue(oriel.clone()).await;
+    assert_eq!(r.status, 202, "{}", r.json());
+    assert_eq!(
+        r.json()["pending"],
+        json!([oriel]),
+        "one install per product"
+    );
+    idle(&server).await;
+    let r = put(launcher("0.1.1")).await;
+    assert_eq!(
+        r.json()["actions"],
+        json!([]),
+        "held while the package isn't in the channel"
+    );
+    let l = get_json(server.addr, "/api/v1/updates/launchers").await;
+    assert_eq!(l[0]["pending"], json!([oriel]), "{l}");
+
+    // GitHub again (a new client: the old one waits the limit out): the package comes in,
+    // and the install goes out with the next report.
+    fake.rate_limit(None);
+    assert_eq!(
+        set(&server, json!({"enabled": true, "repository": "example/vesper-again", "channel": "stable", "intervalHours": 6})).await.status,
+        200
+    );
+    let g = idle(&server).await;
+    assert!(
+        packages(&server)
+            .await
+            .iter()
+            .any(|p| p.0 == "vesper-oriel"),
+        "{g}"
+    );
+    let r = put(launcher("0.1.1")).await;
+    assert_eq!(r.json()["actions"], json!([oriel]));
     server.shutdown().await.unwrap();
 }

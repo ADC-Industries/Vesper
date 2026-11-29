@@ -80,7 +80,7 @@ fn tooltip(light: &str) -> &'static str {
     }
 }
 
-/// Opens the window on the Launcher's diagnostics page (`idn doctor` in plain language, "Copy
+/// Opens the window on the Launcher's diagnostics page (IDN's network checks in plain language, "Copy
 /// report").
 fn diagnostics(app: &AppHandle) {
     let url = format!("http://{}/#diagnostics", api_addr()).parse::<tauri::Url>();

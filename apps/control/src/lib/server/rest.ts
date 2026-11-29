@@ -27,6 +27,7 @@ import type {
   ApiError,
   AudioDeviceConfig,
   AudioDeviceInfo,
+  CaptionGpu,
   CaptionModel,
   CaptionsConfig,
   PushCaption,
@@ -49,6 +50,7 @@ import type {
   UpdatePlaylistNode,
   CommandResponse,
   DiagnosticsReport,
+  IdnDoctorReport,
   ErrorCode,
   FontList,
   MediaAssetInfo,
@@ -127,6 +129,8 @@ export class ApiRequestError extends Error {
 /** Extra request options: `ifMatch` sends `If-Match: "<revision>"` (optimistic edits). */
 export interface RequestOptions {
   ifMatch?: string | null;
+  /** This request's timeout in ms (else the client's). */
+  timeoutMs?: number;
 }
 
 /** Normalises a user-typed address ("booth", "10.0.0.5:5555", "http://…/") to an origin. */
@@ -214,7 +218,7 @@ export class RestClient {
     if (t) headers.Authorization = `Bearer ${t}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
+    const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? this.timeoutMs);
     let res: Response;
     let text: string;
     try {
@@ -357,6 +361,9 @@ export class RestClient {
   /** A display no output uses shows its name for a few seconds (capability `screenLayouts`). */
   identifyDisplay = (id: string) => this.request<void>("POST", `/displays/${encodeURIComponent(id)}/identify`);
   diagnostics = () => this.get<DiagnosticsReport>("/diagnostics");
+  /** IDN's network checks on the server's machine (operators and admins; a few seconds). */
+  idnDiagnostics = () =>
+    this.request<IdnDoctorReport>("GET", "/diagnostics/idn", undefined, undefined, { timeoutMs: 60_000 });
   // The machine's audio output (applied live when saved).
   audioDevices = () => this.get<AudioDeviceInfo[]>("/audio-devices");
   audioDevice = () => this.get<AudioDeviceConfig>("/audio-device");
@@ -365,6 +372,7 @@ export class RestClient {
   captionsConfig = () => this.get<CaptionsConfig>("/captions/config");
   saveCaptionsConfig = (cfg: CaptionsConfig) => this.request<CaptionsConfig>("PUT", "/captions/config", cfg);
   captionModels = () => this.get<CaptionModel[]>("/captions/models");
+  captionGpus = () => this.get<CaptionGpu[]>("/captions/gpus");
   pushCaption = (line: PushCaption) => this.request<void>("POST", "/captions/lines", line);
   // Machine translation (docs/DUAL-LANGUAGE-PLAN.md §5): the box's models (changing them: the
   // site's admin) and previews (never saved: Keep sends `setSlideTranslation`).

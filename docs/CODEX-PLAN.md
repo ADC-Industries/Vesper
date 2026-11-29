@@ -5,8 +5,9 @@ The Oriel redesign follows, and its Library page builds on Codex. This document 
 plan; PRODUCTS.md and ARCHITECTURE.md describe the product, and the protocol README's Codex
 section describes the API as built.
 
-**Status (2026-11-22):** M0–M15 are done (M13, the encrypted export and import, last). See
-[What's left](#whats-left).
+**Status (2026-11-28):** M0–M15 are done (M13, the encrypted export and import, last), and
+since then per-document version history and Vesper packages (collection export files and
+playlist packages; see [What's left](#whats-left)).
 
 ## Decisions (owner, 2026-11-19/20)
 
@@ -546,8 +547,42 @@ changes, `cargo fmt -p <crate>` only.
 - **Restore preview for another box** against its settings now (needs a Codex → box request;
   today against its newest snapshot on the Codex, `currentAsOf`).
 
-Later (from the decisions): per-document version history; full collection export/import;
-ProPresenter import through the API; merging duplicate media; several collections per box;
+**Version history and packages (done, 2026-11-28; `codex::history`, `codex::package`; the
+protocol README's "Version history" and "Vesper packages"):**
+
+- **Per-document version history** for presentations and playlists: the writer keeps the
+  replaced document (`<collection>/history/<kind>/<id>/<version>.json`, Codex box only) at most
+  once per `minIntervalMinutes` (default 10: one version per sitting), the newest `keep`
+  (default 20), none older than `maxAgeDays` (default 90; `GET`/`PUT /codex/history/settings`,
+  admins). Listed, read and restored as a new change (the replaced version kept first: the
+  undo; a presentation keeps its library, a playlist its folder). Show boxes forward them.
+  Oriel: the editor's Presentation inspector ▸ Version History….
+- **Vesper packages** (a zip, format version 1, every entry with its SHA-256 in
+  `vesper-package.json`): a whole collection with its media (`.vespercollection`, Oriel's
+  Export ▸ Back Up Codex… and Import ▸ Codex Export File…) or a playlist with everything its
+  items reach (`.vesperplaylist`, File / Export ▸ Package Playlist…). Import: upload, checked
+  (hashes, version, schema), previewed against a collection (`new`, `same`, `differs`), applied
+  into a new collection or an existing one with the Codex's rules (added with their IDs, same
+  left alone, differing kept unless `replace`), media into the library by SHA-256, a library
+  of the same name reused.
+- **Who may back up and import** (owner, 2026-11-28: any operator by default, admin-selectable):
+  `GET`/`PUT /codex/package-settings` (`PackageSettings {backup, import}`, each `operator` or
+  `admin`, default `operator`; read by any paired client, changed by the site's admin, audited,
+  kept on the Codex box; a show box answers `409 codexElsewhere`). Enforced on making a
+  collection's package and on upload, drop and apply of an import (refusals `403`, audited);
+  viewers never; a playlist's package stays anyone's; the encrypted `.vcodex` export stays
+  admin-only. Oriel: Settings ▸ Backup & import (the choices disabled for a signed-in non-admin;
+  changing asks for the PIN or a sign-in), and Back Up Codex… / Codex Export File… disabled with
+  the reason when the user's role isn't allowed, the package dialog saying who may.
+- **Not done:** macros and clear groups aren't in packages (the API can't write them yet);
+  history for other kinds (themes, bins, show documents); history settings, package settings and package
+  routes on a show box send Oriel to the Codex box (`409 codexElsewhere`) like the other
+  Codex-box routes; the history isn't in exports or packages; a package is built whole on the
+  Codex box's disk before its download (a large collection needs that much free space; no
+  progress while it is made); importing an asset's media preparation (the prepared file comes
+  in as the asset's file, `prep` is dropped).
+
+Later (from the decisions): ProPresenter import through the API; merging duplicate media; several collections per box;
 per-collection permissions; settings templates and sync; moving the Codex to another box;
 recovery from a show box's copy; Bible translations; Narthex signage collections; SongSelect and
 CCLI.

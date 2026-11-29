@@ -1,12 +1,15 @@
 //! The IDN Nodes Mosaic works with (`docs/MOSAIC-PLAN.md`), behind one trait so tests can stand
 //! in for them:
 //!
-//! - **This machine's own Node** ([`Nodes::own`]): its fingerprint says which Node is this
-//!   Vesper's (`Node::connect("Vesper")`, then `enrollment().fingerprint()`, as the IDN maintainers
-//!   advised), so that machine is never offered as a display box; on the site's server its
-//!   routers carry Mosaic's channels ([`Nodes::source_name`]) and it pushes the site's logo to the
-//!   boxes with `media_send` ([`Nodes::send_media`], `replace="true"` since IDN Beta14) and
-//!   follows the transfer to `sent` ([`Nodes::transfer`]).
+//! - **This machine's own Node** ([`Nodes::own`]): the one the server hosts in its own process,
+//!   or the one already running on the machine it is a client of ([`vesper_idn_host`],
+//!   `docs/MOSAIC-DISPLAY-PLAN.md` §6a). Its fingerprint says which Node is this Vesper's (the
+//!   hosted Node's enrollment, else the connection's `enrollment().fingerprint()`, as the IDN
+//!   maintainers advised), so that machine is never offered as a display box; on the site's
+//!   server its routers carry Mosaic's channels ([`Nodes::source_name`]; the Node's
+//!   `routers.list` setting, which the Node runs in its own process, so in the server's when
+//!   hosted) and it pushes the site's logo to the boxes with `media_send` ([`Nodes::send_media`],
+//!   `replace="true"` since IDN Beta14) and follows the transfer to `sent` ([`Nodes::transfer`]).
 //! - **Other machines' Node settings** ([`Nodes::apply`]) through the Site Manager this server
 //!   hosts (`SiteCommand::Apply`, run as the server: routers, a box's display service).
 //!
@@ -18,8 +21,9 @@ use idn_open_protocol::node::Node;
 use idn_open_protocol::xml::Element;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use vesper_idn_host::{Hosting, MachineNode, Mode};
 
 /// The name this server connects to its Node with (the Node's panel shows it).
 pub const APP_NAME: &str = "Vesper";
@@ -54,6 +58,23 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     /// stream go early, so its sender may say `failed` though the file arrived: trust a
     /// `failed` only from a box that took a `replace` offer (Beta14 and later).
     fn transfer(&self, offer: &str, to: &str) -> Option<Transfer>;
+    /// The connection to this machine's Node, for IDN's doctor to ask instead of opening its
+    /// own (`doctor::Options::node`; `None`: no Node here, or not reached).
+    fn doctor_node(&self) -> Option<Arc<Node>> {
+        None
+    }
+    /// Why this server has no Node though it should host one (starting it failed, or the Node
+    /// it used went away; `None`: one is in use, or none is wanted). Doesn't connect.
+    fn hosting_failed(&self) -> Option<String> {
+        None
+    }
+    /// The machine's IDN Node as this server has it (`SiteStatus.idnNode`; doesn't connect).
+    fn status(&self) -> protocol::IdnNodeStatus {
+        protocol::IdnNodeStatus {
+            reason: Some("this server doesn't use the machine's IDN Node".into()),
+            ..Default::default()
+        }
+    }
 }
 
 /// A file this machine's Node offered, as its Node's `media` list says (`<transfer … done
@@ -76,21 +97,39 @@ impl Transfer {
     }
 }
 
-/// The real ones: the Site Manager, and (`local`) this machine's IDN Node.
+/// The real ones: the Site Manager, and this machine's IDN Node (when the server uses it).
 #[derive(Debug)]
 pub struct IdnNodes {
-    local: bool,
-    node: Mutex<Option<Node>>,
+    machine: Option<Arc<MachineNode>>,
+    node: Mutex<Option<Arc<Node>>>,
     tried: Mutex<Option<Instant>>,
     fingerprint: Mutex<Option<String>>,
 }
 
 impl IdnNodes {
-    /// With this machine's IDN Node (the server's default), or without (`local: false`: a
-    /// server that must not touch the machine's Node, such as a test's).
+    /// Without this machine's IDN Node (`local: false`: a server that must not touch the
+    /// machine's Node, such as a test's). `local: true` connects to a Node already running
+    /// (never hosts one): [`IdnNodes::hosting`] is the server's.
     pub fn new(local: bool) -> Self {
+        let machine = local.then(|| {
+            Arc::new(MachineNode::open(vesper_idn_host::Options {
+                data_dir: PathBuf::new(),
+                hosting: Hosting::ClientOnly,
+                product: Some(APP_NAME.into()),
+            }))
+        });
+        Self::with_machine(machine)
+    }
+
+    /// With the machine's Node as the server opened it (hosted here, or a client of one
+    /// running).
+    pub fn hosting(machine: Arc<MachineNode>) -> Self {
+        Self::with_machine(Some(machine))
+    }
+
+    fn with_machine(machine: Option<Arc<MachineNode>>) -> Self {
         IdnNodes {
-            local,
+            machine,
             node: Mutex::new(None),
             tried: Mutex::new(None),
             fingerprint: Mutex::new(None),
@@ -100,9 +139,9 @@ impl IdnNodes {
     /// Runs `f` with the Node, connecting first when it isn't (at most every [`RETRY`]); a
     /// failed request drops the connection (it is made again next time).
     fn with<T>(&self, f: impl FnOnce(&Node) -> std::io::Result<T>) -> Result<T, String> {
-        if !self.local {
+        let Some(machine) = &self.machine else {
             return Err("no IDN Node is used on this server".into());
-        }
+        };
         let mut node = lock(&self.node);
         if node.is_none() {
             let mut tried = lock(&self.tried);
@@ -110,15 +149,20 @@ impl IdnNodes {
                 return Err("no IDN Node on this machine".into());
             }
             *tried = Some(Instant::now());
-            match Node::connect(APP_NAME) {
+            match machine.connect(APP_NAME) {
                 Ok(n) => {
-                    *lock(&self.fingerprint) = Some(n.enrollment().fingerprint());
-                    *node = Some(n);
+                    // The hosted Node's own membership when it has one (the same machine).
+                    let fp = machine
+                        .enrollment()
+                        .map(|e| e.fingerprint())
+                        .unwrap_or_else(|| n.enrollment().fingerprint());
+                    *lock(&self.fingerprint) = Some(fp);
+                    *node = Some(Arc::new(n));
                 }
                 Err(e) => return Err(format!("no IDN Node on this machine ({e})")),
             }
         }
-        let r = f(node.as_ref().expect("connected"));
+        let r = f(node.as_deref().expect("connected"));
         if r.is_err() {
             *node = None;
             *lock(&self.tried) = None;
@@ -130,6 +174,15 @@ impl IdnNodes {
 impl Nodes for IdnNodes {
     fn own(&self) -> Option<String> {
         if let Some(fp) = lock(&self.fingerprint).clone() {
+            return Some(fp);
+        }
+        if let Some(fp) = self
+            .machine
+            .as_ref()
+            .and_then(|m| m.enrollment())
+            .map(|e| e.fingerprint())
+        {
+            *lock(&self.fingerprint) = Some(fp.clone());
             return Some(fp);
         }
         self.with(|_| Ok(())).ok()?;
@@ -173,6 +226,41 @@ impl Nodes for IdnNodes {
             return Err(r.attr("text").unwrap_or("refused").to_string());
         }
         Ok(r.attr("offer").filter(|o| !o.is_empty()).map(str::to_owned))
+    }
+
+    fn status(&self) -> protocol::IdnNodeStatus {
+        let Some(m) = &self.machine else {
+            return protocol::IdnNodeStatus {
+                reason: Some("no IDN Node is used on this server".into()),
+                ..Default::default()
+            };
+        };
+        let mode = match m.mode() {
+            Mode::Hosted => protocol::IdnNodeMode::Hosted,
+            Mode::Client => protocol::IdnNodeMode::Client,
+            Mode::Unavailable => protocol::IdnNodeMode::Unavailable,
+        };
+        // Not held across the Node's calls below.
+        let fingerprint = lock(&self.fingerprint).clone();
+        protocol::IdnNodeStatus {
+            mode,
+            reason: m.reason(),
+            client_only: m.hosting() == Hosting::ClientOnly,
+            fingerprint: fingerprint.or_else(|| m.enrollment().map(|e| e.fingerprint())),
+            site_address: m.site_address().map(|a| a.to_string()),
+            site_state: m.site_status().map(|s| s.state),
+            clock_locked: m.clock().map(|c| c.usable()),
+            admission_problem: None,
+        }
+    }
+
+    fn hosting_failed(&self) -> Option<String> {
+        self.machine.as_ref()?.hosting_failed()
+    }
+
+    fn doctor_node(&self) -> Option<Arc<Node>> {
+        self.with(|_| Ok(())).ok()?;
+        lock(&self.node).clone()
     }
 
     fn transfer(&self, offer: &str, _to: &str) -> Option<Transfer> {

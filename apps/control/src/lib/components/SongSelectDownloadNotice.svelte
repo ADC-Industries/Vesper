@@ -2,7 +2,8 @@
   // The SongSelect Downloads watcher's notice (state/songselectWatch.svelte.ts): a song that
   // just landed in the Downloads folder, "New SongSelect song: <title>". Import opens the
   // SongSelect import preview with the file; Not now forgets it. It never blocks anything and
-  // never imports by itself. Bottom right, above the status bar.
+  // never imports by itself. Bottom left, clear of the status bar and of the media bin's
+  // bottom bar (its zoom slider and filter sit bottom right and centre; toasts bottom centre).
   import Button from "../ui/Button.svelte";
   import Music from "lucide-svelte/icons/music";
   import { songSelectWatch } from "../state/songselectWatch.svelte";
@@ -28,13 +29,13 @@
 <style>
   .notice {
     position: fixed;
-    right: 16px;
-    bottom: 44px;
+    left: 12px;
+    bottom: 64px;
     z-index: 70;
     display: flex;
     align-items: center;
     gap: 12px;
-    max-width: 520px;
+    max-width: min(480px, calc(100vw - 24px));
     padding: 10px 12px;
     border: 1px solid var(--line-strong);
     border-radius: var(--r-card);

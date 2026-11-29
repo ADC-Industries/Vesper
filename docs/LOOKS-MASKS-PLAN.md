@@ -85,7 +85,13 @@ target at the screen's size, `render::mask::finish_mask` feathers it (a blur of 
 and, for a keyhole, turns it into its complement (the colour where the shapes are not); the
 result is cached per mask and screen size and drawn as one more image over every layer. Overlay:
 the slide drawn on top. Keyhole: `out = picture·a + color·(1−a)` for an opaque colour; a
-see-through colour cuts the picture out (section 9). A mask change cuts (deferred: playing it with the look's transition).
+see-through colour cuts the picture out (section 9). **A mask change plays the look's
+transition** when a new look change brings it (`setLook`, a slide's look action, a saved edit
+of the live look): the engine keeps each screen's mask and the change into it
+(`engine::MaskTrack`) and mixes the old and new mask pictures as one more layer mix of that
+transition (none ↔ a mask dissolves or moves in and out like a layer); a keyhole's erase
+picture fades from the old to the new. Other mask changes (an edit of the mask document, a
+stage screen's mask, a fresh screen) cut, as does a look without a transition.
 
 **Imports.** `pro-import` already writes masks (base slide → `slide`) and looks' `mask` links,
 so imported looks show their masks now; imported masks are overlay masks (the source format's
@@ -99,7 +105,7 @@ size by numbers, mode, colour and feather.
 
 Per-look "Live" scratch copies; a mask drawn under the messages layer;
 `templateOverride` mapping options in Oriel (the server keeps them; Oriel sets theme and slide);
-mask changes played with the look's transition (they cut); the importer's keyhole mode (the source's mask mode lives in a message it doesn't read); free
+the importer's keyhole mode (the source's mask mode lives in a message it doesn't read); free
 polygons and pictures in the mask editor (the server draws any slide element; the editor adds
 rectangles, ellipses and regular polygons, and keeps other elements as they are); dragging
 shapes on the preview (numbers only).
@@ -112,6 +118,7 @@ shapes on the preview (numbers only).
 | 1 | Looks API (create, update, duplicate, delete, reorder), look transition in the engine; Oriel matrix editor, theme override, transition, Make Live, new / duplicate / rename / move / delete; stub, vitest, shots | done |
 | 2 | Masks: model (`mode`, `color`, `feather`), storage, API, render (overlay, keyhole, feather), mask choice in the matrix, mask editor (rectangles, ellipses, polygons); render unit tests and server frame tests | done |
 | 3 | Stage masks (`Screen.mask`), the transparent keyhole (section 9); Oriel's stage mask picker in Configure Screens | done |
+| 4 | Mask changes play the look's transition (section 6, `engine::MaskTrack`, `mask_layers`); server test `masks::mask_changes_play_the_look_transition` | done |
 
 ## 9. Stage masks and the transparent keyhole (batch 9, lane R)
 

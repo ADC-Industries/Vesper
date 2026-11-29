@@ -51,6 +51,8 @@ describe("Site ▸ Updates words", () => {
     expect(roleLabel("siteManager")).toBe("Site Manager");
     expect(roleLabel("somethingNew")).toBe("somethingNew");
     expect(productName("oriel")).toBe("Vesper Oriel");
+    expect(productName("vesper-mosaic-display")).toBe("Vesper Mosaic Display");
+    expect(productName("mosaic-display")).toBe("Vesper Mosaic Display");
     expect(seenAgo(10)).toBe("just now");
     expect(seenAgo(185)).toBe("3 min ago");
     expect(healthLine({ cpus: 8, cpuPercent: 12.4, memoryTotal: 16 * 2 ** 30, memoryAvailable: 8 * 2 ** 30, diskTotal: 100 * 2 ** 30, diskFree: 50 * 2 ** 30, gpus: ["amdgpu"] })).toBe(
@@ -86,7 +88,7 @@ describe("Site ▸ Updates words", () => {
   });
 
   it("names what was brought in from GitHub", () => {
-    expect(broughtIn("vesper-idn-node 0.3.8 for linux-x86_64")).toBe("IDN Node (bundled) 0.3.8 for Linux (x86_64)");
+    expect(broughtIn("vesper-idn-node 0.3.8 for linux-x86_64")).toBe("IDN Node (retired) 0.3.8 for Linux (x86_64)");
     expect(broughtIn("vesper-oriel 0.1.0 for windows-x86_64")).toBe("Vesper Oriel 0.1.0 for Windows (x86_64)");
     expect(broughtIn("something else")).toBe("something else");
   });
@@ -95,7 +97,7 @@ describe("Site ▸ Updates words", () => {
     const e = entry({ pending: [{ type: "install", product: "vesper-oriel", version: "0.2.0" }] });
     expect(queuedAdds(e)).toEqual(["Adding Vesper Oriel 0.2.0 (queued)"]);
     expect(pendingFor(e, "vesper-oriel")).toBe("Adding 0.2.0 queued");
-    expect(productName("vesper-idn-node")).toBe("IDN Node (bundled)");
+    expect(productName("vesper-idn-node")).toBe("IDN Node (retired)");
     const c = { product: "vesper", name: "Vesper", beta: "0.3.0-beta1", platforms: ["linux-x86_64"], sources: ["channel", "github"] };
     expect(addVersion(c)).toBe("0.3.0-beta1");
     expect(addVersion({ ...c, stable: "0.2.0" })).toBe("0.2.0");

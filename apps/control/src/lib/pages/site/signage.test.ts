@@ -79,6 +79,7 @@ describe("signage labels", () => {
     expect(contentLabel({ kind: "slide", presentation: "pr", slide: 2 }, names)).toBe("Welcome slides · slide 3");
     expect(contentLabel({ kind: "slide", presentation: "x", slide: 0 }, names)).toBe("A missing presentation · slide 1");
     expect(contentLabel({ kind: "video", asset: "a" }, names)).toBe("Lobby loop (loop)");
+    expect(contentLabel({ kind: "video", asset: "a", sound: true }, names)).toBe("Lobby loop (loop, with sound)");
     expect(contentLabel({ kind: "feed", feed: "f1", rows: 4 }, names)).toBe("Feed: Events");
     expect(contentLabel({ kind: "text", title: "Hi", body: "" }, names)).toBe("Hi");
     expect(playlistLength([{ id: "a", content: { kind: "text", title: "x", body: "" }, duration: 90 }])).toBe("1 min 30 s");

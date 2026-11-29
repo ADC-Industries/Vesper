@@ -19,7 +19,12 @@ asset: string, } | { "kind": "video",
 /**
  * The media asset.
  */
-asset: string, } | { "kind": "text", 
+asset: string, 
+/**
+ * Play its sound (on the server's audio, with the media layer's level and mute, as
+ * a background video's); off by default: lobbies stay quiet.
+ */
+sound?: boolean, } | { "kind": "text", 
 /**
  * The title.
  */

@@ -4,7 +4,7 @@
 // screens. The wall designer's logic (round M2) is at the end.
 
 import { signageLabel } from "./signage";
-import type { MosaicBox, MosaicChannel, MosaicFeed, MosaicScreen, MosaicScreenSettings, MosaicScreenStatus, MosaicState, MosaicWall, MosaicWallCell, PutMosaicWall } from "$protocol";
+import type { DisplayMode, IdnNodeStatus, MosaicBox, MosaicChannel, MosaicFeed, MosaicScreen, MosaicScreenSettings, MosaicScreenStatus, MosaicState, MosaicWall, MosaicWallCell, PutMosaicWall } from "$protocol";
 import type { Status } from "../../ui/types";
 
 /** One tile of the grid: a screen of a box. */
@@ -325,7 +325,9 @@ export function addressNote(b: Pick<MosaicBox, "address" | "addressFrom" | "name
         ? "where the site sees its IDN Node"
         : b.addressFrom === "join"
           ? "where it asked to join from"
-          : "not known yet (its IDN Node isn't online in the site)";
+          : b.addressFrom === "launcher"
+            ? "where its Vesper Launcher reports from"
+            : "not known yet (its IDN Node isn't online in the site)";
   return b.reachable ? `Address ${from}` : `${b.name} isn't answering · address ${from}`;
 }
 
@@ -351,11 +353,82 @@ export function logoNote(state: MosaicState | null): string {
   const on = boxes.filter((b) => b.logoState === "onBox").length;
   const sending = boxes.filter((b) => b.logoState === "sending").length;
   const failed = boxes.filter((b) => b.logoState === "failed").length;
-  const more = [sending ? `${sending} sending` : "", failed ? `${failed} failed` : ""].filter(Boolean).join(", ");
+  const notKept = boxes.filter((b) => b.logoState === "notKept").length;
+  const more = [sending ? `${sending} sending` : "", failed ? `${failed} failed` : "", notKept ? `${notKept} can't keep one yet` : ""].filter(Boolean).join(", ");
   return `${state.logo.width} × ${state.logo.height} · on ${on} of ${boxes.length} display box${boxes.length === 1 ? "" : "es"}${more ? ` (${more})` : ""}`;
 }
 
-/** A box's logo state in words. */
+/** A box's logo state in words (`notKept`: a note, not a problem). */
 export function boxLogoNote(b: Pick<MosaicBox, "logoState">): string {
-  return b.logoState === "onBox" ? "On the box" : b.logoState === "sending" ? "Sending" : b.logoState === "failed" ? "Failed" : "Not sent yet";
+  switch (b.logoState) {
+    case "onBox":
+      return "On the box";
+    case "sending":
+      return "Sending";
+    case "failed":
+      return "Failed";
+    case "notKept":
+      return "This box's version doesn't keep a logo yet";
+    default:
+      return "Not sent yet";
+  }
+}
+
+/**
+ * This server's IDN Node in words (`SiteStatus.idnNode`): hosted in the server, a client of a
+ * Node already installed on the machine, or none (the channels then can't be routers: each
+ * screen gets the channel's source itself). `problem`: shown as a problem (also when the server
+ * stopped opening the site's approval window for it: `admissionProblem`).
+ */
+export function idnNodeNote(n: IdnNodeStatus | null | undefined): { text: string; problem: boolean } | null {
+  if (!n) return null;
+  const site = n.siteState ? ` · site: ${n.siteState === "none" ? "not joined" : n.siteState.replace(/_/g, " ")}` : "";
+  const clock = n.clockLocked === undefined ? "" : n.clockLocked ? " · site clock locked" : " · site clock not locked";
+  switch (n.mode) {
+    case "hosted":
+      if (n.admissionProblem) return { text: `This server's IDN Node runs inside Vesper${site} · ${n.admissionProblem}`, problem: true };
+      return { text: `This server's IDN Node runs inside Vesper${site}${clock}`, problem: false };
+    case "client":
+      if (n.admissionProblem) return { text: `This server uses the IDN Node already running on this machine · ${n.admissionProblem}`, problem: true };
+      return { text: `This server uses the IDN Node already running on this machine${clock}`, problem: false };
+    default: {
+      const why = n.reason ? ` (${n.reason})` : "";
+      return { text: `This server has no IDN Node${why}: each screen gets the channel's source itself`, problem: true };
+    }
+  }
+}
+
+/** The program a display box runs, in words (D3): Vesper Mosaic Display and its version, or
+ *  IDN's display service, which is migrated to Vesper Mosaic Display. */
+export function boxProduct(b: Pick<MosaicBox, "kind" | "version">): string {
+  if (b.kind === "vesperMosaicDisplay") return b.version ? `Vesper Mosaic Display ${b.version}` : "Vesper Mosaic Display";
+  return "IDN display service (to be migrated)";
+}
+
+/** A display mode in words: "1920×1080 · 59.94 Hz". */
+export function modeLabel(m: DisplayMode): string {
+  const hz = m.refreshMhz / 1000;
+  const rate = Number.isInteger(hz) ? String(hz) : hz.toFixed(2).replace(/0+$/, "");
+  return `${m.width}×${m.height} · ${rate} Hz`;
+}
+
+/** A mode as a select's value ("" for the display's preferred one). */
+export function modeValue(m: DisplayMode | null | undefined): string {
+  return m ? `${m.width}x${m.height}@${m.refreshMhz}` : "";
+}
+
+/** A select's value back as a mode (`null`: the display's preferred one). */
+export function parseMode(v: string): DisplayMode | null {
+  const m = /^(\d+)x(\d+)@(\d+)$/.exec(v);
+  return m ? { width: Number(m[1]), height: Number(m[2]), refreshMhz: Number(m[3]) } : null;
+}
+
+/** The modes a screen can be set to: its display's preferred one first, then the display's
+ *  own (and the one set, should the display no longer offer it). */
+export function modeChoices(s: Pick<MosaicScreen, "modes" | "mode">): { value: string; label: string }[] {
+  const out = [{ value: "", label: "The display's preferred mode" }];
+  const modes = [...(s.modes ?? [])];
+  if (s.mode && !modes.some((m) => modeValue(m) === modeValue(s.mode))) modes.push(s.mode);
+  for (const m of modes) out.push({ value: modeValue(m), label: modeLabel(m) });
+  return out;
 }

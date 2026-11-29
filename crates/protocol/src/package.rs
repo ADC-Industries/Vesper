@@ -1,0 +1,307 @@
+//! Vesper packages (`/api/v1/codex/packages`, `/api/v1/codex/package-imports`): a whole
+//! collection (a **Codex export file**, `.vespercollection`, documents and media) or one
+//! playlist with what it uses (a **playlist package**, `.vesperplaylist`), in one file to move
+//! to another Codex. The format is in the protocol README ("Vesper packages"): a zip of
+//! `vesper-package.json` ([`PackageManifest`]), `documents/<kind>/<id>.json` and
+//! `media/<sha256>/<name>`, every entry listed with its SHA-256 and checked on import.
+
+use model::{CollectionId, DocumentKind};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// [`PackageManifest::format`].
+pub const PACKAGE_FORMAT: &str = "vesper-package";
+/// The newest [`PackageManifest::version`] this server writes and reads.
+pub const PACKAGE_VERSION: u32 = 1;
+
+/// What a package holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PackageKind {
+    /// A whole collection (Export ▸ Back Up Codex…, Import ▸ Codex Export File…).
+    Collection,
+    /// A playlist with its presentations, their libraries and themes, and the media they use
+    /// (File ▸ Package Playlist…).
+    Playlist,
+}
+
+/// A document in a package.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageDocument {
+    /// Kind.
+    pub kind: DocumentKind,
+    /// ID.
+    pub id: String,
+    /// Name (when it has one).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Entry in the zip (`documents/<kind>/<id>.json`).
+    pub path: String,
+    /// SHA-256 of the entry (lowercase hex).
+    pub sha256: String,
+    /// Bytes.
+    pub size: u64,
+}
+
+/// A media file in a package (one per distinct file: assets with the same bytes share it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageMedia {
+    /// File name.
+    pub name: String,
+    /// Entry in the zip (`media/<sha256>/<name>`).
+    pub path: String,
+    /// SHA-256 of the file (lowercase hex).
+    pub sha256: String,
+    /// Bytes.
+    pub size: u64,
+    /// The media assets whose file it is.
+    pub assets: Vec<String>,
+}
+
+/// A media asset whose file wasn't on the exporting box (its document is in the package; the
+/// importing Codex shows it missing until it is relinked).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageMissing {
+    /// The asset.
+    pub asset: String,
+    /// Its name.
+    pub name: String,
+    /// Why its file isn't in the package.
+    pub reason: String,
+}
+
+/// The collection a package came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageSource {
+    /// Collection ID.
+    pub id: CollectionId,
+    /// Name.
+    pub name: String,
+    /// Description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    /// The server that made the package (its name).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server: String,
+    /// Its version.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server_version: String,
+}
+
+/// `vesper-package.json`: what a package holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageManifest {
+    /// Always `vesper-package`.
+    pub format: String,
+    /// Format version ([`PACKAGE_VERSION`]); a newer one is refused.
+    pub version: u32,
+    /// What it holds.
+    pub kind: PackageKind,
+    /// When it was made (RFC 3339 UTC).
+    pub created_at: String,
+    /// Where it came from.
+    pub source: PackageSource,
+    /// The playlist (a playlist package).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub playlist: Option<String>,
+    /// The playlist's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub playlist_name: Option<String>,
+    /// The documents.
+    pub documents: Vec<PackageDocument>,
+    /// The media files.
+    pub media: Vec<PackageMedia>,
+    /// Media assets without their file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<PackageMissing>,
+}
+
+/// `POST /api/v1/codex/packages`: make a package. `playlist` set: a playlist package (of the
+/// collection that holds it: `collection`, else this box's active collection); else the whole
+/// collection (admins).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePackage {
+    /// The collection (default: this box's active collection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub collection: Option<CollectionId>,
+    /// The playlist to package (a playlist, not a folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub playlist: Option<String>,
+}
+
+/// `201` to [`CreatePackage`]: the package, ready to download from
+/// `GET /api/v1/codex/packages/{id}/file` (kept an hour).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageInfo {
+    /// The package's ID (for the download).
+    pub id: String,
+    /// A file name for it (`….vespercollection` or `….vesperplaylist`).
+    pub file_name: String,
+    /// Bytes.
+    pub size: u64,
+    /// What it holds.
+    pub manifest: PackageManifest,
+}
+
+/// A document of an uploaded package compared with a collection of this Codex.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PackageComparison {
+    /// Not in the collection: added.
+    New,
+    /// In it with the same content: left alone.
+    Same,
+    /// In it with other content: kept, unless `replace` (then replaced; a presentation's or
+    /// playlist's current version stays in its history).
+    Differs,
+}
+
+/// One document of a [`PackagePreview`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackagePreviewItem {
+    /// Kind.
+    pub kind: DocumentKind,
+    /// ID.
+    pub id: String,
+    /// Name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Against the collection the preview compared with (`new` without one).
+    pub comparison: PackageComparison,
+}
+
+/// `POST /api/v1/codex/package-imports` (the file as the body; admins) and
+/// `GET …/package-imports/{id}?collection=`: the uploaded package, checked (every entry's
+/// SHA-256), and what an import would do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackagePreview {
+    /// The upload's ID (for the apply; kept an hour).
+    pub id: String,
+    /// Its manifest.
+    pub manifest: PackageManifest,
+    /// Media bytes in it.
+    pub media_bytes: u64,
+    /// A collection of this Codex with the package's source collection's ID (the same
+    /// collection, exported here or on a Codex it came from).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub same_collection: Option<CollectionId>,
+    /// The collection compared with (`?collection=`, else `sameCollection`, else none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub compared_with: Option<CollectionId>,
+    /// The documents shown to people (presentations, playlists, libraries, themes, media,
+    /// bins, groups and show documents), each compared.
+    pub items: Vec<PackagePreviewItem>,
+}
+
+/// `POST /api/v1/codex/package-imports/{id}/apply` (admins).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyPackage {
+    /// Into this collection (`None`: a new collection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub collection: Option<CollectionId>,
+    /// The new collection's name (default: the source's, or the playlist's; " (imported)"
+    /// added when it is taken).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    /// Documents it has with other content are replaced (default: kept).
+    #[serde(default)]
+    pub replace: bool,
+}
+
+/// A document an import left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageSkipped {
+    /// Kind.
+    pub kind: DocumentKind,
+    /// ID.
+    pub id: String,
+    /// Name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Why.
+    pub reason: String,
+}
+
+/// The answer to [`ApplyPackage`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageImported {
+    /// The collection imported into.
+    pub collection: CollectionId,
+    /// Whether it was made for the import.
+    pub created: bool,
+    /// Documents added.
+    pub added: u32,
+    /// Documents replaced.
+    pub replaced: u32,
+    /// Documents the collection had already with the same content.
+    pub same: u32,
+    /// Documents it had with other content, kept (no `replace`).
+    pub kept: u32,
+    /// Media files taken into the media library (or found there with the same bytes).
+    pub media: u32,
+    /// Documents left out, and why.
+    pub skipped: Vec<PackageSkipped>,
+    /// A library of the same name the presentations went into instead of the package's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged_libraries: Vec<String>,
+}
+
+/// Who may make a whole collection's package (Export ▸ Back Up Codex…, Codex Export File…) and
+/// who may import packages (`GET`, `PUT /api/v1/codex/package-settings`; reading: any paired
+/// client; changing: the site's admin). Each is the least site role: `operator` (operators and
+/// admins; the default) or `admin`. A site viewer may do neither; a playlist's package stays
+/// any paired client's. The encrypted Codex export (`.vcodex`) is the admin's whatever these
+/// say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageSettings {
+    /// Least role that may make a collection's package (back up a collection).
+    pub backup: crate::SiteRole,
+    /// Least role that may import a package (upload, preview, drop and apply it).
+    pub import: crate::SiteRole,
+}
+
+impl Default for PackageSettings {
+    fn default() -> Self {
+        PackageSettings {
+            backup: crate::SiteRole::Operator,
+            import: crate::SiteRole::Operator,
+        }
+    }
+}
+
+/// `PUT /api/v1/codex/package-settings` (admins): omitted fields are kept; `viewer` is refused
+/// (`400` with `field`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatePackageSettings {
+    /// Least role that may back up a collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub backup: Option<crate::SiteRole>,
+    /// Least role that may import a package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub import: Option<crate::SiteRole>,
+}

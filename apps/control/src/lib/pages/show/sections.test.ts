@@ -17,6 +17,7 @@ import {
   playlistSections,
   presentationKind,
   sectionMeta,
+  tempoLabel,
   slideContextKey,
   summaryMeta,
   slideMarks,
@@ -175,6 +176,9 @@ describe("documents", () => {
     expect(presentationKind({ ...doc, songInfo: undefined })).toBe("text");
     expect(sectionMeta(doc)).toBe("A. Writer, 2011 · CCLI 123");
     expect(sectionMeta({ ...doc, songInfo: undefined, canvasSize: { width: 1440, height: 1080 } })).toBe("1440×1080");
+    expect(sectionMeta({ ...doc, songInfo: { ...doc.songInfo, originalKey: "G", tempo: "72" } })).toBe("A. Writer, 2011 · CCLI 123 · Key of G · 72 BPM");
+    expect(tempoLabel(" Moderato ")).toBe("Tempo Moderato");
+    expect(tempoLabel("96.5")).toBe("96.5 BPM");
   });
 });
 

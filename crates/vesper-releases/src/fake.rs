@@ -28,6 +28,9 @@ struct State {
     generation: u64,
     rate_limited: Option<u64>,
     requests: Vec<Request>,
+    /// Releases per page at most (GitHub's `per_page`, capped).
+    page_size: Option<usize>,
+    base: String,
 }
 
 /// The fake GitHub.
@@ -56,7 +59,10 @@ impl FakeGitHub {
     pub fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let state = Arc::new(Mutex::new(State::default()));
+        let state = Arc::new(Mutex::new(State {
+            base: format!("http://{addr}"),
+            ..State::default()
+        }));
         let s2 = state.clone();
         std::thread::spawn(move || {
             for c in listener.incoming().flatten() {
@@ -165,6 +171,11 @@ impl FakeGitHub {
         lock(&self.state).rate_limited = reset;
     }
 
+    /// Lists at most `n` releases per page (with GitHub's `Link: rel="next"` to the next).
+    pub fn page_size(&self, n: usize) {
+        lock(&self.state).page_size = Some(n.max(1));
+    }
+
     /// The requests answered so far.
     pub fn requests(&self) -> Vec<Request> {
         lock(&self.state).requests.clone()
@@ -208,17 +219,41 @@ fn serve(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
                 br#"{"message":"API rate limit exceeded for 192.0.2.1."}"#.to_vec(),
             )
         } else if path.starts_with("/repos/") && path.contains("/releases") {
-            let etag = format!("\"gen-{}\"", s.generation);
+            let (route, query) = path.split_once('?').unwrap_or((&path, ""));
+            let param = |k: &str| {
+                query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')?.parse::<usize>().ok())
+            };
+            let per = param("per_page")
+                .unwrap_or(30)
+                .min(s.page_size.unwrap_or(100))
+                .max(1);
+            let page = param("page").unwrap_or(1).max(1);
+            let etag = format!("\"gen-{}-p{page}\"", s.generation);
             if inm.as_deref() == Some(etag.as_str()) {
                 (304, vec![("etag".into(), etag)], Vec::new())
             } else {
+                let from = ((page - 1) * per).min(s.releases.len());
+                let to = (from + per).min(s.releases.len());
+                let mut headers = vec![
+                    ("etag".into(), etag),
+                    ("content-type".into(), "application/json".into()),
+                ];
+                if to < s.releases.len() {
+                    headers.push((
+                        "link".into(),
+                        format!(
+                            "<{}{route}?per_page={per}&page={}>; rel=\"next\"",
+                            s.base,
+                            page + 1
+                        ),
+                    ));
+                }
                 (
                     200,
-                    vec![
-                        ("etag".into(), etag),
-                        ("content-type".into(), "application/json".into()),
-                    ],
-                    serde_json::to_vec(&s.releases).unwrap(),
+                    headers,
+                    serde_json::to_vec(&s.releases[from..to]).unwrap(),
                 )
             }
         } else if let Some(b) = s.files.get(&path) {

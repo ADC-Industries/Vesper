@@ -24,6 +24,8 @@
   import type { OpenDocument } from "$protocol";
   import PresenceBadge from "../../components/PresenceBadge.svelte";
   import { presence } from "../../state/presence.svelte";
+  import { editTarget } from "../../shell/editTargets.svelte";
+  import { showSlidesTarget } from "./slideActions";
 
   let { conn }: { conn: Connection } = $props();
 
@@ -186,9 +188,12 @@
     { value: "text", label: "Text view", icon: Type, iconOnly: true },
     { value: "list", label: "List view", icon: List, iconOnly: true },
   ];
+
+  // The Edit menu and its keys on the selected slide (Cut / Copy / Paste / Duplicate / Delete).
+  const slidesTarget = showSlidesTarget(() => sections);
 </script>
 
-<section class="slides" aria-label="Slides">
+<section class="slides" aria-label="Slides" {@attach editTarget(slidesTarget)}>
   <div class="tools">
     <h1 title={title}>{title}</h1>
     <span class="meta">{meta}</span>

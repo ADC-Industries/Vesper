@@ -14,7 +14,8 @@
   import EditInspector from "./EditInspector.svelte";
   import FormatBar from "./FormatBar.svelte";
   import TextField from "./TextField.svelte";
-  import { handleEditorKey } from "./keys";
+  import { editorTarget, handleEditorKey } from "./keys";
+  import { editTarget, type EditTarget } from "../../shell/editTargets.svelte";
   import ConflictDialog from "../../components/ConflictDialog.svelte";
   import Toasts from "../../shell/Toasts.svelte";
 
@@ -86,6 +87,12 @@
     void handleEditorKey(e, st, canvasRef);
   }
 
+  // Cut / Copy / Paste / Duplicate / Delete / Select All (Edit menu and keys) on the objects;
+  // the slide list has its own target for slides.
+  // svelte-ignore state_referenced_locally
+  const objects = editorTarget(st);
+  const edTarget: EditTarget = { ...objects, can: (c) => !locked && objects.can(c) };
+
   /** Opens a text object for typing in place (a new text box: its text selected). */
   export function editText(id: string, selectAll = false) {
     canvasRef?.editText(id, selectAll);
@@ -94,7 +101,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<div class="edit" style:grid-template-columns={`${left}px 1px minmax(320px, 1fr) 1px ${right}px`} data-edit-view>
+<div class="edit" style:grid-template-columns={`${left}px 1px minmax(320px, 1fr) 1px ${right}px`} data-edit-view {@attach editTarget(edTarget, { fallback: true })}>
   <div class="left"><EditSlides {conn} {st} /></div>
   <div class="vs"><Splitter dir="col" label="Resize the slide list" value={left} onchange={(v) => ((left = Math.max(140, Math.min(420, v))), save("left", left))} /></div>
   <main class="centre" inert={locked} class:locked>

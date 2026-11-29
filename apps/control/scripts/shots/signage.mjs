@@ -45,6 +45,12 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await p.getByTestId("signage-item").first().waitFor({ timeout: 5000 });
       await settle(300);
       await shot("site-signage-playlists");
+      // The Sunday playlist's video plays its sound: its switch is on.
+      await p.getByRole("button", { name: /Sunday morning/ }).click();
+      await settle(300);
+      const sound = p.getByTestId("signage-item-sound");
+      if ((await sound.count()) !== 1 || !(await sound.isChecked())) throw new Error("the video item's Play sound switch is not shown on");
+      await shot("site-signage-playlist-sound");
     });
     await step("site signage: feeds and settings", async () => {
       const f = page.getByTestId("signage-feeds");

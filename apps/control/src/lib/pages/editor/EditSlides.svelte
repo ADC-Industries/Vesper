@@ -20,6 +20,8 @@
   import type { MenuItem } from "../../shell/menu";
   import { TEMPLATE_KINDS, roleLabel, slideRoles, templateSlide, type TemplateKind } from "../../edit/themeTemplates";
   import { useLive } from "../../live";
+  import { editTarget, type EditTarget } from "../../shell/editTargets.svelte";
+  import { listClipboard, slideCopy } from "../../edit/listClipboard.svelte";
 
   let { conn, st }: { conn: Connection; st: EditState } = $props();
   const live = useLive();
@@ -171,6 +173,67 @@
     await del(id);
   }
 
+  // The Edit menu and its keys on the selected slide (after a click in this list).
+  let selRow = $derived(rows.find((r) => r.id === st.slideId) ?? null);
+  const slidesTarget: EditTarget = {
+    name: "slides",
+    can(cmd) {
+      if (!pres || fixed || st.conflict) return false;
+      switch (cmd) {
+        case "duplicate":
+          return !!selRow;
+        case "delete":
+          return !!selRow && rows.length > 1;
+        case "copy":
+          return !!selRow && !isTheme;
+        case "cut":
+          return !!selRow && !isTheme && rows.length > 1;
+        case "paste":
+          return !isTheme && listClipboard.clip?.kind === "slides" && sections.length > 0;
+        case "selectAll":
+          return false;
+      }
+    },
+    async run(cmd) {
+      const id = selRow?.id;
+      await st.finishText?.();
+      switch (cmd) {
+        case "duplicate":
+          if (id) await duplicate(id);
+          return;
+        case "delete":
+          if (id) await (isTheme ? delTemplate(id) : del(id));
+          return;
+        case "copy":
+        case "cut": {
+          const sl = sections.flatMap((x) => x.slides ?? []).find((x) => x.id === id);
+          if (!sl || !id) return;
+          listClipboard.clip = { kind: "slides", slides: [JSON.parse(JSON.stringify(sl)) as typeof sl] };
+          if (cmd === "cut") await del(id);
+          return;
+        }
+        case "paste":
+          return paste();
+      }
+    },
+  };
+
+  /** Pastes the copied slides after the selected one (else at the end). */
+  async function paste() {
+    const clip = listClipboard.clip;
+    if (!pres || clip?.kind !== "slides" || !clip.slides.length) return;
+    const sec = selRow?.section ?? sections[sections.length - 1];
+    if (!sec) return;
+    let after = selRow?.id ?? sec.slides?.[sec.slides.length - 1]?.id;
+    const ops: PresentationOp[] = [];
+    const copies = clip.slides.map((x) => slideCopy(x, uuid));
+    for (const slide of copies) {
+      ops.push({ type: "addSlide", section: sec.id, ...(after ? { after } : {}), slide });
+      after = slide.id;
+    }
+    if (await st.run(copies.length > 1 ? "Paste Slides" : "Paste Slide", ops)) st.selectSlide(copies[0]!.id);
+  }
+
   async function moveToSection(id: string, s: Section) {
     const slides = s.slides ?? [];
     const last = slides[slides.length - 1];
@@ -210,7 +273,7 @@
   }
 </script>
 
-<div class="slides" bind:clientWidth={width}>
+<div class="slides" bind:clientWidth={width} {@attach editTarget(slidesTarget)}>
   <header>
     <span class="pname" title={pres?.name}>{isProp ? `${session.open?.stageLayout ? "Stage Layout" : session.open?.theme ? "Theme" : "Prop"}: ${pres?.name ?? ""}` : (pres?.name ?? "")}</span>
     {#if isTheme}

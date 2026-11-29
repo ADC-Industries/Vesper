@@ -1008,7 +1008,7 @@ class Session {
   async duplicateItem(it: PlaylistItemDetail) {
     const pl = this.playlist;
     if (!pl) return;
-    const item: PlaylistItem = { id: uuid(), kind: it.kind, enabled: it.enabled };
+    const item: PlaylistItem = { id: uuid(), kind: it.kind, enabled: it.enabled, ...(it.name ? { name: it.name } : {}) };
     await this.edit("Duplicate", (e) => e.editPlaylist(pl.id, "Duplicate", [{ type: "addItem", after: it.id, item }]));
   }
 

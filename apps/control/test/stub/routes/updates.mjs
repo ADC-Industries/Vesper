@@ -9,8 +9,9 @@
 // `vesper-package product=… version=… platform=…`.
 //
 // Releases from GitHub: the server's check (on, stable, checked 42 minutes ago; one package came
-// from it) and the catalogue "Add app" offers (Vesper, Vesper Oriel, the bundled IDN Node),
-// filtered per machine as the server does (platform, role, what it has).
+// from it) and the catalogue "Add app" offers (Vesper, Vesper Oriel), filtered per machine as the
+// server does (platform, role, what it has). The channel still has a package of the retired IDN
+// Node (listed, never offered).
 //
 // Stub control (not part of the API): `POST /api/v1/__stub/updates` with
 //   {"reset": true}   everything as at start
@@ -47,7 +48,6 @@ const health = (cpu, memFree, mem, diskFree, disk, gpus) => ({
 
 const CATALOGUE = [
   { product: "vesper", name: "Vesper", stable: "0.2.0", beta: "0.3.0-beta1", platforms: ["linux-x86_64", "windows-x86_64"], sources: ["channel", "github"] },
-  { product: "vesper-idn-node", name: "IDN Node (bundled)", stable: "0.3.8-beta18", platforms: ["linux-x86_64"], sources: ["github"] },
   { product: "vesper-oriel", name: "Vesper Oriel", stable: "0.2.0", platforms: ["linux-x86_64", "linux-x86_64-appimage", "windows-x86_64"], sources: ["github"] },
 ];
 
@@ -72,12 +72,13 @@ function initial() {
       lastCheck: at(42),
       lastSuccess: at(42),
       nextCheck: new Date(NOW + 318 * 60_000).toISOString(),
-      added: ["vesper 0.2.0 for linux-x86_64", "vesper-idn-node 0.3.8 for linux-x86_64"],
+      added: ["vesper 0.2.0 for linux-x86_64", "vesper-oriel 0.2.0 for linux-x86_64"],
       checking: false,
     },
     packages: [
       { ...pkg("7c1e93a0b24d5f61", "vesper", "0.2.0", "linux-x86_64", 48_211_456, 90), source: "github" },
       pkg("2f0d6e8b9a137c45", "vesper", "0.1.0", "linux-x86_64", 47_002_112, 30 * 1440),
+      { ...pkg("5e2b7d904c18a3f6", "vesper-idn-node", "0.3.8~beta23", "linux-x86_64", 21_430_272, 21 * 1440), fileName: "vesper-idn-node_0.3.8~beta23-1_amd64.deb" },
       pkg("b83a45c1d09e2f76", "vesper", "0.2.0", "windows-x86_64", 61_884_416, 88),
     ],
     launchers: [

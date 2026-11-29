@@ -5,7 +5,8 @@
   // (with Control surfaces: Remote API compatibility), Recording & streaming (the server's
   // recording and stream targets),
   // Media (media preparation), CCLI (the licence number, the copyright line, the SongSelect
-  // Downloads watcher), Reports (CCLI usage),
+  // Downloads watcher), Backup & import (who may back up the Codex and import Codex export
+  // files), Reports (CCLI usage),
   // Keyboard (the shortcut table, read-only), Bible (once the server has scripture, G11) and
   // About. The section is `shell.settingsSection`.
   import { onMount } from "svelte";
@@ -29,6 +30,7 @@
   import TranslationSettings from "./TranslationSettings.svelte";
   import CcliReport from "../reports/CcliReport.svelte";
   import CcliSettings from "./CcliSettings.svelte";
+  import PackageRules from "./PackageRules.svelte";
   // Settings ▸ Bible loads with the Bible page's chunk.
   const bibleSettings = () => import("../bible/BibleSettings.svelte");
   import { formatWhen } from "../site/logic";
@@ -42,6 +44,7 @@
     { id: "Streaming", label: "Recording & streaming" },
     { id: "Media", label: "Media" },
     { id: "Ccli", label: "CCLI" },
+    { id: "Packages", label: "Backup & import" },
     { id: "Reports", label: "Reports" },
     { id: "Keyboard", label: "Keyboard" },
     { id: "Bible", label: "Bible" },
@@ -171,6 +174,9 @@
       {:else if section === "Ccli"}
         <h1>CCLI</h1>
         <CcliSettings />
+      {:else if section === "Packages"}
+        <h1>Backup & import</h1>
+        <PackageRules />
       {:else if section === "Reports"}
         <h1>Reports</h1>
         <CcliReport />

@@ -266,6 +266,7 @@ async fn playlist(
                     .clone()
                     .filter(|n| !n.is_empty())
                     .unwrap_or(fallback),
+                name: it.name.clone(),
                 enabled: it.enabled,
                 kind: it.kind.clone(),
                 presentation,

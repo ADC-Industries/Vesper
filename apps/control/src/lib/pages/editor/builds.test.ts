@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Build, Slide } from "$protocol";
-import { buildSteps, effectOf, hiddenAt, moveBuild, newBuild, stepCount, withEffect } from "./builds";
+import { buildLabel, buildSteps, effectOf, hiddenAt, moveBuild, newBuild, paragraphBuilds, paragraphCount, stepCount, withEffect } from "./builds";
 
 const el = (id: string) => ({ id });
 const slide = (builds: Build[]): Pick<Slide, "builds" | "elements"> => ({ elements: ["a", "b", "c", "d"].map(el), builds });
@@ -22,6 +22,24 @@ describe("object builds", () => {
       [3, 1, 1.75, 2],
     ]);
     expect(stepCount(s)).toBe(1);
+  });
+
+  it("builds a text's paragraphs one by one", () => {
+    const text = { id: "t", kind: { type: "text" as const, text: { paragraphs: [{}, {}, {}] } } };
+    expect(paragraphCount(text)).toBe(3);
+    expect(paragraphCount({ kind: { type: "shape" as const } })).toBe(0);
+    const builds: Build[] = [...paragraphBuilds("t", 3), { element: "t", paragraph: 5 }, { element: "a", paragraph: 0 }];
+    const s = { elements: [text, el("a")], builds } as Pick<Slide, "builds" | "elements">;
+    // One step per paragraph; a paragraph the text lacks, or a paragraph of a shape, is skipped.
+    expect(buildSteps(s).map((t) => [t.index, t.step])).toEqual([
+      [0, 1],
+      [1, 2],
+      [2, 3],
+    ]);
+    expect(stepCount(s)).toBe(3);
+    // The element itself stays shown in the step preview.
+    expect(hiddenAt(s, 0)).toEqual([]);
+    expect(buildLabel(builds[1]!, "Lyrics")).toBe("Lyrics ¶2 in");
   });
 
   it("hides what has not built in, and what has built out", () => {

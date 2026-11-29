@@ -3,7 +3,8 @@
 // screens (two follow the "Lobby" channel, one shows a camera), "Side Screen Node" (fp-side) is
 // offline with its last-known screen, and "Chapel Box" (fp-chapel, a Vesper box) has its Node's
 // display service on too: a conflict. "Stage Wall Node" (fp-stagewall) drives four screens
-// that make the 2 × 2 "Stage wall" following the "Main" channel, in step. Two channels. Names and
+// that make the 2 × 2 "Stage wall" following the "Main" channel, in step. "Foyer Display"
+// (fp-foyer) runs Vesper Mosaic Display (a display mode per screen). Two channels. Names and
 // sources are made up.
 //
 // Stub control (not part of the API): `POST /api/v1/__stub/mosaic {"reset": true}`;
@@ -109,9 +110,37 @@ function initial() {
         problem: "offline in the site",
         screens: [scr(1, "", { kind: "source", source: "BOOTH-PC (Cam 1 Wide)" }, "", "offline", { problem: "offline in the site", width: undefined, height: undefined })],
       },
+      {
+        // A Vesper Mosaic Display box (D3): found through its Launcher, a display mode per screen.
+        machine: "fp-foyer",
+        name: "Foyer Display",
+        health: "online",
+        service: "",
+        address: "192.0.2.65",
+        addressFrom: "site",
+        kind: "vesperMosaicDisplay",
+        version: "0.1.0",
+        launcherMachine: "machine-foyer",
+        // A 0.2.0 box keeps no media: not sent the logo (a note, R9 X2-2).
+        logoState: "notKept",
+        // Its service still runs with an ID of its own (R10 X1-1): driven by its fingerprint.
+        note: "Its Launcher reports it as machine machine-foyer, but the box says it is machine 0b6c1e52-example: it is driven as this box alone, and its screens won't follow it if it joins the site again. Restart its service (vesper-mosaic-display) so it takes its Launcher's machine ID.",
+        added: false,
+        vesper: false,
+        reachable: true,
+        screens: [
+          scr(1, "Example Monitor", { kind: "channel", channel: "ch-lobby" }, "STREAM-PC (Program)", "showing", {
+            connected: true,
+            modes: [MODE_1080, { width: 1920, height: 1080, refreshMhz: 50000 }, { width: 1280, height: 720, refreshMhz: 60000 }],
+            currentMode: MODE_1080,
+          }),
+        ],
+      },
     ],
   };
 }
+
+const MODE_1080 = { width: 1920, height: 1080, refreshMhz: 60000 };
 
 function thumb(source, w) {
   const hue = HUE[source] ?? 200;
@@ -213,7 +242,7 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
       }
       if (m === "DELETE") {
         st.logo = undefined;
-        for (const b of st.boxes) delete b.logoState;
+        for (const b of st.boxes) if (b.logoState !== "notKept") delete b.logoState;
         changed();
         res.writeHead(204).end();
         return true;
@@ -221,7 +250,7 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
       req.on("data", () => {});
       req.on("end", () => {
         st.logo = { hash: `h${Date.now()}`, width: 800, height: 400 };
-        for (const b of st.boxes) if (b.reachable && !b.vesper) b.logoState = "sending";
+        for (const b of st.boxes) if (b.reachable && !b.vesper && b.logoState !== "notKept") b.logoState = "sending";
         changed();
         json(res, 200, st);
       });
@@ -348,6 +377,13 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
           s.status = s.showing ? "showing" : "idle";
           delete s.problem;
         } else if (what === "settings") s.settings = { ...settings(), ...b };
+        else if (what === "mode") {
+          if (box.kind !== "vesperMosaicDisplay") return apiError(res, 409, "conflict", "display modes are set on Vesper Mosaic Display boxes");
+          if (b.mode) s.mode = b.mode;
+          else delete s.mode;
+          s.currentMode = b.mode ?? s.modes?.[0];
+          if (s.currentMode) [s.width, s.height] = [s.currentMode.width, s.currentMode.height];
+        }
         else if (what === "test-pattern") s.testPattern = !!b.on;
         changed();
         if (what === "identify" || what === "test-pattern") res.writeHead(204).end();

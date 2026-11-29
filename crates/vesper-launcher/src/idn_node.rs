@@ -1,13 +1,16 @@
 //! The bundled IDN Node is Vesper's to update (owner decision (a), 2026-11-26; IDN Beta14's
-//! "updates managed by another product", `docs/LAUNCHER-PLAN.md`):
+//! "updates managed by another product", `docs/LAUNCHER-PLAN.md`). Since 0.2.0 Vesper bundles
+//! no IDN Node (the server hosts the machine's Node) and no longer updates the package: what
+//! follows keeps a Node an earlier release installed on a display box in Vesper's hands (out
+//! of the Site Manager's updates, the box's service on it) until the box is migrated.
 //!
 //! - **The marker.** `idn-updates-managed-by` beside the bundled `idn-node`, its first line
 //!   `Vesper`: the Node reports `<update managed_by="Vesper" managed_by_source="package"/>` and
 //!   the site's Site Manager sends that machine no IDN Media updates. Vesper's update channel
-//!   does (H04-2 / R3-2): on Linux `vesper-idn-node` is one of the Launcher's products (a
-//!   package of programs, `launcher.d/vesper-idn-node.json`, shipped by `vesper-launcher`), so a
-//!   newer package uploaded to Site ▸ Updates is installed like the server's; on Windows the
-//!   Node is part of the Launcher's installer, updated with the Launcher. The `vesper-idn-node`
+//!   did until 0.2.0 (H04-2 / R3-2): on Linux `vesper-idn-node` was one of the Launcher's
+//!   products (a package of programs, `launcher.d/vesper-idn-node.json`, shipped by
+//!   `vesper-launcher` before 0.2.0 and kept by dpkg as an obsolete conffile on upgrade); on
+//!   Windows the Node was part of the Launcher's installer. The `vesper-idn-node`
 //!   package ships the marker (Windows: the Launcher's installer); the Launcher puts it back
 //!   when it is missing, names another product or can't be read as text ([`ensure_marker`]).
 //! - **The guard.** When the Launcher installed the system's IDN Node service (the display box

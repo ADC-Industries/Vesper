@@ -616,11 +616,13 @@ impl Renderer {
         &self.text.fonts.fallback_family
     }
 
-    /// Replaces the font substitution table (re-renders cached slides).
+    /// Replaces the font substitution table (re-renders cached slides, and measures scrolling
+    /// strips again: their length depends on the font).
     pub fn set_font_substitutions(&mut self, table: FontSubstitutionTable) {
         self.text.fonts.set_substitutions(table);
         self.live.slides.clear();
         self.scratch.slides.clear();
+        self.strips.clear();
     }
 
     /// The image decoder (shared by live and [`Renderer::render_layers`] rendering): set its
@@ -821,6 +823,18 @@ impl Renderer {
         layers: &[LayerContent<'_>],
     ) -> anyhow::Result<u64> {
         self.submit_with(screen, layers, false)
+    }
+
+    /// [`Renderer::submit`] for off-screen work (exports): the scratch caches and thumbnail
+    /// decode priority, as [`Renderer::render_layers`] uses, but without waiting for the
+    /// readback. Collect the frame with [`Renderer::poll`], so a large frame's GPU work and
+    /// readback never hold up the calling thread (the render thread's live screens).
+    pub fn submit_offscreen(
+        &mut self,
+        screen: &mut ScreenTarget,
+        layers: &[LayerContent<'_>],
+    ) -> anyhow::Result<u64> {
+        self.submit_with(screen, layers, true)
     }
 
     /// [`Renderer::submit`] with the live caches (`scratch == false`, live decode priority)
@@ -1411,6 +1425,9 @@ fn scroll_strip(
             .unwrap_or_default()
             .hash(&mut hh);
         el.opacity.to_bits().hash(&mut hh);
+        for o in &tb.paragraph_opacity {
+            o.to_bits().hash(&mut hh);
+        }
         el.scroll.direction.hash(&mut hh);
         s.to_bits().hash(&mut hh);
         hh.finish()
@@ -1678,6 +1695,17 @@ fn slide_key(
 ) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     serde_json::to_vec(slide).unwrap_or_default().hash(&mut h);
+    // Per-paragraph build opacities are drawn but never serialized.
+    for e in &slide.elements {
+        if let Some(t) = e.text_box()
+            && !t.paragraph_opacity.is_empty()
+        {
+            e.id.0.hash(&mut h);
+            for o in &t.paragraph_opacity {
+                o.to_bits().hash(&mut h);
+            }
+        }
+    }
     canvas.width.to_bits().hash(&mut h);
     canvas.height.to_bits().hash(&mut h);
     target.hash(&mut h);

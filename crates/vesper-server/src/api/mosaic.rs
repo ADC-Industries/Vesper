@@ -9,6 +9,7 @@
 //! | `DELETE /mosaic/boxes/{machine}` | (admins) forget what is kept for it → `204` |
 //! | `PUT  /mosaic/boxes/{machine}/screens/{n}/feed` | `MosaicFeed` (operators) → `MosaicState`; `503` kept but the box didn't take it |
 //! | `PUT  /mosaic/boxes/{machine}/screens/{n}/settings` | `MosaicScreenSettings` (admins) → `MosaicState` |
+//! | `PUT  /mosaic/boxes/{machine}/screens/{n}/mode` | `PutMosaicMode` (admins): a Vesper Mosaic Display screen's display mode → `MosaicState`; `409` a display-service box, `400` a mode its display doesn't offer |
 //! | `POST /mosaic/boxes/{machine}/screens/{n}/identify`, `…/test-pattern` | `MosaicIdentify`, `MosaicTestPattern` (operators) → `204` |
 //! | `GET  /mosaic/boxes/{machine}/screens/{n}/thumbnail?w=480` | JPEG of what it shows; `404` nothing |
 //! | `POST /mosaic/identify`, `/mosaic/test-pattern` | every screen of every box (operators) → `204`; `503` names the boxes that didn't |
@@ -26,7 +27,7 @@ use crate::site::Actor;
 use idn_site_manager::users::Role;
 use protocol::{
     MosaicFeed, MosaicIdentify, MosaicScreenSettings, MosaicState, MosaicTestPattern, PutMosaicBox,
-    PutMosaicChannel, PutMosaicService, PutMosaicWall,
+    PutMosaicChannel, PutMosaicMode, PutMosaicService, PutMosaicWall,
 };
 use serde_json::{Value, json};
 
@@ -42,6 +43,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/mosaic/boxes/{machine}/screens/{n}/feed",
             axum::routing::put(put_feed),
+        )
+        .route(
+            "/mosaic/boxes/{machine}/screens/{n}/mode",
+            axum::routing::put(put_mode),
         )
         .route(
             "/mosaic/boxes/{machine}/screens/{n}/settings",
@@ -303,6 +308,29 @@ async fn put_feed(
         "mosaic.feed",
         detail,
         move |sh| sh.mosaic.set_feed(&sh.site, &machine, n, feed),
+    )
+    .await?;
+    ok(app.shared.mosaic.state())
+}
+
+async fn put_mode(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    Path((machine, n)): Path<(String, String)>,
+    body: Bytes,
+) -> ApiResult<MosaicState> {
+    let n = screen_no(&n)?;
+    let m: PutMosaicMode = parse_body(&body)?;
+    let detail = json!({"machine": machine, "screen": n, "mode": m.mode});
+    change(
+        &app,
+        &access,
+        peer,
+        Role::Admin,
+        "mosaic.mode",
+        detail,
+        move |sh| sh.mosaic.set_mode(&sh.site, &machine, n, m.mode),
     )
     .await?;
     ok(app.shared.mosaic.state())

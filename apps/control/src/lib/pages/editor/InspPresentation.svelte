@@ -11,6 +11,7 @@
   import { KEYS, playedKey } from "../../edit/chords";
   import { languageChoices, languageCode } from "../../edit/language";
   import { shell } from "../../state/shell.svelte";
+  import { versionHistory } from "../../state/packages.svelte";
   import TransitionGrid from "./TransitionGrid.svelte";
   import ColorIn from "./ColorIn.svelte";
   import Num from "./Num.svelte";
@@ -56,7 +57,7 @@
   }
 
   function song(field: keyof SongInfo, v: string | number | boolean | null) {
-    void st.run(field === "originalKey" ? "Song Key" : "Copyright", [songInfoOp(pres, field, v)]);
+    void st.run(field === "originalKey" ? "Song Key" : field === "tempo" ? "Song Tempo" : "Copyright", [songInfoOp(pres, field, v)]);
   }
 
   // The presentation's own language: a common one, or "Other…" for any BCP 47 code.
@@ -184,6 +185,17 @@
       {#if info.originalKey && !KEYS.includes(info.originalKey)}<option value={info.originalKey}>{info.originalKey}</option>{/if}
       {#each KEYS as k (k)}<option value={k}>{k}</option>{/each}
     </select>
+    <label for="song-tempo">Tempo</label>
+    <input
+      id="song-tempo"
+      type="text"
+      value={info.tempo ?? ""}
+      placeholder="BPM"
+      maxlength="20"
+      onchange={(e) => song("tempo", e.currentTarget.value.trim() || null)}
+      onkeydown={(e) => e.stopPropagation()}
+      data-field="song-tempo"
+    />
     <span class="lab">Plays in</span>
     <div class="line transpose">
       <button class="step" aria-label="Transpose down a semitone" title="Down a semitone" onclick={() => setTranspose(transpose - 1)} data-testid="transpose-down">−</button>
@@ -236,6 +248,14 @@
   </div>
   {#if pickingArt}<div class="pop-anchor"><MediaPicker {conn} align="right" onpick={pickArtwork} onclose={() => (pickingArt = false)} /></div>{/if}
   <p class="note">Song Artwork objects (Insert ▸ Live text) show this image on the screens.</p>
+</section>
+
+<section class="sec" data-testid="version-history">
+  <h4>History</h4>
+  <div class="line">
+    <Button size="sm" onclick={() => void versionHistory.open("presentation", pres.id, pres.name ?? "")} data-testid="open-version-history">Version History…</Button>
+  </div>
+  <p class="note">Earlier versions kept on the Codex; restore one as a new change.</p>
 </section>
 
 <style>

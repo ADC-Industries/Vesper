@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { MosaicBox, MosaicChannel, MosaicScreen, MosaicState, MosaicWall } from "$protocol";
 import {
+  boxProduct,
+  modeChoices,
+  modeLabel,
+  modeValue,
+  parseMode,
   addressNote,
   boxLogoNote,
   logoNote,
@@ -53,6 +58,7 @@ const box = (name: string, extra: Partial<MosaicBox> = {}): MosaicBox => ({
   vesper: false,
   reachable: true,
   screens: [screen(1), screen(2)],
+  kind: "idnDisplayService",
   ...extra,
 });
 const main: MosaicChannel = { id: "c1", name: "Main", source: "BOOTH (Program)", screens: 1 };
@@ -272,6 +278,68 @@ describe("Site ▸ Displays: the wall designer", () => {
     const st: MosaicState = { managed: true, channels: [], boxes: [box("A", { logoState: "onBox" }), box("B", { logoState: "sending" }), box("C", { vesper: true })], logo: { hash: "h", width: 800, height: 400 } };
     expect(logoNote(st)).toBe("800 × 400 · on 1 of 2 display boxes (1 sending)");
     expect(boxLogoNote({ logoState: "failed" })).toBe("Failed");
+    // R9 X2-2: a box that can't keep a logo is a note, not a failure.
+    expect(boxLogoNote({ logoState: "notKept" })).toBe("This box's version doesn't keep a logo yet");
+    expect(logoNote({ ...st, boxes: [...st.boxes, box("D", { logoState: "notKept" })] })).toBe("800 × 400 · on 1 of 3 display boxes (1 sending, 1 can't keep one yet)");
     expect(logoNote({ ...st, logo: undefined })).toContain("No logo");
+  });
+});
+
+import { idnNodeNote } from "./mosaic";
+
+describe("idnNodeNote", () => {
+  it("says where this server's IDN Node runs", () => {
+    expect(idnNodeNote(undefined)).toBeNull();
+    expect(idnNodeNote({ mode: "hosted", siteState: "enrolled", clockLocked: true })).toEqual({
+      text: "This server's IDN Node runs inside Vesper · site: enrolled · site clock locked",
+      problem: false,
+    });
+    expect(idnNodeNote({ mode: "hosted", siteState: "none" })?.text).toBe("This server's IDN Node runs inside Vesper · site: not joined");
+    expect(idnNodeNote({ mode: "hosted", siteState: "code_needed", clockLocked: false })?.text).toContain("site: code needed · site clock not locked");
+    expect(idnNodeNote({ mode: "client" })).toEqual({ text: "This server uses the IDN Node already running on this machine", problem: false });
+  });
+
+  it("gives the reason when there is none", () => {
+    const n = idnNodeNote({ mode: "unavailable", reason: "hosting the IDN Node is off on this machine (client only) and no IDN Node runs here", clientOnly: true });
+    expect(n?.problem).toBe(true);
+    expect(n?.text).toBe(
+      "This server has no IDN Node (hosting the IDN Node is off on this machine (client only) and no IDN Node runs here): each screen gets the channel's source itself",
+    );
+    expect(idnNodeNote({ mode: "unavailable" })?.text).toBe("This server has no IDN Node: each screen gets the channel's source itself");
+  });
+
+  it("shows why the server stopped opening the approval window for it (R10 X1-3)", () => {
+    const n = idnNodeNote({ mode: "hosted", siteState: "none", admissionProblem: "it didn't ask to join this site in 3 approval windows" });
+    expect(n).toEqual({ text: "This server's IDN Node runs inside Vesper · site: not joined · it didn't ask to join this site in 3 approval windows", problem: true });
+    expect(idnNodeNote({ mode: "client", admissionProblem: "why" })).toEqual({ text: "This server uses the IDN Node already running on this machine · why", problem: true });
+  });
+});
+
+describe("Vesper Mosaic Display boxes (D3)", () => {
+  const hd = { width: 1920, height: 1080, refreshMhz: 60000 };
+  const pal = { width: 1920, height: 1080, refreshMhz: 50000 };
+  const ntsc = { width: 1920, height: 1080, refreshMhz: 59940 };
+
+  it("names the program a box runs", () => {
+    expect(boxProduct(box("Foyer", { kind: "vesperMosaicDisplay", version: "0.1.0" }))).toBe("Vesper Mosaic Display 0.1.0");
+    expect(boxProduct(box("Foyer", { kind: "vesperMosaicDisplay" }))).toBe("Vesper Mosaic Display");
+    expect(boxProduct(box("Lobby"))).toBe("IDN display service (to be migrated)");
+  });
+
+  it("says where a Launcher-found box's address came from", () => {
+    expect(addressNote(box("Foyer", { addressFrom: "launcher", address: "192.0.2.65" }))).toBe("Address where its Vesper Launcher reports from");
+  });
+
+  it("offers a screen's modes, preferred first, and reads them back", () => {
+    expect(modeLabel(hd)).toBe("1920×1080 · 60 Hz");
+    expect(modeLabel(ntsc)).toBe("1920×1080 · 59.94 Hz");
+    const c = modeChoices(screen(1, { modes: [hd, pal] }));
+    expect(c.map((o) => o.label)).toEqual(["The display's preferred mode", "1920×1080 · 60 Hz", "1920×1080 · 50 Hz"]);
+    // The mode set stays offered when the display no longer lists it.
+    expect(modeChoices(screen(1, { modes: [hd], mode: ntsc })).map((o) => o.value)).toEqual(["", modeValue(hd), modeValue(ntsc)]);
+    for (const m of [hd, pal, ntsc]) expect(parseMode(modeValue(m))).toEqual(m);
+    expect(modeValue(null)).toBe("");
+    expect(parseMode("")).toBeNull();
+    expect(parseMode("junk")).toBeNull();
   });
 });

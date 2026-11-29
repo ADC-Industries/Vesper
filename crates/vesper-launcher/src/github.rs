@@ -170,14 +170,16 @@ pub fn template(product: &str, platform: &str) -> Option<ProductConfig> {
             },
             "http://127.0.0.1:5555/api/v1/server",
         ),
-        // Programs, not services: up while dpkg has them.
-        "vesper-idn-node" if linux => (
-            InstallKind::Deb {
-                units: vec!["idn-node.service".into()],
-            },
-            "",
-        ),
+        // (No `vesper-idn-node`: retired in 0.2.0, never added to a machine any more.)
         "vesper-oriel" if linux => (InstallKind::Deb { units: Vec::new() }, ""),
+        // Installed by the display box role (not offered to add: [`offered`]); no Windows
+        // package yet (Windows display boxes come in a later release).
+        crate::mosaic_display::PRODUCT_ID if linux => (
+            InstallKind::Deb {
+                units: vec![crate::mosaic_display::UNIT.into()],
+            },
+            crate::mosaic_display::HEALTH_URL,
+        ),
         _ => return None,
     };
     Some(ProductConfig {
@@ -193,9 +195,10 @@ pub fn template(product: &str, platform: &str) -> Option<ProductConfig> {
 /// Of a catalogue, what can be added to a machine on `platform` with `roles` that has the
 /// products `have` installed: a product it has no package for, that it already has, the
 /// Launcher itself and its tray (they come with the Launcher), the Vesper server on a display
-/// box (a display box runs no Vesper server), and what the Launcher can't install there
-/// ([`template`]: Oriel on Windows, a program with no health check whose installed version
-/// the Launcher can't read yet) are left out.
+/// box (a display box runs no Vesper server), Vesper Mosaic Display (the display box role
+/// installs it, and enables it only on a display box), and what the Launcher can't install
+/// there ([`template`]: Oriel on Windows, a program with no health check whose installed
+/// version the Launcher can't read yet) are left out.
 pub fn offered(
     cat: &[CatalogueProduct],
     platform: &str,
@@ -207,6 +210,7 @@ pub fn offered(
         .filter(|c| !have.contains(&c.product))
         .filter(|c| template(&c.product, platform).is_some())
         .filter(|c| !(c.product == protocol::PRODUCT_ID && roles.iter().any(|r| r == "display")))
+        .filter(|c| c.product != crate::mosaic_display::PRODUCT_ID)
         .cloned()
         .collect()
 }
@@ -391,7 +395,7 @@ pub(crate) fn prepare_add(l: &Launcher, product: &str) -> Result<bool, LauncherE
         }
         return Ok(false);
     }
-    let t = template(product, l.platform()).ok_or_else(|| {
+    let mut t = template(product, l.platform()).ok_or_else(|| {
         LauncherError::Invalid(format!(
             "{} can't be added to this machine ({})",
             github::product_name(product),
@@ -402,6 +406,14 @@ pub(crate) fn prepare_add(l: &Launcher, product: &str) -> Result<bool, LauncherE
         return Err(LauncherError::Invalid(
             "a display box runs no Vesper server: change its role first".into(),
         ));
+    }
+    if product == crate::mosaic_display::PRODUCT_ID {
+        // Where the box's loopback API is configured (the default is the template's).
+        t.health_url = format!(
+            "http://{}{}box",
+            l.config().system.mosaic_display_addr,
+            protocol::mosaic_box::API_BASE
+        );
     }
     l.add_product(t)?;
     Ok(true)
@@ -433,16 +445,19 @@ mod tests {
                 "vesper-oriel",
                 &["linux-x86_64", "linux-x86_64-appimage", "windows-x86_64"],
             ),
+            entry("vesper-mosaic-display", &["linux-x86_64"]),
         ];
         let ids = |v: Vec<CatalogueProduct>| -> Vec<String> {
             v.into_iter().map(|c| c.product).collect()
         };
         let none: Vec<String> = Vec::new();
+        // The retired IDN Node isn't offered, even by a catalogue that still lists it; Vesper
+        // Mosaic Display comes with the display box role, not "Add app".
         assert_eq!(
             ids(offered(&cat, "linux-x86_64", &none, &none)),
-            ["vesper", "vesper-idn-node", "vesper-oriel"]
+            ["vesper", "vesper-oriel"]
         );
-        // Windows: the server only (the Node comes with the Launcher, Oriel installs per user).
+        // Windows: the server only (Oriel installs per user).
         assert_eq!(
             ids(offered(&cat, "windows-x86_64", &none, &none)),
             ["vesper"]
@@ -470,5 +485,24 @@ mod tests {
         );
         assert!(template("vesper-oriel", "windows-x86_64").is_none());
         assert!(template("vesper-launcher", "linux-x86_64").is_none());
+        assert!(template("vesper-idn-node", "linux-x86_64").is_none());
+        // The display box program, as its package's launcher.d file says.
+        let p = template("vesper-mosaic-display", "linux-x86_64").unwrap();
+        assert_eq!(p.name, "Vesper Mosaic Display");
+        assert!(
+            matches!(&p.install, InstallKind::Deb { units } if units == &["vesper-mosaic-display.service"])
+        );
+        assert_eq!(p.health_url, "http://127.0.0.1:5558/api/v1/box");
+        let file: ProductConfig = serde_json::from_str(include_str!(
+            "../../../packaging/linux/launcher.d/vesper-mosaic-display.json"
+        ))
+        .unwrap();
+        assert_eq!(file.product, p.product);
+        assert_eq!(file.name, p.name);
+        assert_eq!(file.health_url, p.health_url);
+        assert!(
+            matches!(&file.install, InstallKind::Deb { units } if units == &["vesper-mosaic-display.service"])
+        );
+        assert!(template("vesper-mosaic-display", "windows-x86_64").is_none());
     }
 }

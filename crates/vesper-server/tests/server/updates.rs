@@ -707,11 +707,11 @@ async fn a_launcher_joins_the_site_and_reports_only_as_its_own_machine() {
     server.shutdown().await.unwrap();
 }
 
-/// Round 3: a display box's Launcher gets an IDN join code from the site's server with its own
-/// Launcher key (for `idn-node join CODE`), so nobody types a second code. Only for its own
+/// Round 3: a display box's Launcher gets a join code from the site's server with its own
+/// Launcher key (for `vesper-mosaic-display join CODE`), so nobody types a second code. Only for its own
 /// machine; nobody else's key gets one here. Asking again takes the machine's waiting code back.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_launcher_gets_an_idn_join_code_for_its_own_machine_only() {
+async fn a_launcher_gets_a_join_code_for_its_own_machine_only() {
     let fx = fixture("updates-launcher-idn-join");
     let server = start_with_site(&fx, true, vesper_server::site::SiteConfig::loopback()).await;
     let addr = server.addr;
@@ -734,7 +734,7 @@ async fn a_launcher_gets_an_idn_join_code_for_its_own_machine_only() {
 
     // Lobby Box's Launcher asks for its machine: a six-digit code, waiting at the site.
     let (a2, machine) = (a.clone(), a.machine_id().to_string());
-    let code = tokio::task::spawn_blocking(move || a2.channel().unwrap().idn_join_code(&machine))
+    let code = tokio::task::spawn_blocking(move || a2.channel().unwrap().join_code(&machine))
         .await
         .unwrap()
         .unwrap();
@@ -747,7 +747,7 @@ async fn a_launcher_gets_an_idn_join_code_for_its_own_machine_only() {
     );
     // Asking again replaces it: still one waiting for the machine.
     let (a2, machine) = (a.clone(), a.machine_id().to_string());
-    let again = tokio::task::spawn_blocking(move || a2.channel().unwrap().idn_join_code(&machine))
+    let again = tokio::task::spawn_blocking(move || a2.channel().unwrap().join_code(&machine))
         .await
         .unwrap()
         .unwrap();
@@ -760,17 +760,37 @@ async fn a_launcher_gets_an_idn_join_code_for_its_own_machine_only() {
     // Chapel Box's key can't ask for Lobby Box; no key (the server machine) or a client's key
     // gets none either.
     let bearer_b = format!("Bearer {}", b.site().unwrap().token);
-    let path = format!("/api/v1/updates/launchers/{}/idn-join", a.machine_id());
+    for name in ["join-code", "idn-join"] {
+        let path = format!("/api/v1/updates/launchers/{}/{name}", a.machine_id());
+        let r = http(
+            addr,
+            "POST",
+            &path,
+            &[("Authorization", bearer_b.as_str())],
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
+        let r = http(addr, "POST", &path, &[], Some(json!({}))).await;
+        assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
+    }
+    // The path's name before 0.2.0 still answers a Launcher of an earlier release (one
+    // release), replacing the waiting code too.
+    let bearer_a = format!("Bearer {}", a.site().unwrap().token);
     let r = http(
         addr,
         "POST",
-        &path,
-        &[("Authorization", bearer_b.as_str())],
+        &format!("/api/v1/updates/launchers/{}/idn-join", a.machine_id()),
+        &[("Authorization", bearer_a.as_str())],
         Some(json!({})),
     )
     .await;
-    assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
-    let r = http(addr, "POST", &path, &[], Some(json!({}))).await;
-    assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let old: Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(old["code"].as_str().unwrap().len(), 6, "{old}");
+    assert_eq!(
+        waiting(&get_json(addr, "/api/v1/site/join-codes").await),
+        before + 1
+    );
     server.shutdown().await.unwrap();
 }

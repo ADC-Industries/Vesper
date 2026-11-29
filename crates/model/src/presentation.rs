@@ -367,6 +367,11 @@ pub struct SongInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub original_key: Option<String>,
+    /// Tempo, verbatim as the song's file gives it (`{tempo}` in ChordPro and SongSelect's
+    /// ChordPro: usually beats per minute, "72").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub tempo: Option<String>,
     /// Semitones the song is played away from its written chords (the song's key control;
     /// stage chord charts and the key line follow it). See [`crate::chords`].
     #[serde(skip_serializing_if = "crate::common::is_default")]

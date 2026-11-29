@@ -369,6 +369,10 @@ pub enum ErrorCode {
     /// This box is a show box: the request belongs to the box that holds the site's Codex
     /// (uploads, collection administration). The body's `codex` names that box (409).
     CodexElsewhere,
+    /// A Vesper Mosaic Display box's service can't join a site because the machine's IDN Node
+    /// runs in another program (its loopback `POST join`, 409): that Node joins with its own
+    /// tools, or is removed and the service restarted. Not worth trying again.
+    OtherIdnNode,
     /// A code from a newer server.
     #[serde(other)]
     Unknown,
@@ -382,7 +386,10 @@ impl ErrorCode {
             ErrorCode::Unauthorized => 401,
             ErrorCode::Forbidden => 403,
             ErrorCode::NotFound => 404,
-            ErrorCode::Conflict | ErrorCode::LiveShow | ErrorCode::CodexElsewhere => 409,
+            ErrorCode::Conflict
+            | ErrorCode::LiveShow
+            | ErrorCode::CodexElsewhere
+            | ErrorCode::OtherIdnNode => 409,
             ErrorCode::Locked => 423,
             ErrorCode::RateLimited => 429,
             ErrorCode::NotImplemented => 501,

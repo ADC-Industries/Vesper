@@ -1,9 +1,12 @@
 ; Vesper Launcher for Windows: installer (NSIS, cross-built on Linux by build-launcher.sh).
 ;
 ; Installs the Launcher service (vesper-launcher.exe, run by the scheduled task "Vesper Launcher"
-; as SYSTEM from boot: launcher-task.ps1), its tray icon (vesper-launcher-tray.exe, started at
-; every sign-in), and the bundled IDN Node and tools (idn-node\: idn-node, idn-session, idn,
-; idn-display) into Program Files\Vesper Launcher. Its state folder is
+; as SYSTEM from boot: launcher-task.ps1) and its tray icon (vesper-launcher-tray.exe, started
+; at every sign-in) into Program Files\Vesper Launcher, and creates the local group "idn" (with
+; the installing user in it) that Vesper's programs share the machine's IDN Node with. No IDN
+; Node of its own since 0.2.0 (the Vesper server hosts the Node): an idn-node\ folder an earlier
+; version installed is left as it is on upgrade (a display box's Node service may run from it
+; until the box is migrated) and removed by the uninstaller. Its state folder is
 ; %ProgramData%\Vesper Launcher (launcher.json, the site's Launcher key, kept packages). On its
 ; own it makes a display box or a control PC; the Vesper server's installer adds the server as
 ; one of its products (launcher.d\vesper.json). Silent: `/S` (the Launcher's own self-update
@@ -93,7 +96,8 @@ FunctionEnd
 Section "Vesper Launcher" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
-  ; An upgrade: the Launcher, the tray icons and the IDN programs hold their files. This
+  ; An upgrade: the Launcher, the tray icons and the IDN programs an earlier version installed
+  ; hold their files. This
   ; version's script ends them (it notes the session agents and trays it ends, and -Install
   ; starts them again in their users' sessions).
   ${If} ${FileExists} "$INSTDIR\launcher-task.ps1"
@@ -108,8 +112,6 @@ Section "Vesper Launcher" SecMain
   File "${STAGE}\WebView2Loader.dll"
   File "${STAGE}\vesper-launcher.ico"
   File "${STAGE}\launcher-task.ps1"
-  SetOutPath "$INSTDIR\idn-node"
-  File /r "${STAGE}\idn-node\*"
   SetOutPath "$INSTDIR\licenses"
   File /r "${STAGE}\licenses\*"
   SetOutPath "$INSTDIR"
@@ -132,16 +134,21 @@ Section "Vesper Launcher" SecMain
   SetOverwrite on
   SetOutPath "$INSTDIR"
 
-  ; Firewall: the IDN programs receive and send video (the Launcher itself listens on
-  ; 127.0.0.1 only).
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Vesper IDN Node"'
+  ; Firewall: nothing (the Launcher listens on 127.0.0.1 only). The "Vesper IDN Node" rules an
+  ; earlier version made for its idn-node\ folder stay while that folder does (the uninstaller
+  ; removes both).
+
+  ; The local group "idn" (the group IDN's own installer uses) that Vesper's programs share the
+  ; machine's IDN Node's pipe and memory with: created when missing, with the installing user
+  ; added when not in it yet (`net` refuses both harmlessly when they are), as the server's
+  ; installer does.
+  nsExec::ExecToLog 'net.exe localgroup idn /add /comment:"Programs that share the IDN Node"'
   Pop $0
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Vesper IDN Node" dir=in action=allow program="$INSTDIR\idn-node\idn-node.exe" enable=yes profile=any'
-  Pop $0
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Vesper IDN Node" dir=in action=allow program="$INSTDIR\idn-node\idn.exe" enable=yes profile=any'
-  Pop $0
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Vesper IDN Node" dir=in action=allow program="$INSTDIR\idn-node\idn-display.exe" enable=yes profile=any'
-  Pop $0
+  ReadEnvStr $R3 USERNAME
+  ${If} $R3 != ""
+    nsExec::ExecToLog 'net.exe localgroup idn "$R3" /add'
+    Pop $0
+  ${EndIf}
 
   ; The tray icon at every sign-in, for every user.
   WriteRegStr HKLM "${RUN_KEY}" "Vesper Launcher" '"$INSTDIR\vesper-launcher-tray.exe"'
@@ -165,8 +172,9 @@ Section "Vesper Launcher" SecMain
 SectionEnd
 
 Section "Uninstall"
-  ; -Remove first removes the IDN Node's service when it runs this copy (the Launcher made this
-  ; PC a display box; its state, the machine's IDN identity, stays in %ProgramData%\IDN Node).
+  ; -Remove first removes the IDN Node's service when it runs the idn-node\ copy an earlier
+  ; version installed (its Launcher made this PC a display box; its state, the machine's IDN
+  ; identity, stays in %ProgramData%\IDN Node). The folder and its firewall rules go too.
   ${If} ${FileExists} "$INSTDIR\launcher-task.ps1"
     !insertmacro Task "-Remove"
   ${EndIf}

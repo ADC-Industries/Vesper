@@ -94,6 +94,30 @@ pub struct SystemConfig {
     /// [`crate::idn_node`]'s guard reads.
     #[serde(default = "default_idn_node_unit")]
     pub idn_node_unit: PathBuf,
+    /// The machine's IDN Node endpoint (IDN's `node::system_endpoint()`:
+    /// `/run/idn-node/node.sock`, the pipe `\\.\pipe\idn-node` on Windows), where the Node
+    /// the server or Vesper Mosaic Display hosts listens: the diagnostics count the Node's
+    /// checks while it exists.
+    #[serde(default = "default_idn_node_endpoint")]
+    pub idn_node_endpoint: String,
+    /// A saved IDN doctor report (`idn doctor --json`) the diagnostics page shows instead of
+    /// running IDN's checks: for tests and screenshots (`None`: run them).
+    #[serde(default)]
+    pub idn_doctor_report: Option<PathBuf>,
+    /// Vesper Mosaic Display's program (the display box role's join: `… join CODE`).
+    #[serde(default = "default_mosaic_display")]
+    pub mosaic_display: PathBuf,
+    /// Vesper Mosaic Display's loopback API (`GET box`: the report, the role's join).
+    #[serde(default = "default_mosaic_display_addr")]
+    pub mosaic_display_addr: SocketAddr,
+    /// systemd's folder for administrators' unit files (Linux): the display box role puts a
+    /// drop-in for Vesper Mosaic Display's unit there (the machine ID).
+    #[serde(default = "default_systemd_dir")]
+    pub systemd_dir: PathBuf,
+    /// How long the display box role waits for the box to join the site (its IDN Node to
+    /// start, then the site to take the code).
+    #[serde(default = "default_mosaic_join_wait")]
+    pub mosaic_join_wait_secs: u64,
 }
 
 impl Default for SystemConfig {
@@ -103,8 +127,34 @@ impl Default for SystemConfig {
             schtasks: default_schtasks(),
             idn_dir: default_idn_dir(),
             idn_node_unit: default_idn_node_unit(),
+            idn_node_endpoint: default_idn_node_endpoint(),
+            idn_doctor_report: None,
+            mosaic_display: default_mosaic_display(),
+            mosaic_display_addr: default_mosaic_display_addr(),
+            systemd_dir: default_systemd_dir(),
+            mosaic_join_wait_secs: default_mosaic_join_wait(),
         }
     }
+}
+
+fn default_mosaic_display() -> PathBuf {
+    PathBuf::from("/usr/bin/vesper-mosaic-display")
+}
+
+fn default_mosaic_display_addr() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], protocol::mosaic_box::LOOPBACK_PORT))
+}
+
+fn default_systemd_dir() -> PathBuf {
+    PathBuf::from("/etc/systemd/system")
+}
+
+fn default_mosaic_join_wait() -> u64 {
+    90
+}
+
+fn default_idn_node_endpoint() -> String {
+    idn_open_protocol::node::system_endpoint()
 }
 
 fn default_idn_node_unit() -> PathBuf {
@@ -119,8 +169,10 @@ fn default_schtasks() -> PathBuf {
     PathBuf::from("schtasks")
 }
 
-/// The bundled IDN programs: `/usr/lib/vesper-idn-node` (the `vesper-idn-node` package) on
-/// Linux; the `idn-node` folder next to `vesper-launcher.exe` on Windows (its installer).
+/// The IDN programs an earlier release bundled (none since 0.2.0, which retired them: the server
+/// hosts the machine's Node; kept on machines not migrated yet): `/usr/lib/vesper-idn-node` (the
+/// `vesper-idn-node` package) on Linux; the `idn-node` folder next to `vesper-launcher.exe` on
+/// Windows (an earlier installer's).
 pub fn default_idn_dir() -> PathBuf {
     #[cfg(windows)]
     {

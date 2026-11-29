@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+
+if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+fi
+
+if [ "$1" = "remove" ]; then
+    deb-systemd-helper mask vesper-mosaic-display.service >/dev/null || true
+fi
+
+if [ "$1" = "purge" ]; then
+    deb-systemd-helper purge vesper-mosaic-display.service >/dev/null || true
+    deb-systemd-helper unmask vesper-mosaic-display.service >/dev/null || true
+    # The box's screens, its site membership (the IDN Node's state) and certificates go.
+    rm -rf /var/lib/vesper-mosaic-display /var/cache/vesper-mosaic-display
+fi
+
+exit 0

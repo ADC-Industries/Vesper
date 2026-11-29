@@ -258,6 +258,9 @@ impl Hub {
                 cfg.model
             ));
         }
+        if cfg.gpu_device.len() > 200 || cfg.gpu_device.chars().any(char::is_control) {
+            return Err("gpuDevice must be auto, integrated, a GPU's index or name".into());
+        }
         if cfg.words.len() > 1000 {
             return Err("words must be at most 1000 characters".into());
         }
@@ -283,6 +286,7 @@ impl Hub {
         Self::validate(&cfg)?;
         cfg.schema_version = model::SCHEMA_VERSION;
         cfg.language = cfg.language.trim().to_lowercase();
+        cfg.gpu_device = gpu_device_text(&cfg.gpu_device);
         let write = crate::store::DocWrite::put(&cfg).map_err(|e| e.to_string())?;
         // The file and the running configuration always end on the same save.
         let _saving = lock(&self.saving);
@@ -299,7 +303,13 @@ impl Hub {
             cfg.language,
             cfg.words,
             cfg.keep_music,
-            cfg.processor
+            cfg.processor,
+            // Which GPU matters only on the GPU.
+            if cfg.processor == CaptionProcessor::Gpu {
+                cfg.gpu_device.as_str()
+            } else {
+                ""
+            }
         ])
         .to_string();
         {
@@ -552,6 +562,30 @@ impl Hub {
         }
     }
 
+    /// The GPUs whisper can run on here, best first (`GET /captions/gpus`): asked of the
+    /// speech worker (IDN's `gpus_here`), so the server opens no GPU driver of its own. Empty
+    /// in a server built without GPU captions or without a worker program.
+    pub fn gpus(&self) -> Result<Vec<protocol::CaptionGpu>, String> {
+        if !GPU_BUILT || self.options.worker.is_none() {
+            return Ok(Vec::new());
+        }
+        let cfg = idn_captions::EngineConfig {
+            priority: idn_captions::Priority::Lowest,
+            gpu: true,
+            worker: self.options.worker.clone(),
+            ..Default::default()
+        };
+        Ok(idn_captions::gpus_here(&cfg)?
+            .into_iter()
+            .map(|g| protocol::CaptionGpu {
+                index: g.index,
+                name: g.name,
+                discrete: g.discrete,
+                memory_mb: g.memory_mb,
+            })
+            .collect())
+    }
+
     /// The models offered, and which are on this box.
     pub fn models(&self) -> Vec<protocol::CaptionModel> {
         let dir = models_dir(&self.root);
@@ -720,6 +754,7 @@ fn worker_main(
         priority: idn_captions::Priority::Lowest,
         threads: whisper_threads(gpu),
         gpu,
+        gpu_device: idn_captions::GpuDevice::parse(&cfg.gpu_device),
         worker: options.worker.clone(),
         ..Default::default()
     };
@@ -848,13 +883,24 @@ fn worker_main(
         match idn_captions::Engine::new(&path, engine_cfg(gpu)) {
             Ok(e) => {
                 let on_gpu = is_gpu(&e.device);
+                // A GPU allowed but none chosen here (none at all, or `auto` finding no card of
+                // its own): whisper runs on the CPU, so it gets the CPU's threads, not the
+                // GPU's few. Loaded again (and `auto`'s model measured for that device).
+                if gpu && !on_gpu && whisper_threads(true) != whisper_threads(false) {
+                    tracing::info!(device = %e.device, "captions: no GPU chosen here, loading on the CPU");
+                    drop(e);
+                    gpu = false;
+                    continue;
+                }
                 let note = match (&gpu_failed, on_gpu) {
                     (Some(why), _) => Some(format!(
                         "the GPU couldn't load the {name} model ({why}): captions run on the CPU \
                      until they are switched off and on again or the settings change"
                     )),
                     (None, false) if want_gpu => unbuilt.clone().or_else(|| {
-                        Some("no GPU this server can use (Vulkan): captions run on the CPU".into())
+                        Some(no_gpu_note(&idn_captions::GpuDevice::parse(
+                            &cfg.gpu_device,
+                        )))
                     }),
                     _ => None,
                 };
@@ -1064,6 +1110,33 @@ fn whisper_threads(gpu: bool) -> usize {
     if gpu { half.min(4) } else { half }
 }
 
+/// The GPU choice as stored: IDN's text form of it (`GpuDevice`'s `Display`), `auto` as
+/// empty (the default, left out of the file).
+fn gpu_device_text(s: &str) -> String {
+    match idn_captions::GpuDevice::parse(s.trim()) {
+        idn_captions::GpuDevice::Auto => String::new(),
+        d => d.to_string(),
+    }
+}
+
+/// Why whisper runs on the CPU although the GPU was chosen (`device`: which GPU), with a GPU
+/// support built in.
+fn no_gpu_note(device: &idn_captions::GpuDevice) -> String {
+    use idn_captions::GpuDevice;
+    match device {
+        GpuDevice::Auto => "no graphics card of its own here (Auto never uses a GPU built into \
+                            the processor, which renders the screens): captions run on the CPU"
+            .into(),
+        GpuDevice::Integrated => {
+            "no GPU this server can use (Vulkan): captions run on the CPU".into()
+        }
+        d => format!(
+            "GPU {d} isn't on this machine and there is no graphics card of its own: captions \
+             run on the CPU"
+        ),
+    }
+}
+
 /// Whether whisper's device (`Engine::device`: the GPU's name, or "CPU (N threads)") is a GPU.
 fn is_gpu(device: &str) -> bool {
     !device.starts_with("CPU")
@@ -1094,6 +1167,54 @@ mod tests {
         assert_eq!(gpu.processor, CaptionProcessor::Gpu);
         assert!(serde_json::from_str::<CaptionsConfig>(r#"{"processor": "auto"}"#).is_err());
         assert!(!serde_json::to_string(&cfg).unwrap().contains("processor"));
+    }
+
+    /// The GPU choice (IDN Beta22's `GpuDevice`): `auto` by default, stored empty (left out
+    /// of the file); the others in IDN's text form, which reads back the same; a choice not on
+    /// this machine is kept as it is.
+    #[test]
+    fn the_gpu_choice_is_stored_in_idns_text_form() {
+        let cfg: CaptionsConfig = serde_json::from_str(r#"{"processor": "gpu"}"#).unwrap();
+        assert_eq!(cfg.gpu_device, "");
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("gpuDevice"));
+        for (given, stored) in [
+            ("", ""),
+            ("auto", ""),
+            (" Auto ", ""),
+            ("integrated", "integrated"),
+            ("any", "integrated"),
+            ("1", "1"),
+            ("Synthetic GPU 7", "Synthetic GPU 7"),
+            ("name:3060", "name:3060"),
+        ] {
+            assert_eq!(gpu_device_text(given), stored, "{given:?}");
+            assert_eq!(gpu_device_text(stored), stored, "{stored:?} again");
+        }
+        let mut bad = CaptionsConfig {
+            gpu_device: "Synthetic\nGPU".into(),
+            ..CaptionsConfig::default()
+        };
+        assert!(Hub::validate(&bad).is_err());
+        bad.gpu_device = "x".repeat(201);
+        assert!(Hub::validate(&bad).is_err());
+        bad.gpu_device = "Synthetic GPU 7".into();
+        assert!(Hub::validate(&bad).is_ok());
+    }
+
+    /// Why captions run on the CPU although the GPU was chosen, by the GPU choice.
+    #[test]
+    fn the_cpu_note_names_the_gpu_choice() {
+        use idn_captions::GpuDevice;
+        assert!(no_gpu_note(&GpuDevice::Auto).contains("graphics card of its own"));
+        assert!(no_gpu_note(&GpuDevice::Integrated).contains("no GPU"));
+        assert!(no_gpu_note(&GpuDevice::Index(3)).contains("GPU 3 isn't on this machine"));
+        for d in [
+            GpuDevice::Auto,
+            GpuDevice::Integrated,
+            GpuDevice::Name("X".into()),
+        ] {
+            assert!(no_gpu_note(&d).contains("the CPU"));
+        }
     }
 
     /// F04-4: the language is checked as it is stored (trimmed, lower case).

@@ -479,6 +479,34 @@ fn sort_by_sort_key<T>(list: &mut [T], key: impl Fn(&T) -> (&str, uuid::Uuid)) {
     list.sort_by(|a, b| key(a).cmp(&key(b)));
 }
 
+/// The file of `l` can't be outside where its kind keeps files, whatever box reads it: a
+/// managed blob's SHA-256 and extension are a plain blob name, a library item's ID a plain
+/// name, a linked or theme asset's path stays below its folder ([`crate::relink::stays_below`]).
+/// Documents from elsewhere (a package's import) are checked with it, and every path built
+/// from a location ([`CollectionContent::asset_path`]).
+pub fn location_stays_inside(l: &AssetLocation) -> bool {
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 128
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    match l {
+        AssetLocation::Managed { sha256, extension } => {
+            plain(sha256)
+                && extension.len() <= 16
+                && extension
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        }
+        AssetLocation::Library { id, .. } => plain(id),
+        AssetLocation::Linked { path, .. } | AssetLocation::ThemeAsset { path, .. } => {
+            crate::relink::stays_below(path)
+        }
+        AssetLocation::Unresolved | AssetLocation::Unknown => true,
+    }
+}
+
 /// Next value of [`ShowData::content_generation`].
 fn next_generation() -> u64 {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -1045,7 +1073,11 @@ impl CollectionContent {
     }
 
     /// The local file of `location` (asset `a`'s, or its original's).
-    fn location_path(&self, a: &MediaAsset, location: &AssetLocation) -> Result<PathBuf, String> {
+    pub(crate) fn location_path(
+        &self,
+        a: &MediaAsset,
+        location: &AssetLocation,
+    ) -> Result<PathBuf, String> {
         let p = match location {
             AssetLocation::Linked { root, path } => {
                 // A path that would leave its root (`..`, absolute, a drive) is never served.
@@ -1079,7 +1111,14 @@ impl CollectionContent {
                     .ok_or_else(|| format!("{}: theme asset not found", a.name))?
             }
             AssetLocation::Managed { sha256, extension } => {
+                // Both come from the document: only a blob's name, never a path.
+                if !location_stays_inside(location) {
+                    return Err(format!("{}: not a media store file name", a.name));
+                }
                 self.media_dir.join(format!("{sha256}.{extension}"))
+            }
+            AssetLocation::Library { .. } if !location_stays_inside(location) => {
+                return Err(format!("{}: not a media library item", a.name));
             }
             AssetLocation::Library { id, .. } => self
                 .library
@@ -1352,6 +1391,49 @@ mod tests {
         assert_eq!(c.asset_path(ok.id).unwrap(), root_dir.join("ok.png"));
         assert!(c.asset_path(up.id).is_err());
         assert!(c.asset_path(abs.id).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// R8 H01-2: a managed location's SHA-256 and extension come from the document: one that
+    /// isn't a blob's name (a path, absolute or climbing out) never reaches a file.
+    #[test]
+    fn a_managed_location_never_leaves_the_media_store() {
+        let dir = temp("managed-escape");
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        let sha = "a".repeat(64);
+        std::fs::write(dir.join("media").join(format!("{sha}.png")), b"png").unwrap();
+        std::fs::write(dir.join("secret.json"), b"{}").unwrap();
+        let managed = |sha256: &str, extension: &str| MediaAsset {
+            location: AssetLocation::Managed {
+                sha256: sha256.into(),
+                extension: extension.into(),
+            },
+            ..MediaAsset::default()
+        };
+        let ok = managed(&sha, "png");
+        let up = managed("../secret", "json");
+        let abs = managed(dir.join("secret").to_str().unwrap(), "json");
+        let ext = managed(&sha, "png/../../secret.json");
+        for a in [&ok, &up, &abs, &ext] {
+            write(&dir, a);
+        }
+        let d = ShowData::load(&dir).unwrap();
+        let c = &d.content;
+        assert_eq!(
+            c.asset_path(ok.id).unwrap(),
+            dir.join("media").join(format!("{sha}.png"))
+        );
+        for a in [&up, &abs, &ext] {
+            assert!(c.asset_path(a.id).is_err(), "{:?}", a.location);
+            assert!(!location_stays_inside(&a.location));
+        }
+        assert!(location_stays_inside(&ok.location));
+        let lib = |id: &str| AssetLocation::Library {
+            id: id.into(),
+            sha256: sha.clone(),
+        };
+        assert!(location_stays_inside(&lib("0123456789abcdef")));
+        assert!(!location_stays_inside(&lib("../x")));
         std::fs::remove_dir_all(&dir).ok();
     }
 

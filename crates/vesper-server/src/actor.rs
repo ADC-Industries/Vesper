@@ -2142,7 +2142,7 @@ impl Actor {
         protocol::ShowState {
             restorable_layers: self.state.restorable(),
             clock_format: self.state.clock,
-            displays: self.shared.displays.infos(&d.outputs),
+            displays: crate::displays::infos(&self.shared.displays, &d.outputs),
             layers: protocol::LayerStates {
                 video_input: self.state.video_input.as_ref().map(|v| {
                     protocol::VideoInputLayerState {

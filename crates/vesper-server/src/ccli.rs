@@ -55,7 +55,7 @@ pub struct CcliLog {
 }
 
 /// Song metadata worth reporting: a CCLI number, a title or authors.
-fn is_song(p: &Presentation) -> bool {
+pub fn is_song(p: &Presentation) -> bool {
     p.song_info.as_ref().is_some_and(|s| {
         [&s.ccli_number, &s.title, &s.authors]
             .iter()

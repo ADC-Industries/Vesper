@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CcliLicenseStatus } from "$protocol";
-import { SHOW_ON, licenceOffer, licenceValue, showOnValue } from "./ccli";
+import { SHOW_ON, ccliToSave, licenceOffer, licenceValue, showOnValue } from "./ccli";
 
 const status = (licenseNumber?: string, importedLicense?: string): CcliLicenseStatus => ({
   settings: { licenseNumber, enabled: true, showOn: "firstSlide" },
@@ -26,5 +26,13 @@ describe("Settings ▸ CCLI", () => {
     expect(showOnValue("allSlides")).toBe("allSlides");
     expect(showOnValue("unknown")).toBe("firstSlide");
     expect(showOnValue(undefined)).toBe("firstSlide");
+  });
+
+  it("saves a stored unknown slide choice as the first slide it shows (R8 H04-3)", () => {
+    const stored = { licenseNumber: undefined, enabled: true, showOn: "unknown" as const };
+    expect(ccliToSave(stored, { licenseNumber: "1112223" })).toEqual({ licenseNumber: "1112223", enabled: true, showOn: "firstSlide" });
+    expect(ccliToSave(stored, { enabled: false }).showOn).toBe("firstSlide");
+    expect(ccliToSave(stored, { showOn: "lastSlide" }).showOn).toBe("lastSlide");
+    expect(ccliToSave({ ...stored, showOn: "allSlides" }, { enabled: false }).showOn).toBe("allSlides");
   });
 });

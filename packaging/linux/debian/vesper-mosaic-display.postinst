@@ -1,0 +1,27 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    # The vesper-mosaic-display user and its groups (video, render, idn).
+    systemd-sysusers /usr/lib/sysusers.d/vesper-mosaic-display.conf
+    # The machine's IDN Node endpoint folder, /run/idn-node (root:idn 0770; group idn exists now).
+    systemd-tmpfiles --create /usr/lib/tmpfiles.d/vesper-mosaic-display.conf || true
+    # The state folder (systemd also creates it on start: StateDirectory=).
+    install -d -o vesper-mosaic-display -g vesper-mosaic-display -m 0750 /var/lib/vesper-mosaic-display
+fi
+
+if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-deconfigure" ] || [ "$1" = "abort-remove" ]; then
+    deb-systemd-helper unmask vesper-mosaic-display.service >/dev/null || true
+    # Not enabled on install: the Launcher's display box role enables and starts it (a
+    # machine with a desktop or a presentation server must not lose its screens to it). An
+    # admin's enable or disable is kept on upgrades.
+    deb-systemd-helper update-state vesper-mosaic-display.service >/dev/null || true
+    if [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload >/dev/null || true
+        if [ -n "$2" ] && systemctl --quiet is-active vesper-mosaic-display.service 2>/dev/null; then
+            deb-systemd-invoke restart vesper-mosaic-display.service >/dev/null || true
+        fi
+    fi
+fi
+
+exit 0

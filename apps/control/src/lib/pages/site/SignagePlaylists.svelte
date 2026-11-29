@@ -2,7 +2,8 @@
   // Signage playlists: the list (new, rename, delete) and the selected one's items in order, each
   // with what it shows, its duration and its transition; items move up and down, go, and are
   // added from the library's presentations (a slide), the media bins' images and videos, an
-  // announcement (title and text) or a feed's rows. Saved whole with "Save playlist".
+  // announcement (title and text) or a feed's rows; a video plays muted unless its "Play sound"
+  // is on. Saved whole with "Save playlist".
   import { untrack } from "svelte";
   import type { SignageContent, SignageFeed, SignageItem, SignagePlaylist, Transition } from "$protocol";
   import { Button, Select } from "../../ui";
@@ -163,7 +164,13 @@
                 {#each draft.items as it, i (it.id || `new-${i}`)}
                   <tr data-testid="signage-item">
                     <td class="st-meta">{i + 1}</td>
-                    <td><span class="kind">{contentKind(it.content)}</span> {contentLabel(it.content, names)}</td>
+                    <td>
+                      <span class="kind">{contentKind(it.content)}</span> {contentLabel(it.content, names)}
+                      {#if it.content.kind === "video"}
+                        {@const c = it.content}
+                        <label class="sound" title="Off: the video plays muted. On: its sound plays on this server's audio (the media layer's level and mute)."><input type="checkbox" checked={c.sound ?? false} onchange={(e) => { const sound = e.currentTarget.checked; change((items) => items.map((x, j) => (j === i ? { ...x, content: { ...c, sound: sound || undefined } } : x))); }} data-testid="signage-item-sound" /> Play sound</label>
+                      {/if}
+                    </td>
                     <td><input class="dur" type="number" min="1" max="3600" value={it.duration} onchange={(e) => { const v = Math.min(3600, Math.max(1, Number(e.currentTarget.value) || 10)); change((items) => items.map((x, j) => (j === i ? { ...x, duration: v } : x))); }} aria-label="Seconds" /></td>
                     <td><Select label="Transition" options={TRANSITIONS.map(({ value, label }) => ({ value, label }))} value={transValue(it.transition)} onchange={(v) => { const t = TRANSITIONS.find((x) => x.value === v)?.t; change((items) => items.map((x, j) => (j === i ? { ...x, transition: t } : x))); }} /></td>
                     <td class="actions">
@@ -255,6 +262,15 @@
     background: var(--surface-raised);
     color: var(--text-label);
     font-size: 11px;
+  }
+  .sound {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 8px;
+    color: var(--text-label);
+    font-size: 12px;
+    white-space: nowrap;
   }
   .body {
     flex: 1;

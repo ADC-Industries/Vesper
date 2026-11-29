@@ -2,7 +2,9 @@
 // slide menu, a song item's arrangement and moving playlists in the tree. Edits go through the
 // session's editor (undo), and the changed document is refetched for the sections at once.
 
-import type { PlaylistItemRef } from "$protocol";
+import type { PlaylistItemRef, PresentationOp, Slide } from "$protocol";
+import type { EditTarget } from "../../shell/editTargets.svelte";
+import { listClipboard, slideCopy } from "../../edit/listClipboard.svelte";
 import type { GridSlide } from "../../model";
 import type { DragPayload, DropHandlers } from "../../dnd.svelte";
 import type { MenuItem } from "../../shell/menu";
@@ -155,3 +157,81 @@ export const mediaDrops: DropHandlers = {
   onSpring: () => {},
   onSlide: dropMediaOnSlide,
 };
+
+/** The section and slide of the Show page's selected slide (`showView.selectedSlide`). */
+export function selectedShowSlide(sections: readonly ShowSection[], selected: string | null): { sec: PresSection; slideId: string } | null {
+  if (!selected) return null;
+  const hash = selected.lastIndexOf("#");
+  const key = hash >= 0 ? selected.slice(0, hash) : selected;
+  const bar = key.lastIndexOf("|");
+  if (bar < 0) return null;
+  const secKey = key.slice(0, bar);
+  const sec = sections.find((s): s is PresSection => s.type === "presentation" && s.key === secKey);
+  return sec ? { sec, slideId: key.slice(bar + 1) } : null;
+}
+
+/**
+ * The Show page's slides as the Edit menu's target (`shell/editTargets`): the selected slide
+ * can be copied, cut, duplicated and deleted (after a question: this is the operator's view),
+ * and copied slides pasted after it. Edits are undoable like the slide menu's.
+ */
+export function showSlidesTarget(sections: () => readonly ShowSection[]): EditTarget {
+  const where = () => {
+    const at = selectedShowSlide(sections(), showView.selectedSlide);
+    if (!at) return null;
+    const doc = presCache.docs.get(at.sec.presentationId)?.presentation;
+    const section = doc?.sections?.find((x) => (x.slides ?? []).some((s) => s.id === at.slideId));
+    const slide = section?.slides?.find((s) => s.id === at.slideId);
+    if (!doc || !section || !slide) return null;
+    const count = (doc.sections ?? []).reduce((n, x) => n + (x.slides?.length ?? 0), 0);
+    return { ...at, doc, section, slide, count };
+  };
+  return {
+    name: "slides",
+    can(cmd) {
+      const w = where();
+      switch (cmd) {
+        case "copy":
+        case "duplicate":
+          return !!w;
+        case "cut":
+        case "delete":
+          return !!w && w.count > 1;
+        case "paste":
+          return !!w && listClipboard.clip?.kind === "slides";
+        case "selectAll":
+          return false;
+      }
+    },
+    async run(cmd) {
+      const w = where();
+      if (!w) return;
+      const id = w.sec.presentationId;
+      const name = w.slide.label?.text || "this slide";
+      switch (cmd) {
+        case "copy":
+        case "cut":
+          listClipboard.clip = { kind: "slides", slides: [JSON.parse(JSON.stringify(w.slide)) as Slide] };
+          if (cmd === "cut") await editPresentation(id, "Cut Slide", [{ type: "deleteSlide", slide: w.slideId }]);
+          return;
+        case "duplicate":
+          return editPresentation(id, "Duplicate Slide", [{ type: "duplicateSlide", slide: w.slideId }]);
+        case "delete":
+          if (!(await shell.confirm("Delete Slide", `Delete “${name}” from “${w.sec.name}”? Undo brings it back.`))) return;
+          return editPresentation(id, "Delete Slide", [{ type: "deleteSlide", slide: w.slideId }]);
+        case "paste": {
+          const clip = listClipboard.clip;
+          if (clip?.kind !== "slides") return;
+          let after = w.slideId;
+          const ops: PresentationOp[] = [];
+          for (const s of clip.slides) {
+            const slide = slideCopy(s, uuid);
+            ops.push({ type: "addSlide", section: w.section.id, after, slide });
+            after = slide.id;
+          }
+          return editPresentation(id, ops.length > 1 ? "Paste Slides" : "Paste Slide", ops);
+        }
+      }
+    },
+  };
+}

@@ -2,7 +2,8 @@
 ;
 ; Installs vesper.exe, FFmpeg's LGPL DLLs, the browser control UI and the licence texts into
 ; Program Files\Vesper, creates the data folder %ProgramData%\Vesper, allows vesper.exe through
-; the Windows firewall and registers the scheduled task "Vesper" that runs the server headless
+; the Windows firewall, creates the local group "idn" for the IDN Node the server hosts (with the
+; installing user in it) and registers the scheduled task "Vesper" that runs the server headless
 ; at boot as SYSTEM (vesper-task.ps1), or, with "Show screens on this PC's monitors" (the
 ; "Screens" page; remembered for upgrades; `/DESKTOP` on the command line for a silent install),
 ; at the user's logon in their session, so display outputs can show on this PC's monitors.
@@ -212,6 +213,23 @@ Section "Vesper Server" SecMain
   Pop $0
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Vesper Server" dir=in action=allow program="$INSTDIR\vesper.exe" enable=yes profile=any'
   Pop $0
+
+  ; The machine's IDN Node runs inside the server and shares its pipe and memory with the local
+  ; group "idn" (the group IDN's own installer uses): created when missing, with the installing
+  ; user and the account a desktop task runs for added when not in it yet (`net` refuses both
+  ; harmlessly when they are).
+  nsExec::ExecToLog 'net.exe localgroup idn /add /comment:"Programs that share the IDN Node"'
+  Pop $0
+  ReadEnvStr $R3 USERNAME
+  ${If} $R3 != ""
+    nsExec::ExecToLog 'net.exe localgroup idn "$R3" /add'
+    Pop $0
+  ${EndIf}
+  ${If} $DesktopUser != ""
+  ${AndIf} $DesktopUser != $R3
+    nsExec::ExecToLog 'net.exe localgroup idn "$DesktopUser" /add'
+    Pop $0
+  ${EndIf}
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "Software\Vesper\Server" "InstallDir" "$INSTDIR"

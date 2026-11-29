@@ -4,6 +4,7 @@
 
 use crate::config::ChannelConfig;
 use crate::launcher::{Launcher, LauncherError};
+use crate::package::same_version;
 use protocol::{LauncherAction, LauncherActions, LauncherReport, UpdateOutcome, UpdatePackage};
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,6 +35,22 @@ impl Channel {
     }
 
     fn call(&self, method: &str, path: &str, body: Option<&[u8]>) -> anyhow::Result<Vec<u8>> {
+        let (status, body) = self.call_status(method, path, body)?;
+        anyhow::ensure!(
+            (200..300).contains(&status),
+            "the site's server answered {status} to {method} {path}: {}",
+            String::from_utf8_lossy(&body).trim()
+        );
+        Ok(body)
+    }
+
+    /// [`Channel::call`]'s answer as it came: its status and body.
+    fn call_status(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+    ) -> anyhow::Result<(u16, Vec<u8>)> {
         let auth = self.auth();
         let mut headers = vec![("Content-Type", "application/json")];
         if let Some(a) = &auth {
@@ -46,13 +63,7 @@ impl Channel {
             body,
             TIMEOUT,
         )?;
-        anyhow::ensure!(
-            (200..300).contains(&r.status),
-            "the site's server answered {} to {method} {path}: {}",
-            r.status,
-            String::from_utf8_lossy(&r.body).trim()
-        );
-        Ok(r.body)
+        Ok((r.status, r.body))
     }
 
     /// Reports; the actions queued for this machine.
@@ -66,14 +77,40 @@ impl Channel {
         Ok(serde_json::from_slice::<LauncherActions>(&b)?.actions)
     }
 
-    /// An IDN join code for this machine's IDN Node, made by the site's server
-    /// (`POST /updates/launchers/{machine}/idn-join`, with this machine's Launcher key).
-    pub fn idn_join_code(&self, machine: &str) -> anyhow::Result<protocol::LauncherJoinCode> {
-        let b = self.call(
-            "POST",
-            &format!("/updates/launchers/{machine}/idn-join"),
-            Some(b"{}"),
-        )?;
+    /// A join code for this machine's display box (its IDN Node), made by the site's server
+    /// (`POST /updates/launchers/{machine}/join-code`, with this machine's Launcher key; a
+    /// server of an earlier release, which doesn't know that path, is asked at its name from
+    /// before, `…/idn-join`).
+    ///
+    /// An earlier server refuses the new path before routing it: it lets a Launcher key reach
+    /// only the routes it knows, so the answer is 401 (not paired), not 404 or 405 (R9 X1-2).
+    /// So 401, 404 and 405 here are each asked once more at the old name, never in a loop; a
+    /// key the server really refuses fails there too, with both answers in the error.
+    pub fn join_code(&self, machine: &str) -> anyhow::Result<protocol::LauncherJoinCode> {
+        let path = format!("/updates/launchers/{machine}/join-code");
+        let b = match self.call_status("POST", &path, Some(b"{}"))? {
+            (s, b) if (200..300).contains(&s) => b,
+            (first @ (401 | 404 | 405), first_body) => {
+                let old = format!("/updates/launchers/{machine}/idn-join");
+                match self.call_status("POST", &old, Some(b"{}"))? {
+                    (s, b) if (200..300).contains(&s) => b,
+                    (s, b) => anyhow::bail!(
+                        "the site's server answered {first} to POST {path} ({}) and {s} to POST {old} ({}){}",
+                        String::from_utf8_lossy(&first_body).trim(),
+                        String::from_utf8_lossy(&b).trim(),
+                        if first == 401 && s == 401 {
+                            ": it doesn't accept this machine's Launcher key (join the site again from the Launcher)"
+                        } else {
+                            ""
+                        }
+                    ),
+                }
+            }
+            (s, b) => anyhow::bail!(
+                "the site's server answered {s} to POST {path}: {}",
+                String::from_utf8_lossy(&b).trim()
+            ),
+        };
         Ok(serde_json::from_slice(&b)?)
     }
 
@@ -138,6 +175,22 @@ pub async fn run_action(
             update_fetched(l, product, &version).await
         }
         LauncherAction::Install { product, version } => {
+            // Added already (a second "Add app" queued before the first ran): nothing to do,
+            // and not a failure of the installed product.
+            if let Some(cur) = l.installed(product).version
+                && l.products().iter().any(|p| &p.product == product)
+            {
+                return Ok(UpdateOutcome {
+                    from: Some(cur.clone()),
+                    to: cur,
+                    result: protocol::UpdateResult::Installed,
+                    message: format!(
+                        "{} is already installed here",
+                        vesper_releases::github::product_name(product)
+                    ),
+                    at: crate::launcher::now(),
+                });
+            }
             l.clear_failed_add(product);
             let failed = |message: String| UpdateOutcome {
                 from: None,
@@ -192,8 +245,8 @@ async fn update_fetched(
 /// from GitHub when checking it is on. The version as stored (a GitHub release's version is
 /// the signed one there).
 async fn fetch(l: &Arc<Launcher>, product: &str, version: &str) -> Result<String, LauncherError> {
-    if l.stored_package(product, version).is_some() {
-        return Ok(version.to_string());
+    if let Some(v) = l.stored_version(product, version) {
+        return Ok(v);
     }
     let (l2, product2, version2) = (l.clone(), product.to_string(), version.to_string());
     tokio::task::spawn_blocking(move || {
@@ -205,11 +258,13 @@ async fn fetch(l: &Arc<Launcher>, product: &str, version: &str) -> Result<String
                 .packages()
                 .map_err(|e| LauncherError::Io(e.to_string()))
                 .and_then(|pkgs| {
+                    // The channel's package as signed (`0.3.8~beta23` for a tag's
+                    // `0.3.8-beta23`).
                     let p = pkgs
                         .iter()
                         .find(|p| {
                             p.product == product2
-                                && p.version == version2
+                                && same_version(&p.version, &version2)
                                 && p.platform == l2.platform()
                         })
                         .ok_or_else(|| {
@@ -218,7 +273,7 @@ async fn fetch(l: &Arc<Launcher>, product: &str, version: &str) -> Result<String
                                 l2.platform()
                             ))
                         })?;
-                    c.fetch(&l2, p).map(|()| version2.clone())
+                    c.fetch(&l2, p).map(|()| p.version.clone())
                 }),
         };
         match from_channel {
@@ -299,10 +354,11 @@ async fn keep_package(l: &Arc<Launcher>, product: &str, version: &str) {
     let (l2, product2, version2) = (l.clone(), product.to_string(), version.to_string());
     let r = tokio::task::spawn_blocking(move || {
         let pkgs = c.packages().map_err(|e| LauncherError::Io(e.to_string()))?;
-        match pkgs
-            .iter()
-            .find(|p| p.product == product2 && p.version == version2 && p.platform == l2.platform())
-        {
+        match pkgs.iter().find(|p| {
+            p.product == product2
+                && same_version(&p.version, &version2)
+                && p.platform == l2.platform()
+        }) {
             Some(p) => c.fetch(&l2, p).map(|()| true),
             None => Ok(false),
         }

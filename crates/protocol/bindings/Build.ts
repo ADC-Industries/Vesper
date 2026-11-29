@@ -13,6 +13,13 @@ export type Build = {
  */
 element: ElementId, 
 /**
+ * One paragraph of the element's text (index, from 0) instead of the whole element: a
+ * per-paragraph build. It fades the paragraph in or out in place (every transition kind
+ * plays as a dissolve); a paragraph the text no longer has, or an element without
+ * text, skips the build.
+ */
+paragraph?: number, 
+/**
  * In (hidden until it builds) or out (shown until it builds).
  */
 mode?: BuildMode, 

@@ -45,6 +45,11 @@ use theme::Palette;
 pub const CANVAS_WIDTH: f64 = 1920.0;
 /// Most a slide's height may be its width, or its width its height.
 const MAX_ASPECT: f64 = 64.0;
+/// Most slides a deck may have (PowerPoint decks rarely pass a few hundred).
+pub const MAX_SLIDES: usize = 2_000;
+/// Most objects a deck may produce, all slides together, counting the master's and layout's
+/// decorations again on every slide that shows them (each slide gets its own copy).
+pub const MAX_OBJECTS: usize = 200_000;
 
 /// How to import.
 #[derive(Clone, Debug, Default)]
@@ -212,6 +217,20 @@ pub fn import(
     if slide_ids.is_empty() {
         bail!("the presentation has no slides");
     }
+    // A crafted list can name one slide part over and over (reading it again costs nothing
+    // against the archive's budget) or list millions of slides: refused, not read.
+    if slide_ids.len() > MAX_SLIDES {
+        bail!(
+            "the presentation has {} slides; at most {MAX_SLIDES} can be imported at once",
+            slide_ids.len()
+        );
+    }
+    {
+        let mut parts = std::collections::HashSet::new();
+        if let Some((_, p)) = slide_ids.iter().find(|(_, p)| !parts.insert(p.as_str())) {
+            bail!("the presentation is broken: its slide list names {p} more than once");
+        }
+    }
     // Sections (PowerPoint 2010+): slide number ID → section name.
     let mut section_of: HashMap<String, String> = HashMap::new();
     for sec in pres
@@ -245,6 +264,13 @@ pub fn import(
     let mut work: Vec<SlideWork> = Vec::new();
     // The languages of the slides' text runs, by characters (the deck's language).
     let mut languages: HashMap<String, usize> = HashMap::new();
+    // Objects made so far (see [`MAX_OBJECTS`]).
+    let mut objects = 0usize;
+    let too_many = || {
+        anyhow::anyhow!(
+            "the presentation has too many objects (more than {MAX_OBJECTS}, counting the master's and layout's on every slide)"
+        )
+    };
     for (i, (num, slide_part)) in slide_ids.iter().enumerate() {
         progress(Stage::Slides, i as u32, total);
         let slide_rels = Rels::of(&zip, slide_part);
@@ -336,6 +362,15 @@ pub fn import(
         };
         let mut items = Vec::new();
         if show_master {
+            // Counted before they are copied.
+            let master_items = match (master, layout) {
+                (Some(m), Some(l)) if l.show_master_shapes => m.items.len(),
+                _ => 0,
+            };
+            objects += master_items + layout.map_or(0, |l| l.items.len());
+            if objects > MAX_OBJECTS {
+                return Err(too_many());
+            }
             if let (Some(m), Some(l)) = (master, layout)
                 && l.show_master_shapes
             {
@@ -345,9 +380,14 @@ pub fn import(
                 items.extend(l.items.iter().cloned().map(fresh));
             }
         }
+        let inherited = items.len();
         let tree = path(root, &["cSld", "spTree"]);
         if let Some(t) = tree {
             ctx.top(t, &mut items);
+        }
+        objects += items.len() - inherited;
+        if objects > MAX_OBJECTS {
+            return Err(too_many());
         }
         let background = path(root, &["cSld", "bg"])
             .and_then(|bg| ctx.background(bg))

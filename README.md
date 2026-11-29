@@ -42,8 +42,9 @@ VA-API hardware decode. On Windows the server ships a shared, LGPL-only FFmpeg b
 
 Releases are published on this repository's GitHub Releases page, one release line per product,
 told apart by the tag's prefix: `server-v<version>` (the Vesper server), `oriel-v<version>`
-(Vesper Oriel), `launcher-v<version>` (the Vesper Launcher and its tray) and
-`idn-node-v<version>` (the IDN Node the Launcher bundles). A normal release is the **stable**
+(Vesper Oriel) and `launcher-v<version>` (the Vesper Launcher and its tray). The
+`idn-node-v<version>` line of earlier releases (the IDN Node the Launcher bundled) is retired:
+since 0.2.0 the server hosts the machine's IDN Node. A normal release is the **stable**
 channel; a GitHub pre-release is a **beta**. Every file is signed with the Vesper release key
 in [minisign](https://jedisct1.github.io/minisign/)'s format (its `.minisig` beside it; the
 public key is `packaging/keys/vesper-automation.pub`), and each release's `manifest.json` lists

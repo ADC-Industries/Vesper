@@ -121,7 +121,7 @@ export function contentLabel(c: SignageContent, n: Names): string {
     case "image":
       return n.media(c.asset) ?? "A missing image";
     case "video":
-      return `${n.media(c.asset) ?? "A missing video"} (loop)`;
+      return `${n.media(c.asset) ?? "A missing video"} (loop${c.sound ? ", with sound" : ""})`;
     case "text":
       return c.title;
     case "feed":

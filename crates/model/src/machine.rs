@@ -509,6 +509,15 @@ pub struct CaptionsConfig {
     #[serde(default, skip_serializing_if = "is_default")]
     #[cfg_attr(feature = "ts", ts(as = "Option<_>", optional))]
     pub processor: CaptionProcessor,
+    /// Which GPU, when `processor` is the GPU (IDN's GPU choice, as text): empty or `auto` (the
+    /// default: a graphics card of its own, the most memory first; without one the CPU, never a
+    /// GPU built into the processor, which also renders the screens), `integrated` (any GPU, a
+    /// built-in one too; a card still first), a GPU's index (`GET /api/v1/captions/gpus`) or a
+    /// name (the first GPU whose name contains it). One not on this machine is kept: whisper
+    /// takes the `auto` choice meanwhile.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<_>", optional))]
+    pub gpu_device: String,
     /// Names and words to spell right ("Pastor Example, Ephesians").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<_>", optional))]
@@ -552,6 +561,7 @@ impl Default for CaptionsConfig {
             language: default_caption_language(),
             model: default_caption_model(),
             processor: CaptionProcessor::default(),
+            gpu_device: String::new(),
             words: String::new(),
             keep_music: false,
             max_lines: default_caption_lines(),

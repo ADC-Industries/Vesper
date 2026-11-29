@@ -38,16 +38,30 @@ fn ends_sentence(piece: &str) -> bool {
         .ends_with(['.', '!', '?', ';', ':', '\u{3002}', '\u{ff01}', '\u{ff1f}'])
 }
 
-/// `pieces` in parts of at most `max`: each cut after the last sentence end in reach, else
-/// before the last word in reach, else at `max`.
+/// A piece ending a sentence with a full-width mark (。！？; Chinese and Japanese, written
+/// without spaces: the next piece begins the next sentence though it doesn't start a word).
+fn ends_unspaced_sentence(piece: &str) -> bool {
+    piece
+        .trim_end_matches([
+            '"', '\'', '\u{201d}', '\u{2019}', ')', '\u{bb}', '\u{300d}', '\u{300f}',
+        ])
+        .ends_with(['\u{3002}', '\u{ff01}', '\u{ff1f}'])
+}
+
+/// `pieces` in parts of at most `max`: each cut after the last sentence end in reach (before
+/// a word, or anywhere after a full-width mark: Chinese and Japanese text has no spaces, so
+/// only its first piece starts a word), else before the last word in reach, else at `max`.
 fn chunks(pieces: &[String], max: usize) -> Vec<&[String]> {
     let mut out = Vec::new();
     let mut rest = pieces;
     while rest.len() > max {
         let at = |good: &dyn Fn(usize) -> bool| (1..max).rev().find(|&i| good(i));
-        let cut = at(&|i| ends_sentence(&rest[i - 1]) && starts_word(&rest[i]))
-            .or_else(|| at(&|i| starts_word(&rest[i])))
-            .unwrap_or(max);
+        let cut = at(&|i| {
+            ends_sentence(&rest[i - 1])
+                && (starts_word(&rest[i]) || ends_unspaced_sentence(&rest[i - 1]))
+        })
+        .or_else(|| at(&|i| starts_word(&rest[i])))
+        .unwrap_or(max);
         out.push(&rest[..cut]);
         rest = &rest[cut..];
     }
@@ -55,6 +69,21 @@ fn chunks(pieces: &[String], max: usize) -> Vec<&[String]> {
         out.push(rest);
     }
     out
+}
+
+/// Languages written without spaces between words and sentences: a long line's translated
+/// parts are joined without one.
+fn unspaced(lang: &str) -> bool {
+    let primary = lang.split(['-', '_']).next().unwrap_or_default();
+    ["zh", "ja", "th", "lo", "km", "my"]
+        .iter()
+        .any(|l| primary.eq_ignore_ascii_case(l))
+}
+
+/// A long line's translated parts joined again (target language `to`).
+fn join_parts(parts: &[String], to: &str) -> String {
+    let parts: Vec<&str> = parts.iter().map(|p| p.trim()).collect();
+    parts.join(if unspaced(to) { "" } else { " " })
 }
 
 /// `config.json` of a Marian model, with the defaults older files leave out.
@@ -246,13 +275,16 @@ impl Marian {
     }
 
     /// One source line translated (in parts when it is long: [`chunks`]).
-    fn line(m: &mut Loaded, token: Option<&str>, text: &str) -> Result<String> {
+    fn line(m: &mut Loaded, token: Option<&str>, to: &str, text: &str) -> Result<String> {
         let pieces = m.source.pieces(text)?;
         let mut parts = Vec::new();
         for c in chunks(&pieces, MAX_SOURCE) {
             parts.push(Marian::part(m, token, c)?);
         }
-        Ok(parts.join(" "))
+        if parts.len() == 1 {
+            return Ok(parts.pop().unwrap_or_default());
+        }
+        Ok(join_parts(&parts, to))
     }
 
     /// At most [`MAX_SOURCE`] pieces translated.
@@ -325,7 +357,7 @@ impl Translator for Marian {
             m.used = Instant::now();
             let r = lines
                 .iter()
-                .map(|l| Marian::line(m, token.as_deref(), l))
+                .map(|l| Marian::line(m, token.as_deref(), to, l))
                 .collect::<Result<Vec<_>>>();
             m.used = Instant::now();
             r
@@ -387,5 +419,34 @@ mod tests {
                 .all(|c| c.last().unwrap().ends_with('.'))
         );
         assert_eq!(c.concat(), long);
+    }
+
+    /// R8 R3-1: Chinese text has no spaces, so only its first piece starts a word: a long
+    /// paragraph is still cut after a sentence (。！？), not in the middle of one, and the
+    /// translated parts of a Chinese (or Japanese) line are joined without a space.
+    #[test]
+    fn an_unspaced_paragraph_is_cut_after_a_sentence() {
+        let mut p = vec!["\u{2581}起".to_string()];
+        for i in 0..300 {
+            p.push(if i % 40 == 39 {
+                "。".to_string()
+            } else {
+                format!("字{i}")
+            });
+        }
+        let c = chunks(&p, MAX_SOURCE);
+        assert!(c.len() >= 2);
+        assert!(c.iter().all(|c| c.len() <= MAX_SOURCE));
+        assert!(
+            c[..c.len() - 1].iter().all(|c| c.last().unwrap() == "。"),
+            "cut after a sentence"
+        );
+        assert_eq!(c.concat(), p);
+
+        let parts = ["第一句。".to_string(), " 第二句。".to_string()];
+        assert_eq!(join_parts(&parts, "zh"), "第一句。第二句。");
+        assert_eq!(join_parts(&parts, "ja-JP"), "第一句。第二句。");
+        let parts = ["First.".to_string(), "Second.".to_string()];
+        assert_eq!(join_parts(&parts, "en"), "First. Second.");
     }
 }

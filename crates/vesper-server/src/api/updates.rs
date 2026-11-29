@@ -9,7 +9,7 @@
 //! | `PUT  /updates/launchers/{machineId}` | a Launcher's `LauncherReport` (its machine's Launcher key, the server machine, or an admin's key: see [`report`]) → `LauncherActions` queued for it |
 //! | `GET  /updates/launchers` | `LauncherEntry[]`: every Launcher's last report, online, pending actions, newer versions in the channel |
 //! | `POST /updates/launchers/{machineId}/actions` | a `LauncherAction` (admins) → `202 LauncherEntry` |
-//! | `POST /updates/launchers/{machineId}/idn-join` | (that machine's Launcher key only) → `LauncherJoinCode`: an IDN join code for its display box's IDN Node ([`idn_join`]) |
+//! | `POST /updates/launchers/{machineId}/join-code` | (that machine's Launcher key only) → `LauncherJoinCode`: a join code for its display box (Vesper Mosaic Display's embedded IDN Node, or an earlier release's IDN Node) ([`join_code`]); `…/idn-join`, its name before 0.2.0, is kept for one release |
 //! | `GET  /updates/github` | `GithubReleases`: checking Vesper's releases on GitHub (settings, last check, errors, what it brought in) |
 //! | `PUT  /updates/github` | `GithubSettings` (admins) → `GithubReleases`; checks at once when on |
 //! | `POST /updates/github/check` | (admins) → `202 GithubReleases`: checks now; `409` when off |
@@ -24,6 +24,7 @@ use base64::Engine;
 use futures_util::StreamExt;
 use protocol::{LauncherAction, LauncherActions, LauncherReport};
 use serde_json::json;
+use vesper_releases::package::same_version;
 
 /// The largest package accepted (4 GiB).
 const MAX_PACKAGE: u64 = 4 << 30;
@@ -41,7 +42,7 @@ pub(super) fn launcher_route(method: &Method, path: &str) -> bool {
         (&Method::GET, ["packages"]) => true,
         (&Method::GET, ["packages", _, "file" | "signature"]) => true,
         (&Method::PUT, ["launchers", m]) => !m.is_empty(),
-        (&Method::POST, ["launchers", m, "idn-join"]) => !m.is_empty(),
+        (&Method::POST, ["launchers", m, "join-code" | "idn-join"]) => !m.is_empty(),
         _ => false,
     }
 }
@@ -61,7 +62,9 @@ pub(super) fn routes() -> Router<AppState> {
             axum::routing::put(report).layer(axum::extract::DefaultBodyLimit::max(MAX_REPORT)),
         )
         .route("/updates/launchers/{machine}/actions", post(queue))
-        .route("/updates/launchers/{machine}/idn-join", post(idn_join))
+        .route("/updates/launchers/{machine}/join-code", post(join_code))
+        // (Its name before 0.2.0: kept for one release, for Launchers of earlier releases.)
+        .route("/updates/launchers/{machine}/idn-join", post(join_code))
         .route("/updates/github", get(github).put(set_github))
         .route("/updates/github/check", post(check_github))
         .route("/updates/catalogue", get(catalogue))
@@ -144,8 +147,11 @@ async fn catalogue(
             .filter(|p| p.version.is_some())
             .map(|p| p.product.clone())
             .collect();
+        // The entries of the machine's platform: their versions are that platform's.
         products =
             vesper_launcher::github::offered(&products, &e.report.platform, &e.report.roles, &have);
+    } else {
+        products = vesper_releases::github::combine(&products);
     }
     ok(protocol::Catalogue { products })
 }
@@ -369,18 +375,19 @@ async fn report(
             "the report's machineId isn't the one in the path",
         ));
     }
-    app.shared.mosaic.note_launcher(&r.machine_name, &r.roles);
+    app.shared.mosaic.note_launcher_report(&r, Some(peer.ip()));
     let actions = app.shared.updates.report(r).map_err(Error)?;
     ok(LauncherActions { actions })
 }
 
-/// An IDN join code for a display box (`docs/LAUNCHER-PLAN.md`, round 3): the machine's
-/// Launcher asks with its own Launcher key, gets a code the site's server makes, and runs
-/// `idn-node join CODE`, so the volunteer setting the box up types the server's pairing code
+/// A join code for a display box (`docs/LAUNCHER-PLAN.md`, round 3): the machine's Launcher
+/// asks with its own Launcher key, gets a code the site's server makes, and hands it to the
+/// box's IDN Node (`vesper-mosaic-display join CODE`; `idn-node join CODE` on a box an earlier
+/// release set up), so the volunteer setting the box up types the server's pairing code
 /// once (to join the Launcher) and nothing else. Only that machine's Launcher key: another
 /// machine's is `403`, and a client's key or an admin gets `403` too (admins make codes in
 /// Site ▸ Machines).
-async fn idn_join(
+async fn join_code(
     State(app): State<AppState>,
     axum::Extension(peer): axum::Extension<SocketAddr>,
     launcher: LauncherCaller,
@@ -389,7 +396,7 @@ async fn idn_join(
     let Some(axum::Extension(k)) = launcher else {
         return Err(err(
             ErrorCode::Forbidden,
-            "only a machine's own Vesper Launcher asks for its IDN join code; make a code in Site ▸ Machines",
+            "only a machine's own Vesper Launcher asks for its join code; make a code in Site ▸ Machines",
         ));
     };
     if k.machine_id != machine {
@@ -438,8 +445,20 @@ async fn queue(
         Err(e) => return e.into_response(),
     };
     let r = if let LauncherAction::Install { product, version } = &a {
-        install_source(&app, &machine, product, version)
-            .and_then(|()| app.shared.updates.queue(&machine, a.clone()))
+        install_source(&app, &machine, product, version).and_then(|(version, hold)| {
+            let a = LauncherAction::Install {
+                product: product.clone(),
+                version,
+            };
+            let e = app.shared.updates.queue(&machine, a)?;
+            if hold {
+                // Given out once the package is in the channel (or after the hold).
+                app.shared
+                    .updates
+                    .hold_install(&machine, product, crate::updates::INSTALL_HOLD);
+            }
+            Ok(e)
+        })
     } else {
         app.shared.updates.queue(&machine, a.clone())
     };
@@ -459,14 +478,16 @@ async fn queue(
 
 /// "Add app": the machine must be able to run `product`, and the channel or GitHub must have
 /// `version` for its platform. When only GitHub has it, the server brings it into the channel
-/// at its next check (at once), and the machine's Launcher fetches it from GitHub itself if it
-/// picks the install up first.
+/// at its next check (at once), and the install is held back until it is there
+/// ([`crate::updates::INSTALL_HOLD`] at most; then the Launcher tries GitHub itself). The
+/// version to queue: the channel package's own spelling when it has it (`0.3.8~beta23` for a
+/// tag's `0.3.8-beta23`, [`same_version`]), and whether to hold the install.
 fn install_source(
     app: &AppState,
     machine: &str,
     product: &str,
     version: &str,
-) -> Result<(), protocol::ApiError> {
+) -> Result<(String, bool), protocol::ApiError> {
     let e = app
         .shared
         .updates
@@ -479,14 +500,26 @@ fn install_source(
                 "no Launcher with that machine ID has reported",
             )
         })?;
+    if vesper_releases::github::retired(product) {
+        return Err(protocol::ApiError::new(
+            ErrorCode::Conflict,
+            format!(
+                "{} is retired: no machine installs it any more",
+                vesper_releases::github::product_name(product)
+            ),
+        ));
+    }
     let platform = e.report.platform.clone();
     let packages = app.shared.updates.list();
     let in_channel = packages
         .iter()
-        .any(|p| p.product == product && p.version == version && p.platform == platform);
+        .find(|p| {
+            p.product == product && same_version(&p.version, version) && p.platform == platform
+        })
+        .map(|p| p.version.clone());
     let cat = app.shared.releases.catalogue(&packages);
     let offered = vesper_launcher::github::offered(&cat, &platform, &e.report.roles, &[]);
-    let Some(c) = offered.iter().find(|c| c.product == product) else {
+    if !offered.iter().any(|c| c.product == product) {
         return Err(protocol::ApiError::new(
             ErrorCode::Conflict,
             format!(
@@ -494,21 +527,26 @@ fn install_source(
                 e.report.machine_name
             ),
         ));
-    };
-    if in_channel {
-        return Ok(());
     }
-    let on_github = c.sources.iter().any(|s| s == "github")
-        && [&c.stable, &c.beta]
-            .into_iter()
-            .flatten()
-            .any(|v| vesper_releases::github::same_version(v, version));
+    if let Some(v) = in_channel {
+        return Ok((v, false));
+    }
+    // GitHub's own versions for this platform (not the channel's, nor another platform's).
+    let on_github = app
+        .shared
+        .releases
+        .catalogue(&[])
+        .iter()
+        .filter(|g| g.product == product && g.platforms.contains(&platform))
+        .flat_map(|g| [&g.stable, &g.beta])
+        .flatten()
+        .any(|v| same_version(v, version));
     if !on_github {
         return Err(protocol::ApiError::new(
             ErrorCode::Conflict,
             format!("neither the channel nor GitHub has {product} {version} for {platform}"),
         ));
     }
-    app.shared.releases.want(product, &platform);
-    Ok(())
+    let coming = app.shared.releases.want(product, &platform);
+    Ok((version.to_string(), coming))
 }

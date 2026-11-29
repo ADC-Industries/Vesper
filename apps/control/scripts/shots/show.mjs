@@ -2,7 +2,7 @@
 // long synthetic playlist (test/stub/routes/show.mjs) at the top and in the middle, a slide live
 // with the next one marked, a song in its arrangement (the second chorus live, the groups it
 // leaves out opened), the Text and List views, the slide menu (Shift+F10) and a library
-// item shown on its own with "Add to <playlist>". Right column and bin (round 6): the page during
+// item shown on its own with "Add to <playlist>"; the Edit menu acting on the selected slide. Right column and bin (round 6): the page during
 // playback (a video with its transport, a track on the Audio layer, the meter moving, a message
 // with its token, a prop), each bin tab, each compact tab, the Audio transport, the bin hidden;
 // after Clear All, the layer buttons that bring a cleared layer back (G4). The Video Inputs tab
@@ -169,6 +169,18 @@ async function leftAndCentre({ page, w, h, settle, shot, step }) {
   await page.mouse.move(w - 5, h - 5);
   await settle(400);
   await shot("show-live-next");
+
+  await step("Edit menu on the selected slide", async () => {
+    // A slide was clicked: Cut / Copy / Duplicate / Delete act on it (Paste once copied).
+    await page.keyboard.press("Control+c");
+    await page.locator(".oriel .logo").click();
+    await settle(200);
+    await page.locator('[data-cat="1"]').hover();
+    await settle(200);
+    await shot("menu-edit-slide");
+    await page.keyboard.press("Escape");
+    await settle(200);
+  });
 
   await step("the second chorus of the arrangement live", async () => {
     // "Full" = V1 C V2 C: slide 10 is the first slide of the second chorus; only it is LIVE.

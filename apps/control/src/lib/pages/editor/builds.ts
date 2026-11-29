@@ -1,7 +1,7 @@
 // Object builds (plan G18, docs/BUILDS-PLAN.md): the slide's build order, its steps as the
 // server plays them, and what the editor's step preview hides. Mirrors `model::build`.
 
-import type { Build, BuildStart, Direction, Slide, Transition, TransitionKind } from "$protocol";
+import type { Build, BuildStart, Direction, Element, Slide, Transition, TransitionKind } from "$protocol";
 
 export type TimedBuild = { index: number; step: number; start: number; duration: number };
 
@@ -11,14 +11,21 @@ function duration(b: Build): number {
   return Math.max(0, t.duration ?? 0);
 }
 
-/** The builds that name an element of the slide, placed in steps (0 = with the slide) and time. */
+/** Number of paragraphs of an element's text (0: not a text element). */
+export function paragraphCount(e: Pick<Element, "kind"> | undefined): number {
+  return e?.kind?.type === "text" ? (e.kind.text?.paragraphs?.length ?? 0) : 0;
+}
+
+/** The builds that name an element of the slide (and, for a per-paragraph build, a paragraph
+ *  its text has), placed in steps (0 = with the slide) and time. */
 export function buildSteps(slide: Pick<Slide, "builds" | "elements">): TimedBuild[] {
-  const ids = new Set((slide.elements ?? []).map((e) => e.id));
+  const els = new Map((slide.elements ?? []).map((e) => [e.id, e]));
   const out: TimedBuild[] = [];
   let step = 0;
   const prev: [number, number][] = [[0, 0]];
   (slide.builds ?? []).forEach((b, index) => {
-    if (!ids.has(b.element)) return;
+    if (!els.has(b.element)) return;
+    if (b.paragraph != null && b.paragraph >= paragraphCount(els.get(b.element) as Element)) return;
     const delay = Math.max(0, b.delay ?? 0);
     const start: BuildStart = b.start ?? "onNext";
     let s: number;
@@ -50,12 +57,13 @@ export function stepCount(slide: Pick<Slide, "builds" | "elements">): number {
   return buildSteps(slide).reduce((m, t) => Math.max(m, t.step), 0);
 }
 
-/** Elements hidden when the slide is settled at `step` (in builds not yet played, out builds played). */
+/** Elements hidden when the slide is settled at `step` (in builds not yet played, out builds
+ *  played). Per-paragraph builds hide no element (the preview shows their text whole). */
 export function hiddenAt(slide: Pick<Slide, "builds" | "elements">, step: number): string[] {
   const hidden = new Set<string>();
   for (const t of buildSteps(slide)) {
     const b = slide.builds?.[t.index];
-    if (!b) continue;
+    if (!b || b.paragraph != null) continue;
     const done = t.step <= step;
     const out = b.mode === "out";
     if (out ? done : !done) hidden.add(b.element);
@@ -116,6 +124,12 @@ export function newBuild(element: string, mode: "in" | "out"): Build {
   return { element, ...(mode === "out" ? { mode: "out" as const } : {}), transition: { kind: { type: "dissolve" }, duration: 0.5 } };
 }
 
+/** Per-paragraph builds in of a text element's `count` paragraphs, one per Next, each a
+ *  half-second dissolve. */
+export function paragraphBuilds(element: string, count: number): Build[] {
+  return Array.from({ length: count }, (_, paragraph) => ({ element, paragraph, transition: { kind: { type: "dissolve" as const }, duration: 0.5 } }));
+}
+
 /** `builds` with the one at `i` moved by `d` (−1 up, +1 down). */
 export function moveBuild(builds: Build[], i: number, d: number): Build[] {
   const j = i + d;
@@ -131,5 +145,6 @@ export function moveBuild(builds: Build[], i: number, d: number): Build[] {
 
 /** "Step 2 · Title in" style summary of a build row. */
 export function buildLabel(b: Build, name: string): string {
-  return `${name || "Object"} ${b.mode === "out" ? "out" : "in"}`;
+  const what = b.paragraph != null ? `${name || "Object"} ¶${b.paragraph + 1}` : name || "Object";
+  return `${what} ${b.mode === "out" ? "out" : "in"}`;
 }

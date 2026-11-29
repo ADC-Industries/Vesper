@@ -44,7 +44,7 @@
   let mode = $derived<Mode | "">(shell.page === "show" ? shell.mode : "");
 </script>
 
-<header class="header">
+<header class="header" data-edit-neutral>
   <OrielMenu />
   <Segmented label="Mode" options={modes} value={mode as Mode} onchange={(m) => shell.go(m)} />
   <nav class="pages" aria-label="Pages">

@@ -1,64 +1,25 @@
-//! The diagnostics page (`GET /launcher/v1/diagnostics`): the bundled `idn doctor` run and
-//! explained in plain language, with the Launcher's and the products' status, and a text
-//! report for support ("Copy report") with keys and tokens redacted.
+//! The diagnostics page (`GET /launcher/v1/diagnostics`): IDN's network checks (IDN Open
+//! Protocol's doctor library, `idn_open_protocol::doctor`) explained in plain language, with
+//! the Launcher's and the products' status, and a text report for support ("Copy report") with
+//! keys and tokens redacted.
 //!
-//! `idn doctor` prints sections (a line of its own: `Network`, `Sources`, …), each with lines
-//! marked `✔` (fine), `⚠` (worth checking) or `✖` (a problem), indented notes, and a last
-//! summary line. Its words stay as they are (they say what to do); each section gets a sentence
-//! saying what it checks.
+//! The checks run in this process, off the async threads, within [`DOCTOR_TIMEOUT`]. Their
+//! report becomes a [`protocol::IdnDoctorReport`] ([`protocol::idn_doctor::from_report`]):
+//! groups with a sentence saying what each checks, problems first, IDN's explanation and fix
+//! for each check. Without an IDN Node (none hosted by the server or the box, none installed)
+//! its checks read "not used by this machine yet"; one the server or the box should host but
+//! doesn't (as they say on loopback) is a failed check. The GPU checks are the server's (`GET /api/v1/diagnostics/idn`): the Launcher doesn't
+//! link FFmpeg.
 
 use crate::launcher::Launcher;
+use idn_open_protocol::doctor::{self, Group, Options};
+use protocol::IdnDoctorReport;
+use protocol::idn_doctor::NodeUse;
 use serde::Serialize;
 use std::time::Duration;
 
-/// How long `idn doctor` listens (`--seconds`).
-const DOCTOR_SECONDS: u32 = 3;
-/// How long it may take in all.
-const DOCTOR_TIMEOUT: Duration = Duration::from_secs(45);
-
-/// A line of a doctor section.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DoctorItem {
-    /// `ok`, `warning`, `problem` or `info`.
-    pub level: &'static str,
-    /// Its text.
-    pub text: String,
-}
-
-/// A doctor section.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DoctorSection {
-    /// Its title, as the doctor prints it.
-    pub title: String,
-    /// What it checks, in plain language (`None`: a section this page doesn't know).
-    pub about: Option<&'static str>,
-    /// Its lines.
-    pub items: Vec<DoctorItem>,
-}
-
-/// What `idn doctor` found.
-#[derive(Clone, Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Doctor {
-    /// It ran (the bundled `idn` is there and started).
-    pub ran: bool,
-    /// Its exit code.
-    pub exit_code: Option<i32>,
-    /// Its sections.
-    pub sections: Vec<DoctorSection>,
-    /// Its last line (`No problems, 1 thing(s) worth checking.`).
-    pub summary: Option<String>,
-    /// The headline for people.
-    pub headline: String,
-    /// `ok`, `warning` or `problem`.
-    pub level: &'static str,
-    /// Why it couldn't run.
-    pub problem: Option<String>,
-    /// Its whole output (redacted).
-    pub output: String,
-}
+/// How long the checks may take in all.
+pub const DOCTOR_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// The diagnostics page.
 #[derive(Clone, Debug, Serialize)]
@@ -66,85 +27,34 @@ pub struct Doctor {
 pub struct Diagnostics {
     /// When it ran (RFC 3339).
     pub ran_at: String,
-    /// `idn doctor`.
-    pub doctor: Doctor,
+    /// IDN's network checks.
+    pub doctor: IdnDoctorReport,
     /// The Launcher and its products, in plain language: `(label, value, problem)`.
     pub launcher: Vec<(String, String, bool)>,
     /// The text report for support (keys and tokens redacted).
     pub report: String,
 }
 
-/// What a doctor section checks.
-fn about(title: &str) -> Option<&'static str> {
-    let t = title.to_ascii_lowercase();
-    Some(if t.starts_with("network") {
-        "Whether this machine has a working network connection IDN can use (a wired one is best) and a route for multicast."
-    } else if t.starts_with("shared network") {
-        "Whether other devices on this network (phones, TVs, smart speakers) could disturb video: many of them can flood it with announcements."
-    } else if t.starts_with("sources") {
-        "Which cameras, screens and senders this machine can see on the network."
-    } else if t.contains("node") {
-        "Whether this machine's IDN Node (the service that joins it to the site) runs and is in the site."
-    } else if t.contains("site") || t.contains("discovery") {
-        "Whether the site's server can be reached from here."
-    } else if t.contains("clock") || t.contains("time") {
-        "Whether this machine's clock agrees with the site's, so video and sound stay in step."
-    } else if t.contains("firewall") || t.contains("port") {
-        "Whether the network ports IDN needs are open on this machine."
-    } else if t.contains("encrypt") || t.contains("passphrase") {
-        "Whether encrypted video can be sent and received here."
-    } else if t.contains("test") {
-        "A test connection to a source."
-    } else {
-        return None;
-    })
-}
-
-/// Parses `idn doctor`'s output.
-pub fn parse_doctor(out: &str) -> (Vec<DoctorSection>, Option<String>) {
-    let mut sections: Vec<DoctorSection> = Vec::new();
-    let mut summary = None;
-    let lines: Vec<&str> = out.lines().collect();
-    let last = lines.iter().rposition(|l| !l.trim().is_empty());
-    for (i, line) in lines.iter().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let indented = line.starts_with(' ') || line.starts_with('\t');
-        let t = line.trim();
-        let (level, text) = match t.chars().next() {
-            Some('✔' | '✓') => ("ok", &t[t.chars().next().map_or(0, char::len_utf8)..]),
-            Some('⚠') => ("warning", &t[t.chars().next().map_or(0, char::len_utf8)..]),
-            Some('✖' | '✗' | '✘' | '❌' | '×') => {
-                ("problem", &t[t.chars().next().map_or(0, char::len_utf8)..])
-            }
-            _ => ("info", t),
-        };
-        let text = text.trim_start_matches('\u{fe0f}').trim().to_string();
-        if !indented && level == "info" {
-            if Some(i) == last && !sections.is_empty() {
-                summary = Some(text);
-            } else {
-                sections.push(DoctorSection {
-                    about: about(&text),
-                    title: text,
-                    items: Vec::new(),
-                });
-            }
-            continue;
-        }
-        if sections.is_empty() {
-            sections.push(DoctorSection {
-                title: "Checks".into(),
-                about: None,
-                items: Vec::new(),
-            });
-        }
-        if let Some(s) = sections.last_mut() {
-            s.items.push(DoctorItem { level, text });
-        }
+/// The checks the Launcher runs: every group but the media tests (they need a source named),
+/// each wait short enough for a page someone is looking at.
+pub fn options(node: NodeUse) -> Options {
+    Options {
+        groups: Some(vec![
+            Group::Network,
+            Group::Node,
+            Group::Clock,
+            Group::Firewall,
+            Group::SharedNetwork,
+            Group::Discovery,
+        ]),
+        // Without a Node, nothing waits for one: sources are found by mDNS.
+        use_node: node == NodeUse::Installed,
+        app_name: "vesper-launcher".into(),
+        discovery_time: Duration::from_secs(3),
+        service_types_time: Duration::from_secs(2),
+        connect_timeout: Duration::from_secs(2),
+        ..Options::default()
     }
-    (sections, summary)
 }
 
 /// Hides keys, tokens and passphrases in text for a report: `Bearer …`, `token=…`,
@@ -206,108 +116,128 @@ pub fn redact(text: &str) -> String {
     out
 }
 
-fn headline(sections: &[DoctorSection]) -> (String, &'static str) {
-    let count = |l: &str| {
-        sections
-            .iter()
-            .flat_map(|s| &s.items)
-            .filter(|i| i.level == l)
-            .count()
-    };
-    match (count("problem"), count("warning")) {
-        (0, 0) => ("Everything IDN needs on this machine works.".into(), "ok"),
-        (0, 1) => (
-            "No problems; one thing is worth checking (below).".into(),
-            "warning",
-        ),
-        (0, w) => (
-            format!("No problems; {w} things are worth checking (below)."),
-            "warning",
-        ),
-        (1, _) => (
-            "One problem needs fixing before video works well here (below).".into(),
-            "problem",
-        ),
-        (p, _) => (
-            format!("{p} problems need fixing before video works well here (below)."),
-            "problem",
-        ),
+/// Whether this machine has an IDN Node: the one the server or Vesper Mosaic Display hosts
+/// (its endpoint exists, [`crate::config::SystemConfig::idn_node_endpoint`]), the bundled one
+/// (`vesper-idn-node`, the Windows installer's) or the IDN Node service (Linux; `idn-node
+/// install` writes its unit).
+fn node_use(l: &Launcher) -> NodeUse {
+    let sys = &l.config().system;
+    if endpoint_exists(&sys.idn_node_endpoint)
+        || sys.idn_program("idn-node").is_file()
+        || sys.idn_node_unit.is_file()
+    {
+        NodeUse::Installed
+    } else {
+        NodeUse::NotUsedYet
     }
 }
 
-/// Runs the bundled `idn doctor`.
-pub async fn doctor(l: &Launcher) -> Doctor {
-    let idn = l.config().system.idn_program("idn");
-    if !idn.is_file() {
-        return Doctor {
-            headline: "The network check can't run here.".into(),
-            level: "warning",
-            problem: Some(if cfg!(windows) {
-                format!(
-                    "the IDN tools aren't installed with the Launcher ({} is missing): run the Vesper Launcher installer again",
-                    idn.display()
-                )
-            } else {
-                format!(
-                    "the IDN tools aren't installed ({} is missing): install the vesper-idn-node package",
-                    idn.display()
-                )
-            }),
-            ..Default::default()
-        };
+/// Whether the Node's endpoint exists, without connecting to it: a socket file, or on Windows
+/// a pipe in the pipe folder's listing (opening a pipe would take one of its instances).
+fn endpoint_exists(ep: &str) -> bool {
+    #[cfg(windows)]
+    if let Some(name) = ep.strip_prefix(r"\\.\pipe\") {
+        return std::fs::read_dir(r"\\.\pipe\").is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+        });
     }
+    !ep.is_empty() && std::path::Path::new(ep).exists()
+}
+
+/// Why the IDN Node a Vesper program on this machine should host isn't running, as the
+/// program itself says on loopback (blocking): Vesper Mosaic Display's `GET state` warning
+/// (`no IDN Node: …`), the Vesper server's `GET site` (`idnNode`: none, though hosting is
+/// allowed). Without its Node there is no endpoint, which alone would read as "no IDN Node
+/// used here" (R10 B6-1). Programs that don't answer say nothing here (their own rows do).
+fn hosting_failures(l: &Launcher) -> Vec<String> {
+    let mut why = Vec::new();
+    if let Some(w) = crate::mosaic_display::warning_at(l.config().system.mosaic_display_addr)
+        && let Some(r) = crate::mosaic_display::hosting_failed(&w)
+    {
+        why.push(format!("Vesper Mosaic Display has none ({r})"));
+    }
+    let site = l
+        .products()
+        .into_iter()
+        .find(|p| p.product == protocol::PRODUCT_ID)
+        .and_then(|p| {
+            p.health_url
+                .strip_suffix("/api/v1/server")
+                .map(|base| format!("{base}/api/v1/site"))
+        });
+    if let Some(url) = site
+        && let Ok(r) = crate::http::request("GET", &url, &[], None, Duration::from_secs(1))
+        && r.status == 200
+        && let Some(reason) = server_hosting_failed(&r.body)
+    {
+        why.push(format!("the Vesper server has none ({reason})"));
+    }
+    why
+}
+
+/// The reason in the Vesper server's `GET site` answer when it should host the machine's IDN
+/// Node but has none: `idnNode.mode` `unavailable`, hosting not turned off (`clientOnly`).
+fn server_hosting_failed(body: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let n = v.get("idnNode")?;
+    if n.get("mode")?.as_str()? != "unavailable"
+        || n.get("clientOnly").and_then(|c| c.as_bool()) == Some(true)
+    {
+        return None;
+    }
+    let r = n.get("reason")?.as_str()?.trim();
+    (!r.is_empty()).then(|| r.to_string())
+}
+
+/// Runs IDN's checks (the system's saved report instead when the configuration names one, see
+/// [`crate::config::SystemConfig::idn_doctor_report`]). A Node a Vesper program here should
+/// host but doesn't is a failed check ([`protocol::idn_doctor::hosting_failed`]), and the
+/// Node's checks count then.
+pub async fn doctor(l: &std::sync::Arc<Launcher>) -> IdnDoctorReport {
+    let l2 = l.clone();
+    let failures = tokio::task::spawn_blocking(move || hosting_failures(&l2))
+        .await
+        .unwrap_or_default();
+    let node = if failures.is_empty() {
+        node_use(l)
+    } else {
+        NodeUse::Installed
+    };
+    let saved = l.config().system.idn_doctor_report.clone();
     let run = tokio::time::timeout(
         DOCTOR_TIMEOUT,
-        tokio::process::Command::new(&idn)
-            .args(["doctor", "--seconds", &DOCTOR_SECONDS.to_string()])
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output(),
+        tokio::task::spawn_blocking(move || match saved {
+            Some(f) => std::fs::read(&f)
+                .map_err(|e| format!("can't read {}: {e}", f.display()))
+                .and_then(|b| {
+                    serde_json::from_slice::<doctor::Report>(&b)
+                        .map_err(|e| format!("{} isn't a doctor report: {e}", f.display()))
+                }),
+            None => Ok(doctor::run(&options(node))),
+        }),
     )
     .await;
-    let out = match run {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => {
-            return Doctor {
-                headline: "The network check didn't start.".into(),
-                level: "warning",
-                problem: Some(format!("{} didn't start: {e}", idn.display())),
-                ..Default::default()
-            };
+    match run {
+        Ok(Ok(Ok(r))) => {
+            let mut r = protocol::idn_doctor::from_report(&r, node);
+            if !failures.is_empty() {
+                protocol::idn_doctor::hosting_failed(&mut r, &failures.join("; "));
+            }
+            r
         }
-        Err(_) => {
-            return Doctor {
-                headline: "The network check didn't finish.".into(),
-                level: "warning",
-                problem: Some(format!(
-                    "idn doctor didn't finish within {} s",
-                    DOCTOR_TIMEOUT.as_secs()
-                )),
-                ..Default::default()
-            };
-        }
-    };
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let err = String::from_utf8_lossy(&out.stderr);
-    if !err.trim().is_empty() {
-        text.push_str(&err);
-    }
-    let text = redact(&text);
-    let (sections, summary) = parse_doctor(&text);
-    let (mut headline, mut level) = headline(&sections);
-    if !out.status.success() && level == "ok" {
-        headline = "The network check ended with an error (its output is below).".into();
-        level = "warning";
-    }
-    Doctor {
-        ran: true,
-        exit_code: out.status.code(),
-        sections,
-        summary,
-        headline,
-        level,
-        problem: None,
-        output: text,
+        Ok(Ok(Err(e))) => IdnDoctorReport::not_run("The network check can't run here.", e),
+        Ok(Err(e)) => IdnDoctorReport::not_run(
+            "The network check stopped with an error.",
+            format!("IDN's checks stopped: {e}"),
+        ),
+        Err(_) => IdnDoctorReport::not_run(
+            "The network check didn't finish.",
+            format!(
+                "IDN's checks didn't finish within {} s",
+                DOCTOR_TIMEOUT.as_secs()
+            ),
+        ),
     }
 }
 
@@ -323,7 +253,7 @@ fn state_words(s: protocol::ProductState) -> &'static str {
     }
 }
 
-/// The diagnostics: `idn doctor` and the Launcher's status.
+/// The diagnostics: IDN's network checks and the Launcher's status.
 pub async fn run(l: &std::sync::Arc<Launcher>) -> Diagnostics {
     let doctor = doctor(l).await;
     let l2 = l.clone();
@@ -424,15 +354,8 @@ pub async fn run(l: &std::sync::Arc<Launcher>) -> Diagnostics {
     for (k, v, bad) in &rows {
         report.push_str(&format!("{k}: {v}{}\n", if *bad { "  (!)" } else { "" }));
     }
-    report.push_str(&format!("\nidn doctor: {}\n", doctor.headline));
-    if let Some(p) = &doctor.problem {
-        report.push_str(&format!("{p}\n"));
-    }
-    if !doctor.output.is_empty() {
-        report.push('\n');
-        report.push_str(&doctor.output);
-        report.push('\n');
-    }
+    report.push('\n');
+    report.push_str(&doctor.to_text());
     Diagnostics {
         ran_at,
         doctor,
@@ -445,27 +368,28 @@ pub async fn run(l: &std::sync::Arc<Launcher>) -> Diagnostics {
 mod tests {
     use super::*;
 
-    const SAMPLE: &str = "Network\n    2 virtual interface(s) ignored\n  ✔ eth0 192.0.2.20 (1000 Mbit/s): wired\n  ⚠ wifi0 192.0.2.21: wireless, video may stutter\n\nSources\n  ✖ no route for multicast\n\n1 problem, 1 thing(s) worth checking.\n";
-
+    /// The server's site status read as the Launcher's diagnostics read it (R10 B6-1).
     #[test]
-    fn doctor_output_becomes_sections_and_a_headline() {
-        let (s, summary) = parse_doctor(SAMPLE);
-        assert_eq!(s.len(), 2);
-        assert_eq!(s[0].title, "Network");
-        assert!(s[0].about.is_some());
+    fn a_server_that_should_host_its_node_but_has_none_is_a_problem() {
+        let failed = br#"{"enabled":true,"idnNode":{"mode":"unavailable","reason":"the IDN Node couldn't start in this program (port 5960 taken)"}}"#;
         assert_eq!(
-            s[0].items.iter().map(|i| i.level).collect::<Vec<_>>(),
-            ["info", "ok", "warning"]
+            server_hosting_failed(failed).as_deref(),
+            Some("the IDN Node couldn't start in this program (port 5960 taken)")
         );
-        assert_eq!(s[0].items[1].text, "eth0 192.0.2.20 (1000 Mbit/s): wired");
-        assert_eq!(s[1].items[0].level, "problem");
+        // Hosting turned off (`--idn-node client-only`), a hosted or another program's Node:
+        // not this failure.
+        let off =
+            br#"{"idnNode":{"mode":"unavailable","clientOnly":true,"reason":"no IDN Node runs"}}"#;
+        assert_eq!(server_hosting_failed(off), None);
         assert_eq!(
-            summary.as_deref(),
-            Some("1 problem, 1 thing(s) worth checking.")
+            server_hosting_failed(br#"{"idnNode":{"mode":"hosted"}}"#),
+            None
         );
-        let (h, level) = headline(&s);
-        assert_eq!(level, "problem");
-        assert!(h.starts_with("One problem"), "{h}");
+        assert_eq!(
+            server_hosting_failed(br#"{"idnNode":{"mode":"client"}}"#),
+            None
+        );
+        assert_eq!(server_hosting_failed(b"{}"), None);
     }
 
     #[test]

@@ -27,6 +27,9 @@ export interface PromptRequest {
   resolve: (r: { value: string; color?: Color } | null) => void;
 }
 
+/** What the export / print dialog does: slides as a PDF or images, the order of service, print. */
+export type ExportDialogKind = "pdf" | "images" | "order" | "print";
+
 /** Header popovers (one at a time). */
 export type Popover = "look" | "connection" | null;
 
@@ -42,8 +45,14 @@ class Shell {
   showAbout = $state(false);
   /** The PowerPoint / Keynote / Google Slides import dialog (`state/slidesImport`). */
   showSlidesImport = $state(false);
+  /** The package dialogs (`state/packages`: Back Up Codex, Package Playlist, Codex Export File). */
+  showPackages = $state(false);
+  /** The version history dialog (`state/packages`). */
+  showVersions = $state(false);
   /** The live output dialog (the old toolbar's "Live" popover). */
   showLive = $state(false);
+  /** File ▸ Export's slides and order of service, File ▸ Print… (`components/ExportDialog`). */
+  exportDialog = $state<ExportDialogKind | null>(null);
   /** The Settings page's section. */
   settingsSection = $state("General");
   popover = $state<Popover>(null);
@@ -134,8 +143,28 @@ class Shell {
     return () => window.removeEventListener("hashchange", apply);
   }
 
+  /** Run when the dialogs close without their own Close (Esc, a disconnect): a dialog that
+   *  holds something on the server lets it go (a package upload not applied). */
+  private dialogClosers: (() => void)[] = [];
+
+  /** Registers such a cleanup. */
+  onDialogsClosed(fn: () => void) {
+    this.dialogClosers.push(fn);
+  }
+
+  private dialogsClosed() {
+    for (const fn of this.dialogClosers) {
+      try {
+        fn();
+      } catch {
+        /* one dialog's cleanup never stops the others */
+      }
+    }
+  }
+
   /** Back to the Show page without asking (disconnect). */
   reset() {
+    this.dialogsClosed();
     this.pending = null;
     this.page = "show";
     this.mode = "show";
@@ -147,7 +176,10 @@ class Shell {
     this.showDiagnostics = false;
     this.showAbout = false;
     this.showSlidesImport = false;
+    this.showPackages = false;
+    this.showVersions = false;
     this.showLive = false;
+    this.exportDialog = null;
     this.messageEditor = null;
     this.chordPro = null;
     this.songSelect = null;
@@ -173,11 +205,15 @@ class Shell {
   /** Closes every dialog (Esc). Pages stay: Esc doesn't leave a page. */
   closeDialogs(): boolean {
     if (this.page === "screens" && screensState.escape?.()) return false;
+    this.dialogsClosed();
     this.showHelp = false;
     this.showDiagnostics = false;
     this.showAbout = false;
     this.showSlidesImport = false;
+    this.showPackages = false;
+    this.showVersions = false;
     this.showLive = false;
+    this.exportDialog = null;
     this.messageEditor = null;
     this.chordPro = null;
     this.songSelect = null;
@@ -203,7 +239,10 @@ class Shell {
       this.showDiagnostics ||
       this.showAbout ||
       this.showSlidesImport ||
+      this.showPackages ||
+      this.showVersions ||
       this.showLive ||
+      this.exportDialog !== null ||
       this.messageEditor !== null ||
       this.chordPro !== null ||
       this.songSelect !== null ||

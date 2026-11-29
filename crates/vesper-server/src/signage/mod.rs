@@ -142,6 +142,8 @@ pub struct Signage {
     cache: Mutex<Cache>,
     players: Mutex<HashMap<String, Player>>,
     nows: Mutex<HashMap<String, SignageNow>>,
+    /// The video items playing with sound now (the last tick's).
+    sounds: Mutex<crate::element_video::SignageSounds>,
     /// Why a channel's screen or output couldn't be made (shown as its problem).
     setup: Mutex<HashMap<String, String>>,
     frames: Mutex<HashMap<String, Arc<Frame>>>,
@@ -195,6 +197,7 @@ impl Signage {
             cache: Mutex::new(cache),
             players: Mutex::new(HashMap::new()),
             nows: Mutex::new(HashMap::new()),
+            sounds: Mutex::new(Default::default()),
             setup: Mutex::new(HashMap::new()),
             frames: Mutex::new(HashMap::new()),
             reading: Mutex::new(HashSet::new()),
@@ -768,6 +771,7 @@ impl Signage {
         players.retain(|id, _| store.channels.iter().any(|c| &c.id == id));
         let mut nows = HashMap::new();
         let mut frames = HashMap::new();
+        let mut sounds = crate::element_video::SignageSounds::default();
         for ch in &store.channels {
             let size = data
                 .screens
@@ -812,7 +816,7 @@ impl Signage {
                     None => advance = true,
                 }
             }
-            let mut main = None;
+            let mut main: Option<(Slide, Size)> = None;
             let mut shown: Option<&SignageItem> = None;
             if let Some(pl) = playlist.filter(|pl| !pl.items.is_empty()) {
                 let n = pl.items.len();
@@ -874,6 +878,26 @@ impl Signage {
                 .over
                 .as_ref()
                 .filter(|o| o.channels.is_empty() || o.channels.contains(&ch.id));
+            let fade = crate::element_video::signage_fade(&p.change.transition);
+            sounds.fades.insert(ch.id.clone(), fade);
+            // A video item with its sound switched on plays it (see `sync_signage_plays`),
+            // muted while an override covers the channel (its picture is hidden then).
+            if let (Some(SignageContent::Video { sound: true, .. }), Some((slide, _))) =
+                (shown.map(|i| &i.content), &main)
+            {
+                sounds.plays.extend(
+                    crate::element_video::video_elements(slide, &data.content.assets)
+                        .into_iter()
+                        .map(|video| crate::element_video::SignageSound {
+                            slide: slide.id,
+                            video,
+                            since: p.change.at,
+                            fade,
+                            channel: ch.id.clone(),
+                            heard: over.is_none(),
+                        }),
+                );
+            }
             let mut ticker = ch.ticker.trim().to_string();
             if let Some((_, rows)) = ch.ticker_feed.as_deref().and_then(feed_rows) {
                 let f = store
@@ -953,6 +977,7 @@ impl Signage {
         }
         drop(players);
         *lock(&self.nows) = nows;
+        *lock(&self.sounds) = sounds;
         let mut current = lock(&self.frames);
         for (id, f) in frames {
             let same = current
@@ -974,6 +999,7 @@ impl Signage {
     pub fn stand_down(&self) -> bool {
         lock(&self.players).clear();
         lock(&self.nows).clear();
+        *lock(&self.sounds) = Default::default();
         let mut frames = lock(&self.frames);
         let had = !frames.is_empty();
         frames.clear();
@@ -1130,7 +1156,7 @@ fn title(it: &SignageItem, data: &ShowData, s: &Stored) -> String {
                 || "A missing presentation".into(),
                 |p| format!("{} · slide {}", p.name, slide + 1),
             ),
-        SignageContent::Image { asset } | SignageContent::Video { asset } => asset
+        SignageContent::Image { asset } | SignageContent::Video { asset, .. } => asset
             .parse::<uuid::Uuid>()
             .map(|u| data.content.asset_name(model::MediaAssetId(u)))
             .unwrap_or_else(|_| "A missing media file".into()),
@@ -1167,7 +1193,7 @@ fn check_item(it: &mut SignageItem, s: &Stored) -> Result<(), ApiError> {
                 .parse::<uuid::Uuid>()
                 .map_err(|_| ApiError::invalid("presentation", "not an ID"))?;
         }
-        SignageContent::Image { asset } | SignageContent::Video { asset } => {
+        SignageContent::Image { asset } | SignageContent::Video { asset, .. } => {
             asset
                 .parse::<uuid::Uuid>()
                 .map_err(|_| ApiError::invalid("asset", "not an ID"))?;
@@ -1527,9 +1553,12 @@ pub fn start(
                 if sh.signage.stand_down() {
                     sh.wake_render();
                 }
+                crate::element_video::sync_signage_plays(&sh, Default::default());
                 continue;
             }
             if lock(&sh.signage.store).channels.is_empty() {
+                *lock(&sh.signage.sounds) = Default::default();
+                crate::element_video::sync_signage_plays(&sh, Default::default());
                 continue;
             }
             let s = sh.clone();
@@ -1539,6 +1568,8 @@ pub fn start(
                 if dirty {
                     s.wake_render();
                 }
+                let sounds = lock(&s.signage.sounds).clone();
+                crate::element_video::sync_signage_plays(&s, sounds);
                 if n.is_multiple_of(4) {
                     s.signage.announce(&s.site);
                 }

@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # Cross-builds the Vesper Launcher for Windows (x86_64-pc-windows-gnu, MinGW-w64) on Linux,
-# with its tray app and the bundled IDN Node and tools, and packs its installer:
-# packaging/out/vesper-launcher-<version>-setup.exe.
+# with its tray app, and packs its installer: packaging/out/vesper-launcher-<version>-setup.exe.
+# (No IDN Node since 0.2.0: the Vesper server hosts the machine's Node.)
 #
 #   packaging/windows/build-launcher.sh [--no-build]
 #
-# --no-build packs what is already built (the IDN programs in packaging/out/idn-node-windows,
-# from packaging/idn-node/build.sh windows).
-# Needs: rustup target x86_64-pc-windows-gnu, gcc-mingw-w64-x86-64, g++-mingw-w64-x86-64, nsis,
-# and for the IDN programs what packaging/idn-node/build.sh lists.
+# --no-build packs what is already built.
+# Needs: rustup target x86_64-pc-windows-gnu, gcc-mingw-w64-x86-64, g++-mingw-w64-x86-64, nsis.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -25,9 +23,6 @@ done
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/vesper-launcher/Cargo.toml" | head -n1)"
 
 if [[ $build == 1 ]]; then
-  # The IDN programs first, with IDN's own cross-compiler settings (its .cargo/config.toml);
-  # the settings below are Vesper's.
-  "$root/packaging/idn-node/build.sh" windows
   # C/C++ parts: MinGW-w64 with POSIX threads; the C and C++ runtimes linked in statically.
   export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc-posix
   export CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++-posix
@@ -39,8 +34,7 @@ if [[ $build == 1 ]]; then
   (cd "$root/apps/launcher-tray/src-tauri" && cargo build --release --locked --target "$target" --target-dir "$target_dir")
 fi
 rel="$target_dir/$target/release"
-idn="$root/packaging/out/idn-node-windows"
-for f in "$rel/vesper-launcher.exe" "$rel/vesper-launcher-tray.exe" "$idn/idn-node.exe"; do
+for f in "$rel/vesper-launcher.exe" "$rel/vesper-launcher-tray.exe"; do
   [[ -f "$f" ]] || { echo "missing $f (build first)" >&2; exit 1; }
 done
 # The WebView2 loader the tray needs next to it (webview2-com-sys's copy for the GNU target).
@@ -51,31 +45,20 @@ webview2="$(find "$rel" -path '*webview2-com-sys*' -name WebView2Loader.dll -pat
 out="$root/packaging/out"
 stage="$out/windows-launcher"
 rm -rf -- "$stage"
-mkdir -p "$stage/licenses" "$stage/idn-node"
+mkdir -p "$stage/licenses"
 cp "$rel/vesper-launcher.exe" "$rel/vesper-launcher-tray.exe" "$stage/"
 x86_64-w64-mingw32-strip "$stage/vesper-launcher.exe" "$stage/vesper-launcher-tray.exe"
 cp "$webview2" "$stage/WebView2Loader.dll"
 cp "$root/apps/launcher-tray/src-tauri/icons/icon.ico" "$stage/vesper-launcher.ico"
 cp "$here/launcher-task.ps1" "$here/launcher.json" "$stage/"
-cp "$idn"/*.exe "$stage/idn-node/"
-cp -r "$idn/licenses" "$stage/idn-node/"
-cp "$idn/VERSION.txt" "$stage/idn-node/"
-# Vesper updates this IDN Node (with the Launcher), not the Site Manager (IDN Beta14: the marker
-# beside idn-node.exe, first line the product; the Node reports it, the Site Manager leaves the
-# machine out of its updates). The uninstaller removes the folder with it.
-printf 'Vesper\r\n' > "$stage/idn-node/idn-updates-managed-by"
 cp "$root/COPYRIGHT" "$stage/licenses/COPYRIGHT.txt"
 cp "$root/LICENSE-MIT" "$stage/licenses/LICENSE-MIT.txt"
 cp "$root/LICENSE-APACHE" "$stage/licenses/LICENSE-APACHE.txt"
-{
-  cat "$root/COPYRIGHT"
-  printf '\n\n'
-  cat "$idn/licenses/IDN-NOTICE.txt"
-} > "$stage/licenses/LICENSES.txt"
+cp "$root/COPYRIGHT" "$stage/licenses/LICENSES.txt"
 
 # Every DLL the programs import must be Windows' own or shipped next to them.
 missing=0
-for exe in "$stage"/*.exe "$stage"/idn-node/*.exe; do
+for exe in "$stage"/*.exe; do
   while read -r dll; do
     lower="${dll,,}"
     if [[ -f "$(dirname "$exe")/$dll" ]]; then continue; fi

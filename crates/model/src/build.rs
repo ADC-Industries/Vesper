@@ -26,6 +26,13 @@ use std::borrow::Cow;
 pub struct Build {
     /// The element it moves.
     pub element: ElementId,
+    /// One paragraph of the element's text (index, from 0) instead of the whole element: a
+    /// per-paragraph build. It fades the paragraph in or out in place (every transition kind
+    /// plays as a dissolve); a paragraph the text no longer has, or an element without
+    /// text, skips the build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub paragraph: Option<u32>,
     /// In (hidden until it builds) or out (shown until it builds).
     #[serde(default, skip_serializing_if = "is_default")]
     #[cfg_attr(feature = "ts", ts(as = "Option<_>", optional))]
@@ -49,10 +56,24 @@ impl Build {
     pub fn new(element: ElementId, mode: BuildMode, transition: Transition) -> Self {
         Build {
             element,
+            paragraph: None,
             mode,
             start: BuildStart::OnNext,
             delay: 0.0,
             transition,
+        }
+    }
+
+    /// A build of paragraph `paragraph` of `element`'s text, on next.
+    pub fn paragraph(
+        element: ElementId,
+        paragraph: u32,
+        mode: BuildMode,
+        transition: Transition,
+    ) -> Self {
+        Build {
+            paragraph: Some(paragraph),
+            ..Build::new(element, mode, transition)
         }
     }
 
@@ -118,7 +139,13 @@ pub fn steps(slide: &Slide) -> Vec<Timed> {
     // The previous build of each step (start, end).
     let mut prev: Vec<(f64, f64)> = vec![(0.0, 0.0)];
     for (index, b) in slide.builds.iter().enumerate() {
-        if slide.element(b.element).is_none() {
+        let Some(e) = slide.element(b.element) else {
+            continue;
+        };
+        if let Some(p) = b.paragraph
+            && e.text_box()
+                .is_none_or(|t| p as usize >= t.paragraphs.len())
+        {
             continue;
         }
         let delay = b.delay.max(0.0);
@@ -209,7 +236,18 @@ pub fn frame(
             BuildMode::Out => 1.0 - p,
             _ => p,
         };
-        apply(e, &b.transition.kind, b.mode, v, canvas);
+        match b.paragraph {
+            Some(i) => {
+                if let Some(t) = e.text_box_mut() {
+                    let n = t.paragraphs.len();
+                    t.paragraph_opacity.resize(n, 1.0);
+                    if let Some(o) = t.paragraph_opacity.get_mut(i as usize) {
+                        *o *= v.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            None => apply(e, &b.transition.kind, b.mode, v, canvas),
+        }
     }
     Cow::Owned(out)
 }
@@ -217,6 +255,51 @@ pub fn frame(
 /// The slide settled at `step` (no motion): what the stage's current picture shows.
 pub fn settled(slide: &Slide, canvas: Size, step: usize) -> Cow<'_, Slide> {
     frame(slide, canvas, step, None, None)
+}
+
+/// Seconds the move to `step` takes: its own builds forward, or (`back`: `prev` stepped back
+/// to it from `step + 1`) the builds of `step + 1` played in reverse.
+pub fn move_length(slide: &Slide, step: usize, back: bool) -> f64 {
+    step_length(slide, if back { step + 1 } else { step })
+}
+
+/// The slide `elapsed` seconds into the move to `step` (`None`, or past the move's end:
+/// settled at `step`). Forward it plays `step`'s builds (step 0: with the slide); `back`
+/// replays step `step + 1` backwards: its timing mirrored, so an `in` build leaves the way it
+/// came and an `out` build comes back, and the last build to finish goes first.
+pub fn moving_frame(
+    slide: &Slide,
+    canvas: Size,
+    step: usize,
+    back: bool,
+    elapsed: Option<f64>,
+) -> Cow<'_, Slide> {
+    let length = move_length(slide, step, back);
+    match elapsed.filter(|e| *e < length) {
+        None => settled(slide, canvas, step),
+        Some(e) if back => frame(slide, canvas, step + 1, None, Some(length - e)),
+        Some(e) if step == 0 => frame(slide, canvas, 0, Some(e), None),
+        Some(e) => frame(slide, canvas, step, None, Some(e)),
+    }
+}
+
+/// The moments (seconds into the move to `step`, as [`moving_frame`] counts them) when a build
+/// of the move starts or ends: where an element can appear or disappear.
+pub fn move_marks(slide: &Slide, step: usize, back: bool) -> Vec<f64> {
+    let length = move_length(slide, step, back);
+    let of = if back { step + 1 } else { step };
+    steps(slide)
+        .iter()
+        .filter(|b| b.step == of)
+        .flat_map(|b| {
+            let (s, e) = (b.start, b.start + b.duration);
+            if back {
+                [length - e, length - s]
+            } else {
+                [s, e]
+            }
+        })
+        .collect()
 }
 
 /// Puts `e` at visibility `v` (0 = gone, 1 = in place) for a build of `kind`.
@@ -420,6 +503,85 @@ mod tests {
             frame(&slide(1), HD, 0, Some(0.0), None),
             Cow::Borrowed(_)
         ));
+    }
+
+    #[test]
+    fn stepping_back_replays_the_step_in_reverse() {
+        let mut s = slide(3);
+        s.builds = vec![
+            // Step 1: the first fades in over 1 s, then the second fades out over 2 s.
+            Build::new(id(&s, 0), BuildMode::In, Transition::dissolve(1.0)),
+            Build {
+                start: BuildStart::AfterPrevious,
+                ..Build::new(id(&s, 1), BuildMode::Out, Transition::dissolve(2.0))
+            },
+            // Step 2: a cut.
+            Build::new(id(&s, 2), BuildMode::In, Transition::CUT),
+        ];
+        assert_eq!(move_length(&s, 0, true), 3.0);
+        assert_eq!(move_length(&s, 1, false), 3.0);
+        assert_eq!(move_length(&s, 1, true), 0.0);
+        // Back from step 1 to 0: at once everything is as step 1 left it.
+        let f = moving_frame(&s, HD, 0, true, Some(0.0));
+        assert!(!f.elements[0].hidden && f.elements[1].hidden);
+        // Half a second in, the out-build that finished last comes back first (mirrored: it
+        // is at 1.5 s of its 2 s build, a quarter visible).
+        let f = moving_frame(&s, HD, 0, true, Some(0.5));
+        assert!((f.elements[1].opacity - 0.25).abs() < 1e-9);
+        assert_eq!(f.elements[0].opacity, 1.0);
+        // 2.5 s in: the second is back, the first half faded out.
+        let f = moving_frame(&s, HD, 0, true, Some(2.5));
+        assert_eq!(f.elements[1].opacity, 1.0);
+        assert!((f.elements[0].opacity - 0.5).abs() < 1e-9);
+        // At the end it is step 0, settled.
+        assert_eq!(moving_frame(&s, HD, 0, true, Some(3.0)), settled(&s, HD, 0));
+        assert_eq!(moving_frame(&s, HD, 0, true, None), settled(&s, HD, 0));
+        // Forward plays the same step the other way.
+        let f = moving_frame(&s, HD, 1, false, Some(0.5));
+        assert!((f.elements[0].opacity - 0.5).abs() < 1e-9);
+        // Where elements can change, in the move's own time.
+        assert_eq!(move_marks(&s, 0, true), vec![2.0, 3.0, 0.0, 2.0]);
+        assert_eq!(move_marks(&s, 1, false), vec![0.0, 1.0, 1.0, 3.0]);
+    }
+
+    #[test]
+    fn paragraph_builds_fade_their_paragraph() {
+        let mut s = slide(0);
+        s.elements.push(Element::text(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 800.0,
+                height: 400.0,
+            },
+            crate::TextBox::plain("One\nTwo\nThree"),
+        ));
+        let e = id(&s, 0);
+        s.builds = vec![
+            // Paragraph 1 builds in, then paragraph 2 after it.
+            Build::paragraph(e, 1, BuildMode::In, Transition::dissolve(1.0)),
+            Build {
+                start: BuildStart::AfterPrevious,
+                ..Build::paragraph(e, 2, BuildMode::In, Transition::CUT)
+            },
+            // A paragraph the text does not have: skipped.
+            Build::paragraph(e, 7, BuildMode::In, Transition::CUT),
+        ];
+        assert_eq!(steps(&s).len(), 2);
+        assert_eq!(step_count(&s), 1);
+        let ink = |f: &Slide| f.elements[0].text_box().unwrap().paragraph_opacity.clone();
+        // Step 0: the first paragraph shows, the others are hidden (the element is not).
+        let f = settled(&s, HD, 0);
+        assert!(!f.elements[0].hidden && f.elements[0].opacity == 1.0);
+        assert_eq!(ink(&f), vec![1.0, 0.0, 0.0]);
+        // Half way: the second half faded in; then both shown.
+        assert_eq!(ink(&frame(&s, HD, 1, None, Some(0.5))), vec![1.0, 0.5, 0.0]);
+        assert_eq!(ink(&settled(&s, HD, 1)), vec![1.0, 1.0, 1.0]);
+        // Never stored or sent.
+        let v = serde_json::to_value(&*settled(&s, HD, 0)).unwrap();
+        assert!(!v.to_string().contains("paragraphOpacity"));
+        let b = serde_json::to_value(&s.builds[0]).unwrap();
+        assert_eq!(b["paragraph"], 1);
     }
 
     #[test]

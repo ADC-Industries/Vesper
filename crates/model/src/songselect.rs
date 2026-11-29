@@ -30,13 +30,18 @@
 //! ## Untrusted input
 //! [`decode`] takes any bytes (UTF-8 with or without a byte-order mark, UTF-16 with a mark or
 //! recognisably without one, else Windows-1252) and the parsers take any text without
-//! panicking; callers limit the size first ([`MAX_FILE_BYTES`]).
+//! panicking; callers limit the size first ([`MAX_FILE_BYTES`], [`MAX_TEXT_BYTES`]).
 
 use crate::chordpro::{self, ChordProSection, ChordProSong};
 use crate::text::Paragraph;
 
 /// Largest file accepted (UTF-16 doubles a song's size; a long song is a few KB).
 pub const MAX_FILE_BYTES: usize = 2 << 20;
+
+/// Largest song text accepted once decoded (UTF-8 bytes; Windows-1252 can grow a byte to
+/// three): the server's limit for ChordPro and SongSelect text, so a file [`recognise`] offers
+/// can always be imported.
+pub const MAX_TEXT_BYTES: usize = 1 << 20;
 
 /// Most sections read from one song (the rest are left out).
 const MAX_SECTIONS: usize = 500;
@@ -654,12 +659,16 @@ pub struct Recognised {
 /// download folder has every kind of file): words in sections, and SongSelect's marks (a CCLI
 /// song number, the church's licence number or the SongSelect terms line). Lyrics `.txt`,
 /// SongShow Plus `.usr` / `.bin` and ChordPro with SongSelect's metadata are; a plain text,
-/// a ChordPro song without a CCLI number or a file over [`MAX_FILE_BYTES`] is not.
+/// a ChordPro song without a CCLI number, a file over [`MAX_FILE_BYTES`] or a text over
+/// [`MAX_TEXT_BYTES`] is not.
 pub fn recognise(bytes: &[u8]) -> Option<Recognised> {
     if bytes.is_empty() || bytes.len() > MAX_FILE_BYTES {
         return None;
     }
     let text = decode(bytes);
+    if text.len() > MAX_TEXT_BYTES {
+        return None;
+    }
     let format = sniff(&text, None);
     let song = parse(&text, format);
     if song.sections.is_empty() {
@@ -936,5 +945,25 @@ Words=Lanterns over Kettle Bay/nCalling every sleeper home/tRise and sing the ha
         assert!(recognise(b"").is_none());
         let big = NEW.repeat(MAX_FILE_BYTES / NEW.len() + 1);
         assert!(recognise(big.as_bytes()).is_none());
+        // Under the file limit but over the text limit (R8 R2-4): the import would refuse it,
+        // so it isn't offered. Windows-1252 grows when decoded.
+        let words = "Shining over water\n".repeat(MAX_TEXT_BYTES / 19);
+        let long = format!("{words}\nCCLI Song # 1234567\n");
+        assert!(long.len() > MAX_TEXT_BYTES && long.len() < MAX_FILE_BYTES);
+        assert!(recognise(long.as_bytes()).is_none());
+        let latin = [
+            b"\xe9\xe9\xe9\xe9\n".repeat(MAX_TEXT_BYTES / 6),
+            b"\nCCLI Song # 1234567\n".to_vec(),
+        ]
+        .concat();
+        assert!(latin.len() < MAX_TEXT_BYTES);
+        assert!(decode(&latin).len() > MAX_TEXT_BYTES);
+        assert!(recognise(&latin).is_none());
+        // Just under: still offered.
+        let ok = format!(
+            "{}\nCCLI Song # 1234567\n",
+            "Shining over water\n".repeat(1000)
+        );
+        assert!(recognise(ok.as_bytes()).is_some());
     }
 }

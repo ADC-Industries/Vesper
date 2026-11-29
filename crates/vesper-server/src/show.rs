@@ -119,7 +119,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A live slide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,9 +222,41 @@ pub struct BuildState {
     pub slide: SlideId,
     /// Build steps taken (0 = only the builds that play with the slide).
     pub step: usize,
-    /// When the current step started (`None`: step 0, which starts with the slide, or a step
-    /// taken back to, which shows settled).
+    /// When the move to the current step started (`None`: step 0, which starts with the
+    /// slide, or a step taken back to whose step had nothing to replay: settled).
     pub at: Option<Instant>,
+    /// The step was taken back to (`prev`): step `step + 1`'s builds replay in reverse from
+    /// `at` (see `model::build::moving_frame`).
+    pub back: bool,
+}
+
+/// When the move to `step` (`back`: taken back to it) starts, made at `now`: now, unless it
+/// reverses the move `prev` is still in the middle of (the same two steps the other way, both
+/// `length` seconds long). Then it starts at the mirrored point, so the elements go back from
+/// where they are drawn instead of jumping to the far end first.
+fn reversed_start(
+    prev: &BuildState,
+    step: usize,
+    back: bool,
+    length: f64,
+    now: Instant,
+) -> Instant {
+    let Some(t0) = prev.at else {
+        return now;
+    };
+    let reverses = if back {
+        // Forward to `step + 1` interrupted by `prev`.
+        !prev.back && prev.step == step + 1
+    } else {
+        // Back to `step - 1` interrupted by `next`.
+        prev.back && prev.step + 1 == step
+    };
+    let elapsed = now.saturating_duration_since(t0).as_secs_f64();
+    if !reverses || !length.is_finite() || elapsed >= length {
+        return now;
+    }
+    now.checked_sub(Duration::from_secs_f64(length - elapsed))
+        .unwrap_or(now)
 }
 
 /// The build step a planned slide is drawn at (see [`ScreenPlan::builds`]).
@@ -232,9 +264,11 @@ pub struct BuildState {
 pub struct BuildPlay {
     /// Steps taken.
     pub step: usize,
-    /// When step `step` started (`None`: step 0 plays from when the slide went live; a
-    /// later step shows settled).
+    /// When the move to step `step` started (`None`: step 0 plays from when the slide went
+    /// live; a later step shows settled).
     pub at: Option<Instant>,
+    /// Taken back to: the move replays step `step + 1` backwards.
+    pub back: bool,
 }
 
 static CHANGE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -912,6 +946,7 @@ impl ShowState {
             slide: live.slide,
             step: 0,
             at: None,
+            back: false,
         });
         Some((
             BuildState {
@@ -934,12 +969,19 @@ impl ShowState {
             d if d < 0 && b.step > 0 => b.step - 1,
             _ => return false,
         };
+        // Forward plays the step; back replays the step left in reverse (a cut when that
+        // step has nothing that moves).
+        let back = delta < 0;
+        let slide = self.position_slide(data).map(|(_, _, s)| s);
+        let length = slide.map_or(0.0, |s| model::build::move_length(s, step, back));
+        let moves = length > 0.0;
+        let now = Instant::now();
         self.builds.insert(
             b.layer,
             BuildState {
                 step,
-                // Forward plays the step; back shows the earlier step settled.
-                at: (delta > 0).then(Instant::now),
+                at: (!back || moves).then(|| reversed_start(&b, step, back, length, now)),
+                back: back && moves,
                 ..b
             },
         );
@@ -2689,9 +2731,11 @@ pub fn plan_screen<'a>(
                 let play = BuildPlay {
                     step: b.map_or(0, |b| b.step.min(model::build::step_count(&slide))),
                     at: b.and_then(|b| b.at),
+                    back: b.is_some_and(|b| b.back),
                 };
                 play.step.hash(&mut h);
                 play.at.hash(&mut h);
+                play.back.hash(&mut h);
                 plan.builds.push((layer, play));
                 plan.slides.push(PlannedSlide {
                     slide: live_slide(with_ccli(slide, canvas), ctx, &mut used),
@@ -2795,6 +2839,44 @@ pub fn plan_screen<'a>(
 mod tests {
     //! `next` / `prev` and the cursor along arrangements; restoring cleared layers.
     use super::*;
+
+    /// `prev` a quarter into a forward move replays it back from that point (not from the
+    /// move's end), and `next` during that reverse move mirrors it again; other steps start
+    /// now.
+    #[test]
+    fn a_reversed_build_move_starts_where_the_interrupted_one_was() {
+        let now = Instant::now() + Duration::from_secs(10);
+        let state = |step, back, ago: f64| BuildState {
+            layer: Layer::Slide,
+            presentation: PresentationId::new(),
+            slide: model::SlideId::new(),
+            step,
+            at: Some(now - Duration::from_secs_f64(ago)),
+            back,
+        };
+        let secs = |t: Instant| now.duration_since(t).as_secs_f64();
+        // Forward to step 1 (2 s), 0.5 s in: back to step 0 starts 1.5 s "ago", drawing step 1
+        // at 0.5 s, where it was.
+        let t = reversed_start(&state(1, false, 0.5), 0, true, 2.0, now);
+        assert!((secs(t) - 1.5).abs() < 1e-6, "{}", secs(t));
+        // Back to step 0, 0.5 s in (step 1 drawn at 1.5 s): forward again starts 1.5 s in.
+        let t = reversed_start(&state(0, true, 0.5), 1, false, 2.0, now);
+        assert!((secs(t) - 1.5).abs() < 1e-6, "{}", secs(t));
+        // A finished move, a move the same way, a settled state: start now.
+        assert_eq!(
+            reversed_start(&state(1, false, 3.0), 0, true, 2.0, now),
+            now
+        );
+        assert_eq!(
+            reversed_start(&state(1, false, 0.5), 2, false, 2.0, now),
+            now
+        );
+        let settled = BuildState {
+            at: None,
+            ..state(1, false, 0.0)
+        };
+        assert_eq!(reversed_start(&settled, 0, true, 2.0, now), now);
+    }
     use model::{
         Arrangement, ArrangementId, Element, Library, Link, PlaylistNode, Rect, Section, TextBox,
     };

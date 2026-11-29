@@ -147,6 +147,63 @@ pub struct SiteStatus {
     /// This server's membership of another Vesper server's site (`state: none` while it runs
     /// its own).
     pub membership: SiteMembership,
+    /// The machine's IDN Node as this server has it: hosted in the server, a client of one
+    /// already running on the machine, or none (with the reason).
+    #[serde(default)]
+    pub idn_node: IdnNodeStatus,
+}
+
+/// How this server has the machine's IDN Node (`SiteStatus.idnNode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum IdnNodeMode {
+    /// Running in the server's own process (no separate IDN Node program).
+    Hosted,
+    /// Another IDN Node already runs on this machine (one installed by hand, or an earlier
+    /// Launcher's): the server is its client.
+    Client,
+    /// None: `reason` says why.
+    #[default]
+    Unavailable,
+}
+
+/// This server's IDN Node.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IdnNodeStatus {
+    /// Hosted, a client, or none.
+    pub mode: IdnNodeMode,
+    /// Why there is none (`unavailable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    /// Hosting is turned off on this server (`--idn-node client-only`): it only uses a Node
+    /// that already runs.
+    #[ts(optional, as = "Option<bool>")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub client_only: bool,
+    /// The Node's fingerprint (the machine's identity in the site), once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fingerprint: Option<String>,
+    /// This machine's address as its site sees it (hosted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site_address: Option<String>,
+    /// The hosted Node's site membership: `none`, `pending`, `enrolled`, … (IDN's states).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site_state: Option<String>,
+    /// The site clock is usable here (master, or a locked slave), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub clock_locked: Option<bool>,
+    /// Why this server stopped opening the site's approval window for its own Node (it runs
+    /// the site, and the Node didn't ask to join in several windows): shown as a problem until
+    /// the Node gets in or its status changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub admission_problem: Option<String>,
 }
 
 /// `POST /api/v1/site/join` (admins): join another Vesper server's site as one of its

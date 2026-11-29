@@ -172,10 +172,15 @@ pub enum SignageContent {
         /// The media asset.
         asset: String,
     },
-    /// A video, looping, muted (a media asset).
+    /// A video, looping (a media asset); muted unless `sound`.
     Video {
         /// The media asset.
         asset: String,
+        /// Play its sound (on the server's audio, with the media layer's level and mute, as
+        /// a background video's); off by default: lobbies stay quiet.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        sound: bool,
     },
     /// An announcement: a title and a body.
     Text {

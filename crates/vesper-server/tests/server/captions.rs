@@ -511,3 +511,43 @@ async fn an_engine_whose_worker_fails_leaves_the_server_running() {
         );
     }
 }
+
+/// IDN Beta22's GPU choice: `GET /captions/gpus` lists the GPUs the speech worker can use
+/// (asked of the worker, the `vesper` binary; never a software renderer since Beta23), and
+/// `gpuDevice` is stored in IDN's text form, a GPU not on this machine kept as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_gpu_choice_and_the_gpus_here() {
+    let _workers = WORKERS.lock().await;
+    let fx = fixture("captions-gpus");
+    let server = start_server_with(&fx, |c| c.captions.worker = Some(vesper())).await;
+    let addr = server.addr;
+    let r = http(addr, "GET", "/api/v1/captions/gpus", &[], None).await;
+    assert_eq!(r.status, 200, "{:?}", r.json());
+    let gpus = r.json();
+    eprintln!("GPUs here: {gpus}");
+    for g in gpus.as_array().unwrap() {
+        assert!(g["index"].is_i64() && g["memoryMb"].is_u64() && g["discrete"].is_boolean());
+        let name = g["name"].as_str().unwrap().to_lowercase();
+        assert!(
+            !["llvmpipe", "lavapipe", "swiftshader"]
+                .iter()
+                .any(|s| name.contains(s)),
+            "a software device listed: {g}"
+        );
+    }
+    for (given, stored) in [
+        ("auto", None),
+        ("any", Some("integrated")),
+        ("99", Some("99")),
+        ("Synthetic GPU 7", Some("Synthetic GPU 7")),
+    ] {
+        let r = put_config(addr, json!({"processor": "gpu", "gpuDevice": given})).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+        assert_eq!(r.json()["gpuDevice"].as_str(), stored, "{given}");
+        let back = get_json(addr, "/api/v1/captions/config").await;
+        assert_eq!(back["gpuDevice"].as_str(), stored, "{given}");
+    }
+    let r = put_config(addr, json!({"processor": "gpu", "gpuDevice": "a\u{7}b"})).await;
+    assert_eq!(r.status, 400);
+    server.shutdown().await.unwrap();
+}

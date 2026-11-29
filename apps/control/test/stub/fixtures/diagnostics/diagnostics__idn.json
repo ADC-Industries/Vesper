@@ -1,0 +1,80 @@
+{
+  "ran": true,
+  "startedUnixMs": 1764061800000,
+  "durationMs": 6400,
+  "level": "problem",
+  "headline": "One problem needs fixing before video works well here (below).",
+  "problems": 1,
+  "warnings": 1,
+  "groups": [
+    {
+      "id": "firewall",
+      "title": "Firewall",
+      "about": "Whether a firewall on this machine could block the network ports IDN needs.",
+      "status": "failed",
+      "checks": [
+        {
+          "id": "firewall.status",
+          "title": "Firewall",
+          "status": "failed",
+          "explanation": "ufw is on and doesn't allow IDN's ports: other machines can't receive this server's screens.",
+          "fix": "Allow IDN's ports in ufw (Vesper's package does this when it is installed), or turn the firewall off on the AV network."
+        }
+      ]
+    },
+    {
+      "id": "shared_network",
+      "title": "Shared network check",
+      "about": "Whether other devices on this network (phones, TVs, smart speakers) could disturb video: many of them can flood it with announcements.",
+      "status": "warning",
+      "checks": [
+        {
+          "id": "shared_network.devices",
+          "title": "Phones, TVs and speakers",
+          "status": "warning",
+          "explanation": "14 devices announce themselves on this network (TVs, speakers).",
+          "fix": "Put the AV equipment on its own network or VLAN, away from guests' phones and office devices."
+        }
+      ]
+    },
+    {
+      "id": "network",
+      "title": "Network",
+      "about": "Whether this machine has a working network connection IDN can use (a wired one is best) and a route for multicast.",
+      "status": "ok",
+      "checks": [
+        { "id": "network.interface", "subject": "eth0", "title": "Network interface", "status": "ok", "explanation": "Wired, 1000 Mbit/s, 192.0.2.10." },
+        { "id": "network.multicast_route", "title": "Multicast route", "status": "ok", "explanation": "The routing table has a default route." }
+      ]
+    },
+    {
+      "id": "discovery",
+      "title": "Sources",
+      "about": "Which cameras, screens and senders this machine can see on the network.",
+      "status": "ok",
+      "checks": [
+        { "id": "discovery.sources", "title": "Sources", "status": "ok", "explanation": "3 sources found by mDNS." }
+      ]
+    },
+    {
+      "id": "gpu",
+      "title": "GPU and FFmpeg",
+      "about": "Which video encoders and decoders this machine's graphics card offers.",
+      "status": "ok",
+      "checks": [
+        { "id": "gpu.encoders", "title": "Hardware encoders", "status": "ok", "explanation": "H.264 and HEVC (VA-API)." },
+        { "id": "gpu.decoders", "title": "Decoder", "status": "ok", "explanation": "Pictures are decoded on the GPU (VA-API)." }
+      ]
+    },
+    {
+      "id": "node",
+      "title": "IDN Node",
+      "about": "Whether this machine's IDN Node (the service that joins it to the site) runs, and the Discovery Server it uses.",
+      "status": "skipped",
+      "checks": [
+        { "id": "node.running", "title": "IDN Node", "status": "skipped", "explanation": "Not used by this machine yet: no IDN Node is installed here, and Vesper doesn't need one." }
+      ]
+    }
+  ],
+  "facts": { "host": "main-server", "os": "linux", "arch": "x86_64" }
+}

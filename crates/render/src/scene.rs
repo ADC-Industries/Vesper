@@ -623,6 +623,18 @@ impl<'a> Scene<'a> {
             None
         };
         let mut extent = RectF::default();
+        let outline_draw = raster
+            .as_ref()
+            .and_then(|rs| rs.outline_draw.as_ref().map(|o| (rs.w, rs.h, o)))
+            .map(|(w, h, o)| {
+                self.gpu.upload(
+                    "text outline (faded)",
+                    w,
+                    h,
+                    wgpu::TextureFormat::R8Unorm,
+                    o,
+                )
+            });
         let (fill_tex, outline_tex) = match &raster {
             Some(rs) => {
                 extent = rs.rect();
@@ -645,7 +657,12 @@ impl<'a> Scene<'a> {
         if mask {
             let lm = &tb.line_mask;
             let max_w = layout.lines.iter().map(|l| l.w).fold(0.0, f32::max);
-            for l in &layout.lines {
+            for (i, l) in layout.lines.iter().enumerate() {
+                // A line of a paragraph faded by a build fades its box too.
+                let ink = layout.line_ink.get(i).copied().unwrap_or(1.0);
+                if ink <= 0.0 {
+                    continue;
+                }
                 let (x, w) = match lm.style {
                     model::LineMaskStyle::LineWidth => (l.x, l.w),
                     model::LineMaskStyle::MaxLineWidth => (l.x + (l.w - max_w) * 0.5, max_w),
@@ -658,11 +675,15 @@ impl<'a> Scene<'a> {
                     l.h + lm.height_offset as f32 * s,
                 );
                 extent = extent.union(&r);
-                boxes.push((r, lm.fill));
+                let mut c = lm.fill;
+                c.a *= ink;
+                boxes.push((r, c));
             }
         }
-        for h in &layout.highlights {
-            boxes.push((h.rect, h.color));
+        for h in layout.highlights.iter().filter(|h| h.ink > 0.0) {
+            let mut c = h.color;
+            c.a *= h.ink;
+            boxes.push((h.rect, c));
         }
         if shadow && let Some(rs) = &raster {
             let off = tb.text_shadow.offset_vector();
@@ -681,6 +702,7 @@ impl<'a> Scene<'a> {
             raster_rect: raster.as_ref().map(|r| r.rect()).unwrap_or_default(),
             fill: fill_tex,
             outline: outline_tex,
+            outline_draw,
             outline_color: tb.outline.color,
             shadow: shadow.then_some(TextShadow {
                 sigma,
@@ -720,7 +742,7 @@ impl<'a> Scene<'a> {
             let color = premul_linear(sh.color, sh.opacity * opacity);
             self.shadow_draws(&src, ch, rr, sh.sigma, sh.dx, sh.dy, color, xf, out);
         }
-        if let Some(o) = &t.outline {
+        if let Some(o) = t.outline_draw.as_ref().or(t.outline.as_ref()) {
             let u = Uniforms::new(xf, rr.corners())
                 .mask(rr.xywh(), channel::R)
                 .color(premul_linear(t.outline_color, opacity));
@@ -747,7 +769,7 @@ impl<'a> Scene<'a> {
             out.push(Draw::new(Pipe::Over, u).with_paint(&fill.view));
         }
         self.keep.push(fill.clone());
-        if let Some(o) = &t.outline {
+        for o in t.outline.iter().chain(&t.outline_draw) {
             self.keep.push(o.clone());
         }
     }
@@ -765,6 +787,9 @@ struct PreparedText {
     raster_rect: RectF,
     fill: Option<Tex>,
     outline: Option<Tex>,
+    /// The outline to draw when a paragraph is faded part way (the shadow is made from
+    /// `outline`): see `TextRaster::outline_draw`.
+    outline_draw: Option<Tex>,
     outline_color: Color,
     shadow: Option<TextShadow>,
     boxes: Vec<(RectF, Color)>,

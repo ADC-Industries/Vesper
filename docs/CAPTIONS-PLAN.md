@@ -99,11 +99,20 @@ recording's encoder, never receivers).
    Vulkan instance beside the renderer's in the server process (the loader race), is gone:
    whisper runs in IDN's worker process (below), so its Vulkan instance and device live there,
    never in the server; the server never calls `idn_captions::gpus()`. The device is chosen by
-   the worker (`EngineConfig::gpu`: the best GPU, a card of its own first) and reported as
-   `Engine::device` (the GPU's name, or "CPU (N threads)"), shown in the settings as "In use".
-   IDN's public API (Beta21) can't pick a particular GPU (`EngineConfig::gpu` is on/off; `Gpu`'s
-   `index` is only reported), so "a second card for captions" can't be chosen here; the renderer
-   too prefers a card of its own, so on a box with one card both use it.
+   the worker and reported as `Engine::device` (the GPU's name, or "CPU (N threads)"), shown in
+   the settings as "In use".
+   - **Which GPU (IDN Beta22):** with the GPU chosen, Settings ▸ Captions ▸ GPU offers
+     `GpuDevice`'s choices (`gpuDevice`, stored in IDN's text form): **Auto** (the default: a
+     card of its own, the most memory first, else the CPU; never a GPU built into the
+     processor, which renders the screens), **Any GPU** (`integrated`: a built-in one too, a card
+     still first), or one of the GPUs listed by `GET /captions/gpus` (`idn_captions::gpus_here`,
+     asked of the worker, so the server still opens no GPU driver; by index, ggml's numbering;
+     software renderers aren't listed since Beta23). So "a second card for captions" can now be
+     chosen. A value not in the list (a name, or a GPU not on this machine now) is kept and
+     shown as set elsewhere; IDN takes the Auto choice meanwhile (logged once). On a box with a
+     built-in GPU alone, Auto runs on the CPU and the status's note says so (choose Any GPU to
+     allow it). A GPU allowed but none chosen loads again with the CPU's threads (half the CPUs,
+     not the GPU's at most 4).
    - **Fallback, never a stop:** a GPU that can't load the model (no memory, a driver error) is
      `Engine::new`'s error: the engine loads the model on the CPU at once and the status's
      `note` says why; a GPU worker that ends is started again on the CPU by IDN (Beta18), and
@@ -207,6 +216,21 @@ captions box under the layout), GPU whisper on Windows, a captions history / tra
   label, the first start after the update measures the box once more. Test (with
   `VESPER_TEST_WHISPER_DIR`): a worker killed while its network source sends nothing is started
   again.
+- [x] IDN v0.3.8-Beta22/23: which GPU (`gpuDevice`: Auto default, Any GPU, a listed GPU or a
+  name; `GET /captions/gpus` through the worker), Settings ▸ Captions ▸ GPU (a value from
+  elsewhere kept and marked). The captions worker's protocol is 2 (the engine uses only a worker
+  of its own protocol): ours is the `vesper` binary itself (`/proc/self/exe`), so server and
+  worker always come from one build, and the IDN Node package is built from the same tag (its
+  `idn` matches). Tests: the stored text form and the CPU note (unit), `GET /captions/gpus`
+  through a real worker listing no software renderer and `gpuDevice` round-trips (server),
+  Oriel's GPU choices (vitest), shots `settings-captions-gpu-list` / `-gpu-elsewhere`.
+  The IDN Node's own `captions.gpu` (its `idn captions` service, a machine's own setting, never
+  copied nor templated) and the Site Manager's settings schema with `other: true` don't touch
+  Vesper: neither Oriel nor the Launcher renders a Node's settings schema or copies Node settings
+  between machines (they set only `apps-display`/`apps-display-boot` and Mosaic's routers by
+  key); the hosted Site Manager's own machine settings page shows it. IDN Voice: Vesper uses no
+  Voice client; the Voice server's Beta23 fixes come with the Site Manager it hosts, nothing of
+  ours talks to Voice sessions.
 - [x] GPU captions (lane G, IDN Beta18): IDN's `gpu` feature built on Linux; `processor` (CPU
   default, GPU) in the settings with what is in use, a GPU failure falling back to the CPU with
   a note. Measured: the CPU at the lowest priority keeps frames on time; the GPU shared with the

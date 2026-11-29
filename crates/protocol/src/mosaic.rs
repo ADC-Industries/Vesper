@@ -196,6 +196,23 @@ pub struct MosaicScreen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sync: Option<MosaicSync>,
+    /// A display is plugged in (absent: the box doesn't say; Vesper Mosaic Display does).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub connected: Option<bool>,
+    /// The display's modes, largest first (Vesper Mosaic Display; empty: not known).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<model::DisplayMode>>")]
+    pub modes: Vec<model::DisplayMode>,
+    /// The mode Vesper set (`PUT …/screens/{n}/mode`), else the box's own choice as it last
+    /// said (absent: the display's preferred mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mode: Option<model::DisplayMode>,
+    /// The mode it shows in now (absent: not known, or not showing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub current_mode: Option<model::DisplayMode>,
 }
 
 /// A screen's frame sync (IDN's `stats.sync`): every tile of a wall shows each picture at the
@@ -225,6 +242,21 @@ pub enum MosaicAddressFrom {
     Site,
     /// The box asked to join the site from it.
     Join,
+    /// The machine's Vesper Launcher reported from it (a Vesper Mosaic Display box whose
+    /// embedded Node hasn't said its site address yet).
+    Launcher,
+}
+
+/// The program a display box runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MosaicBoxKind {
+    /// IDN's display service on an IDN Node (to be migrated to Vesper Mosaic Display).
+    #[default]
+    IdnDisplayService,
+    /// Vesper Mosaic Display, Vesper's own display program (found through the machine's
+    /// Launcher report, `LauncherReport.mosaicDisplay`).
+    VesperMosaicDisplay,
 }
 
 /// A display box: a machine of the site whose IDN Node runs the display service.
@@ -293,6 +325,29 @@ pub struct MosaicBox {
     pub problem: Option<String>,
     /// Its screens (as last known).
     pub screens: Vec<MosaicScreen>,
+    /// The program it runs.
+    #[serde(default)]
+    pub kind: MosaicBoxKind,
+    /// That program's version, when known (Vesper Mosaic Display's `GET box`, else its
+    /// Launcher's report).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub version: Option<String>,
+    /// Its Vesper Launcher's machine ID (the box's screens and walls are kept by it as well,
+    /// across a re-join).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub launcher_machine: Option<String>,
+    /// What Vesper wants of it that its version can't do ("update this box").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub update_needed: Option<String>,
+    /// A note about how it is managed that isn't a problem reaching it: the box says it is
+    /// another machine's than the Launcher reporting it (driven by its fingerprint), or another
+    /// box reports the same Launcher machine ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 /// A site-wide channel.
@@ -453,6 +508,9 @@ pub enum MosaicLogoState {
     OnBox,
     /// Its Node didn't take it, or a screen refused it (`MosaicState.logoProblem`).
     Failed,
+    /// The box's version doesn't keep a logo (a Vesper Mosaic Display box without the `media`
+    /// capability): not sent; a note, not a problem.
+    NotKept,
 }
 
 /// How a box's IDN display service runs (its Node's `apps.display` / `apps.display_boot`).
@@ -499,6 +557,16 @@ pub struct PutMosaicBox {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub address: Option<String>,
+}
+
+/// `PUT /api/v1/mosaic/boxes/{machine}/screens/{n}/mode` (admins): a Vesper Mosaic Display
+/// screen's display mode, one of its `modes`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PutMosaicMode {
+    /// The mode (absent or `null`: the display's preferred mode).
+    #[serde(default)]
+    pub mode: Option<model::DisplayMode>,
 }
 
 /// `POST /api/v1/mosaic/channels` (admins) and `PUT /api/v1/mosaic/channels/{id}` (a new name:

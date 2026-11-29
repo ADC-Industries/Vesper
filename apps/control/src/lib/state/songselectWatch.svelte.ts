@@ -30,8 +30,11 @@ class SongSelectWatch {
   /** Why the folder can't be watched, if it can't. */
   problem = $state<string | null>(null);
   readonly available = isTauri();
-  private watch: DownloadWatch | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** A tick chain is running (a poll in flight or a tick armed). */
+  private running = false;
+  /** Bumped by each start and stop: a chain or poll of an older one ends without effect. */
+  private gen = 0;
   private busy = false;
 
   /** Starts watching if the switch is on (once, at start-up). */
@@ -51,37 +54,45 @@ class SongSelectWatch {
   }
 
   private run() {
-    if (this.timer) return;
-    this.watch = new DownloadWatch();
+    if (this.running) return;
+    this.running = true;
+    const gen = ++this.gen;
+    const watch = new DownloadWatch();
     const tick = async () => {
       this.timer = null;
-      if (!this.enabled) return;
-      await this.poll();
+      if (gen !== this.gen) return;
+      if (this.enabled) await this.poll(gen, watch);
+      if (gen !== this.gen) return;
       if (this.enabled) this.timer = setTimeout(() => void tick(), EVERY_MS);
+      else this.running = false;
     };
     void tick();
   }
 
   private stop() {
+    this.gen++;
+    this.running = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    this.watch = null;
     this.found = [];
     this.problem = null;
   }
 
-  private async poll() {
-    if (this.busy || !this.watch || !session.conn) return;
+  private async poll(gen: number, watch: DownloadWatch) {
+    if (this.busy || !session.conn) return;
     this.busy = true;
     try {
-      const fresh = this.watch.step(await listDownloads(), Date.now());
+      const fresh = watch.step(await listDownloads(), Date.now());
+      if (gen !== this.gen) return;
       this.problem = null;
       for (const f of fresh) {
         const song = await downloadedSong(f.name).catch(() => null);
+        // Switched off (or off and on) while the file was read: no notice from this poll.
+        if (gen !== this.gen) return;
         if (song && !this.found.some((s) => s.name === song.name)) this.found = [...this.found, song];
       }
     } catch (e) {
-      this.problem = e instanceof Error ? e.message : String(e);
+      if (gen === this.gen) this.problem = e instanceof Error ? e.message : String(e);
     } finally {
       this.busy = false;
     }

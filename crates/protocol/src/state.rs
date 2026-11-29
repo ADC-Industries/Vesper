@@ -165,6 +165,21 @@ pub struct CaptionModel {
     pub downloaded: bool,
 }
 
+/// A GPU the speech worker can run whisper on (`GET /api/v1/captions/gpus`), best first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionGpu {
+    /// Its index (whisper's numbering, not its place in the list): `CaptionsConfig.gpuDevice`
+    /// takes it as text.
+    pub index: i32,
+    /// Its name, as its driver gives it.
+    pub name: String,
+    /// A graphics card of its own (not built into the processor).
+    pub discrete: bool,
+    /// Its memory, MB (a built-in GPU's is the machine's, shared).
+    pub memory_mb: u64,
+}
+
 fn yes() -> bool {
     true
 }

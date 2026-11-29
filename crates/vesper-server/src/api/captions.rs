@@ -8,6 +8,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/captions/config", get(config).put(put_config))
         .route("/captions/lines", axum::routing::post(push_line))
         .route("/captions/models", get(models))
+        .route("/captions/gpus", get(gpus))
 }
 
 /// `GET /captions/config`: this box's captions configuration.
@@ -47,4 +48,15 @@ async fn push_line(State(app): State<AppState>, body: Bytes) -> Result<StatusCod
 /// `GET /captions/models`: the speech models offered, and which are on this box.
 async fn models(State(app): State<AppState>) -> ApiResult<Vec<protocol::CaptionModel>> {
     ok(app.shared.captions.models())
+}
+
+/// `GET /captions/gpus`: the GPUs the speech worker can use here, best first (empty without
+/// GPU captions in this build). Starts a worker to ask, so it takes a moment.
+async fn gpus(State(app): State<AppState>) -> ApiResult<Vec<protocol::CaptionGpu>> {
+    let shared = app.shared.clone();
+    let list = tokio::task::spawn_blocking(move || shared.captions.gpus())
+        .await
+        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+        .map_err(|e| err(ErrorCode::Internal, format!("listing the GPUs: {e}")))?;
+    ok(list)
 }
