@@ -1,10 +1,9 @@
-// Site ▸ Displays (Vesper Mosaic, docs/MOSAIC-PLAN.md): the pure logic, unit tested. Every
-// screen of the site's display boxes as one grid, what each shows in words, the feed picker's
-// choices, and the machines where a Vesper server and the display service would both drive the
-// screens. The wall designer's logic (round M2) is at the end.
+// Site ▸ Displays (Vesper Mosaic, docs/MOSAIC-DISPLAY-PLAN.md): the pure logic, unit tested.
+// Every screen of the site's display boxes as one grid, what each shows in words and the feed
+// picker's choices. The wall designer's logic (round M2) is at the end.
 
 import { signageLabel } from "./signage";
-import type { DisplayMode, IdnNodeStatus, MosaicBox, MosaicChannel, MosaicFeed, MosaicScreen, MosaicScreenSettings, MosaicScreenStatus, MosaicState, MosaicWall, MosaicWallCell, PutMosaicWall } from "$protocol";
+import type { DisplayMode, IdnNodeStatus, MosaicBox, MosaicSound, MosaicSoundDevice, MosaicChannel, MosaicFeed, MosaicScreen, MosaicScreenSettings, MosaicScreenStatus, MosaicSlideshow, MosaicState, MosaicWall, MosaicWallCell, PutMosaicWall } from "$protocol";
 import type { Status } from "../../ui/types";
 
 /** One tile of the grid: a screen of a box. */
@@ -15,17 +14,15 @@ export interface DisplayTile {
   key: string;
 }
 
-/** Every screen of the display boxes (not the Vesper machines'), by box then number. */
+/** Every screen of the display boxes, by box then number. */
 export function displayTiles(state: MosaicState | null): DisplayTile[] {
   if (!state) return [];
-  return state.boxes
-    .filter((b) => !b.vesper)
-    .flatMap((b) => b.screens.map((s) => ({ box: b, screen: s, key: `${b.machine}/${s.number}` })));
+  return state.boxes.flatMap((b) => b.screens.map((s) => ({ box: b, screen: s, key: `${b.machine}/${s.number}` })));
 }
 
 /** Boxes with no screen to show (not reached yet, address unknown): listed apart. */
 export function boxesWithoutScreens(state: MosaicState | null): MosaicBox[] {
-  return state ? state.boxes.filter((b) => !b.vesper && b.screens.length === 0) : [];
+  return state ? state.boxes.filter((b) => b.screens.length === 0) : [];
 }
 
 /** A screen's settings as the detail panel edits them: never its wall tile, which is the
@@ -33,6 +30,36 @@ export function boxesWithoutScreens(state: MosaicState | null): MosaicBox[] {
 export function editableSettings(s: MosaicScreenSettings): MosaicScreenSettings {
   const { tile: _tile, ...rest } = s;
   return { ...rest };
+}
+
+/** A box plays a screen's sound: it said `audio` (S1). */
+export function hasSound(box: Pick<MosaicBox, "capabilities">): boolean {
+  return !!box.capabilities?.includes("audio");
+}
+
+/** A screen's sound when switched on: the box's default card at 0 dB. */
+export function newSound(): MosaicSound {
+  return { device: "default", volumeDb: 0, mute: false };
+}
+
+/** The volume slider's range, dB (the box's own limits). */
+export const SOUND_DB = { min: -60, max: 12 } as const;
+
+/** A volume for people: "0 dB", "−6.5 dB", "+3 dB". */
+export function dbLabel(v: number): string {
+  const r = Math.round(v * 10) / 10;
+  if (r === 0) return "0 dB";
+  return `${r > 0 ? "+" : "−"}${Math.abs(r)} dB`;
+}
+
+/** The sound card picker's choices: the box's default, then its cards (the default one says
+ * so); a card set before that the box doesn't list now stays, marked. */
+export function soundDeviceChoices(devices: readonly MosaicSoundDevice[] | null, current: string | undefined): { value: string; label: string }[] {
+  const def = devices?.find((d) => d.default);
+  const out = [{ value: "default", label: def ? `The box's default (${def.name})` : "The box's default" }];
+  for (const d of devices ?? []) out.push({ value: d.id, label: `${d.name}${d.channels ? ` · ${d.channels} ch` : ""}` });
+  if (current && current !== "default" && !out.some((o) => o.value === current)) out.push({ value: current, label: `${current} (not listed now)` });
+  return out;
 }
 
 /** Two screens' settings are the same (the wall tile aside). */
@@ -57,11 +84,6 @@ export function settingsToSave(base: MosaicScreenSettings, draft: MosaicScreenSe
   }
   const s = out as unknown as MosaicScreenSettings;
   return { ...s, rotation: Number(s.rotation) };
-}
-
-/** The machines where a Vesper server and the display service both run. */
-export function conflicts(state: MosaicState | null): MosaicBox[] {
-  return state ? state.boxes.filter((b) => b.vesper) : [];
 }
 
 /** A screen's name for people: "Lobby Display · 2 HDMI-1". */
@@ -124,14 +146,13 @@ export function feedChoices(sources: readonly string[], channels: readonly Mosai
 }
 
 /** The sources a channel can point at (OMT sources are the server's own to receive, not a
- * display box's: IDN's display service shows IDN sources). */
+ * display box's: a box shows IDN sources). */
 export function displaySources(names: readonly string[]): string[] {
   return names.filter((n) => !n.startsWith("omt:"));
 }
 
 /** A one-line summary of a box's screens for Site ▸ Devices: "2 screens · Main, Idle". */
 export function boxSummary(b: MosaicBox, channels: readonly MosaicChannel[]): string {
-  if (b.vesper) return "Conflict: a Vesper server and the display service";
   if (!b.reachable) return b.problem ? `Displays: ${b.problem}` : "Displays: not reached yet";
   const n = b.screens.length;
   const what = b.screens.map((s) => (s.feed.kind === "none" ? "idle" : feedLabel(s.feed, channels).replace(/ · .*$/, ""))).join(", ");
@@ -304,6 +325,37 @@ export function wallStatus(w: Pick<MosaicWall, "status" | "synced" | "cells" | "
   return { label: `In step${w.delayMs != null ? ` · ${Math.round(w.delayMs)} ms` : ""}`, status: "ok" };
 }
 
+/** One tile's frame sync on a wall card: its cell, its screen, the box's figures in words, and
+ * whether it is in step (in the wall's group, no late pictures lately). */
+export interface TileSync {
+  cell: string;
+  screen: string;
+  text: string;
+  ok: boolean;
+}
+
+/** Every tile's frame sync, by row then column (D5): the sync group's mode and delay and the
+ * pictures dropped late, as each box reports them; a tile not showing says so. */
+export function tileSyncs(w: Pick<MosaicWall, "name" | "cells">, tiles: readonly DisplayTile[]): TileSync[] {
+  const group = `wall:${w.name}`;
+  return [...w.cells]
+    .sort((a, b) => a.row - b.row || a.column - b.column)
+    .map((c) => {
+      const t = tiles.find((x) => x.box.machine === c.machine && x.screen.number === c.screen);
+      const cell = `R${c.row + 1} C${c.column + 1}`;
+      const screen = t ? screenLabel(t) : unlistedScreenLabel(c.screen);
+      if (!t || t.screen.status !== "showing") {
+        return { cell, screen, text: t ? (STATUS[t.screen.status]?.label ?? t.screen.status) : "Not listed now", ok: false };
+      }
+      const y = t.screen.sync;
+      if (!y) return { cell, screen, text: "No frame sync", ok: false };
+      const late = `${y.late} late${y.lateRecently ? ` (${y.lateRecently} lately)` : ""}`;
+      const parts = [y.mode, `${Math.round(y.delayMs)} ms`, late];
+      if (y.group !== group) parts.push(`in ${y.group || "no group"}`);
+      return { cell, screen, text: parts.join(" · "), ok: y.group === group && !y.lateRecently };
+    });
+}
+
 /** The source a feed shows now (a channel resolved; "" none). */
 export function feedSource(feed: MosaicFeed, channels: readonly MosaicChannel[]): string {
   if (feed.kind === "source") return feed.source;
@@ -327,34 +379,24 @@ export function addressNote(b: Pick<MosaicBox, "address" | "addressFrom" | "name
           ? "where it asked to join from"
           : b.addressFrom === "launcher"
             ? "where its Vesper Launcher reports from"
-            : "not known yet (its IDN Node isn't online in the site)";
+            : "not known yet";
   return b.reachable ? `Address ${from}` : `${b.name} isn't answering · address ${from}`;
 }
 
-/** A box's display service in words (M3-5): its state and its mode, as its Node reports it or
- * as Vesper last set it. */
-export function serviceNote(b: Pick<MosaicBox, "service" | "serviceMode" | "serviceModeReported">): string {
-  const state = b.service ? `Display service ${b.service}` : "Display service not reported";
-  const how = b.serviceModeReported ? "" : " (as set here)";
-  const mode = b.serviceMode === "headless" ? ` · headless${how}` : b.serviceMode === "desktop" ? ` · in the desktop session${how}` : b.serviceMode === "off" ? ` · off${how}` : "";
-  return state + mode;
-}
-
 /** Who updates a machine's IDN Node, when another product does it instead of the Site Manager
- *  (IDN Beta14: `Vesper` for the vesper-idn-node package); `null`: the Site Manager. */
+ *  (IDN Beta14's `update.managed_by`); `null`: the Site Manager. */
 export function updatesNote(b: { updateManagedBy?: string | null }): string | null {
   return b.updateManagedBy ? `Updates managed by ${b.updateManagedBy}` : null;
 }
 
 /** How many boxes have the logo on their screens, in words. */
 export function logoNote(state: MosaicState | null): string {
-  const boxes = (state?.boxes ?? []).filter((b) => !b.vesper);
+  const boxes = state?.boxes ?? [];
   if (!state?.logo) return "No logo: boxes show their own, or black.";
   const on = boxes.filter((b) => b.logoState === "onBox").length;
-  const sending = boxes.filter((b) => b.logoState === "sending").length;
   const failed = boxes.filter((b) => b.logoState === "failed").length;
   const notKept = boxes.filter((b) => b.logoState === "notKept").length;
-  const more = [sending ? `${sending} sending` : "", failed ? `${failed} failed` : "", notKept ? `${notKept} can't keep one yet` : ""].filter(Boolean).join(", ");
+  const more = [failed ? `${failed} failed` : "", notKept ? `${notKept} can't keep one yet` : ""].filter(Boolean).join(", ");
   return `${state.logo.width} × ${state.logo.height} · on ${on} of ${boxes.length} display box${boxes.length === 1 ? "" : "es"}${more ? ` (${more})` : ""}`;
 }
 
@@ -363,8 +405,6 @@ export function boxLogoNote(b: Pick<MosaicBox, "logoState">): string {
   switch (b.logoState) {
     case "onBox":
       return "On the box";
-    case "sending":
-      return "Sending";
     case "failed":
       return "Failed";
     case "notKept":
@@ -398,11 +438,9 @@ export function idnNodeNote(n: IdnNodeStatus | null | undefined): { text: string
   }
 }
 
-/** The program a display box runs, in words (D3): Vesper Mosaic Display and its version, or
- *  IDN's display service, which is migrated to Vesper Mosaic Display. */
-export function boxProduct(b: Pick<MosaicBox, "kind" | "version">): string {
-  if (b.kind === "vesperMosaicDisplay") return b.version ? `Vesper Mosaic Display ${b.version}` : "Vesper Mosaic Display";
-  return "IDN display service (to be migrated)";
+/** The program a display box runs, in words (D3): Vesper Mosaic Display and its version. */
+export function boxProduct(b: Pick<MosaicBox, "version">): string {
+  return b.version ? `Vesper Mosaic Display ${b.version}` : "Vesper Mosaic Display";
 }
 
 /** A display mode in words: "1920×1080 · 59.94 Hz". */
@@ -431,4 +469,31 @@ export function modeChoices(s: Pick<MosaicScreen, "modes" | "mode">): { value: s
   if (s.mode && !modes.some((m) => modeValue(m) === modeValue(s.mode))) modes.push(s.mode);
   for (const m of modes) out.push({ value: modeValue(m), label: modeLabel(m) });
   return out;
+}
+
+/** A size in bytes for people (`3.2 MB`). */
+function bytesText(n: number): string {
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+/** A screen's fallback slideshow in words, with its dot: the signage its feed shows, rendered
+ * as stills the box plays when the feed is lost (D9). */
+export function slideshowNote(s: MosaicSlideshow): { status: Status; label: string } {
+  if (!s.supported) return { status: "off", label: "This box's version doesn't keep a slideshow yet" };
+  if (!s.on) return { status: "off", label: "Off" };
+  if (s.problem) return { status: "error", label: s.problem };
+  if (!s.channel) return { status: "off", label: "Its feed shows no signage channel: nothing to put on the box" };
+  if (!s.images) return { status: "info", label: `${s.channel}: being put on the box` };
+  const stills = `${s.images} still${s.images === 1 ? "" : "s"}, ${bytesText(Number(s.bytes))}`;
+  return { status: s.playing ? "warn" : "ok", label: `${s.channel}: ${stills} on the box${s.playing ? " · playing now (the feed is lost)" : ""}` };
+}
+
+/** The words the box shows in the corner while it plays the slideshow (O1). */
+export const OFFLINE_MARK_TEXT = "Offline · showing saved slides";
+
+/** What the "offline" mark switch does, in words (O1). */
+export function offlineMarkNote(s: Pick<MosaicSlideshow, "on" | "mark" | "supported">): string {
+  if (!s.supported || !s.on) return "With the slideshow";
+  return s.mark ? `“${OFFLINE_MARK_TEXT}” in the corner while the stills play` : "The stills play without a mark";
 }

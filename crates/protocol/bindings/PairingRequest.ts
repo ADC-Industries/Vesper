@@ -38,4 +38,9 @@ askedAt: string,
  * A Vesper Launcher asking to join (its machine ID): approved, it gets that machine's
  * Launcher key (update reports and packages only), not a client's.
  */
-launcher?: string, };
+launcher?: string, 
+/**
+ * A Vesper Launcher's request: the check code made for it (6 digits, `PairPending.checkCode`),
+ * which that machine shows while it waits. Approve only when the two match.
+ */
+checkCode?: string, };

@@ -1,5 +1,10 @@
 //! `vesper-mosaic-display`: see the crate docs.
 
+// On Windows a Windows (GUI) program: the logon task that runs the box opens no console window
+// over its screens (`vesper_mosaic_display::win::attach_console` for `join` run from a
+// console).
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use clap::Parser;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -7,16 +12,45 @@ use vesper_mosaic_display::cli::{Cli, Command};
 use vesper_mosaic_display::node;
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .with_writer(std::io::stderr)
-        // journald (the service) gets plain text.
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-        .init();
+    vesper_mosaic_display::win::attach_console();
     let cli = Cli::parse();
+    let filter = || {
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
+    };
+    let run = matches!(cli.command, None | Some(Command::Run));
+    // `--log-file` is the service's (join and leave say what they did on stderr).
+    let log_file = match cli.log_file.as_deref().filter(|_| run) {
+        Some(path) => match vesper_mosaic_display::open_log_file(path) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                eprintln!("vesper-mosaic-display: {e:#}");
+                None
+            }
+        },
+        None => None,
+    };
+    match log_file {
+        Some(file) => {
+            tracing_subscriber::fmt()
+                .with_env_filter(filter())
+                .with_writer(std::sync::Mutex::new(file))
+                .with_ansi(false)
+                .init();
+            // A panic goes to the log too: nobody sees stderr of a logon task.
+            let default = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                tracing::error!("panic: {info}");
+                default(info);
+            }));
+        }
+        None => tracing_subscriber::fmt()
+            .with_env_filter(filter())
+            .with_writer(std::io::stderr)
+            // journald (the service) gets plain text.
+            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+            .init(),
+    }
     // join / leave run as root: as the state folder's owner (the service's user) from here
     // on, so nothing they write is root's (vesper_mosaic_display::privileges).
     if matches!(cli.command, Some(Command::Join { .. } | Command::Leave))
@@ -52,6 +86,8 @@ fn main() -> ExitCode {
     match vesper_mosaic_display::run(cli.run_options()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            // In the log (a logon task's only output) and on stderr.
+            tracing::error!("the box stopped: {e:#}");
             eprintln!("vesper-mosaic-display: {e:#}");
             ExitCode::from(node::exit::FAILED)
         }

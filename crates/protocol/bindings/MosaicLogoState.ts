@@ -3,4 +3,4 @@
 /**
  * The site's logo on a display box.
  */
-export type MosaicLogoState = "sending" | "onBox" | "failed" | "notKept";
+export type MosaicLogoState = "onBox" | "failed" | "notKept";

@@ -106,6 +106,51 @@ site's server), and later **mixer** (Cantor), **switcher**, **intercom station**
 the configured roles; round 2's wizard records the roles chosen; round 3 acts on them
 ([Round 3](#round-3)).
 
+### Roles and products (L2a, 2026-11-29)
+
+Owner's design (the Launcher's setup, window and tray). A PC has one **role**: **Both on this
+PC** (the server and Oriel), **Operator station** (Oriel), **Server**, **Display box** (Linux
+and Windows: Vesper Mosaic Display, on Windows in its logon task); greyed for later: Audio mixer, Video
+switcher, Intercom station. Each role ticks its default products; the person may tick or untick
+any of **Oriel**, **Vesper server**, **Codex**, **Mosaic Display** (`crates/vesper-launcher/src/machine.rs`).
+Refused: Mosaic Display with the server (a display box runs no server), Codex without the
+server. The setup offers the library choices `here` and `site` only (owner, 2026-11-29); the
+model still takes `none` and `copy`, which are only recorded.
+
+- **Codex is not a download**: it is the server's library, kept here or not. A new site keeps it
+  here (`library: here`, or `none`: on another server); a server joining an existing site uses
+  the site's (`site`), optionally keeping a copy here (`copy`). The Launcher records the choice
+  (the `library` step); the server already keeps the library while it runs its own site and
+  uses the site's when it joins one. `none` and `copy` have no server setting yet.
+- **Installs** come from the site's update channel when the PC reaches the site's server, else
+  Vesper's releases on GitHub (signed and verified as every update), or only one of them, or
+  only the signed packages a person gave the Launcher (`source`: `auto`, `site`, `internet`,
+  `file`; "From a USB stick or a downloaded file": each installer and its `.minisig`, uploaded
+  with `POST /launcher/v1/packages`). No offline bundle.
+- **Downloads resume**: a download that stops (the connection dropped, Cancel) is kept in the
+  state folder's `downloads/` and the next try asks only for the rest (`Range`); a refused one is
+  removed. Each product's progress, a failure in plain words and its details, and the attempt
+  are in `GET /launcher/v1/machine/run`. A failed run is tried again every minute and at once
+  with retry; a cancelled one waits for the person.
+- **Changing role**: `POST /launcher/v1/machine/review` says what is kept, installed and removed
+  before anything happens; removing the server needs `confirm: true`. The steps
+  (`roles.rs`, `plan_machine`): services stopped, products removed (the server's library and
+  settings copied first into the Launcher's `backups/`, without its caches and media, which stay
+  in its data folder: apt remove doesn't purge, the Windows uninstaller keeps
+  `%ProgramData%\Vesper`; it runs in place, `uninstall.exe /S _?=<folder>`, so the step waits
+  for it and sees its exit code), products installed, services started, then a server's site.
+  The PC keeps its place in the site (its Launcher key stays).
+- **Site step** (Server, Both): a new site (the Launcher joins its own server with that server's
+  pairing code, read from `GET /api/v1/pairing/code` on this PC) or join an existing one as
+  another server (`POST /api/v1/site/join {server, code?}` on the local server, waiting for the
+  site's approval; then the Launcher joins through its own server). Operator stations and
+  display boxes join with `POST /launcher/v1/setup/join` (ask, or a 6-digit code; host only:
+  discovery is always 5959); a display box may finish on the TV (`{onTv: true}`).
+- **Migration**: a machine set up by an earlier Launcher (`roles` `presentation` / `display`)
+  shows the matching role (`both` with Oriel installed, else `server`; `display`) with
+  `roleChosen: false`; nothing is installed or removed until someone chooses.
+- The API (routes and JSON shapes) is in `crates/vesper-launcher/src/api.rs`.
+
 ## Health
 
 Each report carries: products with version, previous version, state (running, stopped,
@@ -164,8 +209,12 @@ reports there from then on; the configuration file's `channel` is used until it 
   can't be framed.
 - **The tray app** (`apps/launcher-tray`, Tauri): a tray icon in the status colour (green all
   good, amber working, red attention: a product failed, the channel can't be reached, the
-  join failed, or setting up the machine's role failed; grey the service isn't answering), "Open" and "Quit", and a 440×640 window that
-  shows the Launcher's page. It talks only to the local service (`GET
+  join failed, or setting up the machine's role failed; grey the service isn't answering); its
+  **flyout** (L2b), a small borderless always-on-top window by the icon showing the service's
+  `/tray` page (status, an alert, the apps on this PC, Open / Check for updates / Check this PC /
+  Quit the tray icon), hidden when it loses the focus or on Escape (Windows: left-click on the
+  icon, above the taskbar; Linux tray icons report no clicks, so a menu item opens it under the
+  top bar by the pointer); and a 440×640 window that shows the Launcher's page. It talks only to the local service (`GET
   /launcher/v1/overview` every 2 s, as a program on the machine) and opens the window by itself
   on the first run. Servers have no tray: `curl` against the local API does the same
   (`docs/PACKAGING.md`).
@@ -207,7 +256,9 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   role leaves `applied` as soon as its undo begins, and a Node service the Launcher installed is
   removed whenever the display role isn't wanted, so a run that stopped partway is set right when
   the roles change back. A failed `idn-node join` never shows its code (`join ******`). The
-  window shows the steps.
+  window shows the steps. *(The IDN Node steps are gone since lane N1, 2026-11-29: the display
+  box role sets up Vesper Mosaic Display, `mosaicInstall`, `mosaicOn`, `mosaicJoin`, undone by
+  `mosaicOff`; no box was ever set up with the Node.)*
 
   **Since 0.2.0 (lane D4)** the display box role sets up **Vesper Mosaic Display** on every
   Linux machine except a display box an earlier Launcher set up with the IDN Node an earlier
@@ -232,8 +283,10 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   already in a site is left alone). Started before the join, so the join never hosts a Node as
   root in the service's state folder. A service already running when the machine ID's drop-in
   is written or changed is restarted, so it reports the Launcher's machine ID (bug run 10). Undone with `mosaicOff`: the service stopped and disabled,
-  the package and the box's site membership kept. Windows has no Vesper Mosaic Display yet: the
-  role says "Windows display boxes come in a later release" and changes nothing (lane D11).
+  the package and the box's site membership kept. On Windows (lane D11) the same steps install
+  the box's NSIS installer, write the machine ID into the box's state folder
+  (`launcher\launcher-machine-id`, a subfolder only SYSTEM writes) and enable and run its logon task "Vesper Mosaic Display" (`mosaicOff`
+  ends and disables it); the role's note asks for the automatic sign-in.
 - **Updates managed by Vesper** (lane I, owner decision (a) 2026-11-26; IDN Beta14). Vesper
   owns IDN Node updates where its Node is installed: the IDN Node is updated with Vesper's
   packages through Vesper's update channel, never by the site's Site Manager. Linux (bug run 7,
@@ -265,6 +318,8 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   `idn-node.exe install` points an existing service at this copy and restarts it (IDN's README),
   the same step the display box role runs. The parsing and the decision are pure functions with
   unit tests (`idn_node.rs`); the Windows reading is cross-clippied only, not run on a real PC.
+  *(The marker check, the guard, `idn_node.rs` and the diagnostics "IDN Node" row are gone since
+  lane N1, 2026-11-29, as is `MosaicBox.updateManagedBy`.)*
 - **Diagnostics** (`GET /launcher/v1/diagnostics`, the window's footer and the tray's
   "Diagnostics"): IDN's network checks from its doctor library (IDN Beta24; formerly the bundled
   `idn doctor` parsed), each group with a sentence on what it checks, problems first with IDN's
@@ -282,8 +337,9 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   finds its update under way in the manifest and records the helper's outcome
   (`self-update/result.json`). The package's postinst still never restarts the Launcher itself.
 - **Packaging.** Linux: `vesper` (server, depends on `vesper-launcher`), `vesper-launcher` (alone:
-  a display box or a control PC), `vesper-launcher-tray` (autostart at log-in,
-  `/etc/xdg/autostart`), `vesper-idn-node`. Products come from `/etc/vesper/launcher.json` (the
+  a display box or a control PC; on a desktop its tray too, autostart at log-in via
+  `/etc/xdg/autostart`, its libraries recommended; until 0.2.0 the tray was its own
+  `vesper-launcher-tray` package), `vesper-idn-node` (retired in 0.2.0). Products come from `/etc/vesper/launcher.json` (the
   Launcher itself) and `/etc/vesper/launcher.d/*.json` (the server's package adds
   `vesper.json`). Windows: `vesper-launcher-<version>-setup.exe` (`packaging/windows/
   build-launcher.sh`): the Launcher, the tray (HKLM `Run`), the IDN programs (firewall rules), the
@@ -354,6 +410,49 @@ Packages are installed with apt (`apt-get install ./<pkg>.deb`, non-interactive,
 a package), so adding the Vesper server to a machine without FFmpeg's libraries brings them from
 the repositories; offline, it fails with apt's reason (trimmed to its errors and the unmet
 dependency) and the previous version is put back. Not covered here: the first real release (the owner decides when) and a real download from github.com.
+
+## Settings, the next PC's codes and the check code (L3, L4)
+
+- **Name for this PC**: typed in the setup (the site & library step, the join step) or in
+  This PC (`PUT /launcher/v1/setup {machineName}`: 1 to 60 characters, no control characters;
+  `null`: the computer's name again). Kept in `setup.json`; reports and join requests carry it.
+- **Settings** (`GET`/`PUT /launcher/v1/settings`, `settings.json` in the state folder; also in
+  `Overview.settings`; This PC ▸ Settings):
+  - `autoRestart` (on by default): a product **the Launcher runs itself** (a folder install,
+    its supervisor) is started again when it stops by itself. A product the computer runs as a
+    service (a `.deb`'s systemd unit, the Windows installer's scheduled task) is restarted by
+    that service's own policy, whatever this says; the window says so under the checkbox.
+  - `updates`: `ask` (the default: someone presses Update, or Oriel sends it), `nightly`
+    (between 2:00 and 3:00, this PC's time, once a night) or `asSoon`. Each version is tried by
+    itself once; one that fails is left for a person.
+  - `trayAtLogin` (on by default): the tray icon starts at sign-in. Its autostart entry stays
+    installed; started from there (`--autostart`) the tray asks the Launcher and quits when
+    this is off.
+- **Check for updates now** (`POST /launcher/v1/check`): the site's channel and, without a
+  church server, GitHub, at once; `429 tooSoon` within a minute; `Overview.lastCheck`.
+- **The next PC's codes** (Done, after a new site: "Setting up another computer?"):
+  - `GET /launcher/v1/pairing-code`: the server's pairing code on this PC
+    (`GET /api/v1/pairing/code`), which an operator station or a display box types when its
+    Launcher joins. Asked again once it ran out.
+  - Collapsed under it, "Is the next PC another server?": `POST /launcher/v1/site-join-code`
+    asks the server on this PC for a **site join code** (`POST /api/v1/site/join-code`), which
+    another server types to join the site. Made only when someone opens it or presses New code
+    (a new code takes back the one made before), never by itself. **Authorised as the server
+    machine:** the Launcher calls the server on loopback, from a program rather than a web page,
+    and the server takes such a request as the site's administrator whatever the site's access
+    level (as it does for the Launcher's own join and the pairing code). A server started with
+    `--no-trust-localhost` refuses it (`401`); the card then says so and points to Oriel ›
+    Site's **New code**. The Launcher's own API answers only programs on this PC.
+- **Check code** (L4, replacing L3's code from the machine ID): when a Launcher's pairing waits
+  for approval, the site's server makes **6 random digits for that request**
+  (`PairPending.checkCode`, the same in every answer while it waits) and lists them with the
+  request (`PairingRequest.checkCode`). The Launcher keeps them in its waiting join state
+  (`join.checkCode`) and shows them, large in the setup and in the window's waiting alert (which
+  stays in view while the products list scrolls); Oriel's Site ▸ Join requests shows the same
+  with the request, "Approve only if that PC shows the same code". L3 showed the machine ID's
+  first six characters, which anyone who knows the ID could repeat in a request of their own;
+  a request made with another machine's ID now gets a code of its own. A server before 0.3.0
+  makes none: the Launcher then shows no code.
 
 ## Deferred (said so in Oriel where it matters)
 

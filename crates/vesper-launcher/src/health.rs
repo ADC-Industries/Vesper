@@ -122,7 +122,7 @@ fn linux(h: &mut MachineHealth, disk: &Path) {
 }
 
 #[cfg(unix)]
-fn statvfs(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn statvfs(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };

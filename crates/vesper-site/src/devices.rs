@@ -214,7 +214,7 @@ impl Site {
 
     /// Changes machine `fingerprint`'s IDN Node settings as the server machine
     /// (`SiteCommand::Apply`, audited by the Site Manager): Mosaic's routers on the site's
-    /// server and a display box's display service. Fails when it isn't online or isn't a Node.
+    /// server's own Node. Fails when it isn't online or isn't a Node.
     pub fn apply_node_settings(
         &self,
         fingerprint: &str,
@@ -250,7 +250,7 @@ impl Site {
     }
 
     /// Machine `fingerprint`'s IDN Node's latest report (`idn_node_report`: its `<routers
-    /// list>`, `<apps display display_boot>` …), while it is online.
+    /// list>` …), while it is online.
     pub fn node_report(&self, fingerprint: &str) -> Option<idn_open_protocol::xml::Element> {
         self.handle()?
             .authority()

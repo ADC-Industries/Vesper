@@ -98,6 +98,14 @@ pub struct PairPending {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub code_wrong: bool,
+    /// A Vesper Launcher's pairing (`launcher` in the request): a check code the server made
+    /// for this request, 6 random digits (shown `"482 913"`). The asking machine shows it while
+    /// it waits, and the site's waiting list shows the same with the request
+    /// (`PairingRequest.checkCode`), so the person approving can see it is that machine's.
+    /// The same in every answer while it waits. Absent for other clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub check_code: Option<String>,
 }
 
 /// `POST /api/v1/pair/upgrade` body (optional).

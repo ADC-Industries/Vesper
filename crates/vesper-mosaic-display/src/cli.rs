@@ -33,6 +33,11 @@ pub struct Cli {
     /// The plain HTTP port on 127.0.0.1 (health check, read-only).
     #[arg(long, default_value_t = protocol::mosaic_box::LOOPBACK_PORT, global = true)]
     pub loopback_port: u16,
+    /// Where `run` logs (default: stderr, the journal under systemd). The last run's log is
+    /// kept as `<file>.old`. Windows' logon task has no console: it passes
+    /// `%ProgramData%\Vesper Mosaic Display\logs\vesper-mosaic-display.log`.
+    #[arg(long, global = true)]
+    pub log_file: Option<PathBuf>,
 }
 
 /// The subcommands.
@@ -43,7 +48,7 @@ pub enum Command {
     /// Joins the site with the code it shows for this machine (six digits). Handed to the
     /// box's running service on its loopback port; with no service answering, it joins here,
     /// hosting the machine's IDN Node with the box's state. Exit codes: 0 joined, 2 bad input
-    /// or several sites found (give --site), 3 can't from here (another program runs the IDN
+    /// a --site with a port, or several sites found (give --site), 3 can't from here (another program runs the IDN
     /// Node, the service isn't ready yet, or no site found), 4 waiting for an
     /// admin's approval, 5 refused (wrong or expired code, denied, in a site already), 6 no
     /// answer in time, 7 the running service can't join (the machine's IDN Node runs in
@@ -51,7 +56,8 @@ pub enum Command {
     Join {
         /// The join code.
         code: String,
-        /// The site's address (its server, HOST[:PORT]); default: the box's, else the one
+        /// The site's server: its host name or IP address alone (a site's discovery server is
+        /// always on port 5959; a port given is refused); default: the box's, else the one
         /// site found on the network.
         #[arg(long)]
         site: Option<String>,
@@ -123,7 +129,23 @@ mod tests {
         assert_eq!(o.loopback_port, 5558);
         assert_eq!(o.displays, displays::Choice::Auto);
         assert_eq!(o.hosting, vesper_idn_host::Hosting::Host);
+        assert_eq!(c.log_file, None);
         assert_eq!(parse(&["run"]).command, Some(Command::Run));
+        // The Windows task's command line.
+        let c = parse(&[
+            "run",
+            "--displays",
+            "window",
+            "--log-file",
+            r"C:\ProgramData\Vesper Mosaic Display\logs\vesper-mosaic-display.log",
+        ]);
+        assert_eq!(c.displays, DisplaysArg::Window);
+        assert!(
+            c.log_file
+                .unwrap()
+                .to_string_lossy()
+                .ends_with(r"logs\vesper-mosaic-display.log")
+        );
     }
 
     #[test]
@@ -147,10 +169,10 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&["join", "482913", "--site", "192.0.2.1:5960", "--wait", "5"]).command,
+            parse(&["join", "482913", "--site", "192.0.2.1", "--wait", "5"]).command,
             Some(Command::Join {
                 code: "482913".into(),
-                site: Some("192.0.2.1:5960".into()),
+                site: Some("192.0.2.1".into()),
                 wait: 5
             })
         );

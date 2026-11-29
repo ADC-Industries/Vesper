@@ -80,7 +80,8 @@ pub mod exit {
     pub const OK: u8 = 0;
     /// Something else went wrong.
     pub const FAILED: u8 = 1;
-    /// The input: a code that isn't six digits, or several sites found and no `--site`.
+    /// The input: a code that isn't six digits, a `--site` with a port, or several sites found
+    /// and no `--site`.
     pub const USAGE: u8 = 2;
     /// Can't from here: the machine's IDN Node runs in another program, none can run, or no
     /// site was found.
@@ -224,8 +225,11 @@ fn choose_site<B: Backend>(
 ) -> Result<String, Failure> {
     let refused = |e: String| Failure::new(exit::REFUSED, format!("the site's address: {e}"));
     if let Some(s) = site.map(str::trim).filter(|s| !s.is_empty()) {
-        node.set_site(Some(s)).map_err(refused)?;
-        return Ok(s.to_owned());
+        // Its host alone: a site's discovery server is always on IDN's port.
+        let s = protocol::site_discovery_address(s)
+            .map_err(|e| Failure::new(exit::USAGE, format!("--site: {e}")))?;
+        node.set_site(Some(&s)).map_err(refused)?;
+        return Ok(s);
     }
     if let Some(s) = node.site_status().and_then(|st| st.server) {
         return Ok(s);
@@ -242,7 +246,7 @@ fn choose_site<B: Backend>(
     match found.as_slice() {
         [] => Err(Failure::new(
             exit::NOT_HERE,
-            "no site found on the network: give the site's address with --site HOST[:PORT] \
+            "no site found on the network: give the site's address with --site HOST \
              (the site's server, as Site ▸ Devices shows it)",
         )),
         [one] => {
@@ -253,7 +257,7 @@ fn choose_site<B: Backend>(
         many => Err(Failure::new(
             exit::USAGE,
             format!(
-                "{} sites found on the network: choose one with --site HOST[:PORT] ({})",
+                "{} sites found on the network: choose one with --site HOST ({})",
                 many.len(),
                 many.iter()
                     .map(|s| format!("{} at {}", s.name, s.server()))
@@ -460,7 +464,7 @@ fn with_node(
     r
 }
 
-/// `vesper-mosaic-display join CODE [--site HOST[:PORT]]`: the code checked first; handed to
+/// `vesper-mosaic-display join CODE [--site HOST]`: the code checked first; handed to
 /// the box's running service on its loopback port (`POST join`, then `GET join` followed),
 /// else, with no service answering, joined here by hosting the machine's Node with the box's
 /// state (when `hosting` allows).

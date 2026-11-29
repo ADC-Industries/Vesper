@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ImportCollection } from "$protocol";
 import {
   apiWarning,
+  siteNameProblem,
   canRestartService,
   damagedWarning,
   defaultChoices,
@@ -92,6 +93,8 @@ describe("codes", () => {
   it("spaces six digits and counts down", () => {
     expect(spacedCode("482913")).toBe("482 913");
     expect(spacedCode(" 482 913 ")).toBe("482 913");
+    // A Launcher request's check code, as the server gives it.
+    expect(spacedCode("305718")).toBe("305 718");
     expect(mmss(581)).toBe("9:41");
     expect(mmss(-3)).toBe("0:00");
   });
@@ -196,5 +199,18 @@ describe("site manager status", () => {
     expect(damagedWarning({ you: you("admin") })).toBeNull();
     expect(damagedWarning({ settingsDamaged: false, you: you("viewer") })).toBeNull();
     expect(damagedWarning(null)).toBeNull();
+  });
+});
+
+describe("site name", () => {
+  it("follows the server's rules: trimmed, 1–60 characters, no control characters", () => {
+    expect(siteNameProblem("Grace Fellowship")).toBeNull();
+    expect(siteNameProblem("  Grace Fellowship  ")).toBeNull();
+    expect(siteNameProblem("")).toMatch(/name/);
+    expect(siteNameProblem("   ")).toMatch(/name/);
+    expect(siteNameProblem("é".repeat(60))).toBeNull();
+    expect(siteNameProblem("a".repeat(61))).toMatch(/60/);
+    expect(siteNameProblem("Two\nlines")).toMatch(/line breaks/);
+    expect(siteNameProblem("Tab\there")).toMatch(/tabs/);
   });
 });

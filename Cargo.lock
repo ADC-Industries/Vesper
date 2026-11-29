@@ -6425,7 +6425,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-launcher"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6444,14 +6444,14 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "vesper-releases",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "vesper-mosaic-display"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
+ "audio",
  "axum",
  "clap",
  "displays",
@@ -6469,6 +6469,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
  "tokio-rustls",
  "tower",
@@ -6476,6 +6477,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "vesper-idn-host",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6512,7 +6514,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "audio",

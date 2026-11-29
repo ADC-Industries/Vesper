@@ -461,6 +461,15 @@ async fn authenticate(
             && path.starts_with("/api/v1/pair/")
             && path != "/api/v1/pair/upgrade");
     let launcher = launcher.filter(|_| updates::launcher_route(req.method(), path));
+    // The site's name, during the Launcher's first-run setup: the server machine may name a
+    // site never named even when the server doesn't trust it (`--no-trust-localhost`); the
+    // route checks the rest (`crate::site::naming`).
+    let first_run_name = forwarded.is_none()
+        && matches!(access, Access::Unpaired)
+        && req.method() == Method::PUT
+        && path == "/api/v1/site/name"
+        && machine_request(peer, &req);
+    let public = public || first_run_name;
     if !public && !access.allowed() && launcher.is_none() {
         return err(
             ErrorCode::Unauthorized,
@@ -471,10 +480,21 @@ async fn authenticate(
     if let Some(l) = launcher {
         req.extensions_mut().insert(l);
     }
+    if first_run_name {
+        req.extensions_mut().insert(crate::auth::MachineRequest);
+    }
     req.extensions_mut().insert(access.clone());
     req.extensions_mut().insert(peer);
     let caller = Caller { access, forwarded };
     CALLER.scope(caller, next.run(req)).await
+}
+
+/// Whether `req` (from `peer`) is one the server would take for its own machine if it trusted
+/// it: from loopback, addressed to a local host name, and not a web page from elsewhere.
+fn machine_request(peer: SocketAddr, req: &Request) -> bool {
+    crate::auth::is_loopback(peer.ip())
+        && request_host(req).is_some_and(crate::auth::local_host)
+        && !browser_page(req, Pages::Local)
 }
 
 /// The host a request is addressed to: its `Host` header, else the URI's authority (HTTP/2).

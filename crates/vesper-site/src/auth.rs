@@ -109,6 +109,13 @@ pub struct Client {
     pub credential: Credential,
 }
 
+/// A request extension the server adds to `PUT /api/v1/site/name` only: the request has no key
+/// and comes from the server machine (loopback, addressed to a local host name, not a web page
+/// from elsewhere), which the server doesn't trust (`--no-trust-localhost`). It may name a site
+/// that was never named (the Launcher's first-run setup, [`crate::naming`]), nothing else.
+#[derive(Clone, Copy, Debug)]
+pub struct MachineRequest;
+
 /// How a request is authenticated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Access {

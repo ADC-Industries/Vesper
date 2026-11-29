@@ -124,12 +124,14 @@ const PRODUCTS: Record<string, string> = {
   "vesper-oriel": "Vesper Oriel",
   launcher: "Vesper Launcher",
   "vesper-launcher": "Vesper Launcher",
-  "vesper-launcher-tray": "Vesper Launcher tray",
   "mosaic-display": "Vesper Mosaic Display",
   "vesper-mosaic-display": "Vesper Mosaic Display",
   // Retired in 0.2.0 (the server hosts the machine's IDN Node): old packages in the channel and
   // boxes that still have it are listed, nothing offers it.
   "vesper-idn-node": "IDN Node (retired)",
+  // Retired after 0.2.0: the vesper-launcher package carries the tray (Linux); old packages in
+  // the channel are listed, nothing offers them.
+  "vesper-launcher-tray": "Vesper Launcher tray (retired)",
 };
 
 /** A package's product for people. */

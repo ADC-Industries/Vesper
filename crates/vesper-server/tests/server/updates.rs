@@ -427,6 +427,16 @@ fn launcher(
     name: &str,
     machine_name: &str,
 ) -> std::sync::Arc<vesper_launcher::Launcher> {
+    launcher_at(fx, name, machine_name, "http://127.0.0.1:9")
+}
+
+/// A Launcher as [`launcher`], whose Vesper server on this PC answers at `server`.
+fn launcher_at(
+    fx: &Fixture,
+    name: &str,
+    machine_name: &str,
+    server: &str,
+) -> std::sync::Arc<vesper_launcher::Launcher> {
     let cfg: vesper_launcher::Config = serde_json::from_value(json!({
         "stateDir": fx.dir.join(name),
         "keyDir": null,
@@ -436,11 +446,73 @@ fn launcher(
             "product": "vesper",
             "name": "Vesper",
             "install": {"kind": "dir"},
-            "healthUrl": "http://127.0.0.1:9/api/v1/server",
+            "healthUrl": format!("{server}/api/v1/server"),
         }],
     }))
     .unwrap();
     vesper_launcher::Launcher::open(cfg).unwrap()
+}
+
+/// "Setting up another computer?" when it is another server: the Launcher on the site's
+/// server asks the server on its own PC for a site join code (`POST /api/v1/site/join-code`
+/// on loopback), which the server makes as for its own machine (the site's administrator),
+/// even at access `pin` with nobody unlocked. A server that doesn't trust its own machine
+/// (`--no-trust-localhost`) refuses, and the Launcher says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_launcher_on_the_sites_server_gets_a_site_join_code_for_the_next_server() {
+    let fx = fixture("updates-launcher-site-code");
+    let server = start_with_site(&fx, true, vesper_server::site::SiteConfig::loopback()).await;
+    let addr = server.addr;
+    let r = http(
+        addr,
+        "PUT",
+        "/api/v1/site/settings",
+        &[],
+        Some(json!({"enabled": true, "joinMode": "code_or_approval", "access": "pin", "pin": "2468"})),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let l = launcher_at(
+        &fx,
+        "launcher-here",
+        "Booth Server",
+        &format!("http://{addr}"),
+    );
+    let c = l.next_server_code().await.unwrap();
+    let code = c.code.clone().expect("the code, as this server holds it");
+    assert_eq!(code.len(), 7, "shown \"482 913\": {code}");
+    assert!(c.expires_in_seconds > 0 && c.expires_in_seconds <= 600);
+    let shown = get_json(addr, "/api/v1/site/join-code").await;
+    assert_eq!(
+        shown["id"],
+        json!(c.id),
+        "it is the site's code now: {shown}"
+    );
+    // Another one takes the first back.
+    let c2 = l.next_server_code().await.unwrap();
+    assert_ne!(c2.id, c.id);
+    let codes = get_json(addr, "/api/v1/site/join-codes").await;
+    assert!(
+        codes
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["id"] != json!(c.id)),
+        "{codes}"
+    );
+    server.shutdown().await.unwrap();
+
+    let fx = fixture("updates-launcher-site-code-untrusted");
+    let server = start_with_site(&fx, false, vesper_server::site::SiteConfig::loopback()).await;
+    let l = launcher_at(
+        &fx,
+        "launcher-here",
+        "Booth Server",
+        &format!("http://{}", server.addr),
+    );
+    let e = l.next_server_code().await.unwrap_err().to_string();
+    assert!(e.contains("401"), "{e}");
+    server.shutdown().await.unwrap();
 }
 
 /// One report through the Launcher's own channel (the site it joined): the status and the
@@ -510,11 +582,15 @@ async fn a_launcher_joins_the_site_and_reports_only_as_its_own_machine() {
     // Lobby Box asks without a code: it waits for an admin's approval, listed as a Launcher.
     let b = launcher(&fx, "launcher-b", "Lobby Box");
     let s = b.join(&url, None).await.unwrap();
-    assert_eq!(serde_json::to_value(&s).unwrap()["state"], json!("waiting"));
+    let s = serde_json::to_value(&s).unwrap();
+    assert_eq!(s["state"], json!("waiting"));
     let pairings = get_json(addr, "/api/v1/site/pairings").await;
     let p = &pairings[0];
     assert_eq!(p["client"], json!("Vesper Launcher – Lobby Box"));
     assert_eq!(p["launcher"], json!(b.machine_id()));
+    // The check code the Launcher shows while it waits is its request's, listed with it.
+    assert_eq!(s["checkCode"].as_str().map(str::len), Some(6), "{s}");
+    assert_eq!(p["checkCode"], s["checkCode"], "{p}");
     let r = http(
         addr,
         "POST",

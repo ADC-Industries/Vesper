@@ -159,6 +159,25 @@ pub trait DisplaySource: Send + Sync + std::fmt::Debug {
         fullscreen: bool,
         pair: Option<&Pairing>,
     ) -> anyhow::Result<Box<dyn FrameSink>>;
+    /// Switches `display` off (DPMS: the display goes to standby and its sinks show nothing
+    /// until it is switched on) or back on. It holds for sinks opened later too. A backend that
+    /// can't says so.
+    fn set_power(&self, display: &Display, on: bool) -> anyhow::Result<()> {
+        let _ = on;
+        anyhow::bail!(
+            "{}: this box can't switch its displays off ({})",
+            display.connector,
+            self.backend()
+        )
+    }
+    /// A number that changes each time `display` is switched off or on
+    /// ([`DisplaySource::set_power`]). Frames sent while a display is off aren't shown, so a
+    /// change tells its sender to send its picture again. A backend that can't switch its
+    /// displays: always 0.
+    fn power_epoch(&self, display: &Display) -> u64 {
+        let _ = display;
+        0
+    }
 }
 
 /// Which display source a server uses (`--displays`).
@@ -268,6 +287,10 @@ pub struct FakeShown {
     pub last_alpha: Option<model::AlphaMode>,
     /// The last frame's pixels (premultiplied RGBA8).
     pub last_pixels: Vec<u8>,
+    /// Switched off ([`DisplaySource::set_power`]): its sinks show nothing.
+    pub power_off: bool,
+    /// Times it was switched off or on.
+    pub power_switches: u32,
 }
 
 /// A settable list of displays whose sinks count frames.
@@ -358,6 +381,9 @@ impl FrameSink for FakeSink {
         frame.validate()?;
         let mut s = lock(&self.shown);
         let e = s.entry(self.connector.clone()).or_default();
+        if e.power_off {
+            return Ok(());
+        }
         e.frames += 1;
         e.last_size = (frame.width, frame.height);
         let i = ((frame.height / 2 * frame.width + frame.width / 2) * 4) as usize;
@@ -404,6 +430,26 @@ impl DisplaySource for FakeDisplays {
             shown: self.shown.clone(),
             open_now: self.open_now.clone(),
         }))
+    }
+    fn set_power(&self, display: &Display, on: bool) -> anyhow::Result<()> {
+        if !lock(&self.list)
+            .iter()
+            .any(|d| d.connector == display.connector && d.connected)
+        {
+            anyhow::bail!("{}: no display plugged in", display.connector);
+        }
+        let mut s = lock(&self.shown);
+        let e = s.entry(display.connector.clone()).or_default();
+        if e.power_off == on {
+            e.power_off = !on;
+            e.power_switches += 1;
+        }
+        Ok(())
+    }
+    fn power_epoch(&self, display: &Display) -> u64 {
+        lock(&self.shown)
+            .get(&display.connector)
+            .map_or(0, |e| e.power_switches as u64)
     }
 }
 
@@ -1278,6 +1324,43 @@ mod kms {
             out
         }
 
+        fn set_power(&self, d: &Display, on: bool) -> anyhow::Result<()> {
+            let key = (d.card.clone(), d.connector_id);
+            {
+                let mut off = lock(&POWER_OFF);
+                let changed = if on {
+                    off.remove(&key)
+                } else {
+                    off.insert(key.clone())
+                };
+                if changed {
+                    *lock(&POWER_EPOCH).entry(key).or_default() += 1;
+                }
+            }
+            // A card we drive now: at once (else the next sink opened on it does it).
+            let held = lock(&CARDS)
+                .iter()
+                .filter_map(|w| w.upgrade())
+                .find(|c| c.path == d.card);
+            match held {
+                Some(card) => set_dpms(&card, d.connector_id, on).map_err(|e| {
+                    anyhow::anyhow!(
+                        "{}: DPMS {}: {e:#}",
+                        d.connector,
+                        if on { "on" } else { "off" }
+                    )
+                }),
+                None => Ok(()),
+            }
+        }
+
+        fn power_epoch(&self, d: &Display) -> u64 {
+            lock(&POWER_EPOCH)
+                .get(&(d.card.clone(), d.connector_id))
+                .copied()
+                .unwrap_or(0)
+        }
+
         fn open(
             &self,
             d: &Display,
@@ -1309,6 +1392,46 @@ mod kms {
     }
 
     static CARDS: Mutex<Vec<std::sync::Weak<MasterCard>>> = Mutex::new(Vec::new());
+
+    /// The connectors switched off ([`DisplaySource::set_power`]), by (card, connector id):
+    /// their sinks don't flip (a page flip on a CRTC that DPMS switched off fails) and a sink
+    /// opened on one switches it off again after its mode set (which switches it on).
+    static POWER_OFF: Mutex<std::collections::BTreeSet<(PathBuf, u32)>> =
+        Mutex::new(std::collections::BTreeSet::new());
+
+    /// Times each connector was switched off or on ([`DisplaySource::power_epoch`]).
+    static POWER_EPOCH: Mutex<std::collections::BTreeMap<(PathBuf, u32), u64>> =
+        Mutex::new(std::collections::BTreeMap::new());
+
+    /// The legacy connector property's values (`DRM_MODE_DPMS_ON` / `_OFF`).
+    const DPMS_ON: u64 = 0;
+    const DPMS_OFF: u64 = 3;
+
+    /// Sets the connector's `DPMS` property (as the DRM master): off disables its CRTC and the
+    /// display goes to standby; on brings the last mode back.
+    fn set_dpms(card: &MasterCard, connector_id: u32, on: bool) -> anyhow::Result<()> {
+        use drm::control::Device;
+        let handle = drm::control::from_u32::<drm::control::connector::Handle>(connector_id)
+            .ok_or_else(|| anyhow::anyhow!("bad connector id"))?;
+        let props = card.card.get_properties(handle)?;
+        let (ids, _) = props.as_props_and_values();
+        let dpms = ids
+            .iter()
+            .copied()
+            .find(|p| {
+                card.card
+                    .get_property(*p)
+                    .is_ok_and(|i| i.name().to_bytes() == b"DPMS")
+            })
+            .ok_or_else(|| anyhow::anyhow!("the driver offers no DPMS property"))?;
+        card.card
+            .set_property(handle, dpms, if on { DPMS_ON } else { DPMS_OFF })?;
+        Ok(())
+    }
+
+    fn powered_off(card: &Path, connector_id: u32) -> bool {
+        lock(&POWER_OFF).contains(&(card.to_path_buf(), connector_id))
+    }
 
     /// What a KMS flip needs.
     type Flip = (
@@ -1453,6 +1576,8 @@ mod kms {
         pairing: Option<Pairing>,
         /// Flips made together with the partner, and alone, while paired.
         paired_flips: (u64, u64),
+        /// Its connector's id ([`powered_off`]).
+        connector_id: u32,
     }
 
     impl KmsSink {
@@ -1508,6 +1633,7 @@ mod kms {
                 pair: None,
                 pairing: None,
                 paired_flips: (0, 0),
+                connector_id: d.connector_id,
             };
             for _ in 0..3 {
                 let mut b = c.create_dumb_buffer(
@@ -1535,6 +1661,12 @@ mod kms {
             .map_err(|e| {
                 anyhow::anyhow!("cannot set {} on {}: {e}", mode_label(mode), d.connector)
             })?;
+            // Switched off before it opened: off again after the mode set.
+            if powered_off(&d.card, d.connector_id)
+                && let Err(e) = set_dpms(&card, d.connector_id, false)
+            {
+                tracing::warn!(display = %d.connector, "DPMS off: {e:#}");
+            }
             Ok(sink)
         }
     }
@@ -1564,6 +1696,10 @@ mod kms {
         fn send(&mut self, frame: &Frame<'_>) -> anyhow::Result<()> {
             use drm::control::Device;
             frame.validate()?;
+            if powered_off(&self.card.path, self.connector_id) {
+                // Switched off: nothing to flip to.
+                return Ok(());
+            }
             let (dw, dh) = self.size;
             let (x, y, w, h) = letterbox(frame.width, frame.height, dw, dh);
             let src: &[u8] = if (w, h) == (frame.width, frame.height) {

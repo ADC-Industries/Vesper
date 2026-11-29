@@ -135,11 +135,21 @@ impl Site {
     ) -> Result<SiteMembership, ApiError> {
         self.require(actor, Role::Admin)?;
         let _l = lock(&self.membership_lock);
+        // The site server's host alone: its discovery server is always on IDN's port.
         let server = req
             .server
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .map(|s| match s.parse::<std::net::SocketAddr>() {
+                // Test servers only (`SiteConfig::loopback`: ephemeral ports): a site at
+                // `IP:port`. A real site's discovery server is always on IDN's port.
+                Ok(a) if self.cfg.discovery_port == 0 => Ok(a.to_string()),
+                _ => protocol::site_discovery_address(s),
+            })
+            .transpose()
+            .map_err(|e| api_err(ErrorCode::BadRequest, format!("server: {e}")))?;
+        let server = server.as_deref();
         let code = req.code.as_deref().map(str::trim).filter(|s| !s.is_empty());
         if code.is_some_and(|c| idn_trust::normalize_join_code(c).is_none()) {
             return Err(api_err(ErrorCode::BadRequest, "a join code is six digits"));
@@ -158,7 +168,7 @@ impl Site {
                     ),
                 ));
             }
-            if server.is_none_or(|s| s == m.server) {
+            if server.is_none_or(|s| same_site_server(s, &m.server)) {
                 match code {
                     Some(c) => typed(&m.enrollment, c)?,
                     None => m.enrollment.retry_now(),
@@ -172,7 +182,7 @@ impl Site {
         let server = server.ok_or_else(|| {
             api_err(
                 ErrorCode::BadRequest,
-                "server: the site server's address (host, or host:port; port 5959 by default)",
+                "server: the site server's host name or IP address",
             )
         })?;
         if let Some(h) = self.handle() {
@@ -328,5 +338,33 @@ impl Site {
         if was != now {
             self.changed([SitePart::Membership, SitePart::Status]);
         }
+    }
+}
+
+/// The join under way (stored as `stored`) is to the site server `typed` (normalised by
+/// [`protocol::site_discovery_address`]): 0.2.0 kept the server as typed, a bare host such as
+/// `192.0.2.7` for what is now `192.0.2.7:5959`.
+fn same_site_server(typed: &str, stored: &str) -> bool {
+    typed == stored || protocol::site_discovery_address(stored).is_ok_and(|s| s == typed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_site_server;
+
+    /// R11 B6-3: a join started on 0.2.0 (the host stored as typed) is the same join when
+    /// its host is typed again after the upgrade.
+    #[test]
+    fn a_join_stored_as_a_bare_host_is_the_same_site() {
+        assert!(same_site_server("192.0.2.7:5959", "192.0.2.7:5959"));
+        assert!(same_site_server("192.0.2.7:5959", "192.0.2.7"));
+        assert!(same_site_server("192.0.2.7:5959", " 192.0.2.7 "));
+        assert!(same_site_server("site.example:5959", "site.example"));
+        assert!(same_site_server("[2001:db8::7]:5959", "2001:db8::7"));
+        assert!(!same_site_server("192.0.2.8:5959", "192.0.2.7"));
+        // A site moved off 5959 in 0.2.0 is on 5959 now: the old join's port is no one's.
+        assert!(!same_site_server("192.0.2.7:5959", "192.0.2.7:5960"));
+        // Test servers (ephemeral ports) compare as they are.
+        assert!(same_site_server("127.0.0.1:40123", "127.0.0.1:40123"));
     }
 }

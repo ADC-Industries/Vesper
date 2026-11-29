@@ -28,6 +28,7 @@ use idn_open_protocol::color::{AlphaMode, Matrix};
 use idn_open_protocol::discovery::{Browser, BrowserConfig, SourceEvent};
 use idn_open_protocol::input::{ConnectionState, Input, InputConfig, InputEvent, weave_fields};
 use idn_open_protocol::shq::Picture;
+pub use idn_open_protocol::sync::{SyncConfig, SyncDelay, SyncStats};
 
 /// A source on the network, as listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +114,12 @@ pub struct LivePicture {
     pub frame_rate: (u32, u32),
     /// The source's timecode, 100 ns units.
     pub timecode: i64,
+    /// With [`LiveInputConfig::sync`]: when the picture should be on screen, on this
+    /// machine's monotonic clock (IDN's `VideoIn::present_at`). `None` unsynced.
+    pub present_at: Option<Instant>,
+    /// The same moment in microseconds since the Unix epoch on the clock frames are stamped
+    /// with (site time on a site; IDN's `VideoIn::present_site_us`). `None` unsynced.
+    pub present_site_us: Option<i64>,
     /// 0 progressive, 1 / 2 a field.
     pub field: u32,
     /// Two fields woven into this frame (an interlaced source).
@@ -193,6 +200,10 @@ pub struct LiveInputConfig {
     pub decoder: Option<LiveDecoder>,
     /// Report the source's sound ([`LiveEvent::Sound`]); otherwise it is skipped.
     pub sound: bool,
+    /// Frame-accurate presentation with the other displays of a sync group (IDN's `sync/1`,
+    /// a video wall's tiles): pictures are handed over at (or, with a lead, before) their
+    /// presentation instant ([`LivePicture::present_at`]). `None`: on arrival.
+    pub sync: Option<SyncConfig>,
 }
 
 /// Receives one source for showing on screens (opened on the caller's thread; read it from
@@ -290,6 +301,7 @@ impl LiveInput {
             .decoder
             .as_ref()
             .map(|d| CodecInput::new(d.0.clone(), CodecUse::Allow));
+        c.sync = cfg.sync.clone();
         let input = Input::open(c).with_context(|| format!("IDN input for {:?}", cfg.source))?;
         Ok(LiveInput {
             input,
@@ -301,6 +313,12 @@ impl LiveInput {
                 .filter(|_| cfg.sound)
                 .map(|d| Mutex::new(AacSound::new(d))),
         })
+    }
+
+    /// The input's sync figures (mode, group, delay, late pictures), when sync is on
+    /// (IDN's `InputStats::sync`).
+    pub fn sync_stats(&self) -> Option<SyncStats> {
+        self.input.stats().sync
     }
 
     /// Asks for pictures no larger than `size` from now on.
@@ -349,6 +367,8 @@ impl LiveInput {
                         height: v.picture.height as u32,
                         frame_rate: (v.header.frame_rate_n, v.header.frame_rate_d),
                         timecode: v.header.timecode,
+                        present_at: v.present_at,
+                        present_site_us: v.present_site_us,
                         field: v.header.field_id,
                         interlaced,
                         alpha: a.is_some(),

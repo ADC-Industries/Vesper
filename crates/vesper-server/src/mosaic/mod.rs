@@ -1,46 +1,47 @@
-//! Vesper Mosaic on the site's server (`docs/MOSAIC-PLAN.md`): the site's display boxes (IDN
-//! Nodes running IDN's display service), their screens' feeds and settings, and the site-wide
-//! channels. Routes: [`crate::api`]'s `mosaic` area.
+//! Vesper Mosaic on the site's server (`docs/MOSAIC-DISPLAY-PLAN.md`): the site's display boxes
+//! (machines running Vesper Mosaic Display), their screens' feeds and settings, and the
+//! site-wide channels. Routes: [`crate::api`]'s `mosaic` area.
 //!
-//! - **Display boxes** are found among the site's devices ([`Mosaic::refresh`]): a machine whose
-//!   Node reports the `display` service, or one an admin added. A machine running a Vesper server
-//!   is never one: its screens are Vesper's own display outputs. It is listed only when its
-//!   display service is on as well, as a conflict ([`vesper_machine`]).
+//! - **Display boxes** are found through their machine's Launcher report (`mosaicDisplay
+//!   {fingerprint, port, version}`, [`Mosaic::note_launcher`]) and matched to the site's devices
+//!   by fingerprint ([`Mosaic::refresh`]). A machine running a Vesper server is never one on a
+//!   claim the box hasn't confirmed: its screens are Vesper's own display outputs
+//!   ([`vesper_machine`]).
 //! - **Kept** in `<data>/machine/mosaic.json`: each box's address, what each screen should show
 //!   and its settings, and the channels. Each box keeps its own feeds and settings as well, so it
-//!   keeps showing while this server is down.
+//!   keeps showing while this server is down. Boxes are kept by their Launcher's machine ID as
+//!   well as their fingerprint, so a re-joined box keeps its screens and walls.
 //! - **Every `poll`** (5 s) each box's state is read; a screen whose feed isn't the one Vesper set
 //!   is set again (a box replaced or restarted), and a change of what `GET /mosaic` answers is
 //!   announced with `siteChanged` (`mosaic`). A screen whose feed Vesper never set keeps the
 //!   feed the box gives it; settings a box didn't take when they changed (it was away) are sent
 //!   again until it does.
-//! - **Channels** are resolved here: a screen following a channel gets the channel's source as
-//!   its feed, and a channel's new source is set on every screen following it. (IDN's routers are
-//!   the intended way, on the site server's own Node: a later round, see the plan.)
+//! - **Channels** are IDN routers on this server's own Node (`routers.list`, [`node`]): a screen
+//!   following a channel shows the router; without the routers each screen gets the channel's
+//!   source itself, and a channel's new source is set on every screen following it.
 //! - **Video walls** ([`Mosaic::create_wall`]): a grid of screens (of one box or several)
 //!   showing one picture. Applying a wall gives each of its screens the same `settings.wall`
 //!   geometry with its own row and column, the same explicit sync group (`wall:` and the wall's
 //!   name) and the wall's feed; a screen leaving the wall loses its tile and keeps the feed. The
 //!   wall's state is its tiles' worst, and its sync comes from their `stats.sync`. The poll sets
 //!   lost settings (a tile's geometry) again, as it does feeds.
-//! - **Tokens:** one per box, issued by the Site Manager this server hosts (engine `display`, or
-//!   `app:vesper-mosaic-display` for a Vesper Mosaic Display box; the box's fingerprint, scope
-//!   `control`, an hour), renewed ten minutes before they end.
-//! - **Vesper Mosaic Display boxes** (`docs/MOSAIC-DISPLAY-PLAN.md` §6) are found through their
-//!   machine's Launcher report (`mosaicDisplay {fingerprint, port, version}`,
-//!   [`Mosaic::note_launcher`]) and reached at the address their embedded Node reports to the
-//!   site, else the report's source address (an admin's address overrides both). They are kept
-//!   by the Launcher's machine ID as well as their fingerprint, so a re-joined box keeps its
-//!   screens and walls. Both kinds are driven through [`client::BoxApi`].
-//! - **Certificates:** a box is reached over HTTPS accepting only its own LAN certificate
-//!   (`Authority::lan_client_config` with its fingerprint), at any address ([`client`]).
+//! - **Tokens:** one per box, issued by the Site Manager this server hosts (audience
+//!   `app:vesper-mosaic-display`, the box's fingerprint, scope `control`, an hour), renewed ten
+//!   minutes before they end.
+//! - **Addresses:** a box is reached at the address its embedded Node reports to the site, else
+//!   its Launcher's or the Site Manager's for its Node (an admin's address overrides them), over
+//!   HTTPS accepting only its own LAN certificate (`Authority::lan_client_config` with its
+//!   fingerprint), at any address ([`client`]).
+//! - **The logo** goes to each box that keeps media (`PUT media/logo.png`).
 //!
 //! Only the site's server (the one running the Site Manager) manages displays.
 
 pub mod client;
 pub mod node;
+pub mod power;
+pub mod slideshow;
 
-pub use node::{IdnNodes, Nodes, Transfer};
+pub use node::{IdnNodes, Nodes};
 
 use client::BoxApi;
 use model::DisplayMode;
@@ -50,10 +51,10 @@ use crate::site::Site;
 use crate::{Shared, lock};
 use idn_site_manager::typed::TokenAud;
 use protocol::{
-    ApiError, DeviceHealth, ErrorCode, MosaicAddressFrom, MosaicBox, MosaicBoxKind, MosaicChannel,
-    MosaicFeed, MosaicLogo, MosaicLogoState, MosaicMachine, MosaicScreen, MosaicScreenSettings,
-    MosaicScreenStatus, MosaicServiceMode, MosaicState, MosaicSync, MosaicTile, MosaicWall,
-    MosaicWallCell, PutMosaicWall, SiteDevice, SitePart,
+    ApiError, DeviceHealth, ErrorCode, MosaicAddressFrom, MosaicBox, MosaicChannel, MosaicFeed,
+    MosaicLogo, MosaicLogoState, MosaicMachine, MosaicScreen, MosaicScreenSettings,
+    MosaicScreenStatus, MosaicState, MosaicSync, MosaicTile, MosaicWall, MosaicWallCell,
+    PutMosaicWall, SiteDevice, SitePart,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -91,6 +92,12 @@ struct StoredScreen {
     /// `mode` was set from Vesper (else the box's own is left alone).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     mode_set: bool,
+    /// An admin switched its fallback slideshow off ([`slideshow`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    slideshow_off: bool,
+    /// An admin switched the "offline" mark over its slideshow's stills off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    slideshow_no_mark: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -102,37 +109,17 @@ struct StoredBox {
     /// The address its join request came from.
     #[serde(skip_serializing_if = "Option::is_none")]
     joined_from: Option<String>,
-    /// Added by an admin (its Node doesn't report the display service).
-    added: bool,
     screens: BTreeMap<u32, StoredScreen>,
-    /// The hash of the site's logo it was sent last ([`Mosaic::put_logo`]).
+    /// The hash of the site's logo it has ([`Mosaic::put_logo`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     logo: Option<String>,
-    /// The name that logo was sent under (at the top of its media folder: `logo-a.png` or
-    /// `logo-b.png`, replaced on the box, or `logo-<hash>.png` for a box from before IDN
-    /// Beta14), and when (Unix seconds).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    logo_file: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    logo_sent_at: Option<u64>,
-    /// The offer it went under as a replacement (`replace="true"`, IDN Beta14 boxes): its
-    /// screens are given it once this machine's Node says the box fetched all of it
-    /// (`logo_arrived`). `None`: sent the old way, its screens given it [`LOGO_SETTLE`] after.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    logo_offer: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    logo_arrived: bool,
-    /// The name its screens were given last as their fallback logo (a replacement that
-    /// arrived): the next logo goes under the other name ([`next_logo_name`]).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    logo_shown: Option<String>,
-    /// How Vesper last switched its display service ([`Mosaic::set_service`]).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    service_mode: Option<MosaicServiceMode>,
     /// Its Vesper Launcher's machine ID (format 2): the box is kept by it as well, so a box
     /// re-joined under a new fingerprint keeps its screens and walls ([`Store::rekey`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     machine_id: Option<String>,
+    /// Its displays' power: schedule, manual commands, HDMI-CEC per screen ([`power`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    power: Option<power::StoredPower>,
 }
 
 /// Vesper Mosaic Display on a Launcher's machine, as its Launcher last reported it.
@@ -175,7 +162,7 @@ struct StoredWall {
     cells: Vec<MosaicWallCell>,
 }
 
-/// The longest sync group the display service takes, bytes.
+/// The longest sync group a box takes, bytes.
 const GROUP_MAX: usize = 64;
 
 impl StoredWall {
@@ -356,11 +343,6 @@ impl Store {
             && let Some(mut b) = self.boxes.remove(&old)
         {
             b.logo = None;
-            b.logo_file = None;
-            b.logo_sent_at = None;
-            b.logo_offer = None;
-            b.logo_arrived = false;
-            b.logo_shown = None;
             b.joined_from = None;
             for sc in b.screens.values_mut() {
                 sc.unsent = sc.settings.is_some() || sc.mode_set;
@@ -541,7 +523,7 @@ impl Store {
         }
     }
 
-    /// The service's `settings` command for a screen: Vesper's settings whole when they were set
+    /// The box's `settings` command for a screen: Vesper's settings whole when they were set
     /// from Vesper (with its wall's tile), else only its wall tile, so the box's own settings
     /// are left alone (`wall: null` when it is `leaving` a wall); `None`: nothing to send.
     fn settings_command(&self, machine: &str, n: u32, leaving: bool) -> Option<serde_json::Value> {
@@ -555,8 +537,7 @@ impl Store {
                 None => None,
             }
         };
-        // A Vesper box's display mode, when Vesper set it (the display service has none: its
-        // client leaves it out).
+        // The screen's display mode, when Vesper set it.
         match self.boxes.get(machine).and_then(|b| b.screens.get(&n)) {
             Some(sc) if sc.mode_set => {
                 let mut c = cmd.unwrap_or_else(|| serde_json::json!({"screen": n}));
@@ -581,24 +562,14 @@ struct Claim {
     twin: Option<String>,
 }
 
-/// A machine of the site that is (or conflicts as) a display box, as last seen.
+/// A display box of the site, as last seen.
 #[derive(Clone, Debug)]
 struct Candidate {
     device: SiteDevice,
-    /// The display service's state (empty: not reported).
-    service: String,
-    /// It runs a Vesper server.
-    vesper: bool,
     /// The address the Site Manager sees its IDN Node at (its trust connection).
     reported: Option<String>,
-    /// Its system is Linux (the display service can run headless).
-    headless_ok: bool,
-    /// Its display service's mode as its Node reports it (`<apps display display_boot>`).
-    mode_reported: Option<MosaicServiceMode>,
-    /// The program it runs.
-    kind: MosaicBoxKind,
     /// Its Launcher's report of Vesper Mosaic Display (machine ID and what it said).
-    launcher: Option<(String, StoredLauncher)>,
+    launcher: (String, StoredLauncher),
     /// Another box claimed for the same machine ID (R10 B4-4).
     twin: Option<String>,
 }
@@ -606,7 +577,7 @@ struct Candidate {
 /// What the last read of a box gave.
 #[derive(Clone, Debug, Default)]
 struct Live {
-    /// Its display service answered (`problem` may still be its own error).
+    /// It answered.
     reachable: bool,
     problem: Option<String>,
     screens: Vec<client::ScreenState>,
@@ -616,11 +587,11 @@ struct Live {
     /// Each screen's late pictures (`stats.sync.late`) at the read before, and since then.
     late_before: BTreeMap<u32, u64>,
     late_recently: BTreeMap<u32, u64>,
-    /// What a Vesper box said it is (`GET box`).
+    /// What the box said it is (`GET box`).
     info: Option<BoxInfo>,
-    /// The address a Vesper box's embedded Node reports to the site.
+    /// The address the box's embedded Node reports to the site.
     site_address: Option<String>,
-    /// Where a Vesper box was last read, and where that address came from (it is tried first).
+    /// Where the box was last read, and where that address came from (it is tried first).
     reached: Option<(String, MosaicAddressFrom)>,
     /// The addresses it didn't answer at since it last did (the next one is tried: R9 A2-1).
     failed: Vec<String>,
@@ -634,28 +605,16 @@ struct Target {
     base: String,
     token: String,
     tls: Option<Arc<rustls::ClientConfig>>,
-    kind: MosaicBoxKind,
-    /// What a Vesper box said it is, last time.
+    /// What the box said it is, last time.
     info: Option<BoxInfo>,
-    /// The machine whose Launcher reported the box (a Vesper box).
-    launcher_machine: Option<String>,
+    /// The machine whose Launcher reported the box.
+    launcher_machine: String,
     /// The address tried, unless it is an admin's.
     tried: Option<(String, MosaicAddressFrom)>,
 }
 
 impl Target {
-    fn client(&self) -> Box<dyn BoxApi + '_> {
-        match self.kind {
-            MosaicBoxKind::IdnDisplayService => Box::new(client::Client {
-                base: &self.base,
-                token: &self.token,
-                tls: self.tls.as_ref(),
-            }),
-            MosaicBoxKind::VesperMosaicDisplay => Box::new(self.vesper()),
-        }
-    }
-
-    fn vesper(&self) -> client::VesperClient<'_> {
+    fn client(&self) -> client::VesperClient<'_> {
         client::VesperClient {
             base: &self.base,
             token: &self.token,
@@ -678,9 +637,6 @@ pub struct Mosaic {
     last: Mutex<Option<MosaicState>>,
     /// Wakes the poll loop (a box added, its address changed).
     pub kick: tokio::sync::Notify,
-    /// How long after a box's Node accepted the logo its screens are given it
-    /// ([`LOGO_SETTLE`]; tests shorten it).
-    pub logo_settle: Duration,
     /// This machine's IDN Node and other machines' Node settings.
     nodes: Arc<dyn Nodes>,
     /// The channels' routers on this server's Node.
@@ -693,9 +649,6 @@ pub struct Mosaic {
     display_roles: Mutex<HashMap<String, Instant>>,
     /// How pushing the logo went lately.
     logo_push: Mutex<LogoPush>,
-    /// This machine's Node answered a `replace` send without an offer: it is from before IDN
-    /// Beta14 (logos go under a name of their own, as before).
-    own_node_legacy: AtomicBool,
     /// Launcher claims a box refused (it said it is another machine's): machine ID → (the
     /// box's fingerprint, when), put after the other claims on that box for [`CLAIM_RETRY`].
     refused_claims: Mutex<HashMap<String, (String, Instant)>>,
@@ -703,12 +656,14 @@ pub struct Mosaic {
     /// boxes reporting one machine ID both keep a claim ([`Store::claims`], R10 B4-4).
     recent_launchers: Mutex<HashMap<(String, String), StoredLauncher>>,
     /// Claims the box hasn't confirmed and that can't drive it yet (it is bound to another
-    /// machine, or an admin added it as a display-service box): (fingerprint, machine,
+    /// machine): (fingerprint, machine,
     /// report), each read once in a while to let the box confirm it ([`Mosaic::probe_claims`],
     /// R10 B4-1).
     probes: Mutex<Vec<(String, String, StoredLauncher)>>,
     /// When each box was last read for [`Mosaic::probe_claims`].
     probed: Mutex<HashMap<String, Instant>>,
+    /// The boxes' fallback slideshows ([`slideshow`]).
+    slideshows: Mutex<slideshow::Pushes>,
 }
 
 /// How often a claim the box hasn't confirmed and that can't drive it is read
@@ -719,41 +674,6 @@ const PROBE_EVERY: Duration = Duration::from_secs(30);
 /// other claims on that box (the box may have been set up again since).
 const CLAIM_RETRY: Duration = Duration::from_secs(300);
 
-/// The two names the site's logo is sent under to a box that replaces files (IDN Beta14 and
-/// later: `media_send replace="true"`), taking turns: a screen already showing a logo reads
-/// its file again only when its path changes (the IDN maintainers' answer, 2026-11-26), so a new
-/// logo goes under the name not in use and the screens are then pointed at it.
-const LOGO_NAMES: [&str; 2] = ["logo-a.png", "logo-b.png"];
-
-/// The name the next logo goes under to a Beta14 box whose screens show `shown`: the other
-/// one of [`LOGO_NAMES`] (`logo-a.png` after anything else).
-fn next_logo_name(shown: Option<&str>) -> &'static str {
-    if shown == Some(LOGO_NAMES[0]) {
-        LOGO_NAMES[1]
-    } else {
-        LOGO_NAMES[0]
-    }
-}
-
-/// A logo the box was offered as a replacement and hasn't fetched yet (nor failed: a failed
-/// one is cleared by [`Mosaic::follow_logo_transfers`]).
-fn replacement_in_flight(b: &StoredBox) -> bool {
-    b.logo_offer.is_some() && !b.logo_arrived
-}
-
-/// The name the site's logo is sent under to a box from before IDN Beta14 (one per logo: its
-/// Node never overwrites a file, and refuses `replace`).
-fn logo_file_name(hash: &str) -> String {
-    format!("logo-{hash}.png")
-}
-
-/// A name [`logo_file_name`] makes.
-fn is_logo_file_name(n: &str) -> bool {
-    n.strip_prefix("logo-")
-        .and_then(|r| r.strip_suffix(".png"))
-        .is_some_and(|h| h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit()))
-}
-
 /// How pushing the logo went lately.
 #[derive(Default)]
 struct LogoPush {
@@ -763,136 +683,12 @@ struct LogoPush {
     tried: HashMap<String, Instant>,
     /// Each box's refusal.
     refused: HashMap<String, String>,
-    /// Each box's replacement being followed: when its fetching last moved.
-    progress: HashMap<String, Progress>,
-}
-
-/// How far a box fetching a logo offered as a replacement got, and since when (H03-2).
-#[derive(Debug)]
-struct Progress {
-    offer: String,
-    /// The transfer's state and bytes fetched (`None`: not known).
-    seen: Option<Transfer>,
-    since: Instant,
-}
-
-impl Progress {
-    /// Notes what `offer`'s transfer looks like at `now`; how long it has looked so (a new
-    /// offer, state or byte count starts again).
-    fn observe(
-        map: &mut HashMap<String, Progress>,
-        fp: &str,
-        offer: &str,
-        seen: Option<&Transfer>,
-        now: Instant,
-    ) -> Duration {
-        let p = map.entry(fp.to_string()).or_insert_with(|| Progress {
-            offer: offer.to_string(),
-            seen: seen.cloned(),
-            since: now,
-        });
-        if p.offer != offer || p.seen.as_ref() != seen {
-            *p = Progress {
-                offer: offer.to_string(),
-                seen: seen.cloned(),
-                since: now,
-            };
-        }
-        now.saturating_duration_since(p.since)
-    }
 }
 
 /// The largest logo taken, bytes.
 pub const LOGO_MAX: usize = 8 << 20;
 /// A box that didn't take the logo is tried again after this.
 const LOGO_RETRY: Duration = Duration::from_secs(60);
-/// A logo sent to a box from before IDN Beta14 is taken as there this long after its Node
-/// accepted it (`offered`): whether it arrived shows only on that box (its own "received"),
-/// which the Site Manager doesn't pass on. Its screens are given it then (and again until they
-/// have it). A Beta14 box's transfer is followed to `sent` instead.
-pub const LOGO_SETTLE: Duration = Duration::from_secs(15);
-/// A logo offered as a replacement whose fetching hasn't moved for this long (no more bytes,
-/// or no longer listed) is sent again; one the box is still fetching is waited for, also when
-/// the site's logo changed meanwhile (H03-2, R8 H06-1: two transfers of one name never run at
-/// once).
-const LOGO_STUCK: Duration = Duration::from_secs(120);
-
-/// Why a transfer's state (`Transfer::state`) says it ended without the file arriving, as
-/// shown: `refused`, `failed: <why>` (IDN Beta21: `failed: interrupted` for one that ended
-/// without a result, its sender or the box gone meanwhile); `None` while it goes or once `sent`.
-fn transfer_failed(state: &str) -> Option<String> {
-    match state {
-        "refused" => Some("the box refused it".into()),
-        "failed: interrupted" => Some("the transfer was interrupted".into()),
-        s => s
-            .strip_prefix("failed")
-            .map(|why| why.trim_start_matches(':').trim())
-            .map(|why| {
-                if why.is_empty() {
-                    "the transfer failed"
-                } else {
-                    why
-                }
-                .to_string()
-            }),
-    }
-}
-
-/// Whether an IDN Node of build `version` (`0.3.4-Beta14 …`, as its report says) takes
-/// `media_send replace="true"` (Beta14 and later); `None`: not known.
-fn takes_replace(version: Option<&str>) -> Option<bool> {
-    let v = version?.split_whitespace().next()?.trim_start_matches('v');
-    let (core, tag) = v.split_once('-').unwrap_or((v, ""));
-    let mut n = core.split('.').map(|x| x.parse::<u32>().ok());
-    let core = (n.next()??, n.next()??, n.next()??);
-    Some(match core.cmp(&(0, 3, 4)) {
-        std::cmp::Ordering::Greater => true,
-        std::cmp::Ordering::Less => false,
-        std::cmp::Ordering::Equal if tag.is_empty() => true,
-        std::cmp::Ordering::Equal => tag
-            .strip_prefix("Beta")
-            .and_then(|b| b.parse::<u32>().ok())
-            .is_some_and(|b| b >= 14),
-    })
-}
-
-/// A Node setting's yes/no (`on`/`off`, `true`/`false`).
-fn yes(v: Option<&str>) -> bool {
-    matches!(
-        v.map(|x| x.trim().to_ascii_lowercase()).as_deref(),
-        Some("on" | "true" | "1" | "yes")
-    )
-}
-
-/// A display service's mode as the box's Node reports it (what the Site Manager's status passes
-/// on as `machines[].node.settings`, IDN Beta14): its `<service id="display" on runs>` where it
-/// says (`runs="node"`: from boot, headless; `session`: in the desktop session), else its
-/// `<apps display display_boot>` (headless needs both on, the desktop session `display` alone).
-fn reported_mode(report: &idn_open_protocol::xml::Element) -> Option<MosaicServiceMode> {
-    if let Some(svc) = report
-        .children_named("service")
-        .find(|s| s.attr("id") == Some("display"))
-        && svc.attr("on").is_some()
-    {
-        if !yes(svc.attr("on")) {
-            return Some(MosaicServiceMode::Off);
-        }
-        match svc.attr("runs") {
-            Some("node") => return Some(MosaicServiceMode::Headless),
-            Some("session") => return Some(MosaicServiceMode::Desktop),
-            _ => {}
-        }
-    }
-    let apps = report.child("apps")?;
-    apps.attr("display")?;
-    Some(
-        match (yes(apps.attr("display")), yes(apps.attr("display_boot"))) {
-            (true, true) => MosaicServiceMode::Headless,
-            (true, false) => MosaicServiceMode::Desktop,
-            _ => MosaicServiceMode::Off,
-        },
-    )
-}
 
 /// The same `routers.list`, whatever the separators and order.
 fn same_routers(a: &str, b: &str) -> bool {
@@ -918,100 +714,6 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
-}
-
-/// A settings command (or none) with the site's logo as the screen's fallback logo: `file`
-/// when the box has it (its `fallback` taken from `body`, else as the box has it), else the
-/// logo the box has kept, so that a `fallback` sent whole never drops it. What the box has and
-/// Vesper can't say is kept too ([`keep_box_extras`]).
-fn with_logo(
-    body: Option<serde_json::Value>,
-    n: u32,
-    file: Option<&str>,
-    has: Option<&serde_json::Value>,
-) -> Option<serde_json::Value> {
-    let mut b = match (body, file) {
-        (Some(b), _) => b,
-        (None, Some(_)) => serde_json::json!({"screen": n}),
-        (None, None) => return None,
-    };
-    keep_box_extras(&mut b, has);
-    if let Some(f) = file {
-        if !b["fallback"].is_object() {
-            b["fallback"] = has
-                .and_then(|h| h.get("fallback"))
-                .filter(|f| f.is_object())
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!({}));
-        }
-        b["fallback"]["logo"] = serde_json::json!(f);
-    }
-    Some(b)
-}
-
-/// The service replaces `fallback` and `audio` whole: what the box has in them that Vesper
-/// can't say is kept in a command that sends them (X2-5): the fallback's logo, slideshow
-/// folder, `slide_s` and `reconnect_cap`, a slideshow where Vesper says "logo" (Vesper reads a
-/// slideshow as the logo), and the sound's channel map while the device stays the same.
-fn keep_box_extras(b: &mut serde_json::Value, has: Option<&serde_json::Value>) {
-    let Some(has) = has else { return };
-    if let (Some(bf), Some(hf)) = (
-        b.get_mut("fallback").and_then(|f| f.as_object_mut()),
-        has.get("fallback").and_then(|f| f.as_object()),
-    ) {
-        for (k, v) in hf {
-            if !bf.contains_key(k) {
-                bf.insert(k.clone(), v.clone());
-            }
-        }
-        if bf.get("show").and_then(|s| s.as_str()) == Some("logo")
-            && hf.get("show").and_then(|s| s.as_str()) == Some("slideshow")
-        {
-            bf.insert("show".into(), "slideshow".into());
-        }
-    }
-    if let (Some(ba), Some(ha)) = (
-        b.get_mut("audio").and_then(|a| a.as_object_mut()),
-        has.get("audio").and_then(|a| a.as_object()),
-    ) && ba.get("device") == ha.get("device")
-    {
-        for (k, v) in ha {
-            if !ba.contains_key(k) {
-                ba.insert(k.clone(), v.clone());
-            }
-        }
-    }
-}
-
-/// Two settings commands alike but for the fallback's logo ([`with_logo`]).
-fn same_command(a: &serde_json::Value, b: &serde_json::Value) -> bool {
-    let strip = |v: &serde_json::Value| {
-        let mut v = v.clone();
-        if let Some(f) = v.get_mut("fallback").and_then(|f| f.as_object_mut()) {
-            f.remove("logo");
-            if f.is_empty() {
-                v.as_object_mut().map(|o| o.remove("fallback"));
-            }
-        }
-        v
-    };
-    strip(a) == strip(b)
-}
-
-/// Whether a machine's system is Linux, as its Node reports it. The report names the
-/// distribution (`Ubuntu`, `Zorin OS`, `Pop!_OS`) or `Windows 11 Pro`, so anything that isn't
-/// Windows or macOS counts as Linux; unknown (no report) doesn't.
-fn linux(d: &SiteDevice) -> bool {
-    d.machine
-        .as_ref()
-        .and_then(|m| m.os.as_deref())
-        .map(|os| os.trim().to_ascii_lowercase())
-        .is_some_and(|os| {
-            !os.is_empty()
-                && !["windows", "macos", "mac os", "os x", "darwin"]
-                    .iter()
-                    .any(|x| os.contains(x))
-        })
 }
 
 /// A logo's hash (its PNG's).
@@ -1145,63 +847,43 @@ pub fn vesper_machine(
         || vesper_names.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
-/// The audience of a box's tokens: IDN's display service's engine, or Vesper Mosaic Display's
-/// `app:` audience.
-fn token_engine(kind: MosaicBoxKind) -> &'static str {
-    match kind {
-        MosaicBoxKind::IdnDisplayService => "display",
-        MosaicBoxKind::VesperMosaicDisplay => mosaic_box::AUDIENCE,
-    }
-}
-
-/// Where a box is reached as last known, and where that came from (an admin's address aside).
-/// A display service: where the Site Manager sees its Node. A Vesper box: the first of where it
-/// was last read, the address its embedded Node reports to the site, where its Launcher last
-/// reported from and where the Site Manager sees its Node, that it hasn't failed to answer at
-/// since it last answered (all failed: the first again). So a box whose address changed is
-/// found again at its Launcher's or its Node's new one (R9 A2-1).
+/// Where a box is reached as last known, and where that came from (an admin's address aside):
+/// the first of where it was last read, the address its embedded Node reports to the site,
+/// where its Launcher last reported from and where the Site Manager sees its Node, that it
+/// hasn't failed to answer at since it last answered (all failed: the first again). So a box
+/// whose address changed is found again at its Launcher's or its Node's new one (R9 A2-1).
 fn reported_of(c: &Candidate, live: Option<&Live>) -> Option<(String, MosaicAddressFrom)> {
-    match c.kind {
-        MosaicBoxKind::VesperMosaicDisplay => {
-            let mut options: Vec<(String, MosaicAddressFrom)> = Vec::new();
-            let mut add = |a: Option<String>, from: MosaicAddressFrom| {
-                if let Some(a) = a
-                    && !options.iter().any(|(o, _)| *o == a)
-                {
-                    options.push((a, from));
-                }
-            };
-            if let Some((a, from)) = live.and_then(|l| l.reached.clone()) {
-                // Where its Node says it is, when that is where it was read.
-                let site = live.and_then(|l| l.site_address.as_deref()) == Some(a.as_str());
-                add(Some(a), if site { MosaicAddressFrom::Site } else { from });
-            }
-            add(
-                live.and_then(|l| l.site_address.clone()),
-                MosaicAddressFrom::Site,
-            );
-            add(
-                c.launcher.as_ref().and_then(|(_, l)| l.address.clone()),
-                MosaicAddressFrom::Launcher,
-            );
-            add(c.reported.clone(), MosaicAddressFrom::Site);
-            let failed = live.map(|l| l.failed.as_slice()).unwrap_or_default();
-            options
-                .iter()
-                .find(|(a, _)| !failed.contains(a))
-                .or(options.first())
-                .cloned()
+    let mut options: Vec<(String, MosaicAddressFrom)> = Vec::new();
+    let mut add = |a: Option<String>, from: MosaicAddressFrom| {
+        if let Some(a) = a
+            && !options.iter().any(|(o, _)| *o == a)
+        {
+            options.push((a, from));
         }
-        MosaicBoxKind::IdnDisplayService => {
-            c.reported.clone().map(|a| (a, MosaicAddressFrom::Site))
-        }
+    };
+    if let Some((a, from)) = live.and_then(|l| l.reached.clone()) {
+        // Where its Node says it is, when that is where it was read.
+        let site = live.and_then(|l| l.site_address.as_deref()) == Some(a.as_str());
+        add(Some(a), if site { MosaicAddressFrom::Site } else { from });
     }
+    add(
+        live.and_then(|l| l.site_address.clone()),
+        MosaicAddressFrom::Site,
+    );
+    add(c.launcher.1.address.clone(), MosaicAddressFrom::Launcher);
+    add(c.reported.clone(), MosaicAddressFrom::Site);
+    let failed = live.map(|l| l.failed.as_slice()).unwrap_or_default();
+    options
+        .iter()
+        .find(|(a, _)| !failed.contains(a))
+        .or(options.first())
+        .cloned()
 }
 
 /// A note on how box `c` is managed ([`MosaicBox::note`]): it says it is another machine's
 /// than its Launcher (R10 X1-1), or another box reports the same machine ID (R10 B4-4).
 fn box_note(c: &Candidate, lv: &Live, all: &[Candidate]) -> Option<String> {
-    let (machine, _) = c.launcher.as_ref()?;
+    let machine = &c.launcher.0;
     if let Some(said) = &lv.other_machine {
         return Some(format!(
             "Its Launcher reports it as machine {machine}, but the box says it is machine {said}: it is driven as this box alone, and its screens won't follow it if it joins the site again. Restart its service (vesper-mosaic-display) so it takes its Launcher's machine ID."
@@ -1218,7 +900,7 @@ fn box_note(c: &Candidate, lv: &Live, all: &[Candidate]) -> Option<String> {
     ))
 }
 
-/// A Vesper box was read at `tried` (not an admin's address): `answered`, it is tried there
+/// A box was read at `tried` (not an admin's address): `answered`, it is tried there
 /// first from now on; else the next address is tried (all failed: from the first again).
 fn note_reached(l: &mut Live, tried: (String, MosaicAddressFrom), answered: bool) {
     let a = tried.0.clone();
@@ -1237,15 +919,10 @@ fn note_reached(l: &mut Live, tried: (String, MosaicAddressFrom), answered: bool
     l.failed.push(a);
 }
 
-/// Whether a Vesper box keeps media Vesper puts (the site's logo), as it said (`None`: not
+/// Whether a box keeps media Vesper puts (the site's logo), as it said (`None`: not
 /// read yet).
 fn keeps_media(info: Option<&BoxInfo>) -> Option<bool> {
     info.map(|i| i.capabilities.contains(&mosaic_box::BoxCapability::Media))
-}
-
-/// A display service state that means it runs (or tries to).
-fn service_on(state: &str) -> bool {
-    !matches!(state, "" | "off" | "unset" | "unsupported")
 }
 
 impl Mosaic {
@@ -1275,18 +952,17 @@ impl Mosaic {
             tokens: Mutex::new(HashMap::new()),
             last: Mutex::new(None),
             kick: tokio::sync::Notify::new(),
-            logo_settle: LOGO_SETTLE,
             nodes,
             routing: Mutex::new(Routing::default()),
             machines: Mutex::new(Vec::new()),
             logo: Mutex::new(None),
             logo_push: Mutex::new(LogoPush::default()),
             display_roles: Mutex::new(HashMap::new()),
-            own_node_legacy: AtomicBool::new(false),
             refused_claims: Mutex::new(HashMap::new()),
             recent_launchers: Mutex::new(HashMap::new()),
             probes: Mutex::new(Vec::new()),
             probed: Mutex::new(HashMap::new()),
+            slideshows: Mutex::new(slideshow::Pushes::default()),
         }
         .with_logo()
     }
@@ -1369,172 +1045,18 @@ impl Mosaic {
         Ok(())
     }
 
-    /// Sends the site's logo to every box online in the site that hasn't been sent it
-    /// (blocking), from the top of this machine's Node's media folder, with `media_send`: under
-    /// the one of `logo-a.png` / `logo-b.png` its screens don't show ([`next_logo_name`]) with
-    /// `replace="true"` (IDN Beta14: the box replaces that file once the new one is whole and
-    /// checked), followed to `sent`, then each of the box's screens is pointed at it as its
-    /// fallback logo (`settings.fallback.logo`, relative: the box's media folder), in
-    /// [`Mosaic::sync_box`]: the new path makes a screen showing the logo read it at once. A box from before Beta14 (its build, or its refusing the
-    /// replacement) gets it under a name of its own (`logo-<hash>.png`: its Node never
-    /// overwrites a file, it would keep a "logo (2).png") and its screens [`LOGO_SETTLE`] later,
-    /// trusting the box (its sender can't tell: such a box lets the stream go early).
+    /// Puts the site's logo on every box online that keeps media and doesn't have it (`PUT
+    /// media/logo.png`, [`mosaic_box::LOGO_MEDIA`]; what it has is asked first, by hash): its
+    /// screens show it as soon as it is whole (blocking). A box that refused it is tried
+    /// again after [`LOGO_RETRY`]; the first refusal is the logo's problem.
     fn push_logo(&self, site: &Site) {
         let Some(info) = lock(&self.logo).clone() else {
             lock(&self.logo_push).problem = None;
             return;
         };
-        self.follow_logo_transfers();
-        let png = self.logo_png();
-        let vesper_failed = png
-            .as_ref()
-            .and_then(|png| self.push_logo_to_vesper_boxes(site, &info, png));
-        let legacy_here = self.own_node_legacy.load(Ordering::Relaxed);
-        let targets: Vec<(String, String, bool, &'static str)> = {
-            let s = lock(&self.store);
-            let pushed = lock(&self.logo_push);
-            let tried = &pushed.tried;
-            lock(&self.candidates)
-                .iter()
-                .filter(|c| {
-                    !c.vesper
-                        && c.kind == MosaicBoxKind::IdnDisplayService
-                        && matches!(
-                            c.device.health,
-                            DeviceHealth::Online | DeviceHealth::NeedsAttention
-                        )
-                        && s.boxes
-                            .get(&c.device.fingerprint)
-                            .and_then(|b| b.logo.as_ref())
-                            != Some(&info.hash)
-                        // A replacement the box is still fetching (an earlier logo's) is
-                        // waited for, whatever the logo is now: the next one would go under
-                        // the same name (R8 H06-1 / R4-1).
-                        && !s
-                            .boxes
-                            .get(&c.device.fingerprint)
-                            .is_some_and(replacement_in_flight)
-                        && tried
-                            .get(&c.device.fingerprint)
-                            .is_none_or(|t| t.elapsed() >= LOGO_RETRY)
-                })
-                .map(|c| {
-                    let shown = s
-                        .boxes
-                        .get(&c.device.fingerprint)
-                        .and_then(|b| b.logo_shown.as_deref());
-                    (
-                        c.device.fingerprint.clone(),
-                        c.device.name.clone(),
-                        !legacy_here && takes_replace(c.device.version.as_deref()) != Some(false),
-                        next_logo_name(shown),
-                    )
-                })
-                .collect()
-        };
-        if targets.is_empty() {
-            lock(&self.logo_push).problem = vesper_failed;
-            return;
-        }
-        let problem = |p: String| lock(&self.logo_push).problem = Some(p);
-        if self.nodes.own().is_none() {
-            problem("No IDN Node runs on this server: the logo can't be sent to the boxes".into());
-            return;
-        }
-        let name = logo_file_name(&info.hash);
-        let dir = match self.nodes.media_dir() {
-            Ok(dir) => dir,
-            Err(e) => return problem(format!("The logo can't be sent: {e}")),
-        };
-        let file = dir.join(&name);
         let Some(png) = self.logo_png() else { return };
-        for f in LOGO_NAMES.iter().map(|n| dir.join(n)).chain([file.clone()]) {
-            if std::fs::read(&f).ok().as_deref() == Some(&png[..]) {
-                continue;
-            }
-            // Written whole, then put in place: a transfer of the old file to another box
-            // keeps reading a complete file.
-            let tmp = dir.join(format!(
-                ".{}.tmp",
-                f.file_name().unwrap_or_default().to_string_lossy()
-            ));
-            let w = std::fs::create_dir_all(&dir)
-                .and_then(|()| std::fs::write(&tmp, &png))
-                .and_then(|()| std::fs::rename(&tmp, &f));
-            if let Err(e) = w {
-                return problem(format!(
-                    "The logo can't be put in this machine's media folder ({}): {e}",
-                    f.display()
-                ));
-            }
-        }
-        // The logos sent before under names of their own (only Vesper's).
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                if n != name && is_logo_file_name(&n) {
-                    let _ = std::fs::remove_file(e.path());
-                }
-            }
-        }
-        let mut failed = None;
-        for (fp, box_name, modern, next) in targets {
-            let sent = 'send: {
-                if modern && !self.own_node_legacy.load(Ordering::Relaxed) {
-                    match self.nodes.send_media(&dir.join(next), &fp, true) {
-                        Ok(Some(offer)) => break 'send Ok((next.to_string(), Some(offer))),
-                        Ok(None) => {
-                            // This machine's Node is from before Beta14 (it sent the file
-                            // without replacing): names of their own from now on.
-                            tracing::info!(
-                                "mosaic: this machine's IDN Node doesn't replace files (before Beta14): logos go under names of their own"
-                            );
-                            self.own_node_legacy.store(true, Ordering::Relaxed);
-                        }
-                        // A box from before Beta14 refuses a replacement.
-                        Err(e) => tracing::info!(
-                            "mosaic: {box_name} didn't take the logo as a replacement ({e}); sending it under a name of its own"
-                        ),
-                    }
-                }
-                self.nodes
-                    .send_media(&file, &fp, false)
-                    .map(|_| (name.clone(), None))
-            };
-            match sent {
-                Ok((sent_name, offer)) => {
-                    lock(&self.logo_push).refused.remove(&fp);
-                    let mut s = lock(&self.store);
-                    let b = s.boxes.entry(fp.clone()).or_default();
-                    b.logo = Some(info.hash.clone());
-                    b.logo_file = Some(sent_name);
-                    b.logo_sent_at = Some(unix_now());
-                    b.logo_offer = offer;
-                    b.logo_arrived = false;
-                    let _ = self.save(&s);
-                }
-                Err(e) => {
-                    tracing::warn!("mosaic: the logo wasn't sent to {box_name}: {e}");
-                    let text = format!("{box_name} didn't take the logo: {e}");
-                    let mut lp = lock(&self.logo_push);
-                    lp.tried.insert(fp.clone(), Instant::now());
-                    lp.refused.insert(fp, text.clone());
-                    failed.get_or_insert(text);
-                }
-            }
-        }
-        lock(&self.logo_push).problem = failed.or(vesper_failed);
-    }
-
-    /// Puts the site's logo on every Vesper Mosaic Display box online that doesn't have it
-    /// (`PUT media/logo.png`, [`mosaic_box::LOGO_MEDIA`]; what it has is asked first, by
-    /// hash): its screens show it as soon as it is whole (blocking). The first refusal.
-    fn push_logo_to_vesper_boxes(
-        &self,
-        site: &Site,
-        info: &MosaicLogo,
-        png: &[u8],
-    ) -> Option<String> {
+        let info = &info;
+        let png = &png[..];
         // Only a box that keeps media (R9 X2-2): what each said it can do, last read.
         let keeps: Vec<String> = lock(&self.live)
             .iter()
@@ -1542,24 +1064,16 @@ impl Mosaic {
             .map(|(fp, _)| fp.clone())
             .collect();
         // One that doesn't isn't a failure (one before it said so is forgotten).
-        {
-            let vesper: Vec<String> = lock(&self.candidates)
-                .iter()
-                .filter(|c| c.kind == MosaicBoxKind::VesperMosaicDisplay)
-                .map(|c| c.device.fingerprint.clone())
-                .collect();
-            lock(&self.logo_push)
-                .refused
-                .retain(|fp, _| !vesper.contains(fp) || keeps.contains(fp));
-        }
+        lock(&self.logo_push)
+            .refused
+            .retain(|fp, _| keeps.contains(fp));
         let targets: Vec<(String, String)> = {
             let s = lock(&self.store);
             let lp = lock(&self.logo_push);
             lock(&self.candidates)
                 .iter()
                 .filter(|c| {
-                    c.kind == MosaicBoxKind::VesperMosaicDisplay
-                        && keeps.contains(&c.device.fingerprint)
+                    keeps.contains(&c.device.fingerprint)
                         && matches!(
                             c.device.health,
                             DeviceHealth::Online | DeviceHealth::NeedsAttention
@@ -1584,7 +1098,7 @@ impl Mosaic {
         let mut failed = None;
         for (fp, name) in targets {
             let r = self.target(site, &fp).and_then(|t| {
-                let c = t.vesper();
+                let c = t.client();
                 let has = c
                     .media()?
                     .media
@@ -1601,10 +1115,6 @@ impl Mosaic {
                     let mut s = lock(&self.store);
                     let b = s.boxes.entry(fp).or_default();
                     b.logo = Some(info.hash.clone());
-                    b.logo_file = Some(mosaic_box::LOGO_MEDIA.to_string());
-                    b.logo_sent_at = Some(unix_now());
-                    b.logo_offer = None;
-                    b.logo_arrived = true;
                     let _ = self.save(&s);
                 }
                 Err(e) => {
@@ -1617,167 +1127,7 @@ impl Mosaic {
                 }
             }
         }
-        failed
-    }
-
-    /// Follows the logos offered as replacements to `sent` (also an earlier logo's, after the
-    /// site's logo changed: the box is fetching it, and the new one waits for it): a box that
-    /// fetched all of it has it (its screens are given it); a failed or refused transfer, or
-    /// one whose fetching hasn't moved for [`LOGO_STUCK`], is sent again ([`LOGO_RETRY`] after
-    /// a failure). Until then (and after one that didn't arrive) the screens keep the name that
-    /// arrived last ([`Mosaic::ready_logo`]).
-    fn follow_logo_transfers(&self) {
-        let pending: Vec<(String, String, u64)> = lock(&self.store)
-            .boxes
-            .iter()
-            .filter(|(_, b)| replacement_in_flight(b))
-            .filter_map(|(fp, b)| {
-                Some((
-                    fp.clone(),
-                    b.logo_offer.clone()?,
-                    b.logo_sent_at.unwrap_or(0),
-                ))
-            })
-            .collect();
-        lock(&self.logo_push)
-            .progress
-            .retain(|fp, _| pending.iter().any(|(p, _, _)| p == fp));
-        for (fp, offer, at) in pending {
-            let seen = self.nodes.transfer(&offer, &fp);
-            let state = seen.as_ref().map(|t| t.state.as_str());
-            let failed = state.and_then(transfer_failed);
-            let still = Progress::observe(
-                &mut lock(&self.logo_push).progress,
-                &fp,
-                &offer,
-                seen.as_ref(),
-                Instant::now(),
-            );
-            let stuck = unix_now() >= at + LOGO_STUCK.as_secs() && still >= LOGO_STUCK;
-            if state != Some("sent") && failed.is_none() && !stuck {
-                continue;
-            }
-            lock(&self.logo_push).progress.remove(&fp);
-            if let Some(f) = failed {
-                let name = lock(&self.candidates)
-                    .iter()
-                    .find(|c| c.device.fingerprint == fp)
-                    .map_or_else(|| fp.clone(), |c| c.device.name.clone());
-                tracing::warn!("mosaic: the logo didn't reach {name}: {f}");
-                let mut lp = lock(&self.logo_push);
-                lp.tried.insert(fp.clone(), Instant::now());
-                lp.refused
-                    .insert(fp.clone(), format!("{name} didn't get the logo: {f}"));
-            }
-            let mut s = lock(&self.store);
-            if let Some(b) = s.boxes.get_mut(&fp)
-                && b.logo_offer.as_deref() == Some(offer.as_str())
-            {
-                if state == Some("sent") {
-                    b.logo_arrived = true;
-                    // The screens are pointed at it now: the next logo takes the other name.
-                    b.logo_shown = b.logo_file.clone();
-                } else {
-                    // Sent again (as a replacement: the box keeps one file), under the same
-                    // name; meanwhile its screens keep the name that arrived last (H03-1).
-                    b.logo = None;
-                    b.logo_offer = None;
-                    b.logo_file = b.logo_shown.clone();
-                    b.logo_sent_at = None;
-                }
-                let _ = self.save(&s);
-            }
-        }
-    }
-
-    /// A settings command for a box's screen with the site's logo as its fallback logo, as
-    /// [`Mosaic::sync_box`] sends it ([`with_logo`]).
-    fn logo_into(&self, machine: &str, n: u32, body: serde_json::Value) -> serde_json::Value {
-        let logo = self.ready_logo(lock(&self.store).boxes.get(machine));
-        let has = lock(&self.live)
-            .get(machine)
-            .and_then(|l| l.screens.iter().find(|s| s.number == n))
-            .and_then(|s| s.settings.clone());
-        with_logo(Some(body.clone()), n, logo.as_deref(), has.as_ref()).unwrap_or(body)
-    }
-
-    /// The logo file a box's screens are given now: the one sent to it, once the box fetched
-    /// all of it (a replacement; until then, or after one that didn't arrive, the name that
-    /// arrived last: H03-1), else once it has had time to arrive ([`LOGO_SETTLE`]).
-    fn ready_logo(&self, b: Option<&StoredBox>) -> Option<String> {
-        let b = b?;
-        if b.logo_offer.is_some() {
-            return if b.logo_arrived {
-                b.logo_file.clone()
-            } else {
-                b.logo_shown.clone()
-            };
-        }
-        let Some(at) = b.logo_sent_at else {
-            // A replacement that didn't arrive, being sent again.
-            return b.logo_shown.clone();
-        };
-        (unix_now() >= at + self.logo_settle.as_secs())
-            .then(|| b.logo_file.clone())
-            .flatten()
-    }
-
-    /// `PUT /mosaic/boxes/{machine}/service` (blocking): "Use as a display box": switches the
-    /// machine's IDN display service on (in its desktop session, or headless from boot on
-    /// Linux: `apps.display` and `apps.display_boot` both on) or off, through its Node's settings.
-    pub fn set_service(
-        &self,
-        site: &Site,
-        own_name: &str,
-        machine: &str,
-        mode: MosaicServiceMode,
-    ) -> Result<(), ApiError> {
-        self.require_managed()?;
-        let d = site.device(machine)?;
-        self.not_vesper(site, own_name, &d)?;
-        if d.health == DeviceHealth::Removed {
-            return Err(api(
-                ErrorCode::Conflict,
-                "the machine was removed from the site",
-            ));
-        }
-        if mode == MosaicServiceMode::Headless
-            && d.machine.as_ref().and_then(|m| m.os.as_ref()).is_some()
-            && !linux(&d)
-        {
-            return Err(api(
-                ErrorCode::BadRequest,
-                "headless: only on Linux (on Windows the display service runs in the desktop session, with auto-logon)",
-            ));
-        }
-        let on = |b: bool| serde_json::Value::from(if b { "on" } else { "off" });
-        let mut settings = serde_json::Map::new();
-        // Headless needs both on (the service from boot); the desktop session `display` alone.
-        settings.insert("apps.display".into(), on(mode != MosaicServiceMode::Off));
-        settings.insert(
-            "apps.display_boot".into(),
-            on(mode == MosaicServiceMode::Headless),
-        );
-        self.nodes.apply(site, machine, settings).map_err(|e| {
-            api(
-                ErrorCode::Unavailable,
-                format!("the machine's IDN Node didn't take it: {e}"),
-            )
-        })?;
-        {
-            let reports = d.services.iter().any(|s| s.id == "display");
-            let mut s = lock(&self.store);
-            let b = s.boxes.entry(machine.to_string()).or_default();
-            b.service_mode = Some(mode);
-            if mode != MosaicServiceMode::Off && !reports {
-                b.added = true;
-            }
-            self.save(&s)?;
-        }
-        self.refresh(site, own_name);
-        self.kick.notify_one();
-        self.announce(site);
-        Ok(())
+        lock(&self.logo_push).problem = failed;
     }
 
     /// `409` for a machine that runs a Vesper server.
@@ -1827,7 +1177,10 @@ impl Mosaic {
     }
 
     /// A Launcher reported (`from`: the address the report came from): its machine's roles,
-    /// and its Vesper Mosaic Display box ([`Mosaic::note_mosaic_display`]).
+    /// and its Vesper Mosaic Display box ([`Mosaic::note_mosaic_display`]). A machine whose
+    /// display box role is gone and whose report carries no box (the Launcher's `mosaicOff`)
+    /// is no longer claiming one: its claim goes ([`Mosaic::drop_claim`]). A report that has the
+    /// role but no box (the box didn't answer the Launcher in time) changes nothing.
     pub fn note_launcher_report(
         &self,
         r: &protocol::LauncherReport,
@@ -1836,6 +1189,23 @@ impl Mosaic {
         self.note_launcher(&r.machine_name, &r.roles);
         if let Some(md) = &r.mosaic_display {
             self.note_mosaic_display(&r.machine_id, md, from);
+        } else if !r.roles.iter().any(|x| x == "display") {
+            self.drop_claim(&r.machine_id);
+        }
+    }
+
+    /// Machine `machine_id` no longer claims a Vesper Mosaic Display box: its Launcher's claims
+    /// go (the kept one and this run's), so its box is no longer listed through them. What is
+    /// kept for the box itself (its screens, walls, the machine it was bound to) stays, as for
+    /// any box that went offline: the box is found again with all of it if the role comes back.
+    pub fn drop_claim(&self, machine_id: &str) {
+        let machine_id = machine_id.trim();
+        lock(&self.recent_launchers).retain(|(m, _), _| m != machine_id);
+        let mut s = lock(&self.store);
+        if s.launchers.remove(machine_id).is_some() {
+            let _ = self.save(&s);
+            drop(s);
+            self.kick.notify_one();
         }
     }
 
@@ -1903,8 +1273,7 @@ impl Mosaic {
     /// Box `fp`, read over its own pinned certificate as the box machine `claimed`'s Launcher
     /// reported, said it is machine `said`'s (`GET box`). The same machine: the claim is
     /// confirmed (the box is bound to that machine, and what was kept for the machine under
-    /// another fingerprint follows it, [`Store::rekey`]; an admin's "added" goes: it is a
-    /// Vesper box); `true`. Another: the claim is put after other claims for [`CLAIM_RETRY`]
+    /// another fingerprint follows it, [`Store::rekey`]); `true`. Another: the claim is put after other claims for [`CLAIM_RETRY`]
     /// and the box no longer counts as that machine's; `false` (it is still driven by its
     /// fingerprint, as before claims: R10 X1-1).
     fn confirm_claim(&self, site: &Site, fp: &str, claimed: &str, said: &str) -> bool {
@@ -1924,17 +1293,12 @@ impl Mosaic {
             }
             return false;
         }
+        if lock(&self.store)
+            .boxes
+            .get(fp)
+            .is_some_and(|b| b.machine_id.as_deref() == Some(claimed))
         {
-            let mut s = lock(&self.store);
-            if let Some(b) = s.boxes.get_mut(fp)
-                && b.machine_id.as_deref() == Some(claimed)
-            {
-                if b.added {
-                    b.added = false;
-                    let _ = self.save(&s);
-                }
-                return true;
-            }
+            return true;
         }
         let online: Vec<String> = site
             .devices()
@@ -1949,16 +1313,11 @@ impl Mosaic {
             .collect();
         let moved = {
             let mut s = lock(&self.store);
-            let before = s.boxes.get(fp).map(|b| (b.machine_id.clone(), b.added));
+            let before = s.boxes.get(fp).map(|b| b.machine_id.clone());
             // Tried on every confirmation until it is bound: the old fingerprint may have gone
             // offline since (R10 B4-3).
             let moved = s.rekey(claimed, fp, |old| online.iter().any(|f| f == old));
-            if let Some(b) = s.boxes.get_mut(fp)
-                && b.machine_id.as_deref() == Some(claimed)
-            {
-                b.added = false;
-            }
-            let after = s.boxes.get(fp).map(|b| (b.machine_id.clone(), b.added));
+            let after = s.boxes.get(fp).map(|b| b.machine_id.clone());
             if moved.is_some() || before != after {
                 let _ = self.save(&s);
             }
@@ -2110,12 +1469,6 @@ impl Mosaic {
             if d.health == DeviceHealth::Removed {
                 continue;
             }
-            let service = d
-                .services
-                .iter()
-                .find(|s| s.id == "display")
-                .map(|s| s.state.clone());
-            let added = store.boxes.get(&d.fingerprint).is_some_and(|b| b.added);
             let runs_vesper = evidence.runs_vesper(&d, own_name);
             let bound = store
                 .boxes
@@ -2124,17 +1477,16 @@ impl Mosaic {
             // A machine whose Launcher reports Vesper Mosaic Display is a display box (its
             // Launcher's role keeps the Vesper server off there). A claim the box hasn't
             // confirmed yet counts only for a machine that is nothing else: not bound to
-            // another machine, no Vesper server, no display service on, not added as one
-            // (R9 A2-2: one machine's Launcher can't take another's box).
+            // another machine, no Vesper server (R9 A2-2: one machine's Launcher can't take
+            // another's box).
             let claim = launchers.get(&d.fingerprint);
-            let other = runs_vesper || service.as_deref().is_some_and(service_on);
             let launcher = claim
-                .filter(|cl| cl.confirmed || !(bound || added || other))
+                .filter(|cl| cl.confirmed || !(bound || runs_vesper))
                 .map(|cl| (cl.machine.clone(), cl.launcher.clone()));
-            // Bound to another machine, or added as a display-service box: the box may still
-            // confirm the claim when read through it (R10 B4-1).
+            // Bound to another machine: the box may still confirm the claim when read through
+            // it (R10 B4-1).
             if launcher.is_none()
-                && !other
+                && !runs_vesper
                 && d.health != DeviceHealth::Offline
                 && let Some(cl) = claim
             {
@@ -2144,49 +1496,26 @@ impl Mosaic {
                     cl.launcher.clone(),
                 ));
             }
-            let twin = claim
-                .filter(|_| launcher.is_some())
-                .and_then(|cl| cl.twin.clone());
-            let vesper = launcher.is_none() && runs_vesper;
-            let listed = if vesper {
-                service.as_deref().is_some_and(service_on)
-            } else {
-                service.is_some() || added || launcher.is_some()
-            };
-            if listed {
-                out.push(Candidate {
-                    kind: if launcher.is_some() {
-                        MosaicBoxKind::VesperMosaicDisplay
-                    } else {
-                        MosaicBoxKind::IdnDisplayService
-                    },
+            match launcher {
+                Some(launcher) => out.push(Candidate {
+                    twin: claim.and_then(|cl| cl.twin.clone()),
                     launcher,
-                    twin,
-                    service: service.unwrap_or_default(),
-                    vesper,
                     reported: reported.get(&d.fingerprint).map(|a| a.to_string()),
-                    headless_ok: linux(&d),
-                    mode_reported: self
-                        .nodes
-                        .report(site, &d.fingerprint)
-                        .as_ref()
-                        .and_then(reported_mode),
                     device: d,
-                });
-            } else if !vesper && d.node {
-                others.push(MosaicMachine {
+                }),
+                None if !runs_vesper && d.node => others.push(MosaicMachine {
                     machine: d.fingerprint.clone(),
                     name: d.name.clone(),
                     health: d.health,
-                    headless_ok: linux(&d),
-                });
+                }),
+                None => {}
             }
         }
         // Where each asked to join from (the site's recent events).
         let mut noted = false;
         for e in site.recent_events(500) {
             if let (Some(fp), Some(addr)) = (&e.fingerprint, &e.address)
-                && out.iter().any(|c| &c.device.fingerprint == fp && !c.vesper)
+                && out.iter().any(|c| &c.device.fingerprint == fp)
             {
                 let b = store.boxes.entry(fp.clone()).or_default();
                 if b.joined_from.is_none() {
@@ -2205,12 +1534,10 @@ impl Mosaic {
         *lock(&self.machines) = others;
     }
 
-    /// A box's token, issued or renewed through the Site Manager (blocking).
-    /// A box's token, issued or renewed through the Site Manager (blocking): for IDN's
-    /// display service (engine `display`) or Vesper Mosaic Display
-    /// ([`mosaic_box::AUDIENCE`]), for that box's fingerprint alone.
-    fn token(&self, site: &Site, machine: &str, kind: MosaicBoxKind) -> Result<String, String> {
-        let engine = token_engine(kind);
+    /// A box's token, issued or renewed through the Site Manager (blocking): for Vesper Mosaic
+    /// Display ([`mosaic_box::AUDIENCE`]), for that box's fingerprint alone.
+    fn token(&self, site: &Site, machine: &str) -> Result<String, String> {
+        let engine = mosaic_box::AUDIENCE;
         let key = format!("{engine} {machine}");
         if let Some((t, until)) = lock(&self.tokens).get(&key)
             && until.saturating_duration_since(Instant::now()) > TOKEN_RENEW
@@ -2250,9 +1577,6 @@ impl Mosaic {
             .find(|c| c.device.fingerprint == machine)
             .cloned()
             .ok_or("not a display box of the site")?;
-        if c.vesper {
-            return Err("it runs a Vesper server: its screens are Vesper's own outputs".into());
-        }
         if c.device.health == DeviceHealth::Offline {
             return Err("offline in the site".into());
         }
@@ -2265,22 +1589,17 @@ impl Mosaic {
             let s = lock(&self.store);
             address_of(s.boxes.get(machine), reported)
         }
-        .ok_or("its address isn't known yet (its IDN Node isn't online in the site): set it (Site ▸ Displays)")?;
+        .ok_or("its address isn't known yet: set it (Site ▸ Displays)")?;
         let tls = site
             .handle()
             .and_then(|h| h.authority().lan_client_config(machine).ok())
             .map(Arc::new);
-        let base = match &c.launcher {
-            Some((_, l)) => client::base_url_on(&address, l.port),
-            None => client::base_url(&address),
-        };
         Ok(Target {
-            base,
-            token: self.token(site, machine, c.kind)?,
+            base: client::base_url_on(&address, c.launcher.1.port),
+            token: self.token(site, machine)?,
             tls,
-            kind: c.kind,
             info,
-            launcher_machine: c.launcher.as_ref().map(|(m, _)| m.clone()),
+            launcher_machine: c.launcher.0.clone(),
             tried: (from != MosaicAddressFrom::Admin).then(|| (address.clone(), from)),
         })
     }
@@ -2427,7 +1746,7 @@ impl Mosaic {
             Ok(mut t) => {
                 let first = t.client().state();
                 tried = t.tried.take().map(|a| (a, first.is_ok()));
-                // A Vesper box read for the first time: what it can do decides what is sent.
+                // A box read for the first time: what it can do decides what is sent.
                 let state = match first {
                     Ok(st) if t.info.is_none() && st.info.is_some() => {
                         t.info = st.info.clone();
@@ -2438,15 +1757,14 @@ impl Mosaic {
                 // The box confirms the Launcher's claim on it (R9 A2-2). One it doesn't is not
                 // confirmed: nothing follows the box from another fingerprint, and it is driven
                 // by its own fingerprint as before claims (R10 X1-1).
-                if let (Ok(st), Some(m)) = (&state, &t.launcher_machine)
+                if let Ok(st) = &state
                     && let Some(i) = &st.info
                 {
                     other_machine = Some(
-                        (!self.confirm_claim(site, machine, m, &i.machine))
+                        (!self.confirm_claim(site, machine, &t.launcher_machine, &i.machine))
                             .then(|| i.machine.trim().chars().take(128).collect()),
                     );
                 }
-                let vesper = t.kind == MosaicBoxKind::VesperMosaicDisplay;
                 let c = t.client();
                 match state {
                     Err(e) => {
@@ -2459,13 +1777,12 @@ impl Mosaic {
                     Ok(state) => {
                         reachable = true;
                         said = Some((state.info.clone(), state.site_address.clone()));
-                        // A service that runs no screens says why ("no desktop on this computer").
-                        problem = state.error.map(|e| format!("the display service: {e}"));
+                        problem = None;
                         type Wanted = (u32, Option<String>, Option<serde_json::Value>, bool);
-                        let (mut wanted, logo): (Vec<Wanted>, Option<String>) = {
+                        let wanted: Vec<Wanted> = {
                             let s = lock(&self.store);
-                            let b = s.boxes.get(machine);
-                            let wanted = b
+                            s.boxes
+                                .get(machine)
                                 .map(|b| {
                                     b.screens
                                         .iter()
@@ -2479,37 +1796,17 @@ impl Mosaic {
                                         })
                                         .collect()
                                 })
-                                .unwrap_or_default();
-                            // A Vesper box shows the logo it was sent (`PUT media/`) by itself.
-                            (wanted, if vesper { None } else { self.ready_logo(b) })
+                                .unwrap_or_default()
                         };
-                        // With the site's logo on the box, every screen it lists gets it.
-                        if logo.is_some() {
-                            for sc in &state.screens {
-                                if !wanted.iter().any(|w| w.0 == sc.number) {
-                                    wanted.push((sc.number, None, None, false));
-                                }
-                            }
-                        }
                         let mut screens = state.screens;
                         for (n, source, settings, unsent) in wanted {
                             let Some(sc) = screens.iter_mut().find(|s| s.number == n) else {
                                 continue;
                             };
-                            let cmd = settings.clone().unwrap_or(serde_json::Value::Null);
-                            let settings =
-                                with_logo(settings, n, logo.as_deref(), sc.settings.as_ref());
                             let mut refused = None;
                             // Settings first: a wall's tile is cut right from its first picture.
                             if let Some(body) = settings {
-                                // The site's logo, until the screen reports it as its own.
-                                let no_logo = logo.as_ref().is_some_and(|l| {
-                                    sc.settings
-                                        .as_ref()
-                                        .is_none_or(|h| h["fallback"]["logo"] != l.as_str())
-                                });
                                 let lost = unsent
-                                    || no_logo
                                     || sc
                                         .settings
                                         .as_ref()
@@ -2518,7 +1815,7 @@ impl Mosaic {
                                     match c.post("settings", &body) {
                                         Ok(()) => {
                                             client::took_settings(&mut sc.settings, &body);
-                                            self.settings_taken(machine, n, &body, &cmd);
+                                            self.settings_taken(machine, n, &body);
                                         }
                                         Err(e) => refused = Some(e),
                                     }
@@ -2535,6 +1832,7 @@ impl Mosaic {
                             }
                             outcomes.push((n, refused));
                         }
+                        self.sync_power(machine, &c, t.info.as_ref(), &mut screens);
                         read = Some(screens);
                     }
                 }
@@ -2587,16 +1885,9 @@ impl Mosaic {
         }
     }
 
-    /// A screen's box took `body`, made from settings command `cmd` (the store's, before the
-    /// site's logo went in: [`with_logo`] may add the box's whole fallback): unless the command
-    /// changed since, it is sent; the box's settings as last read are what it has now.
-    fn settings_taken(
-        &self,
-        machine: &str,
-        n: u32,
-        body: &serde_json::Value,
-        cmd: &serde_json::Value,
-    ) {
+    /// A screen's box took settings command `body`: unless the command changed since, it is
+    /// sent; the box's settings as last read are what it has now.
+    fn settings_taken(&self, machine: &str, n: u32, body: &serde_json::Value) {
         if let Some(sc) = lock(&self.live)
             .get_mut(machine)
             .and_then(|l| l.screens.iter_mut().find(|s| s.number == n))
@@ -2609,18 +1900,14 @@ impl Mosaic {
             .get(machine)
             .and_then(|b| b.screens.get(&n))
             .is_some_and(|sc| sc.unsent);
-        if unsent
-            && s.settings_command(machine, n, true)
-                .is_some_and(|c| same_command(&c, cmd))
-        {
+        if unsent && s.settings_command(machine, n, true).as_ref() == Some(body) {
             s.screen_mut(machine, n).unsent = false;
             let _ = self.save(&s);
         }
     }
 
     /// Reads each box whose Launcher's claim can't drive it yet ([`Mosaic::refresh`]: it is
-    /// bound to another machine, or an admin added it as a display-service box before its
-    /// Launcher reported it) through that claim, at most every [`PROBE_EVERY`]: `GET box` only,
+    /// bound to another machine) through that claim, at most every [`PROBE_EVERY`]: `GET box` only,
     /// over the box's own pinned certificate at the claim's port. A box that says it is the
     /// claiming machine's confirms the claim ([`Mosaic::confirm_claim`]), and is then driven
     /// through it (R10 B4-1). Nothing is sent to it here (blocking).
@@ -2636,7 +1923,7 @@ impl Mosaic {
                 continue;
             }
             lock(&self.probed).insert(fp.clone(), Instant::now());
-            let Ok(token) = self.token(site, &fp, MosaicBoxKind::VesperMosaicDisplay) else {
+            let Ok(token) = self.token(site, &fp) else {
                 continue;
             };
             let tls = site
@@ -2673,19 +1960,6 @@ impl Mosaic {
                     tracing::info!(machine = %machine, box = %fp, "mosaic: a display box confirmed its Launcher's claim");
                     self.confirm_claim(site, &fp, &machine, &info.machine);
                     self.kick.notify_one();
-                } else {
-                    // Vesper Mosaic Display there, not the display service an admin added it
-                    // as: driven by its fingerprint through the claim it doesn't confirm, as
-                    // any unbound box (R10 X1-1).
-                    let mut s = lock(&self.store);
-                    if let Some(b) = s.boxes.get_mut(&fp)
-                        && b.added
-                        && b.machine_id.is_none()
-                    {
-                        b.added = false;
-                        let _ = self.save(&s);
-                        self.kick.notify_one();
-                    }
                 }
                 break;
             }
@@ -2701,7 +1975,6 @@ impl Mosaic {
         }
         let boxes: Vec<String> = lock(&self.candidates)
             .iter()
-            .filter(|c| !c.vesper)
             .map(|c| c.device.fingerprint.clone())
             .collect();
         lock(&self.live).retain(|k, _| boxes.contains(k));
@@ -2715,14 +1988,15 @@ impl Mosaic {
 
     /// Lets this server's own hosted IDN Node into the site (its fingerprint from the Node
     /// itself: its enrollment, else its connection's; [`Site::admit_own_node`], which opens the
-    /// approval window for it while it isn't in) and approves the join requests of the hosted
+    /// approval window for it while it isn't in, or gives it a join code through
+    /// [`Nodes::join_own_site`] on a site whose join mode needs one) and approves the join requests of the hosted
     /// Nodes the site's Vesper servers report as theirs (each through its own authenticated
     /// presence report, [`Mosaic::note_vesper_node`], while it is a live device of the site),
     /// so the channels' routers, applied through the Site Manager by fingerprint, work
     /// (blocking). Never a fingerprint a client gives.
     fn approve_vesper_nodes(&self, site: &Site) {
         if let Some(own) = self.nodes.own() {
-            site.admit_own_node(&own);
+            site.admit_own_node(&own, &|code| self.nodes.join_own_site(site, code));
         }
         let mut nodes: Vec<String> = Vec::new();
         let now = unix_now();
@@ -2782,9 +2056,7 @@ impl Mosaic {
                     }
                 }
                 numbers.sort_unstable();
-                let screens = if c.vesper {
-                    Vec::new()
-                } else {
+                let screens = {
                     numbers
                         .into_iter()
                         .map(|n| {
@@ -2800,10 +2072,7 @@ impl Mosaic {
                                     Some(s) => (s.status, s.problem.clone()),
                                     None => (
                                         MosaicScreenStatus::Error,
-                                        // The service's own error says why, when it has one.
-                                        Some(lv.problem.clone().unwrap_or_else(|| {
-                                            "the box doesn't list this screen now".into()
-                                        })),
+                                        Some("the box doesn't list this screen now".into()),
                                     ),
                                 }
                             };
@@ -2833,6 +2102,13 @@ impl Mosaic {
                                         .and_then(|m| serde_json::from_value(m.clone()).ok())
                                 },
                                 current_mode: seen.and_then(|s| s.current_mode),
+                                power: power::screen_power(&sb, n, seen, offline),
+                                slideshow: self.slideshow_of(
+                                    c,
+                                    n,
+                                    stored.slideshow_off,
+                                    stored.slideshow_no_mark,
+                                ),
                                 sync: seen.filter(|_| !offline).and_then(|s| {
                                     s.sync.as_ref().map(|y| MosaicSync {
                                         group: y.group.clone(),
@@ -2855,64 +2131,28 @@ impl Mosaic {
                     machine: fp.clone(),
                     name: c.device.name.clone(),
                     health: c.device.health,
-                    service: c.service.clone(),
                     address: address_of(Some(&sb), reported_of(c, Some(&lv))).map(|(a, _)| a),
-                    address_from: address_of(Some(&sb), reported_of(c, Some(&lv)))
-                        .map(|(_, f)| f),
-                    service_mode: c.mode_reported.or(sb.service_mode),
-                    service_mode_reported: c.mode_reported.is_some(),
-                    headless_ok: c.headless_ok,
-                    update_managed_by: c.device.update_managed_by.clone(),
+                    address_from: address_of(Some(&sb), reported_of(c, Some(&lv))).map(|(_, f)| f),
                     logo_state: logo.as_ref().and_then(|l| {
-                        // A Vesper box that doesn't keep media isn't sent it: a note.
-                        if c.kind == MosaicBoxKind::VesperMosaicDisplay
-                            && keeps_media(lv.info.as_ref()) == Some(false)
-                        {
+                        // A box that doesn't keep media isn't sent it: a note.
+                        if keeps_media(lv.info.as_ref()) == Some(false) {
                             return Some(MosaicLogoState::NotKept);
                         }
                         if logo_failed.contains_key(fp) {
                             return Some(MosaicLogoState::Failed);
                         }
-                        if sb.logo.as_deref() != Some(l.hash.as_str()) {
-                            return None;
-                        }
-                        let file = sb.logo_file.as_deref()?;
-                        // A Vesper box was given it whole: its screens show it.
-                        if c.kind == MosaicBoxKind::VesperMosaicDisplay {
-                            return Some(MosaicLogoState::OnBox);
-                        }
-                        let arrived = sb.logo_offer.is_none() || sb.logo_arrived;
-                        let all = arrived
-                            && !lv.screens.is_empty()
-                            && lv.screens.iter().all(|s| {
-                                s.settings
-                                    .as_ref()
-                                    .is_some_and(|x| x["fallback"]["logo"] == file)
-                            });
-                        Some(if all {
-                            MosaicLogoState::OnBox
-                        } else {
-                            MosaicLogoState::Sending
-                        })
+                        (sb.logo.as_deref() == Some(l.hash.as_str()))
+                            .then_some(MosaicLogoState::OnBox)
                     }),
-                    added: sb.added,
-                    vesper: c.vesper,
-                    conflict: c.vesper.then(|| {
-                        "This machine runs a Vesper server and its IDN Node's display service: two programs would drive the same screens. Switch the display service off there (its screens are Vesper's outputs).".to_string()
-                    }),
-                    reachable: lv.reachable && !c.vesper,
-                    problem: if c.vesper { None } else { lv.problem.clone() },
+                    reachable: lv.reachable,
+                    problem: lv.problem.clone(),
                     screens,
-                    kind: c.kind,
                     version: lv
                         .info
                         .as_ref()
                         .map(|i| i.version.clone())
-                        .or_else(|| c.launcher.as_ref().map(|(_, l)| l.version.clone())),
-                    launcher_machine: sb
-                        .machine_id
-                        .clone()
-                        .or_else(|| c.launcher.as_ref().map(|(m, _)| m.clone())),
+                        .or_else(|| Some(c.launcher.1.version.clone())),
+                    launcher_machine: sb.machine_id.clone().or_else(|| Some(c.launcher.0.clone())),
                     update_needed: lv
                         .errors
                         .values()
@@ -2920,6 +2160,12 @@ impl Mosaic {
                         .find(|e| e.starts_with("update this box"))
                         .cloned(),
                     note: box_note(c, &lv, &cands),
+                    capabilities: lv
+                        .info
+                        .as_ref()
+                        .map(|i| i.capabilities.clone())
+                        .unwrap_or_default(),
+                    power: power::box_power(&sb, lv.info.as_ref()),
                 }
             })
             .collect::<Vec<MosaicBox>>();
@@ -2960,24 +2206,20 @@ impl Mosaic {
         }
     }
 
-    /// A managed box that isn't a Vesper machine, or `404`/`409`.
+    /// A managed box, or `404`/`409`.
     fn managed_box(&self, machine: &str) -> Result<(), ApiError> {
         self.require_managed()?;
-        match lock(&self.candidates)
+        if lock(&self.candidates)
             .iter()
-            .find(|c| c.device.fingerprint == machine)
+            .any(|c| c.device.fingerprint == machine)
         {
-            None => Err(api(ErrorCode::NotFound, "no such display box")),
-            Some(c) if c.vesper => Err(api(
-                ErrorCode::Conflict,
-                "this machine runs a Vesper server: its screens are driven by Vesper's own outputs (Configure Screens), not by Mosaic",
-            )),
-            Some(_) => Ok(()),
+            Ok(())
+        } else {
+            Err(api(ErrorCode::NotFound, "no such display box"))
         }
     }
 
-    /// A screen the box has (as last read), or any number while it can't be read or its service
-    /// has an error of its own (no desktop session: it lists no screens).
+    /// A screen the box has (as last read), or any number while it can't be read.
     fn check_screen(&self, machine: &str, n: u32) -> Result<(), ApiError> {
         if n == 0 {
             return Err(api(ErrorCode::BadRequest, "screens count from 1"));
@@ -2995,7 +2237,7 @@ impl Mosaic {
         }
     }
 
-    /// Runs `f` against a box's service now (blocking); its refusal or silence is `503` with
+    /// Runs `f` against a box now (blocking); its refusal or silence is `503` with
     /// `kept`'s words (what was kept is set again when the box answers).
     fn on_box<T>(
         &self,
@@ -3007,7 +2249,7 @@ impl Mosaic {
         let t = self
             .target(site, machine)
             .map_err(|e| api(ErrorCode::Unavailable, format!("{kept}{e}")))?;
-        f(&*t.client()).map_err(|e| api(ErrorCode::Unavailable, format!("{kept}{e}")))
+        f(&t.client()).map_err(|e| api(ErrorCode::Unavailable, format!("{kept}{e}")))
     }
 
     /// Sets a screen's feed now (blocking), noting its outcome.
@@ -3099,13 +2341,11 @@ impl Mosaic {
                 client::settings_body(n, &s.settings_of(machine, n).unwrap_or_default())
             })
         };
-        let cmd = settings;
-        let body = self.logo_into(machine, n, cmd.clone());
         let r = self.on_box(site, machine, "Kept; the box didn't take it now: ", |c| {
-            c.post("settings", &body)
+            c.post("settings", &settings)
         });
         if r.is_ok() {
-            self.settings_taken(machine, n, &body, &cmd);
+            self.settings_taken(machine, n, &settings);
         }
         self.announce(site);
         r
@@ -3121,15 +2361,6 @@ impl Mosaic {
         mode: Option<DisplayMode>,
     ) -> Result<(), ApiError> {
         self.managed_box(machine)?;
-        let vesper = lock(&self.candidates).iter().any(|c| {
-            c.device.fingerprint == machine && c.kind == MosaicBoxKind::VesperMosaicDisplay
-        });
-        if !vesper {
-            return Err(api(
-                ErrorCode::Conflict,
-                "display modes are set on Vesper Mosaic Display boxes (the IDN display service has none: migrate the box)",
-            ));
-        }
         self.check_screen(machine, n)?;
         if let Some(m) = mode {
             let offered = lock(&self.live)
@@ -3164,7 +2395,7 @@ impl Mosaic {
             c.post("settings", &cmd)
         });
         if r.is_ok() {
-            self.settings_taken(machine, n, &cmd, &cmd);
+            self.settings_taken(machine, n, &cmd);
         }
         self.announce(site);
         r
@@ -3198,7 +2429,6 @@ impl Mosaic {
         self.require_managed()?;
         let boxes: Vec<(String, String)> = lock(&self.candidates)
             .iter()
-            .filter(|c| !c.vesper)
             .map(|c| (c.device.fingerprint.clone(), c.device.name.clone()))
             .collect();
         let failed: Vec<String> = boxes
@@ -3229,8 +2459,62 @@ impl Mosaic {
             .ok_or_else(|| api(ErrorCode::NotFound, "the screen shows nothing"))
     }
 
-    /// `PUT /mosaic/boxes/{machine}` (blocking): adds a machine of the site as a box, or sets
-    /// its address.
+    /// `GET /mosaic/boxes/{machine}/diagnostics` (blocking): a Vesper Mosaic Display box's
+    /// diagnostics, fetched from the box now (plan §8). `503` the box didn't answer.
+    pub fn box_diagnostics(
+        &self,
+        site: &Site,
+        machine: &str,
+    ) -> Result<protocol::DiagReport, ApiError> {
+        self.managed_box(machine)?;
+        let t = self
+            .target(site, machine)
+            .map_err(|e| api(ErrorCode::Unavailable, e))?;
+        t.client().diagnostics().map_err(|e| {
+            if e.token_refused {
+                self.drop_tokens(machine);
+            }
+            api(
+                ErrorCode::Unavailable,
+                format!("the box's diagnostics: {}", e.message),
+            )
+        })
+    }
+
+    /// `GET /mosaic/boxes/{machine}/sound/devices` (blocking): a Vesper Mosaic Display box's
+    /// sound cards, fetched from the box now, for a screen's sound. `409` for a box whose
+    /// version can't play sound (no `audio`), `503` the box didn't answer.
+    pub fn box_sound_devices(
+        &self,
+        site: &Site,
+        machine: &str,
+    ) -> Result<protocol::MosaicSoundDevices, ApiError> {
+        self.managed_box(machine)?;
+        let t = self
+            .target(site, machine)
+            .map_err(|e| api(ErrorCode::Unavailable, e))?;
+        if t.info
+            .as_ref()
+            .is_some_and(|i| !i.capabilities.contains(&mosaic_box::BoxCapability::Audio))
+        {
+            return Err(api(
+                ErrorCode::Conflict,
+                "update this box: its version doesn't play a screen's sound",
+            ));
+        }
+        t.client().sound_devices().map_err(|e| {
+            if e.token_refused {
+                self.drop_tokens(machine);
+            }
+            api(
+                ErrorCode::Unavailable,
+                format!("the box's sound cards: {}", e.message),
+            )
+        })
+    }
+
+    /// `PUT /mosaic/boxes/{machine}` (blocking): sets the address a machine of the site is
+    /// reached at as a display box (an admin's, overriding the ones found).
     pub fn put_box(
         &self,
         site: &Site,
@@ -3258,16 +2542,9 @@ impl Mosaic {
                 "address: a host, host:port or URL",
             ));
         }
-        let reports = d.services.iter().any(|s| s.id == "display");
-        // A box a Launcher reports isn't one added by hand.
-        let claimed = lock(&self.candidates)
-            .iter()
-            .any(|c| c.device.fingerprint == machine && c.launcher.is_some());
         {
             let mut s = lock(&self.store);
-            let b = s.boxes.entry(machine.to_string()).or_default();
-            b.address = address;
-            b.added = b.added || !(reports || claimed);
+            s.boxes.entry(machine.to_string()).or_default().address = address;
             self.save(&s)?;
         }
         self.drop_tokens(machine);
@@ -3674,10 +2951,9 @@ impl Mosaic {
             };
             let mut r = Ok(());
             if let Some(cmd) = settings {
-                let body = self.logo_into(&m, n, cmd.clone());
-                r = self.on_box(site, &m, "", |c| c.post("settings", &body));
+                r = self.on_box(site, &m, "", |c| c.post("settings", &cmd));
                 match &r {
-                    Ok(()) => self.settings_taken(&m, n, &body, &cmd),
+                    Ok(()) => self.settings_taken(&m, n, &cmd),
                     Err(e) => {
                         let mut live = lock(&self.live);
                         let l = live.entry(m.clone()).or_default();
@@ -3800,10 +3076,9 @@ impl Mosaic {
             let Some(cmd) = lock(&self.store).settings_command(&c.machine, c.screen, true) else {
                 continue;
             };
-            let body = self.logo_into(&c.machine, c.screen, cmd.clone());
             if self.managed_box(&c.machine).is_ok() {
-                match self.on_box(site, &c.machine, "", |cl| cl.post("settings", &body)) {
-                    Ok(()) => self.settings_taken(&c.machine, c.screen, &body, &cmd),
+                match self.on_box(site, &c.machine, "", |cl| cl.post("settings", &cmd)) {
+                    Ok(()) => self.settings_taken(&c.machine, c.screen, &cmd),
                     Err(e) => failed.push(format!("screen {}: {}", c.screen, e.message)),
                 }
             }
@@ -3952,7 +3227,7 @@ fn wall_state(w: &StoredWall, boxes: &[MosaicBox]) -> MosaicWall {
 }
 
 /// Where a box is reached, and where that came from: the address an admin set (an override),
-/// else the one the Site Manager sees its IDN Node at, else the one it asked to join from.
+/// else the ones found ([`reported_of`]), else the one it asked to join from.
 fn address_of(
     b: Option<&StoredBox>,
     reported: Option<(String, MosaicAddressFrom)>,
@@ -4099,15 +3374,6 @@ mod tests {
         fn report(&self, _: &Site, _: &str) -> Option<idn_open_protocol::xml::Element> {
             None
         }
-        fn media_dir(&self) -> Result<PathBuf, String> {
-            Err("no Node".into())
-        }
-        fn send_media(&self, _: &Path, _: &str, _: bool) -> Result<Option<String>, String> {
-            Err("no Node".into())
-        }
-        fn transfer(&self, _: &str, _: &str) -> Option<Transfer> {
-            None
-        }
     }
 
     /// X1-2 / X2-4 / H01-2 (bug run 6): a machine is a Vesper machine only while it runs one:
@@ -4178,102 +3444,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// X2-5 (bug run 6): saving a screen's settings keeps what the box has and Vesper can't
-    /// say (a slideshow fallback, the sound's channel map).
+    /// H01-1 (bug run 6): a tile-only command (or a screen leaving a wall) taken counts as sent,
+    /// so it isn't posted again every poll.
     #[test]
-    fn a_save_keeps_the_boxs_slideshow_and_channel_map() {
-        use serde_json::json;
-        let has = json!({
-            "overscan": 0,
-            "fallback": {"show": "slideshow", "slideshow": "lobby", "slide_s": 8, "after_s": 5},
-            "audio": {"device": "HDMI", "channels": [2, 3], "volume_db": 0.0, "mute": false},
-        });
-        let mut st = client::read_settings(&has);
-        st.overscan = 2.0;
-        let body = with_logo(Some(client::settings_body(1, &st)), 1, None, Some(&has)).unwrap();
-        assert_eq!(body["overscan"], 2.0);
-        assert_eq!(body["fallback"]["show"], "slideshow");
-        assert_eq!(body["fallback"]["slideshow"], "lobby");
-        assert_eq!(body["fallback"]["slide_s"], 8);
-        assert_eq!(body["audio"]["channels"], json!([2, 3]));
-        // Taken, it isn't lost (not sent again).
-        let mut now = Some(has.clone());
-        client::took_settings(&mut now, &body);
-        assert!(!client::settings_lost(&body, now.as_ref().unwrap()));
-        // Another sound card: its own channels; black instead of the slideshow: black.
-        st.sound.as_mut().unwrap().device = "USB".into();
-        st.fallback = protocol::MosaicFallback::Black;
-        let body = with_logo(Some(client::settings_body(1, &st)), 1, None, Some(&has)).unwrap();
-        assert!(body["audio"].get("channels").is_none(), "{body}");
-        assert_eq!(body["fallback"]["show"], "black");
-    }
-
-    /// H01-5 (bug run 6): Linux is anything but Windows and macOS (the Node reports the
-    /// distribution's name).
-    #[test]
-    fn linux_is_any_distribution() {
-        let on = |os: Option<&str>| {
-            let mut d = dev("Box", "output", &[]);
-            d.machine = Some(protocol::SiteDeviceMachine {
-                cpu: None,
-                cpus: None,
-                gpus: vec![],
-                os: os.map(str::to_string),
-                os_version: None,
-                kernel: None,
-                booted_at: None,
-                memory_total: None,
-                memory_free: None,
-                reported_at: None,
-            });
-            linux(&d)
-        };
-        for os in [
-            "Ubuntu",
-            "Zorin OS",
-            "Pop!_OS",
-            "elementary OS",
-            "openSUSE",
-            "NixOS",
-        ] {
-            assert!(on(Some(os)), "{os}");
-        }
-        for os in ["Windows 11 Pro", "macOS", "Mac OS X"] {
-            assert!(!on(Some(os)), "{os}");
-        }
-        assert!(!on(None));
-        assert!(!on(Some(" ")));
-    }
-
-    /// A transfer's end as shown: IDN Beta21's `failed: interrupted` (one that ended without a
-    /// result) is a failure like any other, tried again; still going or sent is none.
-    #[test]
-    fn transfer_failures_as_shown() {
-        assert_eq!(
-            transfer_failed("failed: interrupted").as_deref(),
-            Some("the transfer was interrupted")
-        );
-        assert_eq!(
-            transfer_failed("failed: the stream stopped").as_deref(),
-            Some("the stream stopped")
-        );
-        assert_eq!(
-            transfer_failed("failed").as_deref(),
-            Some("the transfer failed")
-        );
-        assert_eq!(
-            transfer_failed("refused").as_deref(),
-            Some("the box refused it")
-        );
-        for going in ["offered", "sent", ""] {
-            assert_eq!(transfer_failed(going), None, "{going}");
-        }
-    }
-
-    /// H01-1 (bug run 6): a tile-only command (or a screen leaving a wall) sent with the site's
-    /// logo and the box's whole fallback counts as sent, so it isn't posted again every poll.
-    #[test]
-    fn a_tile_command_with_the_logo_counts_as_sent() {
+    fn a_tile_command_taken_counts_as_sent() {
         use serde_json::json;
         let dir = std::env::temp_dir().join(format!("vesper-mosaic-sent-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4281,210 +3455,22 @@ mod tests {
         lock(&m.store).screen_mut("box", 1).unsent = true;
         let cmd = lock(&m.store).settings_command("box", 1, true).unwrap();
         assert_eq!(cmd, json!({"screen": 1, "wall": null}));
-        // A real box reports its whole fallback.
-        let has = json!({"fallback": {"show": "logo", "after_s": 5, "logo": "logo.png"}});
-        let body = with_logo(
-            Some(cmd.clone()),
-            1,
-            Some("logo-0123456789abcdef.png"),
-            Some(&has),
-        )
-        .unwrap();
-        assert_eq!(body["fallback"]["after_s"], 5);
-        assert!(
-            !same_command(&cmd, &body),
-            "the body carries the box's fallback"
-        );
-        m.settings_taken("box", 1, &body, &cmd);
+        // Another command taken (it changed since) leaves it unsent.
+        m.settings_taken("box", 1, &json!({"screen": 1, "wall": {"rows": 1}}));
+        assert!(lock(&m.store).boxes["box"].screens[&1].unsent);
+        m.settings_taken("box", 1, &cmd);
         assert!(!lock(&m.store).boxes["box"].screens[&1].unsent);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// M3b (the IDN maintainers, 2026-11-26): the logo goes into a screen's fallback without
-    /// dropping it when a fallback is sent whole; headless needs both of the Node's switches;
-    /// router lists compare whatever their separators; Vesper's logo names only.
+    /// M3b (the IDN maintainers, 2026-11-26): router lists compare whatever their separators.
     #[test]
-    fn logos_modes_and_router_lists() {
-        use serde_json::json;
-        let has = json!({"fallback": {"show": "last", "after_s": 5, "logo": "logo-old.png"}});
-        // Ready: given to a screen never set from Vesper, with the box's own fallback.
-        assert_eq!(
-            with_logo(None, 2, Some("logo-new.png"), Some(&has)),
-            Some(
-                json!({"screen": 2, "fallback": {"show": "last", "after_s": 5, "logo": "logo-new.png"}})
-            )
-        );
-        // Not yet: a fallback sent whole keeps the logo the box has.
-        let body = json!({"screen": 1, "fallback": {"show": "logo", "after_s": 9}});
-        assert_eq!(
-            with_logo(Some(body.clone()), 1, None, Some(&has)).unwrap()["fallback"]["logo"],
-            "logo-old.png"
-        );
-        assert_eq!(with_logo(None, 1, None, Some(&has)), None);
-        assert!(same_command(
-            &body,
-            &with_logo(Some(body.clone()), 1, Some("logo-new.png"), None).unwrap()
-        ));
-        assert!(same_command(
-            &json!({"screen": 1, "wall": null}),
-            &json!({"screen": 1, "wall": null, "fallback": {"logo": "x.png"}})
-        ));
-        let apps = |d: &str, b: &str| {
-            idn_open_protocol::xml::Element::new("idn_node_report").with_child(
-                idn_open_protocol::xml::Element::new("apps")
-                    .with_attr("display", d)
-                    .with_attr("display_boot", b),
-            )
-        };
-        assert_eq!(
-            reported_mode(&apps("on", "on")),
-            Some(MosaicServiceMode::Headless)
-        );
-        assert_eq!(
-            reported_mode(&apps("true", "false")),
-            Some(MosaicServiceMode::Desktop)
-        );
-        assert_eq!(
-            reported_mode(&apps("off", "on")),
-            Some(MosaicServiceMode::Off)
-        );
-        assert_eq!(
-            reported_mode(&idn_open_protocol::xml::Element::new("idn_node_report")),
-            None
-        );
-        // The display service as the box reports it (Beta14) comes first: `runs` says where.
-        let svc = |on: &str, runs: &str| {
-            apps("on", "on").with_child(
-                idn_open_protocol::xml::Element::new("service")
-                    .with_attr("id", "display")
-                    .with_attr("on", on)
-                    .with_attr("runs", runs),
-            )
-        };
-        assert_eq!(
-            reported_mode(&svc("true", "session")),
-            Some(MosaicServiceMode::Desktop)
-        );
-        assert_eq!(
-            reported_mode(&svc("true", "node")),
-            Some(MosaicServiceMode::Headless)
-        );
-        assert_eq!(
-            reported_mode(&svc("false", "node")),
-            Some(MosaicServiceMode::Off)
-        );
-        assert_eq!(
-            reported_mode(&svc("true", "")),
-            Some(MosaicServiceMode::Headless),
-            "worked out from <apps>"
-        );
+    fn router_lists_compare_whatever_their_separators() {
         assert!(same_routers(
             "Channel Main=A; Channel Side=",
             "Channel Side=\nChannel Main=A"
         ));
         assert!(!same_routers("Channel Main=A", "Channel Main=B"));
-        assert!(is_logo_file_name(&logo_file_name("0123456789abcdef")));
-        assert!(!LOGO_NAMES.iter().any(|n| is_logo_file_name(n)));
-        // Beta14 boxes: the two names take turns, so a screen's path always changes.
-        assert_eq!(next_logo_name(None), "logo-a.png");
-        assert_eq!(next_logo_name(Some("logo-a.png")), "logo-b.png");
-        assert_eq!(next_logo_name(Some("logo-b.png")), "logo-a.png");
-        // What lane I's push used, or a pre-Beta14 name, then an upgraded box.
-        assert_eq!(next_logo_name(Some("logo.png")), "logo-a.png");
-        assert_eq!(
-            next_logo_name(Some("logo-0123456789abcdef.png")),
-            "logo-a.png"
-        );
-        // Which boxes' Nodes take a replacement (IDN Beta14 and later).
-        for (v, want) in [
-            ("0.3.4-Beta14 (805168e)", Some(true)),
-            ("0.3.5-Beta15", Some(true)),
-            ("v0.3.4", Some(true)),
-            ("0.4.0-Alpha1", Some(true)),
-            ("0.3.4-Beta13 (7f11bfb)", Some(false)),
-            ("0.3.3", Some(false)),
-            ("0.2.0-Alpha93 2026-11-20", Some(false)),
-            ("0.3.4-Alpha2", Some(false)),
-            ("unknown", None),
-        ] {
-            assert_eq!(takes_replace(Some(v)), want, "{v}");
-        }
-        assert_eq!(takes_replace(None), None);
-        assert!(!is_logo_file_name("logo.png"));
-        assert!(!is_logo_file_name("logo-mine.png"));
-    }
-
-    /// H03-1 / X3-1 (bug run 7): a box's screens are pointed at a logo name only once that
-    /// name's replacement arrived (`sent`); while it is on its way, and after one that failed or
-    /// stuck (being sent again), they keep the name that arrived last. H03-2: a replacement is
-    /// taken as stuck only once its fetching stopped moving.
-    #[test]
-    fn logo_names_follow_what_arrived() {
-        let dir = std::env::temp_dir().join(format!("vesper-mosaic-names-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let m = Mosaic::load(&dir, Duration::from_secs(5), Arc::new(NoNodes));
-        let mut b = StoredBox {
-            logo: Some("h2".into()),
-            logo_file: Some("logo-b.png".into()),
-            logo_sent_at: Some(unix_now()),
-            logo_offer: Some("media-replace:2".into()),
-            logo_shown: Some("logo-a.png".into()),
-            ..StoredBox::default()
-        };
-        assert_eq!(m.ready_logo(Some(&b)).as_deref(), Some("logo-a.png"));
-        b.logo_arrived = true;
-        assert_eq!(m.ready_logo(Some(&b)).as_deref(), Some("logo-b.png"));
-        // Failed or stuck, as `follow_logo_transfers` leaves it, long after it was sent.
-        b.logo_arrived = false;
-        b.logo = None;
-        b.logo_offer = None;
-        b.logo_file = b.logo_shown.clone();
-        b.logo_sent_at = None;
-        assert_eq!(m.ready_logo(Some(&b)).as_deref(), Some("logo-a.png"));
-        // The first logo for a box: nothing to point its screens at until it arrives.
-        b.logo_shown = None;
-        b.logo_file = None;
-        assert_eq!(m.ready_logo(Some(&b)), None);
-        // A box from before Beta14: its own name, once it has had time to arrive.
-        let old = StoredBox {
-            logo_file: Some(logo_file_name("0123456789abcdef")),
-            logo_sent_at: Some(unix_now() - 60),
-            ..StoredBox::default()
-        };
-        assert_eq!(m.ready_logo(Some(&old)), old.logo_file);
-
-        let t0 = Instant::now();
-        let mut map = HashMap::new();
-        let at = |s: u64| t0 + Duration::from_secs(s);
-        let fetching = |done| Transfer::new("offered", done);
-        let observe = |map: &mut HashMap<String, Progress>, offer, seen: Option<&Transfer>, s| {
-            Progress::observe(map, "fp-box", offer, seen, at(s))
-        };
-        assert_eq!(
-            observe(&mut map, "o1", Some(&fetching(0)), 0),
-            Duration::ZERO
-        );
-        // Still fetching at 300 s (bytes moving): never stuck.
-        for s in (60..=300).step_by(60) {
-            let still = observe(&mut map, "o1", Some(&fetching(s * 1000)), s);
-            assert_eq!(still, Duration::ZERO, "{s}");
-        }
-        // Stopped moving: stuck once it hasn't moved for LOGO_STUCK.
-        assert_eq!(
-            observe(
-                &mut map,
-                "o1",
-                Some(&fetching(300_000)),
-                300 + LOGO_STUCK.as_secs()
-            ),
-            LOGO_STUCK
-        );
-        // No longer listed: counts from when that was first seen.
-        assert_eq!(observe(&mut map, "o1", None, 500), Duration::ZERO);
-        assert_eq!(observe(&mut map, "o1", None, 530), Duration::from_secs(30));
-        // A new offer starts again.
-        assert_eq!(observe(&mut map, "o2", None, 600), Duration::ZERO);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// M3-2: an admin's address overrides the one the Site Manager sees the Node at, which
@@ -4556,7 +3542,7 @@ mod tests {
     #[test]
     fn an_older_file_takes_none_feeds_as_never_set() {
         let mut s: Store = serde_json::from_value(serde_json::json!({
-            "boxes": {"fp-a": {"added": true, "screens": {
+            "boxes": {"fp-a": {"screens": {
                 "1": {"feed": {"kind": "none"}, "settings": {"fit": "fill"}},
                 "2": {"feed": {"kind": "none"}},
                 "3": {"feed": {"kind": "source", "source": "BOOTH (Program)"}},
@@ -4611,7 +3597,7 @@ mod tests {
     fn a_rejoined_box_keeps_its_screens_and_walls() {
         let v1 = serde_json::json!({
             "version": 1,
-            "boxes": {"fp-old": {"address": "192.0.2.40", "added": false, "logo": "abcd",
+            "boxes": {"fp-old": {"address": "192.0.2.40", "logo": "abcd",
                 "screens": {"1": {"feed": {"kind": "source", "source": "STUDIO (Program)"},
                                   "settings": {"rotation": 90}}}}},
             "walls": [{"id": "w", "name": "Front", "rows": 1, "columns": 2, "bezelMm": [0, 0],
@@ -4675,13 +3661,8 @@ mod tests {
         };
         let mut c = Candidate {
             device: dev("LOBBY", "app", &[]),
-            service: String::new(),
-            vesper: false,
             reported: Some("192.0.2.40".into()),
-            headless_ok: true,
-            mode_reported: None,
-            kind: MosaicBoxKind::VesperMosaicDisplay,
-            launcher: Some(("machine-1".into(), launcher("192.0.2.40"))),
+            launcher: ("machine-1".into(), launcher("192.0.2.40")),
             twin: None,
         };
         let at = |a: &str, f| Some((a.to_string(), f));
@@ -4693,14 +3674,14 @@ mod tests {
         assert_eq!(reported_of(&c, Some(&l)), at("192.0.2.40", Site));
         // A new address after a power cut: its Launcher reports from it, the Site Manager sees
         // its Node there a little later.
-        c.launcher = Some(("machine-1".into(), launcher("192.0.2.57")));
+        c.launcher = ("machine-1".into(), launcher("192.0.2.57"));
         note_reached(&mut l, ("192.0.2.40".into(), Site), false);
         assert_eq!(reported_of(&c, Some(&l)), at("192.0.2.57", Launcher));
         note_reached(&mut l, ("192.0.2.57".into(), Launcher), true);
         l.site_address = Some("192.0.2.57".into());
         assert_eq!(reported_of(&c, Some(&l)), at("192.0.2.57", Site));
         // Its Launcher quiet (its address stale), the Site Manager's for its Node next.
-        c.launcher = Some(("machine-1".into(), launcher("192.0.2.57")));
+        c.launcher = ("machine-1".into(), launcher("192.0.2.57"));
         c.reported = Some("192.0.2.61".into());
         note_reached(&mut l, ("192.0.2.57".into(), Site), false);
         assert_eq!(reported_of(&c, Some(&l)), at("192.0.2.61", Site));
@@ -4819,6 +3800,8 @@ mod tests {
             modes: Vec::new(),
             mode: None,
             current_mode: None,
+            power: None,
+            slideshow: None,
         }
     }
 
@@ -4856,25 +3839,18 @@ mod tests {
                 machine: "fp-a".into(),
                 name: "Lobby".into(),
                 health: DeviceHealth::Online,
-                service: "running".into(),
                 address: None,
                 address_from: None,
-                service_mode: None,
-                service_mode_reported: false,
-                headless_ok: false,
-                update_managed_by: None,
                 logo_state: None,
-                added: false,
-                vesper: false,
-                conflict: None,
                 reachable: true,
                 problem: None,
                 screens,
-                kind: MosaicBoxKind::IdnDisplayService,
                 version: None,
                 launcher_machine: None,
                 update_needed: None,
                 note: None,
+                capabilities: vec![],
+                power: None,
             }]
         };
         let ok = wall_state(

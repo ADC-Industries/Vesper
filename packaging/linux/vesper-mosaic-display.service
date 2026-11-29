@@ -21,9 +21,10 @@ Conflicts=getty@tty1.service
 Type=exec
 User=vesper-mosaic-display
 Group=vesper-mosaic-display
-# The display card (video: /dev/dri/card*, render: the render node for the GPU) and the
-# machine's IDN Node socket and shared memory (idn).
-SupplementaryGroups=video render idn
+# The display card (video: /dev/dri/card*, render: the render node for the GPU), the sound
+# cards a screen's sound may play on (audio: /dev/snd, an HDMI output) and the machine's IDN
+# Node socket and shared memory (idn).
+SupplementaryGroups=video render audio idn
 Environment=HOME=/var/lib/vesper-mosaic-display XDG_CACHE_HOME=/var/cache/vesper-mosaic-display
 ExecStart=/usr/bin/vesper-mosaic-display --state /var/lib/vesper-mosaic-display --displays kms run
 WorkingDirectory=/var/lib/vesper-mosaic-display
@@ -60,9 +61,12 @@ SystemCallArchitectures=native
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 UMask=0027
-# Devices: the DRM card and render nodes only.
+# Devices: the DRM card and render nodes, the sound cards (ALSA) and the HDMI-CEC adapters
+# (/dev/cecN, for switching TVs on and off; group video) only.
 DevicePolicy=closed
 DeviceAllow=char-drm rw
+DeviceAllow=char-alsa rw
+DeviceAllow=char-cec rw
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # Not set on purpose: MemoryDenyWriteExecute (the GPU drivers JIT shaders), PrivateDevices
 # (hides /dev/dri).

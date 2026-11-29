@@ -84,6 +84,11 @@ fn send(
 
 /// Reads the status line and headers; the reader is left at the body.
 fn read_head(r: &mut BufReader<TcpStream>) -> anyhow::Result<u16> {
+    read_head_len(r).map(|(s, _)| s)
+}
+
+/// [`read_head`], with the answer's `Content-Length`.
+fn read_head_len(r: &mut BufReader<TcpStream>) -> anyhow::Result<(u16, Option<u64>)> {
     let mut line = String::new();
     r.read_line(&mut line)?;
     let status = line
@@ -91,10 +96,16 @@ fn read_head(r: &mut BufReader<TcpStream>) -> anyhow::Result<u16> {
         .nth(1)
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| anyhow::anyhow!("not an HTTP answer"))?;
+    let mut len = None;
     loop {
         line.clear();
         if r.read_line(&mut line)? == 0 || line == "\r\n" || line == "\n" {
-            return Ok(status);
+            return Ok((status, len));
+        }
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            len = v.trim().parse().ok();
         }
     }
 }
@@ -141,6 +152,82 @@ pub fn download(
     let n = std::io::copy(&mut r, &mut f)?;
     f.sync_all()?;
     Ok(n)
+}
+
+/// Downloads `url` into `part`, carrying on from its end when it holds the start of an
+/// earlier try (a `Range` request; a server that answers `200` sends it whole again).
+/// `progress` hears `(received, total)` as it goes, the bytes already there counted, and stops
+/// the download by answering `false`. What arrived is kept whenever it stops (the connection
+/// dropped, stopped), so the next try carries on. Its size.
+pub fn download_resume(
+    url: &str,
+    headers: &[(&str, &str)],
+    part: &Path,
+    timeout: Duration,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> anyhow::Result<u64> {
+    let have = std::fs::metadata(part).map_or(0, |m| m.len());
+    let t = parse_url(url)?;
+    let mut s = connect(&t, timeout)?;
+    let range = format!("bytes={have}-");
+    let mut all: Vec<(&str, &str)> = headers.to_vec();
+    if have > 0 {
+        all.push(("Range", &range));
+    }
+    send(&mut s, &t, "GET", &all, None)?;
+    let mut r = BufReader::new(s);
+    let (status, len) = read_head_len(&mut r)?;
+    let mut at = match status {
+        206 if have > 0 => have,
+        200 => 0,
+        // Asked from the end of a whole file: nothing more to get.
+        416 if have > 0 => {
+            progress(have, Some(have));
+            return Ok(have);
+        }
+        _ => {
+            let mut b = Vec::new();
+            let _ = r.read_to_end(&mut b);
+            anyhow::bail!(
+                "{url} answered {status}: {}",
+                String::from_utf8_lossy(&b).trim()
+            );
+        }
+    };
+    let total = len.map(|n| n + at);
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(at == 0)
+        .append(at > 0)
+        .open(part)?;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if !progress(at, total) {
+            f.sync_all()?;
+            anyhow::bail!("stopped");
+        }
+        let n = match r.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                f.sync_all()?;
+                anyhow::bail!("the connection dropped after {at} bytes: {e}");
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        f.write_all(&buf[..n])?;
+        at += n as u64;
+    }
+    f.sync_all()?;
+    progress(at, total);
+    if let Some(t) = total
+        && at < t
+    {
+        anyhow::bail!("the connection dropped after {at} of {t} bytes");
+    }
+    Ok(at)
 }
 
 #[cfg(test)]

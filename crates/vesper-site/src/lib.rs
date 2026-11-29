@@ -64,6 +64,8 @@ mod keys;
 pub mod launchers;
 mod lifecycle;
 mod membership;
+mod naming;
+pub use naming::clean_site_name;
 pub mod pairing;
 mod relays;
 pub use relays::is_vesper_box;
@@ -102,7 +104,9 @@ pub struct SiteConfig {
     /// The module may run (when the stored setting says so). `false` keeps it off whatever
     /// the setting (`vesper --no-site-manager`, tests).
     pub available: bool,
-    /// The discovery server's port (IDN: 5959; 0 = any free port).
+    /// The discovery server's port: always IDN's standard 5959 (nothing in the product moves
+    /// it; machines join a site by its server's host alone). 0 (any free port) is for tests
+    /// only ([`SiteConfig::loopback`]), and lets this server join a test site at `IP:port`.
     pub discovery_port: u16,
     /// The Site Manager's HTTPS API port (IDN: 29202; 0 = any free port). IDN Voice takes
     /// the next one.
@@ -138,10 +142,12 @@ pub struct SiteConfig {
     /// A pairing waiting for approval whose client hasn't asked for its answer this long ends
     /// ([`pairing::PAIRING_IDLE`]; a waiting client asks every second or so).
     pub pairing_idle: Duration,
-    /// How long the server opens the approval window for its own IDN Node (2 minutes).
+    /// How long the server opens the approval window for its own IDN Node (2 minutes); on a
+    /// site whose join mode needs a code, how long the join code it gives its Node lasts
+    /// before it takes the code back.
     pub own_node_window: Duration,
-    /// While its Node still isn't in, the server opens that window again at most this often
-    /// (5 minutes).
+    /// While its Node still isn't in, the server opens that window (or gives it a code) again
+    /// at most this often (5 minutes).
     pub own_node_reopen: Duration,
 }
 
@@ -178,7 +184,8 @@ impl SiteConfig {
         }
     }
 
-    /// For tests: any free ports, no mDNS, no window at the start, quick ticks.
+    /// For tests only: any free ports (the discovery port too, which a real site never moves
+    /// from IDN's 5959), no mDNS, no window at the start, quick ticks.
     pub fn loopback() -> Self {
         SiteConfig {
             available: true,
@@ -237,6 +244,9 @@ struct Stored {
     /// Launcher keys (their ids) → the machine each is bound to ([`launchers`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     launcher_keys: BTreeMap<String, String>,
+    /// The site's name ([`naming`]; `None`: never set, the server's name is shown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    site_name: Option<String>,
 }
 
 fn yes() -> bool {
@@ -281,6 +291,7 @@ impl Default for Stored {
             damaged: false,
             relay_decided: BTreeSet::new(),
             launcher_keys: BTreeMap::new(),
+            site_name: None,
         }
     }
 }
@@ -520,6 +531,9 @@ struct State {
     own_window_tries: (u32, String),
     /// Why the server stopped opening the window for its own Node (`IdnNodeStatus`).
     own_node_problem: Option<String>,
+    /// The join code the server gave its own Node on a site whose join mode needs one: its
+    /// id, and when the server takes it back if still unused ([`Site::admit_own_node`]).
+    own_code: Option<(u64, Instant)>,
     recent: VecDeque<SiteEvent>,
     /// Paired clients unlocked with the PIN → their last admin action (or the unlock).
     unlocks: HashMap<String, Instant>,
@@ -666,6 +680,7 @@ impl Site {
                 own_window: None,
                 own_window_tries: (0, String::new()),
                 own_node_problem: None,
+                own_code: None,
                 recent: VecDeque::new(),
                 unlocks: HashMap::new(),
                 pin_tries: HashMap::new(),

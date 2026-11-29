@@ -1,6 +1,6 @@
 [package]
 name = "vesper-mosaic-display"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 license.workspace = true
 description = "Vesper Mosaic Display: the program on a Mosaic display box (receives sources, shows them on the box's screens, managed by the site's server)"
@@ -10,11 +10,12 @@ name = "vesper-mosaic-display"
 path = "src/main.rs"
 
 [dependencies]
+audio = { path = "../audio" }
 displays = { path = "../displays" }
 media = { path = "../media" }
 model = { path = "../model" }
 output = { path = "../output" }
-protocol = { path = "../protocol" }
+protocol = { path = "../protocol", features = ["idn-doctor"] }
 render = { path = "../render" }
 vesper-idn-host = { path = "../vesper-idn-host" }
 idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta26" }
@@ -26,10 +27,11 @@ clap = { version = "4.6.7", features = ["derive", "env"] }
 # served with axum through hyper.
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["service", "tokio"] }
-image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.11.1"
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "signal", "sync", "net", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
 tracing = "0.1.44"
@@ -39,6 +41,11 @@ uuid = { version = "1.28.0", features = ["v4"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 # join / leave run as root become the state folder's owner (setuid, initgroups).
 libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+# The box on Windows (`win`): keeping the PC and its displays awake, the automatic sign-in
+# settings, the console of a `join` run from a command prompt.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

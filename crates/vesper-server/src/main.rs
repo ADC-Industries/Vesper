@@ -5,7 +5,7 @@
 //!        [--png-dir <dir> [--png-every 30]] [--preview <screen>] [--idn-prefix <text>]
 //!        [--no-bindings] [--software] [--software-decode] [--fonts <dir>]...
 //!        [--ui-dir <dir>] [--scripture-dir <dir>] [--audio-device <name>]
-//!        [--no-site-manager] [--site-discovery-port 5959] [--site-api-port 29202]
+//!        [--no-site-manager] [--site-api-port 29202]
 //!        [--codex-channel-port <port>] [--codex-cache-gib 32]
 //! ```
 //!
@@ -115,12 +115,14 @@ struct Args {
     /// machines whose admin keeps a separately installed Node.
     #[arg(long, value_name = "MODE", default_value = "host")]
     idn_node: vesper_idn_host::Hosting,
-    /// The site's discovery server port (IDN: 5959).
-    #[arg(long, value_name = "PORT", default_value_t = vesper_server::site::SiteConfig::default().discovery_port)]
-    site_discovery_port: u16,
     /// The Site Manager's HTTPS API port (IDN: 29202; IDN Voice takes the next one).
     #[arg(long, value_name = "PORT", default_value_t = vesper_server::site::SiteConfig::default().api_port)]
     site_api_port: u16,
+    /// 0.2.0's `--site-discovery-port`, kept so that a server upgraded with it in its
+    /// arguments (`VESPER_ARGS`) still starts: accepted and ignored with a warning (the site's
+    /// discovery server is always on IDN's port 5959). Hidden from `--help`.
+    #[arg(long, value_name = "PORT", hide = true)]
+    site_discovery_port: Option<String>,
     /// Largest media upload into the Codex, GiB.
     #[arg(long, value_name = "GIB", default_value_t = 64)]
     max_upload_gib: u64,
@@ -205,6 +207,17 @@ fn open_log_file(path: &std::path::Path) -> anyhow::Result<std::fs::File> {
     std::fs::File::create(path).with_context(|| format!("opening the log file {}", path.display()))
 }
 
+/// The warning for 0.2.0's `--site-discovery-port`, which no longer moves anything.
+fn ignored_discovery_port(port: &str) -> String {
+    format!(
+        "--site-discovery-port {port} is ignored (it is no longer an option): the site's \
+         discovery server is always on IDN's standard port {}. Remove it from the server's \
+         arguments (VESPER_ARGS); machines that joined this site at another port join it \
+         again by its host alone",
+        protocol::SITE_DISCOVERY_PORT
+    )
+}
+
 fn main() -> anyhow::Result<()> {
     // glibc's malloc for the C libraries (FFmpeg, whisper, drivers): see `heap`. Settings only,
     // no thread: first, so the child processes below (whisper's worker above all) have it too.
@@ -248,6 +261,9 @@ async fn run() -> anyhow::Result<()> {
             .with_writer(std::io::stderr)
             .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
             .init(),
+    }
+    if let Some(port) = &a.site_discovery_port {
+        tracing::warn!("{}", ignored_discovery_port(port));
     }
     if let Some(tuned) = vesper_server::heap::glibc_tuning() {
         tracing::info!("glibc malloc for the C libraries: {tuned}");
@@ -333,7 +349,6 @@ async fn run() -> anyhow::Result<()> {
         ui_dir: ui_dir.clone(),
         ws_ping: std::time::Duration::from_secs(20),
         mosaic_poll: vesper_server::mosaic::DEFAULT_POLL,
-        mosaic_logo_settle: vesper_server::mosaic::LOGO_SETTLE,
         // Machine translation: OPUS-MT from its publisher, the real engine.
         translation: Default::default(),
         // IDN's network checks on this machine (`GET /api/v1/diagnostics/idn`).
@@ -352,7 +367,7 @@ async fn run() -> anyhow::Result<()> {
         scripture_dir,
         site: vesper_server::site::SiteConfig {
             available: !a.no_site_manager,
-            discovery_port: a.site_discovery_port,
+            // Always IDN's standard port (5959): nothing moves the site's discovery server.
             api_port: a.site_api_port,
             announce: !a.no_mdns,
             ..Default::default()
@@ -388,4 +403,30 @@ async fn run() -> anyhow::Result<()> {
         tracing::warn!("the hosted IDN Node didn't stop cleanly: {e}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// R11 B6-1: 0.2.0's `--site-discovery-port` still parses (an upgraded server whose
+    /// `VESPER_ARGS` has it starts) and is ignored, hidden from `--help`.
+    #[test]
+    fn the_old_discovery_port_flag_is_accepted_ignored_and_hidden() {
+        let a = Args::try_parse_from([
+            "vesper",
+            "--data",
+            "/var/lib/vesper",
+            "--site-discovery-port",
+            "5960",
+        ])
+        .expect("the 0.2.0 flag is still accepted");
+        assert_eq!(a.site_discovery_port.as_deref(), Some("5960"));
+        let help = Args::command().render_long_help().to_string();
+        assert!(!help.contains("site-discovery-port"), "{help}");
+        assert!(help.contains("site-api-port"), "{help}");
+        let w = ignored_discovery_port("5960");
+        assert!(w.contains("5960") && w.contains("5959"), "{w}");
+    }
 }

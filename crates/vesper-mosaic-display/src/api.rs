@@ -2,20 +2,26 @@
 //! certificate, every call with a site token for `app:vesper-mosaic-display` pinned to this
 //! box ([`Tokens`]); plain HTTP on loopback for the Launcher's health check, read-only.
 //!
-//! This version answers `GET box`, `GET state`, `GET thumbnail`, `POST feed` and
-//! `POST settings`, and on loopback alone `POST join` / `GET join` (the site's join code for
-//! the Node the service hosts, [`local_only`]); identify, test patterns, power, media and diagnostics are later
-//! versions' (501 with a sentence; not in `capabilities`).
+//! This version answers `GET box`, `GET state`, `GET thumbnail`, `GET diagnostics`,
+//! `GET sound/devices`, `POST feed`, `POST settings`, `POST identify`, `POST test_pattern`,
+//! `POST power` ([`crate::power`]), `GET media`, `PUT` / `DELETE media/{name}`, the screens'
+//! fallback slideshows (`GET`/`POST slideshow`, `PUT slideshow/stills/{sha256}`: [`crate::slideshow`]),
+//! and on loopback alone `POST join` / `GET join` (the site's join code for the Node the service
+//! hosts, [`local_only`]). The loopback port reads (`GET media`, `GET slideshow` too) but
+//! changes nothing else.
 
 use crate::screens::not_yet;
 use axum::Router;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
-use protocol::mosaic_box::{BoxFeed, BoxInfo, BoxSettings, BoxState, ThumbnailQuery};
+use protocol::mosaic_box::{
+    BoxFeed, BoxIdentify, BoxInfo, BoxMediaList, BoxPower, BoxSettings, BoxSlideshow,
+    BoxSlideshows, BoxState, BoxTestPattern, ThumbnailQuery,
+};
 use protocol::{ApiError, ErrorCode};
 use std::sync::Arc;
 
@@ -36,6 +42,52 @@ pub trait Backend: Send + Sync + 'static {
     fn set_settings(&self, s: &BoxSettings) -> Result<(), ApiError>;
     /// `GET thumbnail`: a JPEG.
     fn thumbnail(&self, screen: u32, width: u32) -> Result<Vec<u8>, ApiError>;
+    /// `POST identify`: the identify label over the screen's picture for a while.
+    fn identify(&self, _i: &BoxIdentify) -> Result<(), ApiError> {
+        Err(not_yet("identify"))
+    }
+    /// `POST test_pattern`: a test pattern up or down.
+    fn test_pattern(&self, _t: &BoxTestPattern) -> Result<(), ApiError> {
+        Err(not_yet("test patterns"))
+    }
+    /// `GET media`.
+    fn media(&self) -> Result<BoxMediaList, ApiError> {
+        Err(not_yet("media on the box"))
+    }
+    /// `PUT media/{name}` (blocking: written to disk).
+    fn put_media(&self, _name: &str, _bytes: &[u8]) -> Result<(), ApiError> {
+        Err(not_yet("media on the box"))
+    }
+    /// `DELETE media/{name}`.
+    fn delete_media(&self, _name: &str) -> Result<(), ApiError> {
+        Err(not_yet("media on the box"))
+    }
+    /// `GET diagnostics` (loopback, and the network with a site token): the box's section
+    /// and IDN's network checks ([`crate::diag`]).
+    fn diagnostics(&self) -> Result<protocol::DiagReport, ApiError> {
+        Err(not_yet("diagnostics"))
+    }
+    /// `GET sound/devices` (loopback, and the network with a site token; blocking: the
+    /// system lists its cards): the box's sound cards for a screen's sound.
+    fn sound_devices(&self) -> Result<protocol::MosaicSoundDevices, ApiError> {
+        Err(not_yet("sound on the box"))
+    }
+    /// `POST power` (blocking: HDMI-CEC waits for the TV).
+    fn power(&self, _p: &BoxPower) -> Result<(), ApiError> {
+        Err(not_yet("display power"))
+    }
+    /// `GET slideshow`: the screens' fallback slideshows and the stills the box has.
+    fn slideshows(&self) -> Result<BoxSlideshows, ApiError> {
+        Err(not_yet("fallback slideshows"))
+    }
+    /// `PUT slideshow/stills/{sha256}`: a slideshow still (a PNG).
+    fn put_still(&self, _sha256: &str, _png: &[u8]) -> Result<(), ApiError> {
+        Err(not_yet("fallback slideshows"))
+    }
+    /// `POST slideshow`: a screen's fallback slideshow (no items: none).
+    fn set_slideshow(&self, _show: &BoxSlideshow) -> Result<(), ApiError> {
+        Err(not_yet("fallback slideshows"))
+    }
     /// `POST join` (loopback): hands the code to the site (blocking: a site search may take
     /// a few seconds). The membership just after.
     fn join(&self, _req: &JoinRequest) -> Result<JoinState, ApiError> {
@@ -48,7 +100,8 @@ pub trait Backend: Send + Sync + 'static {
 }
 
 /// `POST join`'s body (loopback only): the site's join code for this machine, and the
-/// site's address (`HOST[:PORT]`; none: the box's, else the one site found). Never logged.
+/// site's server (its host alone, as `--site`; none: the box's, else the one site found).
+/// Never logged.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JoinRequest {
@@ -229,6 +282,17 @@ async fn post_settings(
     Ok(axum::Json(b.state()))
 }
 
+async fn post_power(
+    State(b): State<Shared>,
+    body: Result<axum::Json<BoxPower>, JsonRejection>,
+) -> Result<axum::Json<BoxState>, Failure> {
+    let axum::Json(p) = body.map_err(bad_body)?;
+    let st = tokio::task::spawn_blocking(move || b.power(&p).map(|()| b.state()))
+        .await
+        .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
+    Ok(axum::Json(st))
+}
+
 async fn get_thumbnail(
     State(b): State<Shared>,
     q: Result<Query<ThumbnailQuery>, QueryRejection>,
@@ -251,6 +315,102 @@ async fn get_thumbnail(
         .into_response())
 }
 
+async fn post_identify(
+    State(b): State<Shared>,
+    body: Result<axum::Json<BoxIdentify>, JsonRejection>,
+) -> Result<axum::Json<BoxState>, Failure> {
+    let axum::Json(i) = body.map_err(bad_body)?;
+    b.identify(&i)?;
+    Ok(axum::Json(b.state()))
+}
+
+async fn post_test_pattern(
+    State(b): State<Shared>,
+    body: Result<axum::Json<BoxTestPattern>, JsonRejection>,
+) -> Result<axum::Json<BoxState>, Failure> {
+    let axum::Json(t) = body.map_err(bad_body)?;
+    b.test_pattern(&t)?;
+    Ok(axum::Json(b.state()))
+}
+
+async fn get_media(State(b): State<Shared>) -> Result<axum::Json<BoxMediaList>, Failure> {
+    let list = tokio::task::spawn_blocking(move || b.media())
+        .await
+        .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
+    Ok(axum::Json(list))
+}
+
+async fn put_media(
+    State(b): State<Shared>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<StatusCode, Failure> {
+    tokio::task::spawn_blocking(move || b.put_media(&name, &body))
+        .await
+        .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_media(
+    State(b): State<Shared>,
+    Path(name): Path<String>,
+) -> Result<StatusCode, Failure> {
+    tokio::task::spawn_blocking(move || b.delete_media(&name))
+        .await
+        .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_diagnostics(
+    State(b): State<Shared>,
+) -> Result<axum::Json<protocol::DiagReport>, Failure> {
+    let r = tokio::task::spawn_blocking(move || b.diagnostics())
+        .await
+        .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
+    Ok(axum::Json(r))
+}
+
+async fn get_sound_devices(
+    State(b): State<Shared>,
+) -> Result<axum::Json<protocol::MosaicSoundDevices>, Failure> {
+    let r = tokio::task::spawn_blocking(move || b.sound_devices())
+        .await
+        .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
+    Ok(axum::Json(r))
+}
+
+async fn get_slideshow(State(b): State<Shared>) -> Result<axum::Json<BoxSlideshows>, Failure> {
+    let r = tokio::task::spawn_blocking(move || b.slideshows())
+        .await
+        .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
+    Ok(axum::Json(r))
+}
+
+async fn post_slideshow(
+    State(b): State<Shared>,
+    body: Result<axum::Json<BoxSlideshow>, JsonRejection>,
+) -> Result<axum::Json<BoxSlideshows>, Failure> {
+    let axum::Json(show) = body.map_err(bad_body)?;
+    let r = tokio::task::spawn_blocking(move || {
+        b.set_slideshow(&show)?;
+        b.slideshows()
+    })
+    .await
+    .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
+    Ok(axum::Json(r))
+}
+
+async fn put_still(
+    State(b): State<Shared>,
+    Path(sha): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<StatusCode, Failure> {
+    tokio::task::spawn_blocking(move || b.put_still(&sha, &body))
+        .await
+        .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn post_join(
     State(b): State<Shared>,
     body: Result<axum::Json<JoinRequest>, JsonRejection>,
@@ -264,10 +424,6 @@ async fn post_join(
 
 async fn get_join(State(b): State<Shared>) -> Result<axum::Json<JoinState>, Failure> {
     Ok(axum::Json(b.join_state()?))
-}
-
-async fn later(what: &'static str) -> Failure {
-    Failure(not_yet(what))
 }
 
 async fn read_only() -> Failure {
@@ -289,24 +445,34 @@ fn reads() -> Router<Shared> {
         .route("/api/v1/box", get(get_box))
         .route("/api/v1/state", get(get_state))
         .route("/api/v1/thumbnail", get(get_thumbnail))
-}
-
-fn later_routes(r: Router<Shared>) -> Router<Shared> {
-    r.route("/api/v1/identify", any(|| later("identify")))
-        .route("/api/v1/test_pattern", any(|| later("test patterns")))
-        .route("/api/v1/power", any(|| later("display power")))
-        .route("/api/v1/media", any(|| later("media on the box")))
-        .route("/api/v1/media/{name}", any(|| later("media on the box")))
-        .route("/api/v1/diagnostics", any(|| later("diagnostics")))
+        .route("/api/v1/media", get(get_media))
+        .route("/api/v1/diagnostics", get(get_diagnostics))
+        .route("/api/v1/sound/devices", get(get_sound_devices))
+        .route("/api/v1/slideshow", get(get_slideshow))
 }
 
 /// The network API: every call needs a token `tokens` takes.
 pub fn network_router(backend: Shared, tokens: Arc<dyn Tokens>) -> Router {
     let r = reads()
         .route("/api/v1/feed", post(post_feed))
-        .route("/api/v1/settings", post(post_settings));
-    later_routes(r)
-        .fallback(not_found)
+        .route("/api/v1/settings", post(post_settings))
+        .route("/api/v1/identify", post(post_identify))
+        .route("/api/v1/test_pattern", post(post_test_pattern))
+        .route("/api/v1/power", post(post_power))
+        .route(
+            "/api/v1/media/{name}",
+            axum::routing::put(put_media).delete(delete_media).layer(
+                axum::extract::DefaultBodyLimit::max(crate::media_store::MAX_FILE + 1024),
+            ),
+        )
+        .route("/api/v1/slideshow", post(post_slideshow))
+        .route(
+            "/api/v1/slideshow/stills/{sha256}",
+            axum::routing::put(put_still).layer(axum::extract::DefaultBodyLimit::max(
+                protocol::mosaic_box::MAX_STILL_BYTES + 1024,
+            )),
+        );
+    r.fallback(not_found)
         .layer(middleware::from_fn_with_state(tokens, require_token))
         .with_state(backend)
 }
@@ -321,8 +487,14 @@ pub fn loopback_router(backend: Shared, secret: Arc<str>) -> Router {
     let r = reads()
         .route("/api/v1/feed", any(read_only))
         .route("/api/v1/settings", any(read_only))
+        .route("/api/v1/identify", any(read_only))
+        .route("/api/v1/test_pattern", any(read_only))
+        .route("/api/v1/power", any(read_only))
+        .route("/api/v1/media/{name}", any(read_only))
+        .route("/api/v1/slideshow", post(read_only))
+        .route("/api/v1/slideshow/stills/{sha256}", any(read_only))
         .merge(join);
-    later_routes(r).fallback(not_found).with_state(backend)
+    r.fallback(not_found).with_state(backend)
 }
 
 /// The bearer token of a request.

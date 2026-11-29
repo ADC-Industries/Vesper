@@ -1,11 +1,11 @@
 // Site ▸ Displays' stub routes (see server.mjs's header for the interface): Vesper Mosaic on the
-// synthetic site of routes/site.mjs. "Lobby Display" (fp-lobby) is a display box with three
-// screens (two follow the "Lobby" channel, one shows a camera), "Side Screen Node" (fp-side) is
-// offline with its last-known screen, and "Chapel Box" (fp-chapel, a Vesper box) has its Node's
-// display service on too: a conflict. "Stage Wall Node" (fp-stagewall) drives four screens
-// that make the 2 × 2 "Stage wall" following the "Main" channel, in step. "Foyer Display"
-// (fp-foyer) runs Vesper Mosaic Display (a display mode per screen). Two channels. Names and
-// sources are made up.
+// synthetic site of routes/site.mjs, every box running Vesper Mosaic Display. "Lobby Display"
+// (fp-lobby) is a display box with three screens (two follow the "Lobby" channel, one shows a
+// camera), "Side Screen Node" (fp-side) is offline with its last-known screen. "Stage Wall Node"
+// (fp-stagewall) drives four screens that make the 2 × 2 "Stage wall" following the "Main"
+// channel, in step. "Foyer Display" (fp-foyer) is an older box (no logo kept, a note; display
+// power with a weekly schedule and an HDMI-CEC device for its screen, D10; a screen's sound,
+// S1). Two channels. Names and sources are made up.
 //
 // Stub control (not part of the API): `POST /api/v1/__stub/mosaic {"reset": true}`;
 // `{"boxGone": "fp-stagewall"}` takes a display box out of the list (removed from the site): its
@@ -20,8 +20,8 @@ function initial() {
     managed: true,
     logo: { hash: "5e1f0a2b", width: 1200, height: 400 },
     machines: [
-      { machine: "fp-hall", name: "Hall Mini PC", health: "online", headlessOk: true },
-      { machine: "fp-office", name: "Office PC", health: "online", headlessOk: false },
+      { machine: "fp-hall", name: "Hall Mini PC", health: "online" },
+      { machine: "fp-office", name: "Office PC", health: "online" },
     ],
     channels: [
       { id: "ch-lobby", name: "Lobby", source: "STREAM-PC (Program)", screens: 2, router: "SITE-SERVER (Channel Lobby)" },
@@ -45,30 +45,14 @@ function initial() {
     ],
     boxes: [
       {
-        machine: "fp-chapel",
-        name: "Chapel Box",
-        health: "online",
-        service: "running",
-        added: false,
-        vesper: true,
-        conflict: "This machine runs a Vesper server and its IDN Node's display service: two programs would drive the same screens. Switch the display service off there (its screens are Vesper's outputs).",
-        reachable: false,
-        screens: [],
-      },
-      {
         machine: "fp-lobby",
         name: "Lobby Display",
         health: "needsAttention",
-        service: "running",
         address: "192.0.2.61",
         addressFrom: "site",
-        serviceMode: "headless",
-        serviceModeReported: true,
-        headlessOk: true,
-        updateManagedBy: "Vesper",
+        version: "0.2.0",
+        launcherMachine: "machine-lobby",
         logoState: "onBox",
-        added: false,
-        vesper: false,
         reachable: true,
         screens: [
           scr(1, "HDMI-1", { kind: "channel", channel: "ch-lobby" }, "STREAM-PC (Program)", "showing"),
@@ -80,20 +64,18 @@ function initial() {
         machine: "fp-stagewall",
         name: "Stage Wall Node",
         health: "online",
-        service: "running",
         address: "192.0.2.63",
         addressFrom: "site",
-        headlessOk: true,
-        logoState: "sending",
-        added: false,
-        vesper: false,
+        version: "0.2.0",
+        launcherMachine: "machine-stagewall",
+        logoState: "onBox",
         reachable: true,
         screens: ["HDMI-1", "HDMI-2", "HDMI-3", "HDMI-4"].map((name, i) => {
           const tile = { rows: 2, columns: 2, row: Math.floor(i / 2), column: i % 2, bezelMm: [3.5, 3.5], screenMm: [1209, 680], group: "wall:Stage wall" };
           return scr(i + 1, name, { kind: "channel", channel: "ch-main" }, "BOOTH-PC (Cam 1 Wide)", "showing", {
             settings: { ...settings(), tile },
             wall: "wall-stage",
-            sync: { group: "wall:Stage wall", mode: "sync/1", delayMs: 40 + (i % 2) * 2, late: 0, lateRecently: 0 },
+            sync: { group: "wall:Stage wall", mode: "auto", delayMs: 40 + (i % 2) * 2, late: i === 3 ? 2 : 0, lateRecently: 0 },
           });
         }),
       },
@@ -101,46 +83,120 @@ function initial() {
         machine: "fp-side",
         name: "Side Screen Node",
         health: "offline",
-        service: "running",
         address: "192.0.2.62",
         addressFrom: "admin",
-        added: false,
-        vesper: false,
+        version: "0.2.0",
+        launcherMachine: "machine-side",
         reachable: false,
         problem: "offline in the site",
         screens: [scr(1, "", { kind: "source", source: "BOOTH-PC (Cam 1 Wide)" }, "", "offline", { problem: "offline in the site", width: undefined, height: undefined })],
       },
       {
-        // A Vesper Mosaic Display box (D3): found through its Launcher, a display mode per screen.
+        // An older box (D3): found through its Launcher, a display mode per screen.
         machine: "fp-foyer",
         name: "Foyer Display",
         health: "online",
-        service: "",
         address: "192.0.2.65",
         addressFrom: "site",
-        kind: "vesperMosaicDisplay",
         version: "0.1.0",
         launcherMachine: "machine-foyer",
-        // A 0.2.0 box keeps no media: not sent the logo (a note, R9 X2-2).
+        // S1: it plays a screen's sound (its cards: GET …/sound/devices).
+        capabilities: ["audio"],
+        // A 0.1.0 box keeps no media: not sent the logo (a note, R9 X2-2).
         logoState: "notKept",
         // Its service still runs with an ID of its own (R10 X1-1): driven by its fingerprint.
         note: "Its Launcher reports it as machine machine-foyer, but the box says it is machine 0b6c1e52-example: it is driven as this box alone, and its screens won't follow it if it joins the site again. Restart its service (vesper-mosaic-display) so it takes its Launcher's machine ID.",
-        added: false,
-        vesper: false,
         reachable: true,
         screens: [
           scr(1, "Example Monitor", { kind: "channel", channel: "ch-lobby" }, "STREAM-PC (Program)", "showing", {
             connected: true,
             modes: [MODE_1080, { width: 1920, height: 1080, refreshMhz: 50000 }, { width: 1280, height: 720, refreshMhz: 60000 }],
             currentMode: MODE_1080,
+            power: { on: true, state: "on", cecPresent: true },
+            // D9: its channel shows the "Lobby" signage channel: the playlist as stills on the box.
+            slideshow: { on: true, mark: true, channel: "Lobby", supported: true, images: 4, bytes: 3565158, pushedAt: 1795000000 },
+          }),
+          // D6: its source went: the logo after the hold (status `fallback`, drawn on the box).
+          scr(2, "Side Monitor", { kind: "source", source: "CAM-2 (Pulpit)" }, "CAM-2 (Pulpit)", "fallback", {
+            connector: "HDMI-A-2",
+            connected: true,
+            problem: "no picture from CAM-2 (Pulpit) for a while",
+            modes: [MODE_1080],
+            currentMode: MODE_1080,
           }),
         ],
+        power: { supported: true, on: true, schedule: POWER_WEEK, next: { at: "2026-11-29T22:00:00-05:00", on: false } },
       },
     ],
   };
 }
 
+// Display power (D10): weekdays 07:30–22:00, Sunday 06:00–13:00.
+const POWER_WEEK = [
+  { days: [0, 1, 2, 3, 4, 5], minute: 450, on: true },
+  { days: [0, 1, 2, 3, 4, 5], minute: 1320, on: false },
+  { days: [6], minute: 360, on: true },
+  { days: [6], minute: 780, on: false },
+];
+
 const MODE_1080 = { width: 1920, height: 1080, refreshMhz: 60000 };
+
+// A Vesper box's sound cards (S1, `GET /mosaic/boxes/{machine}/sound/devices`): a graphics
+// card's two HDMI outputs (one name, told apart) and an analog out. Made up.
+const SOUND_CARDS = [
+  { id: "hw:CARD=HDMI,DEV=3", name: "Example HDMI (device 3)", channels: 8, default: true },
+  { id: "hw:CARD=HDMI,DEV=7", name: "Example HDMI (device 7)", channels: 8 },
+  { id: "hw:CARD=Generic,DEV=0", name: "Example Analog", channels: 2 },
+];
+
+// A Vesper box's diagnostics (D8, `GET /mosaic/boxes/{machine}/diagnostics`): the box's section
+// with a screen worth checking and the logo not reported, then IDN's network checks on the box
+// (pending on the first ask, done on the next). Synthetic.
+function boxDiagnostics(box, withIdn) {
+  const screens = box.screens.map((s) =>
+    s.status === "showing"
+      ? { id: `screen.${s.number}`, mark: "ok", text: `Screen ${s.number} (${s.name}): receiving ${s.showing}, ${s.currentMode?.width ?? 1920}×${s.currentMode?.height ?? 1080} at 60 Hz, 60 fps.` }
+      : { id: `screen.${s.number}`, mark: "warn", text: `Screen ${s.number} (${s.name}): connecting to ${s.showing || "its feed"}.`, hint: "Check the source is on and seen on the network (Network (IDN) ▸ Sources below)." },
+  );
+  const checks = [
+    { id: "box.contact", mark: "warn", text: "The site's server last called 3 min ago.", hint: "Check the site's server runs and reaches the box (its address in Site ▸ Displays, a firewall on port 5557)." },
+    { id: "box.enrolled", mark: "ok", text: "In the site (fingerprint fp-foyer…)." },
+    { id: "box.lan-cert", mark: "ok", text: "Site LAN certificate valid for 87 more days." },
+    { id: "box.displays", mark: "ok", text: "Screens driven by KMS (no desktop)." },
+    ...screens,
+    { id: "box.logo", mark: "skipped", text: "The site's logo: not reported by this version." },
+  ];
+  const warnings = checks.filter((c) => c.mark === "warn").length;
+  const r = {
+    product: "vesper-mosaic-display",
+    version: box.version ?? "0.2.0",
+    atUnixMs: Date.now(),
+    mark: warnings ? "warn" : "ok",
+    headline: warnings === 1 ? "No problems; one thing is worth checking." : `No problems; ${warnings} things are worth checking.`,
+    problems: 0,
+    warnings,
+    sections: [{ id: "displayBox", title: "Display box", mark: warnings ? "warn" : "ok", checks: [...checks.filter((c) => c.mark === "warn"), ...checks.filter((c) => c.mark !== "warn")] }],
+  };
+  if (!withIdn) return { ...r, idnPending: true };
+  const chk = (id, title, status, explanation, fix) => ({ id, title, status, explanation, ...(fix ? { fix } : {}) });
+  r.idn = {
+    ran: true,
+    startedUnixMs: Date.now() - 4300,
+    durationMs: 4300,
+    level: "warning",
+    headline: "No problems; one thing is worth checking (below).",
+    problems: 0,
+    warnings: 1,
+    groups: [
+      { id: "shared_network", title: "Shared network", about: "Whether other devices on this network (phones, TVs, smart speakers) could disturb video: many of them can flood it with announcements.", status: "warning", checks: [chk("shared_network.devices", "Other devices", "warning", "14 other devices announce themselves on this network (phones, a smart TV).", "Put the AV equipment on a network of its own (a VLAN) if video stutters.")] },
+      { id: "network", title: "Network", about: "Whether this machine has a working network connection IDN can use (a wired one is best) and a route for multicast.", status: "ok", checks: [chk("network.interface", "Network connection", "ok", "Wired, 1 Gbit/s (192.0.2.65).")] },
+      { id: "node", title: "IDN Node", about: "Whether this machine's IDN Node (the service that joins it to the site) runs, and the Discovery Server it uses.", status: "ok", checks: [chk("node.running", "IDN Node", "ok", "Runs inside Vesper Mosaic Display.")] },
+      { id: "discovery", title: "Sources", about: "Which cameras, screens and senders this machine can see on the network.", status: "ok", checks: [chk("discovery.sources", "Sources found", "ok", "3 sources: STREAM-PC (Program), BOOTH-PC (Cam 1 Wide), SITE-SERVER (Channel Lobby).")] },
+    ],
+    facts: {},
+  };
+  return r;
+}
 
 function thumb(source, w) {
   const hue = HUE[source] ?? 200;
@@ -156,6 +212,8 @@ function thumb(source, w) {
 
 export default function mosaicRoutes({ json, svg, apiError, push }) {
   let st = initial();
+  // How often each box's diagnostics were asked for (IDN's checks are pending the first time).
+  let diagAsked = {};
   const readBody = (req, fn) => {
     let b = "";
     req.on("data", (c) => (b += c));
@@ -194,7 +252,7 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
       if (x.b.reachable) {
         x.s.showing = source;
         x.s.status = source ? "showing" : "idle";
-        x.s.sync = source ? { group, mode: "sync/1", delayMs: 38, late: 0, lateRecently: 0 } : undefined;
+        x.s.sync = source ? { group, mode: "auto", delayMs: 38, late: 0, lateRecently: 0 } : undefined;
       } else worst = "offline";
       if (x.s.status !== "showing" && worst === "showing") worst = x.s.status;
     }
@@ -218,13 +276,16 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
     if (other) return [409, "conflict", `a screen is in the wall "${other.name}" already`];
     return null;
   };
-  const findScreen = (machine, n) => st.boxes.find((b) => b.machine === machine && !b.vesper)?.screens.find((s) => s.number === Number(n));
+  const findScreen = (machine, n) => st.boxes.find((b) => b.machine === machine)?.screens.find((s) => s.number === Number(n));
 
   return (req, res, { path, parts, query }) => {
     const m = req.method;
     if (path === "/__stub/mosaic" && m === "POST") {
       readBody(req, (b) => {
-        if (b.reset) st = initial();
+        if (b.reset) {
+          st = initial();
+          diagAsked = {};
+        }
         if (b.boxGone) {
           st.boxes = st.boxes.filter((x) => x.machine !== b.boxGone);
           for (const w of st.walls) if (w.cells.some((c) => c.machine === b.boxGone)) Object.assign(w, { status: "offline", synced: false, delayMs: undefined, problem: "A screen's display box isn't in the site now" });
@@ -250,24 +311,7 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
       req.on("data", () => {});
       req.on("end", () => {
         st.logo = { hash: `h${Date.now()}`, width: 800, height: 400 };
-        for (const b of st.boxes) if (b.reachable && !b.vesper && b.logoState !== "notKept") b.logoState = "sending";
-        changed();
-        json(res, 200, st);
-      });
-      return true;
-    }
-    if (parts[1] === "boxes" && parts[3] === "service" && m === "PUT") {
-      readBody(req, (b) => {
-        const bx = st.boxes.find((x) => x.machine === parts[2]);
-        const mc = st.machines.find((x) => x.machine === parts[2]);
-        if (bx) {
-          bx.serviceMode = b.mode;
-          bx.serviceModeReported = false;
-        }
-        else if (mc) {
-          st.machines = st.machines.filter((x) => x !== mc);
-          st.boxes.push({ machine: mc.machine, name: mc.name, health: mc.health, service: "starting", serviceMode: b.mode, headlessOk: mc.headlessOk, added: true, vesper: false, reachable: false, problem: "Not read yet", screens: [] });
-        }
+        for (const b of st.boxes) if (b.reachable && b.logoState !== "notKept") b.logoState = "onBox";
         changed();
         json(res, 200, st);
       });
@@ -356,6 +400,47 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
       });
       return true;
     }
+    if (parts[1] === "boxes" && parts[3] === "diagnostics" && m === "GET") {
+      const bx = st.boxes.find((x) => x.machine === parts[2]);
+      if (!bx) return apiError(res, 404, "notFound", "no such display box"), true;
+      diagAsked[bx.machine] = (diagAsked[bx.machine] ?? 0) + 1;
+      return json(res, 200, boxDiagnostics(bx, diagAsked[bx.machine] > 1)), true;
+    }
+    if (parts[1] === "boxes" && parts[3] === "sound" && parts[4] === "devices" && m === "GET") {
+      const bx = st.boxes.find((x) => x.machine === parts[2]);
+      if (!bx) return apiError(res, 404, "notFound", "no such display box"), true;
+      if (!bx.capabilities?.includes("audio")) return apiError(res, 409, "conflict", "update this box: its version doesn't play a screen's sound"), true;
+      return json(res, 200, { devices: SOUND_CARDS }), true;
+    }
+    if (path === "/mosaic/power-schedule" && m === "PUT") {
+      readBody(req, (b) => {
+        for (const bx of st.boxes) {
+          if (!b.machines.includes(bx.machine) || !bx.power) continue;
+          bx.power = { supported: true, on: true, schedule: b.events, ...(b.events.length ? { next: { at: "2026-11-30T07:30:00-05:00", on: true } } : {}) };
+          for (const s of bx.screens) if (s.power) Object.assign(s.power, { on: true, state: "on", manual: false });
+        }
+        changed();
+        json(res, 200, st);
+      });
+      return true;
+    }
+    if (parts[1] === "boxes" && (parts[3] === "power" || parts[5] === "power") && m === "POST") {
+      const bx = st.boxes.find((x) => x.machine === parts[2]);
+      if (!bx) return apiError(res, 404, "notFound", "no such display box"), true;
+      if (!bx.power) return apiError(res, 409, "conflict", "displays are switched off and on by Vesper Mosaic Display boxes"), true;
+      readBody(req, (b) => {
+        const one = parts[5] === "power" ? Number(parts[4]) : null;
+        for (const s of bx.screens) {
+          if (!s.power || (one !== null && s.number !== one)) continue;
+          if (b.on !== undefined) Object.assign(s.power, { on: b.on, state: b.on ? "on" : "standby", manual: one !== null });
+          if (b.cec !== undefined) s.power.cec = b.cec;
+        }
+        if (one === null && b.on !== undefined) Object.assign(bx.power, { on: b.on, manual: true, manualUntil: bx.power.next?.at });
+        changed();
+        json(res, 200, st);
+      });
+      return true;
+    }
     if (parts[1] === "boxes" && parts[3] === "screens") {
       const s = findScreen(parts[2], parts[4]);
       if (!s) return apiError(res, 404, "notFound", "no such display box or screen"), true;
@@ -378,16 +463,33 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
           delete s.problem;
         } else if (what === "settings") s.settings = { ...settings(), ...b };
         else if (what === "mode") {
-          if (box.kind !== "vesperMosaicDisplay") return apiError(res, 409, "conflict", "display modes are set on Vesper Mosaic Display boxes");
           if (b.mode) s.mode = b.mode;
           else delete s.mode;
           s.currentMode = b.mode ?? s.modes?.[0];
           if (s.currentMode) [s.width, s.height] = [s.currentMode.width, s.currentMode.height];
         }
         else if (what === "test-pattern") s.testPattern = !!b.on;
+        else if (what === "slideshow") {
+          if (!s.slideshow) return apiError(res, 409, "conflict", "fallback slideshows are kept by Vesper Mosaic Display boxes");
+          // O1: `mark` absent keeps the "offline" mark as it was.
+          const mark = typeof b.mark === "boolean" ? b.mark : s.slideshow.mark;
+          s.slideshow = b.on
+            ? { on: true, mark, channel: "Lobby", supported: true, images: 4, bytes: 3565158, pushedAt: 1795000000 }
+            : { on: false, mark, channel: "Lobby", supported: true, images: 0, bytes: 0 };
+        }
         changed();
         if (what === "identify" || what === "test-pattern") res.writeHead(204).end();
         else json(res, 200, st);
+      });
+      return true;
+    }
+    if (parts[1] === "boxes" && parts[2] && (parts[3] === "identify" || parts[3] === "test-pattern") && m === "POST") {
+      const bx = st.boxes.find((x) => x.machine === parts[2]);
+      if (!bx) return apiError(res, 404, "notFound", "no such display box"), true;
+      readBody(req, (b) => {
+        if (parts[3] === "test-pattern") for (const s of bx.screens) s.testPattern = !!b.on;
+        changed();
+        res.writeHead(204).end();
       });
       return true;
     }

@@ -8,10 +8,10 @@
 //!   maintainers advised), so that machine is never offered as a display box; on the site's
 //!   server its routers carry Mosaic's channels ([`Nodes::source_name`]; the Node's
 //!   `routers.list` setting, which the Node runs in its own process, so in the server's when
-//!   hosted) and it pushes the site's logo to the boxes with `media_send` ([`Nodes::send_media`],
-//!   `replace="true"` since IDN Beta14) and follows the transfer to `sent` ([`Nodes::transfer`]).
-//! - **Other machines' Node settings** ([`Nodes::apply`]) through the Site Manager this server
-//!   hosts (`SiteCommand::Apply`, run as the server: routers, a box's display service).
+//!   hosted).
+//! - **Node settings and reports by fingerprint** ([`Nodes::apply`], [`Nodes::report`]) through
+//!   the Site Manager this server hosts (`SiteCommand::Apply`, run as the server): the
+//!   channels' routers on this server's own Node.
 //!
 //! Blocking: call from `spawn_blocking` or a thread of its own.
 
@@ -20,7 +20,7 @@ use crate::site::Site;
 use idn_open_protocol::node::Node;
 use idn_open_protocol::xml::Element;
 use serde_json::{Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use vesper_idn_host::{Hosting, MachineNode, Mode};
@@ -42,22 +42,6 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     /// Machine `machine`'s IDN Node's latest report through the Site Manager (`None`: offline,
     /// not a Node, or not reported yet).
     fn report(&self, site: &Site, machine: &str) -> Option<Element>;
-    /// This machine's Node's media folder.
-    fn media_dir(&self) -> Result<PathBuf, String>;
-    /// Sends `file` (in this machine's media folder) to machine `to`'s Node, which keeps it at
-    /// the top of its own media folder (`media_send`). `Ok` means the box accepted the offer
-    /// (`offered`), not that the file arrived. `replace` (IDN Beta14, `replace="true"`): the
-    /// box replaces a finished file of the name once the new one is whole and checked; without
-    /// it a name the box has already gets "name (2)" there. A box's Node from before Beta14
-    /// refuses a `replace` offer. `Ok(Some(offer))`: this machine's Node named the offer (Beta14
-    /// and later), whose state [`Nodes::transfer`] follows; `Ok(None)`: an older Node here (it
-    /// sent the file without `replace`).
-    fn send_media(&self, file: &Path, to: &str, replace: bool) -> Result<Option<String>, String>;
-    /// How a file this machine's Node offered (`offer`, from [`Nodes::send_media`]) is going
-    /// (`None`: not known: no Node, or no longer listed). A box from before Beta14 lets the
-    /// stream go early, so its sender may say `failed` though the file arrived: trust a
-    /// `failed` only from a box that took a `replace` offer (Beta14 and later).
-    fn transfer(&self, offer: &str, to: &str) -> Option<Transfer>;
     /// The connection to this machine's Node, for IDN's doctor to ask instead of opening its
     /// own (`doctor::Options::node`; `None`: no Node here, or not reached).
     fn doctor_node(&self) -> Option<Arc<Node>> {
@@ -68,6 +52,14 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     fn hosting_failed(&self) -> Option<String> {
         None
     }
+    /// Hands the join code `code`, which the site's server issued for it, to this machine's
+    /// own Node, the one this server hosts, so it joins this server's site (`site`), on a site
+    /// whose join mode needs a code ([`Site::admit_own_node`]). Refused (with why) when the
+    /// Node isn't hosted here, or is set to another site.
+    fn join_own_site(&self, site: &Site, code: &str) -> Result<(), String> {
+        let _ = (site, code);
+        Err("this server doesn't host the machine's IDN Node".into())
+    }
     /// The machine's IDN Node as this server has it (`SiteStatus.idnNode`; doesn't connect).
     fn status(&self) -> protocol::IdnNodeStatus {
         protocol::IdnNodeStatus {
@@ -77,24 +69,44 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     }
 }
 
-/// A file this machine's Node offered, as its Node's `media` list says (`<transfer … done
-/// state/>`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Transfer {
-    /// `offered`, `sent` (the box fetched all of it), `refused` or `failed: …`.
-    pub state: String,
-    /// The bytes the box has fetched so far (it moves while the box fetches).
-    pub done: u64,
-}
-
-impl Transfer {
-    /// In state `state`, `done` bytes fetched.
-    pub fn new(state: impl Into<String>, done: u64) -> Self {
-        Transfer {
-            state: state.into(),
-            done,
-        }
+/// Where this machine's hosted Node should look for this server's own site before it joins
+/// with a code ([`Nodes::join_own_site`]): `Ok(None)` when its site address already is this
+/// site's (`server`: the Node's, `HOST[:PORT]`); with none set, `Ok(Some(address))`: this
+/// site as site search found it (its CA `ca`), else this machine at the site's discovery
+/// port. A Node set to another site's address is left alone (`Err`, with why).
+pub fn own_site_address(
+    server: Option<&str>,
+    found: &[vesper_idn_host::SiteInfo],
+    ca: &str,
+    port: u16,
+) -> Result<Option<String>, String> {
+    let ours = found.iter().find(|f| f.ca == ca);
+    let Some(server) = server.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(Some(
+            ours.map(|f| f.server())
+                .unwrap_or_else(|| format!("127.0.0.1:{port}")),
+        ));
+    };
+    if ours.is_some_and(|f| f.server() == server) {
+        return Ok(None);
     }
+    // `HOST`, `HOST:PORT`, `[V6]:PORT`; without a port, IDN's standard one.
+    let (host, at) = match server.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') || h.ends_with(']') => (h, p.parse::<u16>().ok()),
+        _ => (server, None),
+    };
+    let at = at.unwrap_or(idn_open_protocol::discovery::ds::DEFAULT_PORT);
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let local = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if local && at == port {
+        return Ok(None);
+    }
+    Err(format!(
+        "its IDN Node is set to the site at {server}, not this server's site"
+    ))
 }
 
 /// The real ones: the Site Manager, and this machine's IDN Node (when the server uses it).
@@ -208,26 +220,6 @@ impl Nodes for IdnNodes {
         site.node_report(machine)
     }
 
-    fn media_dir(&self) -> Result<PathBuf, String> {
-        self.with(|n| n.media_dir())
-    }
-
-    fn send_media(&self, file: &Path, to: &str, replace: bool) -> Result<Option<String>, String> {
-        let r = self.with(|n| {
-            let mut e = Element::new("media_send")
-                .with_attr("path", &file.to_string_lossy())
-                .with_attr("to", to);
-            if replace {
-                e = e.with_attr("replace", "true");
-            }
-            n.request(e)
-        })?;
-        if r.name == "error" {
-            return Err(r.attr("text").unwrap_or("refused").to_string());
-        }
-        Ok(r.attr("offer").filter(|o| !o.is_empty()).map(str::to_owned))
-    }
-
     fn status(&self) -> protocol::IdnNodeStatus {
         let Some(m) = &self.machine else {
             return protocol::IdnNodeStatus {
@@ -258,19 +250,92 @@ impl Nodes for IdnNodes {
         self.machine.as_ref()?.hosting_failed()
     }
 
+    fn join_own_site(&self, site: &Site, code: &str) -> Result<(), String> {
+        let Some(m) = &self.machine else {
+            return Err("no IDN Node is used on this server".into());
+        };
+        let Some(h) = site.handle() else {
+            return Err("the site's Site Manager isn't running".into());
+        };
+        let Some(st) = m.site_status() else {
+            // Says why: a client of another program's Node, or none.
+            return m.join_with_code(code);
+        };
+        let ca = h.authority().ca_fingerprint();
+        if let Some(server) = own_site_address(
+            st.server.as_deref(),
+            &m.sites_found(),
+            &ca,
+            h.discovery_port(),
+        )? {
+            m.set_site(Some(&server))?;
+        }
+        m.join_with_code(code)
+    }
+
     fn doctor_node(&self) -> Option<Arc<Node>> {
         self.with(|_| Ok(())).ok()?;
         lock(&self.node).clone()
     }
+}
 
-    fn transfer(&self, offer: &str, _to: &str) -> Option<Transfer> {
-        let media = self.with(|n| n.request(Element::new("media"))).ok()?;
-        let t = media
-            .children_named("transfer")
-            .find(|t| t.attr("way") == Some("out") && t.attr("offer") == Some(offer))?;
-        Some(Transfer {
-            state: t.attr("state")?.to_owned(),
-            done: t.attr("done").and_then(|d| d.parse().ok()).unwrap_or(0),
-        })
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vesper_idn_host::SiteInfo;
+
+    fn found(addr: [u8; 4], port: u16, ca: &str) -> SiteInfo {
+        SiteInfo {
+            name: "SITE".into(),
+            addr: addr.into(),
+            port,
+            ca: ca.into(),
+        }
+    }
+
+    /// The hosted Node is pointed at this server's site only when it has no site address;
+    /// one already set to this site is kept, and one set to another site is left alone.
+    #[test]
+    fn the_own_node_joins_only_this_servers_site() {
+        let ours = found([192, 0, 2, 10], 5959, "ca-ours");
+        let other = found([192, 0, 2, 20], 5959, "ca-other");
+        let both = [other.clone(), ours.clone()];
+        // None set: this site as found, else this machine at the site's port.
+        assert_eq!(
+            own_site_address(None, &both, "ca-ours", 5959),
+            Ok(Some("192.0.2.10:5959".into()))
+        );
+        assert_eq!(
+            own_site_address(Some(" "), std::slice::from_ref(&other), "ca-ours", 5959),
+            Ok(Some("127.0.0.1:5959".into()))
+        );
+        // Set to this site: kept.
+        for s in [
+            "192.0.2.10:5959",
+            "127.0.0.1:5959",
+            "localhost",
+            "[::1]:5959",
+            "127.0.0.1",
+            "::1",
+        ] {
+            assert_eq!(
+                own_site_address(Some(s), &both, "ca-ours", 5959),
+                Ok(None),
+                "{s}"
+            );
+        }
+        // Set elsewhere: refused, never moved.
+        for s in [
+            "192.0.2.20:5959",
+            "192.0.2.20",
+            "127.0.0.1:6000",
+            "site.example",
+        ] {
+            let e = own_site_address(Some(s), &both, "ca-ours", 5959).unwrap_err();
+            assert!(
+                e.contains(s) && e.contains("not this server's site"),
+                "{s}: {e}"
+            );
+        }
     }
 }

@@ -172,11 +172,26 @@ pub fn template(product: &str, platform: &str) -> Option<ProductConfig> {
         ),
         // (No `vesper-idn-node`: retired in 0.2.0, never added to a machine any more.)
         "vesper-oriel" if linux => (InstallKind::Deb { units: Vec::new() }, ""),
-        // Installed by the display box role (not offered to add: [`offered`]); no Windows
-        // package yet (Windows display boxes come in a later release).
+        // Its installer installs for the whole machine (`perMachine`), silently with `/S`.
+        "vesper-oriel" if windows => (
+            InstallKind::Nsis {
+                args: Vec::new(),
+                task: None,
+            },
+            "",
+        ),
+        // Installed by the display box role (not offered to add: [`offered`]).
         crate::mosaic_display::PRODUCT_ID if linux => (
             InstallKind::Deb {
                 units: vec![crate::mosaic_display::UNIT.into()],
+            },
+            crate::mosaic_display::HEALTH_URL,
+        ),
+        // Its installer registers the logon task the role enables and starts.
+        crate::mosaic_display::PRODUCT_ID if windows => (
+            InstallKind::Nsis {
+                args: Vec::new(),
+                task: Some(crate::mosaic_display::TASK.into()),
             },
             crate::mosaic_display::HEALTH_URL,
         ),
@@ -194,11 +209,11 @@ pub fn template(product: &str, platform: &str) -> Option<ProductConfig> {
 
 /// Of a catalogue, what can be added to a machine on `platform` with `roles` that has the
 /// products `have` installed: a product it has no package for, that it already has, the
-/// Launcher itself and its tray (they come with the Launcher), the Vesper server on a display
+/// Launcher itself (its package carries the tray; the tray's own package of 0.2.0 and earlier
+/// is retired), the Vesper server on a display
 /// box (a display box runs no Vesper server), Vesper Mosaic Display (the display box role
 /// installs it, and enables it only on a display box), and what the Launcher can't install
-/// there ([`template`]: Oriel on Windows, a program with no health check whose installed
-/// version the Launcher can't read yet) are left out.
+/// there ([`template`]) are left out.
 pub fn offered(
     cat: &[CatalogueProduct],
     platform: &str,
@@ -234,14 +249,23 @@ impl Launcher {
     /// Checks GitHub when in direct mode and a check is due (in the background of the
     /// report loop; blocking work on its own thread).
     pub async fn check_github(self: &Arc<Self>) {
-        let cfg = self.config().github.clone();
-        if !self.github_direct() {
-            return;
+        if self.github_direct() {
+            self.github_check(false).await;
         }
+    }
+
+    /// Checks GitHub now, due or not ("Check for updates"); `None` when a check was under way
+    /// already. What went wrong, if anything.
+    pub async fn check_github_now_forced(self: &Arc<Self>) -> Option<Option<String>> {
+        self.github_check(true).await
+    }
+
+    async fn github_check(self: &Arc<Self>, force: bool) -> Option<Option<String>> {
+        let cfg = self.config().github.clone();
         {
             let mut s = lock(&self.direct.state);
-            if s.status.checking || !s.schedule.due(cfg.interval()) {
-                return;
+            if s.status.checking || !(force || s.schedule.due(cfg.interval())) {
+                return None;
             }
             s.status.checking = true;
         }
@@ -253,6 +277,7 @@ impl Launcher {
         s.status.checking = false;
         s.status.last_check = Some(crate::launcher::now());
         s.schedule.attempted(r.is_ok());
+        let problem = r.as_ref().err().cloned();
         match r {
             Ok(available) => {
                 s.status.last_success = s.status.last_check.clone();
@@ -278,6 +303,9 @@ impl Launcher {
             (chrono::Utc::now() + chrono::Duration::from_std(wait).unwrap_or_default())
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         );
+        drop(s);
+        self.note_check("github", problem.clone());
+        Some(problem)
     }
 
     /// One check: the newest release in the channel of each of this machine's products, when
@@ -336,9 +364,12 @@ impl Launcher {
                     self.platform()
                 ))
             })?;
-        let staging = self.config().state_dir.join(".github");
+        // Kept when it stops (offline, cancelled): the next try carries on from there.
+        let part = crate::channel::partial_path(self, &format!("github-{}", c.file.name));
         let d = gh
-            .download(&c, &staging, self.keys())
+            .download_resumable(&c, &part, self.keys(), &mut |n, t| {
+                self.download_progress(product, n, t.or(Some(c.file.size)))
+            })
             .map_err(|e| match e {
                 github::CheckError::Refused(m) => LauncherError::Signature(m),
                 e => LauncherError::Io(e.to_string()),
@@ -445,7 +476,7 @@ mod tests {
                 "vesper-oriel",
                 &["linux-x86_64", "linux-x86_64-appimage", "windows-x86_64"],
             ),
-            entry("vesper-mosaic-display", &["linux-x86_64"]),
+            entry("vesper-mosaic-display", &["linux-x86_64", "windows-x86_64"]),
         ];
         let ids = |v: Vec<CatalogueProduct>| -> Vec<String> {
             v.into_iter().map(|c| c.product).collect()
@@ -457,10 +488,10 @@ mod tests {
             ids(offered(&cat, "linux-x86_64", &none, &none)),
             ["vesper", "vesper-oriel"]
         );
-        // Windows: the server only (Oriel installs per user).
+        // Windows: the server and Oriel (its installer installs for the whole machine).
         assert_eq!(
             ids(offered(&cat, "windows-x86_64", &none, &none)),
-            ["vesper"]
+            ["vesper", "vesper-oriel"]
         );
         // A display box: no Vesper server; what is installed isn't offered again.
         let display = vec!["display".to_string()];
@@ -483,7 +514,10 @@ mod tests {
             template("vesper-oriel", "linux-x86_64").unwrap().health_url,
             ""
         );
-        assert!(template("vesper-oriel", "windows-x86_64").is_none());
+        assert!(matches!(
+            template("vesper-oriel", "windows-x86_64").unwrap().install,
+            InstallKind::Nsis { task: None, .. }
+        ));
         assert!(template("vesper-launcher", "linux-x86_64").is_none());
         assert!(template("vesper-idn-node", "linux-x86_64").is_none());
         // The display box program, as its package's launcher.d file says.
@@ -503,6 +537,23 @@ mod tests {
         assert!(
             matches!(&file.install, InstallKind::Deb { units } if units == &["vesper-mosaic-display.service"])
         );
-        assert!(template("vesper-mosaic-display", "windows-x86_64").is_none());
+        // On Windows, as its installer's launcher.d file says.
+        let p = template("vesper-mosaic-display", "windows-x86_64").unwrap();
+        assert!(
+            matches!(&p.install, InstallKind::Nsis { task: Some(t), args } if t == "Vesper Mosaic Display" && args.is_empty())
+        );
+        assert_eq!(p.health_url, "http://127.0.0.1:5558/api/v1/box");
+        let file: ProductConfig = serde_json::from_str(include_str!(
+            "../../../packaging/windows/launcher.d/vesper-mosaic-display.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            (file.product.as_str(), file.name.as_str()),
+            (p.product.as_str(), p.name.as_str())
+        );
+        assert_eq!(file.health_url, p.health_url);
+        assert!(
+            matches!(&file.install, InstallKind::Nsis { task: Some(t), .. } if t == "Vesper Mosaic Display")
+        );
     }
 }

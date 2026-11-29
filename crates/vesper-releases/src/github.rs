@@ -66,7 +66,7 @@ pub const LINES: &[Line] = &[
     },
     Line {
         prefix: "launcher",
-        products: &["vesper-launcher", "vesper-launcher-tray"],
+        products: &["vesper-launcher"],
     },
     Line {
         prefix: "oriel",
@@ -82,8 +82,10 @@ pub const LINES: &[Line] = &[
 /// listed (as retired, [`product_name`]) but never offered to add ([`merge_channel`]), and no
 /// line brings newer ones from GitHub. `vesper-idn-node`: the IDN Node the Launcher bundled
 /// before 0.2.0 (the server hosts the machine's Node since; boxes that have the package keep it
-/// until they are migrated).
-pub const RETIRED: &[&str] = &["vesper-idn-node"];
+/// until they are migrated). `vesper-launcher-tray`: the tray's own Linux package of 0.2.0 and
+/// earlier (the `vesper-launcher` package carries the tray since; installing it replaces that
+/// package, which dpkg then removes).
+pub const RETIRED: &[&str] = &["vesper-idn-node", "vesper-launcher-tray"];
 
 /// Whether `product` is [`RETIRED`].
 pub fn retired(product: &str) -> bool {
@@ -100,7 +102,7 @@ pub fn product_name(product: &str) -> String {
     match product {
         "vesper" => "Vesper".into(),
         "vesper-launcher" => "Vesper Launcher".into(),
-        "vesper-launcher-tray" => "Vesper Launcher tray".into(),
+        "vesper-launcher-tray" => "Vesper Launcher tray (retired)".into(),
         "vesper-idn-node" => "IDN Node (retired)".into(),
         "vesper-oriel" => "Vesper Oriel".into(),
         "vesper-mosaic-display" => "Vesper Mosaic Display".into(),
@@ -718,6 +720,157 @@ impl GitHub {
     }
 }
 
+impl GitHub {
+    /// As [`GitHub::download`], into `part` and resumable: a `part` left by a download that
+    /// stopped (the network dropped, [`Progress`] said stop) is carried on from its end with a
+    /// `Range` request (a server that answers the whole file again starts it over). `progress`
+    /// hears `(received, total)` after each read (the bytes already in `part` count) and stops
+    /// the download by answering `false` ([`CheckError::Other`] `"stopped"`; `part` is kept).
+    /// A download that can't go on (offline, an error answer) keeps `part` for the next try;
+    /// a refused one (a wrong signature, size or SHA-256) removes it. On success the package
+    /// is `part` itself (the caller moves or removes it).
+    pub fn download_resumable(
+        &self,
+        c: &Candidate,
+        part: &Path,
+        keys: &[PublicKey],
+        progress: &mut Progress<'_>,
+    ) -> Result<Downloaded, CheckError> {
+        if let Some(dir) = part.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| CheckError::Other(format!("can't make {}: {e}", dir.display())))?;
+        }
+        let mut sig = Vec::new();
+        self.fetch_to(&c.signature.url, &mut sig, MAX_SIGNATURE)?;
+        let sig = String::from_utf8(sig)
+            .map_err(|_| CheckError::Refused(format!("{} isn't text", c.signature.name)))?;
+        let max = c.file.size.min(MAX_PACKAGE);
+        let have = std::fs::metadata(part).map_or(0, |m| m.len());
+        // More than listed: not this file's start (removed, started over).
+        let have = if have > max {
+            let _ = std::fs::remove_file(part);
+            0
+        } else {
+            have
+        };
+        if have < c.file.size {
+            self.fetch_rest(&c.file.url, part, have, max, progress)?;
+        } else {
+            progress(have, Some(c.file.size));
+        }
+        let refuse = |e: CheckError| {
+            let _ = std::fs::remove_file(part);
+            e
+        };
+        let d = Hasher::file(part)
+            .map_err(|e| CheckError::Other(format!("can't read the download: {e}")))?;
+        let size = std::fs::metadata(part).map_or(0, |m| m.len());
+        if size != c.file.size {
+            return Err(refuse(CheckError::Refused(format!(
+                "{} is {size} bytes, GitHub lists {}",
+                c.file.name, c.file.size
+            ))));
+        }
+        if let Some(want) = &c.sha256
+            && !want.eq_ignore_ascii_case(&d.sha256)
+        {
+            return Err(refuse(CheckError::Refused(format!(
+                "{}'s SHA-256 isn't the one in the release's manifest",
+                c.file.name
+            ))));
+        }
+        let verified = package::verify(keys, &d, &sig)
+            .map_err(|e| refuse(CheckError::Refused(format!("{}: {e}", c.file.name))))?;
+        check_meta(&verified, c).map_err(refuse)?;
+        Ok(Downloaded {
+            path: part.to_path_buf(),
+            file_name: c.file.name.clone(),
+            signature: sig,
+            verified,
+        })
+    }
+
+    /// Appends `url` from byte `from` to `part` (`Range`; the whole file again when the server
+    /// answers `200`), at most `max` bytes in all.
+    fn fetch_rest(
+        &self,
+        url: &str,
+        part: &Path,
+        from: u64,
+        max: u64,
+        progress: &mut Progress<'_>,
+    ) -> Result<(), CheckError> {
+        self.check_cancelled()?;
+        let mut req = self.agent.get(url);
+        if from > 0 {
+            req = req.header("Range", format!("bytes={from}-"));
+        }
+        let resp = req.call().map_err(|e| match e {
+            ureq::Error::Io(e) => CheckError::Offline(e.to_string()),
+            ureq::Error::HostNotFound => CheckError::Offline("host not found".into()),
+            ureq::Error::ConnectionFailed => CheckError::Offline("connection failed".into()),
+            ureq::Error::Timeout(t) => CheckError::Offline(format!("timed out ({t})")),
+            e => CheckError::Other(e.to_string()),
+        })?;
+        let status = resp.status().as_u16();
+        let mut start = match status {
+            206 if from > 0 => from,
+            200 => 0,
+            _ => return Err(Self::fail(resp)),
+        };
+        let total = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|n| n + start);
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(start == 0)
+            .append(start > 0)
+            .open(part)
+            .map_err(|e| CheckError::Other(format!("can't write {}: {e}", part.display())))?;
+        let mut reader = resp.into_body().into_reader();
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            self.check_cancelled()?;
+            if !progress(start, total) {
+                return Err(CheckError::Other("stopped".into()));
+            }
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| CheckError::Offline(e.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            start += n as u64;
+            if start > max {
+                drop(f);
+                let _ = std::fs::remove_file(part);
+                return Err(CheckError::Refused(format!(
+                    "{url} is larger than the {max} bytes expected"
+                )));
+            }
+            f.write_all(&buf[..n])
+                .map_err(|e| CheckError::Other(format!("can't write the download: {e}")))?;
+        }
+        f.sync_all()
+            .map_err(|e| CheckError::Other(format!("can't write the download: {e}")))?;
+        progress(start, total);
+        if total.is_some_and(|t| start < t) {
+            return Err(CheckError::Offline(format!(
+                "the connection ended after {start} of {} bytes",
+                total.unwrap_or(0)
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// What a resumable download reports: `(received, total)`; answering `false` stops it.
+pub type Progress<'a> = dyn FnMut(u64, Option<u64>) -> bool + 'a;
+
 /// The next page's URL from a response's `Link` header (`<url>; rel="next"`).
 fn next_page(r: &ureq::http::Response<ureq::Body>) -> Option<String> {
     let link = r.headers().get("link")?.to_str().ok()?;
@@ -985,6 +1138,13 @@ mod tests {
         assert!(line_of("vesper-idn-node").is_none());
         assert!(retired("vesper-idn-node") && !retired("vesper"));
         assert_eq!(product_name("vesper-idn-node"), "IDN Node (retired)");
+        // The tray's own package is retired too: the Launcher's package carries the tray.
+        assert!(line_of("vesper-launcher-tray").is_none());
+        assert!(retired("vesper-launcher-tray") && !retired("vesper-launcher"));
+        assert_eq!(
+            product_name("vesper-launcher-tray"),
+            "Vesper Launcher tray (retired)"
+        );
         assert!(parse_tag("v0.2.0").is_none());
         assert!(parse_tag("server-0.2.0").is_none());
         assert!(parse_tag("server-vnext").is_none());
@@ -1067,6 +1227,7 @@ mod tests {
                 pkg("vesper-oriel", "0.1.0", "linux-x86_64"),
                 pkg("vesper-oriel", "0.3.8~beta23", "windows-x86_64"),
                 pkg("vesper-idn-node", "0.3.8~beta23", "linux-x86_64"),
+                pkg("vesper-launcher-tray", "0.2.0-2", "linux-x86_64"),
             ],
         );
         let find = |product: &str, platform: &str| {
@@ -1089,6 +1250,8 @@ mod tests {
         assert_eq!(find("vesper-oriel", "linux-x86_64").sources, ["channel"]);
         // The retired IDN Node isn't offered, though the channel still has its package.
         assert!(!cat.iter().any(|c| c.product == "vesper-idn-node"));
+        // Nor the tray's own package of 0.2.0 (the Launcher's package carries the tray).
+        assert!(!cat.iter().any(|c| c.product == "vesper-launcher-tray"));
 
         // Every platform in one entry per product.
         let all = combine(&cat);

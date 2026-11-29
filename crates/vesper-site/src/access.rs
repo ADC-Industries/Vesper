@@ -375,7 +375,13 @@ impl Site {
         let st = lock(&self.state);
         let settings = self.settings_of(&st);
         let api = h.as_ref().and_then(|h| h.api());
+        let (name, name_set) = match &st.stored.site_name {
+            Some(n) => (n.clone(), true),
+            None => (self.name.clone(), false),
+        };
         SiteStatus {
+            name,
+            name_set,
             enabled: st.stored.enabled,
             running: h.is_some(),
             error: if st.stored.enabled && h.is_none() {

@@ -98,6 +98,7 @@ describe("Site ▸ Updates words", () => {
     expect(queuedAdds(e)).toEqual(["Adding Vesper Oriel 0.2.0 (queued)"]);
     expect(pendingFor(e, "vesper-oriel")).toBe("Adding 0.2.0 queued");
     expect(productName("vesper-idn-node")).toBe("IDN Node (retired)");
+    expect(productName("vesper-launcher-tray")).toBe("Vesper Launcher tray (retired)");
     const c = { product: "vesper", name: "Vesper", beta: "0.3.0-beta1", platforms: ["linux-x86_64"], sources: ["channel", "github"] };
     expect(addVersion(c)).toBe("0.3.0-beta1");
     expect(addVersion({ ...c, stable: "0.2.0" })).toBe("0.2.0");

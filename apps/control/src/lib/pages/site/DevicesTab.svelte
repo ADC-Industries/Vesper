@@ -153,7 +153,7 @@
                   >{/if}</span
               >
               {#if !d.builtIn && products(d)}<span class="st-meta">Runs {products(d)}</span>{/if}
-              {#if mosaicBox(d)}{@const mb = mosaicBox(d)!}<span class="st-meta" class:mwarn={mb.vesper || !mb.reachable} data-testid="device-mosaic">{boxSummary(mb, mosaicPage.state?.channels ?? [])}</span>{/if}
+              {#if mosaicBox(d)}{@const mb = mosaicBox(d)!}<span class="st-meta" class:mwarn={!mb.reachable} data-testid="device-mosaic">{boxSummary(mb, mosaicPage.state?.channels ?? [])}</span>{/if}
               {#if f.length}
                 <span class="st-meta facts" data-testid="device-machine" title={f.join("\n")}>
                   {#each f as x, i (i)}<span class="fact">{x}{i < f.length - 1 ? " ·" : ""}</span>{" "}{/each}

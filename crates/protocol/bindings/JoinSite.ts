@@ -8,8 +8,9 @@
  */
 export type JoinSite = { 
 /**
- * The site server's discovery address: `host` or `host:port` (port 5959 when left out).
- * Leave it out to type a code into a join already under way.
+ * The site server's host name or IP address, alone: its discovery server is always on
+ * port 5959 ([`SITE_DISCOVERY_PORT`]; a port given is refused). Leave it out to type a code
+ * into a join already under way.
  */
 server?: string, 
 /**

@@ -24,18 +24,27 @@ use tokio::sync::watch;
 ///
 /// `with`: more `.deb`s installed in the same run (the packages of other products this one's
 /// package needs at a newer version: [`crate::Launcher`]'s companions).
+///
+/// `recommends`: whether apt installs the packages' `Recommends` too ([`APT_NO_RECOMMENDS`]
+/// when not). The Launcher's own package is installed without them: they are its tray's
+/// desktop libraries, which a desktop already has and a headless server or display box must
+/// not get from an update (apt installs a Recommends that is new in an upgrade).
 pub fn run_system_installer(
     kind: &InstallKind,
     package: &Path,
     with: &[PathBuf],
     dpkg: &DpkgConfig,
+    recommends: bool,
 ) -> Result<(), String> {
     let deb = matches!(kind, InstallKind::Deb { .. });
     let mut cmd = match kind {
         InstallKind::Deb { .. } => {
             let mut c = std::process::Command::new(&dpkg.apt);
-            c.args(APT_INSTALL)
-                .args(with.iter().map(|p| local_deb(p)))
+            c.args(APT_INSTALL);
+            if !recommends {
+                c.arg(APT_NO_RECOMMENDS);
+            }
+            c.args(with.iter().map(|p| local_deb(p)))
                 .arg(local_deb(package))
                 .envs(APT_ENV)
                 .env_remove("LANGUAGE");
@@ -126,6 +135,9 @@ pub const APT_INSTALL: [&str; 9] = [
     "-o",
     "Dpkg::Options::=--force-confold",
 ];
+
+/// After [`APT_INSTALL`] when the packages' `Recommends` stay out ([`run_system_installer`]).
+pub const APT_NO_RECOMMENDS: &str = "--no-install-recommends";
 
 /// The environment of an apt run: no questions (debconf, apt-listchanges), Ubuntu's
 /// `needrestart` left out (it would ask, or restart services, the Launcher among them), and
@@ -470,8 +482,15 @@ pub struct Supervisor {
 
 impl Supervisor {
     /// Starts `exe` with `args`; its output goes to `log`. Each restart after a crash adds one
-    /// to `restarts`.
-    pub fn start(exe: PathBuf, args: Vec<String>, log: PathBuf, restarts: Arc<AtomicU32>) -> Self {
+    /// to `restarts`. While `auto_restart` is off (the setting, [`crate::settings`]), a process
+    /// that exits by itself is left stopped (the health check then shows it failed).
+    pub fn start(
+        exe: PathBuf,
+        args: Vec<String>,
+        log: PathBuf,
+        restarts: Arc<AtomicU32>,
+        auto_restart: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
         let (stop, mut stopped) = watch::channel(false);
         let task = tokio::spawn(async move {
             let mut failures = 0u32;
@@ -499,6 +518,15 @@ impl Supervisor {
                 };
                 tokio::select! {
                     status = child.wait() => {
+                        if !auto_restart.load(Ordering::Relaxed) {
+                            tracing::warn!(
+                                "{} exited ({status:?}); not started again (the setting is off)",
+                                exe.display()
+                            );
+                            // Until stopped or started again from the Launcher.
+                            let _ = stopped.changed().await;
+                            return;
+                        }
                         tracing::warn!("{} exited ({status:?}); restarting", exe.display());
                         // A run of a minute or more starts the back-off again.
                         if started.elapsed() >= Duration::from_secs(60) {
@@ -631,5 +659,26 @@ mod tests {
         assert_eq!(backoff(2), Duration::from_secs(2));
         assert_eq!(backoff(6), Duration::from_secs(32));
         assert_eq!(backoff(9), Duration::from_secs(60));
+    }
+
+    /// The setting "start a product again if it stops by itself": off, a process that exits is
+    /// left stopped; on, it is started again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_is_started_again_only_while_the_setting_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        for on in [false, true] {
+            let restarts = Arc::new(AtomicU32::new(0));
+            let s = Supervisor::start(
+                PathBuf::from("/bin/sh"),
+                vec!["-c".into(), "exit 3".into()],
+                dir.path().join(format!("log-{on}")),
+                restarts.clone(),
+                Arc::new(std::sync::atomic::AtomicBool::new(on)),
+            );
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            s.stop().await;
+            assert_eq!(restarts.load(Ordering::Relaxed) > 0, on);
+        }
     }
 }

@@ -27,6 +27,7 @@ The server advertises `_vesper._tcp.local.` (DNS-SD) on the API port (default **
 | `name` | display name (default: host name) |
 | `version` | server software version |
 | `proto` | protocol major version |
+| `site` | the site's name (`SiteStatus.name`), only while the server runs its own site; it follows a rename. A joining PC lists the site by it, with the server's `name` as detail |
 
 From Rust, `protocol::discover::discover(timeout)` (feature `discover`) returns the servers it finds, and `discover::Browser` streams found/lost events. The server's advertisement shares UDP 5353 with Avahi or Bonjour. Start the server with `--no-mdns` to turn it off. To list servers from a shell: `cargo run -p vesper-server --example ws_probe -- --discover`.
 
@@ -71,7 +72,7 @@ Without a valid key, everything except `GET /api/v1/server`, `POST /api/v1/pair`
 | Route | Response |
 |---|---|
 | `GET /api/v1/server` | `ServerInfo`: `{id, name, version, protocolVersion, capabilities, auth, pairingCode?, upgradeCredential?}` |
-| `POST /api/v1/pair` | `PairRequest {code?, clientName, browser?, launcher?}` (`launcher`: a Vesper Launcher's machine ID, see [Updates](#updates)) → `PairResponse` (a named site API key), or `202 PairPending` waiting for an admin's approval |
+| `POST /api/v1/pair` | `PairRequest {code?, clientName, browser?, launcher?}` (`launcher`: a Vesper Launcher's machine ID, see [Updates](#updates)) → `PairResponse` (a named site API key), or `202 PairPending` waiting for an admin's approval (a Launcher's carries `checkCode`: 6 random digits made for that request, which it shows while it waits and `GET /site/pairings` lists with the request as `checkCode`, so the person approving can compare) |
 | `GET /api/v1/pair/{pairingId}` | a waiting pairing: `202 PairPending`, `200 PairResponse` (once), `403` refused, `404` ended |
 | `DELETE /api/v1/pair/{pairingId}` | the client takes a waiting pairing back: `204`; `404` unknown or answered |
 | `POST /api/v1/pair/upgrade` | `PairResponse`: a credential from before site keys swapped for its key, once |
@@ -828,9 +829,9 @@ In Rust: `protocol::PreviewFrameHeader::decode(&bytes)`.
 
 ## Site
 
-Every Vesper server is always in an IDN site. A server on its own runs its own: the site's **IDN Site Manager** runs in it as a module, so a standalone install is a one-machine site. There is **exactly one Site Manager per site**: a server can instead join another Vesper server's site as one of its machines (below), and its own Site Manager then stops and stays off until it leaves. Machines (other Vesper boxes, IDN Nodes, display boxes) join the site; its users and roles are shared with the site's other tools. Ports follow IDN's port map: discovery **5959**, the Site Manager's own HTTPS API **29202** (`--site-discovery-port`, `--site-api-port`). Its files live in `<data>/machine/site-manager/` (the site CA key: part of the backup), `machine/site.json` and `machine/site-audit.jsonl`. A damaged `machine/site.json` (or `machine/clients.json`) doesn't stop the server: it is moved aside (`….damaged-<time>`) and the server starts with access `users`, no sign-ins and no PIN (the site itself is the Site Manager's folder), and says so in its log and in `GET /api/v1/site` (`settingsDamaged: true`; Oriel shows it as a warning on the Site page). It fails closed: until the access is set again (`PUT /api/v1/site/settings` from the server machine or a signed-in admin user, even to the same `users`), a paired client that hasn't signed in only reads, even on a site with no admin user (a site on `pin` normally has none); this survives a restart.
+Every Vesper server is always in an IDN site. A server on its own runs its own: the site's **IDN Site Manager** runs in it as a module, so a standalone install is a one-machine site. There is **exactly one Site Manager per site**: a server can instead join another Vesper server's site as one of its machines (below), and its own Site Manager then stops and stays off until it leaves. Machines (other Vesper boxes, IDN Nodes, display boxes) join the site; its users and roles are shared with the site's other tools. Ports follow IDN's port map: discovery **5959**, always (IDN's standard port: nothing moves it, so `SiteStatus.discoveryPort` reads 5959 and machines join a site by its server's host alone), and the Site Manager's own HTTPS API **29202** (`--site-api-port`). Its files live in `<data>/machine/site-manager/` (the site CA key: part of the backup), `machine/site.json` and `machine/site-audit.jsonl`. A damaged `machine/site.json` (or `machine/clients.json`) doesn't stop the server: it is moved aside (`….damaged-<time>`) and the server starts with access `users`, no sign-ins and no PIN (the site itself is the Site Manager's folder), and says so in its log and in `GET /api/v1/site` (`settingsDamaged: true`; Oriel shows it as a warning on the Site page). It fails closed: until the access is set again (`PUT /api/v1/site/settings` from the server machine or a signed-in admin user, even to the same `users`), a paired client that hasn't signed in only reads, even on a site with no admin user (a site on `pin` normally has none); this survives a restart.
 
-- **Joining another server's site** (admins): `POST /api/v1/site/join {server, code?}` with the site server's discovery address (`host` or `host:port`, port 5959 by default) and, where the site's join mode takes one, a join code from that server (`code_or_approval`: a code joins at once, without one the join waits for an operator's approval there, comparing the code `GET /site/membership` shows; `code_and_approval`: a code, then approval). `POST /site/join {code}` types a code into a join already under way. Refused with `409` while this server's own site still has other machines (they would be left without a site: remove them or move them first), and while it is already in another site. Once in, this server's own Site Manager stops: `enabled` reads `false`, and turning it on again answers `409` until the server leaves. Its paired clients' keys were its own site's: they pair again, once, through the usual steps (approved at the new site's server). `GET /api/v1/site/membership` (also `SiteStatus.membership`) shows where it stands (`state`: `none`, `starting`, `noSite`, `waitingForWindow`, `waitingForApproval` with the comparison `code`, `codeNeeded`, `codeAccepted`, `wrongCode` with `triesLeft`, `codeExpired`, `enrolled` with `connected`, `denied`, `removed`, `error`), with `siteChanged` `membership` when it changes. `POST /api/v1/site/leave` leaves (or stops joining): the server tells the other site, which revokes it and lists it no more (`device_left` there; told only while connected, else the site lists it until it is removed there), and runs its own site again (the same one it had). Removed by that site, the server runs its own site again by itself and forgets that site (`membership` reads `none`): it never asks to join it again by itself, so an admin there can't pull it back in; joining again is a new `POST /site/join`.
+- **Joining another server's site** (admins): `POST /api/v1/site/join {server, code?}` with the site server's host name or IP address alone (its discovery server is always on port 5959; a `host:port` is refused with `400`) and, where the site's join mode takes one, a join code from that server (`code_or_approval`: a code joins at once, without one the join waits for an operator's approval there, comparing the code `GET /site/membership` shows; `code_and_approval`: a code, then approval). `POST /site/join {code}` types a code into a join already under way. Refused with `409` while this server's own site still has other machines (they would be left without a site: remove them or move them first), and while it is already in another site. Once in, this server's own Site Manager stops: `enabled` reads `false`, and turning it on again answers `409` until the server leaves. Its paired clients' keys were its own site's: they pair again, once, through the usual steps (approved at the new site's server). `GET /api/v1/site/membership` (also `SiteStatus.membership`) shows where it stands (`state`: `none`, `starting`, `noSite`, `waitingForWindow`, `waitingForApproval` with the comparison `code`, `codeNeeded`, `codeAccepted`, `wrongCode` with `triesLeft`, `codeExpired`, `enrolled` with `connected`, `denied`, `removed`, `error`), with `siteChanged` `membership` when it changes. `POST /api/v1/site/leave` leaves (or stops joining): the server tells the other site, which revokes it and lists it no more (`device_left` there; told only while connected, else the site lists it until it is removed there), and runs its own site again (the same one it had). Removed by that site, the server runs its own site again by itself and forgets that site (`membership` reads `none`): it never asks to join it again by itself, so an admin there can't pull it back in; joining again is a new `POST /site/join`.
 - **Turning the Site Manager off** (`PUT /api/v1/site/settings {"enabled": false}`) is refused (`409`) unless the server is in another site (where joining has done it already). `vesper --no-site-manager` keeps it off for testing: a server in no site then can't pair clients.
 - **Pairing** (see [Authentication and pairing](#authentication-and-pairing)) makes each client's named site API key with the Site Manager; every server of the site checks keys locally. Pairings waiting for approval (asked without a code at the site's server, ids `p<n>`; relayed by the site's other servers, ids `k<n>`) are listed by `GET /api/v1/site/pairings` (`PairingRequest`: the client, the server it asked at, its address or that server's fingerprint, since when; `launcher`: a Vesper Launcher's machine ID, whose approval makes that machine's Launcher key, see [Updates](#updates)) and answered by an admin (at access `users`, a signed-in one): `POST /site/pairings/{id}/approve`, `POST /site/pairings/{id}/deny {reason?}` (the reason is told to the client). A relayed pairing typed with the code the site gave its relay doesn't wait: the site's server approves it at once (its `key_requested` event has `detail.codeOk: true`; the Site Manager audits the approval as `key_request/approve`, with the machine it came through). A relayed request ends when its server disconnects or after 10 minutes (`key_request_cancelled`). `GET /api/v1/site/api-keys` lists the site's named keys (`SiteApiKey`: name, audience, scope, made when and by whom, `user (via machine)` for a relayed pairing, expiry, revoked, last used and where; never the key); `DELETE /api/v1/site/api-keys/{id}` revokes one (admins): it stops on every machine at once. A key Vesper recorded, when it made it, as made for an Oriel pairing that is still unused 24 hours after it was made is revoked by the site's server (checked hourly; audited as `api_key/revoke_unused` by the `server machine`): it most likely never reached anyone. Only recorded keys are swept, never by name: a key an admin made in the Site Manager is never touched, even one named `Oriel – …` by hand.
 
@@ -850,7 +851,8 @@ Join modes, roles and event names keep IDN's spelling (`code_or_approval`, `oper
 
 | Route | |
 |---|---|
-| `GET /api/v1/site` | `SiteStatus`: enabled, running (`error` why not; `apiError` why it runs without its API), `settingsDamaged` (started from a damaged `site.json`, until the access is set again), joinMode, pairingOpen, siteId, ports, `you` (`SiteSession`), revision, `membership` |
+| `GET /api/v1/site` | `SiteStatus`: `name` (the site's name: Vesper's, an IDN site has none; the server's name until set) and `nameSet`, enabled, running (`error` why not; `apiError` why it runs without its API), `settingsDamaged` (started from a damaged `site.json`, until the access is set again), joinMode, pairingOpen, siteId, ports, `you` (`SiteSession`), revision, `membership` |
+| `PUT /api/v1/site/name` | `SiteName {name}` → `SiteName`: names the site (trimmed, 1–60 characters, no control characters; `400` otherwise). Admins. Also the server machine without a key while the site was never named, even under `--no-trust-localhost` (a request from loopback, addressed to a local host name, not a web page from elsewhere: the Launcher's first-run setup); once named, `403` for it. Audited (`siteName`), refusals too |
 | `GET/PUT /api/v1/site/settings` | `SiteSettings {enabled, joinMode, access, pin?}` (responses: `pinSet`, never the PIN) with `ETag` / `If-Match` (admins); `409` with `current` on a stale revision; `enabled` only changes by joining or leaving another site (`409` otherwise) |
 | `GET/POST/DELETE /api/v1/site/session` | who this client acts as (`SiteSession`); sign in `SiteSignIn` (`users`; 401 wrong; 5 tries a minute per address); sign out and lock |
 | `POST/DELETE /api/v1/site/unlock` | unlock with the admin PIN `SiteUnlock {pin}` → `SiteSession` (`pin`; `401` wrong, `429` locked out, `409` another level); lock again (`204`) |
@@ -1133,14 +1135,14 @@ own keys before installing.
 | `GET /api/v1/updates/packages/{id}/file` | the package (`Range`, `Content-Disposition`) |
 | `GET /api/v1/updates/packages/{id}/signature` | its `.minisig` text |
 | `DELETE /api/v1/updates/packages/{id}` | (admins) → `204` |
-| `PUT /api/v1/updates/launchers/{machineId}` | a Launcher's `LauncherReport` `{machineId, machineName, launcherVersion, platform, roles, products: LauncherProduct[], failedInstalls?: FailedInstall[], health: MachineHealth, mosaicDisplay?: {fingerprint?, port, version}}` (`mosaicDisplay`: Vesper Mosaic Display on the machine, as its loopback `GET box` answers: the site's server lists the box and reaches it with it; `failedInstalls`: "Add app" installs that failed, `{product, name, outcome: UpdateOutcome}`, newest first, one per product until it is added again: the product isn't managed there then, so its own `lastUpdate` can't say it) → `LauncherActions {actions}`: what was queued for it, each given out once. Only with **that machine's own Launcher key** (below), from the server machine, or with a key that may administer the site (`403` otherwise: another machine's Launcher key, or any client's key that can't administer); `400` when the body's `machineId` isn't the path's or it lists more than 32 products, `413` over 64 KB, `409` a new machine when 256 are known |
+| `PUT /api/v1/updates/launchers/{machineId}` | a Launcher's `LauncherReport` `{machineId, machineName, launcherVersion, platform, roles, products: LauncherProduct[], failedInstalls?: FailedInstall[], health: MachineHealth, mosaicDisplay?: {fingerprint?, port, version}}` (`mosaicDisplay`: Vesper Mosaic Display on the machine, as its loopback `GET box` answers, only while the machine's display box role has it: the site's server lists the box and reaches it with it; a report with neither `mosaicDisplay` nor the `display` role drops the machine's claim to a box; `failedInstalls`: "Add app" installs that failed, `{product, name, outcome: UpdateOutcome}`, newest first, one per product until it is added again: the product isn't managed there then, so its own `lastUpdate` can't say it) → `LauncherActions {actions}`: what was queued for it, each given out once. Only with **that machine's own Launcher key** (below), from the server machine, or with a key that may administer the site (`403` otherwise: another machine's Launcher key, or any client's key that can't administer); `400` when the body's `machineId` isn't the path's or it lists more than 32 products, `413` over 64 KB, `409` a new machine when 256 are known |
 | `GET /api/v1/updates/launchers` | `LauncherEntry[]` `{report, lastSeenSeconds, online (reported within 90 s), pending, updates: AvailableUpdate[]}` (newer versions in the channel for the machine's platform), by machine name |
 | `POST /api/v1/updates/launchers/{machineId}/actions` | a `LauncherAction` (`{"type":"update","product","version"}`, `{"type":"rollback","product"}` or `{"type":"install","product","version"}`, "Add app": a product the machine doesn't have; admins) → `202 LauncherEntry`; `404` unknown machine or product, `409` no such package for its platform, nothing to roll back to, or (install) the machine has it already, can't run it (platform, role: no Vesper server on a display box) or neither the channel nor GitHub has that version. An install only GitHub has is brought into the channel at once (the Launcher fetches it from GitHub itself if it is first) |
 | `GET /api/v1/updates/github` | `GithubReleases {settings: GithubSettings, lastCheck?, lastSuccess?, error?, nextCheck?, added: string[], checking}`: the server's check of Vesper's releases on GitHub (below) |
 | `PUT /api/v1/updates/github` | `GithubSettings {enabled, repository ("owner/name"), channel ("stable" / "beta"), intervalHours (1–168)}` (admins) → `GithubReleases`; checks at once when on; `400` a bad repository or interval |
 | `POST /api/v1/updates/github/check` | (admins, body `{}`) → `202 GithubReleases` (`checking` true until a check started after it ends); `409` checking is off |
 | `GET /api/v1/updates/catalogue[?machine=ID]` | `Catalogue {products: CatalogueProduct[]}` `{product, name, stable?, beta?, platforms, sources ("channel", "github")}`: what "Add app" offers; with `machine`, only what that machine can run (its platform and roles) and doesn't have; `404` unknown machine |
-| `POST /api/v1/updates/launchers/{machineId}/join-code` | (that machine's own Launcher key only; body `{}`) → `LauncherJoinCode {code, expiresInSeconds}`: a join code the site's server makes as the site's administrator (in the Site Manager's audit as `Vesper Launcher – <machine name>`), for the machine's IDN Node to join the site (`vesper-mosaic-display join CODE`, the Node embedded in Vesper Mosaic Display; `idn-node join CODE` on a box an earlier release set up) when the Launcher makes it a display box. `…/idn-join`, its path before 0.2.0, answers the same for one release. Single use, 10 minutes; the machine's waiting code from before is taken back. `403` another machine's Launcher key or any other key; `503` the Site Manager isn't running |
+| `POST /api/v1/updates/launchers/{machineId}/join-code` | (that machine's own Launcher key only; body `{}`) → `LauncherJoinCode {code, expiresInSeconds}`: a join code the site's server makes as the site's administrator (in the Site Manager's audit as `Vesper Launcher – <machine name>`), for the machine's IDN Node to join the site (`vesper-mosaic-display join CODE`, the Node embedded in Vesper Mosaic Display) when the Launcher makes it a display box. `…/idn-join`, its path before 0.2.0, answers the same for one release. Single use, 10 minutes; the machine's waiting code from before is taken back. `403` another machine's Launcher key or any other key; `503` the Site Manager isn't running |
 
 A `LauncherProduct` is `{product, name, version?, previous?, state, restarts, lastUpdate?}`:
 `state` `running` / `stopped` / `starting` / `updating` / `rollingBack` / `failed`; `previous` is
@@ -1196,28 +1198,37 @@ serverName, expiresInSeconds) | joined (server, serverName, keyId, joinedAt)}, m
 machineId}`), `PUT /launcher/v1/setup` (`{roles?, done?}`), `POST /launcher/v1/setup/join`
 (`{server, code?}`: joins the site as above), `DELETE /launcher/v1/setup/join` (takes a waiting
 join back, or forgets the key), `POST /launcher/v1/products/{product}/start` and `…/stop` (body
-`{}` → `204`).
+`{}` → `204`). What the PC does (`docs/LAUNCHER-PLAN.md`, "Roles and products"):
+`GET /launcher/v1/machine` (role, the roles offered, the products with their state, the site
+choice, the change under way), `POST /launcher/v1/machine/review` (kept / installed / removed
+before anything happens), `PUT /launcher/v1/machine` (`{role, products?, site?, source?, code?,
+confirm?}`), `GET /launcher/v1/machine/run` with `…/retry` and `…/cancel`, `GET
+/launcher/v1/machine/recommend`, `GET /launcher/v1/sites`; the overview carries `run` and the
+setup `role` and `runState` too.
 
 ## Mosaic
 
-The site's server manages the site's **display boxes** (Vesper Mosaic, `docs/MOSAIC-PLAN.md`;
-capability `mosaic`): machines of the site whose IDN Node runs IDN's display service. Vesper sets
-each screen's feed and settings through that service with a token it issues for the box, and
-keeps them in `<data>/machine/mosaic.json`; each box keeps its own as well (it keeps showing while
-the site's server is down). A machine running a Vesper server is never a display box (its screens
-are Vesper's own outputs, Configure Screens): it is listed only when its Node's display service is
-on as well, with `vesper: true` and a `conflict` to resolve, and changes to it answer `409`. A
-server that isn't the site's server answers `managed: false` and `409` for changes.
+The site's server manages the site's **display boxes** (Vesper Mosaic,
+`docs/MOSAIC-DISPLAY-PLAN.md`; capability `mosaic`): machines of the site running Vesper Mosaic
+Display, found through their machine's Launcher report (`mosaicDisplay`). Vesper sets each
+screen's feed and settings through the box's API (`protocol::mosaic_box`) with site tokens for
+`app:vesper-mosaic-display` pinned to the box's fingerprint, and keeps them in
+`<data>/machine/mosaic.json`; each box keeps its own as well (it keeps showing while the site's
+server is down). A machine running a Vesper server is never a display box on a claim the box
+hasn't confirmed (its screens are Vesper's own outputs, Configure Screens), and an address can't
+be set for it (`409`). A server that isn't the site's server answers `managed: false` and `409`
+for changes.
 
 | Route | |
 |---|---|
-| `GET /api/v1/mosaic` | `MosaicState {managed, boxes: MosaicBox[], channels: MosaicChannel[], walls: MosaicWall[], routingProblem?, logo?: MosaicLogo {hash, width, height}, logoProblem?, machines?: MosaicMachine[] {machine, name, health, headlessOk}}` (`walls` absent from a server before walls; `machines`: the site's other machines with an IDN Node, neither boxes nor Vesper's) |
-| `PUT /api/v1/mosaic/boxes/{machine}` | `PutMosaicBox {address?}` (admins): add a machine of the site as a box (its Node doesn't report the display service), or set where its service is reached (an address, `host:port` or an `https://` URL; plain `http://` only to this machine; absent or empty: the address the site sees its IDN Node at, else the one it asked to join from) → `MosaicState`; `404` not a machine of the site, `409` a Vesper machine or a removed one |
+| `GET /api/v1/mosaic` | `MosaicState {managed, boxes: MosaicBox[], channels: MosaicChannel[], walls: MosaicWall[], routingProblem?, logo?: MosaicLogo {hash, width, height}, logoProblem?, machines?: MosaicMachine[] {machine, name, health}}` (`walls` absent from a server before walls; `machines`: the site's other machines with an IDN Node, neither boxes nor Vesper's: their Launcher's display box role makes them boxes) |
+| `PUT /api/v1/mosaic/boxes/{machine}` | `PutMosaicBox {address?}` (admins): where a machine of the site is reached as a display box (an address, `host:port` or an `https://` URL; plain `http://` only to this machine; absent or empty: the addresses Vesper finds); it is listed once its Launcher reports its box → `MosaicState`; `404` not a machine of the site, `409` a Vesper machine or a removed one |
 | `DELETE /api/v1/mosaic/boxes/{machine}` | (admins) forget its address and its screens' feeds and settings → `204` |
 | `PUT /api/v1/mosaic/boxes/{machine}/screens/{n}/feed` | a `MosaicFeed` (operators): `{"kind":"none"}`, `{"kind":"source","source":"BOOTH (Program)"}` or `{"kind":"channel","channel":id}` → `MosaicState`; `404` no such box, screen (while the box answers) or channel; `409` the screen is a wall's tile (change the wall's feed); `503` kept, but the box didn't take it now (Vesper sets it again when it answers) |
 | `PUT /api/v1/mosaic/boxes/{machine}/screens/{n}/settings` | `MosaicScreenSettings {fit (fit/fill/stretch), rotation (0/90/180/270), overscan (0–20 %), sound? {device, volumeDb (−60–12), mute}, fallback (logo/last/black), fallbackAfterSeconds (0–3600), tile?}` (admins; every field optional, defaults as listed first; `tile` is ignored: tiles come only from walls) → `MosaicState`; `400` out of range, `503` as above |
 | `POST /api/v1/mosaic/boxes/{machine}/screens/{n}/identify` | `MosaicIdentify {seconds? (0.5–600, 5)}` (operators): the screen shows its number and name → `204` |
 | `POST /api/v1/mosaic/boxes/{machine}/screens/{n}/test-pattern` | `MosaicTestPattern {on, seconds? (1–3600)}` (operators) → `204` |
+| `POST /api/v1/mosaic/boxes/{machine}/identify`, `…/test-pattern` | the same for every screen of one box (operators) → `204` |
 | `GET /api/v1/mosaic/boxes/{machine}/screens/{n}/thumbnail?w=480` | a JPEG of what it shows; `404` it shows nothing, `503` the box doesn't answer |
 | `POST /api/v1/mosaic/identify`, `/api/v1/mosaic/test-pattern` | the same for every screen of every box → `204`; `503` names the boxes that didn't take it |
 | `GET /api/v1/mosaic/channels` | `MosaicChannel[] {id, name, source, screens, router?}` (`screens`: how many follow it; `router`: the IDN router carrying it on the site's server, `HOST (Channel Main)`) |
@@ -1230,43 +1241,36 @@ server that isn't the site's server answers `managed: false` and `409` for chang
 | `POST /api/v1/mosaic/walls/{id}/identify` | `MosaicIdentify` (operators): every tile's screen → `204` |
 | `DELETE /api/v1/mosaic/walls/{id}` | (admins): its screens lose their tiles and keep showing the feed → `204` |
 | `GET /api/v1/mosaic/logo` | the site's logo (PNG) for the boxes' fallback; `404` none |
-| `PUT /api/v1/mosaic/logo` | a PNG or JPEG body (admins; ≤ 8 MB, ≤ 7680 × 4320; kept as PNG) → `MosaicState`; `400` not a picture. Sent to every box online in the site with the site server's IDN Node's `media_send replace="true"` (IDN Beta14: the box replaces the file once the new one is whole) under the one of `logo-a.png` / `logo-b.png` the box's screens don't show (a screen reads a logo again only when its path changes), followed to the transfer's `sent`; then each screen of the box is pointed at it as its fallback logo (`settings.fallback.logo`) and shows it at once. A box from before Beta14 gets it under a name of its own (`logo-<hash>.png`), trusted as there 15 s after its Node accepted it. `MosaicBox.logoState`: `sending`, `onBox` (the box has it and every screen has it), `failed` (refused, or the transfer failed: `MosaicState.logoProblem`) |
+| `PUT /api/v1/mosaic/logo` | a PNG or JPEG body (admins; ≤ 8 MB, ≤ 7680 × 4320; kept as PNG) → `MosaicState`; `400` not a picture. Put on every box online in the site that keeps media (`PUT media/logo.png` on the box, after `GET media` says it hasn't that file): a screen whose fallback is the logo shows the new one as soon as it is whole. `MosaicBox.logoState`: `onBox` (the box has it), `failed` (refused: `MosaicState.logoProblem`; tried again a minute later), `notKept` (the box's version keeps no media: not sent, a note) |
 | `DELETE /api/v1/mosaic/logo` | (admins) no logo pushed any more (the boxes keep theirs) → `204` |
-| `PUT /api/v1/mosaic/boxes/{machine}/service` | `PutMosaicService {mode}` (admins), "Use as a display box": `headless` (from boot, no desktop: Linux; `apps.display` and `apps.display_boot` both on), `desktop` (in the desktop session: `apps.display` on, `apps.display_boot` off) or `off` (both off), set on the machine's IDN Node → `MosaicState`; `400` headless on a machine whose system isn't Linux, `404` not a machine of the site, `409` a Vesper machine or a removed one, `503` its Node didn't take it |
 
-A `MosaicBox` is `{machine (fingerprint), name, health (as in Site ▸ Devices), service (the
-display service's state as its Node reports it; empty: added by an admin), address?,
-serviceMode? (`off`/`desktop`/`headless`: as Vesper last switched its display service),
-serviceModeReported? (the mode is what the box's Node reports: its display service's `runs` and
-`on`, else its `apps.display` / `apps.display_boot`; not only Vesper's last), headlessOk?,
-updateManagedBy? (IDN Beta14: `Vesper` when its IDN Node is Vesper's package, which the Site
-Manager doesn't update; as `SiteDevice.updateManagedBy`),
-logoState? (`sending`/`onBox`/`failed`), addressFrom? (`admin`: set with `PUT …/boxes/{machine}`, it overrides the others; `site`: where
-the Site Manager sees the box's IDN Node, or a Vesper box's embedded Node reports; `join`: where it asked to join from;
-`launcher`: where a Vesper box's Launcher reported from), added, vesper,
-conflict?, reachable, problem?, screens: MosaicScreen[], kind (`idnDisplayService`, to be migrated, or
-`vesperMosaicDisplay`: Vesper Mosaic Display, found through its machine's Launcher report
-`mosaicDisplay`, driven through `protocol::mosaic_box` with site tokens for
-`app:vesper-mosaic-display` pinned to its fingerprint), version?, launcherMachine? (its Launcher's
-machine ID: the box is kept by it as well, so a re-joined box keeps its screens and walls),
-updateNeeded? ("update this box": what Vesper wants of it that its version can't do, not sent)}`.
-A Vesper box's `MosaicScreen` also has connected?, modes?, mode? (the one Vesper set, else the
-box's own), currentMode?; `PUT /api/v1/mosaic/boxes/{machine}/screens/{n}/mode` `PutMosaicMode
-{mode: DisplayMode | null}` (admins; `null`: the display's preferred mode) → `MosaicState`, `400` a
-mode the display doesn't offer, `409` an IDN display-service box. A box's display service is reached over
-HTTPS accepting only that machine's own site certificate (IDN's `lan_client_config`), at any
-address. A machine is `vesper` when it runs a Vesper server: a Vesper box of the site, or the IDN
-Node a Vesper server reports as its own machine's (each server reads its Node's fingerprint and
-sends it over the Codex link's presence report, `node`). A `MosaicScreen` is `{number
-(from 1), name (the desktop's output name), width?, height?, feed (what Vesper has it show;
+A `MosaicBox` is `{machine (fingerprint), name, health (as in Site ▸ Devices), address?,
+logoState? (`onBox`/`failed`/`notKept`), addressFrom? (`admin`: set with `PUT …/boxes/{machine}`,
+it overrides the others; `site`: where the box's embedded Node reports, or the Site Manager sees
+it; `join`: where it asked to join from; `launcher`: where its Launcher reported from), reachable,
+problem?, screens: MosaicScreen[], version? (its Vesper Mosaic Display's), launcherMachine? (its
+Launcher's machine ID: the box is kept by it as well, so a re-joined box keeps its screens and
+walls), updateNeeded? ("update this box": what Vesper wants of it that its version can't do, not
+sent), note?}`. A box's `MosaicScreen` also has connected?, modes?, mode? (the one Vesper set,
+else the box's own), currentMode?; `PUT /api/v1/mosaic/boxes/{machine}/screens/{n}/mode`
+`PutMosaicMode {mode: DisplayMode | null}` (admins; `null`: the display's preferred mode) →
+`MosaicState`, `400` a mode the display doesn't offer. Its `slideshow?` is `MosaicSlideshow {on, mark,
+channel? (the signage channel its feed shows), supported (the box keeps slideshows), images, bytes, pushedAt?,
+playing?, problem?}`: the fallback slideshow the site's server renders from that channel's playlist and puts on
+the box, played when the feed is lost beyond the hold, with a small "offline" mark in the screen's corner unless
+`mark` is off; `PUT /api/v1/mosaic/boxes/{machine}/screens/{n}/slideshow`
+`PutMosaicSlideshow {on, mark?}` (admins; `mark` absent: as it was) → `MosaicState`. A box is reached over HTTPS accepting only
+that machine's own site certificate (IDN's `lan_client_config`), at any address. A machine runs a
+Vesper server when it is a Vesper box of the site, or the IDN Node a Vesper server reports as its
+own machine's (each server reads its Node's fingerprint and sends it over the Codex link's
+presence report, `node`). A `MosaicScreen` is `{number (from 1), name (the display's model, else
+its connector), width?, height?, feed (what Vesper has it show;
 `none` also while Vesper never set it: the box keeps its own feed, and changing only the screen's
 settings doesn't touch it), showing (the feed the box has now), testPattern?, settings (Vesper's,
 or the box's own as it last reported them while Vesper never set them, so that a change starts
 from them), status, problem?}` with `status`
 `showing`, `connecting`, `lost` (the feed went; the last picture holds), `fallback`, `idle` (no
-feed), `offline` (the box doesn't answer or is offline in the site) or `error` (`problem`). A box
-whose display service answers with an error of its own (no desktop session: "no desktop on this
-computer") is `reachable` with that `problem`, and its screens keep what Vesper set for them. A
+feed), `offline` (the box doesn't answer or is offline in the site) or `error` (`problem`). A
 `MosaicTile {rows, columns, row, column, bezelMm: [h, v], screenMm?: [w, h], group?}` places a
 screen in a video wall; a screen of a wall also has `wall` (the wall's id) and, while it shows a
 picture, `sync` (`MosaicSync {group, mode, delayMs, late, lateRecently}`: IDN's frame sync, late

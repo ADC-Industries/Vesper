@@ -2,7 +2,8 @@
   // IDN's network checks on the server's machine (`GET /diagnostics/idn`), in the Diagnostics
   // dialog under Vesper's own checks: a headline, then IDN's groups, problems first; a group
   // with something to look at is open with each check's explanation and fix, a fine one is
-  // collapsed. The checks take a few seconds; "Check again" runs them again.
+  // collapsed. The checks take a few seconds; "Check again" runs them again. `load` gives
+  // another machine's report instead (a display box's, Site ▸ Displays).
   import { onMount } from "svelte";
   import type { IdnDoctorReport } from "$protocol";
   import type { Connection } from "../server";
@@ -10,7 +11,7 @@
   import Button from "../ui/Button.svelte";
   import { errorText, groupState, startsOpen, summary, tone, type Tone } from "./idnDoctor";
 
-  let { conn }: { conn: Connection } = $props();
+  let { conn, load }: { conn?: Connection; load?: () => Promise<IdnDoctorReport> } = $props();
 
   let report = $state.raw<IdnDoctorReport | null>(null);
   let error = $state<string | null>(null);
@@ -21,7 +22,7 @@
     running = true;
     error = null;
     try {
-      report = await conn.rest.idnDiagnostics();
+      report = await (load ? load() : conn!.rest.idnDiagnostics());
     } catch (e) {
       error = errorText(e);
     } finally {

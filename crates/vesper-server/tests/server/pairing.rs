@@ -537,3 +537,68 @@ async fn a_request_to_another_host_name_is_not_the_server_machine() {
 
     server.shutdown().await.unwrap();
 }
+
+/// A Vesper Launcher's pairing waiting for approval gets a check code made for that request:
+/// six random digits, in every answer the asker gets and with its row in the waiting list. A
+/// second request carrying the same machine ID (someone who knows it) gets a code of its own,
+/// so the two can't be mistaken; an Oriel pairing has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_launchers_pairing_has_a_check_code_of_its_own() {
+    let fx = fixture("pairing-check-code");
+    let server = start_with_site(&fx, true, SiteConfig::loopback()).await;
+    let addr = server.addr;
+    let machine = "6d6f636b-0000-4000-8000-0000000000c1";
+    let ask = |body: Value| http(addr, "POST", "/api/v1/pair", &[], Some(body));
+    let digits = |v: &Value| {
+        let c = v["checkCode"].as_str().unwrap_or_default().to_string();
+        assert!(
+            c.len() == 6 && c.bytes().all(|b| b.is_ascii_digit()),
+            "six digits: {v}"
+        );
+        c
+    };
+
+    let r = ask(json!({"clientName": "Chapel Box", "launcher": machine})).await;
+    assert_eq!(r.status, 202, "{}", String::from_utf8_lossy(&r.body));
+    let first = r.json();
+    let code1 = digits(&first);
+    let secret1 = first["pairingId"].as_str().unwrap().to_string();
+    // Asked again: the same code.
+    let r = http(addr, "GET", &format!("/api/v1/pair/{secret1}"), &[], None).await;
+    assert_eq!(r.status, 202);
+    assert_eq!(digits(&r.json()), code1);
+
+    // The same machine ID again (another asker): a code of its own.
+    let r = ask(json!({"clientName": "Chapel Box", "launcher": machine})).await;
+    assert_eq!(r.status, 202, "{}", String::from_utf8_lossy(&r.body));
+    let second = r.json();
+    let code2 = digits(&second);
+    assert_ne!(code1, code2, "each request has its own code");
+
+    // An Oriel computer's pairing: no check code.
+    let r = ask(json!({"clientName": "Tablet"})).await;
+    assert_eq!(r.status, 202, "{}", String::from_utf8_lossy(&r.body));
+    assert!(r.json().get("checkCode").is_none(), "{}", r.json());
+
+    // The waiting list shows each request's own code with it.
+    let w = get_json(addr, "/api/v1/site/pairings").await;
+    let rows = w.as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{w}");
+    let launchers: Vec<&Value> = rows.iter().filter(|p| p["launcher"] == machine).collect();
+    assert_eq!(launchers.len(), 2, "{w}");
+    let mut listed: Vec<&str> = launchers
+        .iter()
+        .map(|p| p["checkCode"].as_str().unwrap())
+        .collect();
+    listed.sort();
+    let mut given = vec![code1.as_str(), code2.as_str()];
+    given.sort();
+    assert_eq!(listed, given, "the rows show the codes their askers got");
+    // In asking order: the first row is the first request's.
+    assert_eq!(launchers[0]["checkCode"], json!(code1));
+    let oriel = rows
+        .iter()
+        .find(|p| p["client"] == "Oriel – Tablet")
+        .unwrap();
+    assert!(oriel.get("checkCode").is_none(), "{oriel}");
+}

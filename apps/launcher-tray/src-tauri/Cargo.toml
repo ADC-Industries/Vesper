@@ -4,7 +4,7 @@
 # because it needs the WebKitGTK system libraries to build.
 [package]
 name = "vesper-launcher-tray"
-version = "0.2.0"
+version = "0.3.0"
 description = "Vesper Launcher tray app"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde_json = "1"
+tauri-plugin-single-instance = "2"
 
 [profile.release]
 codegen-units = 1

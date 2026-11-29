@@ -100,7 +100,16 @@ it (the server's `live_sources::LiveReceiver` model), so a one-box wall decodes 
 - **Windows: borderless full-screen windows** (`WindowDisplays`, presented from the shared
   device). Windows shows nothing from session 0, so a Windows box still signs in
   automatically and the program starts in that session (a logon task the Launcher installs),
-  as the IDN display service needed.
+  as the IDN display service needed. As built (D11): the scheduled task "Vesper Mosaic
+  Display" at the display account's logon (its installer, `vesper-mosaic-display-task.ps1`),
+  restarted every minute; a Windows program without a console, its log in the state folder;
+  the PC kept awake while it runs (`SetThreadExecutionState`, the screen saver off for the
+  session), the displays let go while every screen is switched off (D10's `DisplayHold`; the
+  window backend can't switch one monitor off, so `set_power` says so); warnings in `GET state` for no automatic sign-in, another account's, or session 0
+  (`crates/vesper-mosaic-display/src/win.rs`). Windows are shown at the desktop's mode (no mode
+  switch). Walls: each window presents at its own monitor's next refresh through the desktop
+  compositor (no `FlipPair`, which is KMS only), so one box's tiles can differ by up to one
+  refresh; linked boxes use `sync/1` as on Linux. Owner's test: `docs/MOSAIC-WINDOWS-TEST.md`.
 - **Multiple outputs per box**: every connected connector is a screen, numbered and named
   (`HDMI-A-1`), its feed and settings kept by connector name (like the display service's
   `screens.json` by screen name), so a box keeps its screens when another is unplugged.
@@ -120,6 +129,69 @@ it (the server's `live_sources::LiveReceiver` model), so a one-box wall decodes 
 - **HDR, 10-bit out, adaptive sync**: out of scope.
 - **Power**: DPMS off/on through KMS (connector property) on every Linux box; HDMI-CEC where
   the hardware has it ([§4](#4-features-kept-from-todays-mosaic)).
+
+### Display power, as built (D10)
+
+- **The box** (`POST power {screen?, on, cec?}`, capability `power`; `cec` too while it has a CEC
+  device): **DPMS** through the display source: on KMS the connector's `DPMS` property, set as
+  the card's DRM master (off disables the CRTC; the screen's render thread keeps running but
+  nothing is flipped while it is off, and a screen that starts while off is switched off again
+  after its mode set). Windows boxes (windows) can't yet: the box says so in the screen's power
+  `problem` (lane D11). Every switch goes through one seam, `power::DisplayHold` (`take` while
+  any screen is meant to be on, `release` when all are off; nothing on Linux), where the Windows
+  box's keep-awake (`SetThreadExecutionState`, the screen saver) plugs in. **HDMI-CEC** (Linux only, owner decision 7), off by default per screen:
+  the kernel's `/dev/cecN` (*Image View On* / *Standby* to the TV, *Give Device Power Status* to
+  read it, asked again every minute while CEC is used). The box takes a Playback logical address
+  on an adapter that has none, else uses the one it has; it needs read-write access to
+  `/dev/cec*` (group `video`, which the service's user is in, and `DeviceAllow=char-cec` in the
+  unit, whose `DevicePolicy=closed` refuses other devices). An adapter that names its DRM
+  connector goes with that screen; adapters that don't (USB) go to the connected screens left,
+  one each, by number. `GET state` gives each screen's `power`: `on` (what it was told; every
+  screen is on when the box starts), `state` (`on` / `standby` as switched, the TV's own answer
+  where CEC is used and it answers, else `unknown`), `cecDevice`, `cec`, `problem`. The box's
+  diagnostics have a "CEC present" line (`box.cec`).
+- **The site's server** keeps each box's power in `mosaic.json` (`power`: the weekly
+  `schedule` in the server's time zone, manual commands, the screens that use CEC). A manual
+  Off / On for a box or a screen holds until the box's next scheduled change (without a
+  schedule: until changed); a new schedule ends them. The 5 s poll sends a box what it should
+  be wherever it differs, so a scheduled change lands within a poll, and a box that restarted
+  (on) is switched off again. Routes: `POST /mosaic/boxes/{machine}/power`,
+  `…/screens/{n}/power` (`cec`: admins), `PUT /mosaic/power-schedule {machines, events}` (one
+  schedule for a group of boxes). A change at a time the clocks skip happens just after the gap;
+  one at a time that happens twice, the first time.
+- **Oriel** (Site ▸ Displays): Power in a Vesper box's screen panel (the display's state, Screen
+  off / on, HDMI-CEC for the screen, All screens off / on, what holds the power now), "Display
+  off" on the screen's tile, and the Display power section (each box's schedule and state, the
+  schedule editor for one box or several).
+
+**HDMI-CEC on a PC without it.** Most PC graphics (Intel, AMD and NVIDIA desktop GPUs, most mini
+PCs) don't wire CEC to their HDMI port, so the box finds no `/dev/cec*` and switches displays
+with DPMS alone. Many TVs don't go to standby on DPMS (they show "no signal" and stay on). A
+**USB-CEC adapter** between the box's HDMI output and the TV adds CEC: the Pulse-Eight USB-CEC
+adapter, supported by the kernel's `pulse8-cec` driver (on Ubuntu: `linux-modules-extra` and
+`inputattach --pulse8-cec /dev/ttyACM0`, as a systemd unit, so `/dev/cec0` appears at boot), or a
+DisplayPort-to-HDMI adapter whose chip passes CEC (the kernel's DP CEC tunnelling, `/dev/cecN`
+named after its connector). Then tick HDMI-CEC for that screen in Oriel. Some TVs need CEC
+switched on in their own menu (Anynet+, Bravia Sync, SimpLink, …).
+
+**Owner test procedure (needs real hardware; not run in CI).**
+1. A Linux box running Vesper Mosaic Display under KMS, a monitor on HDMI-A-1: Oriel ▸ Site ▸
+   Displays ▸ its screen ▸ **Screen off**. The monitor goes to standby (its power light) within a
+   second; the screen's power says Standby. **Screen on**: the picture is back within a couple of
+   seconds, at its mode. Restart the box's service while off: within 5 s of it starting the
+   monitor goes off again.
+2. A TV with CEC switched on in its menu, through a GPU with CEC or a USB-CEC adapter: the
+   box's diagnostics say "HDMI-CEC present: screen 1 on /dev/cec0". Tick **HDMI-CEC**, then
+   **Screen off**: the TV goes to standby (not just "no signal"); **Screen on** wakes it on the
+   box's input. Switch the TV on with its remote: within a minute the state reads On (wanted
+   off), and the next poll switches it off again only after a change (it is not fought: the
+   box was already told off).
+3. Schedule: in Display power, set "every day, now + 2 min, off" and "now + 4 min, on" for the
+   box; watch the screens go off and on within 5 s of those times. Press **On** while it is off:
+   it stays on until the next change. Optional: a box whose clock crosses a daylight saving
+   change overnight keeps the wall-clock times.
+4. Report the TV's make and model, the CEC device (GPU or adapter) and anything that didn't
+   follow.
 
 ## 3. Receiving
 
@@ -187,13 +259,26 @@ turn off. The schedule, feeds and overrides stay on the server. This covers the 
 "unattended for weeks, with automatic recovery" without a second signage engine. Full local
 playback stays possible later (owner decision 3).
 
+**As built (D9).** The site's server renders each playlist item for a whole screen (no zones:
+a clock or ticker would be stale) at the box screen's mode, turned with the screen; videos are
+left out for now. The box keeps the stills by SHA-256 in its state folder and plays a screen's
+set when the feed is lost beyond the hold (a fallback of `last` keeps holding instead). An
+admin switches it per screen (Site ▸ Displays, on by default); a wall's tiles get none.
+
+**As built (O1).** While the stills play, the box draws a small dim pill in the bottom-right
+corner of the picture as the audience sees it ("Offline · showing saved slides", an amber dot
+before the words; about 3 % of the short side high), turned with the screen and inside its
+overscan. An admin switches it off per screen next to the Slideshow switch (on by default); the
+site's server sends the switch with the set (`noMark`), and the box keeps it with the set. A box
+without fonts draws the pill and dot without the words.
+
 ## 6. Management protocol
 
 **Identity and joining.** The box's embedded Node is the machine's IDN site device (hosted with
 `Config::hosted` in the program's state folder), joined with a join code the site's server
 makes for this machine (`POST /updates/launchers/{machine}/join-code`, named `idn-join`
 before 0.2.0 and kept under that path for one release, which the Launcher asks for, handed to the
-program locally: `vesper-mosaic-display join CODE [--site HOST[:PORT]]`, which joins the hosted
+program locally: `vesper-mosaic-display join CODE [--site HOST]`, which joins the hosted
 Node by the API `idn_node::host` documents since Beta26). It then appears in the site's devices (Site ▸ Devices, its
 health and removal as for any device), gets the site's encryption for receiving, and its **site
 LAN certificate** (`lan_cert`) for its HTTPS port, as the display service had.
@@ -211,7 +296,9 @@ the Node with the box's state folder, when no service runs. Run as root, `join` 
 first become the state folder's owner (the service's user, with its groups), so a Node they
 host never leaves root's files in the service's state. A service that came up as the client of
 a Node `join` hosted for a while looks again every 5 s and hosts the Node itself once that one
-stops. The site's address: `--site`, else
+stops. The site's address: `--site` (the site server's host name or IP address alone: a site's
+discovery server is always on IDN's standard port **5959**, which nothing in Vesper moves, so a
+port given is refused with a plain message), else
 the one the box has, else the one site that site search finds (several: `--site` required). It
 then follows the membership: `code_accepted` (waiting for approval), `enrolled`, `wrong_code`
 with the tries left, `code_expired`, `code_needed`. Exit codes: 0 joined, 2 bad input or several
@@ -227,7 +314,16 @@ five, and after three windows without it no more until the Node's status or the 
 changes, shown as `idnNode.admissionProblem`), approves only that fingerprint, and closes the
 window once it is in (audited as the server); anyone else asking meanwhile waits for an admin:
 while other requests wait, the window isn't closed (closing cancels them) but runs out, and
-the server never closes a window it didn't open.
+the server never closes a window it didn't open. On a site whose join mode needs a code
+(`code_and_approval`) it opens no window: it issues a join code (single use, as every code) and
+hands it straight to its own hosted Node (`Handle::join_with_code`; the Node's site address set
+to this site first when it has none, never moved from another site's), approves the request
+the Node then makes (that fingerprint only), and takes the code back if it is still unused after
+those two minutes, refused, or left over once the Node is in or the join mode changes. The code
+is never shown or kept with the admins' codes, none is issued while the site holds its four
+codes already (another would burn an admin's oldest), the join mode is never changed, and the
+same pacing and three tries apply (audited as the server: `own_node/join_code`,
+`own_node/join_code_cancel`).
 
 **The box's API** (`/api/v1/`, HTTPS on port **5557** on the network with its LAN certificate;
 plain HTTP on `127.0.0.1:5558` for the Launcher's health check and diagnostics). The shape follows
@@ -238,7 +334,10 @@ the display service's, so `mosaic/client.rs` changes little:
   stats, sync), `GET thumbnail?screen=N&width=W`;
 - `POST feed {screen, source}`, `settings {screen, …}` (fit, rotation, overscan, mode, sound,
   fallback, wall; only fields sent change, as today), `identify`, `test_pattern`, `power`;
-- `PUT/DELETE media/{name}` (logo, slideshow stills), `GET media` (what it has, by hash);
+- `PUT/DELETE media/{name}` (the logo), `GET media` (what it has, by hash);
+- `GET slideshow`, `PUT slideshow/stills/{sha256}`, `POST slideshow` (a screen's fallback
+  slideshow: stills by hash, then the set with order, durations and whether the "offline" mark
+  is drawn; as built in D9 and O1);
 - `GET diagnostics` ([§8](#8-diagnostics)).
 
 **Who may call it.** The site's server issues a token per box through the Site Manager it hosts,
@@ -330,9 +429,10 @@ Vesper Mosaic Display.
 |---|---|---|
 | `vesper-server/src/mosaic/node.rs` (`Node::connect("Vesper")`, `Nodes::own`) | A client of an installed Node | The server hosts the machine's Node (or is a client of a running one); the same fingerprint marks the Vesper machine |
 | `mosaic/mod.rs` `sync_routers`, `wanted_routers`, `routers_list`, `same_routers` | Channels as routers on the installed Node | **Same purpose**: channels stay IDN routers, now in the server's own embedded Node (the Node's `routers` setting; `api::RouterSet` where our process needs it). `idn router --from-node` and the `routers` service are gone from IDN; nothing of ours may use them |
-| `mosaic/node.rs` `send_media`, `transfer`; the logo rounds (`logo-a`/`logo-b`, `logo-<hash>`, the 15 s settle, `MosaicLogoState`) | The logo via `media_send` to the display service | `PUT /api/v1/media/{name}` on the box ([§6](#6-management-protocol)), since both ends are ours; `logoState` is what the box's `GET media` reports |
-| `mosaic/node.rs` `apply`, `vesper-site/src/devices.rs` (`SiteCommand::Apply`, `node_addresses`, `node_report`) | Switching a box's display service, its address, its `<apps>` | The box's own API and its `site_address()`; the display-service switch (`PUT /mosaic/boxes/{machine}/service`, `MosaicServiceMode`, `serviceModeReported`) goes after migration |
-| `vesper-launcher/src/idn_node.rs`, `config.rs` (`idn_dir`, `idn_node_unit`), `roles.rs` (`nodeInstall`, `nodeJoin`, `displayOn`, `displayOff`, `nodeUninstall`), `github.rs` (the `vesper-idn-node` template) | Installing and driving a separate Node | Removed (kept only for migration, one release) |
+| `mosaic/node.rs` `send_media`, `transfer`; the logo rounds (`logo-a`/`logo-b`, `logo-<hash>`, the 15 s settle) | The logo via `media_send` to the display service | Done (N1): `PUT /api/v1/media/{name}` on the box ([§6](#6-management-protocol)), since both ends are ours; `logoState` (`onBox`, `failed`, `notKept`) is what the box's `GET media` says |
+| `mosaic/node.rs` `apply`, `vesper-site/src/devices.rs` (`SiteCommand::Apply`, `node_addresses`, `node_report`) | Switching a box's display service, its address, its `<apps>` | Done (N1): the box's own API and its `site_address()`; the display-service switch (`PUT /mosaic/boxes/{machine}/service`, `MosaicServiceMode`, `serviceModeReported`) is gone. `apply` and `node_report` stay for the routers on the server's own Node, `node_addresses` as one of the addresses a box is tried at |
+| `mosaic/client.rs` (`BoxApi`'s display-service `Client`), `MosaicBoxKind`, a box an admin added by hand, the Vesper-and-display-service conflict | Two box kinds | Done (N1): one kind, Vesper Mosaic Display, found through its Launcher's report |
+| `vesper-launcher/src/idn_node.rs`, `config.rs` (`idn_dir`, `idn_node_unit`), `roles.rs` (`nodeInstall`, `nodeJoin`, `displayOn`, `displayOff`, `nodeUninstall`), `github.rs` (the `vesper-idn-node` template) | Installing and driving a separate Node | Removed (N2 in 0.2.0, the rest in N1); the Windows installer's uninstaller still removes an `idn-node\` folder an earlier version left |
 | `vesper-releases/src/github.rs` (tag line `idn-node`, product `vesper-idn-node`), the server's release checker, Oriel's `updates.ts` label | The Node's release line | Removed; old `vesper-idn-node` packages in a site's channel are listed as retired and pruned |
 | Packaging: `packaging/idn-node/build.sh`, `debian/vesper-idn-node.*`, `launcher.d/vesper-idn-node.json`, `packaging/windows/vesper-launcher.nsi`, `build-launcher.sh`, `launcher-task.ps1`, `smoke-test.sh`, `scripts/release.sh` | Building and shipping the Node programs | Removed; the Launcher's installer stops bundling `idn-node\` (its uninstaller still removes a folder left by an earlier version); the server's and the box's units gain the lines above |
 | `vesper-server/src/gateways.rs` (`node::video::Processor`, `Format`) | Library enum types only | Stays |
@@ -524,6 +624,9 @@ All taken as recommended unless noted.
     installed; a Node someone installed by hand is left alone, reported in Diagnostics, and used as
     a client instead of starting our own.
 12. **Diagnostics:** the IDN doctor library (IDN v0.3.8-Beta24 and later) plus Vesper's own checks.
+13. **No migration (2026-11-29):** display boxes with a separately installed IDN Node were never
+    deployed, so decision 2 and lane D7 are dropped. The old display-service client and the
+    Launcher's Node-box code go at once (lane N1, which absorbs D12); N2 shipped in 0.2.0.
 
 ## 14. Build order
 
@@ -545,17 +648,16 @@ Lane sizes in agent-minutes; at most four lanes run at once.
 |---|---|---|
 | D5 | Walls: one-box tiles with `FlipPair`, linked boxes with `sync/1` on the site clock, `with_lead` and flips at `present_at`, sync health; two-box test on real hardware | 70–90 |
 | D6 | Fallback (hold → logo → black), identify, test patterns, audio out | 60–80 |
-| D7 | Migration of IDN Node boxes (Launcher action, server copy of settings, the Node service out before the box's own Node starts, Oriel's Migrate, removal of the Node package, rollback) | 70–90 |
+| ~~D7~~ | Dropped (decision 13): no separately installed IDN Node boxes exist | — |
 | D8 | Diagnostics: `DiagReport`, each product's checks, the box's section; builds on the doctor integration that came with the Beta25 adoption | 40–60 |
-| N1 (after D7) | Server cleanup: `media_send` logo rounds, the display-service switch, conflicts, `node_addresses`/`node_report`; protocol fields and Oriel's notes that go (routers stay, on the embedded Node) | 50–70 |
-| N2 (after D7) | No separate Node in the Launcher and releases: `idn_node.rs`, Node role steps (kept only in the migration), `vesper-idn-node` in `vesper-releases` and the Launcher's templates, packaging (`packaging/idn-node/`, the `.deb`, the Windows installer's `idn-node\`, smoke test, `release.sh`) | 60–80 |
+| N1 | Remove the old IDN display-service path everywhere (absorbs D12): server `media_send` logo rounds, the display-service switch, conflicts, `node_addresses`/`node_report`, the `BoxApi` display-service backend; the Launcher's remaining Node-box code; protocol fields and Oriel's notes that go (routers stay, on the embedded Node) | 60–80 |
+| N2 | Done in 0.2.0 (lane N-rel): no separate Node in the Launcher and releases | — |
 | D9 | Signage fallback slideshow (server renders stills per box size, pushes, box plays them) | 60–90 |
 | D10 | Power: DPMS, Linux CEC, Oriel power and schedule | 40–60 |
 | D11 | Windows box (windows, logon task, installer, bundled FFmpeg) | 60–90 |
-| D12 | Remove the IDN display-service client and the migration's Node steps (one release after D7) | 40 |
+| ~~D12~~ | Folded into N1 (decision 13) | — |
 | D13 | aarch64 measurement and, if it holds, an `arm64` package | 40–60 |
 
-Rough total: about 16 lanes, roughly 5 waves of up to four lanes (E1 + D1; D2 + D3; D4–D6 + D8;
-D7, D9–D11; N1 + N2), then D12 and D13 later. The MVP is E1 and D1–D4. N1 and N2 wait for D7
-because existing sites need the migration (and its Node steps) before the Launcher stops
-driving a separate Node; a fresh site never had one.
+Status (2026-11-29): E1, D1–D4 and N2 shipped in 0.2.0; N1 done after it. D11 (Windows box)
+built, cross-compiled and untested on Windows (`docs/MOSAIC-WINDOWS-TEST.md`). D5, D6 and D8 merged.
+Left: D9, D10, D13 (D7 and D12 dropped by decision 13).

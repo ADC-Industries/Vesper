@@ -1,9 +1,9 @@
-//! Vesper Mosaic (`docs/MOSAIC-PLAN.md`): the site's display boxes, their screens and the
+//! Vesper Mosaic (`docs/MOSAIC-DISPLAY-PLAN.md`): the site's display boxes, their screens and the
 //! site-wide channels, managed by the site's server (`/api/v1/mosaic/…`).
 //!
-//! A **display box** is a machine of the site whose IDN Node runs IDN's display service; Vesper
-//! sets each of its **screens**' feed (a source, a channel, or nothing) and settings through that
-//! service. A **channel** is a site-wide named feed pointing at one source: every screen following
+//! A **display box** is a machine of the site running Vesper Mosaic Display (found through its
+//! Vesper Launcher's report); Vesper sets each of its **screens**' feed (a source, a channel, or
+//! nothing) and settings through the box's API ([`crate::mosaic_box`]). A **channel** is a site-wide named feed pointing at one source: every screen following
 //! it moves when its source changes. A **video wall** is a grid of screens (of one box or
 //! several) showing one picture across them, in step.
 
@@ -68,6 +68,36 @@ pub struct MosaicSound {
     /// Muted.
     #[serde(default)]
     pub mute: bool,
+}
+
+/// One of a display box's sound cards, for a screen's [`MosaicSound`] (`GET
+/// /api/v1/mosaic/boxes/{machine}/sound/devices`, the box's `GET sound/devices`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicSoundDevice {
+    /// What [`MosaicSound::device`] names it by (on Linux the ALSA device,
+    /// `hw:CARD=PCH,DEV=3`).
+    pub id: String,
+    /// Its name for people (`HDA Intel PCH, HDMI 0`; told apart from another of the same
+    /// name).
+    pub name: String,
+    /// Its channels, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub channels: Option<u32>,
+    /// The box's default sound card (what `default` plays on).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub default: bool,
+}
+
+/// A display box's sound cards (none: an empty list; the box's default, `default`, isn't
+/// listed).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicSoundDevices {
+    /// Its sound cards, as the system lists them.
+    pub devices: Vec<MosaicSoundDevice>,
 }
 
 /// A screen's tile of a video wall: its place in the wall's grid, the bezels and the screen's
@@ -161,7 +191,7 @@ pub enum MosaicScreenStatus {
 pub struct MosaicScreen {
     /// Its number on the box, from 1.
     pub number: u32,
-    /// Its name, as the box's display service gives it (the desktop's output name, `DP-2`).
+    /// Its name, as the box gives it (its connector's name, `HDMI-A-1`).
     pub name: String,
     /// Its size in pixels, when the box says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,6 +243,64 @@ pub struct MosaicScreen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub current_mode: Option<model::DisplayMode>,
+    /// Its display's power (a Vesper Mosaic Display box that switches displays off; absent:
+    /// the box can't).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub power: Option<MosaicScreenPower>,
+    /// Its fallback slideshow (Vesper Mosaic Display boxes; absent: a display-service box).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub slideshow: Option<MosaicSlideshow>,
+}
+
+/// A screen's fallback slideshow (`docs/MOSAIC-DISPLAY-PLAN.md` §5): when its feed shows a
+/// signage channel of this server, the site's server renders the channel's current playlist
+/// as stills at the screen's size and puts them on the box, which plays them when the feed is
+/// lost beyond the hold, before the logo and black.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicSlideshow {
+    /// The admin's switch (`PUT …/screens/{n}/slideshow`; on unless switched off).
+    pub on: bool,
+    /// The box draws a small "offline" mark in the screen's corner while the stills play
+    /// (`PUT …/screens/{n}/slideshow` with `mark`; on unless switched off).
+    pub mark: bool,
+    /// The signage channel its feed shows (absent: none, so there is nothing to put).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub channel: Option<String>,
+    /// The box keeps slideshows (its version can).
+    pub supported: bool,
+    /// Stills on the box for this screen (0: none).
+    pub images: u32,
+    /// Their size, bytes.
+    pub bytes: u64,
+    /// When they were put, Unix seconds (absent: none on the box).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pushed_at: Option<u64>,
+    /// The box plays it now (the feed is lost).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub playing: bool,
+    /// Why it isn't on the box as it should be (rendering or putting failed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
+}
+
+/// `PUT /api/v1/mosaic/boxes/{machine}/screens/{n}/slideshow` (admins): a screen's fallback
+/// slideshow on or off.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PutMosaicSlideshow {
+    /// On (the site's server keeps the screen's slideshow on its box) or off (taken off).
+    pub on: bool,
+    /// The "offline" mark over the stills while they play, on or off (absent: as it was).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mark: Option<bool>,
 }
 
 /// A screen's frame sync (IDN's `stats.sync`): every tile of a wall shows each picture at the
@@ -247,19 +335,8 @@ pub enum MosaicAddressFrom {
     Launcher,
 }
 
-/// The program a display box runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum MosaicBoxKind {
-    /// IDN's display service on an IDN Node (to be migrated to Vesper Mosaic Display).
-    #[default]
-    IdnDisplayService,
-    /// Vesper Mosaic Display, Vesper's own display program (found through the machine's
-    /// Launcher report, `LauncherReport.mosaicDisplay`).
-    VesperMosaicDisplay,
-}
-
-/// A display box: a machine of the site whose IDN Node runs the display service.
+/// A display box: a machine of the site running Vesper Mosaic Display, found through its
+/// Launcher's report (`LauncherReport.mosaicDisplay`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MosaicBox {
@@ -269,34 +346,12 @@ pub struct MosaicBox {
     pub name: String,
     /// Its health in the site.
     pub health: DeviceHealth,
-    /// Its display service's state, as its Node reports it (`running`, `no_session`, …; empty:
-    /// not reported: an admin added the box).
-    pub service: String,
-    /// Where Vesper reaches its display service: an address (`192.0.2.40`, its port 29223) or a
-    /// full URL; absent until known (one an admin set, else where the Site Manager sees its IDN
-    /// Node, else the address it asked to join from).
+    /// Where Vesper reaches the box: an address (`192.0.2.40`, its port 5557) or a full URL;
+    /// absent until known (one an admin set, else where it was last read, the address its
+    /// embedded Node reports to the site, its Launcher's or the Site Manager's for its Node).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub address: Option<String>,
-    /// How its display service runs: as its IDN Node reports it (`serviceModeReported`), else
-    /// as Vesper last switched it (`PUT …/boxes/{machine}/service`); absent: neither known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub service_mode: Option<MosaicServiceMode>,
-    /// `serviceMode` is what the box's Node reports (not only what Vesper last set).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(optional, as = "Option<bool>")]
-    pub service_mode_reported: bool,
-    /// Its system is Linux, so the display service can run headless (no desktop).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(optional, as = "Option<bool>")]
-    pub headless_ok: bool,
-    /// The product that updates its IDN Node instead of the Site Manager (`Vesper`: the
-    /// vesper-idn-node package's marker, IDN Beta14), as its Node reports it
-    /// (`SiteDevice.updateManagedBy`); absent: the Site Manager's updates.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub update_managed_by: Option<String>,
     /// Where the site's logo (`MosaicState.logo`) is with this box (absent: no logo, or not
     /// sent yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -306,18 +361,7 @@ pub struct MosaicBox {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub address_from: Option<MosaicAddressFrom>,
-    /// An admin added it (its Node doesn't report the display service).
-    pub added: bool,
-    /// The machine runs a Vesper server: its screens are driven by Vesper's own display
-    /// outputs (Configure Screens), never by Mosaic, which doesn't assign them (`409`). Listed
-    /// only when its display service is on too (`conflict`).
-    pub vesper: bool,
-    /// Two programs would drive the same screens: a Vesper server and the display service
-    /// both run on it. Switch the Node's display service off there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub conflict: Option<String>,
-    /// Its display service answered the last time Vesper asked.
+    /// It answered the last time Vesper asked.
     pub reachable: bool,
     /// Why it can't be reached or used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -325,10 +369,7 @@ pub struct MosaicBox {
     pub problem: Option<String>,
     /// Its screens (as last known).
     pub screens: Vec<MosaicScreen>,
-    /// The program it runs.
-    #[serde(default)]
-    pub kind: MosaicBoxKind,
-    /// That program's version, when known (Vesper Mosaic Display's `GET box`, else its
+    /// Its Vesper Mosaic Display's version, when known (its `GET box`, else its
     /// Launcher's report).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -342,12 +383,22 @@ pub struct MosaicBox {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub update_needed: Option<String>,
+    /// What the box said it can do beyond one source per screen (empty: not read yet):
+    /// Oriel offers a screen's sound only with `audio`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<crate::mosaic_box::BoxCapability>>")]
+    pub capabilities: Vec<crate::mosaic_box::BoxCapability>,
     /// A note about how it is managed that isn't a problem reaching it: the box says it is
     /// another machine's than the Launcher reporting it (driven by its fingerprint), or another
     /// box reports the same Launcher machine ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub note: Option<String>,
+    /// Its displays' power: the weekly schedule and what it wants now (a Vesper Mosaic Display
+    /// box; absent: another kind of box).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub power: Option<MosaicPower>,
 }
 
 /// A site-wide channel.
@@ -477,15 +528,15 @@ pub struct MosaicState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub logo_problem: Option<String>,
-    /// The site's other machines with an IDN Node that could be display boxes ("Use as a
-    /// display box"): neither boxes yet nor Vesper machines.
+    /// The site's other machines with an IDN Node that could be display boxes (with their
+    /// Launcher's display box role): neither boxes yet nor Vesper machines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<MosaicMachine>>")]
     pub machines: Vec<MosaicMachine>,
 }
 
-/// The site's logo for the display boxes' fallback (kept as PNG on the site's server, pushed to
-/// each box's media folder with its IDN Node: `logo-a.png` / `logo-b.png` in turns).
+/// The site's logo for the display boxes' fallback (kept as PNG on the site's server, put on
+/// each box that keeps media: `PUT media/logo.png`, [`crate::mosaic_box::LOGO_MEDIA`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MosaicLogo {
@@ -501,39 +552,17 @@ pub struct MosaicLogo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum MosaicLogoState {
-    /// Sent to its IDN Node (under a name of its own); its screens are given it once it has
-    /// had time to arrive.
-    Sending,
-    /// Every screen it lists has it as its fallback logo.
+    /// The box has it (its screens show it as their fallback logo).
     OnBox,
-    /// Its Node didn't take it, or a screen refused it (`MosaicState.logoProblem`).
+    /// The box didn't take it (`MosaicState.logoProblem`).
     Failed,
     /// The box's version doesn't keep a logo (a Vesper Mosaic Display box without the `media`
     /// capability): not sent; a note, not a problem.
     NotKept,
 }
 
-/// How a box's IDN display service runs (its Node's `apps.display` / `apps.display_boot`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum MosaicServiceMode {
-    /// Off (the box gives its screens back to its desktop).
-    Off,
-    /// In the desktop session (someone logged on, or auto-logon).
-    Desktop,
-    /// From boot with no desktop (Linux; recommended for a dedicated box).
-    Headless,
-}
-
-/// `PUT /api/v1/mosaic/boxes/{machine}/service` (admins): "Use as a display box".
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct PutMosaicService {
-    /// How the display service runs from now on.
-    pub mode: MosaicServiceMode,
-}
-
-/// A machine of the site with an IDN Node that isn't a display box (yet).
+/// A machine of the site with an IDN Node that isn't a display box (yet): its Vesper Launcher's
+/// "Display box (Mosaic)" role makes it one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MosaicMachine {
@@ -543,17 +572,15 @@ pub struct MosaicMachine {
     pub name: String,
     /// Its health in the site.
     pub health: DeviceHealth,
-    /// Its system is Linux (headless possible).
-    pub headless_ok: bool,
 }
 
-/// `PUT /api/v1/mosaic/boxes/{machine}` (admins): add a machine of the site as a display box,
-/// or set where its display service is reached.
+/// `PUT /api/v1/mosaic/boxes/{machine}` (admins): where a display box is reached (an admin's
+/// address overrides the ones Vesper finds).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PutMosaicBox {
-    /// An address (`192.0.2.40`, `host:port`) or a full URL; absent or empty: the address it
-    /// asked to join from.
+    /// An address (`192.0.2.40`, `host:port`) or a full URL; absent or empty: the addresses
+    /// Vesper finds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub address: Option<String>,
@@ -606,4 +633,121 @@ pub struct MosaicTestPattern {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub seconds: Option<u32>,
+}
+
+/// A display's power, as a box knows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MosaicPowerState {
+    /// Showing.
+    On,
+    /// Switched off (DPMS) or in standby (HDMI-CEC).
+    Standby,
+    /// Not known (the TV doesn't answer over CEC, or a newer box's word).
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// One change of a weekly power schedule: at `minute` on each of `days`, the displays go on or
+/// off (the site server's time zone).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicPowerEvent {
+    /// The days, Monday = 0 … Sunday = 6 (empty: every day).
+    #[serde(default)]
+    pub days: Vec<u8>,
+    /// Minutes after midnight (0 to 1439), local time.
+    pub minute: u16,
+    /// On (`true`) or off.
+    pub on: bool,
+}
+
+/// The next scheduled change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicPowerNext {
+    /// When (RFC 3339).
+    pub at: String,
+    /// On or off.
+    pub on: bool,
+}
+
+/// A display box's power ([`MosaicBox::power`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicPower {
+    /// The box takes power commands (its version switches displays off).
+    pub supported: bool,
+    /// The weekly schedule (empty: always on).
+    #[serde(default)]
+    pub schedule: Vec<MosaicPowerEvent>,
+    /// What the box's displays should be now: the schedule's, or a manual command's.
+    pub on: bool,
+    /// A manual command for the whole box holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub manual: bool,
+    /// Until when it holds (RFC 3339: the next scheduled change; absent: until changed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub manual_until: Option<String>,
+    /// The next scheduled change (absent: no schedule).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next: Option<MosaicPowerNext>,
+}
+
+/// A screen's power ([`MosaicScreen::power`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicScreenPower {
+    /// What Vesper wants of it now (the box's, or the screen's own manual command).
+    pub on: bool,
+    /// A manual command for this screen alone holds (until the box's next scheduled change).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub manual: bool,
+    /// What the box says of the display (`unknown` while not read).
+    pub state: MosaicPowerState,
+    /// The box has an HDMI-CEC device for this screen's display.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub cec_present: bool,
+    /// HDMI-CEC is used for it (off by default: DPMS alone).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub cec: bool,
+    /// What went wrong switching it, for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
+}
+
+/// `POST /api/v1/mosaic/boxes/{machine}/power` and `…/screens/{n}/power` (operators): turns
+/// the displays on or off until the next scheduled change; `cec` (a screen, admins) uses
+/// HDMI-CEC for it or not.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PutMosaicPower {
+    /// On (`true`) or off (absent: unchanged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub on: Option<bool>,
+    /// HDMI-CEC for this screen (absent: unchanged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cec: Option<bool>,
+}
+
+/// `PUT /api/v1/mosaic/power-schedule` (admins): one weekly schedule for a group of boxes
+/// (each box keeps its own copy; empty `events`: always on).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PutMosaicPowerSchedule {
+    /// The boxes (fingerprints).
+    pub machines: Vec<String>,
+    /// The changes.
+    #[serde(default)]
+    pub events: Vec<MosaicPowerEvent>,
 }

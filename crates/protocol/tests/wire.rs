@@ -1404,6 +1404,8 @@ fn site_wire_shapes() {
         json!("site_manager_unreachable")
     );
     let status = SiteStatus {
+        name: "Grace Fellowship".into(),
+        name_set: true,
         enabled: true,
         running: true,
         error: None,
@@ -1508,6 +1510,7 @@ fn site_wire_shapes() {
             relayed: true,
             asked_at: "2026-11-20T09:30:00Z".into(),
             launcher: None,
+            check_code: None,
         },
     );
     agree(
@@ -1521,6 +1524,7 @@ fn site_wire_shapes() {
             relayed: false,
             asked_at: "2026-11-20T09:31:00Z".into(),
             launcher: Some("6d6f636b-0000-4000-8000-000000000001".into()),
+            check_code: Some("305718".into()),
         },
     );
     agree(
@@ -1552,6 +1556,16 @@ fn site_wire_shapes() {
             pairing_id: "0123456789abcdef".into(),
             expires_in_seconds: 600,
             code_wrong: true,
+            check_code: None,
+        },
+    );
+    agree(
+        "PairPending",
+        &PairPending {
+            pairing_id: "0123456789abcdef".into(),
+            expires_in_seconds: 540,
+            code_wrong: false,
+            check_code: Some("305718".into()),
         },
     );
     agree(
@@ -1625,6 +1639,18 @@ fn site_wire_shapes() {
         "access is part of the document"
     );
     agree("SiteUnlock", &SiteUnlock { pin: "1234".into() });
+    agree(
+        "SiteName",
+        &SiteName {
+            name: "Grace Fellowship".into(),
+        },
+    );
+    // From an older server (no name): empty and not set.
+    let mut old = serde_json::to_value(&status).unwrap();
+    old.as_object_mut().unwrap().remove("name");
+    old.as_object_mut().unwrap().remove("nameSet");
+    let old: SiteStatus = serde_json::from_value(old).unwrap();
+    assert_eq!((old.name.as_str(), old.name_set), ("", false));
     agree(
         "SiteDevice",
         &SiteDevice {

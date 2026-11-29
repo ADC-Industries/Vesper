@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Site ▸ Security (not on the canvas, plan question 11): who may do the site's admin actions
+  // Site ▸ Security (not on the canvas, plan question 11): the site's name (what other PCs'
+  // Launchers list it by), who may do the site's admin actions
   // (open / PIN / users) with unlock and lock, the site's users, the paired computers (the
   // site's API keys) with Revoke, this server's membership of another site (join, leave) and
   // the audit list.
@@ -7,7 +8,7 @@
   import { Button } from "../../ui";
   import { sitePage } from "../../state/site.svelte";
   import { shell } from "../../state/shell.svelte";
-  import { ACCESS, ago, formatWhen, inOtherSite, membershipText, spacedCode } from "./logic";
+  import { ACCESS, SITE_NAME_MAX, ago, formatWhen, inOtherSite, membershipText, siteNameProblem, spacedCode } from "./logic";
 
   let you = $derived(sitePage.status?.you);
   let pinFor = $state<SiteAccess | null>(null);
@@ -18,6 +19,18 @@
   let m = $derived(sitePage.membership);
 
   const refresh = () => Promise.all([sitePage.loadStatus(), sitePage.loadSecurity()]);
+
+  // The site's name: a draft while editing (null: showing the server's).
+  let nameDraft = $state<string | null>(null);
+  let siteName = $derived(sitePage.status?.name ?? "");
+  let nameValue = $derived(nameDraft ?? siteName);
+  let nameProblem = $derived(nameDraft === null ? null : siteNameProblem(nameDraft));
+  let isAdmin = $derived(you?.role === "admin");
+  async function saveName() {
+    const n = nameDraft?.trim();
+    if (!n || nameProblem || n === siteName) return;
+    if (await sitePage.act("Naming the site", (s) => s.setName(n), sitePage.loadStatus)) nameDraft = null;
+  }
 
   async function setAccess(a: SiteAccess) {
     if (!sitePage.status || a === you?.access) return;
@@ -68,6 +81,33 @@
 </script>
 
 <div class="st-head"><h1>Security</h1></div>
+
+<section class="st-card" aria-labelledby="name-h" data-testid="site-name">
+  <h2 id="name-h">Site name</h2>
+  <span class="st-meta">Other computers list this site by its name when they join it (the church's name, for example).{#if sitePage.status && !sitePage.status.nameSet}{" "}Not set yet: this server's name is used.{/if}</span>
+  <div class="st-row">
+    <input
+      type="text"
+      class="name"
+      aria-label="Site name"
+      maxlength={SITE_NAME_MAX}
+      value={nameValue}
+      disabled={!sitePage.status || !isAdmin}
+      oninput={(e) => (nameDraft = e.currentTarget.value)}
+      onkeydown={(e) => {
+        if (e.key === "Enter") void saveName();
+        if (e.key === "Escape") nameDraft = null;
+      }}
+    />
+    {#if nameDraft !== null && nameDraft.trim() !== siteName}
+      <Button size="sm" onclick={() => (nameDraft = null)}>Cancel</Button>
+      <Button size="sm" variant="primary" disabled={!!nameProblem} onclick={saveName}>Save name</Button>
+    {/if}
+  </div>
+  {#if nameProblem}<span class="st-problem" role="alert">{nameProblem}</span>{/if}
+  {#if sitePage.status && !isAdmin}<span class="st-meta">Only a site admin can change the name.</span>{/if}
+  {#if sitePage.status && !sitePage.status.enabled}<span class="st-meta">This server is in another server's site: that server's site name is the one other computers see.</span>{/if}
+</section>
 
 <section class="st-card" aria-labelledby="access-h">
   <h2 id="access-h">Who can do admin actions</h2>
@@ -196,6 +236,10 @@
 </div>
 
 <style>
+  .name {
+    flex: 1;
+    max-width: 420px;
+  }
   .modes {
     display: flex;
     flex-direction: column;

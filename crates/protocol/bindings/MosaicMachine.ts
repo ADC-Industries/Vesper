@@ -2,7 +2,8 @@
 import type { DeviceHealth } from "./DeviceHealth";
 
 /**
- * A machine of the site with an IDN Node that isn't a display box (yet).
+ * A machine of the site with an IDN Node that isn't a display box (yet): its Vesper Launcher's
+ * "Display box (Mosaic)" role makes it one.
  */
 export type MosaicMachine = { 
 /**
@@ -16,8 +17,4 @@ name: string,
 /**
  * Its health in the site.
  */
-health: DeviceHealth, 
-/**
- * Its system is Linux (headless possible).
- */
-headlessOk: boolean, };
+health: DeviceHealth, };

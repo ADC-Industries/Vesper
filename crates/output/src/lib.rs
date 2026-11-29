@@ -62,7 +62,7 @@ pub use ffmpeg::{FfmpegConfig, FfmpegSink};
 pub use idn::{IdnAudioSender, IdnFinder, IdnReceiver, IdnSenderConfig, IdnSink, IdnSourceInfo};
 pub use idn_live::{
     AacSound, ListedSource, LiveDecoder, LiveEvent, LiveInput, LiveInputConfig, LiveMatrix,
-    LivePicture, LiveSound, SourceChange, SourceWatcher,
+    LivePicture, LiveSound, SourceChange, SourceWatcher, SyncConfig, SyncDelay, SyncStats,
 };
 pub use omt::{OmtAudioSender, OmtInput, OmtSenderConfig, OmtSink};
 pub use png_sink::{PngSink, encode_png, write_png};

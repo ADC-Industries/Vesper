@@ -305,8 +305,6 @@ fn run() -> Result<bool> {
         .args(["--no-mdns", "--no-displays"])
         .arg("--log-file")
         .arg(out.join("server.log"))
-        .arg("--site-discovery-port")
-        .arg((args.listen.port() + 1).to_string())
         .arg("--site-api-port")
         .arg((args.listen.port() + 2).to_string())
         .arg("--audio-device")

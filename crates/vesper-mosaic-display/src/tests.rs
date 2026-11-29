@@ -11,7 +11,7 @@ use displays::{Display, FakeDisplays};
 use http_body_util::BodyExt;
 use model::DisplayMode;
 use protocol::mosaic::{MosaicFit, MosaicScreenStatus};
-use protocol::mosaic_box::{BoxFeed, BoxInfo, BoxSettings, BoxState};
+use protocol::mosaic_box::{BoxCapability, BoxFeed, BoxInfo, BoxSettings, BoxState};
 use protocol::{ApiError, ErrorCode};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -49,6 +49,10 @@ struct Shown {
     fit: Option<MosaicFit>,
     running: bool,
     starts: u32,
+    /// The identify label's lines, as last given.
+    identify: Option<Vec<String>>,
+    /// A test pattern is up (until when).
+    pattern: Option<Option<std::time::Instant>>,
 }
 
 #[derive(Default)]
@@ -133,10 +137,32 @@ impl Showing for FakeShowing {
             },
             stats: None,
             problem: None,
+            sync: None,
         }
     }
     fn thumbnail(&self, _width: u32) -> Option<Vec<u8>> {
         Some(vec![0xFF, 0xD8, 0xFF])
+    }
+    fn identify(&mut self, lines: Vec<String>, _until: std::time::Instant) {
+        self.shown
+            .lock()
+            .unwrap()
+            .get_mut(&self.connector)
+            .unwrap()
+            .identify = Some(lines);
+    }
+    fn set_test_pattern(&mut self, on: bool, until: Option<std::time::Instant>) {
+        self.shown
+            .lock()
+            .unwrap()
+            .get_mut(&self.connector)
+            .unwrap()
+            .pattern = on.then_some(until);
+    }
+    fn test_pattern_up(&self) -> bool {
+        self.shown.lock().unwrap()[&self.connector]
+            .pattern
+            .is_some()
     }
 }
 
@@ -145,6 +171,10 @@ fn rig(name: &str, displays: Vec<Display>) -> (Arc<FakeDisplays>, Arc<FakeEngine
     let fake = Arc::new(FakeDisplays::default());
     fake.set(displays);
     (fake, Arc::new(FakeEngine::default()), d)
+}
+
+fn no_cec(fake: &Arc<FakeDisplays>) -> Arc<crate::power::Power> {
+    crate::power::Power::new(fake.clone(), Arc::new(crate::power::NoCec))
 }
 
 fn screens(
@@ -451,11 +481,26 @@ fn bad_settings_unknown_screens_and_later_features_are_refused() {
         ..Default::default()
     });
     assert_eq!(e.code, ErrorCode::NotFound);
+    // A wall tile outside its grid is refused; one inside is kept.
     let wall: BoxSettings = serde_json::from_value(json!({"screen": 1, "tile": {
-        "rows": 2, "columns": 2, "row": 1, "column": 1, "bezelMm": [0.0, 0.0]}}))
+        "rows": 2, "columns": 2, "row": 2, "column": 1, "bezelMm": [0.0, 0.0]}}))
     .unwrap();
-    assert_eq!(set(wall).code, ErrorCode::NotImplemented);
-    // Taking a tile or sound away is fine (nothing to take).
+    assert_eq!(set(wall).field.as_deref(), Some("tile"));
+    let wall: BoxSettings = serde_json::from_value(json!({"screen": 1, "tile": {
+        "rows": 2, "columns": 2, "row": 1, "column": 1, "bezelMm": [0.0, 0.0],
+        "group": "wall:Front"}}))
+    .unwrap();
+    s.set_settings(&wall).unwrap();
+    assert_eq!(
+        s.state().screens[0]
+            .settings
+            .mosaic
+            .tile
+            .as_ref()
+            .map(|t| t.column),
+        Some(1)
+    );
+    // Taking a tile or sound away is fine.
     s.set_settings(
         &serde_json::from_value(json!({"screen": 1, "tile": null, "sound": null})).unwrap(),
     )
@@ -544,6 +589,13 @@ fn a_screen_that_failed_is_tried_again_after_a_while() {
 
 struct FakeIdentity(Option<&'static str>);
 
+/// Diagnostics whose IDN checks give a synthetic report at once (none run on the network).
+fn no_idn_diag() -> Arc<crate::diag::Diag> {
+    Arc::new(crate::diag::Diag::new(Arc::new(|| {
+        protocol::IdnDoctorReport::not_run("synthetic", "not run in tests")
+    })))
+}
+
 impl Identity for FakeIdentity {
     fn fingerprint(&self) -> Option<String> {
         self.0.map(str::to_owned)
@@ -564,13 +616,24 @@ fn the_box_says_what_it_is() {
         identity: Arc::new(FakeIdentity(Some("fp-0123"))),
         machine: "machine-a".into(),
         problem: None,
+        media: crate::media_store::MediaStore::new(&dir),
+        diag: no_idn_diag(),
+        power: no_cec(&fake),
+        slideshows: None,
     };
     let info = app.info();
     assert_eq!(info.product, "vesper-mosaic-display");
     assert_eq!(info.api, 1);
-    assert!(
-        info.capabilities.is_empty(),
-        "walls, sync, audio… come later"
+    assert_eq!(
+        info.capabilities,
+        vec![
+            BoxCapability::Walls,
+            BoxCapability::Sync,
+            BoxCapability::Media,
+            BoxCapability::Audio,
+            BoxCapability::Power,
+        ],
+        "the slideshow comes later; CEC only with a CEC device"
     );
     assert_eq!(info.fingerprint.as_deref(), Some("fp-0123"));
     assert_eq!(info.machine, "machine-a");
@@ -670,6 +733,66 @@ impl Backend for FakeBackend {
             ..Default::default()
         })
     }
+    fn sound_devices(&self) -> Result<protocol::MosaicSoundDevices, ApiError> {
+        let card = |id: &str, name: &str, default: bool| protocol::MosaicSoundDevice {
+            id: id.into(),
+            name: name.into(),
+            channels: Some(2),
+            default,
+        };
+        Ok(protocol::MosaicSoundDevices {
+            devices: vec![
+                card("hw:CARD=HDMI,DEV=3", "Example HDMI (device 3)", true),
+                card("hw:CARD=HDMI,DEV=7", "Example HDMI (device 7)", false),
+            ],
+        })
+    }
+}
+
+/// `GET sound/devices`: the box's sound cards, on loopback without a token and over the
+/// network with one (none without); a backend without sound answers 501.
+#[tokio::test]
+async fn the_box_lists_its_sound_cards() {
+    let (r, b) = net();
+    let (s, _, _) = call(&r, "GET", "/api/v1/sound/devices", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _, body) = call(&r, "GET", "/api/v1/sound/devices", Some("good"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let v = json_of(&body);
+    assert_eq!(
+        v,
+        json!({"devices": [
+            {"id": "hw:CARD=HDMI,DEV=3", "name": "Example HDMI (device 3)", "channels": 2,
+             "default": true},
+            {"id": "hw:CARD=HDMI,DEV=7", "name": "Example HDMI (device 7)", "channels": 2},
+        ]})
+    );
+    let lo = api::loopback_router(b, "s3cret".into());
+    let (s, _, body) = call(&lo, "GET", "/api/v1/sound/devices", None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(json_of(&body), v);
+
+    struct Silent;
+    impl Backend for Silent {
+        fn info(&self) -> BoxInfo {
+            FakeBackend::default().info()
+        }
+        fn state(&self) -> BoxState {
+            BoxState::default()
+        }
+        fn set_feed(&self, _: &BoxFeed) -> Result<(), ApiError> {
+            Ok(())
+        }
+        fn set_settings(&self, _: &BoxSettings) -> Result<(), ApiError> {
+            Ok(())
+        }
+        fn thumbnail(&self, _: u32, _: u32) -> Result<Vec<u8>, ApiError> {
+            Ok(vec![])
+        }
+    }
+    let lo = api::loopback_router(Arc::new(Silent), "s3cret".into());
+    let (s, _, _) = call(&lo, "GET", "/api/v1/sound/devices", None, None).await;
+    assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
 }
 
 struct FakeTokens;
@@ -844,18 +967,12 @@ async fn thumbnails_are_jpegs() {
 }
 
 #[tokio::test]
-async fn later_features_answer_501_with_a_sentence() {
+async fn a_backend_without_a_feature_answers_501_with_a_sentence() {
     let (r, _) = net();
-    for (m, p) in [
-        ("POST", "/api/v1/identify"),
-        ("POST", "/api/v1/test_pattern"),
-        ("POST", "/api/v1/power"),
-        ("GET", "/api/v1/media"),
-        ("PUT", "/api/v1/media/logo.png"),
-        ("DELETE", "/api/v1/media/logo.png"),
-        ("GET", "/api/v1/diagnostics"),
-    ] {
-        let (s, _, body) = call(&r, m, p, Some("good"), Some(json!({}))).await;
+    // Every call exists now; a backend that doesn't do one (this fake has no power) answers
+    // 501 with a sentence.
+    for (m, p, body) in [("POST", "/api/v1/power", json!({"on": false}))] {
+        let (s, _, body) = call(&r, m, p, Some("good"), Some(body)).await;
         assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "{m} {p}");
         let e = json_of(&body);
         assert_eq!(e["code"], "notImplemented");
@@ -1086,7 +1203,31 @@ mod join {
             ..Default::default()
         });
         join_with(&n, "482913", Some("192.0.2.7"), fast()).unwrap();
-        assert_eq!(calls(&s), ["set_site 192.0.2.7", "join 482913"]);
+        assert_eq!(calls(&s), ["set_site 192.0.2.7:5959", "join 482913"]);
+    }
+
+    /// `--site` is the site server's host alone: a site's discovery server is always on IDN's
+    /// port, so a port given is refused (plainly, before anything is sent).
+    #[test]
+    fn site_with_a_port_is_refused() {
+        for given in [
+            "192.0.2.7:5960",
+            "192.0.2.7:5959",
+            "chapel.example:80",
+            "[2001:db8::7]:5959",
+        ] {
+            let (n, s) = node(Script {
+                states: vec![st("enrolled")],
+                ..Default::default()
+            });
+            let e = join_with(&n, "482913", Some(given), fast()).unwrap_err();
+            assert_eq!(e.code, exit::USAGE, "{given}");
+            assert!(
+                e.message.contains("--site") && e.message.contains("without a port"),
+                "{given}: {e}"
+            );
+            assert!(calls(&s).is_empty(), "{given}: nothing sent");
+        }
     }
 
     #[test]
@@ -1399,6 +1540,10 @@ mod loopback_join {
             identity: Arc::new(FakeIdentity(None)),
             machine: "m".into(),
             problem: None,
+            media: crate::media_store::MediaStore::new(&dir),
+            diag: no_idn_diag(),
+            power: no_cec(&fake),
+            slideshows: None,
         };
         let e = app.join_state().unwrap_err();
         assert_eq!(e.code, ErrorCode::Unavailable);
@@ -1683,4 +1828,974 @@ mod serving {
             .expect("the trusted one still answers");
         assert!(got.contains("ok"), "{got}");
     }
+}
+
+// ---- D6: identify, test patterns, sound settings, media ------------------------------------------
+
+#[test]
+fn identify_and_test_patterns_reach_one_screen_or_all() {
+    let (fake, engine, dir) = rig(
+        "identify",
+        vec![
+            FakeDisplays::display("HDMI-A-1", "Lab Monitor", true),
+            FakeDisplays::display("HDMI-A-2", "", true),
+            FakeDisplays::display("DP-1", "", false),
+        ],
+    );
+    let s = screens(&fake, &engine, &dir);
+    // Screen 2 is a wall's tile (as the box keeps it), so its label says where.
+    {
+        let mut inner_file = crate::state::load(&dir.join(state::SCREENS_FILE));
+        assert_eq!(inner_file.connector_of(2), Some("HDMI-A-2"));
+        inner_file
+            .screens
+            .get_mut("HDMI-A-2")
+            .unwrap()
+            .settings
+            .mosaic
+            .tile = Some(protocol::mosaic::MosaicTile {
+            rows: 2,
+            columns: 3,
+            row: 0,
+            column: 1,
+            bezel_mm: [0.0, 0.0],
+            screen_mm: None,
+            group: None,
+        });
+        crate::state::save(&dir.join(state::SCREENS_FILE), &inner_file).unwrap();
+    }
+    drop(s);
+    let s2 = screens(&fake, &engine, &dir);
+    s2.identify(Some(1), None, "LOBBY-BOX").unwrap();
+    assert_eq!(
+        engine.shown("HDMI-A-1").identify.unwrap(),
+        vec![
+            "Screen 1".to_string(),
+            "LOBBY-BOX · HDMI-A-1 (Lab Monitor)".into(),
+            displays::mode_label(engine.shown("HDMI-A-1").mode.unwrap()),
+        ]
+    );
+    assert_eq!(engine.shown("HDMI-A-2").identify, None, "only screen 1");
+    s2.identify(None, Some(10.0), "LOBBY-BOX").unwrap();
+    let two = engine.shown("HDMI-A-2").identify.unwrap();
+    assert_eq!(two[0], "Screen 2");
+    assert_eq!(two.last().unwrap(), "Wall R1 C2 of 2×3");
+    assert_eq!(
+        s2.identify(None, Some(0.1), "X")
+            .unwrap_err()
+            .field
+            .as_deref(),
+        Some("seconds")
+    );
+    assert_eq!(
+        s2.identify(Some(9), None, "X").unwrap_err().code,
+        ErrorCode::NotFound
+    );
+
+    // A test pattern on every screen, then off on one; the state says where it is up.
+    s2.test_pattern(None, true, Some(60)).unwrap();
+    let st = s2.state();
+    let up: Vec<bool> = st.screens.iter().map(|x| x.test_pattern).collect();
+    assert_eq!(up, vec![true, true]);
+    assert!(
+        engine.shown("HDMI-A-1").pattern.unwrap().is_some(),
+        "until a time"
+    );
+    s2.test_pattern(Some(2), false, None).unwrap();
+    let up: Vec<bool> = s2.state().screens.iter().map(|x| x.test_pattern).collect();
+    assert_eq!(up, vec![true, false]);
+    s2.test_pattern(Some(1), true, None).unwrap();
+    assert_eq!(
+        engine.shown("HDMI-A-1").pattern,
+        Some(None),
+        "until taken down"
+    );
+    assert_eq!(
+        s2.test_pattern(None, true, Some(0))
+            .unwrap_err()
+            .field
+            .as_deref(),
+        Some("seconds")
+    );
+    // A screen whose display is unplugged can't show one.
+    fake.set(vec![FakeDisplays::display("HDMI-A-1", "Lab Monitor", true)]);
+    s2.refresh();
+    let e = s2.test_pattern(Some(2), true, None).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Conflict);
+}
+
+#[test]
+fn sound_settings_are_kept_and_bad_ones_refused() {
+    let (fake, engine, dir) = rig("sound", vec![FakeDisplays::display("HDMI-A-1", "", true)]);
+    let s = screens(&fake, &engine, &dir);
+    let sound = |v: Value| -> BoxSettings {
+        serde_json::from_value(json!({"screen": 1, "sound": v})).unwrap()
+    };
+    let e = s
+        .set_settings(&sound(json!({"device": " ", "volumeDb": 0.0})))
+        .unwrap_err();
+    assert_eq!(e.field.as_deref(), Some("sound"));
+    let e = s
+        .set_settings(&sound(
+            json!({"device": "hdmi:CARD=PCH,DEV=0", "volumeDb": 30.0}),
+        ))
+        .unwrap_err();
+    assert_eq!(e.field.as_deref(), Some("sound"));
+    s.set_settings(&sound(
+        json!({"device": "hdmi:CARD=PCH,DEV=0", "volumeDb": -6.0, "mute": false}),
+    ))
+    .unwrap();
+    let kept = crate::state::load(&dir.join(state::SCREENS_FILE));
+    assert_eq!(
+        kept.screens["HDMI-A-1"]
+            .settings
+            .mosaic
+            .sound
+            .as_ref()
+            .unwrap()
+            .volume_db,
+        -6.0
+    );
+    s.set_settings(&sound(Value::Null)).unwrap();
+    let kept = crate::state::load(&dir.join(state::SCREENS_FILE));
+    assert!(kept.screens["HDMI-A-1"].settings.mosaic.sound.is_none());
+}
+
+#[test]
+fn the_box_says_it_keeps_media_and_plays_sound() {
+    let (fake, engine, dir) = rig("caps", vec![]);
+    let app = App {
+        screens: screens(&fake, &engine, &dir),
+        identity: Arc::new(FakeIdentity(Some("fp-1"))),
+        machine: "m".into(),
+        problem: None,
+        media: crate::media_store::MediaStore::new(&dir),
+        power: no_cec(&fake),
+        diag: no_idn_diag(),
+        slideshows: None,
+    };
+    let caps = app.info().capabilities;
+    assert!(caps.contains(&protocol::mosaic_box::BoxCapability::Media));
+    assert!(caps.contains(&protocol::mosaic_box::BoxCapability::Audio));
+    assert!(caps.contains(&protocol::mosaic_box::BoxCapability::Walls));
+}
+
+/// A real [`App`] behind the network router (fake screens, a media folder on disk).
+fn app_router(name: &str) -> (axum::Router, Arc<FakeEngine>, PathBuf) {
+    let (fake, engine, dir) = rig(name, vec![FakeDisplays::display("HDMI-A-1", "", true)]);
+    let app = Arc::new(App {
+        screens: screens(&fake, &engine, &dir),
+        identity: Arc::new(FakeIdentity(Some("fp-1"))),
+        machine: "m".into(),
+        problem: None,
+        media: crate::media_store::MediaStore::new(&dir),
+        power: no_cec(&fake),
+        diag: no_idn_diag(),
+        slideshows: None,
+    });
+    (api::network_router(app, Arc::new(FakeTokens)), engine, dir)
+}
+
+async fn put_raw(r: &axum::Router, uri: &str, token: Option<&str>, body: Vec<u8>) -> StatusCode {
+    let mut req = Request::builder().method("PUT").uri(uri);
+    if let Some(t) = token {
+        req = req.header("authorization", format!("Bearer {t}"));
+    }
+    let res = r
+        .clone()
+        .oneshot(req.body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    res.status()
+}
+
+#[tokio::test]
+async fn the_logo_is_put_listed_and_removed_over_the_api() {
+    let (r, _, dir) = app_router("api-media");
+    let png = crate::media_store::tests::png(16, 8, [10, 200, 10]);
+    assert_eq!(
+        put_raw(&r, "/api/v1/media/logo.png", None, png.clone()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        put_raw(&r, "/api/v1/media/logo.png", Some("good"), png.clone()).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        std::fs::read(dir.join("media").join("logo.png")).unwrap(),
+        png,
+        "kept on disk"
+    );
+    assert_eq!(
+        put_raw(
+            &r,
+            "/api/v1/media/logo.png",
+            Some("good"),
+            b"<svg/>".to_vec()
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "not an image the box can show"
+    );
+    assert_eq!(
+        put_raw(&r, "/api/v1/media/.hidden", Some("good"), png.clone()).await,
+        StatusCode::BAD_REQUEST
+    );
+    let (s, _, body) = call(&r, "GET", "/api/v1/media", Some("good"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let list: protocol::mosaic_box::BoxMediaList = serde_json::from_slice(&body).unwrap();
+    assert_eq!(list.media.len(), 1);
+    assert_eq!(list.media[0].name, "logo.png");
+    assert_eq!(list.media[0].size, png.len() as u64);
+    assert_eq!(list.media[0].sha256.len(), 64);
+    let (s, _, _) = call(&r, "DELETE", "/api/v1/media/logo.png", Some("good"), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(!dir.join("media").join("logo.png").exists());
+}
+
+#[tokio::test]
+async fn identify_and_test_pattern_calls_reach_the_screens() {
+    let (r, engine, _) = app_router("api-identify");
+    let (s, _, _) = call(
+        &r,
+        "POST",
+        "/api/v1/identify",
+        Some("good"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(engine.shown("HDMI-A-1").identify.unwrap()[0], "Screen 1");
+    let (s, _, body) = call(
+        &r,
+        "POST",
+        "/api/v1/test_pattern",
+        Some("good"),
+        Some(json!({"screen": 1, "on": true, "seconds": 30})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        json_of(&body)["screens"][0]["testPattern"],
+        true,
+        "answers the state"
+    );
+    let (s, _, body) = call(
+        &r,
+        "POST",
+        "/api/v1/test_pattern",
+        Some("good"),
+        Some(json!({"screen": 4, "on": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{}", json_of(&body));
+    let (s, _, _) = call(
+        &r,
+        "POST",
+        "/api/v1/identify",
+        Some("good"),
+        Some(json!({"seconds": 1000})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn loopback_lists_media_but_changes_nothing() {
+    let b = Arc::new(FakeBackend::default());
+    let r = api::loopback_router(b, "s3cret".into());
+    for (m, p) in [
+        ("POST", "/api/v1/identify"),
+        ("POST", "/api/v1/test_pattern"),
+        ("PUT", "/api/v1/media/logo.png"),
+        ("DELETE", "/api/v1/media/logo.png"),
+    ] {
+        let (s, _, _) = call(&r, m, p, None, Some(json!({}))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{m} {p}");
+    }
+    // The fake backend keeps no media (a 501 from it, not a refusal of the port).
+    let (s, _, _) = call(&r, "GET", "/api/v1/media", None, None).await;
+    assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
+}
+
+// ---- diagnostics ---------------------------------------------------------------------------------
+
+mod diagnostics {
+    use super::*;
+    use protocol::diag::{BOX_SECTION, DiagMark};
+
+    struct CertIdentity;
+
+    impl Identity for CertIdentity {
+        fn fingerprint(&self) -> Option<String> {
+            Some("fp-0123456789abcdef".into())
+        }
+        fn site_address(&self) -> Option<String> {
+            None
+        }
+        fn warning(&self) -> Option<String> {
+            None
+        }
+        fn lan_cert_until(&self) -> Option<i64> {
+            Some(crate::diag::unix_ms(std::time::SystemTime::now()) as i64 / 1000 + 90 * 86_400)
+        }
+    }
+
+    fn app(name: &str) -> (Arc<App>, Arc<FakeEngine>) {
+        let (fake, engine, dir) = rig(
+            name,
+            vec![
+                FakeDisplays::display("HDMI-A-1", "Example Monitor", true),
+                FakeDisplays::display("HDMI-A-2", "", false),
+            ],
+        );
+        let app = Arc::new(App {
+            screens: screens(&fake, &engine, &dir),
+            identity: Arc::new(CertIdentity),
+            machine: "machine-a".into(),
+            problem: None,
+            media: crate::media_store::MediaStore::new(&dir),
+            diag: no_idn_diag(),
+            power: no_cec(&fake),
+            slideshows: None,
+        });
+        (app, engine)
+    }
+
+    fn mark_of(r: &protocol::DiagReport, id: &str) -> (DiagMark, String) {
+        let c = r
+            .section(BOX_SECTION)
+            .unwrap()
+            .checks
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap_or_else(|| panic!("no check {id}: {r:#?}"));
+        (c.mark, c.text.clone())
+    }
+
+    /// The box answers its diagnostics on loopback without a token and over the network with
+    /// one; the network call's token shows as the site's server's last contact, a refused
+    /// one as a problem.
+    #[tokio::test]
+    async fn the_box_reports_its_section_and_the_site_servers_contact() {
+        let (app, _engine) = app("diag-api");
+        app.screens
+            .set_feed(&BoxFeed {
+                screen: 1,
+                source: Some("STUDIO (Program)".into()),
+            })
+            .unwrap();
+        let backend: Arc<dyn Backend> = app.clone();
+        let lo = api::loopback_router(backend.clone(), "s3cret".into());
+        let (s, _, body) = call(&lo, "GET", "/api/v1/diagnostics", None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        let r: protocol::DiagReport = serde_json::from_slice(&body).unwrap();
+        assert_eq!(r.product, "vesper-mosaic-display");
+        assert_eq!(mark_of(&r, "box.enrolled").0, DiagMark::Ok);
+        assert_eq!(mark_of(&r, "box.lan-cert").0, DiagMark::Ok);
+        let (m, t) = mark_of(&r, "box.contact");
+        assert_eq!(m, DiagMark::Warn, "{t}");
+        assert!(t.contains("hasn't called"), "{t}");
+        let (m, t) = mark_of(&r, "screen.1");
+        assert_eq!(m, DiagMark::Ok, "{t}");
+        assert!(
+            t.contains("receiving STUDIO (Program), 1920×1080 at 60 Hz"),
+            "{t}"
+        );
+        // A connector never plugged in isn't a screen of the box.
+        assert!(
+            !r.sections[0].checks.iter().any(|c| c.id == "screen.2"),
+            "{r:#?}"
+        );
+        // The site's logo, from the box's media folder: screen 1 falls back to it.
+        let (m, t) = mark_of(&r, "box.logo");
+        assert_eq!(m, DiagMark::Warn, "no logo yet: {t}");
+        app.media
+            .put(
+                protocol::mosaic_box::LOGO_MEDIA,
+                &crate::media_store::tests::png(8, 8, [1, 2, 3]),
+            )
+            .unwrap();
+        let r = app.diagnostics().unwrap();
+        assert_eq!(mark_of(&r, "box.logo").0, DiagMark::Ok, "{r:#?}");
+
+        let tokens: Arc<dyn Tokens> = Arc::new(crate::diag::Recorded {
+            inner: Arc::new(FakeTokens),
+            contact: app.diag.contact.clone(),
+        });
+        let net = api::network_router(backend, tokens);
+        let (s, _, _) = call(&net, "GET", "/api/v1/diagnostics", None, None).await;
+        assert_eq!(
+            s,
+            StatusCode::UNAUTHORIZED,
+            "a token is needed over the network"
+        );
+        let (s, _, body) = call(&net, "GET", "/api/v1/diagnostics", Some("good"), None).await;
+        assert_eq!(s, StatusCode::OK);
+        let r: protocol::DiagReport = serde_json::from_slice(&body).unwrap();
+        let (m, t) = mark_of(&r, "box.contact");
+        assert_eq!(m, DiagMark::Ok, "{t}");
+        assert!(t.contains("token was accepted"), "{t}");
+
+        // A token of another site's (or machine's) after that: a problem with the reason.
+        let (s, _, _) = call(&net, "GET", "/api/v1/state", Some("other-box"), None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (_, _, body) = call(&lo, "GET", "/api/v1/diagnostics", None, None).await;
+        let r: protocol::DiagReport = serde_json::from_slice(&body).unwrap();
+        let (m, t) = mark_of(&r, "box.contact");
+        assert_eq!(m, DiagMark::Fail);
+        assert!(t.contains("the token is for another machine"), "{t}");
+        assert_eq!(r.sections[0].checks[0].id, "box.contact", "problems first");
+    }
+
+    /// IDN's checks run on a thread of their own: the first report says they are pending,
+    /// a later one carries their result.
+    #[test]
+    fn idn_checks_come_with_a_later_report() {
+        let (app, _engine) = app("diag-idn");
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().unwrap();
+        let g = gate.clone();
+        let app = App {
+            diag: Arc::new(crate::diag::Diag::new(Arc::new(move || {
+                let _wait = g.lock().unwrap();
+                protocol::IdnDoctorReport::not_run("synthetic network check", "-")
+            }))),
+            screens: app.screens.clone(),
+            media: app.media.clone(),
+            identity: Arc::new(CertIdentity),
+            machine: "machine-a".into(),
+            problem: None,
+            power: app.power.clone(),
+            slideshows: None,
+        };
+        let r = app.diagnostics().unwrap();
+        assert!(r.idn_pending && r.idn.is_none());
+        drop(held);
+        let t0 = std::time::Instant::now();
+        loop {
+            let r = app.diagnostics().unwrap();
+            if let Some(idn) = r.idn {
+                assert_eq!(idn.headline, "synthetic network check");
+                assert!(!r.idn_pending);
+                break;
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "the checks never came"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A box without a GPU and outside a site: both are problems, with what to do.
+    #[test]
+    fn a_box_outside_a_site_without_a_gpu_has_problems() {
+        let (fake, engine, dir) = rig("diag-lonely", vec![]);
+        let app = App {
+            screens: screens(&fake, &engine, &dir),
+            identity: Arc::new(FakeIdentity(None)),
+            machine: "m".into(),
+            problem: Some("no GPU renderer: no adapter".into()),
+            media: crate::media_store::MediaStore::new(&dir),
+            diag: no_idn_diag(),
+            power: no_cec(&fake),
+            slideshows: None,
+        };
+        let r = app.diagnostics().unwrap();
+        assert_eq!(r.mark, DiagMark::Fail);
+        let (m, _) = mark_of(&r, "box.enrolled");
+        assert_eq!(m, DiagMark::Fail);
+        assert_eq!(mark_of(&r, "box.gpu").0, DiagMark::Fail);
+        assert_eq!(mark_of(&r, "box.lan-cert").0, DiagMark::Skipped);
+        assert_eq!(mark_of(&r, "screens").0, DiagMark::Warn);
+        let enrolled = r.sections[0]
+            .checks
+            .iter()
+            .find(|c| c.id == "box.enrolled")
+            .unwrap();
+        assert!(enrolled.hint.as_deref().unwrap().contains("join CODE"));
+    }
+}
+
+// ---- display power: DPMS on fake displays, HDMI-CEC on a fake adapter ------------------------
+
+mod power {
+    use super::*;
+    use crate::power::{Cec, CecAdapter, Power};
+    use protocol::DiagMark;
+    use protocol::diag::BOX_SECTION;
+    use protocol::mosaic::MosaicPowerState;
+    use protocol::mosaic_box::{BoxCapability, BoxPower};
+    use std::sync::mpsc;
+
+    /// A CEC adapter that notes what it was asked; its TV answers `tv`.
+    #[derive(Default)]
+    struct FakeCec {
+        adapters: Mutex<Vec<CecAdapter>>,
+        calls: Mutex<Vec<String>>,
+        tv: Mutex<Option<MosaicPowerState>>,
+        /// The next standby says it started, then waits to be let go (a slow TV).
+        gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    }
+
+    impl Cec for FakeCec {
+        fn adapters(&self) -> Vec<CecAdapter> {
+            self.adapters.lock().unwrap().clone()
+        }
+        fn wake(&self, path: &str) -> anyhow::Result<()> {
+            self.calls.lock().unwrap().push(format!("wake {path}"));
+            *self.tv.lock().unwrap() = Some(MosaicPowerState::On);
+            Ok(())
+        }
+        fn standby(&self, path: &str) -> anyhow::Result<()> {
+            let gate = self.gate.lock().unwrap().take();
+            if let Some((started, go)) = gate {
+                started.send(()).unwrap();
+                go.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            self.calls.lock().unwrap().push(format!("standby {path}"));
+            *self.tv.lock().unwrap() = Some(MosaicPowerState::Standby);
+            Ok(())
+        }
+        fn power_status(&self, path: &str) -> anyhow::Result<MosaicPowerState> {
+            self.calls.lock().unwrap().push(format!("status {path}"));
+            (*self.tv.lock().unwrap()).ok_or_else(|| anyhow::anyhow!("the TV didn't answer"))
+        }
+    }
+
+    fn on_card(connector: &str, id: u32, connected: bool) -> Display {
+        let mut d = FakeDisplays::display(connector, "Example TV", connected);
+        d.card = "/dev/dri/card1".into();
+        d.connector_id = id;
+        d
+    }
+
+    fn app(name: &str, cec: Arc<FakeCec>) -> (Arc<App>, Arc<FakeDisplays>) {
+        let (fake, engine, dir) = rig(
+            name,
+            vec![
+                on_card("HDMI-A-1", 70, true),
+                on_card("HDMI-A-2", 80, true),
+                on_card("DP-1", 90, false),
+            ],
+        );
+        let app = Arc::new(App {
+            screens: screens(&fake, &engine, &dir),
+            identity: Arc::new(FakeIdentity(Some("fp-0123"))),
+            machine: "machine-a".into(),
+            problem: None,
+            media: crate::media_store::MediaStore::new(&dir),
+            diag: no_idn_diag(),
+            power: Power::new(fake.clone(), cec),
+            slideshows: None,
+        });
+        (app, fake)
+    }
+
+    fn power_of(st: &BoxState, n: u32) -> protocol::mosaic_box::BoxScreenPower {
+        st.screens
+            .iter()
+            .find(|s| s.number == n)
+            .and_then(|s| s.power.clone())
+            .expect("a screen with its power")
+    }
+
+    /// Notes what the power path asked of the platform's display hold.
+    #[derive(Default)]
+    struct Hold(Mutex<Vec<&'static str>>);
+
+    impl crate::power::DisplayHold for Hold {
+        fn take(&self) {
+            self.0.lock().unwrap().push("take");
+        }
+        fn release(&self) {
+            self.0.lock().unwrap().push("release");
+        }
+    }
+
+    #[test]
+    fn a_screen_goes_off_and_on_with_dpms() {
+        let (app, fake) = app("power-dpms", Arc::new(FakeCec::default()));
+        let hold = Arc::new(Hold::default());
+        let app = App {
+            power: Power::with_hold(fake.clone(), Arc::new(FakeCec::default()), hold.clone()),
+            media: app.media.clone(),
+            screens: app.screens.clone(),
+            identity: Arc::new(FakeIdentity(Some("fp-0123"))),
+            machine: "machine-a".into(),
+            problem: None,
+            diag: no_idn_diag(),
+            slideshows: None,
+        };
+        let st = app.state();
+        let p = power_of(&st, 1);
+        assert!(p.on, "on when the box starts");
+        assert_eq!(p.state, MosaicPowerState::On);
+        assert_eq!((p.cec, p.cec_device.as_deref()), (false, None));
+
+        app.power(&BoxPower {
+            screen: Some(1),
+            on: false,
+            cec: None,
+        })
+        .unwrap();
+        assert!(fake.shown("HDMI-A-1").power_off);
+        assert!(!fake.shown("HDMI-A-2").power_off, "only screen 1");
+        let st = app.state();
+        assert_eq!(power_of(&st, 1).state, MosaicPowerState::Standby);
+        assert!(!power_of(&st, 1).on);
+        assert_eq!(power_of(&st, 2).state, MosaicPowerState::On);
+
+        // Every screen; the same again changes nothing on the display.
+        for _ in 0..2 {
+            app.power(&BoxPower {
+                screen: None,
+                on: true,
+                cec: None,
+            })
+            .unwrap();
+        }
+        assert!(!fake.shown("HDMI-A-1").power_off);
+        assert_eq!(fake.shown("HDMI-A-1").power_switches, 2);
+        assert_eq!(*hold.0.lock().unwrap(), ["take", "take", "take"]);
+        assert_eq!(fake.shown("HDMI-A-2").power_switches, 0);
+        assert!(
+            app.state()
+                .screens
+                .iter()
+                .all(|s| s.power.as_ref().unwrap().on)
+        );
+        // Every screen off: the platform may blank the displays (Windows' hold, D11).
+        app.power(&BoxPower {
+            screen: None,
+            on: false,
+            cec: None,
+        })
+        .unwrap();
+        assert_eq!(hold.0.lock().unwrap().last(), Some(&"release"));
+
+        let e = app
+            .power(&BoxPower {
+                screen: Some(9),
+                on: false,
+                cec: None,
+            })
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn cec_is_used_only_where_switched_on_and_reports_the_tv() {
+        let cec = Arc::new(FakeCec::default());
+        // A GPU's CEC wired to HDMI-A-2 (card 1, connector 80), and a USB adapter.
+        *cec.adapters.lock().unwrap() = vec![
+            CecAdapter {
+                path: "/dev/cec0".into(),
+                connector: Some((1, 80)),
+            },
+            CecAdapter {
+                path: "/dev/cec1".into(),
+                connector: None,
+            },
+        ];
+        let (app, fake) = app("power-cec", cec.clone());
+        let st = app.state();
+        assert_eq!(power_of(&st, 2).cec_device.as_deref(), Some("/dev/cec0"));
+        assert_eq!(
+            power_of(&st, 1).cec_device.as_deref(),
+            Some("/dev/cec1"),
+            "the USB adapter goes to the screen left"
+        );
+        assert!(app.info().capabilities.contains(&BoxCapability::Cec));
+
+        // CEC off (the default): DPMS alone.
+        app.power(&BoxPower {
+            screen: Some(2),
+            on: false,
+            cec: None,
+        })
+        .unwrap();
+        assert!(cec.calls.lock().unwrap().is_empty());
+
+        // CEC on for screen 2: standby to its TV, and the TV's answer is the state.
+        app.power(&BoxPower {
+            screen: Some(2),
+            on: false,
+            cec: Some(true),
+        })
+        .unwrap();
+        assert_eq!(
+            *cec.calls.lock().unwrap(),
+            ["standby /dev/cec0", "status /dev/cec0"]
+        );
+        assert!(fake.shown("HDMI-A-2").power_off);
+        let p = power_of(&app.state(), 2);
+        assert_eq!(
+            (p.cec, p.state, p.on),
+            (true, MosaicPowerState::Standby, false)
+        );
+
+        // Someone switches the TV on with its remote: the next ask says so.
+        *cec.tv.lock().unwrap() = Some(MosaicPowerState::On);
+        app.power.ask_tvs(&app.screens, true);
+        assert_eq!(power_of(&app.state(), 2).state, MosaicPowerState::On);
+        // Asked again only after a while.
+        let n = cec.calls.lock().unwrap().len();
+        app.power.ask_tvs(&app.screens, false);
+        assert_eq!(cec.calls.lock().unwrap().len(), n);
+
+        // On again: Image View On.
+        cec.calls.lock().unwrap().clear();
+        app.power(&BoxPower {
+            screen: None,
+            on: true,
+            cec: None,
+        })
+        .unwrap();
+        assert_eq!(cec.calls.lock().unwrap()[0], "wake /dev/cec0");
+        assert!(
+            !cec.calls.lock().unwrap().iter().any(|c| c.contains("cec1")),
+            "screen 1 doesn't use CEC"
+        );
+
+        // A TV that doesn't answer: the state is DPMS's.
+        *cec.tv.lock().unwrap() = None;
+        app.power.ask_tvs(&app.screens, true);
+        assert_eq!(power_of(&app.state(), 2).state, MosaicPowerState::On);
+    }
+
+    /// R11 B1-4: `GET state` and `GET box` don't wait while a switch waits for a TV.
+    #[test]
+    fn state_and_box_answer_while_a_tv_is_switched_over_cec() {
+        let cec = Arc::new(FakeCec::default());
+        *cec.adapters.lock().unwrap() = vec![CecAdapter {
+            path: "/dev/cec0".into(),
+            connector: Some((1, 80)),
+        }];
+        let (started_tx, started) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        *cec.gate.lock().unwrap() = Some((started_tx, go_rx));
+        let (app, _fake) = app("power-cec-slow", cec.clone());
+        let a = app.clone();
+        let switching = std::thread::spawn(move || {
+            a.power(&BoxPower {
+                screen: Some(2),
+                on: false,
+                cec: Some(true),
+            })
+            .unwrap()
+        });
+        started
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the standby started");
+        let (tx, rx) = mpsc::channel();
+        let a = app.clone();
+        std::thread::spawn(move || {
+            let st = a.state();
+            let info = a.info();
+            let _ = tx.send((st, info));
+        });
+        let answered = rx.recv_timeout(Duration::from_secs(2));
+        go.send(()).unwrap();
+        switching.join().unwrap();
+        let (st, info) = answered.expect("GET state and GET box waited for the TV");
+        assert_eq!(power_of(&st, 2).cec_device.as_deref(), Some("/dev/cec0"));
+        assert!(info.capabilities.contains(&BoxCapability::Cec));
+        // The switch is kept once the TV took it.
+        let p = power_of(&app.state(), 2);
+        assert_eq!((p.on, p.cec), (false, true));
+        assert_eq!(
+            *cec.calls.lock().unwrap(),
+            ["standby /dev/cec0", "status /dev/cec0"]
+        );
+    }
+
+    #[test]
+    fn cec_asked_for_without_a_device_is_a_problem_dpms_still_works() {
+        let (app, fake) = app("power-nocec", Arc::new(FakeCec::default()));
+        app.power(&BoxPower {
+            screen: Some(1),
+            on: false,
+            cec: Some(true),
+        })
+        .unwrap();
+        assert!(fake.shown("HDMI-A-1").power_off);
+        let p = power_of(&app.state(), 1);
+        assert_eq!(p.state, MosaicPowerState::Standby);
+        assert!(p.problem.unwrap().contains("USB-CEC adapter"));
+        let r = app.diagnostics().unwrap();
+        let c = r
+            .section(BOX_SECTION)
+            .unwrap()
+            .checks
+            .iter()
+            .find(|c| c.id == "box.cec")
+            .unwrap()
+            .clone();
+        assert_eq!(c.mark, DiagMark::Warn, "CEC wanted, none present");
+        assert!(c.hint.unwrap().contains("USB-CEC"));
+    }
+
+    #[test]
+    fn diagnostics_say_cec_present_and_where() {
+        let cec = Arc::new(FakeCec::default());
+        *cec.adapters.lock().unwrap() = vec![CecAdapter {
+            path: "/dev/cec0".into(),
+            connector: None,
+        }];
+        let (app, _) = app("power-diag", cec);
+        let r = app.diagnostics().unwrap();
+        let c = r
+            .section(BOX_SECTION)
+            .unwrap()
+            .checks
+            .iter()
+            .find(|c| c.id == "box.cec")
+            .unwrap()
+            .clone();
+        assert_eq!(c.mark, DiagMark::Ok);
+        assert_eq!(
+            c.text,
+            "HDMI-CEC present: screen 1 on /dev/cec0 (not used)."
+        );
+    }
+
+    #[tokio::test]
+    async fn power_goes_over_https_with_a_token_never_on_loopback() {
+        let (app, fake) = app("power-api", Arc::new(FakeCec::default()));
+        let r = api::network_router(app.clone(), Arc::new(FakeTokens));
+        let (s, _, _) = call(
+            &r,
+            "POST",
+            "/api/v1/power",
+            None,
+            Some(json!({"on": false})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, _, body) = call(
+            &r,
+            "POST",
+            "/api/v1/power",
+            Some("good"),
+            Some(json!({"screen": 2, "on": false})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let st = json_of(&body);
+        assert_eq!(st["screens"][1]["power"]["state"], "standby");
+        assert!(fake.shown("HDMI-A-2").power_off);
+        let (s, _, _) = call(&r, "POST", "/api/v1/power", Some("good"), Some(json!({}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "on is needed");
+
+        let lo = api::loopback_router(app.clone(), "s3cret".into());
+        let (s, _, _) = call(
+            &lo,
+            "POST",
+            "/api/v1/power",
+            None,
+            Some(json!({"on": true})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert!(fake.shown("HDMI-A-2").power_off);
+    }
+}
+
+// ---- the fallback slideshow through the API (D9) ----------------------------------------------
+
+#[tokio::test]
+async fn a_slideshow_goes_through_the_api_and_shows_in_the_state() {
+    let (fake, engine, dir) = rig(
+        "slideshow-api",
+        vec![FakeDisplays::display("HDMI-A-1", "", true)],
+    );
+    let app = Arc::new(App {
+        screens: screens(&fake, &engine, &dir),
+        identity: Arc::new(FakeIdentity(Some("fp-0123"))),
+        machine: "machine-a".into(),
+        problem: None,
+        media: crate::media_store::MediaStore::new(&dir),
+        diag: no_idn_diag(),
+        slideshows: Some(crate::slideshow::Slideshows::open(&dir)),
+        power: no_cec(&fake),
+    });
+    assert!(
+        app.info()
+            .capabilities
+            .contains(&protocol::mosaic_box::BoxCapability::Slideshow)
+    );
+    let r = api::network_router(app.clone(), Arc::new(FakeTokens));
+    // A synthetic still.
+    let img = image::RgbaImage::from_pixel(16, 9, image::Rgba([10, 20, 30, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    let sha = crate::slideshow::sha256_hex(&png);
+    let set = json!({"screen": 1, "hash": "set-a", "items": [{"sha256": sha, "durationMs": 5000}]});
+
+    // The set before its still: refused, naming it.
+    let (s, _, b) = call(
+        &r,
+        "POST",
+        "/api/v1/slideshow",
+        Some("good"),
+        Some(set.clone()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(json_of(&b)["message"].as_str().unwrap().contains(&sha));
+    // The still, then the set; a screen the box hasn't got is refused.
+    let req = Request::builder()
+        .method("PUT")
+        .uri(format!("/api/v1/slideshow/stills/{sha}"))
+        .header("authorization", "Bearer good")
+        .body(Body::from(png.clone()))
+        .unwrap();
+    assert_eq!(
+        r.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    let (s, _, b) = call(&r, "POST", "/api/v1/slideshow", Some("good"), Some(set)).await;
+    assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+    let got = json_of(&b);
+    assert_eq!(got["slideshows"][0]["screen"], 1);
+    assert_eq!(got["slideshows"][0]["images"], 1);
+    assert_eq!(got["stills"][0], sha.as_str());
+    let (s, _, _) = call(
+        &r,
+        "POST",
+        "/api/v1/slideshow",
+        Some("good"),
+        Some(json!({"screen": 9, "hash": "x", "items": []})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // `GET state` and the diagnostics report it.
+    let st = app.state();
+    assert_eq!(st.slideshows.len(), 1);
+    assert_eq!(st.slideshows[0].hash, "set-a");
+    let d = app.diagnostics().unwrap();
+    let text = serde_json::to_string(&d).unwrap();
+    assert!(
+        text.contains("Fallback slideshows on the box: screen 1 (1 still"),
+        "{text}"
+    );
+    // Changes only with a token; the loopback port reads it but takes no change.
+    let (s, _, _) = call(&r, "GET", "/api/v1/slideshow", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let lo = api::loopback_router(app.clone(), "secret".into());
+    let (s, _, b) = call(&lo, "GET", "/api/v1/slideshow", None, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(json_of(&b)["slideshows"][0]["hash"], "set-a");
+    let (s, _, _) = call(
+        &lo,
+        "POST",
+        "/api/v1/slideshow",
+        None,
+        Some(json!({"screen": 1})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
 }

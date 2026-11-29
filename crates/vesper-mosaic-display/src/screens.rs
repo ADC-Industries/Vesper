@@ -9,7 +9,7 @@
 use crate::state::{self, ScreensFile};
 use displays::{Display, DisplaySource};
 use model::DisplayMode;
-use protocol::mosaic::MosaicScreenStatus;
+use protocol::mosaic::{MosaicScreenStatus, MosaicSync};
 use protocol::mosaic_box::{
     BoxFeed, BoxScreen, BoxScreenSettings, BoxScreenStats, BoxSettings, BoxState,
 };
@@ -28,6 +28,8 @@ pub struct ShowStatus {
     pub stats: Option<BoxScreenStats>,
     /// What is wrong, for people.
     pub problem: Option<String>,
+    /// Its frame sync (a wall's tile, once its receiver has figures).
+    pub sync: Option<MosaicSync>,
 }
 
 /// A screen being shown ([`Engine::start`]); dropping it takes the picture down.
@@ -40,6 +42,14 @@ pub trait Showing: Send {
     fn status(&self) -> ShowStatus;
     /// A JPEG of what it shows, `width` px wide (none: nothing shown yet, or black).
     fn thumbnail(&self, width: u32) -> Option<Vec<u8>>;
+    /// Shows the identify label (`lines`: the first large) over its picture until `until`.
+    fn identify(&mut self, _lines: Vec<String>, _until: Instant) {}
+    /// Puts a test pattern up (until `until`; none: until taken down) or takes it down.
+    fn set_test_pattern(&mut self, _on: bool, _until: Option<Instant>) {}
+    /// A test pattern is up.
+    fn test_pattern_up(&self) -> bool {
+        false
+    }
 }
 
 /// Starts showing screens.
@@ -288,9 +298,10 @@ impl Screens {
                     settings: saved.settings.clone(),
                     status,
                     problem,
-                    test_pattern: false,
+                    test_pattern: running.is_some_and(|r| r.show.test_pattern_up()),
+                    sync: st.as_ref().and_then(|s| s.sync.clone()),
                     stats: st.and_then(|s| s.stats),
-                    sync: None,
+                    power: None,
                 }
             })
             .collect();
@@ -339,14 +350,21 @@ impl Screens {
         Ok(())
     }
 
-    /// `POST settings`: only the fields sent change. Walls and sound are later versions'
-    /// (501, not in `capabilities`).
+    /// `POST settings`: only the fields sent change. A wall's tile is checked
+    /// ([`crate::wall::check`]), and a screen's sound.
     pub fn set_settings(&self, s: &BoxSettings) -> Result<(), ApiError> {
-        if matches!(s.tile, Some(Some(_))) {
-            return Err(not_yet("video walls (`tile`)"));
+        if let Some(Some(t)) = &s.tile
+            && let Some(why) = crate::wall::check(t)
+        {
+            return Err(ApiError::invalid("tile", why));
         }
-        if matches!(s.sound, Some(Some(_))) {
-            return Err(not_yet("sound on a sound card (`sound`)"));
+        if let Some(Some(sound)) = &s.sound {
+            if sound.device.trim().is_empty() {
+                return Err(ApiError::invalid("sound", "a sound card is needed"));
+            }
+            if !sound.volume_db.is_finite() || !(-60.0..=12.0).contains(&sound.volume_db) {
+                return Err(ApiError::invalid("sound", "the volume is −60 to 12 dB"));
+            }
         }
         if let Some(r) = s.rotation
             && ![0, 90, 180, 270].contains(&r)
@@ -410,6 +428,99 @@ impl Screens {
         Ok(())
     }
 
+    /// The running screens `screen` names (none: every running screen); a named screen that
+    /// isn't showing is refused.
+    fn targets(
+        inner: &mut Inner,
+        screen: Option<u32>,
+    ) -> Result<Vec<(u32, String, &mut Running)>, ApiError> {
+        let numbers: HashMap<String, u32> = inner
+            .file
+            .screens
+            .iter()
+            .map(|(c, s)| (c.clone(), s.number))
+            .collect();
+        if let Some(n) = screen {
+            let c = Self::connector(inner, n)?;
+            if !inner.running.contains_key(&c) {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    format!("screen {n} isn't showing anything (its display: {c})"),
+                ));
+            }
+        }
+        Ok(inner
+            .running
+            .iter_mut()
+            .filter_map(|(c, r)| {
+                let n = *numbers.get(c)?;
+                (screen.is_none_or(|s| s == n)).then(|| (n, c.clone(), r))
+            })
+            .collect())
+    }
+
+    /// `POST identify`: the label (the box's `name`, the screen, its display and mode, a wall
+    /// tile's place) over the picture of `screen` (none: every screen) for `seconds` (0.5 to
+    /// 600; none: [`IDENTIFY_SECONDS`]).
+    pub fn identify(
+        &self,
+        screen: Option<u32>,
+        seconds: Option<f32>,
+        name: &str,
+    ) -> Result<(), ApiError> {
+        let secs = seconds.unwrap_or(IDENTIFY_SECONDS);
+        if !(0.5..=600.0).contains(&secs) {
+            return Err(ApiError::invalid(
+                "seconds",
+                "identify for 0.5 to 600 seconds",
+            ));
+        }
+        let until = Instant::now() + Duration::from_secs_f32(secs);
+        let mut inner = lock(&self.inner);
+        let labels: HashMap<String, String> = inner
+            .list
+            .iter()
+            .map(|d| (d.connector.clone(), d.label().to_string()))
+            .collect();
+        let tiles: HashMap<String, Option<protocol::mosaic::MosaicTile>> = inner
+            .file
+            .screens
+            .iter()
+            .map(|(c, s)| (c.clone(), s.settings.mosaic.tile.clone()))
+            .collect();
+        for (n, c, r) in Self::targets(&mut inner, screen)? {
+            let display = labels.get(&c).cloned().unwrap_or_else(|| c.clone());
+            let lines = identify_lines(name, n, &c, &display, r.mode, tiles[&c].as_ref());
+            r.show.identify(lines, until);
+        }
+        Ok(())
+    }
+
+    /// `POST test_pattern`: up (for `seconds`, 1 to 3600; none: until taken down) or down, on
+    /// `screen` (none: every screen).
+    pub fn test_pattern(
+        &self,
+        screen: Option<u32>,
+        on: bool,
+        seconds: Option<u32>,
+    ) -> Result<(), ApiError> {
+        if let Some(s) = seconds
+            && !(1..=3600).contains(&s)
+        {
+            return Err(ApiError::invalid(
+                "seconds",
+                "a test pattern for 1 to 3600 seconds",
+            ));
+        }
+        let until = seconds.map(|s| Instant::now() + Duration::from_secs(s as u64));
+        let mut inner = lock(&self.inner);
+        for (_, c, r) in Self::targets(&mut inner, screen)? {
+            tracing::info!(display = %c, on, "test pattern");
+            r.show.set_test_pattern(on, until);
+        }
+        Ok(())
+    }
+
     /// `GET thumbnail`.
     pub fn thumbnail(&self, screen: u32, width: u32) -> Result<Vec<u8>, ApiError> {
         let inner = lock(&self.inner);
@@ -427,6 +538,43 @@ impl Screens {
             )
         })
     }
+}
+
+/// How long the identify label shows when the call names no time, seconds.
+pub const IDENTIFY_SECONDS: f32 = 5.0;
+
+/// The identify label's lines: the screen large, then the box and display, the mode, and a
+/// wall tile's place ("Wall R1 C2 of 2×3").
+pub fn identify_lines(
+    name: &str,
+    number: u32,
+    connector: &str,
+    display: &str,
+    mode: DisplayMode,
+    tile: Option<&protocol::mosaic::MosaicTile>,
+) -> Vec<String> {
+    let mut lines = vec![format!("Screen {number}")];
+    let what = if display == connector {
+        connector.to_string()
+    } else {
+        format!("{connector} ({display})")
+    };
+    lines.push(if name.is_empty() {
+        what
+    } else {
+        format!("{name} · {what}")
+    });
+    lines.push(displays::mode_label(mode));
+    if let Some(t) = tile {
+        lines.push(format!(
+            "Wall R{} C{} of {}×{}",
+            t.row + 1,
+            t.column + 1,
+            t.rows,
+            t.columns
+        ));
+    }
+    lines
 }
 
 /// A later version's feature, refused with 501.

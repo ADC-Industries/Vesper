@@ -28,6 +28,8 @@ struct State {
     generation: u64,
     rate_limited: Option<u64>,
     requests: Vec<Request>,
+    /// Files whose next download ends after this many bytes (once): a dropped connection.
+    cut: HashMap<String, usize>,
     /// Releases per page at most (GitHub's `per_page`, capped).
     page_size: Option<usize>,
     base: String,
@@ -165,6 +167,14 @@ impl FakeGitHub {
             .insert(format!("/download/{tag}/{name}"), bytes);
     }
 
+    /// The next download of a release file ends after `bytes` bytes (the connection dropped),
+    /// once.
+    pub fn cut_after(&self, tag: &str, name: &str, bytes: usize) {
+        lock(&self.state)
+            .cut
+            .insert(format!("/download/{tag}/{name}"), bytes);
+    }
+
     /// Answers every request with GitHub's rate-limit error until `reset` (seconds since the
     /// epoch); `None` ends it.
     pub fn rate_limit(&self, reset: Option<u64>) {
@@ -196,17 +206,25 @@ fn serve(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
     r.read_line(&mut line)?;
     let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
     let mut inm = None;
+    let mut range: Option<usize> = None;
     loop {
         let mut h = String::new();
         if r.read_line(&mut h)? == 0 || h.trim().is_empty() {
             break;
         }
-        if let Some((k, v)) = h.split_once(':')
-            && k.trim().eq_ignore_ascii_case("if-none-match")
-        {
-            inm = Some(v.trim().to_string());
+        if let Some((k, v)) = h.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("if-none-match") {
+                inm = Some(v.trim().to_string());
+            } else if k.trim().eq_ignore_ascii_case("range") {
+                range = v
+                    .trim()
+                    .strip_prefix("bytes=")
+                    .and_then(|r| r.strip_suffix('-'))
+                    .and_then(|n| n.parse().ok());
+            }
         }
     }
+    let mut cut = None;
     let mut s = lock(state);
     let (status, headers, body): (u16, Vec<(String, String)>, Vec<u8>) =
         if let Some(reset) = s.rate_limited {
@@ -256,8 +274,19 @@ fn serve(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
                     serde_json::to_vec(&s.releases[from..to]).unwrap(),
                 )
             }
-        } else if let Some(b) = s.files.get(&path) {
-            (200, Vec::new(), b.clone())
+        } else if let Some(b) = s.files.get(&path).cloned() {
+            cut = s.cut.remove(&path);
+            match range {
+                Some(from) if from > 0 && from <= b.len() => (
+                    206,
+                    vec![(
+                        "content-range".into(),
+                        format!("bytes {from}-{}/{}", b.len().saturating_sub(1), b.len()),
+                    )],
+                    b[from..].to_vec(),
+                ),
+                _ => (200, Vec::new(), b),
+            }
         } else {
             (404, Vec::new(), br#"{"message":"Not Found"}"#.to_vec())
         };
@@ -270,6 +299,7 @@ fn serve(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
     let mut w = c;
     let reason = match status {
         200 => "OK",
+        206 => "Partial Content",
         304 => "Not Modified",
         403 => "Forbidden",
         _ => "Not Found",
@@ -283,6 +313,10 @@ fn serve(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
     }
     head.push_str("\r\n");
     w.write_all(head.as_bytes())?;
-    w.write_all(&body)?;
+    match cut {
+        // The connection drops partway: the client sees fewer bytes than announced.
+        Some(n) => w.write_all(&body[..n.min(body.len())])?,
+        None => w.write_all(&body)?,
+    }
     w.flush()
 }

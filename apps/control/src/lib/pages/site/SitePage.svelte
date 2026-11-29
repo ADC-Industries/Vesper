@@ -73,7 +73,7 @@
 <PageFrame page="site">
   {#snippet controls()}
     <span class="summary" data-testid="site-summary">
-      {session.server?.name ?? "This site"}{sitePage.devices.length ? ` · ${deviceSummary(sitePage.devices)}` : ""}
+      {sitePage.status?.name || session.server?.name || "This site"}{sitePage.devices.length ? ` · ${deviceSummary(sitePage.devices)}` : ""}
     </span>
     <span class="grow"></span>
     {#if siteServer}

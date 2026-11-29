@@ -17,9 +17,10 @@
 //!
 //! Paired clients' site keys across several Vesper servers of one site, joining another
 //! server's site and leaving it: [`keys`]. The site's server marking its Vesper boxes pairing
-//! relays: [`relays`]. Mosaic's display boxes and channels against a fake display service:
+//! relays: [`relays`]. Mosaic's display boxes and channels against fake Vesper Mosaic Display boxes:
 //! [`mosaic`]. How the server has the machine's IDN Node (`SiteStatus.idnNode`): [`idn_node`].
 //! IDN's network checks (`GET /api/v1/diagnostics/idn`) and who may run them: [`idn_doctor`].
+//! The site's name and who may set it: [`naming`].
 
 mod codex_member;
 mod hardening;
@@ -27,6 +28,7 @@ mod idn_doctor;
 mod idn_node;
 pub(crate) mod keys;
 mod mosaic;
+mod naming;
 mod relays;
 
 use crate::common::*;

@@ -1448,6 +1448,92 @@ fn solid_video(fx: &Fixture, name: &str, c: &str, secs: f64) -> MediaAsset {
     add_asset(fx, name, "mp4", MediaKind::Video)
 }
 
+/// The sound of a video element's play and the centre of screen 0 (red: the element drawn),
+/// sampled every 5 ms on a thread of its own until dropped.
+struct Samples {
+    seen: Arc<std::sync::Mutex<Vec<Sample>>>,
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    /// Just before and just after both were read.
+    before: Instant,
+    at: Instant,
+    heard: bool,
+    red: bool,
+}
+
+impl Samples {
+    fn start(server: &RunningServer, play: Arc<vesper_server::element_video::ElementPlay>) -> Self {
+        let shared = server.shared.clone();
+        let seen: Arc<std::sync::Mutex<Vec<Sample>>> = Arc::default();
+        let stop: Arc<AtomicBool> = Arc::default();
+        let (into, stopped) = (seen.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                let before = Instant::now();
+                let heard = play.heard();
+                let frame = shared.screens()[0].latest.lock().unwrap().clone();
+                if let Some(f) = frame {
+                    // In straight alpha, as `wait_frame` sees it.
+                    let [r, g, b, a] = f.pixel(W / 2, H / 2);
+                    let un = |c: u8| match a {
+                        1..=254 => ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8,
+                        _ => c,
+                    };
+                    let px = image::Rgba([un(r), un(g), un(b), a]);
+                    into.lock().unwrap().push(Sample {
+                        before,
+                        at: Instant::now(),
+                        heard,
+                        red: near(&px, [255, 0, 0], 70),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        Self { seen, stop }
+    }
+
+    /// Waits until the element, from `from` on, went hidden and quiet and then showed and was
+    /// heard again: for the sound and for the screen, the seconds from `from` until it was
+    /// without it (the first sample without it, read by then) and until when it was still
+    /// without it (the last such sample before it came back, read from then on). A sample
+    /// taken late can only make the first later and the second earlier.
+    async fn restarted(&self, from: Instant, what: &str) -> ((f64, f64), (f64, f64)) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let found = {
+                let seen = self.seen.lock().unwrap();
+                let after: Vec<Sample> =
+                    seen.iter().filter(|s| s.before >= from).copied().collect();
+                let span = |on: fn(&Sample) -> bool| {
+                    let first_off = after.iter().position(|s| !on(s))?;
+                    let back = first_off + after[first_off..].iter().position(on)?;
+                    let secs = |at: Instant| at.duration_since(from).as_secs_f64();
+                    Some((secs(after[first_off].at), secs(after[back - 1].before)))
+                };
+                span(|s| s.heard).zip(span(|s| s.red))
+            };
+            if let Some(f) = found {
+                return f;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{what}: it never went and came back on both"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+impl Drop for Samples {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 /// A slide whose one full-screen video element (looping `clip`) has `builds(element)`.
 fn element_slide(
     clip: &MediaAsset,
@@ -1579,25 +1665,20 @@ async fn the_same_slide_triggered_again_restarts_its_builds_on_screens_and_sound
     heard_becomes(&play, true, "built in").await;
     wait_frame(&server, 0, "the element built in", red).await;
 
-    // Triggered again: both start over.
-    let t = Instant::now();
+    // From here the sound and the screen are sampled on a thread of their own, and each
+    // restart is timed from the server's instant of its change: a busy machine answers a
+    // command late (seconds, in a full parallel test run), too late for a check made after
+    // the answer to see what came in between.
+    let samples = Samples::start(&server, play.clone());
+
+    // Triggered again: both start over (hidden and quiet at once, until the build-in).
     ws.ok(trigger).await;
-    assert!(!play.heard(), "quiet again until its build-in");
-    wait_frame(&server, 0, "hidden again on the screen", |img| !red(img)).await;
-    assert!(
-        t.elapsed().as_secs_f64() < DELAY - 0.5,
-        "the screen hid it only after {:?}",
-        t.elapsed()
-    );
-    let took = heard_becomes(&play, true, "built in again").await;
-    assert!(took.as_secs_f64() >= DELAY - 0.3, "heard after {took:?}");
-    let shown = wait_frame(&server, 0, "shown again", red).await;
-    let _ = shown;
-    assert!(
-        t.elapsed().as_secs_f64() >= DELAY - 0.3,
-        "drawn again after {:?}",
-        t.elapsed()
-    );
+    let again = server.shared.state().changes[&model::Layer::Slide].at;
+    let (sound, screen) = samples.restarted(again, "triggered again").await;
+    for (what, (off, on)) in [("the sound", sound), ("the screen", screen)] {
+        assert!(off < DELAY - 0.5, "{what} hid it only after {off:.2} s");
+        assert!(on >= DELAY - 0.3, "{what} showed it again after {on:.2} s");
+    }
 
     // A look that hides the slide layer, then one that shows it again: the screens start the
     // slide's builds over from the look change, and so does its sound.
@@ -1606,16 +1687,15 @@ async fn the_same_slide_triggered_again_restarts_its_builds_on_screens_and_sound
     assert!(!play.heard(), "the look hides the slide layer");
     wait_frame(&server, 0, "hidden by the look", |img| !red(img)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let t = Instant::now();
     ws.ok(plain).await;
-    let took = heard_becomes(&play, true, "built in after the look").await;
-    assert!(took.as_secs_f64() >= DELAY - 0.3, "heard after {took:?}");
-    wait_frame(&server, 0, "shown after the look", red).await;
-    assert!(
-        t.elapsed().as_secs_f64() >= DELAY - 0.3,
-        "drawn after {:?}",
-        t.elapsed()
-    );
+    let shown = server.shared.state().look_change.as_ref().unwrap().at;
+    let (sound, screen) = samples.restarted(shown, "the look shows it").await;
+    for (what, (_, on)) in [("the sound", sound), ("the screen", screen)] {
+        assert!(
+            on >= DELAY - 0.3,
+            "{what} showed it after the look after {on:.2} s"
+        );
+    }
     server.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&fx.dir);
 }

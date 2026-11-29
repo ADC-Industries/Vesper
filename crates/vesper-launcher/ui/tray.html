@@ -1,0 +1,140 @@
+<!doctype html>
+<!-- The tray icon's flyout (served by the Launcher's local API at http://127.0.0.1:5556/tray; the
+     tray app shows it in a small borderless window by the icon): how this PC stands, an alert
+     when something needs attention, the apps on this PC, and Open / Check for updates / Check
+     this PC / Quit. Its buttons navigate to /tray/do/<action>, which the tray app acts on (a
+     browser just stays on the page: the service answers 204). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vesper Launcher (tray)</title>
+<style>
+:root { --panel: #1a1c21; --raised: #22252b; --line: #2c2f37; --line-2: #3a3d46; --text: #ecedf1; --text-2: #c5c8d1; --label: #a3a7b3; --meta: #8a8e9a; --sel: #2f2a55; --ring: #a99bff;
+  --ok: #5fcb82; --ok-text: #7fd39a; --warn: #e4d27a; --bad: #e5484d; --bad-text: #ffb3b8; --bad-bg: #2a1719; --font: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--panel); color: var(--text); font: 13px/1.4 var(--font); overflow: hidden; }
+.fly { display: flex; flex-direction: column; padding: 6px; border: 1px solid var(--line-2); border-radius: 10px; }
+.head { display: flex; align-items: center; gap: 10px; padding: 8px 10px 10px; }
+.icon { flex: none; width: 34px; height: 34px; border-radius: 8px; display: flex; align-items: center; justify-content: center; background: var(--raised); position: relative; }
+.icon .d { position: absolute; right: -2px; bottom: -2px; width: 11px; height: 11px; border-radius: 50%; box-shadow: 0 0 0 2px var(--panel); }
+.ok { background: var(--ok); } .work { background: var(--warn); } .bad { background: var(--bad); } .dead, .off { background: var(--meta); }
+.t-ok { color: var(--ok-text); } .t-work { color: var(--warn); } .t-bad { color: var(--bad-text); } .t-dead, .t-off { color: var(--label); }
+.nm { font-weight: 700; }
+.st { font-size: 12px; }
+.bar { margin: 0 10px 8px; height: 4px; border-radius: 2px; background: var(--raised); overflow: hidden; }
+.bar div { height: 100%; background: var(--warn); }
+.item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; text-align: left; font: inherit; }
+.item:hover, .item:focus-visible { background: var(--sel); outline: none; }
+.item .hint { margin-left: auto; color: var(--meta); font-size: 11.5px; }
+.alert { margin-bottom: 4px; align-items: flex-start; background: var(--bad-bg); }
+.alert.dead { background: var(--raised); }
+.alert .bang { flex: none; width: 18px; height: 18px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #b8323a; color: #fff; font-weight: 800; font-size: 11px; }
+.alert.dead .bang { background: #5a5e68; }
+.alert .txt { color: var(--text-2); font-size: 12px; line-height: 1.4; }
+.sep { height: 1px; margin: 4px 6px; background: var(--line); }
+.cap { padding: 4px 10px; color: var(--label); font-size: 11px; font-weight: 700; letter-spacing: .08em; }
+.tile { flex: none; width: 22px; height: 22px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 800; font-size: 11px; }
+.state { display: flex; align-items: center; gap: 5px; font-size: 12px; margin-left: auto; }
+.state .d { width: 7px; height: 7px; border-radius: 50%; }
+.note { padding: 2px 10px 6px; font-size: 12px; color: var(--ok-text); }
+</style>
+<script src="/logic.js"></script>
+</head>
+<body>
+<div class="fly" id="fly" role="menu" aria-label="Vesper Launcher"></div>
+<script>
+"use strict";
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const STAR = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#A99BFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8l-6.2 4.5 2.4-7.4L2 9.4h7.6z"/></svg>`;
+let ov = null, checked = "", lastH = 0, checking = false;
+// The tray app acts on these navigations (open the window, Check this PC, hide, quit, size).
+const tray = (action) => { location.href = "/tray/do/" + action; };
+
+async function refresh() {
+  try { const r = await fetch("/launcher/v1/overview"); ov = r.ok ? await r.json() : null; } catch { ov = null; }
+  render();
+}
+
+function lastCheck() {
+  return VL.checkedAt(ov?.lastCheck?.at ?? ov?.channel?.lastReport ?? ov?.github?.status?.lastSuccess);
+}
+
+function render() {
+  const s = VL.status(ov);
+  const focus = document.activeElement?.dataset?.do;
+  let h = `<div class="head"><span class="icon">${STAR}<span class="d ${s.level}"></span></span>
+    <span style="display:flex;flex-direction:column;gap:2px;min-width:0"><span class="nm">${esc(ov?.status.machineName ?? "Vesper Launcher")}</span><span class="st t-${s.level}">${esc(s.text)}</span></span></div>`;
+  if (s.level === "work" && s.pct != null) h += `<div class="bar" role="progressbar" aria-label="${esc(s.text)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${s.pct}"><div style="width:${s.pct}%"></div></div>`;
+  if (s.alert) h += `<button type="button" role="menuitem" class="item alert ${s.level}" data-do="open"><span class="bang" aria-hidden="true">!</span><span style="display:flex;flex-direction:column;gap:2px"><span style="font-weight:600">${esc(s.alert.title)}</span><span class="txt">${esc(s.alert.text)}</span></span></button>`;
+  if (ov) {
+    const apps = ov.status.products.filter((p) => VL.isApp(ov, p.product) && p.version);
+    if (apps.length) {
+      h += `<div class="sep" role="separator"></div><span class="cap" aria-hidden="true">ON THIS PC</span>` + apps.map((p) => {
+        const [letter, tile] = VL.tile(p.product, p.name);
+        const [label, cls] = VL.productState(p);
+        return `<button type="button" role="menuitem" class="item" data-do="${p.state === "running" ? "open" : "start:" + esc(p.product)}" aria-label="${esc(p.name)}: ${esc(label)}${p.state === "running" ? "" : ". Start it"}">
+          <span class="tile" style="background:${tile}" aria-hidden="true">${esc(letter)}</span><span>${esc(p.name)}</span>
+          <span class="state t-${cls}"><span class="d ${cls}" aria-hidden="true"></span>${esc(label)}</span></button>`;
+      }).join("");
+    }
+  }
+  h += `<div class="sep" role="separator"></div>`;
+  h += `<button type="button" role="menuitem" class="item" data-do="open">Open Vesper Launcher</button>`;
+  if (ov) {
+    const busy = s.level === "work";
+    h += `<button type="button" role="menuitem" class="item" data-do="check" ${busy || checking ? 'aria-disabled="true"' : ""}>${checking ? "Checking…" : busy ? "Updating…" : "Check for updates"}<span class="hint">${esc(lastCheck())}</span></button>`;
+    if (checked) h += `<div class="note" role="status">${esc(checked)}</div>`;
+    h += `<button type="button" role="menuitem" class="item" data-do="diagnostics">Check this PC…</button>`;
+  }
+  h += `<button type="button" role="menuitem" class="item" data-do="quit">Quit the tray icon<span class="hint">Vesper keeps running</span></button>`;
+  const fly = document.getElementById("fly");
+  fly.innerHTML = h;
+  const f = focus && fly.querySelector(`[data-do="${focus}"]`);
+  if (f) f.focus();
+  // The window takes the flyout's height.
+  const hh = Math.ceil(fly.getBoundingClientRect().height);
+  if (hh !== lastH) { lastH = hh; tray("size?h=" + hh); }
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-do]");
+  if (!b) return;
+  const d = b.dataset.do;
+  if (d.startsWith("start:")) {
+    const p = d.slice(6);
+    try { await fetch(`/launcher/v1/products/${encodeURIComponent(p)}/start`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch {}
+    return refresh();
+  }
+  if (d === "check") {
+    // The Launcher checks now (the site's server, or GitHub without one): at most once a
+    // minute; sooner, it says when it may again.
+    if (checking) return;
+    checking = true; checked = ""; render();
+    try {
+      const r = await fetch("/launcher/v1/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const v = await r.json().catch(() => ({}));
+      const names = Object.fromEntries((ov?.status.products ?? []).map((p) => [p.product, p.name]));
+      checked = r.ok ? VL.checkWords(v, names) : r.status === 429 ? `${v.error?.message ?? ""} ${VL.checkWords(v.last, names)}`.trim() : v.error?.message ?? "Couldn't check.";
+    } catch { checked = "The Launcher isn't answering."; }
+    checking = false;
+    return refresh();
+  }
+  tray(d);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") tray("hide");
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const items = [...document.querySelectorAll("[data-do]")];
+    const i = items.indexOf(document.activeElement);
+    e.preventDefault();
+    items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1 + (i < 0 ? 1 : 0))) % items.length]?.focus();
+  }
+});
+// Shown again: from the top, with what is new.
+addEventListener("focus", () => { checked = ""; refresh(); });
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

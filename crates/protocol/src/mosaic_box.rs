@@ -20,6 +20,10 @@
 //! | `GET media` | [`BoxMediaList`] |
 //! | `PUT` / `DELETE media/{name}` | the file's bytes / nothing |
 //! | `GET diagnostics` | [`BoxDiagnostics`] |
+//! | `GET sound/devices` | [`BoxSoundDevices`] |
+//! | `GET slideshow` | [`BoxSlideshows`] |
+//! | `PUT slideshow/stills/{sha256}` | a still's PNG bytes (checked against its SHA-256) |
+//! | `POST slideshow` | [`BoxSlideshow`] (a screen's fallback slideshow; no items: none) |
 //!
 //! The screen types reuse the site's Mosaic types ([`crate::mosaic`]): fit, sound, fallback,
 //! a wall's tile, status and sync. No TypeScript bindings: Oriel shows boxes through the site's
@@ -27,8 +31,8 @@
 
 use crate::edit::double;
 use crate::mosaic::{
-    MosaicFallback, MosaicFit, MosaicIdentify, MosaicScreenSettings, MosaicScreenStatus,
-    MosaicSound, MosaicSync, MosaicTestPattern, MosaicTile,
+    MosaicFallback, MosaicFit, MosaicIdentify, MosaicPowerState, MosaicScreenSettings,
+    MosaicScreenStatus, MosaicSound, MosaicSync, MosaicTestPattern, MosaicTile,
 };
 use model::DisplayMode;
 use serde::{Deserialize, Serialize};
@@ -49,6 +53,10 @@ pub const AUDIENCE: &str = "app:vesper-mosaic-display";
 /// The name the site's logo is kept under in the box's media folder (`PUT media/logo.png`):
 /// a screen whose fallback is the logo shows this file, the new one as soon as it is whole.
 pub const LOGO_MEDIA: &str = "logo.png";
+/// The largest slideshow still a box takes (`PUT slideshow/stills/{sha256}`), bytes.
+pub const MAX_STILL_BYTES: usize = 32 << 20;
+/// The most stills in one screen's slideshow.
+pub const MAX_SLIDES: usize = 200;
 
 /// What a box can do beyond showing one source per screen: the site's server sends only what
 /// a box says it can do and asks for an update otherwise.
@@ -59,8 +67,10 @@ pub enum BoxCapability {
     Walls,
     /// Frame sync across boxes (a wall's tiles on several boxes).
     Sync,
-    /// HDMI-CEC power.
+    /// HDMI-CEC power: the box has a CEC device for at least one screen.
     Cec,
+    /// Displays switched off and on (`POST power`: DPMS, and HDMI-CEC where the box has it).
+    Power,
     /// The signage fallback slideshow.
     Slideshow,
     /// A feed's sound on a sound card ([`MosaicSound`]).
@@ -114,6 +124,10 @@ pub struct BoxState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub warning: Option<String>,
+    /// The screens' fallback slideshows on the box (capability `slideshow`; empty: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<BoxSlideshowInfo>>")]
+    pub slideshows: Vec<BoxSlideshowInfo>,
 }
 
 /// A screen's settings on a box: the site's Mosaic settings plus its display mode.
@@ -185,6 +199,33 @@ pub struct BoxScreen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sync: Option<MosaicSync>,
+    /// Its display's power (a box with [`BoxCapability::Power`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub power: Option<BoxScreenPower>,
+}
+
+/// A screen's power on the box.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxScreenPower {
+    /// What the box was told last (on when it starts).
+    pub on: bool,
+    /// The display's power as the box knows it: as switched (DPMS), or as the TV answers over
+    /// HDMI-CEC where that is used; `unknown`: neither.
+    pub state: MosaicPowerState,
+    /// The HDMI-CEC device that reaches this screen's display (`/dev/cec0`; absent: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cec_device: Option<String>,
+    /// HDMI-CEC is used for it (off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub cec: bool,
+    /// What went wrong the last time it was switched, for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
 }
 
 /// `POST feed`: what a screen shows.
@@ -310,8 +351,8 @@ pub struct BoxTestPattern {
     pub pattern: MosaicTestPattern,
 }
 
-/// `POST power`: turns displays on or off (DPMS, or HDMI-CEC where the box has it).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// `POST power`: turns displays on or off (DPMS, and HDMI-CEC where it is used).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BoxPower {
     /// The screen's number (absent: every screen).
@@ -320,6 +361,10 @@ pub struct BoxPower {
     pub screen: Option<u32>,
     /// On (`true`) or standby.
     pub on: bool,
+    /// Use HDMI-CEC for the screen as well (absent: as it was; off when the box starts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cec: Option<bool>,
 }
 
 /// `GET thumbnail` query: a JPEG of what a screen shows.
@@ -354,9 +399,83 @@ pub struct BoxMediaList {
     pub media: Vec<BoxMedia>,
 }
 
-/// `GET diagnostics`: the box's section of the diagnostics report. A placeholder until the
-/// shared report type (`DiagReport`, plan "Diagnostics") exists; any JSON until then.
-pub type BoxDiagnostics = serde_json::Value;
+/// One still of a screen's fallback slideshow (`POST slideshow`): a PNG the box has
+/// (`PUT slideshow/stills/{sha256}`), shown for `duration_ms`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxSlide {
+    /// The still's SHA-256, lowercase hex.
+    pub sha256: String,
+    /// How long it shows, milliseconds (at least 1000).
+    pub duration_ms: u32,
+}
+
+/// `POST slideshow`: a screen's fallback slideshow, the stills of the signage its feed shows,
+/// rendered by the site's server at the screen's size. The box plays it, in order and looping,
+/// once the feed is lost beyond the screen's hold (`fallbackAfterSeconds`), before the logo
+/// and black. Every still must be on the box first (`409` names those that aren't); no items:
+/// the screen has none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxSlideshow {
+    /// The screen's number.
+    pub screen: u32,
+    /// The set's hash, made by the site's server (the same set is never sent twice).
+    #[serde(default)]
+    pub hash: String,
+    /// The stills, in order (at most [`MAX_SLIDES`]).
+    #[serde(default)]
+    pub items: Vec<BoxSlide>,
+    /// No "offline" mark over the stills while they play (an admin switched it off; by
+    /// default the box draws a small one in the screen's bottom-right corner).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub no_mark: bool,
+}
+
+/// A screen's fallback slideshow as the box has it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxSlideshowInfo {
+    /// The screen's number.
+    pub screen: u32,
+    /// The set's hash ([`BoxSlideshow::hash`]).
+    pub hash: String,
+    /// How many stills.
+    pub images: u32,
+    /// Their size, bytes.
+    pub bytes: u64,
+    /// When it was put, Unix seconds.
+    pub pushed_at: u64,
+    /// It plays now (the feed is lost beyond the hold).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub playing: bool,
+    /// It plays without the "offline" mark ([`BoxSlideshow::no_mark`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub no_mark: bool,
+}
+
+/// `GET slideshow`: the screens' slideshows and the stills the box keeps (by SHA-256).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxSlideshows {
+    /// Each screen's slideshow (screens without one aren't listed).
+    pub slideshows: Vec<BoxSlideshowInfo>,
+    /// The stills it has, SHA-256 lowercase hex.
+    #[serde(default)]
+    pub stills: Vec<String>,
+}
+
+/// `GET diagnostics`: the box's diagnostics, its section [`crate::diag::BOX_SECTION`] ("Display
+/// box": membership and LAN certificate, the site's server's last contact, each screen) and
+/// IDN's network checks run on the box.
+pub type BoxDiagnostics = crate::DiagReport;
+
+/// `GET sound/devices` (capability [`BoxCapability::Audio`]): the box's sound cards, for a
+/// screen's [`MosaicSound::device`].
+pub type BoxSoundDevices = crate::mosaic::MosaicSoundDevices;
 
 #[cfg(test)]
 mod tests {
@@ -455,6 +574,13 @@ mod tests {
                         late: 1,
                         late_recently: 0,
                     }),
+                    power: Some(BoxScreenPower {
+                        on: false,
+                        state: MosaicPowerState::Standby,
+                        cec_device: Some("/dev/cec0".into()),
+                        cec: true,
+                        problem: None,
+                    }),
                 },
                 BoxScreen {
                     connector: "HDMI-A-2".into(),
@@ -470,11 +596,13 @@ mod tests {
                     test_pattern: false,
                     stats: None,
                     sync: None,
+                    power: None,
                 },
             ],
             site_address: Some("192.0.2.40".into()),
             displays: Some("kms".into()),
             warning: None,
+            slideshows: vec![],
         };
         let j = round_trip(&state);
         let s = &j["screens"][0]["settings"];
@@ -484,6 +612,10 @@ mod tests {
         assert_eq!(s["mode"]["refreshMhz"], 60000);
         assert_eq!(s["tile"]["bezelMm"], json!([12.0, 8.5]));
         assert_eq!(j["screens"][0]["currentMode"]["width"], 1920);
+        assert_eq!(
+            j["screens"][0]["power"],
+            json!({"on": false, "state": "standby", "cecDevice": "/dev/cec0", "cec": true})
+        );
         // Unset optional fields are left out.
         let unplugged = j["screens"][1].as_object().unwrap();
         assert!(!unplugged.contains_key("feed") && !unplugged.contains_key("stats"));
@@ -491,6 +623,7 @@ mod tests {
         assert_eq!(j["siteAddress"], "192.0.2.40");
         assert_eq!(j["displays"], "kms");
         assert!(!j.as_object().unwrap().contains_key("warning"));
+        assert!(!j.as_object().unwrap().contains_key("slideshows"));
     }
 
     #[test]
@@ -582,10 +715,23 @@ mod tests {
         assert_eq!(
             round_trip(&BoxPower {
                 screen: None,
-                on: false
+                on: false,
+                cec: None,
             }),
             json!({"on": false})
         );
+        assert_eq!(
+            round_trip(&BoxPower {
+                screen: Some(2),
+                on: true,
+                cec: Some(true),
+            }),
+            json!({"screen": 2, "on": true, "cec": true})
+        );
+        // A newer box's power word reads as unknown.
+        let p: BoxScreenPower =
+            serde_json::from_value(json!({"on": true, "state": "dozing"})).unwrap();
+        assert_eq!(p.state, MosaicPowerState::Unknown);
         assert_eq!(
             round_trip(&ThumbnailQuery {
                 screen: 1,
@@ -601,5 +747,49 @@ mod tests {
             }],
         };
         assert_eq!(round_trip(&media)["media"][0]["sha256"], "ab".repeat(32));
+    }
+
+    #[test]
+    fn slideshows_round_trip() {
+        let show = BoxSlideshow {
+            screen: 2,
+            hash: "h1".into(),
+            items: vec![BoxSlide {
+                sha256: "cd".repeat(32),
+                duration_ms: 8000,
+            }],
+            no_mark: false,
+        };
+        let j = round_trip(&show);
+        assert_eq!(j["items"][0]["durationMs"], 8000);
+        // The mark is on unless switched off.
+        assert!(!j.as_object().unwrap().contains_key("noMark"));
+        let quiet = BoxSlideshow {
+            no_mark: true,
+            ..show.clone()
+        };
+        assert_eq!(round_trip(&quiet)["noMark"], true);
+        // No items: the screen's slideshow goes.
+        let none: BoxSlideshow = serde_json::from_value(json!({"screen": 1})).unwrap();
+        assert!(none.items.is_empty() && none.hash.is_empty());
+        let list = BoxSlideshows {
+            slideshows: vec![BoxSlideshowInfo {
+                screen: 2,
+                hash: "h1".into(),
+                images: 1,
+                bytes: 4096,
+                pushed_at: 1_800_000_000,
+                playing: true,
+                no_mark: true,
+            }],
+            stills: vec!["cd".repeat(32)],
+        };
+        let j = round_trip(&list);
+        assert_eq!(j["slideshows"][0]["pushedAt"], 1_800_000_000u64);
+        assert_eq!(j["slideshows"][0]["playing"], true);
+        assert_eq!(j["slideshows"][0]["noMark"], true);
+        let quiet = round_trip(&BoxSlideshowInfo::default());
+        assert!(!quiet.as_object().unwrap().contains_key("playing"));
+        assert!(!quiet.as_object().unwrap().contains_key("noMark"));
     }
 }

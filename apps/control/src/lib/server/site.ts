@@ -20,6 +20,7 @@ import type {
   SiteDevice,
   SiteEvent,
   SiteMembership,
+  SiteName,
   SiteSession,
   SiteSettings,
   SiteSignIn,
@@ -35,6 +36,8 @@ export class SiteClient {
 
   status = () => this.rest.get<SiteStatus>("/site");
   settings = () => this.rest.get<SiteSettings>("/site/settings");
+  /** Names the site (admins): what other PCs' Launchers list it by. */
+  setName = (name: string) => this.rest.request<SiteName>("PUT", "/site/name", { name: name.trim() } satisfies SiteName);
   /** Changes the join mode or the access level (admins; `If-Match` with the settings' revision).
    *  The server takes whole settings (`enabled`, `joinMode`, `access`), so the fields not being
    *  changed are read first. */

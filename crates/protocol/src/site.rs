@@ -23,6 +23,50 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// The port every site's discovery server listens on: IDN's standard port. A Vesper site's
+/// never moves, so machines join a site by its server's host alone ([`site_discovery_address`]).
+pub const SITE_DISCOVERY_PORT: u16 = 5959;
+
+/// The discovery address (`host:5959`, `[v6]:5959`) of a site's server typed for joining: its
+/// host name or IP address alone. A port (`host:port`, `[v6]:port`) is refused with a plain
+/// message: the site's discovery server is always on [`SITE_DISCOVERY_PORT`].
+pub fn site_discovery_address(typed: &str) -> Result<String, String> {
+    let s = typed.trim();
+    let port_given = || {
+        Err(format!(
+            "give the site server's host name or IP address alone, without a port (\"{s}\"): \
+             a site's discovery server is always on port {SITE_DISCOVERY_PORT}"
+        ))
+    };
+    if s.is_empty() {
+        return Err("the site server's host name or IP address is missing".into());
+    }
+    if s.contains("://") || s.contains('/') {
+        return Err(format!(
+            "give the site server's host name or IP address alone (\"{s}\"), not a web address"
+        ));
+    }
+    if let Some(rest) = s.strip_prefix('[') {
+        return match rest.split_once(']') {
+            Some((v6, "")) if v6.parse::<std::net::Ipv6Addr>().is_ok() => {
+                Ok(format!("[{v6}]:{SITE_DISCOVERY_PORT}"))
+            }
+            Some((v6, _)) if v6.parse::<std::net::Ipv6Addr>().is_ok() => port_given(),
+            _ => Err(format!("\"{s}\" isn't an IP address")),
+        };
+    }
+    if s.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Ok(format!("[{s}]:{SITE_DISCOVERY_PORT}"));
+    }
+    if s.contains(':') {
+        return port_given();
+    }
+    if s.chars().any(char::is_whitespace) {
+        return Err(format!("\"{s}\" isn't a host name or IP address"));
+    }
+    Ok(format!("{s}:{SITE_DISCOVERY_PORT}"))
+}
+
 /// How machines join the site (the site option `join.mode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +137,16 @@ pub enum SiteRole {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteStatus {
+    /// The site's name ("the church's site name"): what the Launcher's site search lists and
+    /// this server advertises over mDNS (TXT `site`) while it runs its own site. An IDN site
+    /// has no name of its own (IDN's site search shows the Site Manager host's name), so it is
+    /// Vesper's, kept with this server's site settings. Until set (`PUT /api/v1/site/name`),
+    /// this server's name (the machine's host name unless renamed).
+    #[serde(default)]
+    pub name: String,
+    /// The name was set (`false`: [`SiteStatus::name`] is the default, the server's name).
+    #[serde(default)]
+    pub name_set: bool,
     /// This server is the site's designated Site Manager (stored setting).
     pub enabled: bool,
     /// The Site Manager module is running.
@@ -128,7 +182,9 @@ pub struct SiteStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ca_fingerprint: Option<String>,
-    /// The discovery server's port (machines point at `<this server>:<port>`), while running.
+    /// The discovery server's port while running: always IDN's standard 5959
+    /// ([`SITE_DISCOVERY_PORT`]; machines join by this server's host alone). Only a test
+    /// server's may differ.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub discovery_port: Option<u16>,
@@ -213,8 +269,9 @@ pub struct IdnNodeStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct JoinSite {
-    /// The site server's discovery address: `host` or `host:port` (port 5959 when left out).
-    /// Leave it out to type a code into a join already under way.
+    /// The site server's host name or IP address, alone: its discovery server is always on
+    /// port 5959 ([`SITE_DISCOVERY_PORT`]; a port given is refused). Leave it out to type a code
+    /// into a join already under way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub server: Option<String>,
@@ -365,6 +422,21 @@ pub struct SiteSignIn {
     /// Password.
     pub password: String,
 }
+
+/// `PUT /api/v1/site/name`: the site's name ([`SiteStatus::name`]), and the answer. 1 to
+/// [`SITE_NAME_MAX`] characters once trimmed, no control characters. Admins; also the server
+/// machine itself without a key while the name was never set, even when the server doesn't
+/// trust its machine (`--no-trust-localhost`): the Launcher names a new site during its
+/// first-run setup. Audited.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteName {
+    /// The name.
+    pub name: String,
+}
+
+/// The longest site name, in characters.
+pub const SITE_NAME_MAX: usize = 60;
 
 /// `POST /api/v1/site/unlock`: unlock this paired client with the site's admin PIN
 /// (`access: "pin"`). `401` for a wrong PIN; after 5 wrong ones in a row the client is locked
@@ -951,6 +1023,11 @@ pub struct PairingRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub launcher: Option<String>,
+    /// A Vesper Launcher's request: the check code made for it (6 digits, `PairPending.checkCode`),
+    /// which that machine shows while it waits. Approve only when the two match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub check_code: Option<String>,
 }
 
 /// `POST /api/v1/site/pairings/{id}/deny` body (optional).
@@ -1003,6 +1080,30 @@ pub struct SiteApiKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_is_joined_by_its_host_alone() {
+        let a = |s: &str| site_discovery_address(s);
+        assert_eq!(a("192.0.2.7").unwrap(), "192.0.2.7:5959");
+        assert_eq!(a(" site.example ").unwrap(), "site.example:5959");
+        assert_eq!(a("2001:db8::7").unwrap(), "[2001:db8::7]:5959");
+        assert_eq!(a("[2001:db8::7]").unwrap(), "[2001:db8::7]:5959");
+        for port in [
+            "192.0.2.7:5959",
+            "192.0.2.7:5960",
+            "site.example:80",
+            "[2001:db8::7]:5959",
+        ] {
+            let e = a(port).unwrap_err();
+            assert!(
+                e.contains("without a port") && e.contains("5959"),
+                "{port}: {e}"
+            );
+        }
+        for bad in ["", "  ", "http://192.0.2.7", "[nope]", "two words"] {
+            assert!(a(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn event_names_in_the_typescript_type() {

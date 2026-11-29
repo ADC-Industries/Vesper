@@ -9,6 +9,22 @@ pub const OWN_NODE_REOPEN: Duration = Duration::from_secs(300);
 /// After this many windows without its Node getting in, the server stops opening them until
 /// the Node's status changes.
 pub const OWN_NODE_TRIES: u32 = 3;
+/// The join codes a site holds at once: issuing another burns the oldest (IDN's
+/// `issue_join_code`), so the server issues none for its own Node with this many waiting.
+pub const SITE_CODES_HELD: usize = 4;
+
+/// The Node's site state as it counts for the server's tries ([`Site::admit_own_node`]): the
+/// states a join on its way passes through (asking, a code taken, wrong or run out) are one,
+/// so that the server's own windows and codes don't start the count again.
+fn tries_state(state: Option<&str>) -> &str {
+    match state {
+        Some("pending" | "code_needed" | "code_accepted" | "wrong_code" | "code_expired") => {
+            "asking"
+        }
+        Some(s) => s,
+        None => "-",
+    }
+}
 
 impl Site {
     /// `GET /api/v1/site/join-requests`.
@@ -109,16 +125,28 @@ impl Site {
 
     /// Lets this server's own IDN Node (the one it hosts, `fingerprint` from the Node itself,
     /// never one a client gives) into the site without an admin (blocking). While it isn't a
-    /// member: its join request, if waiting, is approved as the server; else, with the
-    /// approval window closed, the server opens it for [`SiteConfig::own_node_window`] (again
-    /// at most every [`SiteConfig::own_node_reopen`]) so the Node can ask. After
-    /// [`OWN_NODE_TRIES`] windows without the Node getting in, it stops opening them until
-    /// the Node's fingerprint or site state or the join mode changes, and says why in
-    /// `SiteStatus.idnNode.admissionProblem`. Only that fingerprint is approved: any other
-    /// machine asking meanwhile waits for an admin. Once the Node is in, a window the server
-    /// opened is closed, unless other requests wait in it (closing would cancel them): it then
-    /// runs out. Each step is in the site's audit, done by the server.
-    pub fn admit_own_node(&self, fingerprint: &str) {
+    /// member: its join request, if waiting, is approved as the server; else
+    ///
+    /// - on a site whose join mode takes a code ([`JoinMode::CodeOrApproval`], the default, and
+    ///   [`JoinMode::CodeAndApproval`]; the owner's choice: no window anyone else could use), the server
+    ///   issues a join code (single use, as every join code) and hands it to its own Node
+    ///   through `join` (the hosted Node's `join_with_code`), never to anyone else and never
+    ///   shown; the Node's join request it then makes is approved as above. A code still
+    ///   unused after [`SiteConfig::own_node_window`] is taken back, and so is one the Node
+    ///   refused or one left waiting when the Node gets in or the join mode changes. With
+    ///   [`SITE_CODES_HELD`] codes waiting already, none is issued (another would burn an
+    ///   admin's oldest code). The join mode itself is never changed.
+    /// - otherwise ([`JoinMode::Approval`]: no codes), with the approval window closed, the
+    ///   server opens it for [`SiteConfig::own_node_window`] so the Node can ask.
+    ///
+    /// Again at most every [`SiteConfig::own_node_reopen`]. After [`OWN_NODE_TRIES`] windows
+    /// or codes without the Node getting in, it stops until the Node's fingerprint or site
+    /// state or the join mode changes, and says why in `SiteStatus.idnNode.admissionProblem`.
+    /// Only that fingerprint is approved: any other machine asking meanwhile waits for an
+    /// admin. Once the Node is in, a window the server opened is closed, unless other requests
+    /// wait in it (closing would cancel them): it then runs out. Each step is in the site's
+    /// audit, done by the server.
+    pub fn admit_own_node(&self, fingerprint: &str, join: &dyn Fn(&str) -> Result<(), String>) {
         let Some(h) = self.handle() else { return };
         let member = self
             .devices()
@@ -131,31 +159,54 @@ impl Site {
         {
             let had_problem = {
                 let mut st = lock(&self.state);
-                st.own_window_tries = (0, String::new());
+                if member {
+                    st.own_window_tries = (0, String::new());
+                } else {
+                    // Approved now, a device of the site once it takes its certificate: no
+                    // other window or code for it meanwhile.
+                    st.own_window_at = Some(Instant::now());
+                }
                 st.own_node_problem.take().is_some()
             };
             if had_problem {
                 self.changed([SitePart::Status]);
             }
             self.close_own_window(fingerprint);
+            self.take_own_code_back(fingerprint, "its Node is in the site");
             return;
         }
-        if h.authority().pairing_open() {
-            return;
+        let mode = our_mode(h.authority().join_mode());
+        let by_code = mode != JoinMode::Approval;
+        if by_code {
+            // A window the server opened before the join mode needed a code: not needed.
+            self.close_own_window(fingerprint);
+            let ran_out = match lock(&self.state).own_code {
+                None => false,
+                Some((_, until)) if Instant::now() < until => return,
+                Some(_) => true,
+            };
+            if ran_out {
+                self.take_own_code_back(fingerprint, "its Node didn't join with it in time");
+            }
+        } else {
+            self.take_own_code_back(fingerprint, "the join mode no longer needs a code");
+            if h.authority().pairing_open() {
+                return;
+            }
         }
-        // What the windows are for: a change (another Node, its site state, the join mode)
+        // What the tries are for: a change (another Node, its site state, the join mode)
         // starts the count again. The Node's status before the state lock.
         let key = format!(
-            "{fingerprint} {:?} {:?}",
-            self.idn_node_status().site_state,
-            our_mode(h.authority().join_mode())
+            "{fingerprint} {} {mode:?}",
+            tries_state(self.idn_node_status().site_state.as_deref())
         );
         let reopen = self.cfg.own_node_reopen;
-        // IDN takes 10 s to an hour: the window's end as the Site Manager keeps it.
-        let window = self
-            .cfg
-            .own_node_window
-            .clamp(Duration::from_secs(10), Duration::from_secs(3600));
+        // IDN takes 10 s to an hour for a window, and keeps a code 10 minutes: the window's
+        // end as the Site Manager keeps it; a code is taken back sooner.
+        let window = self.cfg.own_node_window.clamp(
+            Duration::from_secs(10),
+            Duration::from_secs(if by_code { 600 } else { 3600 }),
+        );
         let gave_up = {
             let mut st = lock(&self.state);
             if st.own_window_tries.1 != key {
@@ -170,12 +221,21 @@ impl Site {
                 if st.own_node_problem.is_some() {
                     return;
                 }
-                st.own_node_problem = Some(format!(
-                    "it didn't ask to join this site in {OWN_NODE_TRIES} approval windows (it may \
-                     belong to another site, or the join mode needs a code), so the server \
-                     stopped opening the window for it: open the approval window, or approve its \
-                     join request when it asks"
-                ));
+                st.own_node_problem = Some(if by_code {
+                    format!(
+                        "it didn't join this site with the {OWN_NODE_TRIES} join codes the server \
+                         gave it (it may belong to another site, or not be hosted by this \
+                         server), so the server stopped giving it codes: give it a join code, or \
+                         approve its join request when it asks"
+                    )
+                } else {
+                    format!(
+                        "it didn't ask to join this site in {OWN_NODE_TRIES} approval windows (it \
+                         may belong to another site), so the server stopped opening the window \
+                         for it: open the approval window, or approve its join request when it \
+                         asks"
+                    )
+                });
                 true
             } else {
                 st.own_window_tries.0 += 1;
@@ -186,9 +246,13 @@ impl Site {
         if gave_up {
             tracing::warn!(
                 %fingerprint,
-                "this server's IDN Node didn't ask to join the site in {OWN_NODE_TRIES} approval windows: no more windows for it until its status changes"
+                "this server's IDN Node didn't join the site in {OWN_NODE_TRIES} tries: no more for it until its status changes"
             );
             self.changed([SitePart::Status]);
+            return;
+        }
+        if by_code {
+            self.give_own_code(fingerprint, window, join);
             return;
         }
         let actor = self.server_actor();
@@ -216,6 +280,105 @@ impl Site {
                     e.message
                 );
             }
+        }
+    }
+
+    /// Issues a join code as the server and hands it to its own Node (`join`), for `life`
+    /// ([`Site::admit_own_node`]). The code is never kept with the codes shown to admins.
+    fn give_own_code(
+        &self,
+        fingerprint: &str,
+        life: Duration,
+        join: &dyn Fn(&str) -> Result<(), String>,
+    ) {
+        let Some(h) = self.handle() else { return };
+        let actor = self.server_actor();
+        let mut detail = json!({"fingerprint": fingerprint, "seconds": life.as_secs()});
+        let waiting = h.authority().join_codes().len();
+        if waiting >= SITE_CODES_HELD {
+            let why = format!(
+                "{waiting} join codes are waiting already: another would take the place of the \
+                 oldest"
+            );
+            self.audit(&actor, "own_node/join_code", &detail, Some(&why));
+            tracing::warn!("no join code for this server's IDN Node: {why}");
+            return;
+        }
+        let issued = self
+            .run(&actor, &SiteCommand::JoinCode { cancel: None })
+            .and_then(|v| {
+                match (
+                    v.get("id").and_then(Value::as_u64),
+                    v.get("code").and_then(Value::as_str),
+                ) {
+                    (Some(id), Some(code)) => Ok((id, code.to_string())),
+                    _ => Err(api_err(
+                        ErrorCode::Internal,
+                        format!("unexpected answer from the Site Manager: {v}"),
+                    )),
+                }
+            });
+        let (id, code) = match issued {
+            Ok(c) => c,
+            Err(e) => {
+                self.audit(&actor, "own_node/join_code", &detail, Some(&e.message));
+                tracing::warn!("a join code for this server's IDN Node: {}", e.message);
+                return;
+            }
+        };
+        lock(&self.state).own_code = Some((id, Instant::now() + life));
+        detail["codeId"] = json!(id);
+        let mut e = events::ours(
+            protocol::SiteEventName::JoinCodeIssued,
+            format!("join code {id} issued for this server's own IDN Node"),
+        );
+        e.code_id = Some(id);
+        e.detail = json!({"issuer": SERVER_MACHINE, "fingerprint": fingerprint});
+        self.emit(vec![e], [SitePart::JoinCodes]);
+        match join(&code) {
+            Ok(()) => {
+                self.audit(&actor, "own_node/join_code", &detail, None);
+                tracing::info!(
+                    %fingerprint,
+                    "join code {id} given to this server's own IDN Node ({} s)",
+                    life.as_secs()
+                );
+            }
+            Err(why) => {
+                let why = format!("its Node refused the code: {why}");
+                self.audit(&actor, "own_node/join_code", &detail, Some(&why));
+                tracing::warn!(%fingerprint, "this server's IDN Node: {why}");
+                self.take_own_code_back(fingerprint, "its Node refused it");
+            }
+        }
+    }
+
+    /// Takes back the join code the server gave its own Node, if it is still waiting (used,
+    /// burned or none: nothing to do but forget it), saying `why` in the audit.
+    fn take_own_code_back(&self, fingerprint: &str, why: &str) {
+        let Some((id, _)) = lock(&self.state).own_code.take() else {
+            return;
+        };
+        let Some(h) = self.handle() else { return };
+        if !h.authority().join_codes().iter().any(|c| c.id == id) {
+            return;
+        }
+        let actor = self.server_actor();
+        let detail = json!({"fingerprint": fingerprint, "codeId": id, "why": why});
+        let r = self.run(&actor, &SiteCommand::JoinCode { cancel: Some(id) });
+        self.audit(
+            &actor,
+            "own_node/join_code_cancel",
+            &detail,
+            r.as_ref().err().map(|e| e.message.as_str()),
+        );
+        if r.is_ok() {
+            let mut e = events::ours(
+                protocol::SiteEventName::JoinCodeCancelled,
+                format!("join code {id} taken back ({why})"),
+            );
+            e.code_id = Some(id);
+            self.emit(vec![e], [SitePart::JoinCodes]);
         }
     }
 
@@ -376,5 +539,218 @@ impl Site {
         e.code_id = Some(id);
         self.emit(vec![e], [SitePart::JoinCodes]);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_join_on_its_way_counts_as_one_state() {
+        for s in [
+            "pending",
+            "code_needed",
+            "code_accepted",
+            "wrong_code",
+            "code_expired",
+        ] {
+            assert_eq!(tries_state(Some(s)), "asking", "{s}");
+        }
+        assert_eq!(tries_state(Some("denied")), "denied");
+        assert_eq!(tries_state(Some("none")), "none");
+        assert_eq!(tries_state(None), "-");
+    }
+
+    /// A running site on loopback ports in a temporary folder, in join mode `mode`.
+    fn running_site(name: &str, cfg: SiteConfig, mode: JoinMode) -> (Arc<Site>, PathBuf) {
+        let data =
+            std::env::temp_dir().join(format!("vesper-site-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data).unwrap();
+        let (tx, _) = broadcast::channel(64);
+        let site = Site::load(&data, "Booth", cfg, tx).expect("loads");
+        site.start_up();
+        assert!(site.handle().is_some(), "the Site Manager runs");
+        let admin = site.actor(&Access::Local, [127, 0, 0, 1].into());
+        let mut want = site.settings();
+        want.join_mode = mode;
+        want.pin = None;
+        site.put_settings(&admin, want, None)
+            .map_err(|(e, _)| e.message)
+            .expect("join mode set");
+        assert_eq!(
+            our_mode(site.handle().unwrap().authority().join_mode()),
+            mode
+        );
+        (site, data)
+    }
+
+    /// A machine of the test (an IDN device membership) asking the site at `port`.
+    fn node(data: &Path, port: u16, name: &str) -> Arc<Enrollment> {
+        Enrollment::start(EnrollmentConfig {
+            discovery_server: format!("127.0.0.1:{port}"),
+            state_dir: data.join("machines").join(name),
+            name: format!("{name} (Test)"),
+            role: DeviceRole::App,
+            passphrase: None,
+            admin_code: None,
+        })
+        .expect("enrollment starts")
+    }
+
+    fn ours<'a>(audit: &'a [SiteAuditEntry], action: &str) -> Vec<&'a SiteAuditEntry> {
+        audit
+            .iter()
+            .filter(|e| e.action == action && e.client == SERVER_MACHINE)
+            .collect()
+    }
+
+    /// On a site whose join mode needs a code (code and approval), the server gives its own
+    /// Node a join code nobody else sees, approves the Node's request that follows, and never
+    /// changes the join mode or opens the approval window; a stranger asking meanwhile waits.
+    #[test]
+    fn the_own_node_joins_a_code_site_with_a_code_the_server_gives_it() {
+        own_node_joins_with_a_code("own-code", JoinMode::CodeAndApproval);
+    }
+
+    /// The default join mode (a code, or else approval) takes the same route: a code for the
+    /// server's own Node, never a window a stranger could use.
+    #[test]
+    fn the_own_node_joins_a_default_site_with_a_code_too() {
+        own_node_joins_with_a_code("own-code-default", JoinMode::CodeOrApproval);
+    }
+
+    fn own_node_joins_with_a_code(name: &str, mode: JoinMode) {
+        let (site, data) = running_site(name, SiteConfig::loopback(), mode);
+        let port = site.handle().unwrap().discovery_port();
+        let own = node(&data, port, "SITE-NODE");
+        let fp = own.fingerprint();
+        let stranger = node(&data, port, "STRANGER");
+        let given: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let join = |code: &str| {
+            given.lock().unwrap().push(code.to_string());
+            own.join_with_code(code).map_err(|e| e.to_string())
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !matches!(own.state(), TrustState::Enrolled { .. }) {
+            assert!(Instant::now() < deadline, "stuck in {:?}", own.state());
+            site.admit_own_node(&fp, &join);
+            assert!(
+                !site.handle().unwrap().authority().pairing_open(),
+                "no window"
+            );
+            let _ = own.recv(Duration::from_millis(100));
+        }
+        site.admit_own_node(&fp, &join);
+        assert_eq!(given.lock().unwrap().len(), 1, "one code");
+        assert!(
+            site.current_code().is_none(),
+            "never shown as the site code"
+        );
+        assert!(site.join_codes().is_empty(), "used: gone");
+        assert_eq!(
+            our_mode(site.handle().unwrap().authority().join_mode()),
+            mode
+        );
+        assert!(!matches!(stranger.state(), TrustState::Enrolled { .. }));
+        assert!(site.devices().iter().any(|d| d.fingerprint == fp));
+        let audit = site.audit_log(200);
+        let issued = ours(&audit, "own_node/join_code");
+        assert_eq!(issued.len(), 1, "{audit:?}");
+        assert!(issued[0].ok && issued[0].detail["fingerprint"] == fp.as_str());
+        assert!(
+            !audit
+                .iter()
+                .filter(|e| e.action.starts_with("own_node/"))
+                .any(|e| e.detail.to_string().contains(&given.lock().unwrap()[0])),
+            "the code itself is never in the audit"
+        );
+        assert!(ours(&audit, "own_node/window_open").is_empty());
+        drop((own, stranger));
+        site.shutdown();
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A Node that refuses the codes (another program's, or set to another site): each code
+    /// is taken back at once, and after the usual tries the server stops and says why.
+    #[test]
+    fn codes_the_own_node_refuses_are_taken_back_and_the_server_gives_up() {
+        let cfg = SiteConfig {
+            own_node_reopen: Duration::from_millis(50),
+            ..SiteConfig::loopback()
+        };
+        let (site, data) = running_site("own-code-refused", cfg, JoinMode::CodeAndApproval);
+        let calls = Mutex::new(0u32);
+        let join = |_: &str| {
+            *calls.lock().unwrap() += 1;
+            Err("the machine's IDN Node runs in another program".to_string())
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while site.own_node_problem().is_none() {
+            assert!(Instant::now() < deadline, "the server gives up");
+            site.admit_own_node("fp-own-node", &join);
+            assert!(site.join_codes().is_empty(), "taken back at once");
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        assert_eq!(*calls.lock().unwrap(), OWN_NODE_TRIES);
+        let problem = site.own_node_problem().unwrap();
+        assert!(problem.contains("join codes"), "{problem}");
+        // No more codes.
+        for _ in 0..5 {
+            site.admit_own_node("fp-own-node", &join);
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        assert_eq!(*calls.lock().unwrap(), OWN_NODE_TRIES);
+        let audit = site.audit_log(200);
+        let issued = ours(&audit, "own_node/join_code");
+        assert_eq!(issued.len(), OWN_NODE_TRIES as usize, "{audit:?}");
+        assert!(issued.iter().all(|e| {
+            !e.ok
+                && e.error
+                    .as_deref()
+                    .is_some_and(|w| w.contains("refused the code"))
+        }));
+        assert_eq!(
+            ours(&audit, "own_node/join_code_cancel").len(),
+            OWN_NODE_TRIES as usize
+        );
+        assert_eq!(
+            our_mode(site.handle().unwrap().authority().join_mode()),
+            JoinMode::CodeAndApproval
+        );
+        site.shutdown();
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// With the site's four codes waiting (an admin's), the server issues none for its Node:
+    /// another would burn the admin's oldest.
+    #[test]
+    fn no_code_for_the_own_node_would_burn_an_admins() {
+        let (site, data) = running_site(
+            "own-code-full",
+            SiteConfig::loopback(),
+            JoinMode::CodeAndApproval,
+        );
+        let admin = site.actor(&Access::Local, [127, 0, 0, 1].into());
+        let mut ids = Vec::new();
+        for _ in 0..SITE_CODES_HELD {
+            let v = site
+                .run(&admin, &SiteCommand::JoinCode { cancel: None })
+                .expect("code");
+            ids.push(v["id"].as_u64().unwrap());
+        }
+        let calls = Mutex::new(0u32);
+        site.admit_own_node("fp-own-node", &|_| {
+            *calls.lock().unwrap() += 1;
+            Ok(())
+        });
+        assert_eq!(*calls.lock().unwrap(), 0);
+        let left: Vec<u64> = site.join_codes().iter().map(|c| c.id).collect();
+        assert_eq!(left, ids, "the admin's codes stay");
+        let audit = site.audit_log(50);
+        let tried = ours(&audit, "own_node/join_code");
+        assert!(tried.len() == 1 && !tried[0].ok, "{audit:?}");
+        site.shutdown();
+        std::fs::remove_dir_all(&data).ok();
     }
 }

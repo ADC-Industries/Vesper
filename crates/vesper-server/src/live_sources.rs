@@ -281,6 +281,7 @@ impl LiveReceiver {
             proxy: self.proxy,
             picture_every: self.proxy.then_some(PROXY_EVERY),
             sound: !self.proxy,
+            sync: None,
         };
         let omt = output::omt::source_of(&self.source).map(str::to_string);
         let input = loop {

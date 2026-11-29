@@ -12,16 +12,22 @@
 //! - [`package`]: a package's signed product, version and platform.
 //! - [`launcher`]: manifest, package store, update and rollback, health, report.
 //! - [`install`]: apt (`apt-get install ./<pkg>.deb`), the silent NSIS installer, or a supervised folder install.
+//! - [`uninstall`]: a product's NSIS uninstaller run in place, so its end and exit code are seen.
 //! - [`health`]: product health checks and the machine's numbers.
 //! - [`api`]: the local API on loopback.
 //! - [`channel`]: the site's update channel client and the report loop.
 //! - [`setup`]: the first-run wizard's state, joining the site, this machine's Launcher key.
-//! - [`roles`]: acting on the machine's roles (the Vesper server, a display box's IDN Node).
-//! - [`idn_node`]: the bundled IDN Node stays Vesper's to update (its marker, the service guard).
+//! - [`machine`]: what this PC does: roles (Both, Operator station, Server, Display box), the
+//!   products they tick, the review of a change, plain words for a failed install.
+//! - [`products`]: the choice saved and acted on: products installed and removed with their
+//!   progress (resumed downloads, cancel), the server's backup, a server's site.
+//! - [`roles`]: acting on the machine's roles (the Vesper server, Vesper Mosaic Display).
 //! - [`diagnostics`]: IDN's network checks (its doctor library) in plain language, and a report
 //!   for support.
 //! - [`github`]: Vesper's releases on GitHub when there is no church server; "Add app".
 //! - [`selfupdate`]: the Launcher's own update, through a helper that outlives its restart.
+//! - [`settings`]: restart products that stop, when updates are installed, the tray at sign-in;
+//!   the name for this PC and its short code.
 //! - [`http`]: a minimal HTTP/1.0 client for the LAN.
 //! - [`cli`]: `vesper-launcher join` (a headless join from the command line).
 
@@ -35,13 +41,16 @@ pub mod diagnostics;
 pub mod github;
 pub mod health;
 pub mod http;
-pub mod idn_node;
 pub mod install;
 pub mod launcher;
+pub mod machine;
 pub mod mosaic_display;
+pub mod products;
 pub mod roles;
 pub mod selfupdate;
+pub mod settings;
 pub mod setup;
+pub mod uninstall;
 
 /// Package signatures and what a package is (from `vesper-releases`, shared with the server).
 pub use vesper_releases::{package, sign};

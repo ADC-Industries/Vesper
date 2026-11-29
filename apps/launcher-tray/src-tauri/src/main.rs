@@ -1,12 +1,31 @@
 //! Vesper Launcher's tray app (`docs/LAUNCHER-PLAN.md`): a tray icon in the Launcher's status
 //! colour (green: all good, amber: an update or a start under way, red: needs attention, grey:
-//! the service isn't answering) with "Open", "Diagnostics" and "Quit", and a small window that shows the
-//! Launcher service's own page (`http://127.0.0.1:5556/`: the product cards and the first-run
-//! wizard). It opens by itself while the machine isn't set up yet.
+//! the service isn't answering); its **flyout**, a small borderless window by the icon showing
+//! the service's `/tray` page (how this PC stands, an alert, the apps, Open / Check for updates /
+//! Check this PC / Quit), hidden when it loses the focus or on Escape; and the Launcher's window,
+//! the service's own page (`http://127.0.0.1:5556/`: the setup and the products). The window
+//! opens by itself while the machine isn't set up yet.
+//!
+//! Left-click on the icon opens the flyout (Windows: above the taskbar by the icon). Linux tray
+//! icons (AppIndicator) report no clicks, only a menu: there the menu has "Vesper Launcher…"
+//! (the flyout, under the top bar by the pointer), "Open Vesper Launcher" and "Quit".
+//!
+//! The flyout's buttons navigate to `/tray/do/<action>` (`open`, `diagnostics`, `hide`, `quit`,
+//! `size?h=`); the tray acts on those navigations and stops them, so its pages need no Tauri
+//! commands.
 //!
 //! It talks only to the local Launcher service (loopback), as a program on the machine: it
 //! asks `GET /launcher/v1/overview` every two seconds. The page in the window is the
 //! service's, same-origin with its API; it gets no Tauri commands.
+//!
+//! Started by hand (the Start Menu entry, or the installer's last step) it opens its window at
+//! once, showing "Waiting for the Vesper Launcher service" until the service answers; started
+//! at sign-in (`--autostart`) it stays an icon unless the machine isn't set up yet, and it quits
+//! at once when the Launcher's setting "Show the Launcher's icon when someone signs in" is off
+//! (`settings.trayAtLogin`; the autostart entry itself stays installed). One per
+//! user: starting it again opens the running one's window. What goes wrong is written to
+//! `tray.log` (Windows: `%LOCALAPPDATA%\Vesper Launcher\`; elsewhere `$XDG_STATE_HOME` or
+//! `~/.local/state/vesper-launcher/`), since a windowed program has no console.
 
 // Prevents an extra console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -15,10 +34,61 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
+use std::sync::Mutex;
+use std::time::Instant;
+
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{
+    AppHandle, LogicalSize, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindowBuilder,
+    WindowEvent,
+};
+
+/// The flyout's width (logical pixels; the design's).
+const FLY_W: f64 = 330.0;
+
+/// Where the flyout is anchored and when it was last hidden.
+struct Fly {
+    /// Physical `(x, y, above)`: its left edge; its bottom edge when `above` (Windows: above the
+    /// taskbar), else its top edge.
+    anchor: Option<(f64, f64, bool)>,
+    /// Its height in logical pixels, as its page last said.
+    height: f64,
+    /// When it last lost the focus (a click on the icon that hid it doesn't open it again).
+    hidden_at: Option<Instant>,
+}
+
+/// Where the tray writes what goes wrong (a windowed program has no console).
+fn log_path() -> Option<std::path::PathBuf> {
+    let dir = if cfg!(windows) {
+        std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Vesper Launcher")
+    } else if let Some(s) = std::env::var_os("XDG_STATE_HOME") {
+        std::path::PathBuf::from(s).join("vesper-launcher")
+    } else {
+        std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/state/vesper-launcher")
+    };
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join("tray.log"))
+}
+
+/// One line in `tray.log` (kept under 1 MB: started again when larger).
+fn log(line: &str) {
+    let Some(p) = log_path() else { return };
+    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 1 << 20) {
+        let _ = std::fs::remove_file(&p);
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&p)
+    {
+        let _ = writeln!(f, "[unix {secs}] {line}");
+    }
+}
 
 /// The Launcher service's local API (`VESPER_LAUNCHER_API` overrides it, for tests).
 fn api_addr() -> SocketAddr {
@@ -46,6 +116,24 @@ fn overview(addr: SocketAddr) -> Option<serde_json::Value> {
         .nth(1)
         .filter(|c| *c == "200")
         .and_then(|_| serde_json::from_str(body).ok())
+}
+
+/// Whether the tray stays when started at sign-in, from the service's overview: not when its
+/// setting `trayAtLogin` is off; when the service doesn't answer, it stays (and shows grey).
+fn wanted_at_sign_in(overview: Option<&serde_json::Value>) -> bool {
+    overview.is_none_or(|o| o["settings"]["trayAtLogin"].as_bool() != Some(false))
+}
+
+/// [`wanted_at_sign_in`], asking the service for up to 10 s (it may be starting too).
+fn wanted_now(addr: SocketAddr) -> bool {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let o = overview(addr);
+        if o.is_some() || Instant::now() >= until {
+            return wanted_at_sign_in(o.as_ref());
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// The tray icon: a filled circle in the status colour, 32×32.
@@ -98,13 +186,137 @@ fn show(app: &AppHandle) {
     }
 }
 
-/// Follows the service: the tray's colour; the window shows the service's page once it
-/// answers (and opens by itself on the first run).
+/// Places the flyout by the tray icon (`rect`: the icon's, physical) or, without one, by the
+/// pointer: above it when the icon is in the lower half of its screen (a taskbar), below it
+/// otherwise (a top bar).
+fn place_flyout(app: &AppHandle, rect: Option<tauri::Rect>) {
+    let Some(w) = app.get_webview_window("flyout") else {
+        return;
+    };
+    let (cx, top, bottom) = match rect {
+        Some(r) => {
+            let scale = w.scale_factor().unwrap_or(1.0);
+            let p = r.position.to_physical::<f64>(scale);
+            let s = r.size.to_physical::<f64>(scale);
+            (p.x + s.width / 2.0, p.y, p.y + s.height)
+        }
+        None => match app.cursor_position() {
+            Ok(p) => (p.x, p.y, p.y),
+            Err(_) => (0.0, 0.0, 0.0),
+        },
+    };
+    let Some(m) = app
+        .monitor_from_point(cx, top)
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())
+    else {
+        return;
+    };
+    let scale = m.scale_factor();
+    let (mx, my) = (m.position().x as f64, m.position().y as f64);
+    let (mw, mh) = (m.size().width as f64, m.size().height as f64);
+    let width = FLY_W * scale;
+    let gap = 8.0 * scale;
+    let x = (cx - width / 2.0).clamp(mx + gap, (mx + mw - width - gap).max(mx));
+    let above = top > my + mh / 2.0;
+    // Without the icon's place (Linux): under the top bar (its height isn't known: 36 px).
+    let y = if above {
+        top - gap
+    } else if rect.is_some() {
+        bottom + gap
+    } else {
+        my + 36.0 * scale
+    };
+    let state = app.state::<Mutex<Fly>>();
+    let mut fly = state.lock().expect("the flyout's state");
+    fly.anchor = Some((x, y, above));
+    let h = fly.height;
+    drop(fly);
+    move_flyout(&w, (x, y, above), h);
+}
+
+fn move_flyout(w: &tauri::WebviewWindow, (x, y, above): (f64, f64, bool), height: f64) {
+    let scale = w.scale_factor().unwrap_or(1.0);
+    let _ = w.set_size(LogicalSize::new(FLY_W, height));
+    let top = if above { y - height * scale } else { y };
+    let _ = w.set_position(PhysicalPosition::new(x.round() as i32, top.round() as i32));
+}
+
+/// Opens the flyout by the icon, or hides it when it is open (or was just hidden by this
+/// same click taking the focus away).
+fn toggle_flyout(app: &AppHandle, rect: Option<tauri::Rect>) {
+    let Some(w) = app.get_webview_window("flyout") else {
+        return;
+    };
+    let just_hidden = app
+        .state::<Mutex<Fly>>()
+        .lock()
+        .expect("the flyout's state")
+        .hidden_at
+        .is_some_and(|t| t.elapsed() < Duration::from_millis(300));
+    if w.is_visible().unwrap_or(false) || just_hidden {
+        let _ = w.hide();
+        return;
+    }
+    place_flyout(app, rect);
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+/// What a flyout button asked for (`/tray/do/<action>`).
+fn flyout_action(app: &AppHandle, url: &Url) {
+    let Some(action) = url.path().strip_prefix("/tray/do/") else {
+        return;
+    };
+    let hide = || {
+        if let Some(w) = app.get_webview_window("flyout") {
+            let _ = w.hide();
+        }
+    };
+    match action {
+        "open" => {
+            hide();
+            show(app);
+        }
+        "diagnostics" => {
+            hide();
+            diagnostics(app);
+        }
+        "hide" => hide(),
+        "quit" => app.exit(0),
+        "size" => {
+            let h = url
+                .query_pairs()
+                .find(|(k, _)| k == "h")
+                .and_then(|(_, v)| v.parse::<f64>().ok())
+                .unwrap_or(400.0)
+                .clamp(120.0, 720.0);
+            let anchor = {
+                let state = app.state::<Mutex<Fly>>();
+                let mut fly = state.lock().expect("the flyout's state");
+                fly.height = h;
+                fly.anchor
+            };
+            if let (Some(w), Some(a)) = (app.get_webview_window("flyout"), anchor) {
+                move_flyout(&w, a, h);
+            } else if let Some(w) = app.get_webview_window("flyout") {
+                let _ = w.set_size(LogicalSize::new(FLY_W, h));
+            }
+        }
+        other => log(&format!("the flyout asked for {other:?}")),
+    }
+}
+
+/// Follows the service: the tray's colour; the window and the flyout show the service's pages
+/// once it answers (and the window opens by itself on the first run).
 fn watch(app: AppHandle) {
     let addr = api_addr();
     let page: tauri::Url = format!("http://{addr}/").parse().expect("a URL");
+    let tray_page: tauri::Url = format!("http://{addr}/tray").parse().expect("a URL");
     let mut last_light = String::new();
     let mut on_page = false;
+    let mut fly_on_page = false;
     let mut opened = false;
     loop {
         let o = overview(addr);
@@ -124,6 +336,11 @@ fn watch(app: AppHandle) {
             if !on_page {
                 on_page = w.navigate(page.clone()).is_ok();
             }
+            if !fly_on_page {
+                if let Some(f) = app.get_webview_window("flyout") {
+                    fly_on_page = f.navigate(tray_page.clone()).is_ok();
+                }
+            }
             if !opened && o["setup"]["firstRun"].as_bool() == Some(true) {
                 opened = true;
                 show(&app);
@@ -134,45 +351,125 @@ fn watch(app: AppHandle) {
 }
 
 fn main() {
-    tauri::Builder::default()
-        .setup(|app| {
-            let open = MenuItem::with_id(app, "open", "Open Vesper Launcher", true, None::<&str>)?;
-            let diag = MenuItem::with_id(app, "diagnostics", "Diagnostics", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit the tray icon", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &diag, &quit])?;
-            TrayIconBuilder::with_id("main")
+    std::panic::set_hook(Box::new(|info| log(&format!("crashed: {info}"))));
+    // Started at sign-in (the Run entry / XDG autostart pass it): an icon only.
+    let autostart = std::env::args().any(|a| a == "--autostart");
+    log(&format!(
+        "starting {} ({})",
+        env!("CARGO_PKG_VERSION"),
+        if autostart { "at sign-in" } else { "by hand" }
+    ));
+    if autostart && !wanted_now(api_addr()) {
+        log("not shown at sign-in: the Launcher's setting is off");
+        return;
+    }
+    let result = tauri::Builder::default()
+        // A second start (the Start Menu entry while it already runs): the running one's window.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show(app)
+        }))
+        .setup(move |app| {
+            app.manage(Mutex::new(Fly {
+                anchor: None,
+                height: 300.0,
+                hidden_at: None,
+            }));
+            // The flyout: borderless, on top, not in the taskbar, hidden until the icon is
+            // clicked. Its page's buttons navigate to `/tray/do/…`: acted on here, not loaded.
+            let handle = app.handle().clone();
+            WebviewWindowBuilder::new(app, "flyout", WebviewUrl::App("flyout.html".into()))
+                .title("Vesper Launcher")
+                .inner_size(FLY_W, 300.0)
+                .decorations(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .visible(false)
+                .on_navigation(move |url| {
+                    if url.path().starts_with("/tray/do/") {
+                        let (h, url) = (handle.clone(), url.clone());
+                        // (Not from inside the webview's callback: the window calls go to the
+                        // main thread.)
+                        std::thread::spawn(move || flyout_action(&h, &url));
+                        return false;
+                    }
+                    true
+                })
+                .build()?;
+            let tray = TrayIconBuilder::with_id("main")
                 .icon(dot("off"))
                 .tooltip(tooltip("off"))
-                .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, e| match e.id.as_ref() {
-                    "open" => show(app),
-                    "diagnostics" => diagnostics(app),
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
                 .on_tray_icon_event(|tray, e| {
                     if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
+                        button: MouseButton::Left | MouseButton::Right,
                         button_state: MouseButtonState::Up,
+                        rect,
                         ..
                     } = e
                     {
-                        show(tray.app_handle());
+                        toggle_flyout(tray.app_handle(), Some(rect));
                     }
-                })
-                .build(app)?;
+                });
+            // Linux tray icons report no clicks: a menu opens the flyout there.
+            #[cfg(not(windows))]
+            let tray = {
+                use tauri::menu::{Menu, MenuItem};
+                let fly = MenuItem::with_id(app, "flyout", "Vesper Launcher…", true, None::<&str>)?;
+                let open =
+                    MenuItem::with_id(app, "open", "Open Vesper Launcher", true, None::<&str>)?;
+                let quit =
+                    MenuItem::with_id(app, "quit", "Quit the tray icon", true, None::<&str>)?;
+                tray.menu(&Menu::with_items(app, &[&fly, &open, &quit])?)
+                    .on_menu_event(|app, e| match e.id.as_ref() {
+                        "flyout" => toggle_flyout(app, None),
+                        "open" => show(app),
+                        "quit" => app.exit(0),
+                        _ => {}
+                    })
+            };
+            tray.build(app)?;
             let handle = app.handle().clone();
             std::thread::spawn(move || watch(handle));
+            if !autostart {
+                show(app.handle());
+            }
             Ok(())
         })
-        // Closing the window hides it: the tray icon stays (Quit is in its menu).
-        .on_window_event(|w, e| {
-            if let WindowEvent::CloseRequested { api, .. } = e {
+        // Closing the window hides it: the tray icon stays (Quit is in its flyout). The flyout
+        // hides when it loses the focus.
+        .on_window_event(|w, e| match e {
+            WindowEvent::CloseRequested { api, .. } => {
                 let _ = w.hide();
                 api.prevent_close();
             }
+            WindowEvent::Focused(false) if w.label() == "flyout" => {
+                let _ = w.hide();
+                if let Some(f) = w.app_handle().try_state::<Mutex<Fly>>() {
+                    f.lock().expect("the flyout's state").hidden_at = Some(Instant::now());
+                }
+            }
+            _ => {}
         })
-        .run(tauri::generate_context!())
-        .expect("error while running the Vesper Launcher tray app");
+        .run(tauri::generate_context!());
+    if let Err(e) = result {
+        log(&format!("couldn't run: {e}"));
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tray_stays_at_sign_in_unless_the_setting_is_off() {
+        assert!(wanted_at_sign_in(None));
+        let on = serde_json::json!({"settings": {"trayAtLogin": true}});
+        let off = serde_json::json!({"settings": {"trayAtLogin": false}});
+        let older = serde_json::json!({"light": "ok"});
+        assert!(wanted_at_sign_in(Some(&on)));
+        assert!(!wanted_at_sign_in(Some(&off)));
+        assert!(wanted_at_sign_in(Some(&older)));
+    }
 }

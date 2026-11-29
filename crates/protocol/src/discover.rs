@@ -1,7 +1,8 @@
 //! mDNS / DNS-SD discovery (feature `discover`).
 //!
 //! The server advertises itself as [`MDNS_SERVICE_TYPE`] (`_vesper._tcp.local.`) with the TXT
-//! keys in [`crate::txt`] (`id`, `name`, `version`, `proto`). Clients browse for that type:
+//! keys in [`crate::txt`] (`id`, `name`, `version`, `proto`, and `site` while the server runs
+//! its own site: the site's name). Clients browse for that type:
 //!
 //! ```no_run
 //! let servers = protocol::discover::discover(std::time::Duration::from_secs(2))?;
@@ -29,6 +30,9 @@ pub struct DiscoveredServer {
     pub id: String,
     /// Display name (TXT `name`).
     pub name: String,
+    /// The name of the site this server runs (TXT `site`; `None` from a server that runs no
+    /// site of its own: one in another server's site, or an older version).
+    pub site: Option<String>,
     /// Server software version (TXT `version`).
     pub version: String,
     /// Protocol major version (TXT `proto`; 0 when missing).
@@ -72,6 +76,7 @@ impl DiscoveredServer {
         addresses.dedup();
         Some(DiscoveredServer {
             name: get(txt::NAME).unwrap_or_else(|| id.clone()),
+            site: get(txt::SITE).filter(|s| !s.is_empty()),
             id,
             version: get(txt::VERSION).unwrap_or_default(),
             protocol_version: get(txt::PROTOCOL).and_then(|p| p.parse().ok()).unwrap_or(0),
@@ -163,37 +168,86 @@ pub struct Advertisement {
     pub id: String,
     /// Display name (also the DNS-SD instance name).
     pub name: String,
+    /// The name of the site this server runs (TXT `site`; `None`: not advertised).
+    pub site: Option<String>,
     /// Software version.
     pub version: String,
     /// TCP port.
     pub port: u16,
 }
 
+impl Advertisement {
+    /// The DNS-SD record (addresses filled in by the responder, following interface changes).
+    fn service_info(&self) -> Result<ServiceInfo, Error> {
+        let host = format!("{}.local.", host_label(&self.name, &self.id));
+        let proto = PROTOCOL_VERSION.to_string();
+        let mut props = vec![
+            (txt::ID, self.id.as_str()),
+            (txt::NAME, self.name.as_str()),
+            (txt::VERSION, self.version.as_str()),
+            (txt::PROTOCOL, proto.as_str()),
+        ];
+        if let Some(site) = self.site.as_deref().filter(|s| !s.is_empty()) {
+            props.push((txt::SITE, site));
+        }
+        Ok(ServiceInfo::new(
+            MDNS_SERVICE_TYPE,
+            &self.name,
+            &host,
+            (),
+            self.port,
+            &props[..],
+        )?
+        .enable_addr_auto())
+    }
+}
+
 /// A running advertisement; unregisters when stopped or dropped.
 pub struct Advertiser {
     daemon: Option<ServiceDaemon>,
     fullname: String,
+    ad: Advertisement,
+}
+
+/// Changes a running advertisement's record ([`Advertiser::updater`]); does nothing once the
+/// advertisement has stopped.
+#[derive(Clone)]
+pub struct AdvertUpdater {
+    daemon: ServiceDaemon,
+    ad: Advertisement,
+}
+
+impl AdvertUpdater {
+    /// Announces the record again with the site's name `site` (TXT `site`; `None` drops it).
+    /// Browsers see the change as the same server found again.
+    pub fn set_site(&self, site: Option<&str>) -> Result<(), Error> {
+        let ad = Advertisement {
+            site: site.map(str::to_owned),
+            ..self.ad.clone()
+        };
+        self.daemon.register(ad.service_info()?)
+    }
 }
 
 impl Advertiser {
     /// Registers the service on every interface (addresses follow interface changes).
     pub fn start(ad: &Advertisement) -> Result<Advertiser, Error> {
         let daemon = ServiceDaemon::new()?;
-        let host = format!("{}.local.", host_label(&ad.name, &ad.id));
-        let proto = PROTOCOL_VERSION.to_string();
-        let props = [
-            (txt::ID, ad.id.as_str()),
-            (txt::NAME, ad.name.as_str()),
-            (txt::VERSION, ad.version.as_str()),
-            (txt::PROTOCOL, proto.as_str()),
-        ];
-        let info = ServiceInfo::new(MDNS_SERVICE_TYPE, &ad.name, &host, (), ad.port, &props[..])?
-            .enable_addr_auto();
+        let info = ad.service_info()?;
         let fullname = info.get_fullname().to_owned();
         daemon.register(info)?;
         Ok(Advertiser {
             daemon: Some(daemon),
             fullname,
+            ad: ad.clone(),
+        })
+    }
+
+    /// A handle that changes the record while it runs (`None` once stopped).
+    pub fn updater(&self) -> Option<AdvertUpdater> {
+        Some(AdvertUpdater {
+            daemon: self.daemon.clone()?,
+            ad: self.ad.clone(),
         })
     }
 

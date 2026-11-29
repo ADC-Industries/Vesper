@@ -376,6 +376,8 @@ fn pack(p: idn_omt::Picture) -> Option<LivePicture> {
         height: h as u32,
         frame_rate: p.rate,
         timecode: p.timestamp,
+        present_at: None,
+        present_site_us: None,
         field: 0,
         interlaced: p.interlaced,
         alpha: a.is_some(),

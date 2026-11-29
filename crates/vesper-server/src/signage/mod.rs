@@ -710,6 +710,54 @@ impl Signage {
         plan
     }
 
+    /// The stills of channel `id`'s playlist at `now` for a display box's fallback slideshow
+    /// (Mosaic, `docs/MOSAIC-DISPLAY-PLAN.md` §5): every item that can show, built for a whole
+    /// screen of `size` without the zones (a clock, countdown or ticker would be stale while
+    /// the box plays them), with its duration in seconds. Videos are left out (loops on the
+    /// box are a later step). `None`: no such channel.
+    pub fn stills(
+        &self,
+        id: &str,
+        data: &ShowData,
+        size: Size,
+        now: chrono::NaiveDateTime,
+    ) -> Option<Vec<(Slide, Size, f64)>> {
+        let store = lock(&self.store).clone();
+        let cache = lock(&self.cache).clone();
+        let ch = store.channels.iter().find(|c| c.id == id)?;
+        let picked = schedule::pick(&ch.slots, ch.default_playlist.as_deref(), now);
+        let Some(pl) = picked.and_then(|(p, _)| store.playlists.iter().find(|x| x.id == p)) else {
+            return Some(Vec::new());
+        };
+        let zone = model::Rect::new(0.0, 0.0, size.width, size.height);
+        let mut out = Vec::new();
+        for it in &pl.items {
+            let feed = match &it.content {
+                SignageContent::Video { .. } => continue,
+                SignageContent::Feed { feed, .. } => {
+                    store.feeds.iter().find(|f| &f.id == feed).map(|f| {
+                        let mut f = f.clone();
+                        let rows = cache.feeds.get(&f.id).map(|c| {
+                            f.columns = c.columns.clone();
+                            c.rows.clone()
+                        });
+                        (f, rows.unwrap_or_default())
+                    })
+                }
+                _ => None,
+            };
+            if let Ok((mut slide, canvas)) =
+                compose::item(&it.content, data, feed.as_ref(), zone, size)
+            {
+                if !matches!(it.content, SignageContent::Slide { .. }) {
+                    compose::stamp(&mut slide, &format!("{id}:{}:still", it.id));
+                }
+                out.push((slide, canvas, it.duration.clamp(1.0, 3600.0)));
+            }
+        }
+        Some(out)
+    }
+
     /// One look at every channel (see the module docs). True when a screen must be drawn
     /// again.
     pub fn tick(

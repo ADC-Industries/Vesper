@@ -9,6 +9,18 @@ import type { SiteSession } from "./SiteSession";
  */
 export type SiteStatus = { 
 /**
+ * The site's name ("the church's site name"): what the Launcher's site search lists and
+ * this server advertises over mDNS (TXT `site`) while it runs its own site. An IDN site
+ * has no name of its own (IDN's site search shows the Site Manager host's name), so it is
+ * Vesper's, kept with this server's site settings. Until set (`PUT /api/v1/site/name`),
+ * this server's name (the machine's host name unless renamed).
+ */
+name: string, 
+/**
+ * The name was set (`false`: [`SiteStatus::name`] is the default, the server's name).
+ */
+nameSet: boolean, 
+/**
  * This server is the site's designated Site Manager (stored setting).
  */
 enabled: boolean, 
@@ -52,7 +64,9 @@ siteId?: string,
  */
 caFingerprint?: string, 
 /**
- * The discovery server's port (machines point at `<this server>:<port>`), while running.
+ * The discovery server's port while running: always IDN's standard 5959
+ * ([`SITE_DISCOVERY_PORT`]; machines join by this server's host alone). Only a test
+ * server's may differ.
  */
 discoveryPort?: number, 
 /**

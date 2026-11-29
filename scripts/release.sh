@@ -13,11 +13,12 @@
 #
 # One release line per product on one repository, told apart by the tag's prefix:
 # server-v<version>, oriel-v<version>, launcher-v<version>, mosaic-display-v<version> (Vesper
-# Mosaic Display, the display box program: a .deb only, no Windows package yet). (The idn-node-v
+# Mosaic Display, the display box program: a .deb and a Windows installer). (The idn-node-v
 # line of earlier releases is retired: the server hosts the machine's IDN Node since 0.2.0.)
 #
 # Packages come from the existing scripts: packaging/linux/build-deb.sh (the .debs),
-# packaging/windows/build-server.sh and build-launcher.sh (the Windows installers),
+# packaging/windows/build-server.sh, build-launcher.sh and build-mosaic-display.sh (the Windows
+# installers),
 # packaging/oriel/build.sh linux|windows (Oriel). Each asset is signed with the release
 # automation key in minisign's format, with the trusted comment the Launcher checks
 # ("vesper-package product=… version=… platform=…", crates/vesper-releases/src/package.rs), and
@@ -105,7 +106,8 @@ if [[ $build == 1 ]]; then
       "$root/packaging/linux/build-deb.sh"
       "$root/packaging/windows/build-launcher.sh" ;;
     mosaic-display)
-      "$root/packaging/linux/build-deb.sh" --only vesper-mosaic-display ;;
+      "$root/packaging/linux/build-deb.sh" --only vesper-mosaic-display
+      "$root/packaging/windows/build-mosaic-display.sh" ;;
     oriel)
       "$root/packaging/oriel/build.sh" linux
       "$root/packaging/oriel/build.sh" windows ;;
@@ -129,11 +131,12 @@ case "$product" in
     add_deb vesper vesper
     assets+=("$out/vesper-server-$version-setup.exe|vesper-server-$version-setup.exe|vesper|windows-x86_64") ;;
   launcher)
+    # (The tray is in the Launcher's package: no vesper-launcher-tray package after 0.2.0.)
     add_deb vesper-launcher vesper-launcher
-    add_deb vesper-launcher-tray vesper-launcher-tray
     assets+=("$out/vesper-launcher-$version-setup.exe|vesper-launcher-$version-setup.exe|vesper-launcher|windows-x86_64") ;;
   mosaic-display)
-    add_deb vesper-mosaic-display vesper-mosaic-display ;;
+    add_deb vesper-mosaic-display vesper-mosaic-display
+    assets+=("$out/vesper-mosaic-display-$version-setup.exe|vesper-mosaic-display-$version-setup.exe|vesper-mosaic-display|windows-x86_64") ;;
   oriel)
     # Tauri's names have a space; GitHub would rename them, so they are published without one.
     assets+=("$out/Vesper Oriel_${version}_amd64.deb|vesper-oriel_${version}_amd64.deb|vesper-oriel|$linux")
@@ -190,7 +193,11 @@ for a in "${assets[@]}"; do
 done
 title="$name ${version}"
 [[ $beta == 1 ]] && title="$title (beta)"
-notes="$name $version. Every file is signed with the Vesper release key (minisign; \`.minisig\` beside it, public key in packaging/keys/vesper-automation.pub); manifest.json lists each file's platform, size and SHA-256."
+notes="$name $version."
+# (On Linux the Launcher's package carries its tray since 0.2.0's separate vesper-launcher-tray
+# package, which installing it replaces: said once in the Launcher's notes.)
+[[ $product == launcher ]] && notes+=" On Linux, vesper-launcher carries the tray (no vesper-launcher-tray package any more: installing vesper-launcher replaces it)."
+notes+=" Every file is signed with the Vesper release key (minisign; \`.minisig\` beside it, public key in packaging/keys/vesper-automation.pub); manifest.json lists each file's platform, size and SHA-256."
 cmd=(gh release create "$tag" --repo "$repo" --title "$title" --notes "$notes")
 [[ $beta == 1 ]] && cmd+=(--prerelease)
 cmd+=("${files[@]}")

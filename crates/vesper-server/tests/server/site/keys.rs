@@ -461,6 +461,21 @@ async fn a_box_whose_site_has_other_machines_refuses_to_join() {
     )
     .await;
     assert_eq!(r.status, 400, "a code is six digits");
+    // A site's discovery server is always on IDN's port: its host alone.
+    let r = call(
+        addr,
+        "POST",
+        "/api/v1/site/join",
+        None,
+        Some(json!({"server": "site.example:5960"})),
+    )
+    .await;
+    assert_eq!(r.status, 400, "a port given");
+    let msg = r.json()["error"]["message"].as_str().unwrap().to_string();
+    assert!(
+        msg.contains("without a port") && msg.contains("5959"),
+        "{msg}"
+    );
 
     // BOX-1 would be left without a site.
     let r = call(

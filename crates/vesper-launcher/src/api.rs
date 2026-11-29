@@ -15,21 +15,35 @@
 //!
 //! | Route | |
 //! |---|---|
-//! | `GET  /` | the Launcher's window (products, the first-run wizard): one HTML page |
+//! | `GET  /` | the Launcher's window (products, the setup): one HTML page |
+//! | `GET  /tray` | the tray icon's flyout (status, alert, the apps, Open / Check for updates / Check this PC / Quit) |
+//! | `GET  /logic.js` | the logic the two pages share |
+//! | `GET  /tray/do/{action}` | `204`: the flyout's buttons navigate here; the tray app acts on the navigation instead (`open`, `diagnostics`, `hide`, `quit`, `size?h=`) |
 //! | `GET  /launcher/v1/overview` | `Overview`: the status, newer versions in the site's channel, the channel, the setup |
 //! | `GET  /launcher/v1/setup` | `SetupView`: first run, roles (chosen, offered), joining the site |
-//! | `PUT  /launcher/v1/setup` | `{roles?, done?}` → `SetupView` |
-//! | `POST /launcher/v1/setup/join` | `{server, code?}`: join the site (its code, or an admin's approval) → `SetupView` |
-//! | `GET  /launcher/v1/setup/servers` | the Vesper servers on the network (mDNS, 1.5 s): `[{name, url, version}]` |
+//! | `PUT  /launcher/v1/setup` | `{roles?, done?, machineName?}` → `SetupView` (`machineName`: the name for this PC, 1 to 60 characters; `null`: the host name again) |
+//! | `GET  /launcher/v1/settings`, `PUT …` | `Settings` `{autoRestart, updates: ask\|nightly\|asSoon, trayAtLogin}`; `PUT` takes the ones to change ([`crate::settings`]) |
+//! | `POST /launcher/v1/check` | check for updates now (the site's channel; GitHub without a church server) → `CheckView` `{at, source, problem?, found}`; `429 tooSoon` (with `last`) within a minute of the last |
+//! | `GET  /launcher/v1/pairing-code` | `PairingCode` `{code, expiresInSeconds}`: a code for the next PC to join this site with, from the Vesper server on this PC (which answers it to its own machine only); `409` without a server here |
+//! | `POST /launcher/v1/site-join-code` | `JoinCodeInfo` `{id, code: "482 913", expiresInSeconds, …}` (`201`): a site join code for the next PC when it is another server, made by the Vesper server on this PC (`POST /api/v1/site/join-code`, as the server machine: loopback is the site's administrator there unless the server runs with `--no-trust-localhost`); earlier codes made there are taken back. `409` without a server here, or when the server refuses |
+//! | `POST /launcher/v1/setup/join` | `{server, code?}`: join the site (its code, or an admin's approval) → `SetupView`; `{onTv: true}`: a display box finishes on the TV (not joined here) |
+//! | `GET  /launcher/v1/setup/servers` | the Vesper servers on the network (mDNS, 1.5 s): as `sites` |
 //! | `DELETE /launcher/v1/setup/join` | take a waiting join back, or leave the site here (forget the key) → `SetupView` |
 //! | `POST /launcher/v1/products/{product}/start`, `…/stop` | Launch, Stop (body `{}`) → `204` |
 //! | `GET  /launcher/v1/status` | `LauncherReport`: products, versions, states, health |
 //! | `POST /launcher/v1/actions` | `LauncherAction` (update: from the store, else downloaded from the site's channel, else from GitHub; rollback; install: "Add app") → `UpdateOutcome` |
 //! | `GET  /launcher/v1/catalogue` | `Catalogue`: the products this machine can add, from the site's channel and GitHub |
-//! | `POST /launcher/v1/packages?file=NAME` | a package as the body, its `.minisig` base64 in `X-Vesper-Signature` → stored after verification: `{product, version, platform, keyId}` |
+//! | `POST /launcher/v1/packages?file=NAME` | a package as the body, its `.minisig` base64 in `X-Vesper-Signature` → stored after verification: `{product, version, platform, keyId}` (a product this machine doesn't manage yet is managed from then on, as "Add app" does, so the setup can install it "from a file") |
 //! | `GET  /launcher/v1/products/{product}/logs?lines=200` | its log, as text |
 //! | `GET  /launcher/v1/diagnostics` | `Diagnostics`: IDN's network checks (its doctor library: groups, problems first, each with its explanation and fix; `doctor` is a `protocol::IdnDoctorReport`), the Launcher's status, a report to copy (keys and tokens redacted) |
 //! | `GET  /launcher/v1/version` | `{version}`: the Launcher's own health check (its self-update) |
+//! | `GET  /launcher/v1/machine` | `MachineView`: what this PC does (role, products with their state, site, source), the roles offered, the change under way |
+//! | `GET  /launcher/v1/machine/recommend?only=yes\|no&seat=yes\|rack\|tv` | `{role, name}`: the role the setup's two questions suggest |
+//! | `POST /launcher/v1/machine/review` | `{role, products?, site?, source?}` → `Review`: kept, installed, removed (nothing changes) |
+//! | `PUT  /launcher/v1/machine` | `{role, products?, site?, source?, code?, confirm?}` → `MachineView`: saved and acted on (`409 confirm` when it removes the server without `confirm: true`) |
+//! | `GET  /launcher/v1/machine/run` | `RunView`: each product's install or removal (phase, bytes, percent, plain words, details), the steps |
+//! | `POST /launcher/v1/machine/run/retry`, `…/cancel` | carry on now (from where the downloads stopped) / stop (what was downloaded is kept) → `RunView` |
+//! | `GET  /launcher/v1/sites` | the sites found on the network (their servers, mDNS): `[{name, site, url, host, version, here}]` (`site`: the site's name, `null` from an older server or one in another server's site; `here`: it is the server on this PC) |
 //!
 //! Errors are `{"error": {"code", "message"}}`, as on the Vesper server.
 
@@ -58,10 +72,27 @@ pub const MAX_PACKAGE: usize = 4 << 30;
 pub fn router(l: Arc<Launcher>) -> Router {
     Router::new()
         .route("/", get(page))
+        .route("/tray", get(tray_page))
+        .route("/logic.js", get(logic))
+        .route(
+            "/tray/do/{action}",
+            get(|| async { StatusCode::NO_CONTENT.into_response() }),
+        )
         .route("/launcher/v1/overview", get(overview))
         .route("/launcher/v1/setup", get(setup).put(set_setup))
         .route("/launcher/v1/setup/join", post(join).delete(leave))
         .route("/launcher/v1/setup/servers", get(servers))
+        .route("/launcher/v1/settings", get(settings).put(set_settings))
+        .route("/launcher/v1/check", post(check))
+        .route("/launcher/v1/pairing-code", get(pairing_code))
+        .route("/launcher/v1/site-join-code", post(site_join_code))
+        .route("/launcher/v1/sites", get(servers))
+        .route("/launcher/v1/machine", get(machine).put(set_machine))
+        .route("/launcher/v1/machine/recommend", get(recommend))
+        .route("/launcher/v1/machine/review", post(review))
+        .route("/launcher/v1/machine/run", get(run_view))
+        .route("/launcher/v1/machine/run/retry", post(retry))
+        .route("/launcher/v1/machine/run/cancel", post(cancel))
         .route("/launcher/v1/products/{product}/start", post(start))
         .route("/launcher/v1/products/{product}/stop", post(stop))
         .route("/launcher/v1/status", get(status))
@@ -163,8 +194,30 @@ async fn loopback_only(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-/// The Launcher's window: products and the first-run wizard (`ui/index.html`).
+/// The Launcher's window: products and the setup (`ui/index.html`).
 async fn page() -> Response {
+    html(PAGE)
+}
+
+/// The tray icon's flyout (`ui/tray.html`).
+async fn tray_page() -> Response {
+    html(TRAY)
+}
+
+/// The logic the window and the flyout share (`ui/logic.js`).
+async fn logic() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        LOGIC,
+    )
+        .into_response()
+}
+
+/// One of the Launcher's pages, never framed, scripts only its own.
+fn html(source: &'static str) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -172,16 +225,18 @@ async fn page() -> Response {
             (header::CACHE_CONTROL, "no-store"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
             ),
         ],
-        PAGE,
+        source,
     )
         .into_response()
 }
 
-/// The page's source.
+/// The pages' sources.
 const PAGE: &str = include_str!("../ui/index.html");
+const TRAY: &str = include_str!("../ui/tray.html");
+const LOGIC: &str = include_str!("../ui/logic.js");
 
 async fn overview(State(l): State<Arc<Launcher>>) -> Response {
     match tokio::task::spawn_blocking(move || l.overview()).await {
@@ -205,6 +260,14 @@ struct SetSetup {
     roles: Option<Vec<String>>,
     #[serde(default)]
     done: Option<bool>,
+    /// A name (`Some(Some)`), the host name again (`Some(None)`: `null`), or unchanged.
+    #[serde(default, deserialize_with = "some")]
+    machine_name: Option<Option<String>>,
+}
+
+/// A field that is there, `null` or not (`Some(None)` for `null`).
+fn some<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    <Option<String> as serde::Deserialize>::deserialize(d).map(Some)
 }
 
 async fn set_setup(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
@@ -212,6 +275,14 @@ async fn set_setup(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
         Ok(s) => s,
         Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
     };
+    if let Some(name) = &s.machine_name
+        && let Err(e) = l.set_machine_name(name.as_deref())
+    {
+        return launcher_error(e);
+    }
+    if s.roles.is_none() && s.done.is_none() {
+        return axum::Json(l.setup_view()).into_response();
+    }
     let roles = s.roles.is_some();
     match l.set_setup(s.roles, s.done) {
         Ok(()) => {
@@ -225,9 +296,64 @@ async fn set_setup(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
     }
 }
 
+async fn settings(State(l): State<Arc<Launcher>>) -> Response {
+    axum::Json(l.settings()).into_response()
+}
+
+async fn set_settings(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
+    let c: crate::settings::SettingsChange = match serde_json::from_slice(&body) {
+        Ok(c) => c,
+        Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
+    };
+    match l.set_settings(&c) {
+        Ok(s) => axum::Json(s).into_response(),
+        Err(e) => launcher_error(e),
+    }
+}
+
+/// "Check for updates" (the tray's flyout, the window): at most once a minute.
+async fn check(State(l): State<Arc<Launcher>>) -> Response {
+    match detached(async move { Ok(l.check_now().await) }).await {
+        Ok(crate::settings::CheckNow::Checked(v)) => axum::Json(v).into_response(),
+        Ok(crate::settings::CheckNow::TooSoon { wait_secs, last }) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, wait_secs.to_string())],
+            axum::Json(json!({
+                "error": {"code": "tooSoon", "message": format!("Checked less than a minute ago: try again in {wait_secs} seconds.")},
+                "last": last,
+            })),
+        )
+            .into_response(),
+        Err(e) => launcher_error(e),
+    }
+}
+
+/// A pairing code for the next PC, from the Vesper server on this PC.
+async fn pairing_code(State(l): State<Arc<Launcher>>) -> Response {
+    match l.next_pc_code().await {
+        Ok(c) => axum::Json(c).into_response(),
+        Err(e) => launcher_error(e),
+    }
+}
+
+/// A site join code for the next PC when it is another server, from the Vesper server on
+/// this PC.
+async fn site_join_code(State(l): State<Arc<Launcher>>) -> Response {
+    match l.next_server_code().await {
+        Ok(c) => (StatusCode::CREATED, axum::Json(c)).into_response(),
+        Err(e) => launcher_error(e),
+    }
+}
+
 async fn join(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
-    let j: crate::setup::JoinRequest = match serde_json::from_slice(&body) {
-        Ok(j) => j,
+    let j = match serde_json::from_slice(&body) {
+        Ok(crate::setup::JoinBody::Join(j)) => j,
+        Ok(crate::setup::JoinBody::OnTv(t)) => {
+            return match l.set_on_tv(t.on_tv) {
+                Ok(()) => axum::Json(l.setup_view()).into_response(),
+                Err(e) => launcher_error(e),
+            };
+        }
         Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
     };
     let l2 = l.clone();
@@ -237,22 +363,20 @@ async fn join(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
     }
 }
 
-/// The Vesper servers found on the network (mDNS), for the wizard to offer.
-async fn servers() -> Response {
-    let found = tokio::task::spawn_blocking(|| {
-        protocol::discover::discover(std::time::Duration::from_millis(1500))
+/// The Vesper servers found on the network (mDNS), for the wizard to offer. The server on this
+/// PC (by its ID, from its `GET /api/v1/server`) is marked `here`: the setup never offers it as
+/// a site to join, nor counts it as a site found.
+async fn servers(State(l): State<Arc<Launcher>>) -> Response {
+    let local = l.local_server().ok();
+    let found = tokio::task::spawn_blocking(move || {
+        let found = protocol::discover::discover(std::time::Duration::from_millis(1500))
+            .map_err(|e| e.to_string())?;
+        let here = local.as_deref().and_then(local_server_id);
+        Ok::<_, String>(sites_json(found, here.as_deref()))
     })
     .await;
     match found {
-        Ok(Ok(v)) => axum::Json(
-            v.into_iter()
-                .filter_map(|s| {
-                    let url = s.base_url()?;
-                    Some(json!({"name": s.name, "url": url, "version": s.version}))
-                })
-                .collect::<Vec<_>>(),
-        )
-        .into_response(),
+        Ok(Ok(v)) => axum::Json(v).into_response(),
         Ok(Err(e)) => error(
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable",
@@ -264,6 +388,37 @@ async fn servers() -> Response {
             &e.to_string(),
         ),
     }
+}
+
+/// The ID of the Vesper server at `base` (this PC's), or `None` if it doesn't answer.
+fn local_server_id(base: &str) -> Option<String> {
+    let r = crate::http::request(
+        "GET",
+        &format!("{base}/api/v1/server"),
+        &[],
+        None,
+        std::time::Duration::from_secs(2),
+    )
+    .ok()
+    .filter(|r| r.status == 200)?;
+    let v: serde_json::Value = serde_json::from_slice(&r.body).ok()?;
+    v["id"].as_str().map(str::to_string)
+}
+
+/// The servers found, as `GET /sites` lists them (`here`: the server with this PC's server's ID).
+fn sites_json(
+    found: Vec<protocol::discover::DiscoveredServer>,
+    here: Option<&str>,
+) -> Vec<serde_json::Value> {
+    found
+        .into_iter()
+        .filter_map(|s| {
+            let url = s.base_url()?;
+            let host = crate::roles::url_host(&url);
+            let is_here = here.is_some_and(|id| id == s.id);
+            Some(json!({"name": s.name, "site": s.site, "url": url, "host": host, "version": s.version, "here": is_here}))
+        })
+        .collect()
 }
 
 async fn leave(State(l): State<Arc<Launcher>>) -> Response {
@@ -355,7 +510,19 @@ async fn upload(
             .state_dir
             .join(format!(".upload-{}", uuid::Uuid::new_v4()));
         std::fs::write(&tmp, &body).map_err(|e| LauncherError::Io(e.to_string()))?;
-        let r = l.add_package(&tmp, &name, &sig);
+        let mut r = l.add_package(&tmp, &name, &sig);
+        // A product not managed here yet (the setup's "from a file" before its first install):
+        // its signature was good, so it is managed from now on and stored.
+        if let Err(LauncherError::UnknownProduct(p)) = &r {
+            let p = p.clone();
+            r = crate::github::prepare_add(&l, &p).and_then(|added| {
+                let r = l.add_package(&tmp, &name, &sig);
+                if r.is_err() && added {
+                    l.forget_added(&p);
+                }
+                r
+            });
+        }
         let _ = std::fs::remove_file(&tmp);
         r
     })
@@ -405,5 +572,159 @@ async fn logs(
     match l.logs(&product, lines).await {
         Ok(t) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], t).into_response(),
         Err(e) => launcher_error(e),
+    }
+}
+
+async fn machine(State(l): State<Arc<Launcher>>) -> Response {
+    axum::Json(l.machine_view().await).into_response()
+}
+
+async fn recommend(
+    State(l): State<Arc<Launcher>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let only = q.get("only").map(|v| v == "yes");
+    let found = l.site().is_some();
+    let role = crate::machine::recommend(
+        only,
+        q.get("seat").map(String::as_str),
+        l.display_ok(),
+        found,
+    );
+    let name = crate::machine::role_def(role).map_or(role, |r| r.name);
+    axum::Json(json!({"role": role, "name": name})).into_response()
+}
+
+/// `PUT /launcher/v1/machine` and `POST …/review`: a [`crate::machine::Choice`] with these.
+struct MachineBody {
+    choice: crate::machine::Choice,
+    source: Option<crate::machine::Source>,
+    /// A join code for a server joining a site (single use).
+    code: Option<String>,
+    /// The change removes the server: the person read the review's warning.
+    confirm: bool,
+}
+
+fn machine_body(body: &[u8]) -> Result<MachineBody, String> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    if let Some(bad) = v.as_object().and_then(|o| {
+        o.keys().find(|k| {
+            !matches!(
+                k.as_str(),
+                "role" | "products" | "site" | "source" | "code" | "confirm"
+            )
+        })
+    }) {
+        return Err(format!("unknown field `{bad}`"));
+    }
+    let mut m = v.clone();
+    let choice: crate::machine::Choice = {
+        if let Some(o) = m.as_object_mut() {
+            o.remove("source");
+            o.remove("code");
+            o.remove("confirm");
+        }
+        serde_json::from_value(m).map_err(|e| e.to_string())?
+    };
+    let source = match v.get("source") {
+        Some(s) => Some(serde_json::from_value(s.clone()).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    Ok(MachineBody {
+        choice,
+        source,
+        code: v.get("code").and_then(|c| c.as_str()).map(str::to_string),
+        confirm: v.get("confirm").and_then(|c| c.as_bool()).unwrap_or(false),
+    })
+}
+
+async fn review(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
+    let b = match machine_body(&body) {
+        Ok(b) => b,
+        Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e),
+    };
+    let source = b.source.unwrap_or_else(|| l.run_source_now());
+    match l.machine_review(&b.choice, source).await {
+        Ok(r) => axum::Json(r).into_response(),
+        Err(e) => launcher_error(e),
+    }
+}
+
+async fn set_machine(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
+    let b = match machine_body(&body) {
+        Ok(b) => b,
+        Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e),
+    };
+    // Removing the server takes the person's word after the review's warning.
+    let source = b.source.unwrap_or_else(|| l.run_source_now());
+    match l.machine_review(&b.choice, source).await {
+        Ok(r) if r.needs_confirm && !b.confirm => {
+            return error(
+                StatusCode::CONFLICT,
+                "confirm",
+                &format!(
+                    "this removes the Vesper server from this PC: {} Send it again with \"confirm\": true",
+                    r.warnings.join(" ")
+                ),
+            );
+        }
+        Ok(_) => {}
+        Err(e) => return launcher_error(e),
+    }
+    match l.set_machine(b.choice, b.source, b.code) {
+        Ok(()) => {
+            let l2 = l.clone();
+            tokio::spawn(async move { l2.act_on_roles().await });
+            axum::Json(l.machine_view().await).into_response()
+        }
+        Err(e) => launcher_error(e),
+    }
+}
+
+async fn run_view(State(l): State<Arc<Launcher>>) -> Response {
+    axum::Json(l.machine_run()).into_response()
+}
+
+async fn retry(State(l): State<Arc<Launcher>>) -> Response {
+    l.resume_run();
+    let l2 = l.clone();
+    tokio::spawn(async move { l2.act_on_roles().await });
+    axum::Json(l.machine_run()).into_response()
+}
+
+async fn cancel(State(l): State<Arc<Launcher>>) -> Response {
+    l.cancel_machine_run();
+    axum::Json(l.machine_run()).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::discover::DiscoveredServer;
+
+    fn found(id: &str, last: u8) -> DiscoveredServer {
+        DiscoveredServer {
+            id: id.into(),
+            name: format!("SERVER-{last}"),
+            site: Some("Example Church".into()),
+            version: "0.3.0".into(),
+            protocol_version: 1,
+            host: format!("server-{last}.local."),
+            addresses: vec![std::net::IpAddr::from([192, 0, 2, last])],
+            port: 5555,
+            fullname: format!("SERVER-{last}._vesper._tcp.local."),
+        }
+    }
+
+    #[test]
+    fn the_server_on_this_pc_is_marked_here() {
+        let list = vec![found("id-here", 10), found("id-other", 20)];
+        let v = sites_json(list.clone(), Some("id-here"));
+        assert_eq!(v[0]["here"], true);
+        assert_eq!(v[0]["host"], "192.0.2.10");
+        assert_eq!(v[1]["here"], false);
+        // No server here (or it doesn't answer): none is.
+        let v = sites_json(list, None);
+        assert!(v.iter().all(|s| s["here"] == false));
     }
 }

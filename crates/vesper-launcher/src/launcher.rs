@@ -137,7 +137,7 @@ pub struct Launcher {
     joining: Mutex<JoinState>,
     /// Newer versions the site's channel has for this machine, by product (as of the last
     /// report).
-    available: Mutex<BTreeMap<String, String>>,
+    pub(crate) available: Mutex<BTreeMap<String, String>>,
     /// The last report to the channel: when, and what went wrong.
     last_report: Mutex<Option<(String, Option<String>)>>,
     /// When a report last reached the site's server.
@@ -152,25 +152,31 @@ pub struct Launcher {
     pub(crate) roles_busy: tokio::sync::Mutex<()>,
     /// A failed run of the roles is tried again from then.
     pub(crate) roles_retry: Mutex<Option<Instant>>,
-    /// What the bundled IDN Node's guard did last ([`crate::idn_node`]): when (RFC 3339), what,
-    /// and when it last put the Node's service back.
-    pub(crate) idn_guard: Mutex<IdnGuard>,
-}
-
-/// What the bundled IDN Node's guard did last ([`crate::idn_node`]).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct IdnGuard {
-    /// The last check found a bundled `idn-node` (a row on the diagnostics page).
-    pub node: bool,
-    /// Why the marker couldn't be read or written at the last check (`None`: it names Vesper).
-    pub marker_error: Option<String>,
-    /// The last check found the Launcher's IDN Node service running another program (and it
-    /// wasn't put back then).
-    pub replaced: bool,
-    /// The last warning: when (RFC 3339) and what (cleared when there is no bundled Node).
-    pub warning: Option<(String, String)>,
-    /// When the Node's service was last put back (at most every [`crate::roles::GUARD_EVERY`]).
-    pub put_back: Option<Instant>,
+    /// The products a role run installs or removes, as they stand ([`crate::products`]).
+    pub(crate) progress: Mutex<BTreeMap<String, crate::machine::ProductProgress>>,
+    /// The person cancelled the role run: it stops at the next read or step.
+    pub(crate) cancel: std::sync::atomic::AtomicBool,
+    /// A role run is carrying out its steps (not only planning): what it downloads is its own
+    /// ([`Launcher::download_progress`]), and Cancel applies to it.
+    pub(crate) run_applying: std::sync::atomic::AtomicBool,
+    /// The person saved a new choice ([`Launcher::set_machine`]): a run under way stops
+    /// before its next step and plans again, and no earlier run's finished steps are reused.
+    pub(crate) rechosen: std::sync::atomic::AtomicBool,
+    /// The code typed for a server joining a site (single use: kept in memory only).
+    pub(crate) site_code: Mutex<Option<String>>,
+    /// `settings.json` ([`crate::settings`]).
+    pub(crate) settings: Mutex<crate::settings::Settings>,
+    /// [`crate::settings::Settings::auto_restart`], as the supervisors read it.
+    pub(crate) auto_restart: Arc<std::sync::atomic::AtomicBool>,
+    /// The last check for updates (by hand, or the report loop's).
+    pub(crate) last_check: Mutex<Option<crate::settings::CheckView>>,
+    /// When "Check for updates" last ran (it runs at most once a minute).
+    pub(crate) check_now_at: Mutex<Option<Instant>>,
+    /// Updates installed by themselves ([`crate::settings::UpdateWhen`]): one pass at a time,
+    /// the versions tried (each once), the night they last ran.
+    pub(crate) auto_busy: tokio::sync::Mutex<()>,
+    pub(crate) auto_tried: Mutex<std::collections::BTreeSet<(String, String)>>,
+    pub(crate) auto_night: Mutex<Option<chrono::NaiveDate>>,
 }
 
 /// The site's update channel as the tray shows it (`GET /launcher/v1/overview`).
@@ -201,8 +207,15 @@ pub struct SetupView {
     pub role_status: crate::roles::RolesView,
     /// The machine's name, as the site sees it.
     pub machine_name: String,
+    /// The name it has without one typed (the configuration file's, else the host name).
+    pub default_machine_name: String,
     /// Its ID.
     pub machine_id: String,
+    /// What this PC does ([`crate::machine::ROLES`]; `GET /launcher/v1/machine` has the rest).
+    pub role: Option<String>,
+    /// How the change of what this PC does stands: `idle`, `applying`, `done`, `failed`,
+    /// `cancelled`.
+    pub run_state: String,
 }
 
 /// Everything the tray window shows (`GET /launcher/v1/overview`).
@@ -225,6 +238,13 @@ pub struct Overview {
     /// Vesper's releases on GitHub: whether the Launcher checks them itself now (no church
     /// server), and what it found.
     pub github: crate::github::GithubView,
+    /// The change of what this PC does: each product's install or removal
+    /// (`GET /launcher/v1/machine/run`).
+    pub run: crate::products::RunView,
+    /// The Launcher's settings ([`crate::settings`]).
+    pub settings: crate::settings::Settings,
+    /// The last check for updates.
+    pub last_check: Option<crate::settings::CheckView>,
     /// The tray icon's colour: `ok`, `updating` (an update, a rollback or a start under way)
     /// or `attention` (a product failed, the channel can't be reached, the join failed, setting
     /// up the machine's roles failed).
@@ -316,6 +336,9 @@ impl Launcher {
             crate::setup::read(&crate::setup::setup_path(&cfg.state_dir))?.unwrap_or_default();
         let site = crate::setup::read(&crate::setup::site_path(&cfg.state_dir))?;
         let roles_file = crate::setup::read(&cfg.state_dir.join("roles.json"))?.unwrap_or_default();
+        let settings: crate::settings::Settings =
+            crate::setup::read(&crate::settings::path(&cfg.state_dir))?.unwrap_or_default();
+        let auto_restart = Arc::new(std::sync::atomic::AtomicBool::new(settings.auto_restart));
         let l = Arc::new(Launcher {
             cfg,
             added: Mutex::new(added),
@@ -338,7 +361,18 @@ impl Launcher {
             roles_file: Mutex::new(roles_file),
             roles_busy: tokio::sync::Mutex::new(()),
             roles_retry: Mutex::new(None),
-            idn_guard: Mutex::new(IdnGuard::default()),
+            progress: Mutex::new(BTreeMap::new()),
+            cancel: std::sync::atomic::AtomicBool::new(false),
+            run_applying: std::sync::atomic::AtomicBool::new(false),
+            rechosen: std::sync::atomic::AtomicBool::new(false),
+            site_code: Mutex::new(None),
+            settings: Mutex::new(settings),
+            auto_restart,
+            last_check: Mutex::new(None),
+            check_now_at: Mutex::new(None),
+            auto_busy: tokio::sync::Mutex::new(()),
+            auto_tried: Mutex::new(std::collections::BTreeSet::new()),
+            auto_night: Mutex::new(None),
         });
         for p in &l.products() {
             if matches!(p.install, InstallKind::Deb { .. })
@@ -386,12 +420,37 @@ impl Launcher {
             .is_ok_and(|p| !matches!(p.install, InstallKind::Dir { .. }))
     }
 
-    /// The machine's name, as the site sees it.
+    /// The machine's name, as the site sees it: the name typed for this PC, else
+    /// [`Launcher::default_machine_name`].
     pub fn machine_name(&self) -> String {
+        lock(&self.setup)
+            .machine_name
+            .clone()
+            .unwrap_or_else(|| self.default_machine_name())
+    }
+
+    /// The machine's name without one typed: the configuration file's, else the host name.
+    pub fn default_machine_name(&self) -> String {
         self.cfg
             .machine_name
             .clone()
             .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned())
+    }
+
+    /// Names this PC (`None`: back to [`Launcher::default_machine_name`]); saved in
+    /// `setup.json`. The site sees the new name in the next report.
+    pub fn set_machine_name(&self, name: Option<&str>) -> Result<(), LauncherError> {
+        let name = name
+            .map(crate::settings::clean_machine_name)
+            .transpose()
+            .map_err(LauncherError::Invalid)?;
+        let mut s = lock(&self.setup);
+        let mut next = s.clone();
+        next.machine_name = name;
+        crate::setup::write(&crate::setup::setup_path(&self.cfg.state_dir), &next, false)
+            .map_err(io)?;
+        *s = next;
+        Ok(())
     }
 
     /// The machine's roles: chosen in the wizard, else the configuration file's.
@@ -410,6 +469,11 @@ impl Launcher {
                 self.cfg.roles.clone()
             }
         })
+    }
+
+    /// `setup.json` as the Launcher holds it.
+    pub(crate) fn setup_file(&self) -> &Mutex<SetupFile> {
+        &self.setup
     }
 
     /// The roles chosen in the wizard (or with `PUT /launcher/v1/setup`): `None` when nobody
@@ -481,7 +545,10 @@ impl Launcher {
             join: self.join_state(),
             role_status: self.roles_view(),
             machine_name: self.machine_name(),
+            default_machine_name: self.default_machine_name(),
             machine_id: self.machine_id.clone(),
+            role: self.machine_role().0,
+            run_state: self.machine_run().state,
         }
     }
 
@@ -513,6 +580,10 @@ impl Launcher {
         if let Some(mut r) = roles {
             r.dedup();
             next.roles = Some(r);
+            // The services' roles set directly: no role of this Launcher's (its products are
+            // left as they are).
+            next.role = None;
+            next.products.clear();
         }
         if let Some(d) = done {
             next.done = d;
@@ -585,13 +656,14 @@ impl Launcher {
                 // A display box's IDN Node joins now.
                 self.roles_changed();
             }
-            PairAnswer::Waiting(pairing_id, expires_in_seconds) => {
+            PairAnswer::Waiting(pairing_id, expires_in_seconds, check_code) => {
                 tracing::info!(server = %url, "joining the site: waiting for an admin's approval");
                 *lock(&self.joining) = JoinState::Waiting {
                     server: url.to_string(),
                     server_name: server_name.to_string(),
                     pairing_id,
                     expires_in_seconds,
+                    check_code,
                 };
             }
             PairAnswer::No(why) => {
@@ -733,26 +805,8 @@ impl Launcher {
             last_report,
             problem,
         };
-        // Only versions newer than the installed one (an update made here since the last
-        // report installed it).
-        let mut available = lock(&self.available).clone();
         let direct = self.github_direct();
-        if direct {
-            // GitHub's, where newer than the channel's.
-            for (p, v) in self.direct.available() {
-                let newer = available
-                    .get(&p)
-                    .is_none_or(|have| package::compare_versions(&v, have).is_gt());
-                if newer {
-                    available.insert(p, v);
-                }
-            }
-        }
-        available.retain(|product, v| {
-            self.installed(product)
-                .version
-                .is_none_or(|cur| package::compare_versions(v, &cur).is_gt())
-        });
+        let available = self.updates_available();
         let kinds = self
             .products()
             .iter()
@@ -776,7 +830,34 @@ impl Launcher {
             channel,
             setup,
             github: self.direct.view(&self.cfg.github, direct),
+            run: self.machine_run(),
+            settings: lock(&self.settings).clone(),
+            last_check: lock(&self.last_check).clone(),
         }
+    }
+
+    /// The updates for this machine, by product: the site's channel's and, without a church
+    /// server, GitHub's (where newer); only versions newer than the installed one (an update
+    /// made here since the last report installed it).
+    pub fn updates_available(&self) -> BTreeMap<String, String> {
+        let mut available = lock(&self.available).clone();
+        if self.github_direct() {
+            // GitHub's, where newer than the channel's.
+            for (p, v) in self.direct.available() {
+                let newer = available
+                    .get(&p)
+                    .is_none_or(|have| package::compare_versions(&v, have).is_gt());
+                if newer {
+                    available.insert(p, v);
+                }
+            }
+        }
+        available.retain(|product, v| {
+            self.installed(product)
+                .version
+                .is_none_or(|cur| package::compare_versions(v, &cur).is_gt())
+        });
+        available
     }
 
     /// Starts `product` (Launch in the tray): its system service or scheduled task, or the
@@ -1141,7 +1222,8 @@ impl Launcher {
                     .map_err(|e| format!("can't install: {e}"))?;
                 let log = self.log_path(p);
                 let restarts = self.stop_supervisor(&p.product).await;
-                let sup = Supervisor::start(exe, args.clone(), log, restarts);
+                let sup =
+                    Supervisor::start(exe, args.clone(), log, restarts, self.auto_restart.clone());
                 if let Some(r) = lock(&self.runtimes).get_mut(&p.product) {
                     r.supervisor = Some(sup);
                 }
@@ -1153,10 +1235,20 @@ impl Launcher {
                 } else {
                     self.deb_companions(p, package)?
                 };
+                // Without `Recommends` when the Launcher's own package is in the run (its
+                // tray's desktop libraries: [`install::run_system_installer`]).
+                let recommends = !p.is_self
+                    && !with.iter().any(|(name, _)| {
+                        self.cfg
+                            .products
+                            .iter()
+                            .any(|q| q.is_self && &q.product == name)
+                    });
+                let with: Vec<PathBuf> = with.into_iter().map(|(_, pkg)| pkg).collect();
                 let (kind, package) = (kind.clone(), package.to_path_buf());
                 let dpkg = self.cfg.dpkg.clone();
                 tokio::task::spawn_blocking(move || {
-                    install::run_system_installer(&kind, &package, &with, &dpkg)
+                    install::run_system_installer(&kind, &package, &with, &dpkg, recommends)
                 })
                 .await
                 .map_err(|e| e.to_string())??;
@@ -1191,6 +1283,11 @@ impl Launcher {
         // A service the machine's roles have stopped (Vesper Mosaic Display after the display
         // role went) stays stopped through an update, so nothing answers its health URL: like
         // a package of programs, healthy once dpkg has the version (R9 A3-3).
+        // A Windows program with no service (Oriel): its silent installer's success is the
+        // check (there is no dpkg to ask).
+        if url.is_empty() && matches!(p.install, InstallKind::Nsis { .. }) {
+            return Ok(());
+        }
         if url.is_empty() || self.role_stopped(&p.product).await {
             // A package of programs: healthy once dpkg has the version installed.
             let (dpkg, name) = (self.cfg.dpkg.clone(), p.product.clone());
@@ -1297,8 +1394,12 @@ impl Launcher {
     /// The checked packages to install with `p`'s `package` in one dpkg run: for each product
     /// it needs at a version not installed ([`Launcher::deb_needs`]), the newest stored one
     /// meeting the bound (revision 2 moved the Launcher into its own package; a server may
-    /// need a newer Launcher). One isn't stored: why it can't be installed.
-    fn deb_companions(&self, p: &ProductConfig, package: &Path) -> Result<Vec<PathBuf>, String> {
+    /// need a newer Launcher), with its product ID. One isn't stored: why it can't be installed.
+    fn deb_companions(
+        &self,
+        p: &ProductConfig,
+        package: &Path,
+    ) -> Result<Vec<(String, PathBuf)>, String> {
         let mut with = Vec::new();
         for (name, bound) in self.deb_needs(p, package)? {
             let need = match &bound {
@@ -1315,7 +1416,7 @@ impl Launcher {
                 "{}: installing {name} {v} with it (it needs {need})",
                 p.product
             );
-            with.push(pkg);
+            with.push((name, pkg));
         }
         Ok(with)
     }
@@ -1952,13 +2053,17 @@ impl Launcher {
             products,
             failed_installs: lock(&self.failed_adds).clone(),
             health: crate::health::machine(&self.cfg.state_dir),
-            // Only where the box is installed (a short loopback ask; nothing otherwise).
-            mosaic_display: self
-                .installed(crate::mosaic_display::PRODUCT_ID)
-                .version
-                .is_some()
-                .then(|| crate::mosaic_display::probe_at(self.cfg.system.mosaic_display_addr))
-                .flatten(),
+            // Only while the display box role has the box (a short loopback ask; nothing
+            // otherwise): once the role is gone (`mosaicOff`) the package stays installed, and
+            // a box an admin started by hand is no longer this machine's display box, so the
+            // site's server drops its claim.
+            mosaic_display: (lock(&self.roles_file).mosaic
+                && self
+                    .installed(crate::mosaic_display::PRODUCT_ID)
+                    .version
+                    .is_some())
+            .then(|| crate::mosaic_display::probe_at(self.cfg.system.mosaic_display_addr))
+            .flatten(),
         }
     }
 }
@@ -1970,6 +2075,50 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The report carries the machine's Vesper Mosaic Display box only while the display box
+    /// role has it: after `mosaicOff` the package stays and the box may still answer (an
+    /// admin started it by hand), but the site's server must drop the machine's claim.
+    #[test]
+    fn the_report_carries_the_box_only_while_the_role_has_it() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let box_api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = box_api.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let body = r#"{"product":"vesper-mosaic-display","version":"0.2.0","api":1,"capabilities":[],"fingerprint":"fp-box","machine":"m-1"}"#;
+            for s in box_api.incoming() {
+                let Ok(mut s) = s else { continue };
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let cfg: Config = serde_json::from_value(serde_json::json!({
+            "stateDir": dir.path().join("state"),
+            "keyDir": null,
+            "products": [],
+            "system": {"mosaicDisplayAddr": addr},
+        }))
+        .unwrap();
+        let l = Launcher::open(cfg).unwrap();
+        let fingerprint = || l.report().mosaic_display.and_then(|m| m.fingerprint);
+        assert_eq!(fingerprint(), None, "not installed");
+        l.set_installed(crate::mosaic_display::PRODUCT_ID, |i| {
+            i.version = Some("0.2.0".into())
+        });
+        assert_eq!(fingerprint(), None, "installed, but no role set it up");
+        lock(&l.roles_file).mosaic = true;
+        assert_eq!(fingerprint().as_deref(), Some("fp-box"), "the role's box");
+        // `mosaicOff`: the service is stopped and the package stays; the box still answering
+        // doesn't make it this machine's display box again.
+        lock(&l.roles_file).mosaic = false;
+        assert_eq!(fingerprint(), None, "the role is gone");
+    }
 
     /// A product that was up and then stays down shows `Starting` for the health timeout
     /// (systemd or the Launcher restarting it), then `Failed`: not `Starting` for ever.

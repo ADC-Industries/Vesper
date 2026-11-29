@@ -5,6 +5,7 @@
 //! | Route | |
 //! |---|---|
 //! | `GET /site` | `SiteStatus` (running, join mode, ports, who you are) |
+//! | `PUT /site/name` | `SiteName {name}` → `SiteName`: the site's name (admins; the server machine during first-run setup: [`super::naming`]; a body of at most 4 KiB, else `413`) |
 //! | `GET/PUT /site/settings` | `SiteSettings` `{enabled, joinMode, access, pin?}` (admins; `If-Match`) |
 //! | `GET/POST/DELETE /site/session` | `SiteSession`; sign in `{user, password}` (`users`); sign out and lock |
 //! | `POST/DELETE /site/unlock` | unlock with the admin PIN `{pin}` (`pin`); lock again |
@@ -56,6 +57,12 @@ where
 {
     Router::new()
         .route("/site", get(status))
+        .route(
+            "/site/name",
+            axum::routing::put(put_name).layer(axum::extract::DefaultBodyLimit::max(
+                super::naming::NAME_BODY_MAX,
+            )),
+        )
         .route("/site/settings", get(settings).put(put_settings))
         .route("/site/session", get(session).post(sign_in).delete(sign_out))
         .route("/site/unlock", post(unlock).delete(lock_again))
@@ -166,6 +173,17 @@ async fn status(
 ) -> ApiResult<protocol::SiteStatus> {
     let a = actor(&app, access, peer);
     ok(blocking(&app, move |s| s.status(&a)).await?)
+}
+
+async fn put_name(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    machine: Option<axum::Extension<crate::auth::MachineRequest>>,
+    body: Bytes,
+) -> ApiResult<protocol::SiteName> {
+    let want: protocol::SiteName = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    let first_run = machine.is_some();
+    ok(blocking(&app, move |s| s.set_site_name(&a, first_run, &want.name)).await??)
 }
 
 async fn settings(State(app): State<AppState>) -> Result<Response, Error> {

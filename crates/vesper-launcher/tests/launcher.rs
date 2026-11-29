@@ -362,6 +362,20 @@ async fn the_local_api_reports_and_answers_only_on_this_machine() {
     assert_eq!(s, 403);
     let (s, _) = get(addr, "/launcher/v1/products/nothing/logs", "localhost").await;
     assert_eq!(s, 404);
+    // The window, the tray's flyout and their shared logic; the flyout's buttons navigate to
+    // `/tray/do/…` (the tray app acts on it; a browser stays on the page).
+    let here = format!("127.0.0.1:{}", addr.port());
+    for (path, expect) in [
+        ("/", "Vesper Launcher"),
+        ("/tray", "tray"),
+        ("/logic.js", "VL.status"),
+    ] {
+        let (s, body) = get(addr, path, &here).await;
+        assert_eq!(s, 200, "{path}");
+        assert!(body.contains(expect), "{path}");
+    }
+    let (s, _) = get(addr, "/tray/do/open", &here).await;
+    assert_eq!(s, 204);
 
     // A web page open in a browser on this machine can't act through it: its `fetch()`
     // names it (`Origin`), its `<img>` and form posts are marked (`Sec-Fetch-Site`,
@@ -1318,30 +1332,18 @@ async fn roles_done(l: &Launcher, target: &[&str]) -> serde_json::Value {
     }
 }
 
-/// Round 3: a display box set up from the command line (`vesper-launcher join CODE --role
-/// display`), with fakes for the site's server, the IDN Node and systemd. The Launcher joins
-/// with the server's code, gets an IDN join code for its machine from the site's server and
-/// joins its IDN Node with it (nobody types a second code), switches the headless display
-/// service on and keeps the Vesper server off. Switched to a presentation server, it undoes
-/// that and starts the server. (A box an earlier Launcher set up with its IDN Node: only those
-/// keep the old steps, R9 X2-4.)
+/// Round 3: a machine set up from the command line (`vesper-launcher join CODE --role
+/// presentation`), with fakes for the site's server and systemd. The Launcher joins with the
+/// server's code and starts the Vesper server; what it made true survives a restart. (The
+/// display box role, end to end: [`a_display_box_gets_vesper_mosaic_display_end_to_end`].)
 #[tokio::test(flavor = "multi_thread")]
-async fn a_display_box_joins_from_the_command_line_and_its_roles_are_acted_on() {
+async fn a_machine_joins_from_the_command_line_and_its_roles_are_acted_on() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(root.join("state")).unwrap();
-    std::fs::write(
-        root.join("state/roles.json"),
-        r#"{"applied":[],"nodeInstalled":true}"#,
-    )
-    .unwrap();
     let calls = root.join("calls");
-    script(
-        &bin.join("idn-node"),
-        &format!("#!/bin/sh\necho \"idn-node $*\" >> '{}'\n", calls.display()),
-    );
     script(
         &bin.join("systemctl"),
         &format!(
@@ -1365,7 +1367,7 @@ async fn a_display_box_joins_from_the_command_line_and_its_roles_are_acted_on() 
             "healthUrl": "http://127.0.0.1:9/api/v1/server",
         }],
         "dpkg": {"query": root.join("no-dpkg-query")},
-        "system": {"systemctl": bin.join("systemctl"), "idnDir": bin, "idnNodeUnit": root.join("idn-node.service")},
+        "system": {"systemctl": bin.join("systemctl")},
     }))
     .unwrap();
     let l = Launcher::open(cfg).unwrap();
@@ -1382,7 +1384,7 @@ async fn a_display_box_joins_from_the_command_line_and_its_roles_are_acted_on() 
         api: api.to_string(),
         server: Some(site.to_string()),
         code: Some("000000".into()),
-        role: Some("display".into()),
+        role: Some("presentation".into()),
         wait: true,
         wait_for: std::time::Duration::from_secs(20),
     };
@@ -1406,172 +1408,34 @@ async fn a_display_box_joins_from_the_command_line_and_its_roles_are_acted_on() 
     .unwrap();
     assert!(text.contains("Joined the site at Main Server"), "{text}");
     assert!(!l.setup_view().first_run);
-    assert_eq!(l.roles(), ["display"]);
+    assert_eq!(l.roles(), ["presentation"]);
 
-    let v = roles_done(&l, &["display"]).await;
-    assert_eq!(v["roleStatus"]["applied"], serde_json::json!(["display"]));
+    let v = roles_done(&l, &["presentation"]).await;
+    assert_eq!(
+        v["roleStatus"]["applied"],
+        serde_json::json!(["presentation"])
+    );
     let got = std::fs::read_to_string(&calls).unwrap();
     assert_eq!(
         got.lines().collect::<Vec<_>>(),
-        [
-            "systemctl disable --now vesper.service vesper-display.service",
-            "idn-node install",
-            "idn-node set server=127.0.0.1",
-            "idn-node join 482913",
-            "idn-node set apps-display=on",
-            "idn-node set apps-display-boot=on",
-        ],
+        ["systemctl enable --now vesper.service"],
         "{got}"
-    );
-    assert!(
-        asked.lock().unwrap().iter().any(|p| *p
-            == format!(
-                "POST /api/v1/updates/launchers/{}/join-code",
-                l.machine_id()
-            )),
-        "the join code came from the site's server for this machine"
     );
     // Applied once: a later check changes nothing.
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     assert_eq!(std::fs::read_to_string(&calls).unwrap(), got);
-
-    // Vesper updates this IDN Node, not the Site Manager: the marker beside it, put back when
-    // it goes (IDN Beta14, lane I).
-    let marker = bin.join("idn-updates-managed-by");
-    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "Vesper");
-    std::fs::remove_file(&marker).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !marker.is_file() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the marker wasn't put back"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
     assert!(
-        l.idn_node_view()
+        asked
+            .lock()
             .unwrap()
-            .0
-            .contains("updates managed by Vesper")
+            .iter()
+            .all(|p| !p.contains("join-code"))
     );
-    // Another IDN install replaced the Node's service: the bundled one is put back, with a
-    // warning.
-    let unit = root.join("idn-node.service");
-    std::fs::write(&unit, "[Service]\nExecStart=/opt/other-idn/idn-node run\n").unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !std::fs::read_to_string(&calls)
-        .unwrap()
-        .ends_with("idn-node install\n")
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the Node's service wasn't put back"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    // (The fake `idn-node install` leaves the unit as it was: still another program at the
-    // next check, flagged.)
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let (view, bad) = l.idn_node_view().unwrap();
-        if bad && view.contains("/opt/other-idn/idn-node instead of") {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "{view}");
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    // Ours: left alone, and no longer flagged (H04-4 / R3-4), the last warning kept as what
-    // happened.
-    std::fs::write(
-        &unit,
-        format!(
-            "[Service]\nExecStart={} run\n",
-            bin.join("idn-node").display()
-        ),
-    )
-    .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let (view, bad) = l.idn_node_view().unwrap();
-        if !bad {
-            assert!(view.contains("updates managed by Vesper"), "{view}");
-            assert!(view.contains("instead of"), "{view}");
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "{view}");
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
 
-    // Switched to a presentation server: the display service off, the Node's service removed
-    // (the Launcher installed it), the Vesper server on.
-    std::fs::write(&calls, "").unwrap();
-    let body = r#"{"roles":["presentation"]}"#;
-    let (s, body) = send(
-        api,
-        &format!(
-            "PUT /launcher/v1/setup HTTP/1.0\r\nHost: {api}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        ),
-    )
-    .await;
-    assert_eq!(s, 200, "{body}");
-    roles_done(&l, &["presentation"]).await;
-    assert_eq!(
-        std::fs::read_to_string(&calls)
-            .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
-        [
-            "idn-node set apps-display=off",
-            "idn-node set apps-display-boot=off",
-            "idn-node uninstall",
-            "systemctl enable --now vesper.service",
-        ]
-    );
     // What was made true survives a restart of the Launcher.
     reporter.abort();
     let again = Launcher::open(l.config().clone()).unwrap();
     assert_eq!(again.roles_view().applied, ["presentation"]);
-}
-
-/// H04-3 / R3-4 (bug run 7): the diagnostics "IDN Node" row says a marker that can't be
-/// written from the very first check (flagged), and disappears when the bundled Node is gone.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_idn_node_row_follows_what_the_last_check_found() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let idn = root.join("idn");
-    std::fs::create_dir_all(&idn).unwrap();
-    let cfg: Config = serde_json::from_value(serde_json::json!({
-        "stateDir": root.join("state"),
-        "listen": "127.0.0.1:0",
-        "keyDir": null,
-        "products": [],
-        "dpkg": {"query": root.join("no-dpkg-query")},
-        "system": {"systemctl": root.join("no-systemctl"), "idnDir": idn, "idnNodeUnit": root.join("idn-node.service")},
-    }))
-    .unwrap();
-    let l = Launcher::open(cfg).unwrap();
-    l.idn_node_guard().await;
-    assert_eq!(l.idn_node_view(), None, "no bundled Node: no row");
-    let node = idn.join("idn-node");
-    std::fs::write(&node, "").unwrap();
-    // A marker that can't be read (a folder in its place) from the first check on.
-    let marker = idn.join("idn-updates-managed-by");
-    std::fs::create_dir(&marker).unwrap();
-    l.idn_node_guard().await;
-    let (view, bad) = l.idn_node_view().expect("a row");
-    assert!(bad && view.contains("can't be written"), "{view}");
-    // Put right: kept as the last warning, no longer flagged.
-    std::fs::remove_dir(&marker).unwrap();
-    l.idn_node_guard().await;
-    let (view, bad) = l.idn_node_view().unwrap();
-    assert!(!bad && view.contains("updates managed by Vesper"), "{view}");
-    assert!(view.contains("was missing: put back"), "{view}");
-    // The package removed: no row, no stale warning.
-    std::fs::remove_file(&node).unwrap();
-    l.idn_node_guard().await;
-    assert_eq!(l.idn_node_view(), None);
 }
 
 /// H04-2 / R3-2 (bug run 7): a package of programs (the bundled IDN Node, `vesper-idn-node`:
@@ -1663,7 +1527,7 @@ async fn a_display_box_role_without_a_package_says_why() {
         "products": [],
         "github": {"enabled": false},
         "dpkg": {"query": root.join("no-dpkg-query")},
-        "system": {"systemctl": root.join("no-systemctl"), "idnDir": root.join("no-idn"), "systemdDir": root.join("systemd")},
+        "system": {"systemctl": root.join("no-systemctl"), "systemdDir": root.join("systemd")},
     }))
     .unwrap();
     let l = Launcher::open(cfg).unwrap();
@@ -1679,9 +1543,12 @@ async fn a_display_box_role_without_a_package_says_why() {
         .find(|s| s["state"] == "failed")
         .unwrap();
     assert_eq!(failed["id"], "mosaicInstall");
+    // In plain words, with what the Launcher found in the details.
     let m = failed["message"].as_str().unwrap();
-    assert!(m.contains("no Vesper Mosaic Display package"), "{m}");
-    assert!(m.contains("checking GitHub is off"), "{m}");
+    assert!(m.contains("no package of it for this PC was found"), "{m}");
+    let d = failed["details"].as_str().unwrap();
+    assert!(d.contains("no Vesper Mosaic Display package"), "{d}");
+    assert!(d.contains("checking GitHub is off"), "{d}");
     // No Vesper server here: its step is skipped, not failed.
     assert_eq!(run["steps"][0]["id"], "serverOff");
     assert_eq!(run["steps"][0]["state"], "skipped");
@@ -1717,7 +1584,7 @@ async fn a_box_program_removed_outside_the_launcher_is_installed_again() {
         "products": [],
         "github": {"enabled": false},
         "dpkg": {"query": query},
-        "system": {"systemctl": root.join("no-systemctl"), "idnDir": root.join("no-idn"), "systemdDir": root.join("systemd")},
+        "system": {"systemctl": root.join("no-systemctl"), "systemdDir": root.join("systemd")},
     }))
     .unwrap();
     let l = Launcher::open(cfg).unwrap();
@@ -1734,7 +1601,7 @@ async fn a_box_program_removed_outside_the_launcher_is_installed_again() {
     // Looked for (none in this test) rather than skipped as "already installed (0.1.0)".
     assert_eq!(install["state"], "failed", "{v}");
     assert!(
-        install["message"]
+        install["details"]
             .as_str()
             .unwrap()
             .contains("no Vesper Mosaic Display package"),
@@ -1912,7 +1779,6 @@ async fn a_display_box_gets_vesper_mosaic_display_end_to_end() {
     cfg["github"] = serde_json::json!({"enabled": false});
     cfg["system"] = serde_json::json!({
         "systemctl": bin.join("systemctl"),
-        "idnDir": root.join("no-idn"),
         "mosaicDisplay": bin.join("vesper-mosaic-display"),
         "mosaicDisplayAddr": box_addr,
         "systemdDir": root.join("systemd"),
@@ -2135,6 +2001,9 @@ async fn a_display_box_gets_vesper_mosaic_display_end_to_end() {
         "{}",
         roles_json()
     );
+    // The role is gone: the report no longer carries the box (it still answers here), so the
+    // site's server drops the machine's claim.
+    assert_eq!(l.report().mosaic_display, None);
 
     // Updated while no role runs it (R9 A3-3): its service stays off, so only dpkg's version
     // is checked (nothing answers its health URL), and it is kept, not rolled back.
@@ -2189,26 +2058,18 @@ async fn a_display_box_gets_vesper_mosaic_display_end_to_end() {
 }
 
 /// A run that stops partway (a display box picked as a presentation server, with no Vesper
-/// server on it: the display service is off and the Node's service removed before the server's
-/// step fails) doesn't leave the box dark: picked as a display box again, the Launcher sets it
-/// up again, now with Vesper Mosaic Display (the old Node's service is gone, so the box is no
-/// longer one set up with it: R9 X2-4); with no role, what that run set up goes.
+/// server on it: Vesper Mosaic Display's service is stopped before the server's step fails)
+/// doesn't leave the box half set up: picked as a display box again, the Launcher sets it up
+/// again; with no role, what that run set up goes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_role_run_that_stops_partway_is_undone_when_the_role_changes_back() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let calls = root.join("calls");
-    script(
-        &bin.join("idn-node"),
-        &format!("#!/bin/sh\necho \"idn-node $*\" >> '{}'\n", calls.display()),
-    );
     let state = root.join("state");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(
         state.join("roles.json"),
-        r#"{"applied":["display"],"nodeInstalled":true}"#,
+        r#"{"applied":["display"],"mosaic":true}"#,
     )
     .unwrap();
     let cfg: Config = serde_json::from_value(serde_json::json!({
@@ -2219,15 +2080,10 @@ async fn a_role_run_that_stops_partway_is_undone_when_the_role_changes_back() {
         "github": {"enabled": false},
         "products": [],
         "dpkg": {"query": root.join("no-dpkg-query")},
-        "system": {"systemctl": root.join("no-systemctl"), "idnDir": bin, "idnNodeUnit": root.join("idn-node.service")},
+        "system": {"systemctl": root.join("no-systemctl")},
     }))
     .unwrap();
     let l = Launcher::open(cfg).unwrap();
-    let calls_now = || {
-        let c = std::fs::read_to_string(&calls).unwrap_or_default();
-        std::fs::write(&calls, "").unwrap();
-        c.lines().map(str::to_string).collect::<Vec<_>>()
-    };
     let step = |v: &serde_json::Value, id: &str| {
         v["roleStatus"]["run"]["steps"]
             .as_array()
@@ -2245,18 +2101,12 @@ async fn a_role_run_that_stops_partway_is_undone_when_the_role_changes_back() {
     let v = serde_json::to_value(l.setup_view()).unwrap();
     assert_eq!(v["roleStatus"]["run"]["state"], "failed", "{v}");
     assert_eq!(step(&v, "serverOn")["state"], "failed", "{v}");
+    // (Vesper Mosaic Display isn't installed in this test: its stop is skipped.)
+    assert_eq!(step(&v, "mosaicOff")["state"], "skipped", "{v}");
     assert_eq!(v["roleStatus"]["applied"], serde_json::json!([]), "{v}");
-    assert_eq!(
-        calls_now(),
-        [
-            "idn-node set apps-display=off",
-            "idn-node set apps-display-boot=off",
-            "idn-node uninstall",
-        ]
-    );
 
-    // A display box again: set up again, with Vesper Mosaic Display although the old
-    // `idn-node` is still here (no package for it in this test, so its step says why).
+    // A display box again: set up again (no package for it in this test, so its step says
+    // why).
     l.set_setup(Some(vec!["display".into()]), None).unwrap();
     l.act_on_roles().await;
     let v = serde_json::to_value(l.setup_view()).unwrap();
@@ -2266,8 +2116,6 @@ async fn a_role_run_that_stops_partway_is_undone_when_the_role_changes_back() {
         "{v}"
     );
     assert_eq!(step(&v, "mosaicInstall")["state"], "failed", "{v}");
-    assert_eq!(step(&v, "nodeInstall"), serde_json::Value::Null, "{v}");
-    assert!(calls_now().is_empty());
 
     // No role at all: what that run set up goes (Vesper Mosaic Display isn't installed: skipped),
     // and the stopped run is over (nothing is retried).
@@ -2276,13 +2124,13 @@ async fn a_role_run_that_stops_partway_is_undone_when_the_role_changes_back() {
     let v = serde_json::to_value(l.setup_view()).unwrap();
     assert_eq!(v["roleStatus"]["run"]["state"], "done", "{v}");
     assert_eq!(step(&v, "mosaicOff")["state"], "skipped", "{v}");
-    assert!(calls_now().is_empty());
     l.act_on_roles().await;
-    assert!(calls_now().is_empty());
+    let again = serde_json::to_value(l.setup_view()).unwrap();
+    assert_eq!(again["roleStatus"], v["roleStatus"], "nothing retried");
 }
 
 /// The Launcher's own update (round 3), with a fake dpkg and systemd: the helper installs the
-/// new package, restarts the Launcher and keeps the version when its health check answers;
+/// new package (without its Recommends), restarts the Launcher and keeps the version when its health check answers;
 /// a version that doesn't come up is replaced by the kept one. The Launcher that starts next
 /// records what the helper found.
 #[tokio::test(flavor = "multi_thread")]
@@ -2347,6 +2195,14 @@ async fn the_launchers_self_update_helper_keeps_a_healthy_version_and_goes_back_
     assert_eq!(
         std::fs::read_to_string(&calls).unwrap(),
         "restart vesper-launcher.service\n"
+    );
+    // Without its Recommends (the tray's desktop libraries): a headless machine doesn't get
+    // them from an update.
+    assert!(
+        fx.calls()
+            .contains("--force-confold --no-install-recommends /"),
+        "{}",
+        fx.calls()
     );
 
     // 3.0.0-1 doesn't: 2.0.0-1 is installed again and restarted.
@@ -2821,8 +2677,7 @@ async fn diagnostics_show_idns_doctor_report() {
         "keyDir": null,
         "products": [],
         "dpkg": {"query": root.join("no-dpkg-query")},
-        "system": {"systemctl": root.join("no-systemctl"), "idnDir": root.join("no-idn"),
-                   "idnNodeUnit": root.join("idn-node.service"), "idnDoctorReport": saved,
+        "system": {"systemctl": root.join("no-systemctl"), "idnDoctorReport": saved,
                    "idnNodeEndpoint": root.join("no-node.sock")},
     }))
     .unwrap();
@@ -2850,8 +2705,8 @@ async fn diagnostics_show_idns_doctor_report() {
     assert!(d.report.contains("Fix: Allow IDN's ports."), "{}", d.report);
     assert!(d.report.contains("\"host\": \"booth-box\""), "{}", d.report);
     assert!(!d.report.contains("eyJhbGci"), "{}", d.report);
-    // With the IDN Node's service installed, its check counts.
-    std::fs::write(root.join("idn-node.service"), "").unwrap();
+    // With an IDN Node running on the machine (its endpoint there), its check counts.
+    std::fs::write(root.join("no-node.sock"), "").unwrap();
     let d = vesper_launcher::diagnostics::run(&l).await;
     assert_eq!(d.doctor.level, protocol::IdnDoctorLevel::Problem);
     assert_eq!(d.doctor.groups[0].id, "node");
@@ -2901,8 +2756,7 @@ async fn diagnostics_count_a_hosted_idn_node() {
         "keyDir": null,
         "products": [],
         "dpkg": {"query": root.join("no-dpkg-query")},
-        "system": {"systemctl": root.join("no-systemctl"), "idnDir": root.join("no-idn"),
-                   "idnNodeUnit": root.join("idn-node.service"), "idnDoctorReport": saved,
+        "system": {"systemctl": root.join("no-systemctl"), "idnDoctorReport": saved,
                    "idnNodeEndpoint": endpoint},
     }))
     .unwrap();
@@ -2939,7 +2793,28 @@ fn fake_http(answers: Vec<(&'static str, String)>) -> std::net::SocketAddr {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
             let mut buf = [0u8; 2048];
-            let n = s.read(&mut buf).unwrap_or(0);
+            let mut n = s.read(&mut buf).unwrap_or(0);
+            // The whole request (a body may come in its own packet): closing on unread
+            // bytes would reset the connection before the answer is read.
+            let want = |b: &[u8]| {
+                let t = String::from_utf8_lossy(b);
+                let head = t.find("\r\n\r\n")?;
+                let len = t[..head]
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                Some(head + 4 + len)
+            };
+            while want(&buf[..n]).is_none_or(|w| n < w) && n < buf.len() {
+                match s.read(&mut buf[n..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(m) => n += m,
+                }
+            }
             let req = String::from_utf8_lossy(&buf[..n]).to_string();
             let path = req
                 .split_whitespace()
@@ -3002,8 +2877,7 @@ async fn diagnostics_report_a_node_the_box_or_server_failed_to_host() {
             "healthUrl": format!("http://{server}/api/v1/server"),
         }],
         "dpkg": {"query": root.join("no-dpkg-query")},
-        "system": {"systemctl": root.join("no-systemctl"), "idnDir": root.join("no-idn"),
-                   "idnNodeUnit": root.join("idn-node.service"), "idnDoctorReport": saved,
+        "system": {"systemctl": root.join("no-systemctl"), "idnDoctorReport": saved,
                    "idnNodeEndpoint": root.join("no-node.sock"), "mosaicDisplayAddr": boxa},
     }))
     .unwrap();
@@ -3041,4 +2915,1247 @@ async fn diagnostics_report_a_node_the_box_or_server_failed_to_host() {
     );
     assert!(d.report.contains("IDN Node in Vesper"), "{}", d.report);
     l.shutdown().await;
+}
+
+// ---- L2a: what this PC does (roles and products) -------------------------------------------
+
+/// A fake HTTP/1.0 server: `answer(method, path, head, body)` → status, body, and how many
+/// body bytes to send before the connection drops (`None`: all of it). `Range: bytes=N-` is
+/// for `answer` to serve. The request heads it saw.
+fn fake_server(
+    answer: impl Fn(&str, &str, &str, &[u8]) -> (u16, Vec<u8>, Option<usize>) + Send + Sync + 'static,
+) -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = seen.clone();
+    let answer = Arc::new(answer);
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let (answer, seen) = (answer.clone(), seen2.clone());
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (head, mut body) = loop {
+                    let n = s.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break (String::from_utf8_lossy(&buf).into_owned(), Vec::new());
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break (
+                            String::from_utf8_lossy(&buf[..i]).into_owned(),
+                            buf[i + 4..].to_vec(),
+                        );
+                    }
+                };
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())?
+                    })
+                    .unwrap_or(0);
+                while body.len() < len {
+                    let n = s.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..n]);
+                }
+                let mut w = head.split_whitespace();
+                let (method, path) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+                seen.lock().unwrap().push(head.clone());
+                let (status, out, cut) = answer(method, path, &head, &body);
+                let reason = if status < 300 { "OK" } else { "Error" };
+                let _ = write!(
+                    s,
+                    "HTTP/1.0 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                    out.len()
+                );
+                let _ = s.write_all(&out[..cut.unwrap_or(out.len()).min(out.len())]);
+            });
+        }
+    });
+    (addr, seen)
+}
+
+/// A fake `.deb` the fake apt "installs": its product and version, padded to `size` bytes.
+fn fake_deb(product: &str, version: &str, size: usize) -> Vec<u8> {
+    let mut b = format!("product={product}\nversion={version}\n").into_bytes();
+    b.resize(size, b'#');
+    b
+}
+
+/// Fakes for apt-get, dpkg-query (`db/<package>` holds its version) and systemctl, in `root`.
+fn fake_system(root: &Path, installed: &[(&str, &str)]) -> serde_json::Value {
+    let (bin, db) = (root.join("bin"), root.join("db"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&db).unwrap();
+    for (p, v) in installed {
+        std::fs::write(db.join(p), v).unwrap();
+    }
+    std::fs::write(db.join("lock-frontend"), "").unwrap();
+    std::fs::write(db.join("lock"), "").unwrap();
+    let d = db.display();
+    script(
+        &bin.join("apt-get"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{d}/calls'\ncase \"$1\" in\nremove) for a; do p=$a; done; rm -f '{d}'/\"$p\";;\ninstall) for a; do case \"$a\" in */*) pr=$(sed -n 's/^product=//p' \"$a\"); ve=$(sed -n 's/^version=//p' \"$a\"); [ -n \"$pr\" ] && printf '%s' \"$ve\" > '{d}'/\"$pr\";; esac; done;;\nesac\nexit 0\n"
+        ),
+    );
+    script(
+        &bin.join("dpkg-query"),
+        &format!(
+            "#!/bin/sh\nfor a; do p=$a; done\n[ -s '{d}'/\"$p\" ] || {{ echo \"dpkg-query: no packages found matching $p\" >&2; exit 1; }}\nprintf 'installed\\t%s' \"$(cat '{d}'/\"$p\")\"\n"
+        ),
+    );
+    script(
+        &bin.join("systemctl"),
+        &format!("#!/bin/sh\necho \"$*\" >> '{d}/systemctl'\nexit 0\n"),
+    );
+    serde_json::json!({
+        "dpkg": {
+            "apt": bin.join("apt-get"),
+            "query": bin.join("dpkg-query"),
+            "deb": bin.join("no-dpkg-deb"),
+            "adminDir": db,
+            "lockTimeoutSecs": 10,
+            "aptArchives": root.join("apt"),
+        },
+        "system": {
+            "systemctl": bin.join("systemctl"),
+            "systemdDir": root.join("systemd"),
+            "serverDataDir": root.join("server-data"),
+            "siteJoinWaitSecs": 20,
+        },
+    })
+}
+
+/// A site's update channel with `packages` (`(product, version, bytes, signature)`), serving
+/// files with `Range`; `cut`: the next file download drops after that many bytes (once).
+fn fake_channel(
+    packages: Vec<(String, String, Vec<u8>, String)>,
+    cut: Arc<std::sync::Mutex<Option<usize>>>,
+) -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    fake_server(move |method, path, head, _| {
+        let list: Vec<protocol::UpdatePackage> = packages
+            .iter()
+            .map(|(p, v, b, _)| {
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("{p}-{v}"), "product": p, "version": v,
+                    "platform": this_platform(), "fileName": format!("{p}_{v}_amd64.deb"),
+                    "size": b.len(), "sha256": "", "keyId": "", "trustedComment": "",
+                    "uploadedAt": "2026-11-29T00:00:00Z",
+                }))
+                .unwrap()
+            })
+            .collect();
+        if method == "GET" && path == "/api/v1/updates/packages" {
+            return (200, serde_json::to_vec(&list).unwrap(), None);
+        }
+        for (p, v, bytes, sig) in &packages {
+            let base = format!("/api/v1/updates/packages/{p}-{v}/");
+            match path.strip_prefix(&base) {
+                Some("signature") => return (200, sig.clone().into_bytes(), None),
+                Some("file") => {
+                    let from = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Range: bytes="))
+                        .and_then(|r| r.trim_end_matches('-').parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let status = if from > 0 { 206 } else { 200 };
+                    return (status, bytes[from..].to_vec(), cut.lock().unwrap().take());
+                }
+                _ => {}
+            }
+        }
+        if method == "PUT" {
+            return (200, br#"{"actions":[]}"#.to_vec(), None);
+        }
+        (404, b"{}".to_vec(), None)
+    })
+}
+
+fn signed(signer: &TestSigner, product: &str, version: &str, bytes: &[u8]) -> String {
+    let meta = PackageMeta {
+        product: product.into(),
+        version: version.into(),
+        platform: this_platform(),
+    };
+    signer.sign(&Hasher::bytes(bytes), &meta.comment())
+}
+
+fn run_of(l: &Launcher) -> serde_json::Value {
+    serde_json::to_value(l.machine_run()).unwrap()
+}
+
+fn progress_of(run: &serde_json::Value, key: &str) -> serde_json::Value {
+    run["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == key)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// An operator station gets Oriel from the site's channel. The first download drops at 60 %:
+/// the run fails in plain words (with the details), keeps what arrived, and carrying on asks
+/// only for the rest. Unticked, Oriel is removed; a package that isn't signed by a trusted key
+/// is refused and its download not kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_station_gets_oriel_and_a_dropped_download_carries_on() {
+    use vesper_launcher::machine::{Choice, Source};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let signer = TestSigner::generate();
+    let good = fake_deb("vesper-oriel", "1.0.0", 300_000);
+    let cut = Arc::new(std::sync::Mutex::new(Some(180_000)));
+    let (addr, seen) = fake_channel(
+        vec![(
+            "vesper-oriel".into(),
+            "1.0.0".into(),
+            good.clone(),
+            signed(&signer, "vesper-oriel", "1.0.0", &good),
+        )],
+        cut.clone(),
+    );
+    let mut cfg = fake_system(root, &[]);
+    cfg["stateDir"] = root.join("state").to_string_lossy().into();
+    cfg["listen"] = "127.0.0.1:0".into();
+    cfg["keyDir"] = serde_json::Value::Null;
+    cfg["keys"] = serde_json::json!([signer.public().to_text()]);
+    cfg["products"] = serde_json::json!([]);
+    cfg["github"] = serde_json::json!({"enabled": false});
+    cfg["channel"] = serde_json::json!({"url": format!("http://{addr}"), "token": "tok-1"});
+    let l = Launcher::open(serde_json::from_value(cfg).unwrap()).unwrap();
+    let operator = |ticks: &[(&str, bool)]| Choice {
+        role: "operator".into(),
+        products: ticks.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        ..Choice::default()
+    };
+    l.set_machine(operator(&[]), Some(Source::Site), None)
+        .unwrap();
+    l.act_on_roles().await;
+    let run = run_of(&l);
+    assert_eq!(run["state"], "failed", "{run}");
+    let p = progress_of(&run, "oriel");
+    assert_eq!(p["phase"], "failed", "{p}");
+    let m = p["message"].as_str().unwrap();
+    assert!(
+        m.contains("stopped at 60%") && m.contains("carries on from 60%"),
+        "{m}"
+    );
+    assert!(p["details"].as_str().unwrap().contains("attempt 1"), "{p}");
+    assert_eq!(run["steps"][0]["id"], "orielInstall");
+    assert_eq!(run["steps"][0]["message"], p["message"]);
+    let part = root.join("state/downloads/site-vesper-oriel-1.0.0.part");
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), 180_000);
+
+    // Carried on: only the rest is downloaded.
+    l.resume_run();
+    l.act_on_roles().await;
+    let run = run_of(&l);
+    assert_eq!(run["state"], "done", "{run}");
+    let p = progress_of(&run, "oriel");
+    assert_eq!(
+        (p["phase"].as_str(), p["percent"].as_u64()),
+        (Some("done"), Some(100))
+    );
+    assert_eq!(p["attempt"], 2);
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|h| h.contains("Range: bytes=180000-")),
+        "no ranged request"
+    );
+    assert!(!part.exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("db/vesper-oriel")).unwrap(),
+        "1.0.0"
+    );
+    assert_eq!(
+        l.installed("vesper-oriel").version.as_deref(),
+        Some("1.0.0")
+    );
+    let view = serde_json::to_value(l.machine_view().await).unwrap();
+    assert_eq!(view["role"], "operator");
+    assert_eq!(view["roleChosen"], true);
+    let oriel = &view["products"][0];
+    assert_eq!(
+        (oriel["key"].as_str(), oriel["installed"].as_bool()),
+        (Some("oriel"), Some(true))
+    );
+
+    // Unticked: removed (apt remove, no purge).
+    l.set_machine(operator(&[("oriel", false)]), None, None)
+        .unwrap();
+    l.act_on_roles().await;
+    let run = run_of(&l);
+    assert_eq!(run["state"], "done", "{run}");
+    assert_eq!(run["steps"][0]["id"], "orielRemove");
+    assert!(!root.join("db/vesper-oriel").exists());
+    assert!(
+        std::fs::read_to_string(root.join("db/calls"))
+            .unwrap()
+            .contains("remove -y -q vesper-oriel")
+    );
+    assert_eq!(l.installed("vesper-oriel").version, None);
+    assert_eq!(progress_of(&run, "oriel")["phase"], "removed");
+}
+
+/// A package signed by a key the Launcher doesn't trust is refused (its download not kept);
+/// with "From a file" the packages given to the Launcher are installed, and none given says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untrusted_package_is_refused_and_a_given_file_is_installed() {
+    use vesper_launcher::machine::{Choice, Source};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (signer, stranger) = (TestSigner::generate(), TestSigner::generate());
+    let bad = fake_deb("vesper-oriel", "2.0.0", 50_000);
+    let (addr, _) = fake_channel(
+        vec![(
+            "vesper-oriel".into(),
+            "2.0.0".into(),
+            bad.clone(),
+            signed(&stranger, "vesper-oriel", "2.0.0", &bad),
+        )],
+        Arc::new(std::sync::Mutex::new(None)),
+    );
+    let mut cfg = fake_system(root, &[]);
+    cfg["stateDir"] = root.join("state").to_string_lossy().into();
+    cfg["keyDir"] = serde_json::Value::Null;
+    cfg["keys"] = serde_json::json!([signer.public().to_text()]);
+    cfg["github"] = serde_json::json!({"enabled": false});
+    cfg["channel"] = serde_json::json!({"url": format!("http://{addr}"), "token": "tok-1"});
+    let l = Launcher::open(serde_json::from_value(cfg).unwrap()).unwrap();
+    let operator = Choice {
+        role: "operator".into(),
+        ..Choice::default()
+    };
+    l.set_machine(operator.clone(), None, None).unwrap();
+    l.act_on_roles().await;
+    let p = progress_of(&run_of(&l), "oriel");
+    assert_eq!(p["phase"], "failed", "{p}");
+    assert!(
+        p["message"]
+            .as_str()
+            .unwrap()
+            .contains("isn't signed by Vesper"),
+        "{p}"
+    );
+    assert!(
+        !root
+            .join("state/downloads/site-vesper-oriel-2.0.0.part")
+            .exists()
+    );
+    assert!(!root.join("db/vesper-oriel").exists());
+
+    // From a file: nothing given yet.
+    l.set_machine(operator.clone(), Some(Source::File), None)
+        .unwrap();
+    l.act_on_roles().await;
+    let p = progress_of(&run_of(&l), "oriel");
+    assert!(p["message"].as_str().unwrap().contains(".minisig"), "{p}");
+    // Given through the local API (`POST /launcher/v1/packages`, as the setup's "from a file"
+    // sends it): Oriel isn't managed here yet; its signed package makes it managed and is stored,
+    // then installed. A package signed by another key is refused and manages nothing.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = vesper_launcher::api::router(l.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let upload = |body: Vec<u8>, sig: String| async move {
+        use base64::Engine;
+        let sig = base64::engine::general_purpose::STANDARD.encode(sig);
+        send(
+            addr,
+            &format!(
+                "POST /launcher/v1/packages?file=vesper-oriel_1.5.0_amd64.deb HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nX-Vesper-Signature: {sig}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n{}",
+                addr.port(),
+                body.len(),
+                String::from_utf8(body).unwrap()
+            ),
+        )
+        .await
+    };
+    let good = fake_deb("vesper-oriel", "1.5.0", 1000);
+    assert!(l.products().iter().all(|p| p.product != "vesper-oriel"));
+    let (s, b) = upload(
+        good.clone(),
+        signed(&stranger, "vesper-oriel", "1.5.0", &good),
+    )
+    .await;
+    assert_eq!(s, 422, "{b}");
+    assert!(l.products().iter().all(|p| p.product != "vesper-oriel"));
+    let (s, b) = upload(
+        good.clone(),
+        signed(&signer, "vesper-oriel", "1.5.0", &good),
+    )
+    .await;
+    assert_eq!(s, 201, "{b}");
+    assert!(b.contains("\"version\":\"1.5.0\""), "{b}");
+    assert!(l.products().iter().any(|p| p.product == "vesper-oriel"));
+    l.set_machine(operator, Some(Source::File), None).unwrap();
+    l.act_on_roles().await;
+    let run = run_of(&l);
+    assert_eq!(run["state"], "done", "{run}");
+    assert_eq!(progress_of(&run, "oriel")["from"], "file");
+    assert_eq!(
+        std::fs::read_to_string(root.join("db/vesper-oriel")).unwrap(),
+        "1.5.0"
+    );
+}
+
+/// A server joining an existing site, through the local API: the review, the server joining
+/// the site (waiting for approval there), the Launcher joining through its own server with that
+/// server's code; then made an operator station: the review asks for confirmation, the server's
+/// library and settings are backed up (not its caches or media) and the server removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_joins_a_site_and_leaving_the_role_keeps_a_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let joined = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (polls2, joined2) = (polls.clone(), joined.clone());
+    let (local, seen) = fake_server(move |method, path, _, body| {
+        use std::sync::atomic::Ordering::SeqCst;
+        let body: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        let j = |v: serde_json::Value| (200, v.to_string().into_bytes(), None);
+        match (method, path) {
+            ("GET", "/api/v1/server") => {
+                j(serde_json::json!({"name": "Booth Server", "version": "0.1.0"}))
+            }
+            ("POST", "/api/v1/site/join") => {
+                assert_eq!(body["server"], "192.0.2.10");
+                assert_eq!(body["code"], "482913");
+                joined2.store(true, SeqCst);
+                j(serde_json::json!({"state": "starting"}))
+            }
+            ("GET", "/api/v1/site/membership") => {
+                if !joined2.load(SeqCst) {
+                    return j(serde_json::json!({"state": "none"}));
+                }
+                if polls2.fetch_add(1, SeqCst) < 2 {
+                    j(
+                        serde_json::json!({"state": "waitingForApproval", "code": "482 913", "connected": false}),
+                    )
+                } else {
+                    j(
+                        serde_json::json!({"state": "enrolled", "server": "192.0.2.10:5959", "connected": true}),
+                    )
+                }
+            }
+            ("GET", "/api/v1/pairing/code") => {
+                j(serde_json::json!({"code": "123456", "expiresInSeconds": 60}))
+            }
+            ("POST", "/api/v1/pair") if body["code"] == "123456" => {
+                j(serde_json::json!({"token": "tok-1", "clientId": "key-1"}))
+            }
+            ("PUT", _) => j(serde_json::json!({"actions": []})),
+            _ => (404, b"{}".to_vec(), None),
+        }
+    });
+    let data = root.join("server-data");
+    for (p, t) in [
+        ("machine/server.json", "{\"name\":\"Booth Server\"}"),
+        ("codex/collections/c1/collection.json", "{}"),
+        ("cache/thumbnails/t.png", "x"),
+        ("codex/library/item.bin", "media"),
+    ] {
+        std::fs::create_dir_all(data.join(p).parent().unwrap()).unwrap();
+        std::fs::write(data.join(p), t).unwrap();
+    }
+    let mut cfg = fake_system(&root, &[("vesper", "0.1.0")]);
+    cfg["stateDir"] = root.join("state").to_string_lossy().into();
+    cfg["keyDir"] = serde_json::Value::Null;
+    cfg["github"] = serde_json::json!({"enabled": false});
+    cfg["products"] = serde_json::json!([{
+        "product": "vesper", "name": "Vesper",
+        "install": {"kind": "deb", "units": ["vesper.service"]},
+        "healthUrl": format!("http://{local}/api/v1/server"),
+    }]);
+    let l = Launcher::open(serde_json::from_value(cfg).unwrap()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = vesper_launcher::api::router(l.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let host = format!("127.0.0.1:{}", addr.port());
+    let call = |method: &'static str, path: &'static str, body: serde_json::Value| {
+        let host = host.clone();
+        async move {
+            let b = body.to_string();
+            send(
+                addr,
+                &format!(
+                    "{method} /launcher/v1/{path} HTTP/1.0\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}",
+                    b.len()
+                ),
+            )
+            .await
+        }
+    };
+
+    // Nothing chosen with this Launcher yet: the role matching what is here (a server
+    // installed, no Oriel), and nothing is changed for it.
+    let (s, b) = call("GET", "machine", serde_json::Value::Null).await;
+    assert_eq!(s, 200, "{b}");
+    let v: serde_json::Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(
+        (
+            v["role"].clone(),
+            v["roleChosen"].clone(),
+            v["run"]["state"].clone()
+        ),
+        ("server".into(), false.into(), "idle".into())
+    );
+    assert_eq!(v["roles"].as_array().unwrap().len(), 4);
+    assert_eq!(v["laterRoles"].as_array().unwrap().len(), 3);
+    let (s, b) = call(
+        "GET",
+        "machine/recommend?only=no&seat=rack",
+        serde_json::Value::Null,
+    )
+    .await;
+    assert_eq!(
+        (
+            s,
+            serde_json::from_str::<serde_json::Value>(&b).unwrap()["role"].clone()
+        ),
+        (200, "server".into())
+    );
+
+    let server =
+        serde_json::json!({"role": "server", "site": {"mode": "join", "server": "192.0.2.10"}});
+    let (s, b) = call("POST", "machine/review", server.clone()).await;
+    assert_eq!(s, 200, "{b}");
+    let r: serde_json::Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(r["kept"][0]["key"], "server");
+    assert_eq!(r["library"], "site");
+    assert_eq!(r["needsConfirm"], false);
+    let mut put = server.clone();
+    put["code"] = "482 913".into();
+    let (s, b) = call("PUT", "machine", put).await;
+    assert_eq!(s, 200, "{b}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let run = loop {
+        let run = run_of(&l);
+        if run["state"] == "done" || run["state"] == "failed" {
+            break run;
+        }
+        assert!(std::time::Instant::now() < deadline, "{run}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    assert_eq!(run["state"], "done", "{run}");
+    let ids: Vec<&str> = run["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["serverOn", "library", "siteJoin", "ownJoin"]);
+    assert_eq!(progress_of(&run, "site")["phase"], "done");
+    assert!(
+        polls.load(std::sync::atomic::Ordering::SeqCst) >= 3,
+        "it waited for approval"
+    );
+    assert!(matches!(
+        l.setup_view().join,
+        vesper_launcher::setup::JoinState::Joined { .. }
+    ));
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|h| h.starts_with("GET /api/v1/pairing/code"))
+    );
+
+    // Made an operator station without Oriel: removing the server asks first.
+    let op = serde_json::json!({"role": "operator", "products": {"oriel": false}});
+    let (s, b) = call("POST", "machine/review", op.clone()).await;
+    let r: serde_json::Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(
+        (s, r["removed"][0]["key"].clone(), r["needsConfirm"].clone()),
+        (200, "server".into(), true.into()),
+        "{r}"
+    );
+    assert_eq!(r["kept"][0]["key"], "place", "{r}");
+    let (s, b) = call("PUT", "machine", op.clone()).await;
+    assert_eq!(s, 409, "{b}");
+    assert!(b.contains("\"confirm\""), "{b}");
+    let mut op = op;
+    op["confirm"] = true.into();
+    let (s, b) = call("PUT", "machine", op).await;
+    assert_eq!(s, 200, "{b}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let run = loop {
+        let run = run_of(&l);
+        if run["target"] == serde_json::json!([])
+            && (run["state"] == "done" || run["state"] == "failed")
+        {
+            break run;
+        }
+        assert!(std::time::Instant::now() < deadline, "{run}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    assert_eq!(run["state"], "done", "{run}");
+    let ids: Vec<&str> = run["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["serverOff", "serverBackup", "serverRemove"]);
+    assert!(!root.join("db/vesper").exists());
+    let backups: Vec<_> = std::fs::read_dir(root.join("state/backups"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(backups.len(), 1);
+    let b = backups[0].path();
+    assert!(b.join("machine/server.json").is_file());
+    assert!(b.join("codex/collections/c1/collection.json").is_file());
+    assert!(!b.join("cache").exists() && !b.join("codex/library").exists());
+    // The PC keeps its place in the site.
+    assert!(matches!(
+        l.setup_view().join,
+        vesper_launcher::setup::JoinState::Joined { .. }
+    ));
+    let sc = std::fs::read_to_string(root.join("db/systemctl")).unwrap();
+    assert!(
+        sc.contains("enable --now vesper.service") && sc.contains("disable --now vesper.service"),
+        "{sc}"
+    );
+}
+
+/// Cancel stops a run at its next step (or read) and it isn't tried again until the person
+/// carries on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_run_waits_until_the_person_carries_on() {
+    use vesper_launcher::machine::Choice;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut cfg = fake_system(root, &[]);
+    cfg["stateDir"] = root.join("state").to_string_lossy().into();
+    cfg["keyDir"] = serde_json::Value::Null;
+    cfg["github"] = serde_json::json!({"enabled": false});
+    let l = Launcher::open(serde_json::from_value(cfg).unwrap()).unwrap();
+    l.set_machine(
+        Choice {
+            role: "operator".into(),
+            ..Choice::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    l.act_on_roles().await;
+    assert_eq!(run_of(&l)["state"], "failed");
+    l.cancel_machine_run();
+    assert_eq!(run_of(&l)["state"], "cancelled");
+    // Not tried again by itself (the minute's retry, a join).
+    l.roles_changed();
+    l.act_on_roles().await;
+    assert_eq!(run_of(&l)["state"], "cancelled");
+    assert_eq!(progress_of(&run_of(&l), "oriel")["attempt"], 1);
+    l.resume_run();
+    l.act_on_roles().await;
+    let run = run_of(&l);
+    assert_eq!(run["state"], "failed", "{run}");
+    assert_eq!(progress_of(&run, "oriel")["attempt"], 2);
+}
+
+/// A server starting a new site names it with the name typed in the setup (`PUT
+/// /api/v1/site/name` on this PC, without a key, before the Launcher joins its own server);
+/// a site named already refuses it, and its own name (`GET /api/v1/site`) is kept instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_site_is_named_once_and_a_named_one_keeps_its_name() {
+    use vesper_launcher::machine::{Choice, SiteChoice, SiteMode};
+    for already in [None, Some("Example Hall")] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let named = Arc::new(std::sync::Mutex::new(already.map(str::to_string)));
+        let named2 = named.clone();
+        let (local, seen) = fake_server(move |method, path, headers, body| {
+            let body: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let j = |v: serde_json::Value| (200, v.to_string().into_bytes(), None);
+            match (method, path) {
+                ("GET", "/api/v1/server") => {
+                    j(serde_json::json!({"name": "Booth Server", "version": "0.1.0"}))
+                }
+                ("PUT", "/api/v1/site/name") => {
+                    // Keyless, as the server's own machine.
+                    assert!(!headers.to_ascii_lowercase().contains("authorization"));
+                    let mut n = named2.lock().unwrap();
+                    if n.is_some() {
+                        return (403, b"{\"error\":{\"code\":\"forbidden\"}}".to_vec(), None);
+                    }
+                    *n = body["name"].as_str().map(str::to_string);
+                    j(serde_json::json!({"name": body["name"]}))
+                }
+                ("GET", "/api/v1/site") => {
+                    j(serde_json::json!({"name": named2.lock().unwrap().clone(), "nameSet": true}))
+                }
+                ("GET", "/api/v1/pairing/code") => {
+                    j(serde_json::json!({"code": "123456", "expiresInSeconds": 60}))
+                }
+                ("POST", "/api/v1/pair") if body["code"] == "123456" => {
+                    j(serde_json::json!({"token": "tok-1", "clientId": "key-1"}))
+                }
+                ("PUT", _) => j(serde_json::json!({"actions": []})),
+                _ => (404, b"{}".to_vec(), None),
+            }
+        });
+        let mut cfg = fake_system(&root, &[("vesper", "0.1.0")]);
+        cfg["stateDir"] = root.join("state").to_string_lossy().into();
+        cfg["keyDir"] = serde_json::Value::Null;
+        cfg["github"] = serde_json::json!({"enabled": false});
+        cfg["products"] = serde_json::json!([{
+            "product": "vesper", "name": "Vesper",
+            "install": {"kind": "deb", "units": ["vesper.service"]},
+            "healthUrl": format!("http://{local}/api/v1/server"),
+        }]);
+        let l = Launcher::open(serde_json::from_value(cfg).unwrap()).unwrap();
+        let c = Choice {
+            role: "server".into(),
+            site: SiteChoice {
+                mode: SiteMode::New,
+                name: Some("Example Church".into()),
+                ..SiteChoice::default()
+            },
+            ..Choice::default()
+        };
+        l.set_machine(c.clone(), None, None).unwrap();
+        l.act_on_roles().await;
+        let run = run_of(&l);
+        assert_eq!(run["state"], "done", "{run}");
+        let want = already.unwrap_or("Example Church");
+        assert_eq!(named.lock().unwrap().as_deref(), Some(want));
+        assert_eq!(l.machine_view().await.site.name.as_deref(), Some(want));
+        {
+            let seen = seen.lock().unwrap();
+            assert!(seen.iter().any(|h| h.starts_with("PUT /api/v1/site/name")));
+            assert_eq!(
+                seen.iter().any(|h| h.starts_with("GET /api/v1/site ")),
+                already.is_some()
+            );
+        }
+        // Codex unticked after that run finished: the library step is planned again and runs
+        // (not passed over as done in the finished run), and the run is done (R11 B3-1).
+        let library = |v: &serde_json::Value| v["library"].clone();
+        let view = serde_json::to_value(l.machine_view().await).unwrap();
+        assert_eq!(library(&view), "here", "{view}");
+        let mut c = c.clone();
+        c.products.insert("codex".into(), false);
+        l.set_machine(c, None, None).unwrap();
+        l.act_on_roles().await;
+        let run = run_of(&l);
+        assert_eq!(run["state"], "done", "{run}");
+        let ids: Vec<&str> = run["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["library"], "{run}");
+        let view = serde_json::to_value(l.machine_view().await).unwrap();
+        assert_eq!(library(&view), "none", "{view}");
+    }
+}
+
+/// A new choice saved while a run is under way stops that run before its next step and plans
+/// again: Cancel during the server's removal, then the server chosen again, keeps the server
+/// (the old plan's backup and removal don't run) (R11 B4-2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_choice_during_a_run_stops_the_old_plan() {
+    use vesper_launcher::machine::{Choice, SiteChoice, SiteMode};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let (local, _) = fake_server(move |method, path, _, body| {
+        let body: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        let j = |v: serde_json::Value| (200, v.to_string().into_bytes(), None);
+        match (method, path) {
+            ("GET", "/api/v1/server") => {
+                j(serde_json::json!({"name": "Booth Server", "version": "0.1.0"}))
+            }
+            ("PUT", "/api/v1/site/name") => j(serde_json::json!({"name": body["name"]})),
+            ("GET", "/api/v1/pairing/code") => {
+                j(serde_json::json!({"code": "123456", "expiresInSeconds": 60}))
+            }
+            ("POST", "/api/v1/pair") if body["code"] == "123456" => {
+                j(serde_json::json!({"token": "tok-1", "clientId": "key-1"}))
+            }
+            ("PUT", _) => j(serde_json::json!({"actions": []})),
+            _ => (404, b"{}".to_vec(), None),
+        }
+    });
+    let mut cfg = fake_system(&root, &[("vesper", "0.1.0")]);
+    cfg["stateDir"] = root.join("state").to_string_lossy().into();
+    cfg["keyDir"] = serde_json::Value::Null;
+    cfg["github"] = serde_json::json!({"enabled": false});
+    cfg["products"] = serde_json::json!([{
+        "product": "vesper", "name": "Vesper",
+        "install": {"kind": "deb", "units": ["vesper.service"]},
+        "healthUrl": format!("http://{local}/api/v1/server"),
+    }]);
+    std::fs::create_dir_all(root.join("server-data/machine")).unwrap();
+    std::fs::write(root.join("server-data/machine/server.json"), "{}").unwrap();
+    let l = Launcher::open(serde_json::from_value(cfg).unwrap()).unwrap();
+    let server = Choice {
+        role: "server".into(),
+        site: SiteChoice {
+            mode: SiteMode::New,
+            name: Some("Example Church".into()),
+            ..SiteChoice::default()
+        },
+        ..Choice::default()
+    };
+    l.set_machine(server.clone(), None, None).unwrap();
+    l.act_on_roles().await;
+    assert_eq!(run_of(&l)["state"], "done", "{}", run_of(&l));
+
+    // Stopping the server takes a while.
+    let db = root.join("db");
+    let log = db.join("systemctl");
+    script(
+        &root.join("bin/systemctl"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *disable*) sleep 2;; esac\nexit 0\n",
+            log.display()
+        ),
+    );
+    let operator = Choice {
+        role: "operator".into(),
+        products: [("oriel".to_string(), false)].into_iter().collect(),
+        ..Choice::default()
+    };
+    l.set_machine(operator, None, None).unwrap();
+    let l2 = l.clone();
+    let run = tokio::spawn(async move { l2.act_on_roles().await });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("disable")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server wasn't stopped"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // The person cancels, then chooses the server again while it is being stopped.
+    l.cancel_machine_run();
+    l.set_machine(server, None, None).unwrap();
+    l.act_on_roles().await; // busy: the run under way plans again
+    run.await.unwrap();
+
+    let run = run_of(&l);
+    assert_eq!(
+        (run["state"].as_str(), run["target"].clone()),
+        (Some("done"), serde_json::json!(["presentation"])),
+        "{run}"
+    );
+    let ids: Vec<&str> = run["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["serverOn"], "{run}");
+    assert!(db.join("vesper").exists(), "the server was removed");
+    let calls = std::fs::read_to_string(db.join("calls")).unwrap_or_default();
+    assert!(!calls.contains("remove"), "{calls}");
+    assert!(!root.join("state/backups").exists());
+    let sc = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        sc.trim_end().ends_with("enable --now vesper.service"),
+        "{sc}"
+    );
+}
+
+/// Serves the Launcher's local API on a free loopback port: its address and `Host`.
+fn serve_api(l: &Arc<Launcher>) -> (std::net::SocketAddr, String) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    let app = vesper_launcher::api::router(l.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (addr, format!("127.0.0.1:{}", addr.port()))
+}
+
+/// `method path` with a JSON `body` to the Launcher's API at `addr`: status and body.
+async fn api_json(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> (u16, serde_json::Value) {
+    let raw = format!(
+        "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        addr.port(),
+        body.len()
+    );
+    let (s, b) = send(addr, &raw).await;
+    (s, serde_json::from_str(&b).unwrap_or_default())
+}
+
+/// A site's server that keeps a Launcher's pairing waiting for approval; each request as
+/// `METHOD path body`.
+fn waiting_site() -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = seen.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let (head, mut body) = loop {
+                let n = s.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break (String::from_utf8_lossy(&buf).into_owned(), Vec::new());
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break (
+                        String::from_utf8_lossy(&buf[..i]).into_owned(),
+                        buf[i + 4..].to_vec(),
+                    );
+                }
+            };
+            let len: usize = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse().ok())?
+                })
+                .unwrap_or(0);
+            while body.len() < len {
+                let n = s.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..n]);
+            }
+            let mut w = head.split_whitespace();
+            let (method, path) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+            seen2.lock().unwrap().push(format!(
+                "{method} {path} {}",
+                String::from_utf8_lossy(&body)
+            ));
+            let (status, answer) = match (method, path) {
+                ("GET", "/api/v1/server") => ("200 OK", r#"{"name":"Main Server"}"#),
+                ("POST", "/api/v1/pair") | ("GET", "/api/v1/pair/p-secret") => (
+                    "202 Accepted",
+                    r#"{"pairingId":"p-secret","expiresInSeconds":600,"checkCode":"305718"}"#,
+                ),
+                ("DELETE", "/api/v1/pair/p-secret") => ("204 No Content", ""),
+                _ => ("404 Not Found", "{}"),
+            };
+            let _ = write!(
+                s,
+                "HTTP/1.0 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (addr, seen)
+}
+
+/// L3: the name typed for this PC is kept (checked like the site's name; `null`: the computer's
+/// name again), reported, and carried by its join request; while the request waits, the setup
+/// shows the check code the site's server made for that request (the one Oriel shows next to
+/// it), not anything taken from the machine ID.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_name_for_this_pc_is_kept_and_its_join_request_shows_a_code() {
+    let fx = fixture();
+    let l = &fx.launcher;
+    let (api, _) = serve_api(l);
+    let v = serde_json::to_value(l.setup_view()).unwrap();
+    assert_eq!(v["machineName"], "test-box");
+    assert_eq!(v["defaultMachineName"], "test-box");
+    assert!(v.get("machineCode").is_none(), "{v}");
+
+    let (s, v) = api_json(
+        api,
+        "PUT",
+        "/launcher/v1/setup",
+        r#"{"machineName":"  Booth PC "}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["machineName"], "Booth PC");
+    for bad in [r#"{"machineName":"a\tb"}"#, r#"{"machineName":"  "}"#] {
+        let (s, v) = api_json(api, "PUT", "/launcher/v1/setup", bad).await;
+        assert_eq!(s, 409, "{bad}: {v}");
+    }
+    let (s, _) = api_json(
+        api,
+        "PUT",
+        "/launcher/v1/setup",
+        &format!(r#"{{"machineName":"{}"}}"#, "x".repeat(61)),
+    )
+    .await;
+    assert_eq!(s, 409);
+    assert_eq!(l.report().machine_name, "Booth PC");
+    // Kept in setup.json: a restarted Launcher has it.
+    let again = Launcher::open(l.config().clone()).unwrap();
+    assert_eq!(again.machine_name(), "Booth PC");
+
+    // Joining by approval: the request carries the name; the setup shows the code.
+    let (site, seen) = waiting_site();
+    let (s, v) = api_json(
+        api,
+        "POST",
+        "/launcher/v1/setup/join",
+        &format!(r#"{{"server":"{site}"}}"#),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["join"]["state"], "waiting", "{v}");
+    assert_eq!(
+        v["join"]["checkCode"], "305718",
+        "the request's own code: {v}"
+    );
+    assert!(
+        v["join"].get("pairingId").is_none(),
+        "the pairing's secret isn't shown"
+    );
+    let pair = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.starts_with("POST /api/v1/pair "))
+        .cloned()
+        .expect("a pairing");
+    let body: serde_json::Value =
+        serde_json::from_str(pair.splitn(3, ' ').nth(2).unwrap()).unwrap();
+    assert_eq!(body["clientName"], "Booth PC");
+    assert_eq!(body["launcher"], l.machine_id());
+
+    // `null`: the computer's name again.
+    let (s, v) = api_json(api, "PUT", "/launcher/v1/setup", r#"{"machineName":null}"#).await;
+    assert_eq!(s, 200);
+    assert_eq!(v["machineName"], "test-box");
+    let (s, _) = api_json(api, "DELETE", "/launcher/v1/setup/join", "").await;
+    assert_eq!(s, 200);
+}
+
+/// L3: the settings (saved, applied, refused when unknown) and "Check for updates": with
+/// nowhere to look it says so; asked again within a minute it is refused with the last check;
+/// joined, it asks the site's channel and finds what is newer.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_are_kept_and_updates_are_checked_at_most_once_a_minute() {
+    let fx = fixture();
+    let mut cfg = fx.launcher.config().clone();
+    cfg.state_dir = fx.root.join("state-alone");
+    cfg.github.enabled = false;
+    let l = Launcher::open(cfg.clone()).unwrap();
+    let (api, _) = serve_api(&l);
+
+    let (s, v) = api_json(api, "GET", "/launcher/v1/settings", "").await;
+    assert_eq!(
+        (s, &v),
+        (
+            200,
+            &serde_json::json!({"autoRestart": true, "updates": "ask", "trayAtLogin": true})
+        )
+    );
+    let (s, v) = api_json(
+        api,
+        "PUT",
+        "/launcher/v1/settings",
+        r#"{"updates":"nightly","trayAtLogin":false}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({"autoRestart": true, "updates": "nightly", "trayAtLogin": false})
+    );
+    for bad in [r#"{"updates":"later"}"#, r#"{"colour":"red"}"#] {
+        assert_eq!(
+            api_json(api, "PUT", "/launcher/v1/settings", bad).await.0,
+            400,
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(l.overview()).unwrap()["settings"]["trayAtLogin"],
+        false
+    );
+    assert_eq!(
+        Launcher::open(cfg).unwrap().settings().updates,
+        vesper_launcher::settings::UpdateWhen::Nightly
+    );
+
+    let (s, v) = api_json(api, "POST", "/launcher/v1/check", "{}").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["source"], "none");
+    assert!(
+        v["problem"].as_str().unwrap().contains("nowhere to look"),
+        "{v}"
+    );
+    let (s, v) = api_json(api, "POST", "/launcher/v1/check", "{}").await;
+    assert_eq!(s, 429, "{v}");
+    assert_eq!(v["error"]["code"], "tooSoon");
+    assert_eq!(v["last"]["source"], "none");
+    assert_eq!(
+        serde_json::to_value(l.overview()).unwrap()["lastCheck"]["source"],
+        "none"
+    );
+
+    // Joined: the site's channel has a newer version of the fake product.
+    let entry: protocol::UpdatePackage = serde_json::from_value(serde_json::json!({
+        "id": "p-2", "product": "fake", "version": "2.0.0", "platform": this_platform(),
+        "fileName": "fake-product", "size": 1, "sha256": "", "keyId": "", "trustedComment": "",
+        "uploadedAt": "2026-11-25T00:00:00Z",
+    }))
+    .unwrap();
+    let (site, _) = fake_site_with(
+        vec![FakePackage {
+            entry,
+            file: Vec::new(),
+            signature: String::new(),
+        }],
+        false,
+    );
+    let joined = fx
+        .launcher
+        .join(&site.to_string(), Some("123456".into()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        joined,
+        vesper_launcher::setup::JoinState::Joined { .. }
+    ));
+    match fx.launcher.check_now().await {
+        vesper_launcher::settings::CheckNow::Checked(c) => {
+            assert_eq!(c.source, "site");
+            assert_eq!(c.problem, None);
+            assert_eq!(c.found.get("fake").map(String::as_str), Some("2.0.0"));
+        }
+        vesper_launcher::settings::CheckNow::TooSoon { .. } => panic!("checked too soon"),
+    }
+}
+
+/// L3: updates found are installed by themselves only as the setting says: not when asked
+/// to ask, at night in the 2 AM hour once, or as soon as found; a version that fails (and is
+/// rolled back) isn't tried by itself again.
+#[tokio::test(flavor = "multi_thread")]
+async fn updates_are_installed_by_themselves_as_the_setting_says() {
+    use vesper_launcher::settings::{SettingsChange, UpdateWhen};
+    let fx = fixture();
+    let l = &fx.launcher;
+    fx.add("1.0.0", true);
+    assert_eq!(
+        l.update("fake", "1.0.0").await.unwrap().result,
+        UpdateResult::Installed
+    );
+    fx.add("2.0.0", true);
+    l.reported(
+        None,
+        Some([("fake".to_string(), "2.0.0".to_string())].into()),
+    );
+    let at = |d: u32, h: u32| {
+        chrono::NaiveDate::from_ymd_opt(2026, 3, d)
+            .unwrap()
+            .and_hms_opt(h, 10, 0)
+            .unwrap()
+    };
+    let installed = || l.installed("fake").version.unwrap();
+
+    assert!(
+        l.auto_update_at(at(1, 2)).await.is_empty(),
+        "ask: nothing by itself"
+    );
+    let set = |u| {
+        l.set_settings(&SettingsChange {
+            updates: Some(u),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    set(UpdateWhen::Nightly);
+    assert!(
+        l.auto_update_at(at(1, 14)).await.is_empty(),
+        "not in the day"
+    );
+    assert_eq!(
+        l.auto_update_at(at(1, 2)).await,
+        vec![("fake".to_string(), "2.0.0".to_string())]
+    );
+    assert_eq!(installed(), "2.0.0");
+
+    // A version that doesn't come up: rolled back, and not tried by itself again.
+    fx.add("3.0.0", false);
+    l.reported(
+        None,
+        Some([("fake".to_string(), "3.0.0".to_string())].into()),
+    );
+    assert!(l.auto_update_at(at(1, 2)).await.is_empty(), "once a night");
+    set(UpdateWhen::AsSoon);
+    assert_eq!(l.auto_update_at(at(1, 15)).await.len(), 1);
+    assert_eq!(installed(), "2.0.0");
+    assert!(l.auto_update_at(at(1, 15)).await.is_empty());
+}
+
+/// L3: "Setting up another computer?": the code comes from the Vesper server on this PC
+/// (`GET /api/v1/pairing/code`, its own machine only); without a server here, there is none.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_pcs_code_comes_from_the_server_on_this_pc() {
+    let server = fake_http(vec![
+        (
+            "/api/v1/pairing/code",
+            r#"{"code":"482913","expiresInSeconds":540}"#.to_string(),
+        ),
+        (
+            "/api/v1/site/join-code",
+            r#"{"id":4,"code":"305 718","expiresAt":"2026-11-29T10:10:00Z","expiresInSeconds":600,"triesLeft":5,"issuer":"server machine"}"#.to_string(),
+        ),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let cfg: Config = serde_json::from_value(serde_json::json!({
+        "stateDir": dir.path().join("state"), "keyDir": null, "machineName": "booth",
+        "github": {"enabled": false},
+        "products": [{"product": "vesper", "name": "Vesper", "install": {"kind": "dir"},
+            "healthUrl": format!("http://{server}/api/v1/server")}],
+    }))
+    .unwrap();
+    let l = Launcher::open(cfg).unwrap();
+    let (api, _) = serve_api(&l);
+    let (s, v) = api_json(api, "GET", "/launcher/v1/pairing-code", "").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({"code": "482913", "expiresInSeconds": 540})
+    );
+    // The next PC is another server: a site join code, made by the server here.
+    let (s, v) = api_json(api, "POST", "/launcher/v1/site-join-code", "{}").await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["code"], "305 718");
+    assert_eq!(v["expiresInSeconds"], 600);
+
+    let fx = fixture();
+    let (api, _) = serve_api(&fx.launcher);
+    let (s, v) = api_json(api, "GET", "/launcher/v1/pairing-code", "").await;
+    assert_eq!(s, 409, "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("isn't installed"),
+        "{v}"
+    );
+    let (s, v) = api_json(api, "POST", "/launcher/v1/site-join-code", "{}").await;
+    assert_eq!(s, 409, "{v}");
 }

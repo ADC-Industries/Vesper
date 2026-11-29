@@ -20,6 +20,24 @@ struct Args {
     /// The package's signature (`.minisig`) for --verify.
     #[arg(long, value_name = "FILE")]
     signature: Option<PathBuf>,
+    /// Also write the log to this file (appended; started again past 10 MB). Windows' scheduled
+    /// task passes `%ProgramData%\Vesper Launcher\logs\launcher.log`: a task has no console.
+    #[arg(long, value_name = "FILE")]
+    log_file: Option<PathBuf>,
+}
+
+/// The log file, opened for appending (its folder made; started again past 10 MB).
+fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > 10 << 20) {
+        let _ = std::fs::rename(path, path.with_extension("log.old"));
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
 }
 
 #[derive(Subcommand)]
@@ -55,12 +73,37 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
     let args = Args::parse();
+    let filter =
+        || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    let mut log_problem = None;
+    match args.log_file.as_deref().map(|p| (p, open_log(p))) {
+        Some((_, Ok(f))) => {
+            tracing_subscriber::fmt()
+                .with_env_filter(filter())
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(f))
+                .init();
+        }
+        other => {
+            if let Some((p, Err(e))) = other {
+                log_problem = Some(format!("can't write the log file {}: {e}", p.display()));
+            }
+            tracing_subscriber::fmt().with_env_filter(filter()).init();
+        }
+    }
+    if let Some(m) = log_problem {
+        tracing::warn!("{m}");
+    }
+    if let Err(e) = run(args).await {
+        // A task's start-up error, in the log file too (stderr goes nowhere there).
+        tracing::error!("the Launcher stopped: {e:#}");
+        return Err(e);
+    }
+    Ok(())
+}
+
+async fn run(args: Args) -> anyhow::Result<()> {
     match args.command {
         Some(Command::Join {
             code,

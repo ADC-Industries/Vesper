@@ -2,7 +2,7 @@
 // test/stub/routes/site.mjs: each tab (Devices with a device's services to restart, its logs
 // and the Remove confirmation, a Vesper box relaying pairings (its Relay off / on), Join requests with a machine and an Oriel computer waiting, Codex with an
 // export in progress and an import preview, Backups with a restore preview, also onto this box,
-// Security), the unlock prompt on a 403 at access level "pin", and the warning while the Site
+// Security, the site's name: invalid, editing, saved), the unlock prompt on a 403 at access level "pin", and the warning while the Site
 // Manager runs without its admin panel (its port taken), and the warning after a start from
 // damaged site settings (Open Security, Keep the access).
 const ctl = (url, body) => fetch(`${url}/api/v1/__stub/site`, { method: "POST", body: JSON.stringify(body) });
@@ -99,6 +99,21 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
     await step("site security", async () => {
       await tab("security");
       await shot("site-security");
+    });
+    await step("site name", async () => {
+      // Not set yet: the server's name, with the note. Typed, checked, saved: the toolbar shows it.
+      const card = page.getByTestId("site-name");
+      const input = card.getByRole("textbox", { name: "Site name" });
+      await input.fill("Line one\tand a tab");
+      await settle(200);
+      await shot("site-name-invalid");
+      await input.fill("Grace Fellowship");
+      await settle(200);
+      await shot("site-name-editing");
+      await card.getByRole("button", { name: "Save name" }).click();
+      await page.getByTestId("site-summary").getByText("Grace Fellowship").waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-name-saved");
     });
     await step("site unlock prompt", async () => {
       await ctl(stub.url, { access: "pin" });

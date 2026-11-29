@@ -39,7 +39,7 @@ logo?: MosaicLogo,
  */
 logoProblem?: string, 
 /**
- * The site's other machines with an IDN Node that could be display boxes ("Use as a
- * display box"): neither boxes yet nor Vesper machines.
+ * The site's other machines with an IDN Node that could be display boxes (with their
+ * Launcher's display box role): neither boxes yet nor Vesper machines.
  */
 machines?: Array<MosaicMachine>, };

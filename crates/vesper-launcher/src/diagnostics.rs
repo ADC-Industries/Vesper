@@ -116,16 +116,11 @@ pub fn redact(text: &str) -> String {
     out
 }
 
-/// Whether this machine has an IDN Node: the one the server or Vesper Mosaic Display hosts
-/// (its endpoint exists, [`crate::config::SystemConfig::idn_node_endpoint`]), the bundled one
-/// (`vesper-idn-node`, the Windows installer's) or the IDN Node service (Linux; `idn-node
-/// install` writes its unit).
+/// Whether this machine has an IDN Node: one the server or Vesper Mosaic Display hosts, or one
+/// installed by hand (its endpoint exists, [`crate::config::SystemConfig::idn_node_endpoint`]).
 fn node_use(l: &Launcher) -> NodeUse {
     let sys = &l.config().system;
-    if endpoint_exists(&sys.idn_node_endpoint)
-        || sys.idn_program("idn-node").is_file()
-        || sys.idn_node_unit.is_file()
-    {
+    if endpoint_exists(&sys.idn_node_endpoint) {
         NodeUse::Installed
     } else {
         NodeUse::NotUsedYet
@@ -328,9 +323,6 @@ pub async fn run(l: &std::sync::Arc<Launcher>) -> Diagnostics {
                 v.push_str(&format!("; the last update to {}: {}", u.to, u.message));
             }
             rows.push((p.name.clone(), v, p.state == protocol::ProductState::Failed));
-        }
-        if let Some((v, bad)) = l.idn_node_view() {
-            rows.push(("IDN Node".into(), v, bad));
         }
         let h = &s.health;
         let gib = |b: u64| format!("{:.1} GB", b as f64 / 1e9);

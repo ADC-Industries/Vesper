@@ -29,6 +29,7 @@
     wallBody,
     SCREEN_DRAG,
     screenLabel,
+    tileSyncs,
     unlistedScreenLabel,
     wallLayout,
     wallProblem,
@@ -199,6 +200,17 @@
         </div>
         {@render picture(w, feedSource(w.feed, channels), false, identifying === w.id)}
         {#if w.problem}<p class="st-problem">{w.problem}</p>{/if}
+        {#if w.cells.length}
+          <ul class="syncs" aria-label={`${w.name}: frame sync per screen`} data-testid="mosaic-wall-sync">
+            {#each tileSyncs(w, tiles) as t (t.cell)}
+              <li>
+                <StatusDot status={t.ok ? "ok" : "warn"} label={t.cell} />
+                <span class="scr">{t.screen}</span>
+                <span class="st-meta">{t.text}</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
         <div class="st-row">
           <span class="lbl">Shows</span>
           <Select label={`What ${w.name} shows`} options={feedChoices(sources, channels, w.feed)} value={feedValue(w.feed)} onchange={(v) => mosaicPage.setWallFeed(w.id, parseFeed(v))} data-testid="mosaic-wall-feed" />
@@ -268,6 +280,27 @@
 {/if}
 
 <style>
+  .syncs {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 2px;
+    font-size: var(--fs-sm, 12px);
+  }
+  .syncs li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .syncs .scr {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
   .walls {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));

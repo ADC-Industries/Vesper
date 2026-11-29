@@ -123,7 +123,10 @@ impl Channel {
         )?)?)
     }
 
-    /// Downloads a package and its signature into the Launcher's store (verified there).
+    /// Downloads a package and its signature into the Launcher's store (verified there). The
+    /// download is kept in the state folder's `downloads/` when it stops (the connection
+    /// dropped, cancelled), and the next try carries on from there; its progress is reported
+    /// ([`Launcher::download_progress`]).
     pub fn fetch(&self, l: &Launcher, p: &UpdatePackage) -> Result<(), LauncherError> {
         let io = |e: anyhow::Error| LauncherError::Io(format!("download failed: {e}"));
         let sig = self
@@ -134,24 +137,44 @@ impl Channel {
             )
             .map_err(io)?;
         let sig = String::from_utf8(sig).map_err(|e| LauncherError::Io(e.to_string()))?;
-        let tmp = l
-            .config()
-            .state_dir
-            .join(format!(".download-{}", uuid::Uuid::new_v4()));
+        let part = partial_path(l, &format!("site-{}-{}", p.product, p.version));
+        if let Some(d) = part.parent() {
+            std::fs::create_dir_all(d).map_err(|e| LauncherError::Io(e.to_string()))?;
+        }
         let auth = self.auth();
         let headers: Vec<(&str, &str)> =
             auth.iter().map(|a| ("Authorization", a.as_str())).collect();
-        let r = crate::http::download(
+        crate::http::download_resume(
             &format!("{}/api/v1/updates/packages/{}/file", self.url, p.id),
             &headers,
-            &tmp,
+            &part,
             DOWNLOAD_TIMEOUT,
+            &mut |n, t| l.download_progress(&p.product, n, t.or(Some(p.size))),
         )
-        .map_err(io)
-        .and_then(|_| l.add_package(&tmp, &p.file_name, &sig).map(|_| ()));
-        let _ = std::fs::remove_file(&tmp);
+        .map_err(io)?;
+        let r = l.add_package(&part, &p.file_name, &sig).map(|_| ());
+        // Stored (or refused: the next try starts over).
+        let _ = std::fs::remove_file(&part);
         r
     }
+}
+
+/// Where a download is kept while it isn't finished (`downloads/<name>.part`).
+pub(crate) fn partial_path(l: &Launcher, name: &str) -> std::path::PathBuf {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '~') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    l.config()
+        .state_dir
+        .join("downloads")
+        .join(format!("{safe}.part"))
 }
 
 /// Runs an action: an update installs the stored package, downloading it from the channel
@@ -248,9 +271,18 @@ async fn fetch(l: &Arc<Launcher>, product: &str, version: &str) -> Result<String
     if let Some(v) = l.stored_version(product, version) {
         return Ok(v);
     }
+    let source = l.source_for(product);
+    if source == crate::machine::Source::File {
+        return Err(LauncherError::Invalid(format!(
+            "no package of {product} {version} was given to the Launcher"
+        )));
+    }
     let (l2, product2, version2) = (l.clone(), product.to_string(), version.to_string());
     tokio::task::spawn_blocking(move || {
         let from_channel = match l2.channel() {
+            _ if source == crate::machine::Source::Internet => Err(LauncherError::Invalid(
+                "installing from the internet only".into(),
+            )),
             None => Err(LauncherError::Invalid(format!(
                 "{product2} {version2} isn't stored here and no update channel is configured"
             ))),
@@ -280,7 +312,7 @@ async fn fetch(l: &Arc<Launcher>, product: &str, version: &str) -> Result<String
             Ok(v) => Ok(v),
             // A refused package stays refused: never fetched again elsewhere.
             Err(e @ LauncherError::Signature(_)) => Err(e),
-            Err(e) if l2.config().github.enabled => {
+            Err(e) if l2.config().github.enabled && source != crate::machine::Source::Site => {
                 tracing::info!("{product2} {version2}: {e}; trying GitHub");
                 l2.fetch_from_github(&product2, &version2)
                     .map_err(|g| match g {
@@ -392,11 +424,12 @@ pub async fn run(l: Arc<Launcher>) {
         // No church server (or none for a long time): GitHub, when a check is due.
         let l2 = l.clone();
         tokio::spawn(async move { l2.check_github().await });
-        // The bundled IDN Node stays Vesper's to update (its marker, its service).
-        l.idn_node_guard().await;
         // The machine's chosen roles (a run at a time, in the background: a join can wait).
         let l2 = l.clone();
         tokio::spawn(async move { l2.act_on_roles().await });
+        // Updates installed by themselves, when the settings say so (a pass at a time).
+        let l2 = l.clone();
+        tokio::spawn(async move { l2.auto_update().await });
         let channel = l.channel();
         if channel.as_ref().map(|c| &c.url) != last_url.as_ref() {
             // Joined (or left) meanwhile: report at once.
@@ -412,7 +445,11 @@ pub async fn run(l: Arc<Launcher>) {
                 let r = c2.report(&l2.report());
                 if r.is_ok() {
                     let newer = c2.packages().ok().map(|p| l2.newer(&p));
+                    let found = newer.is_some();
                     l2.reported(None, newer);
+                    if found {
+                        l2.note_check("site", None);
+                    }
                 }
                 r
             })

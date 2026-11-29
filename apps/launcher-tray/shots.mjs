@@ -1,252 +1,488 @@
-// Screenshots of the Vesper Launcher's window (the tray app shows the Launcher's own page) and
-// its first-run wizard, for design reviews. It runs the real Launcher service (a debug build)
-// against a tiny stand-in for the site's server, with synthetic data only.
+// Screenshots of the Vesper Launcher's screens for design reviews: the setup (every step and
+// state), the window, and the tray icon's flyout. The pages are the service's own
+// (crates/vesper-launcher/ui/), served with a stand-in for the Launcher's local API (synthetic
+// data only), so no service, build or network is needed.
 //
-//   cargo build -p vesper-launcher
 //   node apps/launcher-tray/shots.mjs [<output folder>]
 //
 // Uses Oriel's Playwright (apps/control: `npm ci` there first) and the same headless Chromium
-// (ORIEL_CHROMIUM overrides it). The PNGs (440×640, the tray window's size) are never committed.
+// (ORIEL_CHROMIUM overrides it). The PNGs are never committed.
 
-import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { mkdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "../control/node_modules/playwright-core/index.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const UI = join(ROOT, "crates/vesper-launcher/ui");
 const OUT = resolve(process.argv[2] ?? join(tmpdir(), "launcher-shots"));
-const TARGET = process.env.CARGO_TARGET_DIR ?? join(ROOT, "target");
 const CHROMIUM =
   process.env.ORIEL_CHROMIUM ??
   join(homedir(), ".cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell");
+const BASE = "http://127.0.0.1:5556";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 mkdirSync(OUT, { recursive: true });
 
-// Vesper Mosaic Display's package for the display box role, signed with a throwaway key
-// (minisign, as scripts/release.sh signs), and fakes for apt, dpkg-query, the box's program and
-// its loopback API: the role really installs, starts and joins it, on nothing of this machine.
-const dir = mkdtempSync(join(tmpdir(), "launcher-shots-"));
-const MINISIGN = process.env.MINISIGN ?? (existsSync(join(homedir(), ".local/bin/minisign")) ? join(homedir(), ".local/bin/minisign") : "minisign");
-execFileSync(MINISIGN, ["-G", "-W", "-p", join(dir, "shots.pub"), "-s", join(dir, "shots.key")], { stdio: "ignore" });
-const mosaicDeb = join(dir, "vesper-mosaic-display_0.1.0-1_amd64.deb");
-writeFileSync(mosaicDeb, "version=0.1.0\n");
-execFileSync(MINISIGN, ["-S", "-s", join(dir, "shots.key"), "-m", mosaicDeb, "-t", "vesper-package product=vesper-mosaic-display version=0.1.0 platform=linux-x86_64"], { stdio: "ignore" });
-const fakes = join(dir, "bin");
-const db = join(dir, "dpkg");
-mkdirSync(fakes, { recursive: true });
-mkdirSync(db, { recursive: true });
-for (const f of ["lock", "lock-frontend"]) writeFileSync(join(db, f), "");
-const fake = (name, text) => {
-  writeFileSync(join(fakes, name), text);
-  chmodSync(join(fakes, name), 0o755);
-};
-fake("apt-get", `#!/bin/sh\nfor a; do pkg=$a; done\nsed -n 's/^version=//p' "$pkg" | tr -d '\\n' > '${db}/installed'\n`);
-fake("dpkg-query", `#!/bin/sh\ncase "$*" in *vesper-mosaic-display*) [ -s '${db}/installed' ] && printf 'installed\\t%s' "$(cat '${db}/installed')" && exit 0;; esac\nexit 1\n`);
-// The box's program: the first code is refused (a failed step), the next one joins.
-fake("vesper-mosaic-display", `#!/bin/sh\nif [ ! -e '${db}/refused' ]; then touch '${db}/refused'; echo 'vesper-mosaic-display: the IDN Node refused the code: the code has expired' >&2; exit 1; fi\nsleep 3; touch '${db}/joined'; echo "the code went to this machine's IDN Node"\n`);
-const box = createServer((req, res) => {
-  if (!existsSync(join(db, "installed"))) return json(res, 503, {});
-  json(res, 200, { product: "vesper-mosaic-display", version: readFileSync(join(db, "installed"), "utf8"), api: 1, capabilities: [], machine: "m", ...(existsSync(join(db, "joined")) ? { fingerprint: "fp-synthetic" } : {}) });
-});
-await new Promise((r) => box.listen(0, "127.0.0.1", r));
+// ---------- the stand-in API's state ----------
+const MB = 1 << 20;
+const PRODUCTS = [
+  ["oriel", "vesper-oriel", "Oriel", "The control app volunteers use during services", 310],
+  ["server", "vesper", "Vesper server", "Sends slides, lyrics and media to your screens", 540],
+  ["codex", "", "Codex", "The library: songs, media, themes and settings", 0],
+  ["display", "vesper-mosaic-display", "Mosaic Display", "Shows the screens your site sends to this box", 180],
+];
+const ROLE_DEFS = [
+  ["both", "Both on this PC", "The server and Oriel together. For a church running everything from one computer.", ["oriel", "server"]],
+  ["operator", "Operator station", "Volunteers run services here with Oriel. The server is another PC.", ["oriel"]],
+  ["server", "Server", "Sends the slides and video to your screens. Can live in a rack or closet with no one at it.", ["server"]],
+  ["display", "Display box", "A small PC behind a TV or projector that shows what the site sends it.", ["display"]],
+];
+const SITE = { name: "BOOTH-SERVER", site: "Example Church", url: "http://192.0.2.10:5555", host: "192.0.2.10", version: "0.2.0" };
+// (An older server, or one in another server's site, advertises no site name: listed by its host.)
+const SITE2 = { name: "HALL-SERVER", site: null, url: "http://192.0.2.30:5555", host: "hall-server.local", version: "0.2.0" };
+const JOINED = { state: "joined", server: SITE.url, serverName: SITE.site, keyId: "k1", joinedAt: "2026-11-29T10:00:00Z" };
 
-// The site's server, as far as the Launcher sees it: its info, a pairing that waits for
-// approval until `approve()`, reports, a newer package in the channel (and Vesper Mosaic
-// Display), the machine's join code, and a product's health.
-let approved = false;
-const json = (res, status, body) => {
-  res.writeHead(status, { "Content-Type": "application/json" });
-  res.end(JSON.stringify(body));
-};
-const site = createServer((req, res) => {
-  const u = req.url;
-  if (u === "/api/v1/server") return json(res, 200, { name: "Main Server", version: "0.1.0" });
-  if (u === "/api/v1/pair" && req.method === "POST") return json(res, 202, { pairingId: "0123456789abcdef", expiresInSeconds: 600 });
-  if (u.startsWith("/api/v1/pair/"))
-    return approved ? json(res, 200, { token: "idn1.synthetic.key", clientId: "a1b2c3d4" }) : json(res, 202, { pairingId: "0123456789abcdef", expiresInSeconds: 540 });
-  if (u.endsWith("/join-code") && req.method === "POST") return json(res, 200, { code: "482913", expiresInSeconds: 600 });
-  if (u.startsWith("/api/v1/updates/launchers/")) return json(res, 200, { actions: [] });
-  if (u === "/api/v1/updates/packages/m1/file") return res.end(readFileSync(mosaicDeb));
-  if (u === "/api/v1/updates/packages/m1/signature") return res.end(readFileSync(mosaicDeb + ".minisig"));
-  if (u === "/api/v1/updates/packages")
-    return json(res, 200, [
-      { id: "p1", product: "vesper", version: "0.2.0", platform: "linux-x86_64", fileName: "vesper_0.2.0-1_amd64.deb", size: 1, sha256: "", keyId: "", trustedComment: "", uploadedAt: "2026-11-25T10:00:00Z" },
-      { id: "m1", product: "vesper-mosaic-display", version: "0.1.0", platform: "linux-x86_64", fileName: "vesper-mosaic-display_0.1.0-1_amd64.deb", size: 14, sha256: "", keyId: "", trustedComment: "", uploadedAt: "2026-11-25T10:00:00Z" },
-    ]);
-  json(res, 404, { error: { code: "notFound", message: "no such route" } });
-});
-await new Promise((r) => site.listen(0, "127.0.0.1", r));
-const sitePort = site.address().port;
-// A stand-in for GitHub: Vesper's releases ("Add app" lists the ones this machine can run).
-// Packages aren't served: the shots don't install anything.
-const ghRelease = (tag, files) => ({ tag_name: tag, prerelease: false, draft: false, assets: files.map((name) => ({ name, size: 1, browser_download_url: `http://127.0.0.1:${gh.address().port}/download/${tag}/${name}` })) });
-const ghManifests = {
-  "oriel-v0.2.0": { assets: [{ product: "vesper-oriel", platform: "linux-x86_64", file: "vesper-oriel_0.2.0_amd64.deb" }] },
-  // The retired IDN Node's old line: no longer offered.
-  "idn-node-v0.3.8-beta18": { assets: [{ product: "vesper-idn-node", platform: "linux-x86_64", file: "vesper-idn-node_0.3.8~beta18-1_amd64.deb" }] },
-};
-const gh = createServer((req, res) => {
-  const u = req.url;
-  if (u.startsWith("/repos/"))
-    return json(res, 200, Object.entries(ghManifests).map(([tag, m]) => ghRelease(tag, ["manifest.json", ...m.assets.flatMap((a) => [a.file, a.file + ".minisig"])])));
-  const m = /^\/download\/([^/]+)\/manifest\.json$/.exec(u);
-  if (m && ghManifests[m[1]]) return json(res, 200, ghManifests[m[1]]);
-  json(res, 404, { message: "Not Found" });
-});
-await new Promise((r) => gh.listen(0, "127.0.0.1", r));
-// The product's health check: the installed Vesper answers with its version.
-const product = createServer((req, res) => json(res, 200, { version: "0.1.0" }));
-await new Promise((r) => product.listen(0, "127.0.0.1", r));
+let S;
+function fresh({ linux = false } = {}) {
+  S = {
+    linux, role: null, roleChosen: false, firstRun: true, installed: {}, site: { mode: "new" }, library: null,
+    sites: [SITE], join: { state: "notJoined" }, run: { state: "idle", target: [], products: [], steps: [], notes: [], at: null },
+    available: {}, channel: { server: null, lastReport: null, problem: null }, product: {}, dead: false,
+    name: null, settings: { autoRestart: true, updates: "ask", trayAtLogin: true }, lastCheck: null,
+  };
+}
+const platform = () => (S.linux ? "linux-x86_64" : "windows-x86_64");
+const NAMES = Object.fromEntries(ROLE_DEFS.map((r) => [r[0], r[1]]));
+function machine() {
+  return {
+    platform: platform(), role: S.role, roleChosen: S.roleChosen,
+    roles: ROLE_DEFS.map(([id, name, description, products]) => {
+      const available = id !== "display" || S.linux;
+      return { id, name, description, available, note: available ? "Installs " + products.map((k) => PRODUCTS.find((p) => p[0] === k)[2]).join(" and ") + " by default" : "Linux only for now. Coming to Windows later.", products };
+    }),
+    laterRoles: [{ id: "mixer", name: "Audio mixer" }, { id: "switcher", name: "Video switcher" }, { id: "intercom", name: "Intercom station" }],
+    products: PRODUCTS.map(([key, product, name, what]) => {
+      const def = ROLE_DEFS.find((r) => r[0] === S.role)?.[3] ?? [];
+      const available = key !== "display" || S.linux;
+      return { key, ...(product ? { product } : {}), name, what, wanted: def.includes(key), default: def.includes(key), installed: !!S.installed[key], ...(S.installed[key] ? { version: "0.2.0" } : {}), available, ...(available ? {} : { note: "Linux only for now. Coming to Windows later." }) };
+    }),
+    site: S.site, library: S.library, source: "auto", join: S.join, run: S.run,
+  };
+}
+function statusProducts() {
+  const v = [];
+  for (const [key, product, name] of PRODUCTS) {
+    if (!product || !S.installed[key]) continue;
+    v.push({ product, name, version: "0.2.0", state: "running", restarts: 0, ...S.product[product] });
+  }
+  v.push({ product: "vesper-launcher", name: "Vesper Launcher", version: "0.2.0", state: "running", restarts: 0 });
+  return v;
+}
+function overview() {
+  return {
+    status: { machineId: "4f1c2a9e-0000-4000-8000-000000000001", machineName: "Booth PC", launcherVersion: "0.2.0", platform: platform(), roles: [], products: statusProducts(),
+      health: { cpus: 8, cpuPercent: 9, memoryTotal: 16e9, memoryAvailable: 9.4e9, diskTotal: 512e9, diskFree: 318e9, gpus: [] } },
+    available: S.available, kinds: { "vesper-oriel": "dir", vesper: "nsis", "vesper-launcher": "self" },
+    channel: S.channel,
+    setup: { firstRun: S.firstRun, roles: [], availableRoles: [], join: S.join, roleStatus: { applied: [] }, machineName: S.name ?? "BOOTH-PC", defaultMachineName: "BOOTH-PC", machineId: "4f1c2a9e-0000-4000-8000-000000000001", role: S.role, runState: S.run.state },
+    github: { direct: false, status: {} }, run: S.run, light: "ok", settings: S.settings, lastCheck: S.lastCheck,
+  };
+}
+function review(c) {
+  const want = {}, have = S.installed;
+  const def = ROLE_DEFS.find((r) => r[0] === c.role)[3];
+  for (const [k] of PRODUCTS) want[k] = c.products?.[k] ?? (k === "codex" ? def.includes("server") && (c.site?.library ?? "here") === "here" : def.includes(k));
+  const r = { role: c.role, roleName: NAMES[c.role], wanted: want, kept: [], installed: [], removed: [], warnings: [], needsConfirm: false };
+  for (const [k, , name, what, size] of PRODUCTS) {
+    if (have[k] && want[k]) r.kept.push({ key: k, name, detail: "Stays installed and keeps its settings." });
+    else if (!have[k] && want[k]) r.installed.push(k === "codex" ? { key: k, name, detail: "Keeps the site's library on this PC." } : { key: k, name, detail: `${what}. ${size} MB to download.`, sizeBytes: size * MB });
+    else if (have[k] && !want[k]) r.removed.push({ key: k, name, detail: k === "server" ? "Stopped, then uninstalled. A backup of its library and settings stays on this PC; the media files aren't in the backup: they stay in its data folder." : k === "oriel" ? "Stopped, then uninstalled. Your songs and playlists live on the server, so nothing is lost." : k === "codex" ? "The library is no longer kept on this PC. A backup of it stays here (without the media files: they stay in the server's data folder)." : "Stopped, then uninstalled." });
+  }
+  if (S.join.state === "joined") r.kept.push({ key: "place", name: "This PC's place in Example Church", detail: "It stays joined under the same name. No new approval is needed." });
+  if (r.removed.some((x) => x.key === "server")) { r.needsConfirm = true; r.warnings.push("The Vesper server leaves this PC. Screens it runs go dark, and Oriel on other PCs has to use another server of the site. A backup of its library and settings stays on this PC; the media files aren't in the backup: they stay in its data folder."); }
+  const adds = r.installed.filter((x) => x.sizeBytes);
+  if (adds.length) r.downloadBytes = adds.reduce((n, x) => n + x.sizeBytes, 0);
+  r.nothing = !r.installed.length && !r.removed.length;
+  return r;
+}
+let runAt = 0;
+const progress = (key, phase, percent, extra = {}) => ({ key, name: PRODUCTS.find((p) => p[0] === key)[2], action: "install", phase, received: 0, percent, attempt: 1, ...extra });
+function setRun(state, products) { S.run = { state, target: [], products, steps: [], notes: [], at: "2026-11-29T10:00:" + String(++runAt).padStart(2, "0") + "Z" }; }
 
-const state = join(dir, "state");
-mkdirSync(state, { recursive: true });
-writeFileSync(join(state, "manifest.json"), JSON.stringify({ products: { vesper: { version: "0.1.0", previous: "0.0.9" } } }));
-writeFileSync(
-  join(dir, "vesper.log"),
-  ["Vesper 0.1.0 starting", "data folder: /var/lib/vesper", "GPU: software renderer", "API on 0.0.0.0:5555", "Site: joined Main Server", "screen 1: output started"].map((l, i) => `2026-11-25T09:0${i}:00Z  INFO ${l}`).join("\n"),
-);
-// A saved IDN doctor report (synthetic, documentation addresses) the diagnostics page shows
-// instead of running IDN's checks on the build machine, and `systemctl` (the roles' steps
-// succeed without touching this machine).
-const idnDir = join(dir, "idn");
-mkdirSync(idnDir, { recursive: true });
-const check = (group, id, title, status, explanation, extra = {}) => ({ id, group, title, status, explanation, ...extra });
-const doctorReport = join(dir, "doctor.json");
-writeFileSync(
-  doctorReport,
-  JSON.stringify({
-    schema: 1,
-    started_unix_ms: Date.parse("2026-11-25T09:10:00Z"),
-    duration_ms: 6200,
-    checks: [
-      check("network", "network.interface", "Network interface", "ok", "Wired, 1000 Mbit/s, 192.0.2.20.", { subject: "eth0" }),
-      check("network", "network.multicast_route", "Multicast route", "ok", "The routing table has a default route."),
-      check("node", "node.running", "IDN Node", "skipped", "No IDN Node runs on this machine."),
-      check("clock", "clock.site", "Site clock", "skipped", "Not checked: no IDN Node keeps the site clock here."),
-      check("firewall", "firewall.status", "Firewall", "ok", "No firewall is on."),
-      check("shared_network", "shared_network.devices", "Phones, TVs and speakers", "warning", "14 devices announce themselves on this network (TVs, speakers).", {
-        fix: "Put the AV equipment on its own network or VLAN, away from guests' phones and office devices.",
-      }),
-      check("discovery", "discovery.sources", "Sources", "ok", "3 sources found by mDNS."),
-      check("discovery", "discovery.source", "Source", "ok", "Reachable in 2 ms.", { subject: "MAIN-SERVER (Screen 1)" }),
-    ],
-    facts: {
-      host: "sanctuary-box", os: "linux", arch: "x86_64",
-      interfaces: [{ name: "eth0", addr: "192.0.2.20", up: true, physical: true, wireless: false, speed_mbps: 1000 }],
-      multicast_route: true, mdns_responder: "avahi", mdns_service_types: 9, consumer_devices: ["AirPlay", "Chromecast"],
-      node: null, clock: null, firewall: { active: false, names: [] },
-      discovery: { server: null, sources: [] }, media: [], gpu: null,
-    },
-  }),
-);
-const apiPort = 15000 + Math.floor(Math.random() * 20000);
-writeFileSync(
-  join(dir, "launcher.json"),
-  JSON.stringify({
-    stateDir: state,
-    listen: `127.0.0.1:${apiPort}`,
-    keyDir: null,
-    keys: [readFileSync(join(dir, "shots.pub"), "utf8")],
-    machineName: "Sanctuary Box",
-    platform: "linux-x86_64",
-    healthTimeoutSecs: 5,
-    checkIntervalSecs: 1,
-    products: [
-      { product: "vesper", name: "Vesper", install: { kind: "deb", units: ["vesper.service"] }, healthUrl: `http://127.0.0.1:${product.address().port}/api/v1/server`, logFile: join(dir, "vesper.log") },
-      { product: "oriel", name: "Vesper Oriel", install: { kind: "dir" }, healthUrl: "http://127.0.0.1:9/api/v1/server" },
-    ],
-    system: {
-      systemctl: "/bin/true", idnDir, idnDoctorReport: doctorReport,
-      mosaicDisplay: join(fakes, "vesper-mosaic-display"), mosaicDisplayAddr: `127.0.0.1:${box.address().port}`,
-      systemdDir: join(dir, "systemd"), mosaicJoinWaitSecs: 20,
-    },
-    dpkg: { apt: join(fakes, "apt-get"), query: join(fakes, "dpkg-query"), adminDir: db, aptArchives: join(dir, "apt") },
-    github: { api: `http://127.0.0.1:${gh.address().port}`, repository: "example/vesper" },
-  }),
-);
-const launcher = spawn(join(TARGET, "debug/vesper-launcher"), ["--config", join(dir, "launcher.json")], { stdio: ["ignore", "ignore", "inherit"] });
-const base = `http://127.0.0.1:${apiPort}/`;
-for (let i = 0; ; i++) {
-  try { if ((await fetch(base + "launcher/v1/status")).ok) break; } catch {}
-  if (i > 100) throw new Error("the Launcher didn't start");
-  await sleep(100);
+const doctor = {
+  ranAt: "2026-11-29T10:05:00Z", launcher: [["Launcher", "0.2.0"], ["Platform", "windows-x86_64"], ["Site", "Example Church (192.0.2.10)"], ["Last report", "a few seconds ago"]], report: "(report)",
+  doctor: { ran: true, level: "warning", headline: "1 thing is worth fixing", problems: 0, warnings: 1, durationMs: 4100, problem: null, facts: {},
+    groups: [
+      { id: "network", title: "Network", status: "ok", about: "Connected by cable at full speed.", checks: [{ id: "n", title: "Network interface", status: "ok", explanation: "Wired, 1000 Mbit/s, 192.0.2.31." }] },
+      { id: "shared", title: "Phones, TVs and speakers", status: "warning", about: "Other devices on this network can slow video down.", checks: [{ id: "s", title: "Devices", status: "warning", explanation: "14 devices announce themselves on this network (TVs, speakers).", fix: "Put the AV equipment on its own network or VLAN." }] },
+      { id: "firewall", title: "Firewall", status: "ok", about: "Nothing is blocking Vesper.", checks: [{ id: "f", title: "Firewall", status: "ok", explanation: "Vesper is allowed through." }] },
+    ] },
+};
+
+async function api(route) {
+  const req = route.request();
+  const u = new URL(req.url());
+  const path = u.pathname;
+  const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+  if (path === "/") return route.fulfill({ contentType: "text/html", body: readFileSync(join(UI, "index.html")) });
+  if (path === "/tray") return route.fulfill({ contentType: "text/html", body: readFileSync(join(UI, "tray.html")) });
+  if (path === "/logic.js") return route.fulfill({ contentType: "text/javascript", body: readFileSync(join(UI, "logic.js")) });
+  if (path.startsWith("/tray/do/")) return route.fulfill({ status: 204 });
+  if (S.dead) return route.abort();
+  const p = path.replace("/launcher/v1", "");
+  const m = req.method();
+  if (p === "/overview") return json(overview());
+  if (p === "/machine" && m === "GET") return json(machine());
+  if (p === "/sites") { await sleep(300); return json(S.sites); }
+  if (p === "/machine/recommend") {
+    const only = u.searchParams.get("only"), seat = u.searchParams.get("seat");
+    const role = only === "yes" ? "both" : seat === "yes" ? "operator" : seat === "tv" && S.linux ? "display" : "server";
+    return json({ role, name: NAMES[role] });
+  }
+  if (p === "/machine/review") return json(review(req.postDataJSON()));
+  if (p === "/machine" && m === "PUT") {
+    const c = req.postDataJSON();
+    const r = review(c);
+    // As the Launcher answers: removing the server takes the person's word.
+    if (r.needsConfirm && !c.confirm) return json({ error: { code: "confirm", message: "this removes the Vesper server from this PC: " + r.warnings.join(" ") + ' Send it again with "confirm": true' } }, 409);
+    S.role = c.role; S.roleChosen = true;
+    setRun("applying", [...r.installed.filter((x) => x.sizeBytes).map((x, i) => progress(x.key, i ? "waiting" : "downloading", i ? 0 : 12)), ...r.removed.map((x) => ({ ...progress(x.key, "waiting", 0), action: "remove" }))]);
+    return json(machine());
+  }
+  if (p === "/machine/run/retry" || p === "/machine/run/cancel") return json(S.run);
+  if (p === "/setup/join" && m === "POST") {
+    const b = req.postDataJSON();
+    if (!b.onTv) S.join = b.code ? JOINED : { state: "waiting", server: SITE.url, serverName: SITE.site, expiresInSeconds: 540, checkCode: "305718" };
+    return json(overview().setup);
+  }
+  if (p === "/setup/join" && m === "DELETE") { S.join = { state: "notJoined" }; return json(overview().setup); }
+  if (p === "/setup" && m === "PUT") { const b = req.postDataJSON(); if ("machineName" in b) S.name = b.machineName; return json(overview().setup); }
+  if (p === "/setup") return json(overview().setup);
+  if (p === "/settings" && m === "PUT") { Object.assign(S.settings, req.postDataJSON()); return json(S.settings); }
+  if (p === "/settings") return json(S.settings);
+  if (p === "/check") {
+    if (S.lastCheck?.n) return json({ error: { code: "tooSoon", message: "Checked less than a minute ago: try again in 52 seconds." }, last: S.lastCheck }, 429);
+    S.lastCheck = { at: "2026-11-29T10:42:00Z", source: "site", found: S.available, n: 1 };
+    return json(S.lastCheck);
+  }
+  if (p === "/pairing-code") return json({ code: "482913", expiresInSeconds: 597 });
+  if (p === "/site-join-code" && m === "POST") {
+    if (S.siteCodeRefused) return json({ error: { code: "conflict", message: "the server on this PC gave no site join code (401): this request needs a key" } }, 409);
+    return json({ id: 4, code: "716 254", expiresAt: "2026-11-29T10:10:00Z", expiresInSeconds: 600, triesLeft: 5, issuer: "server machine" }, 201);
+  }
+  if (p === "/diagnostics") return json(doctor);
+  if (p === "/catalogue") return json({ products: [] });
+  if (/\/logs$/.test(p)) return route.fulfill({ contentType: "text/plain", body: ["Oriel 0.2.0 starting", "connected to 192.0.2.10:5555", "playlist opened"].map((l, i) => `2026-11-29T09:0${i}:00Z  INFO ${l}`).join("\n") });
+  if (/\/start$|\/stop$/.test(p)) return route.fulfill({ status: 204 });
+  return json({ error: { code: "notFound", message: "no such route" } }, 404);
 }
 
+// ---------- taking them ----------
 const browser = await chromium.launch({ executablePath: CHROMIUM });
-const page = await browser.newPage({ viewport: { width: 440, height: 640 } });
-page.on("console", (m) => m.type() === "error" && console.error("console:", m.text()));
+const ctx = await browser.newContext({ viewport: { width: 760, height: 560 } });
+await ctx.route(BASE + "/**", api);
+const page = await ctx.newPage();
+page.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && console.error("console:", m.text()));
 page.on("pageerror", (e) => console.error("page error:", e.message));
-const shot = async (name) => {
-  await sleep(300);
-  await page.screenshot({ path: join(OUT, `launcher-${name}.png`) });
-  console.log(join(OUT, `launcher-${name}.png`));
+const shot = async (name, p = page) => {
+  await sleep(350);
+  const file = join(OUT, `launcher-${name}.png`);
+  await p.screenshot({ path: file });
+  console.log(file);
 };
-try {
-  await page.goto(base);
+const click = (sel) => page.click(sel);
+const next = () => click(".wz-foot .btn.pri");
+const tick = () => sleep(2300); // the page asks the API every two seconds
+// The setup from the start, with `prep` setting the stand-in up first.
+const open = async (opts, prep) => {
+  fresh(opts);
+  prep?.();
+  await page.goto(BASE + "/");
   await page.waitForSelector(".role");
-  await shot("1-wizard-roles");
-  // (A machine with the server shows "Presentation server" chosen already.)
-  if (!(await page.isChecked('[data-role="presentation"]'))) await page.click('[data-role="presentation"]');
-  await shot("1-wizard-roles-chosen");
-  await page.click('[data-act="roles-next"]');
-  await page.waitForSelector("#server");
-  await sleep(2000); // the network search
-  await page.fill("#server", `127.0.0.1:${sitePort}`);
-  await shot("2-wizard-join");
-  await page.click('[data-act="join"]');
-  await page.waitForSelector(".spinner");
-  await shot("3-wizard-waiting");
-  approved = true;
-  await page.waitForSelector(".big-ok", { timeout: 10000 });
-  await shot("4-wizard-joined");
-  await page.click('[data-act="finish"]');
-  await page.waitForSelector(".product");
-  await sleep(2500); // a report, with the channel's newer version
-  await shot("5-products");
-  await page.click('[data-product="vesper"] [data-act="logs"]');
-  await page.waitForSelector("#logtext");
-  await shot("6-logs");
-  await page.click('[data-act="logs-close"]');
-  await page.waitForSelector(".product");
-  // "Set up this machine" again, at the smallest window size.
-  await page.click('[data-act="wizard"]');
+  await sleep(600);
+};
+
+try {
+  // ---- The setup, Windows, one site on the network ----
+  await open();
+  await shot("01-setup-role");
+  await click('[data-act="help"]');
+  await click('[data-q="q1"][data-v="no"]');
+  await click('[data-q="q2"][data-v="rack"]');
+  await shot("02-setup-two-questions");
+  // A server joining the site found: the site & library step; then a new site.
+  await click('[data-role="both"]');
+  await next();
+  await page.waitForSelector('[data-act="sitemode"]');
+  await shot("03-setup-site-library-join");
+  await click('[data-act="sitemode"][data-v="new"]');
+  await page.fill("#siteName", "Example Church");
+  await page.fill("#pcName", "Booth Server");
+  await shot("03-setup-site-library-new");
+  // A new site, installed: Done, with the code for the next PC.
+  await next();
+  await page.waitForSelector(".item input");
+  await sleep(300);
+  await next();
+  await sleep(800);
+  S.installed = { oriel: true, server: true, codex: true };
+  setRun("done", [progress("oriel", "done", 100), progress("server", "done", 100)]);
+  await tick();
+  await shot("18-install-done-new-site");
+  await next();
   await page.waitForSelector(".big-ok");
-  await page.setViewportSize({ width: 380, height: 520 });
-  await shot("7-wizard-small");
-  await page.setViewportSize({ width: 440, height: 640 });
-  await page.click('[data-act="finish"]');
-  await page.waitForSelector(".product");
-  // Diagnostics: IDN's checks explained, the machine's status, Copy report.
-  await page.click('[data-act="diagnostics"]');
-  await page.waitForSelector(".headline", { timeout: 15000 });
-  await shot("8-diagnostics");
-  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-  await shot("8-diagnostics-bottom");
-  await page.click('[data-act="diag-close"]');
-  await page.waitForSelector(".product");
-  // A display box: Vesper Mosaic Display installed from the site's channel and started; the
-  // site's first code is refused (the step says why), the next run joins.
-  const roles = () => fetch(base + "launcher/v1/setup", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roles: ["display"] }) });
-  await roles();
-  await page.waitForSelector(".rolesteps .failed", { timeout: 20000 });
-  await shot("9-roles-display-join-failed");
-  await roles();
-  await page.waitForSelector(".chip.busy", { timeout: 10000 });
-  await shot("9-roles-display-joining");
-  await page.waitForFunction(() => document.body.innerText.includes("Set up as: Display box"), null, { timeout: 20000 });
-  await shot("9-roles-display-done");
-  // Add app: what this display box can run and doesn't have, from GitHub and the site's server.
-  await page.click('[data-act="add-open"]');
-  await page.waitForSelector('[data-act="add-install"]', { timeout: 10000 });
-  await shot("10-add-app");
+  await sleep(500);
+  await shot("19-done-new-site-next-pc");
+  // The next PC is another server: a site join code, asked for (collapsed until then).
+  await click('[data-act="next-server"]');
+  await page.waitForSelector("#next-server .midcode");
+  await shot("19b-done-next-pc-server-code");
+  S.siteCodeRefused = true;
+  await page.evaluate("loadNextServer()"); // as when its code ran out and "New code" is pressed
+  await page.waitForSelector('#next-server [data-act="next-server-new"]');
+  await shot("19c-done-next-pc-server-refused");
+  S.siteCodeRefused = false;
+
+  // ---- An operator station: install, then join ----
+  await open();
+  await click('[data-role="operator"]');
+  await next();
+  await page.waitForSelector(".item input");
+  await sleep(300);
+  await shot("04-install-ready");
+  await click('[data-act="other"]');
+  await click('[data-act="source"][data-v="file"]');
+  await shot("04-install-another-way-file");
+  await click('[data-act="source"][data-v="auto"]');
+  await click('[data-act="other"]');
+  await next();
+  setRun("applying", [progress("oriel", "downloading", 43, { received: 190 * MB, total: 310 * MB })]);
+  await tick();
+  await shot("05-install-running");
+  setRun("failed", [progress("oriel", "failed", 43, { message: "The download stopped at 62%. Check the cable or Wi-Fi, then try again. It carries on from 62%, not from the start.", details: "connection reset · received 192 of 310 MB", attempt: 1 })]);
+  await tick();
+  await click('[data-act="details"]');
+  await shot("06-install-failed");
+  S.installed.oriel = true;
+  setRun("done", [progress("oriel", "done", 100)]);
+  await tick();
+  await shot("07-install-done");
+  await next();
+  await page.waitForSelector('[data-act="way"]');
+  await shot("08-join-found");
+  await click('[data-act="way"][data-v="code"]');
+  await page.fill("#code", "482 913");
+  await shot("09-join-code");
+  await click('[data-act="way"][data-v="ask"]');
+  await page.fill("#pcName", "Booth PC");
+  await next();
+  await tick();
+  await shot("10-join-waiting");
+  S.join = JOINED;
+  await tick();
+  await shot("11-done-operator");
+
+  // ---- Joining: several sites, none found, a typed name ----
+  for (const [name, list] of [["12-join-several", [SITE, SITE2]], ["13-join-none", []]]) {
+    await open({}, () => { S.installed.oriel = true; S.sites = list; });
+    await click('[data-role="operator"]');
+    await next();
+    await page.waitForSelector(".item input");
+    await sleep(400);
+    await next(); // nothing new to install: "Skip for now"
+    await page.waitForSelector('[data-act="way"]');
+    await shot(name);
+  }
+  await page.fill("#typed", "booth-server");
+  await shot("14-join-typed");
+
+  // ---- A display box on Linux: finish on the TV, done ----
+  await open({ linux: true });
+  await click('[data-role="display"]');
+  await next();
+  await page.waitForSelector(".item input");
+  await sleep(300);
+  await shot("15-install-ready-display-linux");
+  S.installed.display = true;
+  await next();
+  setRun("done", [progress("display", "done", 100)]);
+  await tick();
+  await next();
+  await page.waitForSelector('[data-act="way"]');
+  await click('[data-act="way"][data-v="tv"]');
+  await shot("16-join-finish-on-tv");
+  await next();
+  await page.waitForSelector(".big-ok");
+  await shot("17-done-display");
+
+  // ---- The window: a PC doing both jobs, Oriel with an update ----
+  fresh();
+  Object.assign(S, { role: "both", roleChosen: true, firstRun: false, installed: { oriel: true, server: true, codex: true }, site: { mode: "new", name: "Example Church" }, library: "here",
+    join: JOINED, available: { "vesper-oriel": "0.2.1" }, channel: { server: SITE.url, lastReport: "2026-11-29T10:00:00Z", problem: null } });
+  setRun("done", []);
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.goto(BASE + "/");
+  await page.waitForSelector(".prod");
+  await sleep(400);
+  await shot("20-window-products");
+  await click('[data-product="vesper-oriel"] [data-act="update-ask"]');
+  await shot("21-window-update-ask");
+  S.product["vesper-oriel"] = { state: "failed", restarts: 3 };
+  S.available = {};
+  await click('[data-act="manage-open"]');
+  await tick();
+  await shot("22-window-crashed-manage");
+  S.product = {};
+  S.channel = { ...S.channel, problem: "can't reach 192.0.2.10:5555: connection refused" };
+  await click('[data-act="manage-open"]');
+  await tick();
+  await shot("23-window-server-unreachable");
+  S.channel = { ...S.channel, problem: null };
+  S.join = { state: "waiting", server: SITE.url, serverName: SITE.site, expiresInSeconds: 540, checkCode: "305718" };
+  await tick();
+  await shot("23b-window-waiting-code");
+  // The alert stays in view while the products scroll under it.
+  await page.evaluate(() => { const p = document.getElementById("panel"); p.scrollTop = p.scrollHeight; });
+  await sleep(200);
+  await shot("23c-window-waiting-scrolled");
+  S.join = JOINED;
+  await click('[data-act="tab"][data-v="diag"]');
+  await page.waitForSelector(".check");
+  await shot("24-window-diagnostics");
+  await click('[data-act="tab"][data-v="logs"]');
+  await page.waitForSelector("#logtext");
+  await sleep(300);
+  await shot("25-window-logs");
+  await click('[data-act="tab"][data-v="pc"]');
+  await sleep(300);
+  await shot("26-window-this-pc");
+  await page.fill("#pcNameEdit", "Booth PC");
+  await page.selectOption('select[data-k="updates"]', "nightly");
+  await click('[data-act="check-now"]');
+  await tick();
+  await shot("26b-window-this-pc-edited-checked");
+  await click('[data-act="pc-name-save"]');
+  await tick();
+  await shot("26c-window-this-pc-saved");
+  await click('[data-act="leave-ask"]');
+  await shot("27-window-leave-dialog");
+  await page.keyboard.press("Escape");
+
+  // ---- Change what this PC does: Both → Operator station removes the server ----
+  await page.setViewportSize({ width: 760, height: 560 });
+  await click('[data-act="setup"]');
+  await page.waitForSelector(".role");
+  await sleep(400);
+  await click('[data-role="operator"]');
+  await next();
+  await page.waitForSelector(".review-row");
+  await sleep(400);
+  await shot("28-change-review");
+  await click('[data-act="warn-ok"]');
+  await next();
+  await sleep(300);
+  setRun("applying", [{ ...progress("server", "removing", 50), action: "remove" }]);
+  await tick();
+  await shot("29-change-running");
+
+  // ---- The smallest window (380×480) ----
+  setRun("done", []);
+  Object.assign(S.installed, { server: false, codex: false });
+  await click('[data-act="setup-close"]');
+  await page.setViewportSize({ width: 380, height: 480 });
+  await tick();
+  await shot("30-window-small");
+  await open();
+  await page.setViewportSize({ width: 380, height: 480 });
+  await shot("31-setup-role-small");
+
+  // ---- A PC an earlier Launcher set up (role not chosen here), its own server on the network ----
+  fresh();
+  Object.assign(S, { role: "both", roleChosen: false, firstRun: false, installed: { oriel: true, server: true, codex: true }, site: { mode: "new" },
+    join: JOINED, sites: [{ ...SITE, here: true }], channel: { server: SITE.url, lastReport: "2026-11-29T10:00:00Z", problem: null } });
+  setRun("done", []);
+  await page.setViewportSize({ width: 760, height: 560 });
+  await page.goto(BASE + "/");
+  await page.waitForSelector(".prod");
+  await click('[data-act="tab"][data-v="pc"]');
+  await sleep(300);
+  await click('[data-act="setup"]');
+  await page.waitForSelector(".role");
+  await sleep(600);
+  await shot("32-legacy-change-role");
+  await click('[data-role="server"]');
+  await next();
+  await page.waitForSelector('[data-act="sitemode"]');
+  await sleep(300);
+  await shot("33-legacy-change-site");
+  await next();
+  await page.waitForSelector(".review-row");
+  await sleep(400);
+  await shot("34-legacy-change-review");
+  // Add or remove products › Remove the server: the review, with its warning to confirm.
+  await click('[data-act="setup-close"]');
+  await click('[data-act="tab"][data-v="products"]');
+  await click('[data-act="manage-open"]');
+  await page.waitForSelector('[data-act="manage"][data-key="server"]');
+  await click('[data-act="manage"][data-key="server"]');
+  await page.waitForSelector(".review-row");
+  await sleep(400);
+  await click('[data-act="warn-ok"]');
+  await shot("35-legacy-remove-server-review");
+  await next();
+  await sleep(300);
+  setRun("applying", [{ ...progress("server", "removing", 50), action: "remove" }]);
+  await tick();
+  await shot("36-legacy-remove-server-running");
+
+  // ---- A first setup on a PC that has the server: Operator station removes it, confirmed ----
+  await open({}, () => { S.installed = { server: true, codex: true }; });
+  await click('[data-role="operator"]');
+  await next();
+  await page.waitForSelector(".item input");
+  await sleep(400);
+  await shot("37-install-confirm-remove-server");
+  await click('[data-act="warn-ok"]');
+  await next();
+  await tick();
+  await shot("38-install-removing-server");
+
+  // ---- The tray's flyout, at its size: all good, working, attention, not answering ----
+  const tray = await ctx.newPage();
+  await tray.setViewportSize({ width: 330, height: 420 });
+  const flyout = async (name) => {
+    await tray.goto(BASE + "/tray");
+    await tray.waitForSelector(".item");
+    await sleep(400);
+    const h = await tray.evaluate(() => Math.ceil(document.getElementById("fly").getBoundingClientRect().height));
+    await tray.setViewportSize({ width: 330, height: h });
+    await shot(name, tray);
+  };
+  // As it is now (no reload: what a click left on it).
+  const flyout_now = async (name) => {
+    const h = await tray.evaluate(() => Math.ceil(document.getElementById("fly").getBoundingClientRect().height));
+    await tray.setViewportSize({ width: 330, height: h });
+    await shot(name, tray);
+  };
+  fresh();
+  Object.assign(S, { role: "operator", firstRun: false, installed: { oriel: true }, join: JOINED, channel: { server: SITE.url, lastReport: "2026-11-29T06:00:00Z", problem: null } });
+  await flyout("40-tray-ok");
+  S.available = { "vesper-oriel": "0.2.1" };
+  await tray.click('[data-do="check"]');
+  await sleep(500);
+  await flyout_now("44-tray-checked");
+  await tray.click('[data-do="check"]');
+  await sleep(500);
+  await flyout_now("45-tray-checked-too-soon");
+  S.available = {}; S.lastCheck = null;
+  setRun("applying", [progress("oriel", "installing", 60)]);
+  await flyout("41-tray-working");
+  setRun("done", []);
+  S.product["vesper-oriel"] = { state: "failed", restarts: 3 };
+  await flyout("42-tray-attention");
+  S.dead = true;
+  await flyout("43-tray-not-answering");
 } finally {
   await browser.close();
-  launcher.kill();
-  site.close();
-  product.close();
-  gh.close();
-  box.close();
 }

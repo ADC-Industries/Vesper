@@ -1,16 +1,25 @@
 // Shots of Site ▸ Displays (Vesper Mosaic; see scripts/shots.mjs for `ctx`) on the stub's
-// synthetic site (test/stub/routes/mosaic.mjs): the grid of display screens with a conflict (a
-// Vesper box whose Node also runs the display service), a screen picked (its feed, Identify, Test
-// pattern, settings), a feed changed to a channel, the channels with a new one, this server's own
+// synthetic site (test/stub/routes/mosaic.mjs): the grid of display screens, a screen picked
+// (its feed, Identify, Test pattern, settings), a feed changed to a channel, the channels with a new one, this server's own
 // displays (read-only, Configure Screens), and Site ▸ Devices with the boxes' Mosaic status.
 // Video walls (round M2): the "Stage wall" card (its picture cut by the tiles, in step), the wall
 // designer with two screens dragged into a new wall's cells, the new wall made, and a wall being
 // identified (each tile's row and column), a wall's Delete asking first, and a wall whose
 // display box left the site, its cells kept "(not listed now)". Batch 15 (M3): a box's address
-// (from the site) and its display service, "Other machines of the site" with "Use as a display
-// box", the channels' routers, and the site logo card. This server's IDN Node above the channels
-// (hosted in Vesper; none, with hosting off). D3: a Vesper Mosaic Display box's panel (its
-// program and version, a display mode per screen; R10: a note, the box says it is another machine).
+// (from the site), "Other machines of the site" (made display boxes by their Launcher's role),
+// the channels' routers, and the site logo card. This server's IDN Node above the channels
+// (hosted in Vesper; none, with hosting off). D3: a box's panel (its program and version, a
+// display mode per screen; R10: a note, the box says it is another machine).
+// D8: that box's diagnostics in its panel (the box's section, problems first with their fixes,
+// then IDN's network checks on the box once they are done).
+// D6: a box's own Identify / Test pattern buttons, and a screen on its fallback (the logo).
+// D9: the screen's fallback slideshow (the signage its feed shows, as stills on the box),
+// switched off and on again.
+// O1: the "offline" mark over the slideshow's stills, switched off and on again.
+// D10: display power (a screen off by hand, HDMI-CEC present, the boxes' schedules and the
+// schedule editor).
+// S1: a Vesper box's screen's Sound row: off, then on with a card of the box's (HDMI 7 of two
+// HDMI outputs of one name), a volume under 0 dB and saved.
 import { screensStub } from "../../test/stub/routes/screens.mjs";
 
 const ctl = (url, body) => fetch(`${url}/api/v1/__stub/mosaic`, { method: "POST", body: JSON.stringify(body) });
@@ -153,44 +162,137 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await page.getByTestId("site-tab-displays").click();
       await page.getByTestId("mosaic-grid").waitFor({ timeout: 5000 });
     });
-    await step("site displays: a box's address and display service (M3)", async () => {
+    await step("site displays: a box's address (M3)", async () => {
       await page.getByTestId("mosaic-grid").scrollIntoViewIfNeeded();
       // The screen picked earlier may still be selected: a click would close it.
-      const svc = page.getByTestId("mosaic-box-service");
-      if (!(await svc.isVisible())) await page.getByTestId("mosaic-tile").nth(2).click();
-      await svc.waitFor({ timeout: 5000 });
+      const addr = page.getByTestId("mosaic-box-address");
+      if (!(await addr.isVisible())) await page.getByTestId("mosaic-tile").nth(2).click();
+      await addr.waitFor({ timeout: 5000 });
       await page.getByTestId("mosaic-address-from").getByText("where the site sees its IDN Node").waitFor({ timeout: 3000 });
-      await svc.scrollIntoViewIfNeeded();
+      await addr.scrollIntoViewIfNeeded();
       await settle(300);
-      await shot("site-displays-box-service");
+      await shot("site-displays-box-address");
     });
-    await step("site displays: a Vesper Mosaic Display box (D3)", async () => {
-      // Its program and version, a display mode picked from its display's modes, no display
-      // service switch.
-      const foyer = page.getByTestId("mosaic-tile").filter({ hasText: "Foyer Display" });
+    await step("site displays: an older box with a note (D3)", async () => {
+      // Its program and version, a display mode picked from its display's modes.
+      const foyer = page.getByTestId("mosaic-tile").filter({ hasText: "Example Monitor" });
       await foyer.scrollIntoViewIfNeeded();
       await foyer.click();
       const mode = page.getByTestId("mosaic-screen-mode");
       await mode.waitFor({ timeout: 5000 });
       await page.getByTestId("mosaic-box-product").getByText("Vesper Mosaic Display 0.1.0").waitFor({ timeout: 3000 });
       await page.getByTestId("mosaic-box-note").getByText("the box says it is machine").waitFor({ timeout: 3000 });
-      if (await page.getByTestId("mosaic-box-service").count()) throw new Error("a Vesper box has no display service switch");
       await mode.getByRole("combobox").selectOption({ label: "1280×720 · 60 Hz" });
       await mode.getByText("Shows 1280×720 now").waitFor({ timeout: 5000 });
       await page.getByTestId("mosaic-detail").scrollIntoViewIfNeeded();
       await settle(400);
       await shot("site-displays-vesper-box");
     });
+    await step("site displays: a screen's sound on a Vesper box (S1)", async () => {
+      const row = page.getByTestId("mosaic-screen-sound");
+      await row.getByText("Off: the feed plays without sound here.").waitFor({ timeout: 5000 });
+      await row.getByRole("switch").first().click();
+      const dev = page.getByTestId("mosaic-sound-device");
+      await dev.locator("option", { hasText: "Example HDMI (device 7)" }).waitFor({ state: "attached", timeout: 5000 });
+      const labels = await dev.locator("option").allTextContents();
+      if (labels[0] !== "The box's default (Example HDMI (device 3))") throw new Error(`the default first: ${labels}`);
+      await dev.selectOption({ label: "Example HDMI (device 7) · 8 ch" });
+      await row.locator('input[type="range"]').fill("-6");
+      await page.getByTestId("mosaic-sound-volume").getByText("−6 dB").waitFor({ timeout: 3000 });
+      await page.getByTestId("mosaic-detail").getByRole("button", { name: "Save settings" }).click();
+      await settle(400);
+      const st = await (await fetch(`${stub.url}/api/v1/mosaic`)).json();
+      const saved = st.boxes.find((b) => b.machine === "fp-foyer").screens[0].settings.sound;
+      if (saved?.device !== "hw:CARD=HDMI,DEV=7" || saved.volumeDb !== -6 || saved.mute) throw new Error(`saved: ${JSON.stringify(saved)}`);
+      await row.scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-displays-screen-sound");
+    });
+    await step("site displays: a screen's fallback slideshow (D9)", async () => {
+      const row = page.getByTestId("mosaic-screen-slideshow");
+      await row.getByText("Lobby: 4 stills, 3.4 MB on the box").waitFor({ timeout: 5000 });
+      await row.scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-displays-slideshow");
+      await row.getByRole("switch").click();
+      await row.getByText("Off").waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-displays-slideshow-off");
+      await row.getByRole("switch").click();
+      await row.getByText("Lobby: 4 stills").waitFor({ timeout: 5000 });
+    });
+    await step("site displays: the offline mark over the slideshow's stills (O1)", async () => {
+      const row = page.getByTestId("mosaic-screen-offline-mark");
+      await row.getByText("in the corner while the stills play").waitFor({ timeout: 5000 });
+      await row.getByRole("switch").click();
+      await row.getByText("The stills play without a mark").waitFor({ timeout: 5000 });
+      await row.scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-displays-offline-mark-off");
+      await row.getByRole("switch").click();
+      await row.getByText("in the corner while the stills play").waitFor({ timeout: 5000 });
+    });
+    await step("site displays: a box's test pattern and a screen on its fallback (D6)", async () => {
+      // The Foyer box's second screen lost its source: the logo after the hold ("Fallback").
+      await page.getByTestId("mosaic-tile").filter({ hasText: "Side Monitor" }).getByText("Fallback").waitFor({ timeout: 5000 });
+      await page.getByTestId("mosaic-box-test-pattern").click();
+      await page.getByTestId("mosaic-box-test-pattern").getByText("Box test patterns off").waitFor({ timeout: 5000 });
+      await page.getByTestId("mosaic-detail").scrollIntoViewIfNeeded();
+      await settle(400);
+      await shot("site-displays-box-test-pattern");
+      await page.getByTestId("mosaic-box-test-pattern").click();
+      await page.getByTestId("mosaic-box-test-pattern").getByText("Test pattern on box").waitFor({ timeout: 5000 });
+    });
+    await step("site displays: a Vesper box's diagnostics (D8)", async () => {
+      const d = page.getByTestId("mosaic-box-diagnostics");
+      await d.waitFor({ timeout: 5000 });
+      await d.getByText("2 things are worth checking.").first().waitFor({ timeout: 5000 });
+      await d.getByText("14 other devices announce themselves").waitFor({ timeout: 10000 });
+      const first = await d.locator("[data-check]").first().getAttribute("data-check");
+      if (first !== "box.contact") throw new Error(`problems first: ${first}`);
+      await d.scrollIntoViewIfNeeded();
+      await settle(400);
+      await shot("site-displays-box-diagnostics");
+      await d.locator("section").first().scrollIntoViewIfNeeded();
+      await settle(200);
+      await shot("site-displays-box-diagnostics-top");
+    });
+    await step("site displays: display power (D10)", async () => {
+      // The Foyer screen's power: off by hand (standby), HDMI-CEC present; the box's schedule.
+      const pw = page.getByTestId("mosaic-power");
+      await pw.waitFor({ timeout: 5000 });
+      await pw.getByRole("button", { name: "Screen off" }).click();
+      await pw.getByText("Standby").waitFor({ timeout: 5000 });
+      await page.getByTestId("mosaic-tile").filter({ hasText: "Foyer Display" }).getByTestId("mosaic-tile-power").waitFor({ timeout: 5000 });
+      await pw.scrollIntoViewIfNeeded();
+      await settle(400);
+      await shot("site-displays-power");
+      const boxes = page.getByTestId("mosaic-power-boxes");
+      await boxes.getByText("Mon–Sat 07:30 on").waitFor({ timeout: 5000 });
+      await page.getByTestId("mosaic-power-edit").click();
+      const ed = page.getByTestId("mosaic-power-editor");
+      await ed.waitFor({ timeout: 5000 });
+      await ed.getByRole("button", { name: "Add a change" }).click();
+      await ed.getByLabel("Change 5's time").fill("25:00");
+      await ed.getByText("Row 5: a time as HH:MM").waitFor({ timeout: 3000 });
+      await boxes.scrollIntoViewIfNeeded();
+      await settle(400);
+      await shot("site-displays-power-schedule");
+      await ed.getByLabel("Change 5's time").fill("18:00");
+      await ed.getByTestId("mosaic-power-apply").click();
+      await boxes.getByText("every day 18:00 on").waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-displays-power-applied");
+    });
     await step("site displays: other machines and the site logo (M3)", async () => {
       const machines = page.getByTestId("mosaic-machines");
       await machines.scrollIntoViewIfNeeded();
       await settle(300);
       await shot("site-displays-machines");
-      await machines.getByRole("button", { name: "Use as a display box (headless)" }).click();
-      await page.getByTestId("mosaic-waiting").getByText("Hall Mini PC").waitFor({ timeout: 5000 });
+      if (await machines.getByRole("button").count()) throw new Error("other machines become display boxes through their Launcher");
       const logo = page.getByTestId("mosaic-logo");
       await logo.scrollIntoViewIfNeeded();
-      await logo.getByText("on 1 of 5 display boxes (1 sending, 1 can't keep one yet)").waitFor({ timeout: 5000 });
+      await logo.getByText("on 2 of 4 display boxes (1 can't keep one yet)").waitFor({ timeout: 5000 });
       await settle(400);
       await shot("site-displays-logo");
     });

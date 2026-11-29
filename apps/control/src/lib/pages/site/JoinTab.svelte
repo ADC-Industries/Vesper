@@ -98,6 +98,13 @@
       <span class="st-strong">{p.client}</span>
       <span class="st-meta">{p.launcher ? "Vesper Launcher: reports and updates for this machine only" : "Oriel"} · asked at {p.via}{p.relayed ? " (relayed)" : ""}{p.address ? ` · ${p.address}` : ""} · {ago(p.askedAt)}</span>
     </div>
+    {#if p.checkCode}
+      <div class="code">
+        <span class="lbl">CHECK CODE</span>
+        <span class="digits" aria-label={`Check code ${p.checkCode.split("").join(" ")}`}>{spacedCode(p.checkCode)}</span>
+        <span class="st-meta">Approve only if that PC shows the same code</span>
+      </div>
+    {/if}
     {#if denying === p.id}
       <label class="name">Reason<input type="text" bind:value={reason} placeholder="Told to that computer (optional)" onkeydown={(e) => e.key === "Enter" && denyPairing(p)} /></label>
       <Button size="sm" onclick={() => (denying = null)}>Cancel</Button>

@@ -19,6 +19,8 @@
 //! - [`updates`]: the site's update channel and the Vesper Launchers' reports (G10).
 //! - [`media_prep`]: media preparation (house-format conversion, loudness, poster, trim).
 //! - [`reports`]: reports (CCLI song usage).
+//! - [`diag`]: Vesper's own diagnostics ([`DiagReport`]: sections of checks), shown next to
+//!   IDN's network checks.
 //! - [`idn_doctor`]: IDN's network checks as Vesper shows them (feature `idn-doctor`: from IDN's
 //!   doctor report).
 //! - [`discover`] (feature `discover`): find servers on the LAN over mDNS.
@@ -43,6 +45,7 @@ pub mod backup;
 pub mod bindings;
 pub mod codex;
 pub mod command;
+pub mod diag;
 #[cfg(feature = "discover")]
 pub mod discover;
 pub mod edit;
@@ -72,6 +75,7 @@ pub mod updates;
 pub use backup::*;
 pub use codex::*;
 pub use command::*;
+pub use diag::{DiagCheck, DiagMark, DiagReport, DiagSection};
 pub use edit::*;
 pub use export::*;
 pub use idn_doctor::{
@@ -146,4 +150,6 @@ pub mod txt {
     pub const VERSION: &str = "version";
     /// Protocol major version.
     pub const PROTOCOL: &str = "proto";
+    /// The name of the site the server runs (only while it runs its own site).
+    pub const SITE: &str = "site";
 }

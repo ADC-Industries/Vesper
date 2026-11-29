@@ -23,3 +23,16 @@ describe("SiteClient.saveSettings", () => {
     expect(calls.filter((c) => c.method === "PUT")[1]?.body).toEqual({ enabled: true, joinMode: "approval", access: "open" });
   });
 });
+
+describe("SiteClient.setName", () => {
+  it("puts the trimmed name", async () => {
+    const calls: Call[] = [];
+    const fakeFetch = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined, headers: {} });
+      return new Response(JSON.stringify({ name: "Grace Fellowship" }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const s = new SiteClient(new RestClient({ baseUrl: "http://show:5555", token: () => null, fetch: fakeFetch }));
+    expect(await s.setName("  Grace Fellowship ")).toEqual({ name: "Grace Fellowship" });
+    expect(calls).toEqual([{ url: "http://show:5555/api/v1/site/name", method: "PUT", body: { name: "Grace Fellowship" }, headers: {} }]);
+  });
+});

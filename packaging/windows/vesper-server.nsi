@@ -77,7 +77,8 @@ Page custom ScreensPage ScreensLeave
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "Vesper needs 64-bit Windows."
+    MessageBox MB_ICONSTOP "Vesper needs 64-bit Windows." /SD IDOK
+    SetErrorLevel 2
     Abort
   ${EndIf}
   SetRegView 64
@@ -200,7 +201,11 @@ Section "Vesper Server" SecMain
   ; finds files another user put there before (launcher-task.ps1 -Secure). vesper.json is
   ; written afresh (an administrator's file, not one already there).
   CreateDirectory "$APPDATA\Vesper Launcher\launcher.d"
-  nsExec::ExecToLog 'icacls.exe "$APPDATA\Vesper Launcher" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T /C /Q'
+  ; The rights on the folder alone, inherited by everything in it (reset to inherit them): with
+  ; /T on every file too, files were left with no rights at all, not even SYSTEM's (0.2.0).
+  nsExec::ExecToLog 'icacls.exe "$APPDATA\Vesper Launcher" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /C /Q'
+  Pop $0
+  nsExec::ExecToLog 'icacls.exe "$APPDATA\Vesper Launcher\*" /reset /T /C /Q'
   Pop $0
   Delete "$APPDATA\Vesper Launcher\launcher.d\vesper.json"
   SetOutPath "$APPDATA\Vesper Launcher\launcher.d"
@@ -256,7 +261,10 @@ Section "Vesper Server" SecMain
     !insertmacro PowerShell "-Install"
   ${EndIf}
   ${If} $0 != 0
-    MessageBox MB_ICONEXCLAMATION "The scheduled task could not be registered (code $0); a task registered before is kept as it was. See the details (for example a mistyped account name), or run vesper-task.ps1 -Install from an administrator PowerShell in $INSTDIR."
+    MessageBox MB_ICONEXCLAMATION "The scheduled task could not be registered (code $0); a task registered before is kept as it was. See the details (for example a mistyped account name), or run vesper-task.ps1 -Install from an administrator PowerShell in $INSTDIR." /SD IDOK
+    ; A silent install (the Launcher's) must not wait for a click nobody can give, and must say
+    ; it failed.
+    SetErrorLevel 2
   ${EndIf}
 SectionEnd
 

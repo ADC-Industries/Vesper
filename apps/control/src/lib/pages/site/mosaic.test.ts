@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { MosaicBox, MosaicChannel, MosaicScreen, MosaicState, MosaicWall } from "$protocol";
 import {
   boxProduct,
+  dbLabel,
+  hasSound,
+  newSound,
+  soundDeviceChoices,
   modeChoices,
   modeLabel,
   modeValue,
@@ -9,12 +13,10 @@ import {
   addressNote,
   boxLogoNote,
   logoNote,
-  serviceNote,
   updatesNote,
   boxSummary,
   cellChoices,
   cellKey,
-  conflicts,
   displaySources,
   displayTiles,
   draftOf,
@@ -37,6 +39,7 @@ import {
   wallLayout,
   wallProblem,
   wallStatus,
+  tileSyncs,
 } from "./mosaic";
 
 const settings = { fit: "fit", rotation: 0, overscan: 0, fallback: "logo", fallbackAfterSeconds: 5 } as const;
@@ -53,24 +56,19 @@ const box = (name: string, extra: Partial<MosaicBox> = {}): MosaicBox => ({
   machine: `fp-${name}`,
   name,
   health: "online",
-  service: "running",
-  added: false,
-  vesper: false,
   reachable: true,
   screens: [screen(1), screen(2)],
-  kind: "idnDisplayService",
   ...extra,
 });
 const main: MosaicChannel = { id: "c1", name: "Main", source: "BOOTH (Program)", screens: 1 };
 
 describe("Site ▸ Displays logic", () => {
-  const state: MosaicState = { managed: true, boxes: [box("Lobby"), box("Chapel", { vesper: true, screens: [], conflict: "two programs" })], channels: [main] };
+  const state: MosaicState = { managed: true, boxes: [box("Lobby"), box("Chapel", { screens: [], reachable: false })], channels: [main] };
 
-  it("lists every screen of the display boxes, never a Vesper machine's", () => {
+  it("lists every screen of the display boxes", () => {
     const t = displayTiles(state);
     expect(t.map((x) => x.key)).toEqual(["fp-Lobby/1", "fp-Lobby/2"]);
     expect(screenLabel(t[1]!)).toBe("Lobby · 2 HDMI-2");
-    expect(conflicts(state).map((b) => b.name)).toEqual(["Chapel"]);
     expect(displayTiles(null)).toEqual([]);
   });
 
@@ -100,7 +98,6 @@ describe("Site ▸ Displays logic", () => {
     const b = box("Lobby", { screens: [screen(1, { feed: { kind: "channel", channel: "c1" } }), screen(2)] });
     expect(boxSummary(b, [main])).toBe("2 screens · Channel Main, idle");
     expect(boxSummary(box("X", { reachable: false, problem: "offline in the site" }), [])).toBe("Displays: offline in the site");
-    expect(boxSummary(box("Y", { vesper: true }), [])).toMatch(/Conflict/);
   });
 });
 
@@ -263,24 +260,50 @@ describe("Site ▸ Displays: the wall designer", () => {
     expect(feedSource({ kind: "none" }, [main])).toBe("");
   });
 
+  it("says each tile's frame sync (D5)", () => {
+    const y = (extra = {}) => ({ group: "wall:Front", mode: "auto", delayMs: 51.6, late: 3, lateRecently: 0, ...extra });
+    const st: MosaicState = {
+      managed: true,
+      channels: [],
+      boxes: [
+        box("Left", { screens: [screen(1, { status: "showing", sync: y() })] }),
+        box("Right", { screens: [screen(1, { status: "showing", sync: y({ lateRecently: 2, late: 5 }) }), screen(2, { status: "lost" })] }),
+        box("Side", { screens: [screen(1, { status: "showing" }), screen(2, { status: "showing", sync: y({ group: "wall:Side" }) })] }),
+      ],
+    };
+    const cells = [
+      { row: 0, column: 1, machine: "fp-Right", screen: 1 },
+      { row: 0, column: 0, machine: "fp-Left", screen: 1 },
+      { row: 1, column: 0, machine: "fp-Right", screen: 2 },
+      { row: 1, column: 1, machine: "fp-Side", screen: 1 },
+      { row: 1, column: 2, machine: "fp-Side", screen: 2 },
+      { row: 0, column: 2, machine: "fp-Gone", screen: 4 },
+    ];
+    const rows = tileSyncs({ name: "Front", cells }, displayTiles(st));
+    expect(rows.map((r) => r.cell)).toEqual(["R1 C1", "R1 C2", "R1 C3", "R2 C1", "R2 C2", "R2 C3"]);
+    expect(rows[0]).toEqual({ cell: "R1 C1", screen: "Left · 1 HDMI-1", text: "auto · 52 ms · 3 late", ok: true });
+    expect(rows[1]).toMatchObject({ text: "auto · 52 ms · 5 late (2 lately)", ok: false });
+    expect(rows[2]).toMatchObject({ screen: "Screen 4 (not listed now)", text: "Not listed now", ok: false });
+    expect(rows[3]).toMatchObject({ text: "Feed lost · last picture", ok: false });
+    expect(rows[4]).toMatchObject({ text: "No frame sync", ok: false });
+    expect(rows[5]).toMatchObject({ text: "auto · 52 ms · 3 late · in wall:Side", ok: false });
+  });
+
   it("says where a box's address came from (M3-2)", () => {
     expect(addressNote(box("Lobby", { address: "192.0.2.40", addressFrom: "site" }))).toBe("Address where the site sees its IDN Node");
     expect(addressNote(box("Lobby", { address: "lobby.local", addressFrom: "admin" }))).toContain("overrides");
-    expect(addressNote(box("Lobby", { reachable: false }))).toBe("Lobby isn't answering · address not known yet (its IDN Node isn't online in the site)");
+    expect(addressNote(box("Lobby", { reachable: false }))).toBe("Lobby isn't answering · address not known yet");
   });
 
-  it("says how a box's display service runs and who has the logo (M3-4, M3-5)", () => {
-    expect(serviceNote(box("Lobby", { serviceMode: "headless" }))).toBe("Display service running · headless (as set here)");
-    expect(serviceNote(box("Lobby", { serviceMode: "desktop", serviceModeReported: true }))).toBe("Display service running · in the desktop session");
-    expect(serviceNote(box("Lobby", { service: "" }))).toBe("Display service not reported");
-    expect(updatesNote(box("Lobby", { updateManagedBy: "Vesper" }))).toBe("Updates managed by Vesper");
-    expect(updatesNote(box("Lobby"))).toBeNull();
-    const st: MosaicState = { managed: true, channels: [], boxes: [box("A", { logoState: "onBox" }), box("B", { logoState: "sending" }), box("C", { vesper: true })], logo: { hash: "h", width: 800, height: 400 } };
-    expect(logoNote(st)).toBe("800 × 400 · on 1 of 2 display boxes (1 sending)");
+  it("says who has the logo (M3-4)", () => {
+    expect(updatesNote({ updateManagedBy: "Vesper" })).toBe("Updates managed by Vesper");
+    expect(updatesNote({})).toBeNull();
+    const st: MosaicState = { managed: true, channels: [], boxes: [box("A", { logoState: "onBox" }), box("B", { logoState: "failed" })], logo: { hash: "h", width: 800, height: 400 } };
+    expect(logoNote(st)).toBe("800 × 400 · on 1 of 2 display boxes (1 failed)");
     expect(boxLogoNote({ logoState: "failed" })).toBe("Failed");
     // R9 X2-2: a box that can't keep a logo is a note, not a failure.
     expect(boxLogoNote({ logoState: "notKept" })).toBe("This box's version doesn't keep a logo yet");
-    expect(logoNote({ ...st, boxes: [...st.boxes, box("D", { logoState: "notKept" })] })).toBe("800 × 400 · on 1 of 3 display boxes (1 sending, 1 can't keep one yet)");
+    expect(logoNote({ ...st, boxes: [...st.boxes, box("D", { logoState: "notKept" })] })).toBe("800 × 400 · on 1 of 3 display boxes (1 failed, 1 can't keep one yet)");
     expect(logoNote({ ...st, logo: undefined })).toContain("No logo");
   });
 });
@@ -321,9 +344,8 @@ describe("Vesper Mosaic Display boxes (D3)", () => {
   const ntsc = { width: 1920, height: 1080, refreshMhz: 59940 };
 
   it("names the program a box runs", () => {
-    expect(boxProduct(box("Foyer", { kind: "vesperMosaicDisplay", version: "0.1.0" }))).toBe("Vesper Mosaic Display 0.1.0");
-    expect(boxProduct(box("Foyer", { kind: "vesperMosaicDisplay" }))).toBe("Vesper Mosaic Display");
-    expect(boxProduct(box("Lobby"))).toBe("IDN display service (to be migrated)");
+    expect(boxProduct(box("Foyer", { version: "0.1.0" }))).toBe("Vesper Mosaic Display 0.1.0");
+    expect(boxProduct(box("Foyer"))).toBe("Vesper Mosaic Display");
   });
 
   it("says where a Launcher-found box's address came from", () => {
@@ -341,5 +363,74 @@ describe("Vesper Mosaic Display boxes (D3)", () => {
     expect(modeValue(null)).toBe("");
     expect(parseMode("")).toBeNull();
     expect(parseMode("junk")).toBeNull();
+  });
+});
+
+describe("a screen's sound (S1)", () => {
+  it("is offered only on a box that says audio", () => {
+    expect(hasSound(box("A", { capabilities: ["audio", "media"] }))).toBe(true);
+    expect(hasSound(box("B", { capabilities: ["media"] }))).toBe(false);
+    expect(hasSound(box("C"))).toBe(false);
+  });
+
+  it("starts on the box's default at 0 dB, unmuted", () => {
+    expect(newSound()).toEqual({ device: "default", volumeDb: 0, mute: false });
+  });
+
+  it("says a volume in dB with its sign", () => {
+    expect(dbLabel(0)).toBe("0 dB");
+    expect(dbLabel(-0.01)).toBe("0 dB");
+    expect(dbLabel(-6.5)).toBe("−6.5 dB");
+    expect(dbLabel(3)).toBe("+3 dB");
+  });
+
+  it("lists the box's default, its cards, and a card set before that isn't listed now", () => {
+    const cards = [
+      { id: "hw:CARD=HDMI,DEV=3", name: "Example HDMI (device 3)", channels: 8, default: true },
+      { id: "hw:CARD=HDMI,DEV=7", name: "Example HDMI (device 7)" },
+    ];
+    expect(soundDeviceChoices(cards, "hw:CARD=HDMI,DEV=7")).toEqual([
+      { value: "default", label: "The box's default (Example HDMI (device 3))" },
+      { value: "hw:CARD=HDMI,DEV=3", label: "Example HDMI (device 3) · 8 ch" },
+      { value: "hw:CARD=HDMI,DEV=7", label: "Example HDMI (device 7)" },
+    ]);
+    expect(soundDeviceChoices([], "hw:CARD=Gone,DEV=0")).toEqual([
+      { value: "default", label: "The box's default" },
+      { value: "hw:CARD=Gone,DEV=0", label: "hw:CARD=Gone,DEV=0 (not listed now)" },
+    ]);
+    expect(soundDeviceChoices(null, "default")).toEqual([{ value: "default", label: "The box's default" }]);
+  });
+});
+
+import { slideshowNote } from "./mosaic";
+
+describe("slideshowNote (D9)", () => {
+  const base = { on: true, mark: true, channel: "Lobby", supported: true, images: 4, bytes: 3565158, pushedAt: 1795000000 };
+  it("says what is on the box and when it plays", () => {
+    expect(slideshowNote(base)).toEqual({ status: "ok", label: "Lobby: 4 stills, 3.4 MB on the box" });
+    expect(slideshowNote({ ...base, images: 1, bytes: 2048, playing: true })).toEqual({
+      status: "warn",
+      label: "Lobby: 1 still, 2 KB on the box · playing now (the feed is lost)",
+    });
+    expect(slideshowNote({ ...base, images: 0, bytes: 0, pushedAt: undefined }).label).toBe("Lobby: being put on the box");
+  });
+  it("says why there is none", () => {
+    expect(slideshowNote({ ...base, supported: false })).toEqual({ status: "off", label: "This box's version doesn't keep a slideshow yet" });
+    expect(slideshowNote({ ...base, on: false })).toEqual({ status: "off", label: "Off" });
+    expect(slideshowNote({ ...base, channel: undefined }).label).toContain("no signage channel");
+    expect(slideshowNote({ ...base, problem: "not put on the box: refused" })).toEqual({ status: "error", label: "not put on the box: refused" });
+  });
+});
+
+import { offlineMarkNote } from "./mosaic";
+
+describe("offlineMarkNote (O1)", () => {
+  it("says what the box shows over the stills", () => {
+    expect(offlineMarkNote({ on: true, mark: true, supported: true })).toBe("“Offline · showing saved slides” in the corner while the stills play");
+    expect(offlineMarkNote({ on: true, mark: false, supported: true })).toBe("The stills play without a mark");
+  });
+  it("goes with the slideshow", () => {
+    expect(offlineMarkNote({ on: false, mark: true, supported: true })).toBe("With the slideshow");
+    expect(offlineMarkNote({ on: true, mark: true, supported: false })).toBe("With the slideshow");
   });
 });

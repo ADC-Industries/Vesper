@@ -5,7 +5,7 @@ Everything is built on Linux (Ubuntu LTS, amd64); the Windows packages are cross
 
 | Package | Built by | Output (in `packaging/out/`) |
 |---|---|---|
-| Vesper server, Launcher and tray, Linux | `packaging/linux/build-deb.sh` | `vesper_<version>-2_amd64.deb`, `vesper-launcher_<version>-2_amd64.deb`, `vesper-launcher-tray_<version>-2_amd64.deb` |
+| Vesper server, Launcher (with its tray), Linux | `packaging/linux/build-deb.sh` | `vesper_<version>-2_amd64.deb`, `vesper-launcher_<version>-2_amd64.deb` |
 | Vesper server, Windows | `packaging/windows/build-server.sh` | `vesper-server-<version>-setup.exe` |
 | Vesper Launcher (with its tray), Windows | `packaging/windows/build-launcher.sh` | `vesper-launcher-<version>-setup.exe` |
 | Vesper Oriel, Linux | `packaging/oriel/build.sh linux` | `Vesper Oriel_<version>_amd64.deb`, `Vesper Oriel_<version>_amd64.AppImage` |
@@ -14,10 +14,9 @@ Everything is built on Linux (Ubuntu LTS, amd64); the Windows packages are cross
 **No IDN Node package** (0.2.0 and later; owner, 2026-11-28): the server hosts the machine's IDN
 Node in its own process (`docs/MOSAIC-DISPLAY-PLAN.md` §6a), so no installer or package of
 Vesper's installs an IDN Node. The `vesper-idn-node` package and the Launcher's bundled
-`idn-node\` folder of earlier releases are retired: machines that have them keep them (a display
-box's Node service runs from them) until the display box migration removes them, nothing
-updates or offers them any more, and old `vesper-idn-node` packages in a site's update channel
-are listed as "IDN Node (retired)".
+`idn-node\` folder of earlier releases are retired: nothing updates, offers or drives them any
+more (no display box was ever set up with them, so there is no migration), and old
+`vesper-idn-node` packages in a site's update channel are listed as "IDN Node (retired)".
 
 `packaging/out/` and `packaging/downloads/` are gitignored: never commit packages or downloads.
 The scripts honour `CARGO_TARGET_DIR`. They are heavy builds; on a machine shared with other
@@ -65,7 +64,31 @@ Launcher-only machines install alone:
 | `vesper-launcher` | `/usr/bin/vesper-launcher`, `/usr/lib/systemd/system/vesper-launcher.service` | the Launcher, enabled on install, started on every install and upgrade |
 | | `/etc/vesper/launcher.json` | its configuration (itself as a product, for its self-update); a conffile; more products in `/etc/vesper/launcher.d/*.json` |
 | | `/var/lib/vesper-launcher/` | its state: kept packages, its manifest, the site's Launcher key, `roles.json` |
-| `vesper-launcher-tray` | `/usr/bin/vesper-launcher-tray`, `/etc/xdg/autostart/vesper-launcher-tray.desktop` | the tray icon and window, started at every log-in (desktops) |
+| | `/usr/bin/vesper-launcher-tray`, `/usr/share/applications/vesper-launcher-tray.desktop` | the tray icon and window (desktops), from the menu |
+| | `/etc/xdg/autostart/vesper-launcher-tray.desktop` | the tray at every log-in in a desktop session (`--autostart`: the icon only; a conffile) |
+
+**One package for the Launcher and its tray** (after 0.2.0; owner, 2026-11-29): `vesper-launcher`
+carries the tray, as the Windows installer does. Its `Depends` are the Launcher's own libraries;
+the tray's GUI libraries (WebKitGTK 4.1, GTK, `libayatana-appindicator3-1`: what `dpkg-shlibdeps`
+finds for the tray beyond the Launcher's, one run over both binaries so a library both use gets
+the higher minimum version) are **`Recommends`**. A desktop installed with `apt install` gets
+them; a headless server or display box installed with `apt install --no-install-recommends` gets
+no desktop stack, and the tray simply isn't started there (XDG autostart runs only in a desktop
+session; nothing in the Launcher's service or the package's maintainer scripts runs the tray).
+The Launcher's own updates install its package with `--no-install-recommends` (apt would
+otherwise install a `Recommends` that is new in an upgrade): a desktop keeps the libraries its
+tray package brought (recommended, so `apt autoremove` keeps them), a headless machine doesn't
+get them. **Upgrading from 0.2.0's `vesper-launcher-tray` package:** `vesper-launcher` has
+`Replaces: vesper-launcher-tray` and `Provides: vesper-launcher-tray` and ships every file that
+package had (its doc folder too), so dpkg takes the files over and removes the old package
+itself ("disappeared"); no `Breaks`, which apt could only satisfy by removing the package, and
+the Launcher's apt never removes one (`--no-remove`, below). On a minimized Ubuntu (dpkg's
+`path-exclude` of `/usr/share/doc`) the tray's doc files can't be taken over, so the old package
+stays listed as installed, holding only those left-out files (harmless; `apt remove
+vesper-launcher-tray` drops it and nothing else). An unedited autostart entry becomes
+the new one; an edited one is kept (`confold`). `packaging/linux/smoke-test.sh` tests both
+upgrades (a desktop with the tray's package, a headless machine without it) the way the
+Launcher's self-update runs apt.
 
 **Dependencies.** `Depends` is what the binary links, found by `dpkg-shlibdeps` (`ldd` mapped to
 packages, with minimum versions): FFmpeg's runtime libraries (`libavcodec`, `libavformat`,
@@ -88,11 +111,17 @@ it). Hardening: a read-only system (`ProtectSystem=strict`; only `/var/lib/vespe
 `/var/cache/vesper`, `/run/idn-node` and a private `/tmp` are writable), no home folders, one
 capability (`CAP_NET_BIND_SERVICE`, for the hosted IDN Node's PTP ports 319/320), no new
 privileges, kernel tunables/modules/logs/clock protected, `DevicePolicy=closed` with only the GPU
-(`char-drm`) and the sound cards (`char-alsa`) allowed, address families limited to IP, netlink
+(`char-drm`), the sound cards (`char-alsa`) and the HDMI-CEC adapters (`char-cec`) allowed, address families limited to IP, netlink
 and Unix sockets. Left off on purpose: `MemoryDenyWriteExecute` (the GPU drivers' shader
 compilers generate code), `PrivateDevices` (it hides `/dev/dri` and `/dev/snd`),
 `RestrictRealtime` (audio threads) and any network restriction (it is a network server: API on
-5555/tcp, the site on 5959 and 29202, mDNS on 5353/udp, IDN's own ports).
+5555/tcp, the site on 5959 and 29202, mDNS on 5353/udp, IDN's own ports). The site's discovery
+server is always on IDN's standard port 5959/tcp (nothing in Vesper moves it: no option, setting
+or environment variable), so firewalls open that one port; machines join a site by its server's
+host alone. 0.2.0's `--site-discovery-port` is still accepted in `VESPER_ARGS`, so an upgraded
+server starts, but it is ignored with a warning in the log: remove it. A site that had been moved
+off 5959 with it is on 5959 after the upgrade, and the machines that joined it at the old port join
+it again by its host alone.
 
 **The machine's IDN Node** runs inside the server (`docs/MOSAIC-DISPLAY-PLAN.md` §6a): no separate
 IDN Node program is installed for it. Its state is in `/var/lib/vesper/idn-node` and it listens at
@@ -472,6 +501,8 @@ helper (a transient `systemd-run` unit that installs, restarts, checks the new v
 back to the kept one when it doesn't come up); after an upgrade by hand, `systemctl restart
 vesper-launcher`. The Launcher installs with `apt-get install -y -q --allow-downgrades --no-remove
 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold ./<package>.deb`
+(plus `--no-install-recommends` for its own package, or a run that has it: the tray's libraries,
+above)
 (`DEBIAN_FRONTEND=noninteractive`, `NEEDRESTART_SUSPEND=1`): the system packages it needs come
 along from the machine's repositories (apt's lists are refreshed once when one can't be found
 or fetched), a rollback may install an older version, apt never removes a package (it stops and
@@ -505,12 +536,9 @@ nothing installs them: the Launcher's package no longer ships `launcher.d/vesper
 (dpkg keeps the file on an upgraded machine as an obsolete conffile, so its Launcher still knows
 the installed package), the Windows installer leaves an existing `idn-node\` folder and its
 firewall rules as they are on upgrade (the uninstaller removes both), and Site ▸ Updates no
-longer brings in or offers the package. On a box that has it, the Launcher still drives the
-Node for the display box role (`idn-node join`, the display service), keeps the marker
-`idn-updates-managed-by` (first line `Vesper`) beside `idn-node` so the IDN Site Manager doesn't
-update it, and puts the Node's service back on that copy when another IDN install replaced it.
-A display box role on a machine without such a Node says that the Launcher no longer installs
-one. The display box migration (`docs/MOSAIC-DISPLAY-PLAN.md` §7) removes it.
+longer brings in or offers the package. The Launcher no longer drives such a Node either (no
+display box was set up with one: owner, 2026-11-29): the display box role always sets up Vesper
+Mosaic Display.
 
 **A server installed with apt.** The Launcher takes the version dpkg has installed as the
 server's (also after an `apt install` by hand), and never offers or runs an update to the same
@@ -533,11 +561,9 @@ vesper-launcher join                 # the only server on the network; waits for
 
 The code is the pairing code the site's server shows (Oriel ▸ Site); without it the join waits
 for an admin's approval in Oriel ▸ Site (the pairing is named `Vesper Launcher – <machine>`).
-`--role display` makes the box a display box: no Vesper server, its IDN Node joined to the site
-with a code the site's server makes for it, its display service on from boot without a desktop
-(Linux). Since 0.2.0 that needs a Node an earlier release installed (none is installed any
-more; the role says so on a machine without one) until the role sets up Vesper Mosaic Display
-(`docs/MOSAIC-DISPLAY-PLAN.md` §7). The same over the local API: `POST /launcher/v1/setup/join`
+`--role display` makes the box a display box: no Vesper server, Vesper Mosaic Display installed
+and started, and joined to the site with a code the site's server makes for it (Linux;
+`docs/MOSAIC-DISPLAY-PLAN.md` §7). The same over the local API: `POST /launcher/v1/setup/join`
 `{"server", "code"}`, `PUT /launcher/v1/setup` `{"roles": ["display"]}`.
 
 **Diagnostics:** the window's "Diagnostics" (and the tray's) runs IDN's network checks (its
@@ -546,8 +572,9 @@ doctor library, in the Launcher's own process; no IDN program needed) and explai
 
 **Tray app** (`apps/launcher-tray`, Tauri, excluded from the workspace like Oriel's shell): a
 tray icon in the Launcher's status colour, "Open", "Diagnostics" and "Quit", and a window showing
-the Launcher's own page (`http://127.0.0.1:5556/`). Linux: `vesper-launcher-tray` (WebKitGTK 4.1,
-`libayatana-appindicator3-1`), started at every log-in by `/etc/xdg/autostart`. Build it with
+the Launcher's own page (`http://127.0.0.1:5556/`). Linux: `/usr/bin/vesper-launcher-tray` in the
+`vesper-launcher` package (its libraries, WebKitGTK 4.1 and `libayatana-appindicator3-1`, recommended),
+started at every log-in by `/etc/xdg/autostart`. Build it with
 `cargo build --release` in `apps/launcher-tray/src-tauri` (build-deb.sh does). Screenshots: `node
 apps/launcher-tray/shots.mjs <folder>` after `cargo build -p vesper-launcher`.
 
@@ -561,19 +588,18 @@ itself, `"install": {"kind": "nsis", "task": "Vesper Launcher"}`); makes `%Progr
 Launcher` SYSTEM- and Administrators-only (the site's key is there); starts the tray at every
 sign-in (HKLM `Run`); creates the local group `idn` (the Vesper programs on the machine share its
 IDN Node with it) and adds the installing user, as the server's installer does. An upgrade ends
-the Launcher, the trays, the IDN programs in an `idn-node\` folder an earlier version installed
-(left in place, with its "Vesper IDN Node" firewall rules) and a Node service running them, and
-starts them again: the trays and the IDN session agent (the
-display service on a display box) in the sessions of the users who ran them (a one-time task as
-that user). Before it writes the configuration, the installer makes the state folder safe
+the Launcher, the trays and any program running from an `idn-node\` folder an earlier version
+installed (left in place, with its "Vesper IDN Node" firewall rules), and starts the Launcher and
+the trays again, the trays in the sessions of the users who ran them (a one-time task as that
+user). Before it writes the configuration, the installer makes the state folder safe
 (`launcher-task.ps1 -Secure`): links in it are removed, a file another user owns (Users may
 create folders under ProgramData before the Launcher is installed) is renamed `<name>.untrusted`
 and never loaded, and everything is given to Administrators. The server's installer makes
 `launcher.d` SYSTEM- and Administrators-only too. The server's installer adds the server as a
-product (`launcher.d\vesper.json`, its task "Vesper"). A display box on Windows runs IDN's display
-service in a signed-in session (`apps-display=on`): set the PC to sign in automatically.
-Uninstalling removes a Node service that runs an earlier version's `idn-node\` copy
-(`launcher-task.ps1 -Remove`), that folder and its firewall rules, the task, the `Run` value,
+product (`launcher.d\vesper.json`, its task "Vesper"). A display box on Windows runs Vesper Mosaic
+Display in a signed-in session (its installer's logon task, below): set the PC to sign in
+automatically. Uninstalling removes an earlier version's leftover `idn-node\` folder and its
+firewall rules, the task, the `Run` value,
 and keeps `%ProgramData%\Vesper Launcher`. The Launcher's self-update on Windows runs the new setup
 silently from the one-time task "Vesper Launcher Update" (SYSTEM) and goes back to the kept one
 when the new Launcher doesn't answer. Not tested on a Windows PC yet (cross-built, imports checked;
@@ -588,15 +614,53 @@ Windows checklist (Launcher):
 3. Diagnostics (tray menu): IDN's network checks run and are explained (problems open with their
    fix, fine groups collapsed); "Copy report" copies text. `net localgroup idn` lists the
    installing user.
-4. Choose "Display box" on a fresh install: the role's step says the Launcher no longer installs
-   the IDN Node. Over a 0.1.x display box (upgrade): `idn-node\` and its firewall rules are still
-   there, the Node service runs again after the upgrade and the box keeps showing its screen.
-5. Switch that box's role back to none/presentation: the display service stops, the Node service
-   is removed.
-6. Upload a newer signed Launcher setup to Site ▸ Updates and update it from Oriel: the Launcher
+4. Choose "Display box": it installs Vesper Mosaic Display and enables its logon task
+   (`docs/MOSAIC-WINDOWS-TEST.md`, part 3); the role's note asks for the automatic sign-in.
+5. Upload a newer signed Launcher setup to Site ▸ Updates and update it from Oriel: the Launcher
    restarts on the new version (its window shows it); with a broken one, it goes back.
-7. Uninstall: the task, the tray's `Run` value, the firewall rules and the program folder (with
+6. Uninstall: the task, the tray's `Run` value, the firewall rules and the program folder (with
    an earlier version's `idn-node\`) are gone; `%ProgramData%\Vesper Launcher` stays.
+
+## Vesper Mosaic Display for Windows
+
+The display box program on Windows (`docs/MOSAIC-DISPLAY-PLAN.md` §2, §10; Linux is the
+recommended display box). Built like the server, cross-compiled on Linux:
+
+```sh
+packaging/windows/build-mosaic-display.sh              # packaging/out/vesper-mosaic-display-<version>-setup.exe
+packaging/windows/build-mosaic-display.sh --no-build   # pack what is built
+packaging/windows/build-mosaic-display.sh --fake-stage # stand-in files: checks the installer script compiles
+```
+
+Only the FFmpeg DLLs the program imports (and the ones those import) are shipped, from the same
+pinned LGPL build as the server's (`fetch-ffmpeg.sh`, owner decision 4: decoders only); the
+script refuses a DLL that is neither shipped nor Windows' own, and a GPL build.
+
+**What the installer does** (`vesper-mosaic-display-<version>-setup.exe`, NSIS, needs
+administrator): installs `vesper-mosaic-display.exe` (a Windows program: no console window),
+the DLLs, `vesper-mosaic-display-task.ps1` and `licenses\` into
+`C:\Program Files\Vesper Mosaic Display`; one firewall program rule "Vesper Mosaic Display" (the
+box API on 5557, IDN receiving, discovery, site time); `%ProgramData%\Vesper Mosaic Display`
+for SYSTEM, Administrators and the display account only (the rights on the folder, everything in
+it inheriting them, checked afterwards); the local group `idn` with the display account in it; the
+scheduled task **"Vesper Mosaic Display"** at the display account's logon, in its session
+(`run --displays window --log-file %ProgramData%\Vesper Mosaic Display\logs\vesper-mosaic-display.log`),
+started again every minute; the Start menu folder "Vesper Mosaic Display" (diagnostics: the box's
+`GET diagnostics` on 127.0.0.1:5558 in the browser; the log folder); and
+`%ProgramData%\Vesper Launcher\launcher.d\vesper-mosaic-display.json` for the Launcher. Windows
+shows no picture from a service, so the PC must **sign in to the display account
+automatically**: the installer's "Display account" page and finish page say so and open
+Windows' own setting (`netplwiz`); nothing asks for or keeps a password. The display account is
+`/USER=<account>` (silent), else the existing task's, else the account Windows signs in to
+automatically, else the one signed in now; none of them: the installer ends with exit code 2.
+An upgrade keeps a disabled task (the Launcher's display role off) disabled. While it runs the
+box keeps Windows awake (no sleep; no display power-off or screen saver while a screen is meant
+to be on: with every screen switched off, Windows' own display-off time blanks them). Uninstalling keeps the
+state folder. The Launcher's display box role installs it, hands it the machine ID
+(`launcher\launcher-machine-id` in its state folder: a subfolder SYSTEM alone writes, the
+display account reads; Administrators own the state folder and the display account can't
+delete or replace it) and enables its task. The owner's test:
+`docs/MOSAIC-WINDOWS-TEST.md`.
 
 ## Releases
 
@@ -606,9 +670,9 @@ per product told apart by the tag's prefix:
 | Product | Tag | Assets (signed product, platform) |
 |---|---|---|
 | Vesper server | `server-v<version>` | `vesper_<version>-<rev>_amd64.deb` (`vesper`, `linux-x86_64`), `vesper-server-<version>-setup.exe` (`vesper`, `windows-x86_64`) |
-| Vesper Launcher | `launcher-v<version>` | `vesper-launcher_…deb` (`vesper-launcher`, `linux-x86_64`), `vesper-launcher-tray_…deb` (`vesper-launcher-tray`, `linux-x86_64`), `vesper-launcher-<version>-setup.exe` (`vesper-launcher`, `windows-x86_64`) |
+| Vesper Launcher | `launcher-v<version>` | `vesper-launcher_…deb` (`vesper-launcher`, `linux-x86_64`; with the tray since 0.2.0's `vesper-launcher-tray_…deb`, a retired product: listed, never offered), `vesper-launcher-<version>-setup.exe` (`vesper-launcher`, `windows-x86_64`) |
 | Vesper Oriel | `oriel-v<version>` | `vesper-oriel_<version>_amd64.deb` (`vesper-oriel`, `linux-x86_64`), `…_amd64.AppImage` (`linux-x86_64-appimage`, to download by hand), `…_x64-setup.exe` (`windows-x86_64`) |
-| Vesper Mosaic Display | `mosaic-display-v<version>` | `vesper-mosaic-display_<version>-<rev>_amd64.deb` (`vesper-mosaic-display`, `linux-x86_64`); no Windows package yet |
+| Vesper Mosaic Display | `mosaic-display-v<version>` | `vesper-mosaic-display_<version>-<rev>_amd64.deb` (`vesper-mosaic-display`, `linux-x86_64`), `vesper-mosaic-display-<version>-setup.exe` (`vesper-mosaic-display`, `windows-x86_64`) |
 
 A normal release is the **stable** channel, a GitHub pre-release the **beta** channel. Every asset
 has its minisign signature beside it (`<file>.minisig`), made with the **automation key**

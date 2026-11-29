@@ -1,7 +1,8 @@
 //! Vesper Mosaic Display on this machine, for the Launcher's report
 //! (`LauncherReport.mosaicDisplay`): its `GET box` on loopback (plain HTTP on
 //! `127.0.0.1:5558`), so the site's server knows the box's fingerprint, port and
-//! version (`docs/MOSAIC-DISPLAY-PLAN.md`, "Finding a box").
+//! version (`docs/MOSAIC-DISPLAY-PLAN.md`, "Finding a box"); and what the display box role
+//! needs of it on Windows (its scheduled task, the machine ID handed to it).
 
 use protocol::LauncherMosaicDisplay;
 use protocol::mosaic_box::{API_BASE, BoxInfo, HTTPS_PORT, PRODUCT};
@@ -14,6 +15,91 @@ pub const PRODUCT_ID: &str = PRODUCT;
 
 /// Its systemd unit (Linux).
 pub const UNIT: &str = "vesper-mosaic-display.service";
+
+/// Its scheduled task (Windows: at the display account's logon, in its session; its installer
+/// registers it).
+pub const TASK: &str = "Vesper Mosaic Display";
+
+/// The box's state folder's subfolder for the Launcher (Windows): made by the box's installer
+/// (`vesper-mosaic-display-task.ps1`) for SYSTEM and Administrators alone, the display account
+/// may only read it (`vesper_mosaic_display::LAUNCHER_DIR`).
+pub const LAUNCHER_DIR: &str = "launcher";
+
+/// The copy of the Launcher's machine ID in the box's state folder, in [`LAUNCHER_DIR`]
+/// (Windows: the box runs as the display account, which can't read the Launcher's own state
+/// folder; the box reads this file, `vesper_mosaic_display::LAUNCHER_MACHINE_ID_COPY`).
+pub const MACHINE_ID_COPY: &str = "launcher-machine-id";
+
+/// Writes the machine ID `id` for the box into its state folder `state_dir`
+/// ([`LAUNCHER_DIR`]/[`MACHINE_ID_COPY`]), unless it is there already: whether it was written
+/// (a running box then still has the ID it started with). Atomic: a box starting meanwhile
+/// reads the old ID or the new one.
+///
+/// The Launcher runs as SYSTEM and the display account can write in the state folder (R11
+/// B3-6), so: the folder is never made here (its installer makes it, for SYSTEM alone), a
+/// folder that is a link or junction is refused, and the new file has a name no one can
+/// guess, made new (never an existing file or link), not followed if it is a link.
+pub fn write_machine_id_copy(state_dir: &std::path::Path, id: &str) -> std::io::Result<bool> {
+    use std::io::{Error, ErrorKind};
+    let dir = state_dir.join(LAUNCHER_DIR);
+    for d in [state_dir, dir.as_path()] {
+        let m = std::fs::symlink_metadata(d).map_err(|e| {
+            Error::new(
+                e.kind(),
+                format!(
+                    "{}: {e} (Vesper Mosaic Display's installer makes it: update Vesper Mosaic                      Display or run its installer again)",
+                    d.display()
+                ),
+            )
+        })?;
+        if is_link(&m) || !m.is_dir() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "{} isn't a plain folder (a link?): nothing is written through it; run                      Vesper Mosaic Display's installer again",
+                    d.display()
+                ),
+            ));
+        }
+    }
+    let path = dir.join(MACHINE_ID_COPY);
+    if std::fs::read_to_string(&path).is_ok_and(|s| s.trim() == id) {
+        return Ok(false);
+    }
+    let tmp = dir.join(format!(
+        "{MACHINE_ID_COPY}.{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link put there is opened itself, not followed.
+        open.custom_flags(0x0020_0000);
+    }
+    let written = open
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(id.as_bytes()))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.map(|()| true)
+}
+
+/// Whether `m` is a link, or (Windows) any reparse point such as a junction.
+fn is_link(m: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT
+        if m.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
+}
 
 /// Its health check: `GET box` on loopback.
 pub const HEALTH_URL: &str = "http://127.0.0.1:5558/api/v1/box";
@@ -144,6 +230,67 @@ mod tests {
             format!("http://127.0.0.1:{LOOPBACK_PORT}{API_BASE}box")
         );
         assert_eq!(UNIT, format!("{PRODUCT_ID}.service"));
+    }
+
+    #[test]
+    fn the_machine_id_is_copied_for_the_box_once() {
+        let dir = std::env::temp_dir().join(format!("vesper-mid-{}", uuid::Uuid::new_v4()));
+        let sub = dir.join(LAUNCHER_DIR);
+        // The installer makes the folder: never made here.
+        let e = write_machine_id_copy(&dir, "m-1").unwrap_err();
+        assert!(e.to_string().contains("installer"), "{e}");
+        assert!(!dir.exists());
+        std::fs::create_dir_all(&sub).unwrap();
+        assert!(write_machine_id_copy(&dir, "m-1").unwrap(), "written");
+        assert!(
+            !write_machine_id_copy(&dir, "m-1").unwrap(),
+            "already there"
+        );
+        assert!(write_machine_id_copy(&dir, "m-2").unwrap(), "changed");
+        assert_eq!(
+            std::fs::read_to_string(sub.join(MACHINE_ID_COPY)).unwrap(),
+            "m-2"
+        );
+        let names: Vec<_> = std::fs::read_dir(&sub)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [MACHINE_ID_COPY], "no temporary file left");
+        // The names the box reads.
+        assert_eq!(
+            (LAUNCHER_DIR, MACHINE_ID_COPY),
+            ("launcher", "launcher-machine-id")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The state folder, or its folder for the Launcher, swapped for a link by the display
+    /// account: nothing is written through it (R11 B3-6).
+    #[cfg(unix)]
+    #[test]
+    fn the_machine_id_is_never_written_through_a_link() {
+        let root = std::env::temp_dir().join(format!("vesper-mid-{}", uuid::Uuid::new_v4()));
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join(LAUNCHER_DIR)).unwrap();
+        // The state folder is a link.
+        let state = root.join("state");
+        std::os::unix::fs::symlink(&elsewhere, &state).unwrap();
+        let e = write_machine_id_copy(&state, "m-1").unwrap_err();
+        assert!(e.to_string().contains("isn't a plain folder"), "{e}");
+        // Its folder for the Launcher is a link.
+        std::fs::remove_file(&state).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join(LAUNCHER_DIR), state.join(LAUNCHER_DIR)).unwrap();
+        let e = write_machine_id_copy(&state, "m-1").unwrap_err();
+        assert!(e.to_string().contains("isn't a plain folder"), "{e}");
+        assert_eq!(
+            std::fs::read_dir(elsewhere.join(LAUNCHER_DIR))
+                .unwrap()
+                .count(),
+            0,
+            "nothing written where the link points"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

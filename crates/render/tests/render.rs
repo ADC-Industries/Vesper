@@ -955,7 +955,24 @@ fn a_slide_drawn_without_its_missing_image_draws_it_once_the_file_arrives() {
     let f = r
         .render_layers(ScreenConfig::opaque(100, 100), &layers)
         .unwrap();
-    assert_eq!(f.pixel(50, 50), [0, 0, 0, 255], "not there yet");
+    // Once seen under a full parallel test run, never alone: a first frame read back all
+    // [0, 0, 0, 0] (an opaque frame's alpha is always 255). What was around it, should it
+    // come again.
+    if f.pixel(50, 50) != [0, 0, 0, 255] {
+        let blank = f.data.iter().all(|b| *b == 0);
+        let again = r
+            .render_layers(ScreenConfig::opaque(100, 100), &layers)
+            .map(|g| g.pixel(50, 50));
+        panic!(
+            "not there yet: {:?} (whole frame zero: {blank}), drawn again: {again:?}; \
+             adapter {}, lost {}, device generation {}, report {}",
+            f.pixel(50, 50),
+            r.adapter(),
+            r.is_lost(),
+            r.device_generation(),
+            r.report(),
+        );
+    }
     // D03-5: meanwhile the slide is drawn once and kept (an animated screen renders every
     // tick), not laid out again on every render.
     for _ in 0..3 {

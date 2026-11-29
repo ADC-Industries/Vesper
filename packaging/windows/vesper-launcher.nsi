@@ -5,8 +5,7 @@
 ; at every sign-in) into Program Files\Vesper Launcher, and creates the local group "idn" (with
 ; the installing user in it) that Vesper's programs share the machine's IDN Node with. No IDN
 ; Node of its own since 0.2.0 (the Vesper server hosts the Node): an idn-node\ folder an earlier
-; version installed is left as it is on upgrade (a display box's Node service may run from it
-; until the box is migrated) and removed by the uninstaller. Its state folder is
+; version installed is left as it is on upgrade and removed by the uninstaller. Its state folder is
 ; %ProgramData%\Vesper Launcher (launcher.json, the site's Launcher key, kept packages). On its
 ; own it makes a display box or a control PC; the Vesper server's installer adds the server as
 ; one of its products (launcher.d\vesper.json). Silent: `/S` (the Launcher's own self-update
@@ -51,7 +50,7 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0"
 
 !define MUI_ICON "${STAGE}\vesper-launcher.ico"
 !define MUI_UNICON "${STAGE}\vesper-launcher.ico"
-!define MUI_FINISHPAGE_TEXT "The Vesper Launcher now runs in the background (scheduled task $\"Vesper Launcher$\", from Windows' start). Its tray icon starts when you sign in: it opens the first-run setup (this PC's role, joining the site).$\r$\n$\r$\nIts window is also at http://127.0.0.1:5556/ in a browser on this PC."
+!define MUI_FINISHPAGE_TEXT "The Vesper Launcher now runs in the background (scheduled task $\"Vesper Launcher$\" in Task Scheduler, from Windows' start; its log is in %ProgramData%\Vesper Launcher\logs).$\r$\n$\r$\nIts window opens now and is in the Start menu as $\"Vesper Launcher$\"; its tray icon (by the clock, perhaps under ^) starts at every sign-in. The window is also at http://127.0.0.1:5556/ in a browser on this PC."
 !insertmacro MUI_PAGE_LICENSE "${STAGE}\licenses\LICENSES.txt"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -69,7 +68,8 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0"
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "Vesper needs 64-bit Windows."
+    MessageBox MB_ICONSTOP "Vesper needs 64-bit Windows." /SD IDOK
+    SetErrorLevel 2
     Abort
   ${EndIf}
   SetRegView 64
@@ -98,8 +98,8 @@ Section "Vesper Launcher" SecMain
   SetOutPath "$INSTDIR"
   ; An upgrade: the Launcher, the tray icons and the IDN programs an earlier version installed
   ; hold their files. This
-  ; version's script ends them (it notes the session agents and trays it ends, and -Install
-  ; starts them again in their users' sessions).
+  ; version's script ends them (it notes the trays it ends, and -Install starts them again in
+  ; their users' sessions).
   ${If} ${FileExists} "$INSTDIR\launcher-task.ps1"
     InitPluginsDir
     File "/oname=$PLUGINSDIR\launcher-task.ps1" "${STAGE}\launcher-task.ps1"
@@ -123,7 +123,8 @@ Section "Vesper Launcher" SecMain
   ; as the configuration the SYSTEM task loads.
   !insertmacro Task "-Secure"
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP "The Launcher's state folder ${STATE} could not be made safe (code $0). See the details."
+    MessageBox MB_ICONSTOP "The Launcher's state folder ${STATE} could not be made safe (code $0). See the details." /SD IDOK
+    SetErrorLevel 2
     Abort
   ${EndIf}
   CreateDirectory "${STATE}"
@@ -150,8 +151,10 @@ Section "Vesper Launcher" SecMain
     Pop $0
   ${EndIf}
 
-  ; The tray icon at every sign-in, for every user.
-  WriteRegStr HKLM "${RUN_KEY}" "Vesper Launcher" '"$INSTDIR\vesper-launcher-tray.exe"'
+  ; The tray icon at every sign-in, for every user (an icon only: --autostart), and the Start
+  ; menu entry that opens its window.
+  WriteRegStr HKLM "${RUN_KEY}" "Vesper Launcher" '"$INSTDIR\vesper-launcher-tray.exe" --autostart'
+  CreateShortCut "$SMPROGRAMS\Vesper Launcher.lnk" "$INSTDIR\vesper-launcher-tray.exe" "" "$INSTDIR\vesper-launcher.ico" 0 SW_SHOWNORMAL "" "Installs, updates and monitors Vesper on this PC"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "Software\Vesper\Launcher" "InstallDir" "$INSTDIR"
@@ -167,20 +170,30 @@ Section "Vesper Launcher" SecMain
   DetailPrint "Registering the Vesper Launcher scheduled task"
   !insertmacro Task "-Install"
   ${If} $0 != 0
-    MessageBox MB_ICONEXCLAMATION "The scheduled task could not be registered (code $0). See the details, or run launcher-task.ps1 -Install from an administrator PowerShell in $INSTDIR."
+    MessageBox MB_ICONEXCLAMATION "The scheduled task could not be registered (code $0). See the details, or run launcher-task.ps1 -Install from an administrator PowerShell in $INSTDIR." /SD IDOK
+    ; A silent install (the Launcher's self-update) must not wait for a click nobody can give,
+    ; and must say it failed.
+    SetErrorLevel 2
+  ${EndIf}
+
+  ; The window now, for the user who installed (not elevated: Explorer starts it, as from the
+  ; Start menu). Not on a silent install (the Launcher's own self-update): -Install has already
+  ; started the trays it ended again.
+  ${IfNot} ${Silent}
+    Exec '"$WINDIR\explorer.exe" "$INSTDIR\vesper-launcher-tray.exe"'
   ${EndIf}
 SectionEnd
 
 Section "Uninstall"
-  ; -Remove first removes the IDN Node's service when it runs the idn-node\ copy an earlier
-  ; version installed (its Launcher made this PC a display box; its state, the machine's IDN
-  ; identity, stays in %ProgramData%\IDN Node). The folder and its firewall rules go too.
+  ; An idn-node\ folder an earlier version installed goes, with its firewall rules (no Node
+  ; service ran from it: no such display box was ever deployed).
   ${If} ${FileExists} "$INSTDIR\launcher-task.ps1"
     !insertmacro Task "-Remove"
   ${EndIf}
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Vesper IDN Node"'
   Pop $0
   DeleteRegValue HKLM "${RUN_KEY}" "Vesper Launcher"
+  Delete "$SMPROGRAMS\Vesper Launcher.lnk"
 
   Delete "$INSTDIR\vesper-launcher.exe"
   Delete "$INSTDIR\vesper-launcher-tray.exe"

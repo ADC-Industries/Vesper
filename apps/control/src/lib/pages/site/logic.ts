@@ -307,3 +307,17 @@ export function inOtherSite(m: SiteMembership): boolean {
 export function isThisBox(s: { thisBox: boolean; set: { machine: string } }, thisId: string, viaCodexBox: boolean): boolean {
   return viaCodexBox ? !!thisId && s.set.machine === thisId : s.thisBox;
 }
+
+/** The longest site name, in characters (the server's `SITE_NAME_MAX`). */
+export const SITE_NAME_MAX = 60;
+
+/** What's wrong with a site name as typed (the server's rules: trimmed, 1–60 characters, no
+ *  control characters), or null. */
+export function siteNameProblem(name: string): string | null {
+  const n = name.trim();
+  if (!n) return "Give the site a name.";
+  if ([...n].length > SITE_NAME_MAX) return `At most ${SITE_NAME_MAX} characters.`;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(n)) return "No line breaks or tabs.";
+  return null;
+}

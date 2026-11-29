@@ -8,10 +8,11 @@
 # -Stop ends the Launcher, the tray icons and the IDN programs in this folder's idn-node\ (which
 # only an earlier version installed: 0.2.0 and later bundle no IDN Node; an upgrade replaces the
 # Launcher's files and leaves that folder as it is) and disables the task, noting which
-# signed-in users ran the IDN session agent (the display service) and a tray; -Install secures the state folder, registers the task
-# again, enables and starts it, starts the IDN Node's service again when it runs this folder's
-# copy, and starts the session agents and trays it ended again in their users' sessions.
-# -Remove also removes the IDN Node's service when it runs this folder's copy.
+# signed-in users ran a tray; -Install secures the state folder, registers the task again,
+# enables and starts it, and starts the trays it ended again in their users' sessions. (No IDN
+# Node service is stopped, started or uninstalled: no display box with
+# the Node an earlier version bundled was ever deployed. The uninstaller still deletes a
+# leftover idn-node\ folder.)
 # -Dir: the install folder (default: this script's folder; the installer runs the new script
 # from its temporary folder for -Stop).
 # Called by the installer; by hand from an elevated PowerShell:
@@ -27,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 $name = 'Vesper Launcher'
 $dir = if ($Dir) { $Dir.TrimEnd('\') } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $state = Join-Path $env:ProgramData 'Vesper Launcher'
-# The IDN Node an earlier version bundled (kept on upgrade for display boxes not migrated yet).
+# The IDN Node an earlier version bundled (a leftover folder, deleted by the uninstaller).
 $idn = Join-Path $dir 'idn-node'
 # What -Stop ended in users' sessions, started again by -Install.
 $restart = Join-Path $state 'restart-after-upgrade.json'
@@ -40,16 +41,6 @@ function Stop-FolderProcesses([string]$folder, [string[]]$names) {
             Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase) } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     }
-}
-
-# The IDN Node's service, when it runs this folder's copy (an earlier Launcher installed it for
-# a display box), or $null.
-function Get-OurNodeService {
-    $svc = Get-CimInstance Win32_Service -Filter "Name = 'idn-node'" -ErrorAction SilentlyContinue
-    if ($svc -and $svc.PathName -and $svc.PathName.Trim('"').StartsWith($idn, [StringComparison]::OrdinalIgnoreCase)) {
-        return $svc
-    }
-    return $null
 }
 
 # The owners whose files the SYSTEM task trusts: SYSTEM, Administrators, TrustedInstaller, and
@@ -112,15 +103,32 @@ function Protect-State {
     # language).
     & icacls.exe $state /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls could not give $state to Administrators" }
-    & icacls.exe $state /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C /Q | Out-Null
+    # The rights are set on the folder alone (inherited by what's in it), then everything in it
+    # is reset to inherit them. (Setting them with /T on every file too left files with no
+    # rights at all, not even for SYSTEM: inheritance removed, and the folder-only grant not
+    # taken by a file. The Launcher then couldn't read launcher.json: 0.2.0 on Windows.)
+    & icacls.exe $state /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /C /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls could not set the rights on $state" }
+    if (@(Get-ChildItem -LiteralPath $state -Force -ErrorAction SilentlyContinue).Count -gt 0) {
+        & icacls.exe (Join-Path $state '*') /reset /T /C /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "icacls could not reset the rights in $state" }
+    }
+    # Checked, not assumed: SYSTEM must be able to read the configuration.
+    $cfg = Join-Path $state 'launcher.json'
+    if (Test-Path -LiteralPath $cfg) {
+        $rules = (Get-Acl -LiteralPath $cfg).Access | Where-Object {
+            $_.AccessControlType -eq 'Allow' -and
+            $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-18'
+        }
+        if (-not $rules) { throw "SYSTEM has no rights on $cfg after making $state safe" }
+    }
 }
 
-# Notes which users' sessions ran this folder's IDN session agent (the display service on a
-# display box) and tray icon, with their command lines, for -Install to start them again.
+# Notes which users' sessions ran this folder's tray icon, with its command line, for -Install
+# to start it again.
 function Save-Sessions {
     $found = @()
-    foreach ($p in @(@($idn, 'idn-session.exe'), @($dir, 'vesper-launcher-tray.exe'))) {
+    foreach ($p in @(,@($dir, 'vesper-launcher-tray.exe'))) {
         Get-CimInstance Win32_Process -Filter "Name = '$($p[1])'" -ErrorAction SilentlyContinue |
             Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($p[0], [StringComparison]::OrdinalIgnoreCase) } |
             ForEach-Object {
@@ -201,7 +209,6 @@ function Stop-Launcher {
         Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
     }
     Stop-FolderProcesses $dir @('vesper-launcher.exe', 'vesper-launcher-tray.exe')
-    if (Get-OurNodeService) { Stop-Service -Name 'idn-node' -Force -ErrorAction SilentlyContinue }
     Stop-FolderProcesses $idn @('idn-session.exe', 'idn.exe', 'idn-display.exe', 'idn-node.exe')
 }
 
@@ -210,12 +217,6 @@ if ($Secure) { Protect-State; exit 0 }
 if ($Stop) { Save-Sessions; Stop-Launcher; exit 0 }
 
 if ($Remove) {
-    # The IDN Node's service, when it runs this copy (the Launcher made this PC a display box):
-    # removed first (its state, the machine's IDN identity, stays in %ProgramData%\IDN Node).
-    if (Get-OurNodeService) {
-        & (Join-Path $idn 'idn-node.exe') uninstall
-        if ($LASTEXITCODE -ne 0) { Write-Warning "idn-node uninstall failed ($LASTEXITCODE)" }
-    }
     Stop-Launcher
     if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
         Unregister-ScheduledTask -TaskName $name -Confirm:$false
@@ -231,7 +232,8 @@ if ($Install) {
     # user drops there.
     Protect-State
     $exe = Join-Path $dir 'vesper-launcher.exe'
-    $arguments = "--config `"$(Join-Path $state 'launcher.json')`""
+    # The log file: a task has no console (Diagnostics and support read it).
+    $arguments = "--config `"$(Join-Path $state 'launcher.json')`" --log-file `"$(Join-Path $state 'logs\launcher.log')`""
     $trigger = New-ScheduledTaskTrigger -AtStartup
     $trigger.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
         -RepetitionInterval (New-TimeSpan -Minutes 1)).Repetition
@@ -245,7 +247,6 @@ if ($Install) {
         -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
     Enable-ScheduledTask -TaskName $name | Out-Null
     Start-ScheduledTask -TaskName $name
-    if (Get-OurNodeService) { Start-Service -Name 'idn-node' -ErrorAction SilentlyContinue }
     Restart-Sessions
     exit 0
 }

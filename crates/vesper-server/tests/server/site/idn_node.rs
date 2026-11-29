@@ -32,15 +32,6 @@ impl vesper_server::mosaic::Nodes for ReportingNodes {
     ) -> Option<idn_open_protocol::xml::Element> {
         None
     }
-    fn media_dir(&self) -> Result<std::path::PathBuf, String> {
-        Err("no Node in this test".into())
-    }
-    fn send_media(&self, _: &Path, _: &str, _: bool) -> Result<Option<String>, String> {
-        Err("no Node in this test".into())
-    }
-    fn transfer(&self, _: &str, _: &str) -> Option<vesper_server::mosaic::Transfer> {
-        None
-    }
     fn status(&self) -> protocol::IdnNodeStatus {
         self.0.clone()
     }

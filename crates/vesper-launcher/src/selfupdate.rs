@@ -5,7 +5,9 @@
 //! systemd unit, `systemd-run`; Windows: a one-time scheduled task as SYSTEM, "Vesper Launcher
 //! Update"). The helper:
 //!
-//! 1. installs the new package (`apt-get install ./<pkg>.deb`, or the setup `/S`, which ends the Launcher's task);
+//! 1. installs the new package (`apt-get install --no-install-recommends ./<pkg>.deb`: the
+//!    tray's desktop libraries stay out of a headless machine; or the setup `/S`, which ends
+//!    the Launcher's task);
 //! 2. restarts the Launcher (`systemctl restart vesper-launcher`; Windows: runs its task);
 //! 3. waits for the Launcher's health check (`GET /launcher/v1/version` answering the new
 //!    version) for the health timeout;
@@ -253,9 +255,10 @@ pub fn run_helper(request: &Path) -> anyhow::Result<Outcome> {
         done,
         at: crate::launcher::now(),
     };
-    let tried = crate::install::run_system_installer(&p.install, &req.package, &[], &cfg.dpkg)
-        .and_then(|()| restart(&cfg, &p))
-        .and_then(|()| crate::health::wait_healthy(&p.health_url, &req.to, timeout));
+    let tried =
+        crate::install::run_system_installer(&p.install, &req.package, &[], &cfg.dpkg, false)
+            .and_then(|()| restart(&cfg, &p))
+            .and_then(|()| crate::health::wait_healthy(&p.health_url, &req.to, timeout));
     let why = match tried {
         Ok(()) => {
             let o = outcome(UpdateResult::Installed, String::new(), true);
@@ -285,7 +288,7 @@ pub fn run_helper(request: &Path) -> anyhow::Result<Outcome> {
             false,
         ),
     );
-    let back = crate::install::run_system_installer(&p.install, &back, &[], &cfg.dpkg)
+    let back = crate::install::run_system_installer(&p.install, &back, &[], &cfg.dpkg, false)
         .and_then(|()| restart(&cfg, &p))
         .and_then(|()| crate::health::wait_healthy(&p.health_url, &from, timeout));
     let o = match back {

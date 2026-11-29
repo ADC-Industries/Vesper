@@ -192,7 +192,9 @@ there.
   doctor library (IDN Beta24, in use since Vesper's move to Beta25).
 
 **UI requirements**
-- **Tray icon:** status colour (ok / updating / attention), quick launch, open window.
+- **Tray icon:** status colour (ok / updating / attention), quick launch, open window. Part of
+  the Launcher's install on every platform (Linux: in the `vesper-launcher` package, its desktop
+  libraries recommended, so a headless machine has none).
 - **Small window:** a card per product showing state (running, stopped, update available) with
   Launch, Stop, Update and Logs buttons.
 - **First-run wizard:** choose role(s), join the site, wait for approval, done. Three steps,
@@ -279,21 +281,23 @@ software, **Vesper Mosaic Display** (`vesper-mosaic-display`), instead of the ID
 display service. It **supersedes option A below** (2026-11-25) for the program on the box; the
 site's server still manages the boxes and Oriel is still the UI. Vesper keeps using IDN's
 protocol libraries (receiving, discovery, site trust, frame sync), not the Node or display
-service programs, on a display box. IDN Node display boxes are dropped from Mosaic: the
-Launcher migrates them when an admin chooses. "Mosaic" stays the name of the displays and
+service programs, on a display box. IDN Node display boxes are dropped from Mosaic (none was
+ever deployed, so there is no migration: owner, 2026-11-29; the server's client for IDN's display
+service and the Launcher's Node-box steps are gone). "Mosaic" stays the name of the displays and
 signage system in Oriel.
 
-**Decided (owner, 2026-11-28, later): no IDN Node anywhere in Vesper.** No machine gets an IDN
-Node installer or package (`vesper-idn-node` and its releases are dropped); what Vesper needs
-from the Node is built into its own programs. The site's server uses no Node either: Mosaic's
-channels are Vesper's own mapping (the server tells each box which source to receive, no IDN
-routers) and the logo is pushed through the box's own API. Diagnostics: Vesper's own checks,
+**Decided (owner, 2026-11-28, later): no separately installed IDN Node in Vesper.** No machine
+gets an IDN Node installer or package (`vesper-idn-node` and its releases are dropped); the
+Node's core is embedded in Vesper's own programs (`idn_node::host`: the server and Vesper Mosaic
+Display each host the machine's Node; decision 10 of `docs/MOSAIC-DISPLAY-PLAN.md`). Mosaic's
+channels are IDN routers on the site server's embedded Node (`Channel Main`, so any receiver
+compatible with NDI® can follow a channel by name; without the routers each screen gets the
+channel's source itself), and the logo is pushed through the box's own API. Diagnostics: Vesper's own checks,
 plus IDN's from its doctor library. Technical plan:
 `docs/MOSAIC-DISPLAY-PLAN.md`. **Packaging from 0.2.0:** no `vesper-idn-node` package, no
 `idn-node\` in the Launcher's Windows installer and no `idn-node-v…` releases; machines that have
-them from an earlier release keep them (nothing updates or offers them; old packages in a site's
-channel are listed as retired) until the display box migration removes them
-(`docs/PACKAGING.md`).
+them from an earlier release keep them (nothing updates, offers or drives them; old packages in
+a site's channel are listed as retired; `docs/PACKAGING.md`).
 
 **Decided (owner, 2026-11-25, option A; superseded 2026-11-28 for the box's program):** a Mosaic box runs the **IDN Node with IDN's display
 service** (`idn-display --service`, the Node's `apps.display`), not a Vesper server. **Vesper's
@@ -313,7 +317,7 @@ IDN Node with its display service switched on.
 **Modes**
 - **Single display.** One box behind one projector or TV shows one source or channel full screen.
 - **Video wall, one box.** One box with several outputs: each screen is a tile of the wall (its
-  crop of the picture, with bezels), set through the display service's wall tile settings.
+  crop of the picture, with bezels), set through the box's wall tile settings.
 - **Video wall, linked boxes.** Several boxes, one display each, are linked into one wall:
   - each box shows its own crop of the same source, with bezel compensation (the same tile
     settings);
@@ -333,9 +337,11 @@ IDN Node with its display service switched on.
 - Identify, test patterns, health monitoring (online, what
   each screen shows, the box's own health in Site ▸ Devices).
 - Fallback when the feed goes: the last picture, then the site's logo after a few seconds (the
-  display service's default), or black; each box keeps its feeds and settings, so it keeps
+  default), or black; each box keeps its feeds and settings, so it keeps
   showing while the site's server is down.
-- Display power and scheduling via HDMI-CEC where supported *(suggested)*.
+- Display power: off and on per screen or box, by hand or on a weekly schedule per box or group
+  of boxes; DPMS everywhere on Linux, HDMI-CEC per screen where the box has it (a USB-CEC
+  adapter for PCs without), `docs/MOSAIC-DISPLAY-PLAN.md` "Display power, as built".
 
 **UI requirements** (inside Oriel; the box itself has no UI)
 - **Displays view** (Site ▸ Displays): a grid of all displays with a live thumbnail, name,

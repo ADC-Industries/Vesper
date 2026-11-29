@@ -1,9 +1,20 @@
 #!/usr/bin/env bash
 # Smoke test of the .debs in throwaway Ubuntu containers (podman, rootless), never on the host:
-#   1. apt installs the server, the Launcher and the tray with their dependencies (no IDN Node
-#      package: the server hosts the machine's Node); `vesper --help` runs; the vesper user, its
-#      groups (idn among them) and the data folder exist; systemd accepts the units; nothing in
-#      `ldd` is missing (the tray too); the tray starts at log-in (XDG autostart).
+#   1. apt installs the server and the Launcher (with its tray) with their dependencies,
+#      without Recommends (no IDN Node package: the server hosts the machine's Node); `vesper
+#      --help` runs; the vesper user, its groups (idn among them) and the data folder exist;
+#      systemd accepts the units; nothing in the Launcher's or the server's `ldd` is missing; the
+#      tray starts at log-in (XDG autostart, with --autostart; the menu entry without). The
+#      tray's libraries are only recommended: missing here, then installed from the package's
+#      Recommends, after which nothing in the tray's `ldd` is missing either.
+#   1b. Upgrade from 0.2.0's two packages (stand-ins made here from the new package: the
+#      Launcher without the tray, and vesper-launcher-tray with the tray, its libraries as
+#      Depends and its autostart entry without --autostart): the new vesper-launcher, installed
+#      the way the Launcher's self-update does (apt-get with its options, --no-remove,
+#      --no-install-recommends), replaces the tray's package, which dpkg removes; the tray's
+#      files belong to vesper-launcher; its autostart entry is the new one; the tray's libraries
+#      stay (recommended, not auto-removable). On a machine without the tray's package the
+#      same update brings no desktop libraries.
 #   2. The container boots systemd, the Launcher configured with GitHub checks off (no
 #      network calls of its own in the test): the service starts by itself (no GPU in the container:
 #      Mesa's software renderer), answers on :5555 and serves the control UI, hosting the IDN
@@ -26,7 +37,7 @@
 #
 #   packaging/linux/smoke-test.sh [packaging/out/vesper_<version>_amd64.deb [previous.deb]]
 #
-# The Launcher's and the tray's packages are the newest in the server package's folder.
+# The Launcher's package is the newest in the server package's folder.
 #   packaging/linux/smoke-test.sh --mosaic-display [vesper-mosaic-display_<version>_amd64.deb]
 #
 # Vesper Mosaic Display's package (tested after the others when it is in the server package's
@@ -106,6 +117,9 @@ mosaic_smoke() {
     for i in $(seq 60); do curl -fsS -o /dev/null http://127.0.0.1:5558/api/v1/box 2>/dev/null && break; sleep 1; done
     echo "-- service: $(systemctl is-active vesper-mosaic-display.service)"
     systemctl is-active --quiet vesper-mosaic-display.service
+    # The device cgroup lets the service open the HDMI-CEC adapters (display power).
+    devices="$(systemctl show -p DeviceAllow --value vesper-mosaic-display.service)"; echo "-- devices: $devices"
+    echo "$devices" | grep -q "char-cec rw" || fail "the unit does not allow the HDMI-CEC devices"
     info="$(curl -fsS http://127.0.0.1:5558/api/v1/box)"; echo "-- box: $info"
     echo "$info" | grep -q "\"product\":\"vesper-mosaic-display\""
     echo "$info" | grep -q "\"api\":1"
@@ -157,6 +171,9 @@ mosaic_smoke() {
     test -S /run/idn-node/node.sock || fail "no hosted Node socket after /run/idn-node was removed"
     test "$(stat -c "%U:%G %a" /run/idn-node)" = "root:idn 770" || fail "/run/idn-node made again as $(stat -c "%U:%G %a" /run/idn-node)"
     echo "-- /run/idn-node removed: made again at start, the Node hosted"
+    # The socket comes before the loopback port (the renderer and fonts load in between, and
+    # the port takes the secret written at this start): asked until it answers.
+    for i in $(seq 60); do curl -fsS -H "x-vesper-box-secret: $(cat "$secret_file")" http://127.0.0.1:5558/api/v1/join >/dev/null 2>&1 && break; sleep 1; done
     curl -fsS -H "x-vesper-box-secret: $(cat "$secret_file")" http://127.0.0.1:5558/api/v1/join >/dev/null || fail "the service does not host the Node after the restart"
     # leave as root with the service stopped hosts the Node as the service user: nothing in
     # the state folder becomes root'"'"'s, and the service hosts the Node again afterwards.
@@ -166,6 +183,9 @@ mosaic_smoke() {
     echo "-- leave as root left no root-owned files"
     systemctl start vesper-mosaic-display.service
     for i in $(seq 60); do test -S /run/idn-node/node.sock && break; sleep 1; done
+    # The socket comes before the loopback port (the renderer and fonts load in between, and
+    # the port takes the secret written at this start): asked until it answers.
+    for i in $(seq 60); do curl -fsS -H "x-vesper-box-secret: $(cat "$secret_file")" http://127.0.0.1:5558/api/v1/join >/dev/null 2>&1 && break; sleep 1; done
     curl -fsS -H "x-vesper-box-secret: $(cat "$secret_file")" http://127.0.0.1:5558/api/v1/join >/dev/null || fail "the service does not host the Node after leave"
     echo "-- log"; journalctl -u vesper-mosaic-display --no-pager -o cat | cut -c1-160 | head -n 20
     systemd-analyze security vesper-mosaic-display.service --no-pager | tail -n 1
@@ -187,11 +207,8 @@ deb="$(realpath "$deb")"
 dir="$(dirname "$deb")"
 newest() { ls -t "$dir"/"$1"_*_amd64.deb 2>/dev/null | head -n1; }
 launcher_deb="$(newest vesper-launcher)"
-tray_deb="$(newest vesper-launcher-tray)"
-for f in "$launcher_deb" "$tray_deb"; do
-  [[ -f "$f" ]] || { echo "missing the Launcher's or tray's package next to $deb" >&2; exit 1; }
-done
-debs=(-v "$deb:/tmp/vesper.deb:ro" -v "$launcher_deb:/tmp/vesper-launcher.deb:ro" -v "$tray_deb:/tmp/vesper-launcher-tray.deb:ro")
+[[ -f "$launcher_deb" ]] || { echo "missing the Launcher's package next to $deb" >&2; exit 1; }
+debs=(-v "$deb:/tmp/vesper.deb:ro" -v "$launcher_deb:/tmp/vesper-launcher.deb:ro")
 previous="${2:-}"
 prev_mount=()
 if [[ -n "$previous" ]]; then
@@ -207,12 +224,12 @@ release="$(. /etc/os-release && echo "$VERSION_ID")"
 image="docker.io/library/ubuntu:$release"
 name="vesper-smoke-$$"
 
-echo "== $deb (+ $(basename "$launcher_deb"), $(basename "$tray_deb")) on $image"
+echo "== $deb (+ $(basename "$launcher_deb")) on $image"
 podman run --rm "${debs[@]}" "$image" bash -euc '
   fail() { echo "FAILED: $*" >&2; exit 1; }
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq --no-install-recommends /tmp/vesper.deb /tmp/vesper-launcher.deb /tmp/vesper-launcher-tray.deb curl >/dev/null
+  apt-get install -y -qq --no-install-recommends /tmp/vesper.deb /tmp/vesper-launcher.deb curl >/dev/null
   echo "-- vesper --help"; vesper --help | head -n 5
   echo "-- vesper-launcher join --help"; vesper-launcher join --help | head -n 3
   echo "-- launcher unit"; systemd-analyze verify /usr/lib/systemd/system/vesper-launcher.service || fail "systemd rejects the Launcher unit"
@@ -223,11 +240,22 @@ podman run --rm "${debs[@]}" "$image" bash -euc '
   test ! -e /usr/lib/vesper-idn-node
   if dpkg-query -W vesper-idn-node >/dev/null 2>&1; then echo "vesper-idn-node got installed"; exit 1; fi
   echo "no IDN Node package"
-  echo "-- tray autostart"; grep -q "^Exec=vesper-launcher-tray" /etc/xdg/autostart/vesper-launcher-tray.desktop || fail "no tray autostart"
-  echo "tray starts at log-in"
-  for b in /usr/bin/vesper-launcher /usr/bin/vesper-launcher-tray; do
-    ! ldd "$b" | grep "not found" || { echo "$b: missing libraries"; exit 1; }
-  done
+  echo "-- tray autostart"
+  grep -qx "Exec=vesper-launcher-tray --autostart" /etc/xdg/autostart/vesper-launcher-tray.desktop || fail "no tray autostart with --autostart"
+  grep -qx "Exec=vesper-launcher-tray" /usr/share/applications/vesper-launcher-tray.desktop || fail "the menu entry is not the plain tray"
+  test "$(dpkg -S /usr/bin/vesper-launcher-tray)" = "vesper-launcher: /usr/bin/vesper-launcher-tray" || fail "the tray is not in vesper-launcher"
+  grep -qx /etc/xdg/autostart/vesper-launcher-tray.desktop /var/lib/dpkg/info/vesper-launcher.conffiles || fail "the autostart entry is no conffile"
+  echo "tray starts at log-in (in the vesper-launcher package)"
+  ! ldd /usr/bin/vesper-launcher | grep "not found" || fail "the Launcher misses libraries"
+  # Without Recommends (a headless machine): no desktop stack, the Launcher is complete.
+  ldd /usr/bin/vesper-launcher-tray | grep -q "not found" || fail "the tray'"'"'s libraries came without Recommends"
+  echo "-- Recommends: $(dpkg-deb -f /tmp/vesper-launcher.deb Recommends)"
+  ! dpkg-deb -f /tmp/vesper-launcher.deb Depends | grep -q "webkit\|gtk" || fail "desktop libraries in Depends"
+  dpkg-deb -f /tmp/vesper-launcher.deb Recommends | grep -q "libwebkit2gtk-4.1" || fail "no WebKitGTK in Recommends"
+  recs="$(dpkg-deb -f /tmp/vesper-launcher.deb Recommends | tr "," "\n" | sed "s/^ *//; s/[ (|].*//")"
+  apt-get install -y -qq --no-install-recommends $recs >/dev/null
+  ! ldd /usr/bin/vesper-launcher-tray | grep "not found" || fail "the tray misses libraries with the Recommends installed"
+  echo "the tray'"'"'s libraries: all in Recommends"
   echo "-- user";  id vesper
   id -nG vesper | grep -qw idn
   echo "-- data";  stat -c "%U:%G %a %n" /var/lib/vesper
@@ -241,6 +269,65 @@ podman run --rm "${debs[@]}" "$image" bash -euc '
   echo "-- enabled"; ls /etc/systemd/system/multi-user.target.wants/ | grep vesper
   echo "-- libraries"; ldd /usr/bin/vesper | grep -c "=> /"
   ! ldd /usr/bin/vesper | grep "not found" || fail "missing libraries"
+'
+
+echo "== upgrade from 0.2.0's vesper-launcher + vesper-launcher-tray"
+podman run --rm -v "$launcher_deb:/tmp/vesper-launcher.deb:ro" "$image" bash -euc '
+  fail() { echo "FAILED: $*" >&2; exit 1; }
+  export DEBIAN_FRONTEND=noninteractive
+  # A full install, as on a desktop: the image leaves out /usr/share/doc (dpkg path-exclude),
+  # and dpkg only drops the old package when every file of it is taken over (on a minimized
+  # system the old package stays listed, holding only its left-out doc files).
+  rm -f /etc/dpkg/dpkg.cfg.d/excludes
+  apt-get update -qq
+  # The stand-ins, made from the new package: 0.2.0'"'"'s files and control fields, an older version.
+  old=0.1.1-2
+  new="$(dpkg-deb -f /tmp/vesper-launcher.deb Version)"
+  s=/tmp/standin; mkdir -p $s/new; dpkg-deb -R /tmp/vesper-launcher.deb $s/new
+  tray_files="usr/bin/vesper-launcher-tray usr/share/applications usr/share/icons usr/share/doc/vesper-launcher-tray etc/xdg"
+  cp -a $s/new $s/launcher; mkdir -p $s/tray/DEBIAN
+  for f in $tray_files; do mkdir -p "$s/tray/$(dirname $f)"; mv "$s/launcher/$f" "$s/tray/$f"; done
+  rmdir $s/launcher/etc/xdg 2>/dev/null || true
+  sed -i "s/ --autostart\$//" $s/tray/etc/xdg/autostart/vesper-launcher-tray.desktop
+  printf "%s\n" /etc/vesper/launcher.json > $s/launcher/DEBIAN/conffiles
+  printf "%s\n" /etc/xdg/autostart/vesper-launcher-tray.desktop > $s/tray/DEBIAN/conffiles
+  rm -f $s/launcher/DEBIAN/md5sums
+  sed -i -e "s/^Version: .*/Version: $old/" -e "/^Recommends:/d" -e "/^Provides:/d" \
+    -e "s/^Replaces: .*/Replaces: vesper (<< 0.1.0-2)/" $s/launcher/DEBIAN/control
+  recs="$(dpkg-deb -f /tmp/vesper-launcher.deb Recommends)"
+  printf "Package: vesper-launcher-tray\nVersion: %s\nArchitecture: %s\nMaintainer: Smoke Test <smoke@example.org>\nDepends: %s, vesper-launcher\nDescription: stand-in\n" \
+    "$old" "$(dpkg --print-architecture)" "$recs" > $s/tray/DEBIAN/control
+  dpkg-deb --root-owner-group -b $s/launcher /tmp/old-launcher.deb >/dev/null
+  dpkg-deb --root-owner-group -b $s/tray /tmp/old-tray.deb >/dev/null
+  # The Launcher'"'"'s self-update: its apt options (crates/vesper-launcher/src/install.rs).
+  launcher_apt() {
+    apt-get install -y -q --allow-downgrades --no-remove -o Dpkg::Options::=--force-confdef \
+      -o Dpkg::Options::=--force-confold --no-install-recommends "$@"
+  }
+  # A headless machine (0.2.0'"'"'s Launcher alone): the update brings no desktop libraries.
+  apt-get install -y -qq --no-install-recommends /tmp/old-launcher.deb >/dev/null
+  launcher_apt /tmp/vesper-launcher.deb >/tmp/headless.log 2>&1 || { cat /tmp/headless.log; fail "the headless update"; }
+  test "$(dpkg-query -W -f="\${Version}" vesper-launcher)" = "$new" || fail "headless: not updated"
+  if dpkg-query -W -f="\${Package} \${db:Status-Status}\n" "libwebkit2gtk*" 2>/dev/null | grep -q " installed"; then fail "headless: WebKitGTK installed"; fi
+  echo "-- headless $old -> $new: no desktop libraries"
+  apt-get purge -y -qq vesper-launcher >/dev/null
+  # A desktop: 0.2.0'"'"'s Launcher and tray.
+  apt-get install -y -qq --no-install-recommends /tmp/old-launcher.deb /tmp/old-tray.deb >/dev/null
+  echo "-- before: $(dpkg-query -W -f="\${Package} \${Version}; " vesper-launcher vesper-launcher-tray)"
+  launcher_apt /tmp/vesper-launcher.deb >/tmp/upgrade.log 2>&1 || { cat /tmp/upgrade.log; fail "the update over the tray'"'"'s package"; }
+  grep -i "disappear" /tmp/upgrade.log | head -n 2
+  test "$(dpkg-query -W -f="\${Version}" vesper-launcher)" = "$new" || fail "not updated"
+  st="$(dpkg-query -W -f="\${db:Status-Status}" vesper-launcher-tray 2>/dev/null || true)"
+  test "$st" != installed || fail "vesper-launcher-tray is still installed"
+  for f in /usr/bin/vesper-launcher-tray /etc/xdg/autostart/vesper-launcher-tray.desktop /usr/share/applications/vesper-launcher-tray.desktop /usr/share/icons/hicolor/128x128/apps/vesper-launcher.png; do
+    test "$(dpkg -S "$f" | cut -d: -f1)" = vesper-launcher || fail "$f: $(dpkg -S "$f")"
+  done
+  grep -qx "Exec=vesper-launcher-tray --autostart" /etc/xdg/autostart/vesper-launcher-tray.desktop || fail "the autostart entry was not updated"
+  test -z "$(dpkg --audit)" || fail "dpkg --audit: $(dpkg --audit)"
+  apt-get check -qq || fail "apt-get check"
+  ! ldd /usr/bin/vesper-launcher-tray | grep "not found" || fail "the tray misses libraries after the update"
+  apt-get -s autoremove | grep -i "^Remv libwebkit2gtk" && fail "the tray'"'"'s libraries are auto-removable"
+  echo "-- desktop $old (+ tray $old) -> $new: tray package replaced, its files and libraries kept, autostart --autostart"
 '
 
 echo "== boot test (systemd in the container)"

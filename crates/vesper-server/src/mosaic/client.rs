@@ -1,35 +1,24 @@
-//! The clients for one display box, behind one trait ([`BoxApi`]) so the rest of Mosaic doesn't
-//! care which program the box runs (`docs/MOSAIC-DISPLAY-PLAN.md` §6, "Two box kinds for a
-//! release"):
+//! The client for one display box, Vesper Mosaic Display (`https://HOST:5557/api/v1/`,
+//! [`protocol::mosaic_box`]; `docs/MOSAIC-DISPLAY-PLAN.md` §6), behind [`BoxApi`].
 //!
-//! - [`Client`]: IDN's display service on an IDN Node (`https://HOST:29223/api/v1/`), as the
-//!   clean room documented it (2026-11-25, IDN v0.3.4-Beta11; `docs/MOSAIC-PLAN.md`). Every
-//!   detail of the service's API is here. Kept until the boxes are migrated (D7, D12).
-//! - [`VesperClient`]: Vesper Mosaic Display, Vesper's own display program
-//!   (`https://HOST:5557/api/v1/`), speaking [`protocol::mosaic_box`]. It answers in the same
-//!   terms as the service's client ([`BoxState`], the service-shaped settings Mosaic keeps
-//!   comparing), so the poll and the API work for both; it sends only what the box says it can
-//!   do ([`BoxCapability`]) and answers "update this box" for the rest.
+//! Mosaic keeps and compares a screen's settings as JSON in one shape ([`settings_body`]: `fit`,
+//! `rotation`, `overscan`, `audio`, `fallback`, `wall`, `mode`); the client turns them into the
+//! box's [`BoxSettings`], sends only what the box says it can do ([`BoxCapability`]) and answers
+//! "update this box" for the rest.
 //!
-//! The display service:
-//!
-//! - Every request carries the box's site token (`Authorization: Bearer idn1.…`, engine
-//!   `display`); every change also `X-IDN-Display: 1`. Errors are `{"ok": false, "error"}`.
-//! - `GET /api/v1/state`: the service's own `error` (a box without a desktop session: "no desktop
-//!   on this computer") and the screens (id, name, number, size, feed, `routed_to`, error,
-//!   `status.state`, test pattern, `settings`, `stats.sync`).
+//! - Every request carries the box's site token (`Authorization: Bearer idn1.…`, audience
+//!   `app:vesper-mosaic-display`, pinned to the box's fingerprint). Errors are `{"error"}`.
 //! - Video walls (`settings.wall`): `{rows, cols, row, col, bezel_mm: {h, v}, screen_mm?: {w, h},
 //!   group?}`; every tile of a wall gets the same geometry with its own row and column, the same
 //!   group and the same feed, and then shows each picture within one refresh of the others
 //!   (`stats.sync {group, mode, delay_ms, late}` per screen).
-//! - `POST /api/v1/feed`, `settings`, `identify`, `test_pattern`; `GET /api/v1/thumbnail`.
 //!
-//! **The box's certificate is checked** (IDN v0.3.4-Beta12), for both kinds: HTTPS goes through
-//! `Authority::lan_client_config(fp)` of the site this server hosts, which trusts only the site
-//! CA and only the box's own LAN certificate (its machine fingerprint), at whatever address it
-//! was reached: another machine of the site with a valid certificate of its own can't answer
-//! for it, and a box that offers only its self-signed certificate isn't talked to. Plain
-//! `http://` is used only for a loopback URL an admin (or a test) gives.
+//! **The box's certificate is checked**: HTTPS goes through `Authority::lan_client_config(fp)`
+//! of the site this server hosts, which trusts only the site CA and only the box's own LAN
+//! certificate (its machine fingerprint), at whatever address it was reached: another machine
+//! of the site with a valid certificate of its own can't answer for it, and a box that offers
+//! only its self-signed certificate isn't talked to. Plain `http://` is used only for a loopback
+//! URL an admin (or a test) gives.
 //!
 //! Blocking: call from `spawn_blocking`.
 
@@ -45,16 +34,8 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The display service's port for the site (`https`).
-pub const PORT: u16 = 29223;
 /// How long a request may take.
 const TIMEOUT: Duration = Duration::from_secs(4);
-
-/// The service's base URL for a box's address: a full URL as it is (`http://…` in tests), an
-/// address with a port over HTTPS, else HTTPS on [`PORT`].
-pub fn base_url(address: &str) -> String {
-    base_url_on(address, PORT)
-}
 
 /// A box's base URL for its address: a full URL as it is, an address with a port over HTTPS,
 /// else HTTPS on `port`.
@@ -108,17 +89,19 @@ pub struct ScreenState {
     /// Its error, or the status's reason.
     pub problem: Option<String>,
     pub test_pattern: bool,
-    /// Its settings as the box has them, in the display service's shape (`None`: it didn't
-    /// say). A Vesper box's carry its display `mode` too (`null`: the preferred one).
+    /// Its settings as the box has them, in Mosaic's shape ([`settings_body`], with its display
+    /// `mode`: `null`, the preferred one; `None`: it didn't say).
     pub settings: Option<Value>,
     /// Its frame sync (`stats.sync`).
     pub sync: Option<SyncStats>,
     /// A display is plugged in (`None`: the box doesn't say).
     pub connected: Option<bool>,
-    /// The display's modes (Vesper boxes).
+    /// The display's modes.
     pub modes: Vec<DisplayMode>,
-    /// The mode it shows in now (Vesper boxes).
+    /// The mode it shows in now.
     pub current_mode: Option<DisplayMode>,
+    /// Its display's power (Vesper boxes that switch displays off).
+    pub power: Option<mosaic_box::BoxScreenPower>,
 }
 
 /// A screen's `stats.sync`.
@@ -133,28 +116,27 @@ pub struct SyncStats {
 /// What a box's `state` gives.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BoxState {
-    /// The service's own error (empty: none), e.g. "no desktop on this computer".
-    pub error: Option<String>,
     pub screens: Vec<ScreenState>,
-    /// What the box is (Vesper boxes: `GET box`).
+    /// What the box is (`GET box`).
     pub info: Option<BoxInfo>,
-    /// The address its embedded Node reports to the site (Vesper boxes).
+    /// The address its embedded Node reports to the site.
     pub site_address: Option<String>,
 }
 
 /// A read that failed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReadError {
-    /// The box refused the token (`401`: bad, expired or another engine's): a new one is needed.
+    /// The box refused the token (`401`: bad, expired or another audience's): a new one is
+    /// needed.
     pub token_refused: bool,
     pub message: String,
 }
 
-/// What Mosaic asks of a display box, whichever program it runs.
+/// What Mosaic asks of a display box.
 pub trait BoxApi {
-    /// Its screens (and, for a Vesper box, what it is and its site address).
+    /// Its screens, what it is and its site address.
     fn state(&self) -> Result<BoxState, ReadError>;
-    /// A change: `settings` (in the display service's shape, see [`settings_body`]),
+    /// A change: `settings` (in Mosaic's shape, see [`settings_body`]),
     /// `identify` or `test_pattern` (`screen`: a number or `"all"`).
     fn post(&self, cmd: &str, body: &Value) -> Result<(), String>;
     /// Shows `source` on screen `number` (`""`: none).
@@ -212,21 +194,11 @@ impl Http<'_> {
     }
 }
 
-/// One box's display service.
-pub struct Client<'a> {
-    pub base: &'a str,
-    pub token: &'a str,
-    /// How its HTTPS certificate is checked: only that box's (`lan_client_config`). `None`: an
-    /// `https://` base isn't used.
-    pub tls: Option<&'a Arc<rustls::ClientConfig>>,
-}
-
 fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// Its answer's error text (`{"ok": false, "error"}`, also Vesper boxes' `{"error"}`), else the
-/// status.
+/// Its answer's error text (`{"error"}`), else the status.
 fn refused(status: u16, body: &[u8]) -> String {
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     match v["error"].as_str() {
@@ -235,92 +207,12 @@ fn refused(status: u16, body: &[u8]) -> String {
     }
 }
 
-impl Client<'_> {
-    fn http(&self) -> Http<'_> {
-        Http {
-            base: self.base,
-            token: self.token,
-            tls: self.tls,
-        }
-    }
-
-    fn call(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<(u16, Vec<u8>), String> {
-        let bytes = body.map(|b| b.to_string().into_bytes());
-        let extra: &[(&str, &str)] = if body.is_some() {
-            &[("X-IDN-Display", "1"), ("Content-Type", "application/json")]
-        } else {
-            &[]
-        };
-        self.http().call(method, path, extra, bytes.as_deref())
-    }
-}
-
-impl BoxApi for Client<'_> {
-    /// `GET /api/v1/state`: its own error and its screens.
-    fn state(&self) -> Result<BoxState, ReadError> {
-        let failed = |message: String| ReadError {
-            token_refused: false,
-            message,
-        };
-        let (status, body) = self.call("GET", "state", None).map_err(failed)?;
-        if status != 200 {
-            return Err(ReadError {
-                token_refused: status == 401,
-                message: refused(status, &body),
-            });
-        }
-        let v: Value = serde_json::from_slice(&body).map_err(|e| failed(text(e)))?;
-        Ok(box_state(&v))
-    }
-
-    /// A change (`POST /api/v1/{cmd}`). The display service has no display modes: a `mode` in
-    /// a settings command isn't sent.
-    fn post(&self, cmd: &str, body: &Value) -> Result<(), String> {
-        let mut body = body.clone();
-        if cmd == "settings"
-            && let Some(o) = body.as_object_mut()
-        {
-            o.remove("mode");
-        }
-        let (status, answer) = self.call("POST", cmd, Some(&body))?;
-        let v: Value = serde_json::from_slice(&answer).unwrap_or(Value::Null);
-        if status == 200 && v["ok"] != false {
-            Ok(())
-        } else {
-            Err(refused(status, &answer))
-        }
-    }
-
-    /// Shows `source` on screen `number` (`""`: back to the desktop).
-    fn feed(&self, number: u32, source: &str) -> Result<(), String> {
-        self.post("feed", &json!({"screen": number, "source": source}))
-    }
-
-    /// `GET /api/v1/thumbnail`: a JPEG of what screen `number` shows (`None`: it shows nothing).
-    fn thumbnail(&self, number: u32, width: u32) -> Result<Option<Vec<u8>>, String> {
-        let (status, body) = self.call(
-            "GET",
-            &format!("thumbnail?screen={number}&width={}", width.clamp(16, 1920)),
-            None,
-        )?;
-        match status {
-            200 => Ok(Some(body)),
-            404 => Ok(None),
-            s => Err(refused(s, &body)),
-        }
-    }
-}
-
 /// One Vesper Mosaic Display box ([`protocol::mosaic_box`]).
 pub struct VesperClient<'a> {
     pub base: &'a str,
     pub token: &'a str,
-    /// Only that box's certificate ([`Client::tls`]).
+    /// How its HTTPS certificate is checked: only that box's (`lan_client_config`). `None`: an
+    /// `https://` base isn't used.
     pub tls: Option<&'a Arc<rustls::ClientConfig>>,
     /// What it said it is the last time it was read (`None`: not read yet: nothing beyond one
     /// source per screen is sent).
@@ -393,6 +285,44 @@ impl VesperClient<'_> {
 }
 
 impl VesperClient<'_> {
+    /// `GET slideshow`: the screens' fallback slideshows and the stills the box has.
+    pub fn slideshows(&self) -> Result<mosaic_box::BoxSlideshows, String> {
+        self.get_json("slideshow").map_err(|e| e.message)
+    }
+
+    /// `PUT slideshow/stills/{sha256}`: a slideshow still (PNG).
+    pub fn put_still(&self, sha256: &str, png: &[u8]) -> Result<(), String> {
+        let (status, answer) = self.http().call(
+            "PUT",
+            &format!("slideshow/stills/{sha256}"),
+            &[("Content-Type", "image/png")],
+            Some(png),
+        )?;
+        if (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(refused(status, &answer))
+        }
+    }
+
+    /// `POST slideshow`: a screen's fallback slideshow (no items: none).
+    pub fn set_slideshow(&self, show: &mosaic_box::BoxSlideshow) -> Result<(), String> {
+        self.post_json("slideshow", show)
+    }
+}
+
+impl VesperClient<'_> {
+    /// `GET diagnostics`: the box's diagnostics (its "Display box" section and IDN's network
+    /// checks run on the box; `idnPending` while a newer run of those is on its way).
+    pub fn diagnostics(&self) -> Result<protocol::DiagReport, ReadError> {
+        self.get_json("diagnostics")
+    }
+
+    /// `GET sound/devices`: the box's sound cards (capability `audio`).
+    pub fn sound_devices(&self) -> Result<protocol::MosaicSoundDevices, ReadError> {
+        self.get_json("sound/devices")
+    }
+
     /// `GET box`: what the box says it is (Vesper Mosaic Display, or an error).
     pub fn info(&self) -> Result<BoxInfo, ReadError> {
         let info: BoxInfo = self.get_json("box")?;
@@ -407,14 +337,13 @@ impl VesperClient<'_> {
 }
 
 impl BoxApi for VesperClient<'_> {
-    /// `GET box` and `GET state`, in the display service's terms.
+    /// `GET box` and `GET state`, in Mosaic's terms.
     fn state(&self) -> Result<BoxState, ReadError> {
         let info = self.info()?;
         let st: mosaic_box::BoxState = self.get_json("state")?;
         let mut screens: Vec<ScreenState> = st.screens.iter().map(vesper_screen).collect();
         screens.sort_by_key(|s| s.number);
         Ok(BoxState {
-            error: None,
             screens,
             // Only a bare address of another machine: a URL (a scheme, a path) or this machine
             // never comes from a box (R9 A2-3).
@@ -423,7 +352,7 @@ impl BoxApi for VesperClient<'_> {
         })
     }
 
-    /// A settings command (the service's shape) as the box's [`BoxSettings`], with only the
+    /// A settings command (Mosaic's shape) as the box's [`BoxSettings`], with only the
     /// fields its capabilities allow; the rest is refused with "update this box". `identify`
     /// and `test_pattern` as they are (`"all"`: no screen).
     fn post(&self, cmd: &str, body: &Value) -> Result<(), String> {
@@ -452,6 +381,8 @@ impl BoxApi for VesperClient<'_> {
                 }
                 self.post_json(cmd, &b)
             }
+            "power" if self.can(BoxCapability::Power) => self.post_json("power", body),
+            "power" => Err(update_needed(self.info, &["display power"]).unwrap_or_default()),
             other => Err(format!("Vesper Mosaic Display has no {other}")),
         }
     }
@@ -493,8 +424,7 @@ pub fn update_needed(info: Option<&BoxInfo>, missing: &[&str]) -> Option<String>
     ))
 }
 
-/// A Vesper box's screen in the display service's terms (its settings in the service's shape,
-/// with `mode`).
+/// A box's screen in Mosaic's terms (its settings in Mosaic's shape, with `mode`).
 fn vesper_screen(b: &mosaic_box::BoxScreen) -> ScreenState {
     let mut settings = settings_body(b.number, &b.settings.mosaic);
     if let Some(o) = settings.as_object_mut() {
@@ -520,11 +450,12 @@ fn vesper_screen(b: &mosaic_box::BoxScreen) -> ScreenState {
         connected: Some(b.connected),
         modes: b.modes.clone(),
         current_mode: b.current_mode,
+        power: b.power.clone(),
     }
 }
 
-/// A settings command in the display service's shape ([`settings_body`], a tile alone, a
-/// `mode`) as a Vesper box's [`BoxSettings`]: only the fields it carries, and of those only
+/// A settings command in Mosaic's shape ([`settings_body`], a tile alone, a `mode`) as a box's
+/// [`BoxSettings`]: only the fields it carries, and of those only
 /// what the box `can` do; what was left out, for people (`video walls`, `sound`).
 pub fn box_settings(
     body: &Value,
@@ -724,70 +655,9 @@ fn parse_answer(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
     Some((status, body))
 }
 
-fn box_state(v: &Value) -> BoxState {
-    let mut screens: Vec<ScreenState> = v["screens"]
-        .as_array()
-        .map(|a| a.iter().filter_map(screen).collect())
-        .unwrap_or_default();
-    screens.sort_by_key(|s| s.number);
-    BoxState {
-        error: v["error"]
-            .as_str()
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-            .map(str::to_string),
-        screens,
-        info: None,
-        site_address: None,
-    }
-}
-
-fn screen(v: &Value) -> Option<ScreenState> {
-    let number = v["number"].as_u64()? as u32;
-    let u = |k: &str| v[k].as_u64().map(|n| n as u32);
-    let st = &v["status"];
-    let error = v["error"].as_str().filter(|e| !e.is_empty());
-    let status = if error.is_some() {
-        MosaicScreenStatus::Error
-    } else {
-        match st["state"].as_str().unwrap_or("idle") {
-            "playing" => MosaicScreenStatus::Showing,
-            "connecting" => MosaicScreenStatus::Connecting,
-            "lost" => MosaicScreenStatus::Lost,
-            "fallback" => MosaicScreenStatus::Fallback,
-            _ => MosaicScreenStatus::Idle,
-        }
-    };
-    Some(ScreenState {
-        number,
-        name: v["name"].as_str().unwrap_or("").to_string(),
-        width: u("width"),
-        height: u("height"),
-        feed: v["feed"].as_str().unwrap_or("").to_string(),
-        status,
-        problem: error
-            .or_else(|| st["reason"].as_str().filter(|r| !r.is_empty()))
-            .map(str::to_string),
-        test_pattern: v["test_pattern"].as_bool().unwrap_or(false),
-        settings: v.get("settings").filter(|s| s.is_object()).cloned(),
-        sync: v["stats"]
-            .get("sync")
-            .filter(|s| s.is_object())
-            .map(|y| SyncStats {
-                group: y["group"].as_str().unwrap_or("").to_string(),
-                mode: y["mode"].as_str().unwrap_or("").to_string(),
-                delay_ms: y["delay_ms"].as_f64().unwrap_or(0.0) as f32,
-                late: y["late"].as_u64().unwrap_or(0),
-            }),
-        connected: v["connected"].as_bool(),
-        modes: Vec::new(),
-        current_mode: None,
-    })
-}
-
 /// Whether the settings a box has lost what Vesper set (`wanted`: a `settings` command): every
-/// field `wanted` sets (fit, rotation, overscan, the sound's card, volume and mute, the
-/// fallback's show, delay and logo, the wall tile). Fields the box doesn't report are taken as kept;
+/// field `wanted` sets (fit, rotation, overscan, the display mode, the sound's card, volume and
+/// mute, the fallback's show and delay, the wall tile). Fields the box doesn't report are taken as kept;
 /// an absent or `null` wall is none, a `null` sound none; "" and "default" are the same card.
 pub fn settings_lost(wanted: &Value, has: &Value) -> bool {
     let num = |a: &Value, b: &Value| match (a.as_f64(), b.as_f64()) {
@@ -801,7 +671,7 @@ pub fn settings_lost(wanted: &Value, has: &Value) -> bool {
             return true;
         }
     }
-    // A Vesper box's display mode (`null`: the preferred one).
+    // The display mode (`null`: the preferred one).
     if let (Some(w), Some(h)) = (wanted.get("mode"), has.get("mode"))
         && w != h
     {
@@ -809,7 +679,7 @@ pub fn settings_lost(wanted: &Value, has: &Value) -> bool {
     }
     if let (Some(wf), Some(hf)) = (wanted.get("fallback"), has.get("fallback"))
         && hf.is_object()
-        && ["show", "after_s", "logo"].iter().any(|k| {
+        && ["show", "after_s"].iter().any(|k| {
             wf.get(k)
                 .is_some_and(|w| hf.get(k).is_some_and(|h| num(w, h)))
         })
@@ -872,8 +742,8 @@ pub fn took_settings(has: &mut Option<Value>, body: &Value) {
     }
 }
 
-/// The service's `settings` command for a screen's settings (the whole of `audio`, `fallback`
-/// and `wall` each time: the service replaces them whole).
+/// The `settings` command for a screen's settings (the whole of `audio`, `fallback` and `wall`
+/// each time).
 pub fn settings_body(number: u32, s: &MosaicScreenSettings) -> Value {
     let fit = match s.fit {
         MosaicFit::Fit => "fit",
@@ -903,8 +773,7 @@ pub fn settings_body(number: u32, s: &MosaicScreenSettings) -> Value {
 
 /// A screen's settings as the box has them (its `state`'s `settings`), in Vesper's terms: what a
 /// screen Vesper never set reports, so that a change made in Vesper starts from them. What
-/// Vesper doesn't have is left out (a slideshow fallback reads as the logo); a command sent
-/// keeps it on the box (`keep_box_extras` in [`crate::mosaic`]).
+/// Vesper doesn't have is left out.
 pub fn read_settings(v: &Value) -> MosaicScreenSettings {
     let d = MosaicScreenSettings::default();
     let u16_of = |x: &Value| x.as_u64().and_then(|n| u16::try_from(n).ok());
@@ -961,7 +830,7 @@ pub fn read_settings(v: &Value) -> MosaicScreenSettings {
     }
 }
 
-/// A tile as the service's `settings.wall`.
+/// A tile as `settings.wall`.
 pub fn wall_json(t: &MosaicTile) -> Value {
     let mut w = json!({
         "rows": t.rows, "cols": t.columns, "row": t.row, "col": t.column,
@@ -976,7 +845,7 @@ pub fn wall_json(t: &MosaicTile) -> Value {
     w
 }
 
-/// Checks settings against the service's ranges.
+/// Checks settings against their ranges.
 pub fn check_settings(s: &MosaicScreenSettings) -> Result<(), String> {
     if ![0, 90, 180, 270].contains(&s.rotation) {
         return Err("rotation: 0, 90, 180 or 270".into());
@@ -1013,32 +882,27 @@ mod tests {
 
     #[test]
     fn base_urls() {
-        assert_eq!(base_url("192.0.2.40"), "https://192.0.2.40:29223");
-        assert_eq!(base_url("lobby.local:4000"), "https://lobby.local:4000");
-        assert_eq!(base_url("2001:db8::7"), "https://[2001:db8::7]:29223");
-        assert_eq!(base_url("[2001:db8::7]:5"), "https://[2001:db8::7]:5");
-        assert_eq!(base_url("http://127.0.0.1:9/"), "http://127.0.0.1:9");
+        assert_eq!(base_url_on("192.0.2.40", 5557), "https://192.0.2.40:5557");
+        assert_eq!(
+            base_url_on("lobby.local:4000", 5557),
+            "https://lobby.local:4000"
+        );
+        assert_eq!(
+            base_url_on("2001:db8::7", 5557),
+            "https://[2001:db8::7]:5557"
+        );
+        assert_eq!(
+            base_url_on("[2001:db8::7]:5", 5557),
+            "https://[2001:db8::7]:5"
+        );
+        assert_eq!(
+            base_url_on("http://127.0.0.1:9/", 5557),
+            "http://127.0.0.1:9"
+        );
     }
 
     #[test]
-    fn reads_a_screen_of_the_state() {
-        let s = screen(&json!({
-            "id": "DP-2", "name": "DP-2", "number": 2, "width": 1920, "height": 1080,
-            "feed": "BOOTH (Program)", "error": "",
-            "status": {"state": "playing", "showing": "feed"}, "test_pattern": false,
-        }))
-        .unwrap();
-        assert_eq!(s.number, 2);
-        assert_eq!(s.status, MosaicScreenStatus::Showing);
-        assert_eq!(s.feed, "BOOTH (Program)");
-        assert_eq!(s.problem, None);
-        let lost = screen(&json!({"number": 1, "name": "HDMI-1", "status": {"state": "lost", "reason": "no pictures"}})).unwrap();
-        assert_eq!(lost.status, MosaicScreenStatus::Lost);
-        assert_eq!(lost.problem.as_deref(), Some("no pictures"));
-    }
-
-    #[test]
-    fn settings_go_as_the_service_takes_them() {
+    fn settings_go_as_the_box_takes_them() {
         let mut s = MosaicScreenSettings::default();
         let b = settings_body(1, &s);
         assert_eq!(b["fallback"], json!({"show": "logo", "after_s": 5}));
@@ -1119,22 +983,6 @@ mod tests {
             &only,
             &json!({"fit": "stretch", "wall": {"rows": 1}})
         ));
-    }
-
-    /// H01-7: the service's own error (no desktop session) is read with the screens.
-    #[test]
-    fn reads_the_services_own_error() {
-        let st = box_state(
-            &json!({"service": "display", "error": "no desktop on this computer", "screens": []}),
-        );
-        assert_eq!(st.error.as_deref(), Some("no desktop on this computer"));
-        assert!(st.screens.is_empty());
-        let st = box_state(&json!({"error": "", "screens": [{"number": 2}, {"number": 1}]}));
-        assert_eq!(st.error, None);
-        assert_eq!(
-            st.screens.iter().map(|s| s.number).collect::<Vec<_>>(),
-            vec![1, 2]
-        );
     }
 
     /// H01-5: overscan, the sound and the fallback lost are noticed as well.
@@ -1269,11 +1117,11 @@ mod tests {
                 if got.is_empty() {
                     continue; // the client refused the certificate
                 }
-                // A Vesper box's `GET box`, else the display service's state.
+                // The box's `GET box`, else an empty answer.
                 let body: &[u8] = if got.starts_with(b"GET /api/v1/box ") {
                     br#"{"product":"vesper-mosaic-display","version":"0.1.0","api":1,"machine":"m-1"}"#
                 } else {
-                    br#"{"service":"display","error":"","screens":[{"number":1,"name":"HDMI-1"}]}"#
+                    br#"{}"#
                 };
                 let _ = s.write_all(
                     format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes(),
@@ -1285,70 +1133,6 @@ mod tests {
             }
         });
         addr
-    }
-
-    /// Batch 15 M3-1: a box is reached only with its own LAN certificate of the site: another
-    /// machine of the site answering with its valid certificate is refused, and so is a box
-    /// whose certificate is another site's; plain HTTP only to this machine.
-    #[test]
-    fn only_the_boxs_own_certificate_is_accepted() {
-        use idn_open_protocol::trust::pki::{Anchor, Ca, KeyFile};
-        let ca = Ca::from_key(KeyFile::generate().unwrap()).unwrap();
-        let anchor = Arc::new(Anchor::new(ca.cert_der()).unwrap());
-        let lobby = KeyFile::generate().unwrap();
-        let side = KeyFile::generate().unwrap();
-        let localhost = [std::net::IpAddr::from([127, 0, 0, 1])];
-        // SIDE's own certificate, issued by the site's CA, at 127.0.0.1.
-        let cert = ca
-            .issue_lan(&side.spki(), "SIDE", &["side".into()], &localhost)
-            .unwrap();
-        let at = tls_box(cert.clone(), ca.cert_der(), side.pkcs8());
-        let base = format!("https://{at}");
-        let tls_for = |fp: &str| Arc::new(anchor.lan_client_config(fp).unwrap());
-        let ask = |tls: &Arc<rustls::ClientConfig>| {
-            Client {
-                base: &base,
-                token: "t",
-                tls: Some(tls),
-            }
-            .state()
-        };
-        let st = ask(&tls_for(&side.fingerprint())).expect("SIDE's own certificate passes");
-        assert_eq!(st.screens[0].name, "HDMI-1");
-        // Vesper wants LOBBY there: SIDE's certificate, valid as it is, is refused.
-        let e = ask(&tls_for(&lobby.fingerprint())).unwrap_err();
-        assert!(e.message.contains("certificate"), "{}", e.message);
-        // Another site's CA: refused, even for the right machine.
-        let other = Ca::from_key(KeyFile::generate().unwrap()).unwrap();
-        let other = Arc::new(Anchor::new(other.cert_der()).unwrap());
-        let e = ask(&Arc::new(
-            other.lan_client_config(&side.fingerprint()).unwrap(),
-        ));
-        assert!(e.is_err());
-        // No authority to check with: not asked at all.
-        let none = Client {
-            base: &base,
-            token: "t",
-            tls: None,
-        };
-        assert!(
-            none.state()
-                .unwrap_err()
-                .message
-                .contains("can't be checked")
-        );
-        // Plain HTTP goes only to this machine.
-        let plain = Client {
-            base: "http://192.0.2.40:29222",
-            token: "t",
-            tls: None,
-        };
-        assert!(plain.state().unwrap_err().message.contains("only https://"));
-        assert!(loopback_http("http://127.0.0.1:9/api/v1/state"));
-        assert!(loopback_http("http://[::1]:9/x"));
-        assert!(loopback_http("http://localhost:9"));
-        assert!(!loopback_http("http://192.0.2.40:9"));
-        assert!(!loopback_http("https://127.0.0.1:9"));
     }
 
     #[test]
@@ -1368,29 +1152,15 @@ mod tests {
             Some((404, b"abcde".to_vec()))
         );
         assert_eq!(host_port("[2001:db8::7]:5"), ("2001:db8::7", Some(5)));
-        assert_eq!(host_port("lobby.local:29223"), ("lobby.local", Some(29223)));
+        assert_eq!(host_port("lobby.local:5557"), ("lobby.local", Some(5557)));
         assert_eq!(host_port("2001:db8::7"), ("2001:db8::7", None));
     }
 
+    /// Batch 15 M3-1, D3: a box is reached only with its own LAN certificate of the site:
+    /// another machine of the site answering with its valid certificate is refused, and so is a
+    /// box whose certificate is another site's; plain HTTP only to this machine.
     #[test]
-    fn reads_a_tiles_sync() {
-        let s = screen(&json!({
-            "number": 1, "name": "HDMI-1", "feed": "BOOTH (Program)",
-            "status": {"state": "playing"},
-            "settings": {"fit": "fit", "wall": {"rows": 1, "cols": 2, "row": 0, "col": 0}},
-            "stats": {"fps": 30, "sync": {"group": "wall:Front", "mode": "sync/1", "delay_ms": 41.5, "late": 3}},
-        }))
-        .unwrap();
-        let y = s.sync.unwrap();
-        assert_eq!(y.group, "wall:Front");
-        assert_eq!(y.delay_ms, 41.5);
-        assert_eq!(y.late, 3);
-        assert_eq!(s.settings.unwrap()["wall"]["cols"], 2);
-    }
-
-    /// D3: a Vesper box is reached the same way: only its own LAN certificate of the site.
-    #[test]
-    fn a_vesper_box_is_reached_only_with_its_own_certificate() {
+    fn a_box_is_reached_only_with_its_own_certificate() {
         use idn_open_protocol::trust::pki::{Anchor, Ca, KeyFile};
         let ca = Ca::from_key(KeyFile::generate().unwrap()).unwrap();
         let anchor = Arc::new(Anchor::new(ca.cert_der()).unwrap());
@@ -1434,6 +1204,30 @@ mod tests {
                 .message
                 .contains("can't be checked")
         );
+        // Another site's CA: refused, even for the right machine.
+        let other = Ca::from_key(KeyFile::generate().unwrap()).unwrap();
+        let other = Arc::new(Anchor::new(other.cert_der()).unwrap());
+        let other = Arc::new(other.lan_client_config(&side.fingerprint()).unwrap());
+        let c = VesperClient {
+            base: &base,
+            token: "t",
+            tls: Some(&other),
+            info: None,
+        };
+        assert!(c.info().is_err());
+        // Plain HTTP goes only to this machine.
+        let plain = VesperClient {
+            base: "http://192.0.2.40:5557",
+            token: "t",
+            tls: None,
+            info: None,
+        };
+        assert!(plain.info().unwrap_err().message.contains("only https://"));
+        assert!(loopback_http("http://127.0.0.1:9/api/v1/state"));
+        assert!(loopback_http("http://[::1]:9/x"));
+        assert!(loopback_http("http://localhost:9"));
+        assert!(!loopback_http("http://192.0.2.40:9"));
+        assert!(!loopback_http("https://127.0.0.1:9"));
     }
 
     /// A plain HTTP box on loopback answering `GET box` and `GET state` with `site_address`.
@@ -1574,10 +1368,10 @@ mod tests {
         assert_eq!((p.fit, p.rotation, p.fallback), (None, None, None));
     }
 
-    /// D3: a Vesper box's screen reads in the service's terms, so the poll compares it the
+    /// D3: a box's screen reads in Mosaic's terms, so the poll compares it the
     /// same way (its `mode` too).
     #[test]
-    fn a_vesper_screen_reads_as_the_services() {
+    fn a_boxs_screen_reads_in_mosaics_terms() {
         let hd = DisplayMode {
             width: 1920,
             height: 1080,
@@ -1602,6 +1396,7 @@ mod tests {
             test_pattern: false,
             stats: None,
             sync: None,
+            power: None,
         };
         let sc = vesper_screen(&b);
         assert_eq!((sc.width, sc.height), (Some(1920), Some(1080)));

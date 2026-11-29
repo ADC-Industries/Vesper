@@ -5,7 +5,7 @@
 // sources for the feed picker. Changes go through `sitePage.admin`, so a 403 asks for the PIN or
 // a sign-in.
 
-import type { DisplayInfo, DisplayMode, MosaicFeed, MosaicScreenSettings, MosaicServiceMode, MosaicState, OutputEntry, PutMosaicWall, ScreenEntry } from "$protocol";
+import type { DisplayInfo, DisplayMode, MosaicFeed, MosaicPowerEvent, MosaicScreenSettings, MosaicState, OutputEntry, PutMosaicPower, PutMosaicWall, ScreenEntry } from "$protocol";
 import { changes } from "./events";
 import { session } from "./session.svelte";
 import { sitePage } from "./site.svelte";
@@ -100,8 +100,15 @@ class MosaicPageState {
   setFeed = (machine: string, n: number, feed: MosaicFeed) => this.run("Changing the display's feed", (c) => c.setFeed(machine, n, feed));
   setSettings = (machine: string, n: number, s: MosaicScreenSettings) => this.run("Changing the display's settings", (c) => c.setSettings(machine, n, s));
   setMode = (machine: string, n: number, mode: DisplayMode | null) => this.run("Changing the display's mode", (c) => c.setMode(machine, n, mode));
+  setSlideshow = (machine: string, n: number, on: boolean) =>
+    this.run(on ? "Switching the fallback slideshow on" : "Switching the fallback slideshow off", (c) => c.setSlideshow(machine, n, on));
+  /** The "offline" mark the box draws over the slideshow's stills, on or off (O1). */
+  setSlideshowMark = (machine: string, n: number, on: boolean, mark: boolean) =>
+    this.run(mark ? "Switching the offline mark on" : "Switching the offline mark off", (c) => c.setSlideshow(machine, n, on, mark));
   identify = (machine: string, n: number) => this.run("Identifying the display", (c) => c.identify(machine, n));
   testPattern = (machine: string, n: number, on: boolean) => this.run("The test pattern", (c) => c.testPattern(machine, n, { on }));
+  identifyBox = (machine: string) => this.run("Identifying the box's displays", (c) => c.identifyBox(machine));
+  testPatternBox = (machine: string, on: boolean) => this.run("The test pattern on the box's displays", (c) => c.testPatternBox(machine, { on }));
   identifyAll = () => this.run("Identifying every display", (c) => c.identifyAll());
   testPatternAll = (on: boolean) => this.run("The test pattern on every display", (c) => c.testPatternAll({ on }));
   setAddress = (machine: string, address: string) => this.run("Setting the box's address", (c) => c.putBox(machine, { address }));
@@ -114,8 +121,12 @@ class MosaicPageState {
   setWallFeed = (id: string, feed: MosaicFeed) => this.run("Changing the wall's feed", (c) => c.setWallFeed(id, feed));
   identifyWall = (id: string) => this.run("Identifying the wall", (c) => c.identifyWall(id));
   deleteWall = (id: string) => this.run("Deleting the wall", (c) => c.deleteWall(id));
-  setService = (machine: string, mode: MosaicServiceMode) =>
-    this.run(mode === "off" ? "Switching the display service off" : "Using the machine as a display box", (c) => c.setService(machine, mode));
+  /** Display power (D10): a box's or a screen's displays on or off until the next scheduled
+   * change; a screen's HDMI-CEC; one weekly schedule for a group of boxes. */
+  setBoxPower = (machine: string, on: boolean) => this.run(on ? "Switching the displays on" : "Switching the displays off", (c) => c.setBoxPower(machine, { on }));
+  setScreenPower = (machine: string, n: number, body: PutMosaicPower) =>
+    this.run(body.cec !== undefined ? "Changing the screen's HDMI-CEC" : body.on ? "Switching the display on" : "Switching the display off", (c) => c.setScreenPower(machine, n, body));
+  setPowerSchedule = (machines: string[], events: MosaicPowerEvent[]) => this.run("Setting the power schedule", (c) => c.setPowerSchedule({ machines, events }));
   removeLogo = () => this.run("Removing the logo", (c) => c.deleteLogo());
   setLogo = (file: File) =>
     this.run("Setting the site's logo", (c) => c.putLogo(file, { token: () => session.siteKey(), clientId: session.editor?.clientId ?? null }));

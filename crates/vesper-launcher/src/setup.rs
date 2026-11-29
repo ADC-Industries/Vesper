@@ -12,7 +12,8 @@
 //!
 //! | File | What |
 //! |---|---|
-//! | `setup.json` | the roles chosen, the wizard finished |
+//! | `setup.json` | what this PC does (`role`, `products` ticked or unticked, `site`, `source`: [`crate::machine`]), the roles of earlier Launchers (`roles`), the wizard finished, the name for this PC (`machineName`) |
+//! | `settings.json` | [`crate::settings`] |
 //! | `site.json` | the site's server and this machine's Launcher key (readable by the Launcher's account only) |
 
 use serde::{Deserialize, Serialize};
@@ -35,12 +36,32 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupFile {
-    /// The roles chosen in the wizard (`None`: the configuration file's).
+    /// The services' roles (`presentation`, `display`): chosen in an earlier Launcher's wizard,
+    /// or with `PUT /launcher/v1/setup`, or made from [`SetupFile::role`] (`None`: the
+    /// configuration file's, not acted on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roles: Option<Vec<String>>,
     /// The wizard was finished (or skipped).
     #[serde(default)]
     pub done: bool,
+    /// What this PC does, chosen with `PUT /launcher/v1/machine` ([`crate::machine::ROLES`]):
+    /// the Launcher installs and removes products for it. `None`: chosen in an earlier
+    /// Launcher (or not at all): only the services follow `roles`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Products ticked or unticked against the role's defaults.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub products: std::collections::BTreeMap<String, bool>,
+    /// The site (servers) and the library.
+    #[serde(default)]
+    pub site: crate::machine::SiteChoice,
+    /// Where products are installed from.
+    #[serde(default)]
+    pub source: crate::machine::Source,
+    /// The name for this PC, typed in the setup or This PC (`None`: the configuration file's,
+    /// else the host name): the site sees this machine by it (its report, its join request).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
 }
 
 /// `site.json`: the site this machine joined.
@@ -85,6 +106,11 @@ pub enum JoinState {
         pairing_id: String,
         /// Seconds until it ends unanswered (as of the last answer).
         expires_in_seconds: u64,
+        /// The check code the site's server made for this request (6 digits): shown while it
+        /// waits, as Oriel's Site ▸ Join requests shows it with the request. `None` from a
+        /// server before 0.3.0, which makes none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_code: Option<String>,
     },
     /// In the site, with this machine's Launcher key.
     Joined {
@@ -108,6 +134,26 @@ pub struct JoinRequest {
     /// The pairing code it shows (none: wait for an admin's approval).
     #[serde(default)]
     pub code: Option<String>,
+}
+
+/// What `POST /launcher/v1/setup/join` takes: a join ([`JoinRequest`]), or, for a display box,
+/// `{"onTv": true}`: it finishes joining on the TV (the box shows a code there to approve), so
+/// the Launcher doesn't join it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum JoinBody {
+    /// Finish on the TV.
+    OnTv(OnTv),
+    /// Join now.
+    Join(JoinRequest),
+}
+
+/// `{"onTv": true}`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OnTv {
+    /// `true`: finish on the TV; `false`: the Launcher joins it after all.
+    pub on_tv: bool,
 }
 
 /// The site's server's address as a URL: `http://`, port 5555 unless given.
@@ -187,8 +233,8 @@ pub fn site_path(state: &Path) -> PathBuf {
 pub enum PairAnswer {
     /// The key: `(token, keyId)`.
     Key(String, String),
-    /// Waiting for approval: `(pairingId, expiresInSeconds)`.
-    Waiting(String, u64),
+    /// Waiting for approval: `(pairingId, expiresInSeconds, checkCode)`.
+    Waiting(String, u64, Option<String>),
     /// Refused, ended, or the server can't be reached: why, for people.
     No(String),
 }
@@ -208,7 +254,14 @@ fn pair_answer(status: u16, body: &[u8]) -> PairAnswer {
             _ => PairAnswer::No("the site's server answered something unexpected".into()),
         },
         202 => match v["pairingId"].as_str() {
-            Some(id) => PairAnswer::Waiting(id.into(), v["expiresInSeconds"].as_u64().unwrap_or(0)),
+            Some(id) => PairAnswer::Waiting(
+                id.into(),
+                v["expiresInSeconds"].as_u64().unwrap_or(0),
+                v["checkCode"]
+                    .as_str()
+                    .filter(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_digit()))
+                    .map(str::to_string),
+            ),
             None => PairAnswer::No("the site's server answered something unexpected".into()),
         },
         401 => PairAnswer::No(
@@ -306,5 +359,24 @@ mod tests {
         assert!(server_url("").is_err());
         assert!(server_url("https://x").is_err());
         assert!(server_url("x/y").is_err());
+    }
+
+    #[test]
+    fn a_waiting_answer_carries_its_check_code() {
+        let code = |body: &str| match pair_answer(202, body.as_bytes()) {
+            PairAnswer::Waiting(id, secs, c) => {
+                assert_eq!((id.as_str(), secs), ("s1", 540));
+                c
+            }
+            _ => panic!("waiting"),
+        };
+        let base = r#""pairingId":"s1","expiresInSeconds":540"#;
+        assert_eq!(
+            code(&format!(r#"{{{base},"checkCode":"305718"}}"#)).as_deref(),
+            Some("305718")
+        );
+        // A server before 0.3.0 makes none; anything but six digits isn't shown.
+        assert_eq!(code(&format!("{{{base}}}")), None);
+        assert_eq!(code(&format!(r#"{{{base},"checkCode":"<b>x</b>"}}"#)), None);
     }
 }

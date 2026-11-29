@@ -489,3 +489,61 @@ fn the_catalogue_offers_each_platform_its_own_versions() {
         (None, Some("0.3.0-beta1"))
     );
 }
+
+/// A download that stops (the connection dropped) keeps what arrived and carries on from there
+/// with a `Range` request; a stop asked for by the caller keeps it too; a refused package is
+/// removed.
+#[test]
+fn a_download_that_stops_carries_on_from_where_it_stopped() {
+    let fake = site();
+    let gh = client(&fake);
+    let dir = tempfile::tempdir().unwrap();
+    let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    fake.release(
+        "oriel-v0.4.0",
+        "0.4.0",
+        false,
+        &[("vesper-oriel", LINUX, "o.deb", &bytes)],
+    );
+    let rs = gh.releases().unwrap();
+    let c = gh
+        .latest(&rs, "vesper-oriel", LINUX, ReleaseChannel::Stable)
+        .unwrap()
+        .unwrap();
+    let part = dir.path().join("o.deb.part");
+    fake.cut_after("oriel-v0.4.0", "o.deb", 124_000);
+    let mut seen = Vec::new();
+    let e = gh
+        .download_resumable(&c, &part, &keys(&fake), &mut |n, t| {
+            seen.push((n, t));
+            true
+        })
+        .unwrap_err();
+    assert!(matches!(e, CheckError::Offline(_)), "{e:?}");
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), 124_000);
+    assert_eq!(seen.last(), Some(&(124_000, Some(200_000))));
+    // The caller stops it: kept as it is.
+    let e = gh
+        .download_resumable(&c, &part, &keys(&fake), &mut |_, _| false)
+        .unwrap_err();
+    assert_eq!(e, CheckError::Other("stopped".into()));
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), 124_000);
+    // Carried on: only the rest is asked for, and the whole verifies.
+    let mut first = None;
+    let d = gh
+        .download_resumable(&c, &part, &keys(&fake), &mut |n, t| {
+            first.get_or_insert((n, t));
+            true
+        })
+        .unwrap();
+    assert_eq!(first, Some((124_000, Some(200_000))));
+    assert_eq!(std::fs::read(&d.path).unwrap(), bytes);
+    assert_eq!(d.verified.meta.version, "0.4.0");
+    // A part that isn't the file's start is refused at the end, and removed.
+    std::fs::write(&part, vec![7u8; 1000]).unwrap();
+    let e = gh
+        .download_resumable(&c, &part, &keys(&fake), &mut |_, _| true)
+        .unwrap_err();
+    assert!(matches!(e, CheckError::Refused(_)), "{e:?}");
+    assert!(!part.exists());
+}

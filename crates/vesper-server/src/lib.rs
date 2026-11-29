@@ -202,9 +202,6 @@ pub struct ServerConfig {
     /// The IDN Nodes Mosaic works with (`None`: the Site Manager's only, never this machine's
     /// own Node, as in tests; the `vesper` binary passes [`mosaic::IdnNodes`] with it).
     pub mosaic_nodes: Option<Arc<dyn mosaic::Nodes>>,
-    /// How long after a display box accepted the site's logo its screens are given it
-    /// ([`mosaic::LOGO_SETTLE`]; tests shorten it).
-    pub mosaic_logo_settle: std::time::Duration,
     /// How PowerPoint imports draw slide pictures for what isn't editable (default: LibreOffice
     /// when installed, see [`pptx_import::render::Renderer::Auto`]).
     pub slide_pictures: pptx_import::render::Renderer,
@@ -241,7 +238,6 @@ impl ServerConfig {
             github_tick: std::time::Duration::from_secs(60),
             mosaic_poll: mosaic::DEFAULT_POLL,
             mosaic_nodes: None,
-            mosaic_logo_settle: mosaic::LOGO_SETTLE,
             slide_pictures: pptx_import::render::Renderer::Auto,
             translation: translate::TranslateOptions::default(),
             captions: captions::CaptionsOptions::default(),
@@ -996,6 +992,49 @@ impl Drop for RunningServer {
     }
 }
 
+/// Keeps the mDNS record's site name (TXT `site`) up to date: looked at again whenever the
+/// site's status changes (`siteChanged` `status`: renamed, joined another site, left it).
+fn advertise_site_name(
+    shared: &Arc<Shared>,
+    updater: protocol::discover::AdvertUpdater,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
+    let sh = shared.clone();
+    let mut events = shared.events.subscribe();
+    let mut shown = shared.site.advertised_name();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                ev = events.recv() => match ev {
+                    Ok(m) => {
+                        let status = matches!(&*m, ServerMessage::SiteChanged { parts }
+                            if parts.contains(&protocol::SitePart::Status));
+                        if !status {
+                            continue;
+                        }
+                    }
+                    // Missed some: look again.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+                _ = stop.wait_for(|s| *s) => break,
+            }
+            let site = sh.site.clone();
+            let Ok(now) = tokio::task::spawn_blocking(move || site.advertised_name()).await else {
+                break;
+            };
+            if now == shown {
+                continue;
+            }
+            match updater.set_site(now.as_deref()) {
+                Ok(()) => tracing::info!(site = ?now, "the mDNS record's site name changed"),
+                Err(e) => tracing::warn!("updating the mDNS record's site name: {e}"),
+            }
+            shown = now;
+        }
+    });
+}
+
 /// The environment variable that keeps FFmpeg's Vulkan Video encoders out of IDN's FFmpeg
 /// probe ([`vulkan_encode_off`]).
 pub const VULKAN_ENCODE_SWITCH: &str = "IDN_VULKAN_ENCODE";
@@ -1137,12 +1176,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             &config.data_dir,
             config.github_api.clone(),
         )),
-        mosaic: {
-            let mut m =
-                mosaic::Mosaic::load(&config.data_dir, config.mosaic_poll, mosaic_nodes.clone());
-            m.logo_settle = config.mosaic_logo_settle;
-            m
-        },
+        mosaic: mosaic::Mosaic::load(&config.data_dir, config.mosaic_poll, mosaic_nodes.clone()),
         signage: Arc::new(signage::Signage::load(&config.data_dir)),
         events,
         recent_notices: Mutex::new(VecDeque::new()),
@@ -1319,6 +1353,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         let ad = protocol::discover::Advertisement {
             id: identity.id.to_string(),
             name: identity.name.clone(),
+            site: shared.site.advertised_name(),
             version: VERSION.to_string(),
             port: addr.port(),
         };
@@ -1332,6 +1367,9 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
                     protocol::MDNS_SERVICE_TYPE
                 );
                 shared.mdns_on.store(true, Ordering::Release);
+                if let Some(u) = a.updater() {
+                    advertise_site_name(&shared, u, stx.subscribe());
+                }
                 Some(a)
             }
             Err(e) => {
@@ -1440,6 +1478,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
 
     // Mosaic: the site's display boxes, read every few seconds (on the site's server).
     mosaic::start(&shared, stx.subscribe());
+    mosaic::slideshow::start(&shared, stx.subscribe());
 
     // Signage: the channels' screens and outputs, their schedules and feeds (on the site's
     // server).

@@ -7,11 +7,13 @@ http://127.0.0.1:5558/api/v1/ (read-only for the Vesper Launcher, and the join c
 
   systemctl enable --now vesper-mosaic-display   the Launcher's display box role does this
   vesper-mosaic-display join CODE                joins the site with the code it shows for
-     [--site HOST[:PORT]]                        this machine (as root or the service user):
+     [--site HOST]                               this machine (as root or the service user):
                                                  hands it to the running service (loopback
                                                  POST /api/v1/join), else joins itself;
-                                                 --site when the box has no site address and
-                                                 several sites are found
+                                                 --site (the site server's host or IP alone:
+                                                 its discovery server is always on port 5959)
+                                                 when the box has no site address and several
+                                                 sites are found
   vesper-mosaic-display leave                    leaves the site (with the service stopped)
 
   join and leave run as root (sudo) or as the service user; run as root they switch to the

@@ -136,6 +136,9 @@ enum Wait {
         /// A Vesper Launcher's pairing: its machine ID (it gets that machine's Launcher key,
         /// [`crate::launchers`]).
         launcher: Option<String>,
+        /// A Launcher's pairing: its check code ([`check_code`]), given to the asker and
+        /// listed with the request.
+        check_code: Option<String>,
         /// The answer, until the client fetches it: its key, or why not.
         answer: Option<Result<PairResponse, String>>,
     },
@@ -204,11 +207,36 @@ fn secret() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn pending(secret: &str, since: Instant, life: Duration, code_wrong: bool) -> PairPending {
+/// A Vesper Launcher's pairing's check code: 6 random digits, made for each request. The
+/// asking machine shows it while it waits (`PairPending.checkCode`), and the waiting list shows
+/// the same with the request (`PairingRequest.checkCode`), so the person approving can see the
+/// request is that machine's. Nothing but the request and its asker knows it: a request made
+/// with another machine's ID gets a code of its own.
+fn check_code() -> String {
+    // Uniform over 000000–999999: values past the last whole million are drawn again.
+    const LIMIT: u32 = u32::MAX - u32::MAX % 1_000_000;
+    loop {
+        let mut b = [0u8; 4];
+        getrandom::fill(&mut b).expect("the operating system's random source failed");
+        let n = u32::from_le_bytes(b);
+        if n < LIMIT {
+            return format!("{:06}", n % 1_000_000);
+        }
+    }
+}
+
+fn pending(
+    secret: &str,
+    since: Instant,
+    life: Duration,
+    code_wrong: bool,
+    check_code: Option<&str>,
+) -> PairPending {
     PairPending {
         pairing_id: secret.to_string(),
         expires_in_seconds: life.saturating_sub(since.elapsed()).as_secs_f64().ceil() as u64,
         code_wrong,
+        check_code: check_code.map(str::to_string),
     }
 }
 
@@ -458,6 +486,7 @@ impl Site {
                 asked_at: unix_now(),
                 browser,
                 launcher: launcher.map(str::to_string),
+                check_code: launcher.map(|_| check_code()),
                 answer: None,
             },
             ip,
@@ -513,6 +542,10 @@ impl Site {
                 ..
             }
         );
+        let check = match &wait {
+            Wait::Local { check_code, .. } => check_code.clone(),
+            Wait::Relayed { .. } => None,
+        };
         p.by_secret.insert(
             s.clone(),
             Pending {
@@ -527,6 +560,7 @@ impl Site {
             since,
             self.cfg.pairing_life,
             code_wrong,
+            check.as_deref(),
         )))
     }
 
@@ -540,12 +574,17 @@ impl Site {
             };
             e.asked = Instant::now();
             match &e.wait {
-                Wait::Local { answer: None, .. } => {
+                Wait::Local {
+                    answer: None,
+                    check_code,
+                    ..
+                } => {
                     return Ok(PairOutcome::Waiting(pending(
                         secret,
                         e.since,
                         self.cfg.pairing_life,
                         false,
+                        check_code.as_deref(),
                     )));
                 }
                 Wait::Local { .. } => {
@@ -590,6 +629,7 @@ impl Site {
                     since,
                     self.cfg.pairing_life,
                     code_wrong,
+                    None,
                 )));
             }
         };
@@ -748,6 +788,7 @@ impl Site {
                     address,
                     asked_at,
                     launcher,
+                    check_code,
                     answer: None,
                     ..
                 } => Some((
@@ -761,6 +802,7 @@ impl Site {
                         relayed: false,
                         asked_at: rfc3339(*asked_at),
                         launcher: launcher.clone(),
+                        check_code: check_code.clone(),
                     },
                 )),
                 _ => None,
@@ -779,6 +821,7 @@ impl Site {
                         relayed: true,
                         asked_at: rfc3339(r.asked_at),
                         launcher: None,
+                        check_code: None,
                     },
                 )
             }));
@@ -1124,6 +1167,17 @@ mod tests {
         assert_eq!(key_days(false), None);
         assert_eq!(secret().len(), 32);
         assert_eq!(RELAYED_KEY_DAYS, None, "relayed keys: 10 years");
+    }
+
+    #[test]
+    fn check_codes_are_six_random_digits() {
+        let codes: std::collections::HashSet<String> = (0..50).map(|_| check_code()).collect();
+        assert!(
+            codes
+                .iter()
+                .all(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_digit()))
+        );
+        assert!(codes.len() > 45, "random codes repeat rarely: {codes:?}");
     }
 
     /// A relay's code: asked for when there is none, again once it ends (as the site says,

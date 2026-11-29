@@ -214,6 +214,22 @@ pub fn clean_temp(dir: &Path, age: std::time::Duration) -> usize {
     removed
 }
 
+/// [`clean_temp`] in every folder of `state_dir` the box saves to with [`write_atomic`]: the
+/// state folder itself, the media store's and the slideshows' (with their stills). Folders of
+/// others in it (the hosted IDN Node's) are left alone. The number removed.
+pub fn clean_temp_all(state_dir: &Path, age: std::time::Duration) -> usize {
+    let slideshow = state_dir.join(crate::slideshow::FOLDER);
+    [
+        state_dir.to_path_buf(),
+        state_dir.join(crate::media_store::MEDIA_DIR),
+        slideshow.join(crate::slideshow::STILLS),
+        slideshow,
+    ]
+    .iter()
+    .map(|d| clean_temp(d, age))
+    .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +274,36 @@ mod tests {
             clean_temp(Path::new("/nonexistent-vesper"), Default::default()),
             0
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn temporary_files_in_the_media_and_slideshow_folders_are_removed() {
+        let d = dir("leftovers-all");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        let media = d.join(crate::media_store::MEDIA_DIR);
+        let slideshow = d.join(crate::slideshow::FOLDER);
+        let stills = slideshow.join(crate::slideshow::STILLS);
+        let other = d.join("someone-elses");
+        for f in [&media, &stills, &other] {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        for (folder, name) in [
+            (&d, "screens.json.1.0.tmp"),
+            (&media, "logo.png.4242.0.tmp"),
+            (&stills, "ab12.png.4242.1.tmp"),
+            (&slideshow, "slideshows.json.4242.2.tmp"),
+            (&other, "theirs.json.4242.3.tmp"),
+        ] {
+            let f = std::fs::File::create(folder.join(name)).unwrap();
+            f.set_modified(old).unwrap();
+        }
+        std::fs::write(media.join("logo.png"), b"kept").unwrap();
+        assert_eq!(clean_temp_all(&d, std::time::Duration::from_secs(60)), 4);
+        assert!(media.join("logo.png").is_file());
+        assert!(other.join("theirs.json.4242.3.tmp").is_file());
+        assert_eq!(std::fs::read_dir(&stills).unwrap().count(), 0);
+        assert_eq!(clean_temp_all(&d.join("missing"), Default::default()), 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -61,6 +61,8 @@ function initial() {
     pairingOpen: false,
     idnNode: { mode: "hosted", fingerprint: "fp-booth", siteAddress: "192.0.2.10", siteState: "enrolled", clockLocked: true },
     revision: "r12",
+    // The site's name (synthetic); not set: the server's name.
+    name: null,
     devices: [
       { fingerprint: "fp-codex", name: "Codex", kind: "app", admin: false, health: "online", problems: [], restarting: [], services: [], node: false, builtIn: true },
       {
@@ -130,7 +132,7 @@ function initial() {
     joinRequests: [{ id: 7, name: "node-7f3a", kind: "output", fingerprint: "fp-7f3a", code: "527180", address: "192.0.2.71", byCode: false, askedAt: at(2) }],
     pairings: [
       { id: "p3", client: "Youth Laptop", via: "Booth A", address: "192.0.2.88", relayed: false, askedAt: at(4) },
-      { id: "p4", client: "Vesper Launcher – Chapel Box", via: "Booth A", address: "192.0.2.89", relayed: false, askedAt: at(3), launcher: "6d6f636b-0000-4000-8000-000000000001" },
+      { id: "p4", client: "Vesper Launcher – Chapel Box", via: "Booth A", address: "192.0.2.89", relayed: false, askedAt: at(3), launcher: "6d6f636b-0000-4000-8000-000000000001", checkCode: "305718" },
     ],
     joinCode: { id: 12, code: "482913", expiresAt: later(9.7), expiresInSeconds: 581, triesLeft: 5, issuer: "Oriel – Booth PC" },
     events: [
@@ -265,7 +267,7 @@ function importPreview(id) {
   };
 }
 
-const ADMIN_WRITES = /^\/site\/(settings|join-requests|pairing|join-code|join-codes|devices|pairings|api-keys|users|password|join|leave)|^\/codex\/(backups\/.+\/restore|backups\/restores|backups\/snapshots$|export)/;
+const ADMIN_WRITES = /^\/site\/(name|settings|join-requests|pairing|join-code|join-codes|devices|pairings|api-keys|users|password|join|leave)|^\/codex\/(backups\/.+\/restore|backups\/restores|backups\/snapshots$|export)/;
 
 export default function siteRoutes(ctx) {
   const { json, apiError } = ctx;
@@ -291,6 +293,8 @@ export default function siteRoutes(ctx) {
     role: site.access === "open" || site.unlocked ? "admin" : "viewer",
   });
   const status = () => ({
+    name: site.name ?? "Booth Mac",
+    nameSet: site.name !== null,
     enabled: true,
     running: true,
     joinMode: site.joinMode,
@@ -361,6 +365,15 @@ export default function siteRoutes(ctx) {
         site.settingsDamaged = false;
         site.revision = `r${Number(site.revision.slice(1)) + 1}`;
         json(res, 200, { enabled: true, joinMode: site.joinMode, access: site.access, pinSet: site.access === "pin", revision: site.revision });
+      });
+      return true;
+    }
+    if (path === "/site/name" && m === "PUT") {
+      readBody(req, (b) => {
+        const n = String(b.name ?? "").trim();
+        if (!n || [...n].length > 60) return apiError(res, 400, "badRequest", "the site's name is 1 to 60 characters");
+        site.name = n;
+        json(res, 200, { name: n });
       });
       return true;
     }

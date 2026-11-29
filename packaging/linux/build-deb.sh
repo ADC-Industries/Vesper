@@ -4,9 +4,11 @@
 #   vesper_<version>-<rev>_amd64.deb                the server (needs vesper-launcher)
 #   vesper-launcher_<version>-<rev>_amd64.deb       the Vesper Launcher service, alone on a
 #                                                   machine without a server (a display box,
-#                                                   an Oriel control PC)
-#   vesper-launcher-tray_<version>-<rev>_amd64.deb  its tray icon and window (desktops), started
-#                                                   at every log-in
+#                                                   an Oriel control PC), and its tray icon and
+#                                                   window (desktops, started at every log-in;
+#                                                   its libraries recommended). Until 0.2.0 the
+#                                                   tray had its own vesper-launcher-tray
+#                                                   package, which this one replaces.
 #   vesper-mosaic-display_<version>-<rev>_amd64.deb Vesper Mosaic Display, the program on a
 #                                                   Mosaic display box (its own release line)
 #
@@ -149,13 +151,14 @@ printf '%s\n' /etc/vesper/launcher.d/vesper-mosaic-display.json > "$pkg/DEBIAN/c
 deps="$(shlibs "$pkg/usr/bin/vesper-mosaic-display")"
 # Loaded at run time, so invisible to ldd: the Vulkan loader and Mesa's drivers (wgpu) and the
 # VA-API drivers (H.264 / HEVC cameras decoded through the system FFmpeg, whose libraries
-# dpkg-shlibdeps finds: decoders only, from apt).
+# dpkg-shlibdeps finds: decoders only, from apt); a font for the identify label and the test
+# patterns' captions (fontconfig finds it at run time).
 finish "$pkg" "$out/vesper-mosaic-display_${mosaic_version}-${mosaic_revision}_${arch}.deb" <<EOF
 Package: vesper-mosaic-display
 Version: ${mosaic_version}-${mosaic_revision}
 Architecture: ${arch}
 Maintainer: Dylan Charpentier <info@adcnetwork.org>
-Depends: ${deps}, libvulkan1, mesa-vulkan-drivers, mesa-va-drivers, systemd, init-system-helpers
+Depends: ${deps}, libvulkan1, mesa-vulkan-drivers, mesa-va-drivers, fonts-dejavu-core, systemd, init-system-helpers
 Recommends: intel-media-va-driver, vesper-launcher
 Section: video
 Priority: optional
@@ -228,7 +231,7 @@ Description: Vesper presentation server (headless render and playout)
  package) updates it from the site's update channel.
 EOF
 
-# ---- vesper-launcher: the Launcher service ---------------------------------------------------
+# ---- vesper-launcher: the Launcher service and its tray --------------------------------------
 pkg="$work/vesper-launcher"
 mkdir -p "$pkg/DEBIAN"
 install -D -m 0755 "$launcher" "$pkg/usr/bin/vesper-launcher"
@@ -241,16 +244,49 @@ install -d "$pkg/etc/vesper/launcher.d"
 # still knows an installed vesper-idn-node package until the migration removes it.)
 install -D -m 0644 "$root/COPYRIGHT" "$pkg/usr/share/doc/vesper-launcher/copyright"
 install -m 0644 "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$pkg/usr/share/doc/vesper-launcher/"
+# The tray icon and window (desktops; its own vesper-launcher-tray package until 0.2.0).
+install -D -m 0755 "$tray" "$pkg/usr/bin/vesper-launcher-tray"
+strip --strip-unneeded "$pkg/usr/bin/vesper-launcher-tray"
+install -D -m 0644 "$here/vesper-launcher-tray.desktop" "$pkg/usr/share/applications/vesper-launcher-tray.desktop"
+# Started at every log-in (XDG autostart, desktop sessions only): the tray's colour and the
+# first-run wizard. (An icon only there: --autostart; the menu entry opens its window.)
+install -d "$pkg/etc/xdg/autostart"
+sed 's|^Exec=vesper-launcher-tray$|Exec=vesper-launcher-tray --autostart|' "$here/vesper-launcher-tray.desktop" \
+  > "$pkg/etc/xdg/autostart/vesper-launcher-tray.desktop"
+chmod 0644 "$pkg/etc/xdg/autostart/vesper-launcher-tray.desktop"
+grep -q -- '--autostart' "$pkg/etc/xdg/autostart/vesper-launcher-tray.desktop"
+install -D -m 0644 "$root/apps/launcher-tray/src-tauri/icons/128x128.png" "$pkg/usr/share/icons/hicolor/128x128/apps/vesper-launcher.png"
+install -D -m 0644 "$root/apps/launcher-tray/src-tauri/icons/32x32.png" "$pkg/usr/share/icons/hicolor/32x32/apps/vesper-launcher.png"
+# Every file of the old vesper-launcher-tray package is in this one (its doc folder too), so
+# dpkg removes that package when this one replaces it ("disappeared"). No Breaks on it: apt
+# could only satisfy that by removing the package, and the Launcher's apt never removes one.
+install -D -m 0644 "$root/COPYRIGHT" "$pkg/usr/share/doc/vesper-launcher-tray/copyright"
+install -m 0644 "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$pkg/usr/share/doc/vesper-launcher-tray/"
 for s in postinst prerm postrm; do install -m 0755 "$here/debian/vesper-launcher.$s" "$pkg/DEBIAN/$s"; done
-printf '%s\n' /etc/vesper/launcher.json > "$pkg/DEBIAN/conffiles"
-deps="$(shlibs "$pkg/usr/bin/vesper-launcher")"
+printf '%s\n' /etc/vesper/launcher.json /etc/xdg/autostart/vesper-launcher-tray.desktop > "$pkg/DEBIAN/conffiles"
+# The Launcher's libraries in Depends; the tray's GUI libraries (WebKitGTK, GTK, ...: what the
+# tray needs beyond the Launcher's) in Recommends, so a headless server or display box
+# installed with --no-install-recommends gets no desktop stack (the Launcher's own updates
+# never install Recommends), and the tray isn't started there (autostart is a desktop
+# session's). One dpkg-shlibdeps run over both: a library both use gets the higher minimum.
+own="$(shlibs "$pkg/usr/bin/vesper-launcher" | tr ',' '\n' | sed 's/^ *//; s/[ (].*//' | sort -u)"
+deps=""
+recs=""
+while IFS= read -r d || [[ -n $d ]]; do
+  d="${d# }"
+  if grep -qxF -- "${d%%[ (]*}" <<< "$own"; then deps+="${deps:+, }$d"; else recs+="${recs:+, }$d"; fi
+done < <(shlibs "$pkg/usr/bin/vesper-launcher" "$pkg/usr/bin/vesper-launcher-tray" | tr ',' '\n')
+[[ -n $deps && -n $recs ]] || { echo "no Launcher or no tray libraries (Depends: $deps; Recommends: $recs)" >&2; exit 1; }
+# The tray icon's library is loaded at run time (libayatana-appindicator).
 finish "$pkg" "$out/vesper-launcher_${launcher_version}-${revision}_${arch}.deb" <<EOF
 Package: vesper-launcher
 Version: ${launcher_version}-${revision}
 Architecture: ${arch}
 Maintainer: Dylan Charpentier <info@adcnetwork.org>
 Depends: ${deps}, systemd, init-system-helpers
-Replaces: vesper (<< 0.1.0-2)
+Recommends: ${recs}, libayatana-appindicator3-1
+Provides: vesper-launcher-tray (= ${launcher_version}-${revision})
+Replaces: vesper (<< 0.1.0-2), vesper-launcher-tray
 Breaks: vesper (<< 0.1.0-2)
 Section: admin
 Priority: optional
@@ -259,40 +295,17 @@ Description: Vesper Launcher (installs, updates and monitors Vesper)
  the Vesper products there from the site's update channel (signed packages,
  rolled back automatically when a new version doesn't come up), starts and
  monitors them, acts on the machine's role (presentation server, display box)
- and reports to the site. Its window (the tray app, or a browser on this
- machine) is at http://127.0.0.1:5556/.
+ and reports to the site. Its window is at http://127.0.0.1:5556/.
+ .
+ On a desktop, its tray icon (in the Launcher's status colour, started at
+ every log-in) opens a small window with the products on this machine
+ (Launch, Stop, Update, Logs), the first-run setup (role, joining the site)
+ and the diagnostics page. The tray's libraries are recommended, not
+ required: installed with --no-install-recommends (a headless server or
+ display box), the Launcher runs without them.
  .
  Alone, this package makes a display box or a control PC; the vesper package
  adds the server.
-EOF
-
-# ---- vesper-launcher-tray: the tray icon and window ------------------------------------------
-pkg="$work/vesper-launcher-tray"
-mkdir -p "$pkg/DEBIAN"
-install -D -m 0755 "$tray" "$pkg/usr/bin/vesper-launcher-tray"
-strip --strip-unneeded "$pkg/usr/bin/vesper-launcher-tray"
-install -D -m 0644 "$here/vesper-launcher-tray.desktop" "$pkg/usr/share/applications/vesper-launcher-tray.desktop"
-# Started at every log-in (XDG autostart): the tray's colour and the first-run wizard.
-install -D -m 0644 "$here/vesper-launcher-tray.desktop" "$pkg/etc/xdg/autostart/vesper-launcher-tray.desktop"
-install -D -m 0644 "$root/apps/launcher-tray/src-tauri/icons/128x128.png" "$pkg/usr/share/icons/hicolor/128x128/apps/vesper-launcher.png"
-install -D -m 0644 "$root/apps/launcher-tray/src-tauri/icons/32x32.png" "$pkg/usr/share/icons/hicolor/32x32/apps/vesper-launcher.png"
-install -D -m 0644 "$root/COPYRIGHT" "$pkg/usr/share/doc/vesper-launcher-tray/copyright"
-install -m 0644 "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$pkg/usr/share/doc/vesper-launcher-tray/"
-printf '%s\n' /etc/xdg/autostart/vesper-launcher-tray.desktop > "$pkg/DEBIAN/conffiles"
-deps="$(shlibs "$pkg/usr/bin/vesper-launcher-tray")"
-# The tray icon's library is loaded at run time (libayatana-appindicator).
-finish "$pkg" "$out/vesper-launcher-tray_${launcher_version}-${revision}_${arch}.deb" <<EOF
-Package: vesper-launcher-tray
-Version: ${launcher_version}-${revision}
-Architecture: ${arch}
-Maintainer: Dylan Charpentier <info@adcnetwork.org>
-Depends: ${deps}, libayatana-appindicator3-1, vesper-launcher
-Section: admin
-Priority: optional
-Description: Vesper Launcher tray icon and window
- A tray icon in the Vesper Launcher's status colour and a small window with the
- products on this machine (Launch, Stop, Update, Logs), the first-run setup
- (role, joining the site) and the diagnostics page. Started at every log-in.
 EOF
 
 rmdir "$work" 2>/dev/null || true

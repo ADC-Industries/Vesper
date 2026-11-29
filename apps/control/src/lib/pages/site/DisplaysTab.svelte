@@ -1,29 +1,31 @@
 <script lang="ts">
-  // Site ▸ Displays (Vesper Mosaic, docs/MOSAIC-PLAN.md): every screen of the site's display
-  // boxes (IDN Nodes running IDN's display service) as a grid with a thumbnail, what it shows and
-  // its state; click one to give it a source or a channel, identify it, put a test pattern up
-  // and change its settings. Identify all / test pattern on all. The channels (site-wide named
-  // feeds: create, rename, set the source, delete). This server's own displays, read-only: they
-  // are Vesper's outputs (Configure Screens). A machine where a Vesper server and the display
-  // service both run is flagged: two programs would drive the same screens. Video walls and
-  // their designer (WallsSection): the grid's screens drag into a wall's cells. A box's address
-  // is set in the screen's panel (any box: one that moved keeps its screens listed, X1-3) or,
-  // for a box never read, in "Not reached yet". It comes from the site (where the Site Manager
-  // sees the box's IDN Node); one typed here overrides it (M3-2). A box's panel names its
-  // program (Vesper Mosaic Display and its version, or IDN's display service, to be migrated);
-  // a Vesper box's screens get a display mode from their display's modes, and the display
-  // service switch is only for IDN boxes (D3).
+  // Site ▸ Displays (Vesper Mosaic, docs/MOSAIC-DISPLAY-PLAN.md): every screen of the site's
+  // display boxes (machines running Vesper Mosaic Display) as a grid with a thumbnail, what it
+  // shows and its state; click one to give it a source or a channel, identify it, put a test
+  // pattern up and change its settings and display mode. Identify all / test pattern on all. The
+  // channels (site-wide named feeds: create, rename, set the source, delete). This server's own
+  // displays, read-only: they are Vesper's outputs (Configure Screens). Video walls and their
+  // designer (WallsSection): the grid's screens drag into a wall's cells. A box's address is set
+  // in the screen's panel (any box: one that moved keeps its screens listed, X1-3) or, for a box
+  // never read, in "Not reached yet". It comes from the site (where the box's Node or its
+  // Launcher reports it); one typed here overrides it (M3-2). A box's panel names its program
+  // and version (D3), and its diagnostics, fetched from the box (D8: BoxDiagnostics). A screen
+  // of a box with `audio` gets a Sound row (S1: ScreenSound), part of its settings.
   import { onDestroy, onMount } from "svelte";
-  import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import MonitorIcon from "lucide-svelte/icons/monitor";
-  import type { MosaicFallback, MosaicFit, MosaicScreenSettings, MosaicServiceMode } from "$protocol";
-  import { Button, Select, StatusDot } from "../../ui";
+  import type { MosaicFallback, MosaicFit, MosaicScreenSettings } from "$protocol";
+  import { Button, Select, StatusDot, Switch } from "../../ui";
   import { ICON_SIZE, ICON_STROKE } from "../../ui/types";
   import { mosaicPage } from "../../state/mosaic.svelte";
   import { sitePage } from "../../state/site.svelte";
   import { shell } from "../../state/shell.svelte";
-  import { boxProduct, modeChoices, modeValue, parseMode, addressNote, boxLogoNote, idnNodeNote, logoNote, serviceNote, updatesNote, boxesWithoutScreens, conflicts, displaySources, displayTiles, editableSettings, feedChoices, feedLabel, feedValue, ownDisplays, parseFeed, sameSettings, SCREEN_DRAG, screenLabel, screenStatus, settingsToSave, type DisplayTile } from "./mosaic";
+  import { boxProduct, hasSound, modeChoices, modeValue, parseMode, addressNote, boxLogoNote, idnNodeNote, logoNote, boxesWithoutScreens, displaySources, displayTiles, editableSettings, feedChoices, feedLabel, feedValue, ownDisplays, parseFeed, sameSettings, SCREEN_DRAG, screenLabel, screenStatus, settingsToSave, slideshowNote, offlineMarkNote, type DisplayTile } from "./mosaic";
   import WallsSection from "./WallsSection.svelte";
+  import BoxDiagnostics from "./BoxDiagnostics.svelte";
+  import ScreenSound from "./ScreenSound.svelte";
+  import PowerControls from "./PowerControls.svelte";
+  import PowerSchedule from "./PowerSchedule.svelte";
+  import { powerBoxes } from "./power";
 
   onMount(() => mosaicPage.open());
   onDestroy(() => mosaicPage.close());
@@ -35,7 +37,6 @@
   // channels' routers are on it.
   let nodeNote = $derived(idnNodeNote(sitePage.status?.idnNode));
   let waiting = $derived(boxesWithoutScreens(st));
-  let clashes = $derived(conflicts(st));
   let own = $derived(ownDisplays(mosaicPage.displays, mosaicPage.outputs, mosaicPage.screens));
   let sources = $derived(displaySources(mosaicPage.sources));
   let boxCount = $derived(new Set(tiles.map((t) => t.box.machine)).size + waiting.length);
@@ -50,6 +51,8 @@
 
   let selKey = $state<string | null>(null);
   let sel = $derived<DisplayTile | null>(tiles.find((t) => t.key === selKey) ?? null);
+  // A test pattern is up on any screen of the picked screen's box.
+  let boxPattern = $derived(!!sel?.box.screens.some((s) => s.testPattern));
   /** The settings being edited, and the server's settings they were copied from (H08-1): a
    * screen selected again starts from the server's settings, and so does an unchanged draft
    * when they change (another admin, a wall made or deleted). Never the wall's tile. */
@@ -90,13 +93,6 @@
     { value: "black", label: "Black" },
   ];
 
-  function serviceChoices(headlessOk: boolean, current: MosaicServiceMode | null | undefined) {
-    const o: { value: string; label: string }[] = [];
-    if (!current) o.push({ value: "", label: "Not switched from Vesper" });
-    if (headlessOk || current === "headless") o.push({ value: "headless", label: "Headless from boot (Linux, recommended)" });
-    o.push({ value: "desktop", label: "In the desktop session" }, { value: "off", label: "Off" });
-    return o;
-  }
   let logoInput = $state<HTMLInputElement | null>(null);
   let logoUrl = $derived(st?.logo ? mosaicPage.logoUrl() : null);
 
@@ -142,13 +138,6 @@
   <p class="st-note" data-testid="mosaic-elsewhere">The site's displays are managed on the site's server's Site page.</p>
 {/if}
 
-{#each clashes as b (b.machine)}
-  <div class="conflict" role="status" data-testid="mosaic-conflict">
-    <TriangleAlert size={ICON_SIZE} strokeWidth={ICON_STROKE} aria-hidden="true" />
-    <span><b>{b.name}</b>: {b.conflict}</span>
-  </div>
-{/each}
-
 {#if mosaicPage.loaded && st?.managed && tiles.length === 0 && waiting.length === 0}
   <p class="st-note" data-testid="mosaic-empty">
     No display box in the site yet. A display box is a small computer behind a projector or TV running Vesper Mosaic Display (Launcher role "display box (Mosaic)"); once it has joined the site, its screens appear here.
@@ -159,7 +148,7 @@
   <div class="grid" data-testid="mosaic-grid">
     {#each tiles as t (t.key)}
       {@const s = screenStatus(t.screen)}
-      {@const url = t.screen.showing && !t.box.vesper && t.box.reachable ? mosaicPage.thumbnail(t.box.machine, t.screen.number) : null}
+      {@const url = t.screen.showing && t.box.reachable ? mosaicPage.thumbnail(t.box.machine, t.screen.number) : null}
       {@const inWall = tileOf(t)}
       <button
         type="button"
@@ -187,6 +176,7 @@
           <span class="st-meta">{t.box.name} · screen {t.screen.number}{t.screen.width ? ` · ${t.screen.width}×${t.screen.height}` : ""}</span>
           <span class="feed" title={feedLabel(t.screen.feed, channels)}>{feedLabel(t.screen.feed, channels)}</span>
           {#if inWall}<span class="wall-of" data-testid="mosaic-tile-wall">Wall {inWall}</span>{/if}
+          {#if t.screen.power && !t.screen.power.on}<span class="st-meta" data-testid="mosaic-tile-power">Display off</span>{/if}
           <span title={s.title}><StatusDot status={s.status} label={s.label} /></span>
         </span>
       </button>
@@ -205,8 +195,13 @@
     {#if sel.screen.problem}<p class="st-problem">{sel.screen.problem}</p>{/if}
     <div class="st-row" data-testid="mosaic-box-product">
       <span class="lbl">Program</span>
-      <span class={sel.box.kind === "vesperMosaicDisplay" ? "st-strong" : "st-meta"}>{boxProduct(sel.box)}</span>
+      <span class="st-strong">{boxProduct(sel.box)}</span>
       {#if sel.box.updateNeeded}<span class="st-problem" data-testid="mosaic-update-needed">{sel.box.updateNeeded}</span>{/if}
+      <span class="st-grow"></span>
+      {#if sel.box.screens.length > 1}
+        <Button size="sm" onclick={() => sel && mosaicPage.identifyBox(sel.box.machine)} data-testid="mosaic-box-identify">Identify box</Button>
+        <Button size="sm" onclick={() => sel && mosaicPage.testPatternBox(sel.box.machine, !boxPattern)} data-testid="mosaic-box-test-pattern">{boxPattern ? "Box test patterns off" : "Test pattern on box"}</Button>
+      {/if}
     </div>
     {#if sel.box.note}<p class="st-meta" data-testid="mosaic-box-note">{sel.box.note}</p>{/if}
     <div class="st-row">
@@ -214,6 +209,9 @@
       <Select label="What this screen shows" options={feedChoices(sources, channels, sel.screen.feed)} value={feedValue(sel.screen.feed)} onchange={(v) => sel && choose(sel, v)} disabled={!!sel.screen.wall} data-testid="mosaic-feed" />
       {#if tileOf(sel)}<span class="st-meta">A tile of the wall {tileOf(sel)}: it shows the wall's feed (Video walls, below).</span>{/if}
     </div>
+    {#if hasSound(sel.box)}
+      {#key sel.key}<ScreenSound machine={sel.box.machine} name={screenLabel(sel)} bind:sound={draft.sound} />{/key}
+    {/if}
     <div class="settings">
       <label>Picture<Select label="Picture" options={FIT} bind:value={draft.fit} /></label>
       <label>Rotation<Select label="Rotation" options={ROTATION} value={String(draft.rotation)} onchange={(v) => draft && (draft.rotation = Number(v))} /></label>
@@ -222,11 +220,25 @@
       <label>After (s)<input type="number" min="0" max="3600" bind:value={draft.fallbackAfterSeconds} /></label>
       <Button size="sm" variant="primary" onclick={saveSettings}>Save settings</Button>
     </div>
-    {#if sel.box.kind === "vesperMosaicDisplay"}
-      <div class="st-row" data-testid="mosaic-screen-mode">
-        <span class="lbl">Mode</span>
-        <Select label={`${screenLabel(sel)}'s display mode`} options={modeChoices(sel.screen)} value={modeValue(sel.screen.mode)} onchange={(v) => sel && mosaicPage.setMode(sel.box.machine, sel.screen.number, parseMode(v))} disabled={!sel.screen.modes?.length} />
-        <span class="st-meta">{sel.screen.connected === false ? "No display plugged in" : sel.screen.currentMode ? `Shows ${sel.screen.currentMode.width}×${sel.screen.currentMode.height} now` : ""}</span>
+    <PowerControls box={sel.box} screen={sel.screen} />
+    <div class="st-row" data-testid="mosaic-screen-mode">
+      <span class="lbl">Mode</span>
+      <Select label={`${screenLabel(sel)}'s display mode`} options={modeChoices(sel.screen)} value={modeValue(sel.screen.mode)} onchange={(v) => sel && mosaicPage.setMode(sel.box.machine, sel.screen.number, parseMode(v))} disabled={!sel.screen.modes?.length} />
+      <span class="st-meta">{sel.screen.connected === false ? "No display plugged in" : sel.screen.currentMode ? `Shows ${sel.screen.currentMode.width}×${sel.screen.currentMode.height} now` : ""}</span>
+    </div>
+    {#if sel.screen.slideshow}
+      {@const ss = sel.screen.slideshow}
+      {@const note = slideshowNote(ss)}
+      <div class="st-row" data-testid="mosaic-screen-slideshow">
+        <span class="lbl">Slideshow</span>
+        <Switch label={`${screenLabel(sel)}'s fallback slideshow`} checked={ss.on} disabled={!ss.supported} onchange={(v) => sel && mosaicPage.setSlideshow(sel.box.machine, sel.screen.number, v)} />
+        <StatusDot status={note.status} label={note.label} />
+        <span class="st-meta" title="When the feed is lost beyond the hold, the box plays the signage channel's playlist as stills, then the logo, then black">Played when the feed is lost</span>
+      </div>
+      <div class="st-row" data-testid="mosaic-screen-offline-mark">
+        <span class="lbl">Offline mark</span>
+        <Switch label={`${screenLabel(sel)}'s offline mark`} checked={ss.mark} disabled={!ss.supported || !ss.on} onchange={(v) => sel && mosaicPage.setSlideshowMark(sel.box.machine, sel.screen.number, ss.on, v)} />
+        <span class="st-meta" title="A small dim note in the screen's bottom-right corner while the box plays the slideshow, so nobody takes the stills for the live feed">{offlineMarkNote(ss)}</span>
       </div>
     {/if}
     <div class="st-row" data-testid="mosaic-box-address">
@@ -236,24 +248,14 @@
       {#if sel.box.addressFrom === "admin"}<Button size="sm" onclick={() => sel && ((addresses = { ...addresses, [sel.box.machine]: "" }), mosaicPage.setAddress(sel.box.machine, ""))}>Use the site's</Button>{/if}
       <span class="st-meta addr-from" data-testid="mosaic-address-from">{sel.box.address ? `${sel.box.address} · ` : ""}{addressNote(sel.box)}</span>
     </div>
-    {#if sel.box.kind !== "vesperMosaicDisplay"}
-    <div class="st-row" data-testid="mosaic-box-service">
-      <span class="lbl">Service</span>
-      <Select label={`${sel.box.name}'s display service`} options={serviceChoices(sel.box.headlessOk ?? false, sel.box.serviceMode)} value={sel.box.serviceMode ?? ""} onchange={(v) => sel && v && mosaicPage.setService(sel.box.machine, v as MosaicServiceMode)} />
-      <span class="st-meta">{serviceNote(sel.box)}</span>
-    </div>
-    {/if}
-    {#if updatesNote(sel.box)}
-      <div class="st-row" data-testid="mosaic-box-updates">
-        <span class="lbl">IDN Node</span>
-        <span class="st-meta" title="Vesper's package installs and updates this box's IDN Node; the Site Manager leaves it out of its updates">{updatesNote(sel.box)}</span>
-      </div>
-    {/if}
     {#if st?.logo}
       <div class="st-row" data-testid="mosaic-box-logo">
         <span class="lbl">Logo</span>
-        <StatusDot status={sel.box.logoState === "onBox" ? "ok" : sel.box.logoState === "failed" ? "error" : sel.box.logoState === "sending" ? "info" : "off"} label={boxLogoNote(sel.box)} />
+        <StatusDot status={sel.box.logoState === "onBox" ? "ok" : sel.box.logoState === "failed" ? "error" : "off"} label={boxLogoNote(sel.box)} />
       </div>
+    {/if}
+    {#if sel.box.reachable}
+      {#key sel.box.machine}<BoxDiagnostics machine={sel.box.machine} name={sel.box.name} />{/key}
     {/if}
   </div>
 {/if}
@@ -266,7 +268,7 @@
       <tbody>
         {#each waiting as b (b.machine)}
           <tr>
-            <td><span class="st-two"><span class="st-strong">{b.name}</span><span class="st-meta">{b.kind === "vesperMosaicDisplay" ? boxProduct(b) : `Display service: ${b.service || "added by hand"}`}</span></span></td>
+            <td><span class="st-two"><span class="st-strong">{b.name}</span><span class="st-meta">{boxProduct(b)}</span></span></td>
             <td class="why">{b.problem ?? "Not read yet"}</td>
             <td><span class="st-two"><input type="text" placeholder={b.address ?? "From the site"} value={addresses[b.machine] ?? (b.addressFrom === "admin" ? b.address : "") ?? ""} oninput={(e) => (addresses = { ...addresses, [b.machine]: e.currentTarget.value })} aria-label={`${b.name}'s address (override)`} /><span class="st-meta">{addressNote({ ...b, reachable: true })}</span></span></td>
             <td class="actions"><Button size="sm" onclick={() => mosaicPage.setAddress(b.machine, addresses[b.machine] ?? (b.addressFrom === "admin" ? (b.address ?? "") : ""))}>Set address</Button></td>
@@ -279,19 +281,15 @@
 
 {#if st?.managed && st.machines?.length}
   <h2 class="st-section">Other machines of the site</h2>
-  <p class="st-note">Machines with an IDN Node that aren't display boxes yet. "Use as a display box" switches their IDN display service on; headless (no desktop, from boot) is recommended for a dedicated Linux box.</p>
+  <p class="st-note">Machines with an IDN Node that aren't display boxes yet. To make one a display box, choose the role "display box (Mosaic)" in its Vesper Launcher: it installs Vesper Mosaic Display and joins it to the site.</p>
   <div class="st-table-wrap">
     <table class="st" data-testid="mosaic-machines">
-      <thead><tr><th>Machine</th><th>Health</th><th aria-label="Actions"></th></tr></thead>
+      <thead><tr><th>Machine</th><th>Health</th></tr></thead>
       <tbody>
         {#each st.machines as m (m.machine)}
           <tr>
             <td><span class="st-strong">{m.name}</span></td>
             <td><StatusDot status={m.health === "online" ? "ok" : m.health === "offline" ? "error" : "warn"} label={m.health === "needsAttention" ? "Needs attention" : m.health.charAt(0).toUpperCase() + m.health.slice(1)} /></td>
-            <td class="actions">
-              {#if m.headlessOk}<Button size="sm" variant="primary" onclick={() => mosaicPage.setService(m.machine, "headless")}>Use as a display box (headless)</Button>{/if}
-              <Button size="sm" onclick={() => mosaicPage.setService(m.machine, "desktop")}>{m.headlessOk ? "With a desktop" : "Use as a display box"}</Button>
-            </td>
           </tr>
         {/each}
       </tbody>
@@ -300,6 +298,8 @@
 {/if}
 
 <WallsSection {tiles} {channels} {sources} {walls} />
+
+<PowerSchedule boxes={powerBoxes(st)} />
 
 {#if st?.managed}
   <h2 class="st-section">Site logo</h2>
@@ -386,19 +386,6 @@
 {/if}
 
 <style>
-  .conflict {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border-radius: var(--r);
-    border: 1px solid var(--warn);
-    color: var(--text);
-  }
-  .conflict :global(svg) {
-    color: var(--warn);
-    flex: none;
-  }
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

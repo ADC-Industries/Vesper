@@ -1,17 +1,20 @@
 //! `/mosaic/…`: the site's display boxes, their screens and the channels ([`crate::mosaic`],
-//! `docs/MOSAIC-PLAN.md`). On a server that isn't the site's server, `GET /mosaic` answers
+//! `docs/MOSAIC-DISPLAY-PLAN.md`). On a server that isn't the site's server, `GET /mosaic` answers
 //! `managed: false` and changes `409`.
 //!
 //! | Route | |
 //! |---|---|
 //! | `GET  /mosaic` | `MosaicState`: boxes with their screens, channels |
-//! | `PUT  /mosaic/boxes/{machine}` | `PutMosaicBox` (admins): add a machine of the site as a box, or set its address → `MosaicState` |
+//! | `PUT  /mosaic/boxes/{machine}` | `PutMosaicBox` (admins): set a box's address (an admin's, overriding the ones found) → `MosaicState` |
 //! | `DELETE /mosaic/boxes/{machine}` | (admins) forget what is kept for it → `204` |
 //! | `PUT  /mosaic/boxes/{machine}/screens/{n}/feed` | `MosaicFeed` (operators) → `MosaicState`; `503` kept but the box didn't take it |
 //! | `PUT  /mosaic/boxes/{machine}/screens/{n}/settings` | `MosaicScreenSettings` (admins) → `MosaicState` |
-//! | `PUT  /mosaic/boxes/{machine}/screens/{n}/mode` | `PutMosaicMode` (admins): a Vesper Mosaic Display screen's display mode → `MosaicState`; `409` a display-service box, `400` a mode its display doesn't offer |
+//! | `PUT  /mosaic/boxes/{machine}/screens/{n}/mode` | `PutMosaicMode` (admins): a Vesper Mosaic Display screen's display mode → `MosaicState`; `400` a mode its display doesn't offer |
+//! | `PUT  /mosaic/boxes/{machine}/screens/{n}/slideshow` | `PutMosaicSlideshow` (admins): a Vesper Mosaic Display screen's fallback slideshow on or off (the signage its feed shows, as stills on the box) and its "offline" mark (`mark`, absent: as it was) → `MosaicState` |
 //! | `POST /mosaic/boxes/{machine}/screens/{n}/identify`, `…/test-pattern` | `MosaicIdentify`, `MosaicTestPattern` (operators) → `204` |
+//! | `POST /mosaic/boxes/{machine}/identify`, `…/test-pattern` | the same on every screen of one box (operators) → `204` |
 //! | `GET  /mosaic/boxes/{machine}/screens/{n}/thumbnail?w=480` | JPEG of what it shows; `404` nothing |
+//! | `GET  /mosaic/boxes/{machine}/diagnostics` | `DiagReport` (operators): a Vesper Mosaic Display box's diagnostics, fetched from it now ("Display box" section, IDN's network checks on the box; `idnPending`: ask again in a few seconds); `409` a display-service box, `503` the box didn't answer |
 //! | `POST /mosaic/identify`, `/mosaic/test-pattern` | every screen of every box (operators) → `204`; `503` names the boxes that didn't |
 //! | `GET/POST /mosaic/channels` | `MosaicChannel[]`; `PutMosaicChannel` with a name (admins) → `201 MosaicChannel` |
 //! | `PUT/DELETE /mosaic/channels/{id}` | `PutMosaicChannel` (a new name: admins; the source: operators) → `MosaicState`; delete (admins) `204`, `409` while screens or a wall follow it |
@@ -20,14 +23,16 @@
 //! | `PUT /mosaic/walls/{id}/feed` | `MosaicFeed` (operators): every tile → `MosaicState` |
 //! | `POST /mosaic/walls/{id}/identify` | `MosaicIdentify` (operators): every tile's screen → `204` |
 //! | `GET/PUT/DELETE /mosaic/logo` | the site's logo for the boxes' fallback: PNG; a PNG or JPEG body (admins, ≤ 8 MB) → `MosaicState`; delete (admins) → `204` |
-//! | `PUT /mosaic/boxes/{machine}/service` | `PutMosaicService {mode: off/desktop/headless}` (admins): the machine's IDN display service through its Node → `MosaicState`; `400` headless on a non-Linux machine, `409` a Vesper machine, `503` its Node didn't take it |
+//! | `POST /mosaic/boxes/{machine}/power`, `…/screens/{n}/power` | `PutMosaicPower {on?, cec?}` (operators; `cec`, a screen's only: admins): displays on or off until the box's next scheduled change → `MosaicState`; `409` a box that can't, `503` kept but the box didn't take it |
+//! | `PUT /mosaic/power-schedule` | `PutMosaicPowerSchedule {machines, events}` (admins): one weekly schedule for a group of boxes (empty: always on) → `MosaicState` |
 
 use super::*;
 use crate::site::Actor;
 use idn_site_manager::users::Role;
 use protocol::{
     MosaicFeed, MosaicIdentify, MosaicScreenSettings, MosaicState, MosaicTestPattern, PutMosaicBox,
-    PutMosaicChannel, PutMosaicMode, PutMosaicService, PutMosaicWall,
+    PutMosaicChannel, PutMosaicMode, PutMosaicPower, PutMosaicPowerSchedule, PutMosaicSlideshow,
+    PutMosaicWall,
 };
 use serde_json::{Value, json};
 
@@ -49,8 +54,17 @@ pub(super) fn routes() -> Router<AppState> {
             axum::routing::put(put_mode),
         )
         .route(
+            "/mosaic/boxes/{machine}/screens/{n}/slideshow",
+            axum::routing::put(put_slideshow),
+        )
+        .route(
             "/mosaic/boxes/{machine}/screens/{n}/settings",
             axum::routing::put(put_settings),
+        )
+        .route("/mosaic/boxes/{machine}/identify", post(identify_box))
+        .route(
+            "/mosaic/boxes/{machine}/test-pattern",
+            post(test_pattern_box),
         )
         .route(
             "/mosaic/boxes/{machine}/screens/{n}/identify",
@@ -63,6 +77,20 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/mosaic/boxes/{machine}/screens/{n}/thumbnail",
             get(thumbnail),
+        )
+        .route("/mosaic/boxes/{machine}/diagnostics", get(box_diagnostics))
+        .route(
+            "/mosaic/boxes/{machine}/sound/devices",
+            get(box_sound_devices),
+        )
+        .route("/mosaic/boxes/{machine}/power", post(box_power))
+        .route(
+            "/mosaic/boxes/{machine}/screens/{n}/power",
+            post(screen_power),
+        )
+        .route(
+            "/mosaic/power-schedule",
+            axum::routing::put(put_power_schedule),
         )
         .route("/mosaic/channels", get(channels).post(create_channel))
         .route(
@@ -82,10 +110,80 @@ pub(super) fn routes() -> Router<AppState> {
                 axum::extract::DefaultBodyLimit::max(crate::mosaic::LOGO_MAX + 1024),
             ),
         )
-        .route(
-            "/mosaic/boxes/{machine}/service",
-            axum::routing::put(put_service),
-        )
+}
+
+async fn power(
+    app: AppState,
+    access: Access,
+    peer: SocketAddr,
+    machine: String,
+    n: Option<u32>,
+    body: &Bytes,
+) -> ApiResult<MosaicState> {
+    let p: PutMosaicPower = parse_body(body)?;
+    // Whether a screen uses HDMI-CEC is a setting (admins); on and off are operators'.
+    let least = if p.cec.is_some() {
+        Role::Admin
+    } else {
+        Role::Operator
+    };
+    let detail = json!({"machine": machine, "screen": n, "on": p.on, "cec": p.cec});
+    change(
+        &app,
+        &access,
+        peer,
+        least,
+        "mosaic.power",
+        detail,
+        move |sh| sh.mosaic.set_power(&sh.site, &machine, n, &p),
+    )
+    .await?;
+    ok(app.shared.mosaic.state())
+}
+
+async fn box_power(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    Path(machine): Path<String>,
+    body: Bytes,
+) -> ApiResult<MosaicState> {
+    power(app, access, peer, machine, None, &body).await
+}
+
+async fn screen_power(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    Path((machine, n)): Path<(String, String)>,
+    body: Bytes,
+) -> ApiResult<MosaicState> {
+    let n = screen_no(&n)?;
+    power(app, access, peer, machine, Some(n), &body).await
+}
+
+async fn put_power_schedule(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> ApiResult<MosaicState> {
+    let b: PutMosaicPowerSchedule = parse_body(&body)?;
+    let detail = json!({"machines": b.machines, "events": b.events});
+    change(
+        &app,
+        &access,
+        peer,
+        Role::Admin,
+        "mosaic.power.schedule",
+        detail,
+        move |sh| {
+            sh.mosaic
+                .set_power_schedule(&sh.site, &b.machines, &b.events)
+        },
+    )
+    .await?;
+    ok(app.shared.mosaic.state())
 }
 
 async fn get_logo(State(app): State<AppState>) -> Response {
@@ -142,31 +240,6 @@ async fn delete_logo(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),
     }
-}
-
-async fn put_service(
-    State(app): State<AppState>,
-    axum::Extension(access): axum::Extension<Access>,
-    axum::Extension(peer): axum::Extension<SocketAddr>,
-    Path(machine): Path<String>,
-    body: Bytes,
-) -> ApiResult<MosaicState> {
-    let b: PutMosaicService = parse_body(&body)?;
-    let detail = json!({"machine": machine, "mode": b.mode});
-    change(
-        &app,
-        &access,
-        peer,
-        Role::Admin,
-        "mosaic.service",
-        detail,
-        move |sh| {
-            sh.mosaic
-                .set_service(&sh.site, &own_name(sh), &machine, b.mode)
-        },
-    )
-    .await?;
-    ok(app.shared.mosaic.state())
 }
 
 /// The actor with at least `least`, or `403` (audited).
@@ -336,6 +409,29 @@ async fn put_mode(
     ok(app.shared.mosaic.state())
 }
 
+async fn put_slideshow(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    Path((machine, n)): Path<(String, String)>,
+    body: Bytes,
+) -> ApiResult<MosaicState> {
+    let n = screen_no(&n)?;
+    let m: PutMosaicSlideshow = parse_body(&body)?;
+    let detail = json!({"machine": machine, "screen": n, "on": m.on, "mark": m.mark});
+    change(
+        &app,
+        &access,
+        peer,
+        Role::Admin,
+        "mosaic.slideshow",
+        detail,
+        move |sh| sh.mosaic.set_slideshow(&machine, n, m.on, m.mark),
+    )
+    .await?;
+    ok(app.shared.mosaic.state())
+}
+
 async fn put_settings(
     State(app): State<AppState>,
     axum::Extension(access): axum::Extension<Access>,
@@ -447,6 +543,32 @@ async fn test_pattern(
     }
 }
 
+async fn identify_box(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    Path(machine): Path<String>,
+    body: Bytes,
+) -> Response {
+    match identify_body(&body) {
+        Ok(b) => screen_command(&app, &access, peer, machine, None, "identify", b).await,
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn test_pattern_box(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    Path(machine): Path<String>,
+    body: Bytes,
+) -> Response {
+    match test_pattern_body(&body) {
+        Ok(b) => screen_command(&app, &access, peer, machine, None, "test_pattern", b).await,
+        Err(e) => e.into_response(),
+    }
+}
+
 async fn identify_all(
     State(app): State<AppState>,
     axum::Extension(access): axum::Extension<Access>,
@@ -498,6 +620,42 @@ async fn thumbnail(
             .into_response(),
         Err(e) => Error(e).into_response(),
     }
+}
+
+async fn box_diagnostics(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    Path(machine): Path<String>,
+) -> ApiResult<protocol::DiagReport> {
+    let actor = app.shared.site.actor(&access, peer.ip());
+    let sh = app.shared.clone();
+    tokio::task::spawn_blocking(move || {
+        sh.site.require(&actor, Role::Operator)?;
+        sh.mosaic.box_diagnostics(&sh.site, &machine)
+    })
+    .await
+    .map_err(|e| Error(ApiError::new(ErrorCode::Internal, e.to_string())))?
+    .map(axum::Json)
+    .map_err(Error)
+}
+
+async fn box_sound_devices(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    Path(machine): Path<String>,
+) -> ApiResult<protocol::MosaicSoundDevices> {
+    let actor = app.shared.site.actor(&access, peer.ip());
+    let sh = app.shared.clone();
+    tokio::task::spawn_blocking(move || {
+        sh.site.require(&actor, Role::Operator)?;
+        sh.mosaic.box_sound_devices(&sh.site, &machine)
+    })
+    .await
+    .map_err(|e| Error(ApiError::new(ErrorCode::Internal, e.to_string())))?
+    .map(axum::Json)
+    .map_err(Error)
 }
 
 async fn create_channel(

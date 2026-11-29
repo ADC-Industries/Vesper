@@ -3,10 +3,11 @@
 // the site-wide channels, and the video walls.
 
 import type {
+  DiagReport,
   DisplayMode,
   MosaicChannel,
   MosaicFeed,
-  MosaicServiceMode,
+  MosaicSoundDevices,
   MosaicIdentify,
   MosaicScreenSettings,
   MosaicState,
@@ -14,6 +15,8 @@ import type {
   MosaicWall,
   PutMosaicBox,
   PutMosaicChannel,
+  PutMosaicPower,
+  PutMosaicPowerSchedule,
   PutMosaicWall,
 } from "$protocol";
 import type { RestClient } from "./rest";
@@ -35,8 +38,16 @@ export class MosaicClient {
   setSettings = (machine: string, n: number, s: MosaicScreenSettings) => this.rest.request<MosaicState>("PUT", this.screen(machine, n, "settings"), s);
   /** A Vesper Mosaic Display screen's display mode (`null`: the display's preferred one). */
   setMode = (machine: string, n: number, mode: DisplayMode | null) => this.rest.request<MosaicState>("PUT", this.screen(machine, n, "mode"), { mode });
+  /** A Vesper Mosaic Display screen's fallback slideshow on or off, and the "offline" mark over
+   * its stills (`mark` absent: as it was; admins). */
+  setSlideshow = (machine: string, n: number, on: boolean, mark?: boolean) =>
+    this.rest.request<MosaicState>("PUT", this.screen(machine, n, "slideshow"), mark === undefined ? { on } : { on, mark });
   identify = (machine: string, n: number, body: MosaicIdentify = {}) => this.rest.request<void>("POST", this.screen(machine, n, "identify"), body);
   testPattern = (machine: string, n: number, body: MosaicTestPattern) => this.rest.request<void>("POST", this.screen(machine, n, "test-pattern"), body);
+  /** Every screen of one box. */
+  identifyBox = (machine: string, body: MosaicIdentify = {}) => this.rest.request<void>("POST", `/mosaic/boxes/${enc(machine)}/identify`, body);
+  /** Every screen of one box. */
+  testPatternBox = (machine: string, body: MosaicTestPattern) => this.rest.request<void>("POST", `/mosaic/boxes/${enc(machine)}/test-pattern`, body);
   identifyAll = (body: MosaicIdentify = {}) => this.rest.request<void>("POST", "/mosaic/identify", body);
   testPatternAll = (body: MosaicTestPattern) => this.rest.request<void>("POST", "/mosaic/test-pattern", body);
   createChannel = (body: PutMosaicChannel) => this.rest.request<MosaicChannel>("POST", "/mosaic/channels", body);
@@ -47,9 +58,19 @@ export class MosaicClient {
   setWallFeed = (id: string, feed: MosaicFeed) => this.rest.request<MosaicState>("PUT", `/mosaic/walls/${enc(id)}/feed`, feed);
   identifyWall = (id: string, body: MosaicIdentify = {}) => this.rest.request<void>("POST", `/mosaic/walls/${enc(id)}/identify`, body);
   deleteWall = (id: string) => this.rest.request<void>("DELETE", `/mosaic/walls/${enc(id)}`);
-  /** "Use as a display box": the machine's IDN display service (admins). */
-  setService = (machine: string, mode: MosaicServiceMode) => this.rest.request<MosaicState>("PUT", `/mosaic/boxes/${enc(machine)}/service`, { mode });
+  /** Display power: the box's or a screen's displays on or off (operators), a screen's
+   * HDMI-CEC (admins), one weekly schedule for a group of boxes (admins). */
+  setBoxPower = (machine: string, body: PutMosaicPower) => this.rest.request<MosaicState>("POST", `/mosaic/boxes/${enc(machine)}/power`, body);
+  setScreenPower = (machine: string, n: number, body: PutMosaicPower) => this.rest.request<MosaicState>("POST", this.screen(machine, n, "power"), body);
+  setPowerSchedule = (body: PutMosaicPowerSchedule) => this.rest.request<MosaicState>("PUT", "/mosaic/power-schedule", body);
   deleteLogo = () => this.rest.request<void>("DELETE", "/mosaic/logo");
+  /** A Vesper Mosaic Display box's diagnostics, fetched from the box now (operators):
+   * its "Display box" section and IDN's network checks on it (`idnPending`: ask again soon). */
+  boxDiagnostics = (machine: string) =>
+    this.rest.request<DiagReport>("GET", `/mosaic/boxes/${enc(machine)}/diagnostics`, undefined, undefined, { timeoutMs: 20_000 });
+  /** A Vesper Mosaic Display box's sound cards, fetched from the box now (operators; `409`:
+   * the box can't play sound), for a screen's sound. */
+  soundDevices = (machine: string) => this.rest.request<MosaicSoundDevices>("GET", `/mosaic/boxes/${enc(machine)}/sound/devices`);
 
   /** The site's logo for the boxes' fallback (a PNG or JPEG; admins). */
   async putLogo(file: Blob, auth: RawAuth): Promise<MosaicState> {

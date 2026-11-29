@@ -540,6 +540,62 @@ pub fn list(in_use: Option<&str>) -> Vec<DeviceInfo> {
         .collect()
 }
 
+/// A sound card as listed, not opened ([`cards`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    /// The name to open (on ALSA the hardware device, `hw:CARD=PCH,DEV=3`).
+    pub id: String,
+    /// Its name for people, told apart from another card of the same name (` (device 3)`).
+    pub name: String,
+    /// Channels it opens with by default (when known: a busy card's aren't).
+    pub channels: Option<u32>,
+    /// The system's default playback device.
+    pub default: bool,
+}
+
+/// The playback devices [`list`] offers (without `default` itself), as `idn-audio` lists
+/// them, without probing any: quick enough to answer a request (a display box's
+/// `GET sound/devices`). An error listing them is logged and answers none.
+pub fn cards() -> Vec<Card> {
+    match idn_audio::devices_known() {
+        Ok(devs) => named(
+            devs.into_iter()
+                .filter(|d| offered(&d.id))
+                .filter_map(|d| {
+                    let channels = d.output.as_ref()?.channels;
+                    Some(Card {
+                        channels: (channels > 0).then_some(channels as u32),
+                        default: d.default_output,
+                        id: d.id,
+                        name: d.name,
+                    })
+                })
+                .collect(),
+        ),
+        Err(e) => {
+            log::warn!("audio: listing devices: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// Cards sharing a name (several outputs of one card: HDMI 0, 1, 2 of a graphics card) get
+/// their device number (`DEV=`), else their id, after it.
+fn named(mut cards: Vec<Card>) -> Vec<Card> {
+    let names: Vec<String> = cards.iter().map(|c| c.name.clone()).collect();
+    for c in &mut cards {
+        if names.iter().filter(|n| **n == c.name).count() > 1 {
+            let dev =
+                c.id.split(',')
+                    .find_map(|p| p.strip_prefix("DEV="))
+                    .map(|d| format!("device {d}"))
+                    .unwrap_or_else(|| c.id.clone());
+            c.name = format!("{} ({dev})", c.name);
+        }
+    }
+    cards
+}
+
 /// Whether `name` opens for playback now, why not, and its most channels (opened and closed
 /// again, as playback would open it).
 pub fn probe(name: &str) -> (bool, Option<String>, Option<u32>) {
@@ -555,6 +611,34 @@ pub fn probe(name: &str) -> (bool, Option<String>, Option<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cards_of_one_name_are_told_apart() {
+        let card = |id: &str, name: &str| Card {
+            id: id.into(),
+            name: name.into(),
+            channels: Some(2),
+            default: false,
+        };
+        let got = named(vec![
+            card("hw:CARD=HDMI,DEV=3", "Example HDMI"),
+            card("hw:CARD=HDMI,DEV=7", "Example HDMI"),
+            card("hw:CARD=Generic,DEV=0", "Example Analog"),
+            card("{0.0.0.00000000}.{a}", "Speakers"),
+            card("{0.0.0.00000000}.{b}", "Speakers"),
+        ]);
+        let names: Vec<&str> = got.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Example HDMI (device 3)",
+                "Example HDMI (device 7)",
+                "Example Analog",
+                "Speakers ({0.0.0.00000000}.{a})",
+                "Speakers ({0.0.0.00000000}.{b})",
+            ]
+        );
+    }
 
     const CARDS: &str = " 0 [Loopback       ]: Loopback - Loopback\n                      Loopback 1\n 1 [Generic        ]: HDA-Intel - HD-Audio Generic\n                      HD-Audio Generic at 0xfc888000 irq 84\n 2 [Generic_1      ]: HDA-Intel - HD-Audio Generic\n                      HD-Audio Generic at 0xfc880000 irq 85\n";
 

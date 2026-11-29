@@ -20,4 +20,12 @@ expiresInSeconds: number,
  * wrong or expired: the pairing still waits for an admin's approval, and the client may
  * pair again with the right code. (At the site's server itself a wrong code is `401`.)
  */
-codeWrong?: boolean, };
+codeWrong?: boolean, 
+/**
+ * A Vesper Launcher's pairing (`launcher` in the request): a check code the server made
+ * for this request, 6 random digits (shown `"482 913"`). The asking machine shows it while
+ * it waits, and the site's waiting list shows the same with the request
+ * (`PairingRequest.checkCode`), so the person approving can see it is that machine's.
+ * The same in every answer while it waits. Absent for other clients.
+ */
+checkCode?: string, };

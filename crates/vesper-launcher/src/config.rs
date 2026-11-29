@@ -87,13 +87,6 @@ pub struct SystemConfig {
     /// `schtasks` (Windows).
     #[serde(default = "default_schtasks")]
     pub schtasks: PathBuf,
-    /// The bundled IDN programs' folder (`idn-node`, `idn-session`, `idn`, `idn-display`).
-    #[serde(default = "default_idn_dir")]
-    pub idn_dir: PathBuf,
-    /// The system's IDN Node service unit (Linux; `idn-node install` writes it), which
-    /// [`crate::idn_node`]'s guard reads.
-    #[serde(default = "default_idn_node_unit")]
-    pub idn_node_unit: PathBuf,
     /// The machine's IDN Node endpoint (IDN's `node::system_endpoint()`:
     /// `/run/idn-node/node.sock`, the pipe `\\.\pipe\idn-node` on Windows), where the Node
     /// the server or Vesper Mosaic Display hosts listens: the diagnostics count the Node's
@@ -107,6 +100,10 @@ pub struct SystemConfig {
     /// Vesper Mosaic Display's program (the display box role's join: `… join CODE`).
     #[serde(default = "default_mosaic_display")]
     pub mosaic_display: PathBuf,
+    /// Vesper Mosaic Display's state folder (Windows: the display box role hands the box the
+    /// machine ID there, in [`crate::mosaic_display::LAUNCHER_DIR`]).
+    #[serde(default = "default_mosaic_display_state")]
+    pub mosaic_display_state: PathBuf,
     /// Vesper Mosaic Display's loopback API (`GET box`: the report, the role's join).
     #[serde(default = "default_mosaic_display_addr")]
     pub mosaic_display_addr: SocketAddr,
@@ -118,6 +115,17 @@ pub struct SystemConfig {
     /// start, then the site to take the code).
     #[serde(default = "default_mosaic_join_wait")]
     pub mosaic_join_wait_secs: u64,
+    /// The Vesper server's data folder (`/var/lib/vesper`; Windows `%ProgramData%\Vesper`):
+    /// its library and settings are backed up from there before the server is removed.
+    #[serde(default = "default_server_data_dir")]
+    pub server_data_dir: PathBuf,
+    /// The silent uninstallers of products installed with an NSIS installer (Windows), by
+    /// product (run with `/S`).
+    #[serde(default = "default_uninstallers")]
+    pub uninstallers: std::collections::BTreeMap<String, PathBuf>,
+    /// How long a server joining a site waits for the site's answer (an admin's approval).
+    #[serde(default = "default_site_join_wait")]
+    pub site_join_wait_secs: u64,
 }
 
 impl Default for SystemConfig {
@@ -125,20 +133,45 @@ impl Default for SystemConfig {
         SystemConfig {
             systemctl: default_systemctl(),
             schtasks: default_schtasks(),
-            idn_dir: default_idn_dir(),
-            idn_node_unit: default_idn_node_unit(),
             idn_node_endpoint: default_idn_node_endpoint(),
             idn_doctor_report: None,
             mosaic_display: default_mosaic_display(),
+            mosaic_display_state: default_mosaic_display_state(),
             mosaic_display_addr: default_mosaic_display_addr(),
             systemd_dir: default_systemd_dir(),
             mosaic_join_wait_secs: default_mosaic_join_wait(),
+            server_data_dir: default_server_data_dir(),
+            uninstallers: default_uninstallers(),
+            site_join_wait_secs: default_site_join_wait(),
         }
     }
 }
 
 fn default_mosaic_display() -> PathBuf {
-    PathBuf::from("/usr/bin/vesper-mosaic-display")
+    #[cfg(windows)]
+    {
+        std::env::var_os("ProgramW6432")
+            .or_else(|| std::env::var_os("ProgramFiles"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+            .join("Vesper Mosaic Display")
+            .join("vesper-mosaic-display.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/usr/bin/vesper-mosaic-display")
+    }
+}
+
+fn default_mosaic_display_state() -> PathBuf {
+    #[cfg(windows)]
+    {
+        program_data().join("Vesper Mosaic Display")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/var/lib/vesper-mosaic-display")
+    }
 }
 
 fn default_mosaic_display_addr() -> SocketAddr {
@@ -153,12 +186,43 @@ fn default_mosaic_join_wait() -> u64 {
     90
 }
 
-fn default_idn_node_endpoint() -> String {
-    idn_open_protocol::node::system_endpoint()
+fn default_server_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        program_data().join("Vesper")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/var/lib/vesper")
+    }
 }
 
-fn default_idn_node_unit() -> PathBuf {
-    PathBuf::from("/etc/systemd/system/idn-node.service")
+fn default_uninstallers() -> std::collections::BTreeMap<String, PathBuf> {
+    let pf = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    [
+        ("vesper", pf.join("Vesper").join("uninstall.exe")),
+        (
+            "vesper-oriel",
+            pf.join("Vesper Oriel").join("uninstall.exe"),
+        ),
+        (
+            "vesper-mosaic-display",
+            pf.join("Vesper Mosaic Display").join("uninstall.exe"),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect()
+}
+
+fn default_site_join_wait() -> u64 {
+    600
+}
+
+fn default_idn_node_endpoint() -> String {
+    idn_open_protocol::node::system_endpoint()
 }
 
 fn default_systemctl() -> PathBuf {
@@ -167,32 +231,6 @@ fn default_systemctl() -> PathBuf {
 
 fn default_schtasks() -> PathBuf {
     PathBuf::from("schtasks")
-}
-
-/// The IDN programs an earlier release bundled (none since 0.2.0, which retired them: the server
-/// hosts the machine's Node; kept on machines not migrated yet): `/usr/lib/vesper-idn-node` (the
-/// `vesper-idn-node` package) on Linux; the `idn-node` folder next to `vesper-launcher.exe` on
-/// Windows (an earlier installer's).
-pub fn default_idn_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(|p| p.join("idn-node")))
-            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\Vesper Launcher\idn-node"))
-    }
-    #[cfg(not(windows))]
-    {
-        PathBuf::from("/usr/lib/vesper-idn-node")
-    }
-}
-
-impl SystemConfig {
-    /// A bundled IDN program (`idn-node`, `idn`): its path in [`SystemConfig::idn_dir`].
-    pub fn idn_program(&self, name: &str) -> PathBuf {
-        self.idn_dir
-            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
-    }
 }
 
 /// The system's package manager, for `deb` products ([`Config::dpkg`]).
