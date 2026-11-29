@@ -237,7 +237,9 @@ mkdir -p "$pkg/DEBIAN"
 install -D -m 0755 "$launcher" "$pkg/usr/bin/vesper-launcher"
 strip --strip-unneeded "$pkg/usr/bin/vesper-launcher"
 install -D -m 0644 "$here/vesper-launcher.service" "$pkg/usr/lib/systemd/system/vesper-launcher.service"
-install -D -m 0644 "$here/launcher.json" "$pkg/etc/vesper/launcher.json"
+install -d "$pkg/etc/vesper"
+"$root/packaging/launcher-channel.sh" "$here/launcher.json" "$pkg/etc/vesper/launcher.json"
+chmod 0644 "$pkg/etc/vesper/launcher.json"
 install -d "$pkg/etc/vesper/launcher.d"
 # (No vesper-idn-node.json any more: the IDN Node package is retired. On a machine upgraded from
 # a Launcher that shipped it, dpkg keeps the file as an obsolete conffile, so the Launcher there

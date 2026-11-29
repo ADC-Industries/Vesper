@@ -878,6 +878,7 @@ function nameCard() {
 
 function settingsCard() {
   const s = ov.settings ?? { autoRestart: true, updates: "ask", trayAtLogin: true };
+  const rc = ov.releaseChannel ?? { channel: "stable", from: "config" };
   const linux = VL.osName(ov.status.platform) === "Linux";
   const checked = checking?.text ?? (ov.lastCheck ? VL.checkedAt(ov.lastCheck.at).replace(/^c/, "C") : "");
   return `<section class="card col" style="padding:12px;gap:9px"><h2 class="cap">Settings</h2>
@@ -885,6 +886,8 @@ function settingsCard() {
     <label class="chk"><input type="checkbox" data-act="setting" data-k="autoRestart" ${s.autoRestart ? "checked" : ""} aria-describedby="auto-restart-hint">Start a product again if it stops by itself</label>
     <span class="hint" id="auto-restart-hint" style="margin:-5px 0 0 24px">Only products the Launcher runs itself. A product installed as a service of this computer (a Linux package, a Windows task) is started again the way that service is set up.</span>
     <label class="chk">Install updates<select class="field" data-act="setting" data-k="updates">${VL.UPDATE_CHOICES.map(([id, n]) => `<option value="${id}" ${s.updates === id ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+    <label class="chk">Release channel<select class="field" data-act="setting" data-k="releaseChannel" aria-describedby="release-channel-hint">${VL.RELEASE_CHOICES.map(([id, n]) => `<option value="${id}" ${rc.channel === id ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+    <span class="hint" id="release-channel-hint" style="margin-top:-5px;line-height:1.45">${esc(VL.releaseChannelHint(rc, ov.setup.join.state === "joined" ? VL.siteName(ov) : null))}</span>
     <div class="row"><button type="button" class="btn sm" data-act="check-now" ${checking?.busy ? "disabled" : ""}>${checking?.busy ? "Checking…" : "Check for updates"}</button><span role="status" style="color:var(--meta);font-size:12px">${esc(checked)}</span></div>
     <span class="hint">The Launcher itself always runs in the background, whoever is signed in.</span></section>`;
 }

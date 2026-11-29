@@ -354,9 +354,16 @@ podman exec "$name" bash -euc '
   # The Launcher without GitHub checks (no network calls of its own here): its configuration
   # file in place before the package, kept by every install below (confold).
   mkdir -p /etc/vesper
-  dpkg-deb --fsys-tarfile /tmp/vesper-launcher.deb | tar -xO ./etc/vesper/launcher.json \
-    | sed "1a\\  \"github\": {\"enabled\": false}," > /etc/vesper/launcher.json
-  grep -q "\"github\": {\"enabled\": false}" /etc/vesper/launcher.json
+  # (A beta release: the file already has a "github" object, its channel: the switch goes into it,
+  # as a second "github" key would make the file invalid.)
+  dpkg-deb --fsys-tarfile /tmp/vesper-launcher.deb | tar -xO ./etc/vesper/launcher.json > /tmp/launcher.json
+  if grep -q "\"github\": {" /tmp/launcher.json; then
+    sed "s/\"github\": {/\"github\": {\"enabled\": false, /" /tmp/launcher.json > /etc/vesper/launcher.json
+  else
+    sed "1a\\  \"github\": {\"enabled\": false}," /tmp/launcher.json > /etc/vesper/launcher.json
+  fi
+  grep -q "\"github\": {\"enabled\": false" /etc/vesper/launcher.json
+  [ "$(grep -c "\"github\"" /etc/vesper/launcher.json)" = 1 ] || fail "two github keys in launcher.json"
   echo "-- Launcher: GitHub checks off"
   launcher_up() {
     for i in $(seq 30); do curl -fsS -o /dev/null http://127.0.0.1:5556/launcher/v1/status 2>/dev/null && return 0; sleep 1; done

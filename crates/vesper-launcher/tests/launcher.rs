@@ -2403,6 +2403,40 @@ async fn without_a_church_server_the_launcher_updates_from_github() {
     l.check_github().await;
     assert_eq!(fake.listings().len(), asked);
 
+    // This PC's release channel (This PC ▸ Settings): beta, through the settings API, checks
+    // GitHub again at once and finds the pre-release; the configuration file says stable.
+    let (api, _) = serve_api(&l);
+    let (s, v) = api_json(
+        api,
+        "PUT",
+        "/launcher/v1/settings",
+        r#"{"releaseChannel":"beta"}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["releaseChannel"], "beta");
+    let ov = wait_for_github_check(&l, &fake, asked).await;
+    assert_eq!(ov["available"]["vesper"], "1.2.0-beta1", "{ov}");
+    assert_eq!(
+        ov["releaseChannel"],
+        serde_json::json!({"channel": "beta", "from": "settings"})
+    );
+    assert_eq!(ov["github"]["status"]["settings"]["channel"], "beta");
+    // Back to stable: what the beta check found is forgotten, and "Check for updates" asks
+    // GitHub in the stable channel.
+    let asked = fake.listings().len();
+    l.set_settings(&serde_json::from_str(r#"{"releaseChannel":"stable"}"#).unwrap())
+        .unwrap();
+    assert!(
+        serde_json::to_value(l.overview()).unwrap()["available"]
+            .get("vesper")
+            .is_none()
+    );
+    let (s, v) = api_json(api, "POST", "/launcher/v1/check", "{}").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["found"]["vesper"], "1.1.0", "{v}");
+    assert!(fake.listings().len() > asked);
+
     let a = protocol::LauncherAction::Update {
         product: "vesper".into(),
         version: "1.1.0".into(),
@@ -2447,6 +2481,69 @@ async fn without_a_church_server_the_launcher_updates_from_github() {
         .unwrap_err();
     assert!(e.to_string().contains("isn't one of"), "{e}");
     assert_eq!(l.installed("vesper").version.as_deref(), Some("1.1.0"));
+    l.shutdown().await;
+}
+
+/// Waits (up to 10 s) for a GitHub check started in the background after `asked` listings to
+/// finish: the overview then.
+async fn wait_for_github_check(
+    l: &Arc<Launcher>,
+    fake: &vesper_releases::fake::FakeGitHub,
+    asked: usize,
+) -> serde_json::Value {
+    for _ in 0..200 {
+        let ov = serde_json::to_value(l.overview()).unwrap();
+        if fake.listings().len() > asked && ov["github"]["status"]["checking"] == false {
+            return ov;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("no GitHub check after the release channel changed");
+}
+
+/// The release channel chosen on this PC (`settings.json`) takes precedence over the
+/// configuration file's `github.channel` (a beta release's packages start on beta), also
+/// after a restart; until it is chosen, the configuration file's counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_release_channel_chosen_here_wins_over_the_configuration_file() {
+    let fake = vesper_releases::fake::FakeGitHub::start();
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg: Config = serde_json::from_value(serde_json::json!({
+        "stateDir": dir.path().join("state"),
+        "listen": "127.0.0.1:0",
+        "keyDir": null,
+        "keys": [fake.public_key()],
+        "products": [],
+    }))
+    .unwrap();
+    cfg.github = github_config(&fake);
+    cfg.github.channel = protocol::ReleaseChannel::Beta;
+    let l = Launcher::open(cfg.clone()).unwrap();
+    let ov = serde_json::to_value(l.overview()).unwrap();
+    assert_eq!(
+        ov["releaseChannel"],
+        serde_json::json!({"channel": "beta", "from": "config"})
+    );
+    assert_eq!(ov["github"]["status"]["settings"]["channel"], "beta");
+    assert!(ov["settings"].get("releaseChannel").is_none(), "{ov}");
+
+    l.set_settings(&serde_json::from_str(r#"{"releaseChannel":"stable"}"#).unwrap())
+        .unwrap();
+    assert_eq!(l.release_channel(), protocol::ReleaseChannel::Stable);
+    l.shutdown().await;
+    let saved: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.path().join("state").join("settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved["releaseChannel"], "stable");
+
+    let l = Launcher::open(cfg).unwrap();
+    let ov = serde_json::to_value(l.overview()).unwrap();
+    assert_eq!(
+        ov["releaseChannel"],
+        serde_json::json!({"channel": "stable", "from": "settings"})
+    );
+    assert_eq!(ov["github"]["status"]["settings"]["channel"], "stable");
     l.shutdown().await;
 }
 

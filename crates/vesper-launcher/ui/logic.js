@@ -122,6 +122,23 @@
     ["asSoon", "By itself as soon as found"],
   ];
 
+  /** Which releases on GitHub (the setting `releaseChannel`): `[id, words]`. Beta is GitHub's pre-releases. */
+  VL.RELEASE_CHOICES = [
+    ["stable", "Stable"],
+    ["beta", "Beta (pre-releases)"],
+  ];
+
+  /**
+   * The hint under "Release channel" (`rc`: the overview's `releaseChannel` `{channel, from}`;
+   * `site`: the site's name when this PC is in one, else null).
+   */
+  VL.releaseChannelHint = (rc, site) => {
+    const out = ["Beta gets new features earlier and may have more bugs. Going back to Stable doesn't downgrade what's installed: you stay on your version until a newer stable one comes out."];
+    if (rc?.from === "config" && rc?.channel === "beta") out.push("Beta because this Launcher was installed from a beta release.");
+    if (site) out.push(`In ${site}, updates come from the site's server, which picks its releases in Oriel › Site › Updates. This choice counts when this PC looks on GitHub itself and for Add app.`);
+    return out.join(" ");
+  };
+
   /** "checked at 6:00 AM" for a check made at `iso` (RFC 3339), or "". */
   VL.checkedAt = (iso) => (iso ? "checked at " + new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "");
 

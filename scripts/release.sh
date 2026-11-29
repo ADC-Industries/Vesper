@@ -63,6 +63,8 @@ done
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-~][0-9A-Za-z.]+)?$ ]] \
   || { echo "\"$version\" isn't a version (1.2.3, 1.2.3-beta1)" >&2; exit 2; }
 channel=stable; [[ $beta == 1 ]] && channel=beta
+# The Launcher's packages start on this channel (packaging/launcher-channel.sh).
+export VESPER_RELEASE_CHANNEL=$channel
 
 cargo_version() { sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/$1/Cargo.toml" | head -n1; }
 arch_platform() { case "$1" in amd64) echo linux-x86_64 ;; arm64) echo linux-aarch64 ;; *) echo "linux-$1" ;; esac; }

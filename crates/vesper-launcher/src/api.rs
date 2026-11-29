@@ -22,7 +22,7 @@
 //! | `GET  /launcher/v1/overview` | `Overview`: the status, newer versions in the site's channel, the channel, the setup |
 //! | `GET  /launcher/v1/setup` | `SetupView`: first run, roles (chosen, offered), joining the site |
 //! | `PUT  /launcher/v1/setup` | `{roles?, done?, machineName?}` → `SetupView` (`machineName`: the name for this PC, 1 to 60 characters; `null`: the host name again) |
-//! | `GET  /launcher/v1/settings`, `PUT …` | `Settings` `{autoRestart, updates: ask\|nightly\|asSoon, trayAtLogin}`; `PUT` takes the ones to change ([`crate::settings`]) |
+//! | `GET  /launcher/v1/settings`, `PUT …` | `Settings` `{autoRestart, updates: ask\|nightly\|asSoon, trayAtLogin, releaseChannel?: stable\|beta}`; `PUT` takes the ones to change ([`crate::settings`]) |
 //! | `POST /launcher/v1/check` | check for updates now (the site's channel; GitHub without a church server) → `CheckView` `{at, source, problem?, found}`; `429 tooSoon` (with `last`) within a minute of the last |
 //! | `GET  /launcher/v1/pairing-code` | `PairingCode` `{code, expiresInSeconds}`: a code for the next PC to join this site with, from the Vesper server on this PC (which answers it to its own machine only); `409` without a server here |
 //! | `POST /launcher/v1/site-join-code` | `JoinCodeInfo` `{id, code: "482 913", expiresInSeconds, …}` (`201`): a site join code for the next PC when it is another server, made by the Vesper server on this PC (`POST /api/v1/site/join-code`, as the server machine: loopback is the site's administrator there unless the server runs with `--no-trust-localhost`); earlier codes made there are taken back. `409` without a server here, or when the server refuses |
@@ -306,7 +306,14 @@ async fn set_settings(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
         Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
     };
     match l.set_settings(&c) {
-        Ok(s) => axum::Json(s).into_response(),
+        Ok(s) => {
+            if c.release_channel.is_some() {
+                // Applied at once: checks GitHub now when the Launcher checks it itself.
+                let l2 = l.clone();
+                tokio::spawn(async move { l2.check_github().await });
+            }
+            axum::Json(s).into_response()
+        }
         Err(e) => launcher_error(e),
     }
 }

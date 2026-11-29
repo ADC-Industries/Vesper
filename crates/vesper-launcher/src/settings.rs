@@ -13,10 +13,20 @@
 //!   autostart entry stays installed (Windows: the installer's `Run` value; Linux: the
 //!   package's XDG autostart file); started from there (`--autostart`) the tray asks the
 //!   Launcher and quits at once when this is off. The Launcher service itself always starts.
+//! - **`releaseChannel`** (not set by default): which of Vesper's releases on GitHub this PC
+//!   takes when it looks there itself, `stable` or `beta` (GitHub's pre-releases too). Once
+//!   set it takes precedence over the configuration file's `github.channel` (which a beta
+//!   release's packages start on `beta`); applied to the next check at once. Going back to
+//!   stable never downgrades: only versions newer than the installed one are offered. A PC in a
+//!   site takes what the site's update channel has (the server's own GitHub setting, Oriel ›
+//!   Site › Updates, decides what comes into it); this setting applies when the Launcher
+//!   checks GitHub itself (no church server, or none reached for a day), to "Add app" and to
+//!   the installs from the internet.
 //!
 //! Also here: the name for this PC ([`clean_machine_name`]).
 
 use crate::launcher::{Launcher, LauncherError, lock};
+use protocol::ReleaseChannel;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -57,6 +67,9 @@ pub struct Settings {
     /// The tray icon starts at sign-in.
     #[serde(default = "yes")]
     pub tray_at_login: bool,
+    /// Which releases on GitHub (`None`: the configuration file's `github.channel`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_channel: Option<ReleaseChannel>,
 }
 
 fn yes() -> bool {
@@ -69,6 +82,7 @@ impl Default for Settings {
             auto_restart: true,
             updates: UpdateWhen::Ask,
             tray_at_login: true,
+            release_channel: None,
         }
     }
 }
@@ -86,6 +100,9 @@ pub struct SettingsChange {
     /// [`Settings::tray_at_login`].
     #[serde(default)]
     pub tray_at_login: Option<bool>,
+    /// [`Settings::release_channel`].
+    #[serde(default)]
+    pub release_channel: Option<ReleaseChannel>,
 }
 
 impl Settings {
@@ -95,7 +112,34 @@ impl Settings {
             auto_restart: c.auto_restart.unwrap_or(self.auto_restart),
             updates: c.updates.unwrap_or(self.updates),
             tray_at_login: c.tray_at_login.unwrap_or(self.tray_at_login),
+            release_channel: c.release_channel.or(self.release_channel),
         }
+    }
+}
+
+/// The release channel in use (`Overview::release_channel`): the setting's, else the
+/// configuration file's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseChannelView {
+    /// `stable` or `beta`.
+    pub channel: ReleaseChannel,
+    /// Where it comes from: `settings` (chosen in This PC) or `config` (the configuration
+    /// file's `github.channel`, or its default, stable).
+    pub from: &'static str,
+}
+
+/// The release channel of `settings` over the configuration file's `config`.
+pub fn release_channel(settings: &Settings, config: ReleaseChannel) -> ReleaseChannelView {
+    match settings.release_channel {
+        Some(channel) => ReleaseChannelView {
+            channel,
+            from: "settings",
+        },
+        None => ReleaseChannelView {
+            channel: config,
+            from: "config",
+        },
     }
 }
 
@@ -176,10 +220,28 @@ impl Launcher {
         lock(&self.settings).clone()
     }
 
-    /// Changes the settings (saved in `settings.json`, applied from now on).
+    /// Which releases on GitHub this PC takes ([`Settings::release_channel`] over the
+    /// configuration file's `github.channel`), and where that comes from.
+    pub fn release_channel_view(&self) -> ReleaseChannelView {
+        release_channel(&lock(&self.settings), self.config().github.channel)
+    }
+
+    /// Which releases on GitHub this PC takes.
+    pub fn release_channel(&self) -> ReleaseChannel {
+        self.release_channel_view().channel
+    }
+
+    /// Changes the settings (saved in `settings.json`, applied from now on). A change of the
+    /// release channel makes the next GitHub check due at once (the report loop's, or
+    /// [`Launcher::check_github`]) and forgets what the last one found.
     pub fn set_settings(&self, c: &SettingsChange) -> Result<Settings, LauncherError> {
         let mut s = lock(&self.settings);
         let next = s.with(c);
+        let cfg_channel = self.config().github.channel;
+        let (was, now) = (
+            release_channel(&s, cfg_channel).channel,
+            release_channel(&next, cfg_channel).channel,
+        );
         crate::setup::write(&path(&self.config().state_dir), &next, false)
             .map_err(|e| LauncherError::Io(e.to_string()))?;
         self.auto_restart
@@ -188,6 +250,11 @@ impl Launcher {
             tracing::info!(updates = ?next.updates, "updates are installed: {:?} from now on", next.updates);
         }
         *s = next.clone();
+        drop(s);
+        if was != now {
+            tracing::info!("releases on GitHub: {now:?} from now on");
+            self.direct.channel_changed();
+        }
         Ok(next)
     }
 
@@ -388,6 +455,44 @@ mod tests {
         );
         assert!(serde_json::from_str::<SettingsChange>(r#"{"updates":"later"}"#).is_err());
         assert!(serde_json::from_str::<SettingsChange>(r#"{"other":1}"#).is_err());
+        assert!(serde_json::from_str::<SettingsChange>(r#"{"releaseChannel":"nightly"}"#).is_err());
+    }
+
+    #[test]
+    fn the_release_channel_set_here_wins_over_the_configuration_file() {
+        let s = Settings::default();
+        assert_eq!(
+            release_channel(&s, ReleaseChannel::Beta),
+            ReleaseChannelView {
+                channel: ReleaseChannel::Beta,
+                from: "config"
+            }
+        );
+        assert_eq!(
+            release_channel(&s, ReleaseChannel::Stable).channel,
+            ReleaseChannel::Stable
+        );
+        let c: SettingsChange = serde_json::from_str(r#"{"releaseChannel":"stable"}"#).unwrap();
+        let t = s.with(&c);
+        assert_eq!(
+            release_channel(&t, ReleaseChannel::Beta),
+            ReleaseChannelView {
+                channel: ReleaseChannel::Stable,
+                from: "settings"
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&t).unwrap()["releaseChannel"],
+            serde_json::json!("stable")
+        );
+        // Another change keeps it.
+        let u = t.with(&serde_json::from_str(r#"{"updates":"asSoon"}"#).unwrap());
+        assert_eq!(u.release_channel, Some(ReleaseChannel::Stable));
+        let b = u.with(&serde_json::from_str(r#"{"releaseChannel":"beta"}"#).unwrap());
+        assert_eq!(
+            release_channel(&b, ReleaseChannel::Stable).channel,
+            ReleaseChannel::Beta
+        );
     }
 
     #[test]

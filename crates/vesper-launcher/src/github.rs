@@ -32,7 +32,8 @@ pub struct GithubConfig {
     /// The repository (`owner/name`).
     #[serde(default = "default_repository")]
     pub repository: String,
-    /// `stable` or `beta`.
+    /// `stable` or `beta`, unless This PC's setting says otherwise
+    /// ([`crate::settings::Settings::release_channel`]).
     #[serde(default)]
     pub channel: ReleaseChannel,
     /// Hours between checks.
@@ -81,11 +82,11 @@ impl GithubConfig {
         Duration::from_secs(u64::from(self.interval_hours.clamp(1, 168)) * 3600)
     }
 
-    fn settings(&self) -> GithubSettings {
+    fn settings(&self, channel: ReleaseChannel) -> GithubSettings {
         GithubSettings {
             enabled: self.enabled,
             repository: self.repository.clone(),
-            channel: self.channel,
+            channel,
             interval_hours: self.interval_hours,
         }
     }
@@ -142,11 +143,19 @@ impl Direct {
         lock(&self.state).available.clone()
     }
 
-    /// What the window shows.
-    pub fn view(&self, cfg: &GithubConfig, direct: bool) -> GithubView {
+    /// The release channel changed: the next check is due at once, and what the last one
+    /// found (in the other channel) is forgotten.
+    pub fn channel_changed(&self) {
+        let mut s = lock(&self.state);
+        s.schedule.reset();
+        s.available.clear();
+    }
+
+    /// What the window shows (`channel`: the release channel in use).
+    pub fn view(&self, cfg: &GithubConfig, channel: ReleaseChannel, direct: bool) -> GithubView {
         let s = lock(&self.state);
         let mut status = s.status.clone();
-        status.settings = cfg.settings();
+        status.settings = cfg.settings(channel);
         GithubView { direct, status }
     }
 }
@@ -308,10 +317,11 @@ impl Launcher {
         Some(problem)
     }
 
-    /// One check: the newest release in the channel of each of this machine's products, when
-    /// newer than the installed version.
+    /// One check: the newest release in the release channel ([`Launcher::release_channel`])
+    /// of each of this machine's products, when newer than the installed version.
     fn check_github_now(&self) -> Result<BTreeMap<String, String>, String> {
         let cfg = &self.config().github;
+        let channel = self.release_channel();
         let gh = self.direct.client(cfg).map_err(|e| e.to_string())?;
         let releases = gh.releases().map_err(|e| e.to_string())?;
         let mut out = BTreeMap::new();
@@ -320,7 +330,7 @@ impl Launcher {
                 continue;
             }
             let Some(c) = gh
-                .latest(&releases, &p.product, self.platform(), cfg.channel)
+                .latest(&releases, &p.product, self.platform(), channel)
                 .map_err(|e| e.to_string())?
             else {
                 continue;

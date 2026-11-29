@@ -87,6 +87,7 @@ function overview() {
     channel: S.channel,
     setup: { firstRun: S.firstRun, roles: [], availableRoles: [], join: S.join, roleStatus: { applied: [] }, machineName: S.name ?? "BOOTH-PC", defaultMachineName: "BOOTH-PC", machineId: "4f1c2a9e-0000-4000-8000-000000000001", role: S.role, runState: S.run.state },
     github: { direct: false, status: {} }, run: S.run, light: "ok", settings: S.settings, lastCheck: S.lastCheck,
+    releaseChannel: S.settings.releaseChannel ? { channel: S.settings.releaseChannel, from: "settings" } : { channel: "stable", from: "config" },
   };
 }
 function review(c) {
@@ -359,6 +360,7 @@ try {
   await shot("26-window-this-pc");
   await page.fill("#pcNameEdit", "Booth PC");
   await page.selectOption('select[data-k="updates"]', "nightly");
+  await page.selectOption('select[data-k="releaseChannel"]', "beta");
   await click('[data-act="check-now"]');
   await tick();
   await shot("26b-window-this-pc-edited-checked");

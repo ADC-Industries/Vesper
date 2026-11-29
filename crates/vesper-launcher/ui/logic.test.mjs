@@ -182,3 +182,17 @@ test("the server on this PC is never a site found (R11 B4-1)", () => {
   // Only its own server on the network: no site found, so no Operator station suggested, no join.
   assert.equal(VL.recommendWithout(VL.sitesFound([own]).length), "both");
 });
+
+test("the release channel: two choices, a hint that says where it applies", () => {
+  assert.deepEqual(VL.RELEASE_CHOICES.map(([id]) => id), ["stable", "beta"]);
+  assert.equal(VL.RELEASE_CHOICES[1][1], "Beta (pre-releases)");
+  const plain = VL.releaseChannelHint({ channel: "stable", from: "config" }, null);
+  assert.match(plain, /doesn't downgrade/);
+  assert.doesNotMatch(plain, /installed from a beta release|Site › Updates/);
+  // A beta release's Launcher starts on beta: said so until someone chooses here.
+  assert.match(VL.releaseChannelHint({ channel: "beta", from: "config" }, null), /installed from a beta release/);
+  assert.doesNotMatch(VL.releaseChannelHint({ channel: "beta", from: "settings" }, null), /installed from a beta release/);
+  // In a site, the site's server picks what comes into its channel.
+  assert.match(VL.releaseChannelHint({ channel: "stable", from: "settings" }, "Example Church"), /In Example Church, .*Oriel › Site › Updates/);
+  assert.match(VL.releaseChannelHint(undefined, null), /Beta gets new features earlier/);
+});

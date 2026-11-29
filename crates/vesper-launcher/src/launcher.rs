@@ -243,6 +243,8 @@ pub struct Overview {
     pub run: crate::products::RunView,
     /// The Launcher's settings ([`crate::settings`]).
     pub settings: crate::settings::Settings,
+    /// Which releases on GitHub this PC takes, and where that comes from.
+    pub release_channel: crate::settings::ReleaseChannelView,
     /// The last check for updates.
     pub last_check: Option<crate::settings::CheckView>,
     /// The tray icon's colour: `ok`, `updating` (an update, a rollback or a start under way)
@@ -829,7 +831,10 @@ impl Launcher {
             kinds,
             channel,
             setup,
-            github: self.direct.view(&self.cfg.github, direct),
+            github: self
+                .direct
+                .view(&self.cfg.github, self.release_channel(), direct),
+            release_channel: self.release_channel_view(),
             run: self.machine_run(),
             settings: lock(&self.settings).clone(),
             last_check: lock(&self.last_check).clone(),

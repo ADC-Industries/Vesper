@@ -55,8 +55,8 @@
     }
   });
   const CHANNELS = [
-    { value: "stable", label: "Stable releases" },
-    { value: "beta", label: "Betas too" },
+    { value: "stable", label: "Stable" },
+    { value: "beta", label: "Beta (pre-releases)" },
   ];
   const INTERVALS = [
     { value: "1", label: "Every hour" },
@@ -197,10 +197,13 @@
     <span class="st-meta" data-testid="updates-github-status">{githubLine(gh, (iso) => formatWhen(iso))}</span>
     {#if gh.error}<span class="st-meta bad" data-testid="updates-github-error">{gh.error}</span>{/if}
     <div class="st-row">
-      <span class="lbl">Releases</span>
-      <Select label="Which releases" options={CHANNELS} value={gh.settings.channel} onchange={(v) => setGithub({ channel: v as ReleaseChannel })} />
+      <span class="lbl">Release channel</span>
+      <Select label="Release channel" options={CHANNELS} value={gh.settings.channel} onchange={(v) => setGithub({ channel: v as ReleaseChannel })} />
       <Select label="How often" options={intervals} value={String(gh.settings.intervalHours)} onchange={(v) => setGithub({ intervalHours: Number(v) })} />
     </div>
+    <span class="st-meta" data-testid="updates-github-channel-hint">
+      Beta gets new features earlier and may have more bugs. Going back to Stable doesn't downgrade what's installed. This decides what this server brings into the site's update channel; the site's Launchers take what is in the channel. A PC's own Release channel (its Launcher, This PC ▸ Settings) counts only when it looks on GitHub itself.
+    </span>
     <div class="st-row">
       <span class="lbl">Repository</span>
       <input type="text" class="repo" bind:value={repo} aria-label="GitHub repository" onchange={() => repo.trim() && repo.trim() !== gh?.settings.repository && setGithub({ repository: repo.trim() })} />

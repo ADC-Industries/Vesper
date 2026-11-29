@@ -1115,7 +1115,7 @@ impl Launcher {
                     self.github_releases()
                         .map_err(|e| e.to_string())
                         .and_then(|(gh, rs)| {
-                            gh.latest(&rs, product, self.platform(), cfg.channel)
+                            gh.latest(&rs, product, self.platform(), self.release_channel())
                                 .map_err(|e| e.to_string())
                         });
                 match found {

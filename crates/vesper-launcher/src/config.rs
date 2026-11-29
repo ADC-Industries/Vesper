@@ -486,3 +486,31 @@ impl Config {
         Ok(c)
     }
 }
+
+#[cfg(test)]
+mod channel_tests {
+    use super::Config;
+    use protocol::ReleaseChannel;
+
+    /// The starting configuration a beta release's Launcher packages carry
+    /// (`packaging/launcher-channel.sh`) puts the Launcher on the beta channel; without the
+    /// `github` key it stays on stable.
+    #[test]
+    fn a_beta_releases_configuration_starts_on_the_beta_channel() {
+        let dir = std::env::temp_dir().join(format!("vl-channel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let beta = dir.join("beta.json");
+        std::fs::write(&beta, r#"{"products": [], "github": {"channel": "beta"}}"#).unwrap();
+        assert_eq!(
+            Config::load(&beta).unwrap().github.channel,
+            ReleaseChannel::Beta
+        );
+        let plain = dir.join("plain.json");
+        std::fs::write(&plain, r#"{"products": []}"#).unwrap();
+        assert_eq!(
+            Config::load(&plain).unwrap().github.channel,
+            ReleaseChannel::Stable
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

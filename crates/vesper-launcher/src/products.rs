@@ -500,15 +500,10 @@ impl Launcher {
                 .map(|p| p.size);
             let size = from_site.or_else(|| {
                 let (g, rs) = gh.as_ref()?;
-                g.latest(
-                    rs,
-                    def.product,
-                    self.platform(),
-                    self.config().github.channel,
-                )
-                .ok()
-                .flatten()
-                .map(|c| c.file.size)
+                g.latest(rs, def.product, self.platform(), self.release_channel())
+                    .ok()
+                    .flatten()
+                    .map(|c| c.file.size)
             });
             let size = if source == Source::File {
                 self.newest_stored(def.product)
