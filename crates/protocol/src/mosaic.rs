@@ -183,6 +183,9 @@ pub enum MosaicScreenStatus {
     Offline,
     /// The box refused the last change, or the screen has a problem (`problem`).
     Error,
+    /// A state of a newer box this version doesn't know ("Unknown state").
+    #[serde(other)]
+    Unknown,
 }
 
 /// One screen of a display box.

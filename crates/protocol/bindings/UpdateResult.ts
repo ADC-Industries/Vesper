@@ -3,4 +3,4 @@
 /**
  * How an update (or a rollback) ended.
  */
-export type UpdateResult = "installed" | "rolledBack" | "failed";
+export type UpdateResult = "installed" | "rolledBack" | "failed" | "unknown";

@@ -61,7 +61,7 @@ class UpdatesState {
   }
 
   /** Queues Update / Roll back for a machine's Launcher (it picks it up with its next report). */
-  async queue(machineId: string, action: LauncherAction): Promise<boolean> {
+  async queue(machineId: string, action: Exclude<LauncherAction, { type: "unknown" }>): Promise<boolean> {
     const c = this.client();
     if (!c) return false;
     const what = action.type === "update" ? `Updating ${action.product}` : action.type === "install" ? `Adding ${action.product}` : `Rolling back ${action.product}`;

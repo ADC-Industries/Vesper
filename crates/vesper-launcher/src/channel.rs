@@ -260,6 +260,10 @@ pub async fn run_action(
             }
             r
         }
+        LauncherAction::Unknown => Err(LauncherError::Invalid(
+            "an action of a newer Vesper server this Launcher doesn't know: update the Launcher"
+                .into(),
+        )),
     }
 }
 
@@ -416,6 +420,21 @@ async fn keep_package(l: &Arc<Launcher>, product: &str, version: &str) {
     }
 }
 
+/// One report to the channel `c`, then its package list, each on its own: a report the
+/// server refuses (one of an earlier release that doesn't know a value in it) is noted as the
+/// report's problem, and the channel's newer versions are still offered. The actions queued
+/// for this machine, or why the report failed.
+pub fn report_once(c: &Channel, l: &Launcher) -> anyhow::Result<Vec<LauncherAction>> {
+    let r = c.report(&l.report());
+    let newer = c.packages().ok().map(|p| l.newer(&p));
+    let found = newer.is_some();
+    l.reported(r.as_ref().err().map(|e| e.to_string()), newer);
+    if found {
+        l.note_check("site", None);
+    }
+    r
+}
+
 /// Reports to the channel every `interval_secs` (and right after each action, and as soon as
 /// the machine joined a site), running the actions it gets back, and notes the newer versions
 /// the channel has; health checks run every `check_interval_secs`. The channel is the site
@@ -453,22 +472,7 @@ pub async fn run(l: Arc<Launcher>) {
         {
             last_report = Some(std::time::Instant::now());
             let (c2, l2) = (c.clone(), l.clone());
-            let actions = tokio::task::spawn_blocking(move || {
-                let r = c2.report(&l2.report());
-                if r.is_ok() {
-                    let newer = c2.packages().ok().map(|p| l2.newer(&p));
-                    let found = newer.is_some();
-                    l2.reported(None, newer);
-                    if found {
-                        l2.note_check("site", None);
-                    }
-                }
-                r
-            })
-            .await;
-            if let Ok(Err(e)) = &actions {
-                l.reported(Some(e.to_string()), None);
-            }
+            let actions = tokio::task::spawn_blocking(move || report_once(&c2, &l2)).await;
             match actions {
                 Ok(Ok(actions)) => {
                     for a in &actions {

@@ -12,6 +12,7 @@ const STATE: Record<ProductState, string> = {
   rollingBack: "Rolling back",
   failed: "Not running",
   installed: "Installed",
+  unknown: "Unknown state",
 };
 
 /** A product's state in words. */
@@ -32,6 +33,7 @@ export function outcomeText(o: UpdateOutcome): string {
   const from = o.from ?? "nothing";
   if (o.result === "installed") return o.message === "rolled back by hand" ? `Rolled back ${from} → ${o.to}` : `Updated ${from} → ${o.to}`;
   if (o.result === "rolledBack") return `${o.to} didn't come up healthy: back on ${o.from ?? "the previous version"}`;
+  if (o.result === "unknown") return `${o.to}: unknown outcome${o.message ? `: ${o.message}` : ""}`;
   return `${o.to} failed${o.message ? `: ${o.message}` : ""}`;
 }
 
@@ -42,8 +44,8 @@ export function updateFor(e: LauncherEntry, product: string): string | null {
 
 /** A queued action for a product, in words ("Update to 1.1.0 queued"). */
 export function pendingFor(e: LauncherEntry, product: string): string | null {
-  const a = e.pending.find((p: LauncherAction) => p.product === product);
-  if (!a) return null;
+  const a = e.pending.find((p: LauncherAction) => p.type !== "unknown" && p.product === product);
+  if (!a || a.type === "unknown") return null;
   return a.type === "update" ? `Update to ${a.version} queued` : a.type === "install" ? `Adding ${a.version} queued` : "Roll back queued";
 }
 

@@ -24,4 +24,4 @@ product: string,
 /**
  * The version.
  */
-version: string, };
+version: string, } | { "type": "unknown" };

@@ -291,6 +291,7 @@ test("an app the Launcher installs but doesn't run (Oriel) shows Installed: no S
     hasLog: { "vesper-oriel": false, vesper: true },
   });
   assert.deepEqual(VL.productState(oriel), ["Installed", "off"]);
+  assert.deepEqual(VL.productState({ state: "unknown" }), ["Unknown state", "off"]);
   assert.equal(VL.installedOnly(ov, "vesper-oriel"), true);
   assert.equal(VL.installedOnly(ov, "vesper"), false);
   assert.deepEqual(VL.card(ov, oriel), { crashed: false, start: false, stop: false, logs: false, note: "Open it from the Start menu" });

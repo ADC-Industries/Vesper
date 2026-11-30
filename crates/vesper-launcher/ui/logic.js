@@ -281,6 +281,7 @@
     rollingBack: ["Going back…", "work"],
     failed: ["Stopped by itself", "bad"],
     installed: ["Installed", "off"],
+    unknown: ["Unknown state", "off"],
   };
   /** A product's state for its card and the flyout: words and colour (`ok`, `off`, `work`, `bad`). */
   VL.productState = (p) => STATES[p.state] ?? [String(p.state ?? ""), "off"];

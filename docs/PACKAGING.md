@@ -711,7 +711,9 @@ which the script sets): a Launcher release checks it before signing (the `.deb`'
 `/etc/vesper/launcher.json`; for the Windows installer, the `<installer>.channel` file
 `build-launcher.sh` writes beside it) and refuses packages built for the other channel, for
 example a beta-built `.deb` left by a beta server release, or packages built by hand without
-`VESPER_RELEASE_CHANNEL=beta` for `--beta --no-build`.
+`VESPER_RELEASE_CHANNEL=beta` for `--beta --no-build`. The server takes the same variable at
+compile time: a server built with `VESPER_RELEASE_CHANNEL=beta` starts its "Releases from GitHub"
+on beta (until an admin saves a choice), so a beta's site brings betas into its channel.
 
 **How releases reach the machines.** The church's Vesper server checks the repository every 6
 hours and brings the newest release of each product its machines run into the site's update

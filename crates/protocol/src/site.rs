@@ -320,6 +320,9 @@ pub enum IdnSiteNoticeKind {
     Revoked,
     /// It was asked to join more sites than it remembers.
     TooMany,
+    /// A notice of a newer box this version doesn't know (its `text` says what).
+    #[serde(other)]
+    Unknown,
 }
 
 /// A machine's IDN Node's latest site notice: a switch (by itself, or by hand), a revocation,

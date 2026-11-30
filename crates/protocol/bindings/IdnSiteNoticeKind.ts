@@ -3,4 +3,4 @@
 /**
  * What a machine's IDN Node did with its sites ([`IdnSiteNotice`]).
  */
-export type IdnSiteNoticeKind = "switched" | "revoked" | "tooMany";
+export type IdnSiteNoticeKind = "switched" | "revoked" | "tooMany" | "unknown";

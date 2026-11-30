@@ -265,6 +265,7 @@ fn state_words(s: protocol::ProductState) -> &'static str {
         S::RollingBack => "rolling back",
         S::Failed => "not running (it failed to start or stopped by itself)",
         S::Installed => "installed (an app people open; the Launcher doesn't run it)",
+        S::Unknown => "unknown state",
     }
 }
 

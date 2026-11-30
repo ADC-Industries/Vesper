@@ -3,4 +3,4 @@
 /**
  * A screen's state.
  */
-export type MosaicScreenStatus = "showing" | "connecting" | "lost" | "fallback" | "idle" | "offline" | "error";
+export type MosaicScreenStatus = "showing" | "connecting" | "lost" | "fallback" | "idle" | "offline" | "error" | "unknown";

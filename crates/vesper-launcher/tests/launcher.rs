@@ -1205,6 +1205,16 @@ fn fake_site_with(
     packages: Vec<FakePackage>,
     old_server: bool,
 ) -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    fake_site_full(packages, old_server, false)
+}
+
+/// [`fake_site_with`]; `reject_reports`: the server refuses every report with 400, as one of
+/// an earlier release does a report with a value it doesn't know.
+fn fake_site_full(
+    packages: Vec<FakePackage>,
+    old_server: bool,
+    reject_reports: bool,
+) -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1302,6 +1312,10 @@ fn fake_site_with(
                         r#"{"code":"482913","expiresInSeconds":600}"#.to_string(),
                     )
                 }
+                ("PUT", _) if authed && reject_reports => (
+                    "400 Bad Request",
+                    r#"{"error":"products[0].state: unknown variant `installed`"}"#.to_string(),
+                ),
                 ("PUT", _) if authed => ("200 OK", r#"{"actions":[]}"#.to_string()),
                 ("GET", "/api/v1/updates/packages") if authed => ("200 OK", list),
                 _ => ("403 Forbidden", "{}".to_string()),
@@ -1658,6 +1672,49 @@ fn a_join_code_comes_from_a_server_of_an_earlier_release_too() {
     assert_eq!(
         *asked.lock().unwrap(),
         ["POST /api/v1/updates/launchers/m-1/join-code"]
+    );
+}
+
+/// A server of an earlier release refuses the Launcher's report (a value it doesn't know):
+/// the channel's packages are still listed and its newer versions offered, and the report's
+/// error is shown.
+#[test]
+fn a_refused_report_still_offers_the_channels_updates() {
+    let fx = fixture();
+    let entry: protocol::UpdatePackage = serde_json::from_value(serde_json::json!({
+        "id": "p-fake-9.1.0", "product": "fake", "version": "9.1.0",
+        "platform": this_platform(), "fileName": "fake-product",
+        "size": 1, "sha256": "", "keyId": "", "trustedComment": "", "uploadedAt": "2026-11-25T00:00:00Z",
+    }))
+    .unwrap();
+    let pkg = FakePackage {
+        entry,
+        file: Vec::new(),
+        signature: String::new(),
+    };
+    let (site, asked) = fake_site_full(vec![pkg], true, true);
+    let c = vesper_launcher::channel::Channel::new(&vesper_launcher::config::ChannelConfig {
+        url: format!("http://{site}"),
+        token: Some("tok-1".into()),
+        interval_secs: 30,
+    });
+    let e = vesper_launcher::channel::report_once(&c, &fx.launcher)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("400"), "{e}");
+    let asked = asked.lock().unwrap().clone();
+    assert!(
+        asked.iter().any(|p| p == "GET /api/v1/updates/packages"),
+        "{asked:?}"
+    );
+    assert_eq!(fx.launcher.updates_available()["fake"], "9.1.0");
+    let ov = serde_json::to_value(fx.launcher.overview()).unwrap();
+    assert_eq!(ov["available"]["fake"], "9.1.0", "{ov}");
+    assert!(
+        ov["channel"]["problem"]
+            .as_str()
+            .is_some_and(|p| p.contains("unknown variant")),
+        "{ov}"
     );
 }
 

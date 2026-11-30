@@ -2,7 +2,7 @@
 # the WebKitGTK system libraries to build (see ../README.md, "Desktop app (Tauri)").
 [package]
 name = "oriel"
-version = "0.4.2"
+version = "0.4.3"
 description = "Operator control app (desktop shell)"
 edition = "2021"
 license = "MIT OR Apache-2.0"

@@ -340,6 +340,11 @@ fn site_notice_check(n: &protocol::IdnSiteNotice, now: SystemTime) -> DiagCheck 
             ),
         )
         .hint("Forget a site the box no longer serves (idn-node forget NAME), then join again."),
+        K::Unknown => DiagCheck::new(
+            "box.site-notice",
+            DiagMark::Ok,
+            format!("{} {when}.", if n.text.is_empty() { "A site notice this version doesn't know" } else { n.text.trim_end_matches('.') }),
+        ),
     }
 }
 
@@ -680,6 +685,7 @@ pub fn screen_checks(s: &BoxScreen) -> Vec<DiagCheck> {
             DiagCheck::new(&id, DiagMark::Warn, format!("{who}: should show {feed} but doesn't, {mode}."))
                 .hint("Restart Vesper Mosaic Display; its log has the details.")
         }
+        MosaicScreenStatus::Unknown => DiagCheck::new(&id, DiagMark::Warn, format!("{who}: unknown state, {mode}.")),
     };
     out.push(check);
     if s.settings.mosaic.tile.is_some() {

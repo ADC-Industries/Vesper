@@ -113,6 +113,7 @@ const STATUS: Record<MosaicScreenStatus, { label: string; status: Status }> = {
   idle: { label: "Idle", status: "off" },
   offline: { label: "Offline", status: "error" },
   error: { label: "Error", status: "error" },
+  unknown: { label: "Unknown state", status: "off" },
 };
 
 /** A screen's state in words and colour (a test pattern up says so). */
@@ -452,6 +453,7 @@ export function boxSiteText(b: Pick<MosaicBox, "siteNotice" | "otherSites">): st
     if (n.kind === "switched") parts.push(`Switched to ${site}${n.auto ? " (auto)" : ""}${n.auto && n.from ? `: ${n.from} was out of reach` : ""}.`);
     else if (n.kind === "revoked") parts.push(`${site} revoked this box.`);
     else if (n.kind === "tooMany") parts.push(`It remembers too many sites${n.max ? ` (at most ${n.max})` : ""}: forget one on the box.`);
+    else if (n.text) parts.push(n.text);
   }
   const others = b.otherSites ?? [];
   if (others.length) parts.push(`Also remembers ${others.join(", ")}.`);

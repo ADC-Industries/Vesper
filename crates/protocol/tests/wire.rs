@@ -1781,3 +1781,57 @@ fn site_wire_shapes() {
         },
     );
 }
+
+/// A newer peer's value of an enum that crosses between Launcher, server, box and Oriel reads
+/// as `Unknown` ("Unknown state"), and the rest of what it sent still counts: an earlier
+/// server takes a newer Launcher's report, a Launcher a newer server's answer.
+#[test]
+fn values_of_a_newer_peer_read_as_unknown() {
+    let product: LauncherProduct = serde_json::from_value(json!({
+        "product": "vesper", "name": "Vesper", "version": "9.0.0", "state": "hibernating",
+        "restarts": 2,
+        "lastUpdate": {"to": "9.0.0", "result": "deferred", "message": "later", "at": "2026-11-30T00:00:00Z"},
+    }))
+    .unwrap();
+    assert_eq!(product.state, ProductState::Unknown);
+    assert_eq!(product.version.as_deref(), Some("9.0.0"));
+    assert_eq!(product.restarts, 2);
+    let outcome = product.last_update.unwrap();
+    assert_eq!(outcome.result, UpdateResult::Unknown);
+    assert_eq!(outcome.message, "later");
+    // And as the known ones: `unknown` round-trips.
+    assert_eq!(round_trip(&ProductState::Unknown), json!("unknown"));
+    assert_eq!(round_trip(&UpdateResult::Unknown), json!("unknown"));
+
+    let actions: LauncherActions = serde_json::from_value(json!({"actions": [
+        {"type": "reboot", "product": "vesper", "delaySeconds": 5},
+        {"type": "update", "product": "vesper", "version": "9.0.1"},
+    ]}))
+    .unwrap();
+    assert_eq!(
+        actions.actions,
+        [
+            LauncherAction::Unknown,
+            LauncherAction::Update {
+                product: "vesper".into(),
+                version: "9.0.1".into()
+            }
+        ]
+    );
+    assert_eq!(
+        round_trip(&LauncherAction::Unknown),
+        json!({"type": "unknown"})
+    );
+
+    assert_eq!(
+        serde_json::from_value::<MosaicScreenStatus>(json!("dimmed")).unwrap(),
+        MosaicScreenStatus::Unknown
+    );
+    assert_eq!(round_trip(&MosaicScreenStatus::Unknown), json!("unknown"));
+    let notice: IdnSiteNotice =
+        serde_json::from_value(json!({"kind": "merged", "text": "Merged two sites", "at": 5}))
+            .unwrap();
+    assert_eq!(notice.kind, IdnSiteNoticeKind::Unknown);
+    assert_eq!(notice.text, "Merged two sites");
+    assert_eq!(round_trip(&IdnSiteNoticeKind::Unknown), json!("unknown"));
+}

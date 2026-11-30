@@ -25,6 +25,11 @@ describe("Site ▸ Updates words", () => {
     expect(outcomeText({ from: "0.1.0", to: "0.2.0", result: "rolledBack", message: "x", at: "" })).toBe("0.2.0 didn't come up healthy: back on 0.1.0");
     expect(outcomeText({ from: "0.2.0", to: "0.1.0", result: "installed", message: "rolled back by hand", at: "" })).toBe("Rolled back 0.2.0 → 0.1.0");
     expect(outcomeText({ to: "0.2.0", result: "failed", message: "bad signature", at: "" })).toBe("0.2.0 failed: bad signature");
+    // A newer Launcher's state or outcome this version doesn't know.
+    expect(stateLabel("unknown")).toBe("Unknown state");
+    expect(stateTone("unknown")).toBe("off");
+    expect(outcomeText({ to: "0.2.0", result: "unknown", message: "", at: "" })).toBe("0.2.0: unknown outcome");
+    expect(pendingFor(entry({ pending: [{ type: "unknown" }] }), "vesper")).toBeNull();
   });
 
   it("finds updates and queued actions; acts only when it can", () => {

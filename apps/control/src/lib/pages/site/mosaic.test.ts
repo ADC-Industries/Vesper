@@ -93,6 +93,7 @@ describe("Site ▸ Displays logic", () => {
     expect(screenStatus({ status: "showing" })).toEqual({ label: "Showing", status: "ok", title: undefined });
     expect(screenStatus({ status: "showing", testPattern: true }).label).toBe("Showing · test pattern");
     expect(screenStatus({ status: "offline", problem: "no answer" })).toEqual({ label: "Offline", status: "error", title: "no answer" });
+    expect(screenStatus({ status: "unknown" })).toEqual({ label: "Unknown state", status: "off", title: undefined });
   });
 
   it("sums a box up for Site ▸ Devices", () => {
@@ -355,6 +356,8 @@ describe("Vesper Mosaic Display boxes (D3)", () => {
     expect(boxSiteText(box("Foyer", { siteNotice: { kind: "tooMany", max: 8, text: "", at: 1 } }))).toBe(
       "It remembers too many sites (at most 8): forget one on the box.",
     );
+    // A newer box's notice: its own words.
+    expect(boxSiteText(box("Foyer", { siteNotice: { kind: "unknown", text: "Merged two sites.", at: 1 } }))).toBe("Merged two sites.");
     expect(boxSiteText(box("Foyer", { otherSites: ["A", "B"] }))).toBe("Also remembers A, B.");
   });
 

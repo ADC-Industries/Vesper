@@ -364,6 +364,12 @@ impl Updates {
             LauncherAction::Update { product, .. }
             | LauncherAction::Rollback { product }
             | LauncherAction::Install { product, .. } => product,
+            LauncherAction::Unknown => {
+                return Err(api(
+                    ErrorCode::BadRequest,
+                    "an action this server doesn't know",
+                ));
+            }
         };
         if let LauncherAction::Install { .. } = &a {
             // "Add app": a product the machine doesn't run yet. Its package comes from the
@@ -427,7 +433,7 @@ impl Updates {
                 };
                 *version = c.version.clone();
             }
-            LauncherAction::Install { .. } => {}
+            LauncherAction::Install { .. } | LauncherAction::Unknown => {}
             LauncherAction::Rollback { .. } => {
                 if p.previous.is_none() {
                     return Err(api(

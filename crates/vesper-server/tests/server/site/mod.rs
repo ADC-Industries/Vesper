@@ -1615,6 +1615,20 @@ async fn own_site_stays_on_and_survives_a_restart() {
     assert_eq!(ok(&r, 200, "join mode")["joinMode"], "approval");
     let devs = get_json(addr, "/api/v1/site/devices").await;
     assert_eq!(devs[0]["fingerprint"], one.fingerprint(), "{devs}");
+    // Seen by the site before the restart (what the restart must keep): the Site Manager's
+    // "online" can lag the join on a busy machine.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let devs = get_json(addr, "/api/v1/site/devices").await;
+        if devs[0]["lastSeen"].is_string() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never seen online: {devs}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     drop(one);
     server.shutdown().await.unwrap();
 

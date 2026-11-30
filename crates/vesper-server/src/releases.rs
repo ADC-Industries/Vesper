@@ -20,7 +20,8 @@
 
 use crate::updates::Updates;
 use protocol::{
-    ApiError, CatalogueProduct, ErrorCode, GithubReleases, GithubSettings, UpdatePackage,
+    ApiError, CatalogueProduct, ErrorCode, GithubReleases, GithubSettings, ReleaseChannel,
+    UpdatePackage,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -43,13 +44,42 @@ struct Wanted {
     platform: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Saved {
-    #[serde(default)]
+    /// An admin's choice once saved; until then [`default_settings`].
+    #[serde(default = "default_settings")]
     settings: GithubSettings,
     #[serde(default)]
     wanted: Vec<Wanted>,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Saved {
+            settings: default_settings(),
+            wanted: Vec::new(),
+        }
+    }
+}
+
+/// The release channel a build was released on, from its `VESPER_RELEASE_CHANNEL` (`beta`;
+/// anything else, or unset, is stable), as the Launcher's packages start on theirs.
+fn release_channel(built: Option<&str>) -> ReleaseChannel {
+    match built.map(str::trim) {
+        Some(c) if c.eq_ignore_ascii_case("beta") => ReleaseChannel::Beta,
+        _ => ReleaseChannel::Stable,
+    }
+}
+
+/// The GitHub settings a server starts with: its release's channel (`VESPER_RELEASE_CHANNEL`
+/// when it was built: `scripts/release.sh` sets it), so a beta's server brings betas into the
+/// site's channel for its Launchers. An admin's saved choice always wins.
+fn default_settings() -> GithubSettings {
+    GithubSettings {
+        channel: release_channel(option_env!("VESPER_RELEASE_CHANNEL")),
+        ..GithubSettings::default()
+    }
 }
 
 #[derive(Default)]
@@ -479,6 +509,36 @@ impl Releases {
             .collect();
         for id in old {
             updates.delete(&id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_starts_on_its_releases_channel_and_an_admins_choice_wins() {
+        assert_eq!(release_channel(Some("beta")), ReleaseChannel::Beta);
+        assert_eq!(release_channel(Some(" Beta\n")), ReleaseChannel::Beta);
+        assert_eq!(release_channel(Some("stable")), ReleaseChannel::Stable);
+        assert_eq!(release_channel(None), ReleaseChannel::Stable);
+        // This build's: a test build is stable unless built for a beta.
+        let built = release_channel(option_env!("VESPER_RELEASE_CHANNEL"));
+        assert_eq!(default_settings().channel, built);
+        assert_eq!(Saved::default().settings, default_settings());
+        // Nothing saved yet (or only "Add app"'s wishes): the release's channel.
+        let none: Saved = serde_json::from_str(r#"{"wanted":[]}"#).unwrap();
+        assert_eq!(none.settings.channel, built);
+        // Saved: as saved, whatever the build.
+        for channel in [ReleaseChannel::Stable, ReleaseChannel::Beta] {
+            let settings = GithubSettings {
+                channel,
+                ..GithubSettings::default()
+            };
+            let json = serde_json::json!({ "settings": settings });
+            let saved: Saved = serde_json::from_value(json).unwrap();
+            assert_eq!(saved.settings.channel, channel);
         }
     }
 }

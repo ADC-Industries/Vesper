@@ -62,6 +62,10 @@ pub enum ProductState {
     /// An app the Launcher installs but doesn't run (Vesper Oriel): installed, opened by
     /// people from the Start menu or the app menu. Never `Failed` or `Starting`.
     Installed,
+    /// A state of a newer Launcher this version doesn't know ("Unknown state"): the rest of
+    /// its report still counts.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How an update (or a rollback) ended.
@@ -75,6 +79,9 @@ pub enum UpdateResult {
     /// It failed before anything changed (bad signature, wrong platform, download), or the
     /// rollback failed too.
     Failed,
+    /// An outcome of a newer Launcher this version doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The last update of a product on a machine.
@@ -241,6 +248,9 @@ pub enum LauncherAction {
         /// The version.
         version: String,
     },
+    /// An action of a newer server this Launcher doesn't know: skipped (and never queued).
+    #[serde(other)]
+    Unknown,
 }
 
 /// The answer to a Launcher's report: the actions queued for it (each is given out once).

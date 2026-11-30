@@ -3186,7 +3186,7 @@ fn badness(s: MosaicScreenStatus) -> u8 {
     match s {
         MosaicScreenStatus::Showing => 0,
         MosaicScreenStatus::Idle => 1,
-        MosaicScreenStatus::Connecting => 2,
+        MosaicScreenStatus::Connecting | MosaicScreenStatus::Unknown => 2,
         MosaicScreenStatus::Lost => 3,
         MosaicScreenStatus::Fallback => 4,
         MosaicScreenStatus::Offline => 5,
