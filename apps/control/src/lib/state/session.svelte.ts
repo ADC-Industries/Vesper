@@ -43,6 +43,7 @@ import {
   type WaitControl,
 } from "../server";
 import { isTauri } from "../tauri";
+import { followLink, startAddress } from "../link";
 import { boxName } from "../server/codexBox";
 import { flattenSlides, type GridSlide } from "../model";
 import { LatestLive } from "../live";
@@ -172,12 +173,22 @@ class Session {
   private openSeq = 0;
   private reopenSeq = 0;
 
-  /** Where to connect first: the last server, else this page's own origin (web build). */
+  /** Where to connect first: the last server, else this page's own origin (browser build),
+   *  else the server on this PC (`startAddress`). */
   defaultAddress(): string {
-    const last = creds.lastServer();
-    if (last) return last.baseUrl;
-    if (typeof location !== "undefined" && /^https?:$/.test(location.protocol)) return location.origin;
-    return `127.0.0.1:${DEFAULT_PORT}`;
+    return startAddress(creds.lastServer()?.baseUrl ?? null, typeof location !== "undefined" ? location : null, isTauri());
+  }
+
+  /** Follows a `vesper-oriel:` link (`link.ts`): its page, connecting first if need be. */
+  followLink(url: string): Promise<boolean> {
+    return followLink(url, {
+      connected: () => this.view === "main" && !!this.conn,
+      busy: () => this.connecting || !!this.pairing,
+      connect: (address) => this.connect(address, true),
+      setHash: (hash) => {
+        if (typeof location !== "undefined" && location.hash !== hash) location.hash = hash;
+      },
+    });
   }
 
   /** Tries the default address once at startup; stays on the connect screen if it fails. */

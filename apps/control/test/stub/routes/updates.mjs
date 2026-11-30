@@ -182,7 +182,8 @@ function apply() {
       if (a.type === "install") {
         const c = CATALOGUE.find((x) => x.product === a.product);
         const to = { from: undefined, to: a.version, result: "installed", message: "", at: new Date().toISOString() };
-        k.report.products.push({ product: a.product, name: c?.name ?? a.product, version: a.version, state: "running", restarts: 0, lastUpdate: to });
+        // (Oriel is an app the Launcher installs but doesn't run: `installed`.)
+        k.report.products.push({ product: a.product, name: c?.name ?? a.product, version: a.version, state: a.product === "vesper-oriel" ? "installed" : "running", restarts: 0, lastUpdate: to });
         continue;
       }
       const p = k.report.products.find((x) => x.product === a.product);

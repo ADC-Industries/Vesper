@@ -3,4 +3,4 @@
 /**
  * What a product is doing on its machine.
  */
-export type ProductState = "running" | "stopped" | "starting" | "updating" | "rollingBack" | "failed";
+export type ProductState = "running" | "stopped" | "starting" | "updating" | "rollingBack" | "failed" | "installed";

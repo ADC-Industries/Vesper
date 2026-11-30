@@ -3,6 +3,8 @@
 export interface DiscoveredServer {
   id: string;
   name: string;
+  /** The name of the site the server runs (null: none of its own). */
+  site?: string | null;
   version: string;
   protocolVersion: number;
   baseUrl: string | null;
@@ -63,4 +65,19 @@ export async function downloadedSong(name: string): Promise<DownloadedSong | nul
   if (!isTauri()) return null;
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<DownloadedSong | null>("downloads_song", { name });
+}
+
+/** The `vesper-oriel:` link Oriel was started with, once (null afterwards, or in a browser). */
+export async function launchLink(): Promise<string | null> {
+  if (!isTauri()) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string | null>("launch_link");
+}
+
+/** Calls `fn` with each `vesper-oriel:` link given to a later start of Oriel (the desktop shell
+ *  passes them on: single instance). Returns the cleanup; nothing happens in a browser. */
+export async function onLink(fn: (url: string) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<string>("oriel-link", (e) => fn(e.payload));
 }

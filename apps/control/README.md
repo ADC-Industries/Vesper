@@ -298,6 +298,33 @@ The shell adds one command, `discover_servers`, which browses `_vesper._tcp` ove
 `protocol::discover`) so the connect screen can list servers on the LAN. In a browser the
 connect screen shows only the address field.
 
+**Start and the connect screen (desktop):** the desktop app never connects by itself at start; it
+opens on the connect screen, whose list has three groups (`src/lib/connectList.ts`): **This PC**
+(a server answering at `127.0.0.1:5555`; it trusts its own machine, so one click connects without
+pairing), **Linked with this computer** (servers it holds a key for, its own or its site's, and
+the last server used) and **On this network** (servers seen over mDNS it isn't linked with yet:
+connecting pairs). The address field starts with the last server, else `127.0.0.1:5555`: the
+app's own page origin (`http://tauri.localhost` on Windows, `tauri://localhost` on Linux) is never
+taken for a server. The browser build, served by a server, still connects to it (or to the last
+server) at once.
+
+**Links (`vesper-oriel://`):** the installers register the scheme (`plugins.deep-link` in
+`tauri.conf.json`: the `.deb`'s desktop file gets `MimeType=x-scheme-handler/vesper-oriel` and
+`Exec=vesper-oriel %u`, from our template `src-tauri/linux/vesper-oriel.desktop`, since the
+bundler's own leaves the link out; the
+NSIS installer writes the `vesper-oriel` URL protocol under HKLM\Software\Classes). A second start
+hands its arguments to the running Oriel (single instance), which comes to the front.
+
+| Link | Does |
+| --- | --- |
+| `vesper-oriel://open` | Oriel to the front, nothing else |
+| `vesper-oriel://site` | the Site page (also any other page: `library`, `screens`, `settings`, …) |
+| `vesper-oriel://site?server=127.0.0.1:5555` | the same; when not connected yet, connects to that server first |
+
+Not connected, a page link connects (to `server`, else `127.0.0.1:5555`) and the page opens once
+connected; if nothing answers, the connect screen shows and the page opens after the operator
+connects. The browser build's pages have stable addresses too: `http://<server>:5555/#/site`.
+
 **Desktop build and CORS:** the packaged app's pages come from `tauri://localhost`, so its REST
 calls to `http://<server>:5555` are cross-origin; the server answers them with CORS headers on
 `/api/v1`. `npm run tauri dev` goes through the Vite proxy.

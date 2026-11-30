@@ -2,34 +2,66 @@
   import Button from "../ui/Button.svelte";
   import { onMount } from "svelte";
   import Server from "lucide-svelte/icons/server";
+  import Monitor from "lucide-svelte/icons/monitor";
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import KeyRound from "lucide-svelte/icons/key-round";
   import Loader from "lucide-svelte/icons/loader-circle";
   import Logo from "./Logo.svelte";
   import { APP_FULL_NAME, DEFAULT_PORT, SERVER_NAME } from "../config";
   import { REVOKED_TEXT, session } from "../state/session.svelte";
-  import { discoverServers, isTauri, type DiscoveredServer } from "../tauri";
+  import { discoverServers, isTauri } from "../tauri";
   import { COMPUTER_NAME_MAX } from "../computerName";
+  import { groupServers, type ListedServer, type ServerGroups } from "../connectList";
+  import { LOCAL_ADDRESS } from "../link";
+  import { RestClient, normaliseBaseUrl } from "../server";
+  import { creds } from "../state/prefs";
 
   let { booted }: { booted: boolean } = $props();
 
   let address = $state(session.defaultAddress());
   let code = $state("");
   let computer = $state(session.computerName());
-  let found = $state<DiscoveredServer[]>([]);
+  let groups = $state.raw<ServerGroups>({ local: null, linked: [], unlinked: [] });
   let scanning = $state(false);
   const canDiscover = isTauri();
 
+  /** The server at `address` (`GET /server`, no key), or null when nothing answers. */
+  async function probe(address: string): Promise<ListedServer | null> {
+    try {
+      const baseUrl = normaliseBaseUrl(address, DEFAULT_PORT);
+      const info = await new RestClient({ baseUrl, token: () => null, timeoutMs: 1500 }).serverInfo();
+      return { id: info.id, name: info.name, baseUrl, version: info.version, siteId: info.siteId ?? null };
+    } catch {
+      return null;
+    }
+  }
+
+  /** This PC's server, the servers on the network (with their site, to know the linked ones by
+   *  a site key) and the last server used, grouped (`connectList`). */
   async function scan() {
     if (!canDiscover) return;
     scanning = true;
     try {
-      found = await discoverServers();
-    } catch {
-      found = [];
+      const [local, found] = await Promise.all([probe(LOCAL_ADDRESS), discoverServers().catch(() => [])]);
+      const listed = await Promise.all(
+        found.map(async (s): Promise<ListedServer> => {
+          const siteId = s.baseUrl && !creds.token(s.id) ? ((await probe(s.baseUrl))?.siteId ?? null) : null;
+          return { id: s.id, name: s.name, baseUrl: s.baseUrl, version: s.version, site: s.site ?? null, siteId };
+        }),
+      );
+      groups = groupServers(local, listed, creds.lastServer(), creds);
     } finally {
       scanning = false;
     }
+  }
+
+  /** The line under a server's name. */
+  function meta(s: ListedServer): string {
+    const parts = [s.baseUrl?.replace(/^https?:\/\//, "") ?? "no address"];
+    if (s.site) parts.push(s.site);
+    if (s.version) parts.push(`v${s.version}`);
+    if (s.remembered) parts.push("last used");
+    return parts.join(" · ");
   }
 
   onMount(() => void scan());
@@ -50,6 +82,14 @@
     if (v.length === 6) void session.pair(v);
   }
 </script>
+
+{#snippet row(s: ListedServer, local = false)}
+  <button class="server" disabled={!s.baseUrl || session.connecting} onclick={() => s.baseUrl && session.connect(s.baseUrl)}>
+    {#if local}<Monitor size={18} />{:else}<Server size={18} />{/if}
+    <span class="name">{s.name}</span>
+    <span class="meta">{local ? `On this PC · v${s.version}` : meta(s)}</span>
+  </button>
+{/snippet}
 
 <main class="connect">
   <div class="card" aria-busy={session.connecting || !booted}>
@@ -145,31 +185,46 @@
       </form>
     {:else}
       {#if canDiscover}
-        <section aria-label="Servers on this network">
+        {#if groups.local}
+          <section aria-label="The server on this PC" data-testid="connect-local">
+            <div class="list-head"><span class="section-title">This PC</span></div>
+            <ul class="servers">
+              <li>{@render row(groups.local, true)}</li>
+            </ul>
+          </section>
+        {/if}
+        {#if groups.linked.length}
+          <section aria-label="Linked servers" data-testid="connect-linked">
+            <div class="list-head"><span class="section-title">Linked with this computer</span></div>
+            <ul class="servers">
+              {#each groups.linked as s (s.id)}
+                <li>{@render row(s)}</li>
+              {/each}
+            </ul>
+          </section>
+        {/if}
+        <section aria-label="Servers on this network" data-testid="connect-unlinked">
           <div class="list-head">
             <span class="section-title">On this network</span>
             <button class="icon" onclick={scan} aria-label="Search again" disabled={scanning}>
               <RefreshCw size={14} class={scanning ? "spin" : ""} />
             </button>
           </div>
-          {#if found.length}
+          {#if groups.unlinked.length}
             <ul class="servers">
-              {#each found as s (s.id)}
-                <li>
-                  <button
-                    class="server"
-                    disabled={!s.baseUrl || session.connecting}
-                    onclick={() => s.baseUrl && session.connect(s.baseUrl)}
-                  >
-                    <Server size={18} />
-                    <span class="name">{s.name}</span>
-                    <span class="meta">{s.baseUrl ?? "no address"} · v{s.version}</span>
-                  </button>
-                </li>
+              {#each groups.unlinked as s (s.id)}
+                <li>{@render row(s)}</li>
               {/each}
             </ul>
+            <p class="hint list-hint">Not linked with this computer yet: connecting pairs it with the server.</p>
           {:else}
-            <p class="hint">{scanning ? "Searching…" : "No servers found. Type an address below."}</p>
+            <p class="hint">
+              {scanning
+                ? "Searching…"
+                : groups.local || groups.linked.length
+                  ? "No other servers found."
+                  : "No servers found. Type an address below."}
+            </p>
           {/if}
         </section>
       {/if}
@@ -317,6 +372,9 @@
     justify-content: space-between;
     align-items: center;
     margin-bottom: 6px;
+  }
+  .list-hint {
+    margin-top: 6px;
   }
   .icon {
     background: none;

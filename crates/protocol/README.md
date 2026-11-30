@@ -1145,7 +1145,9 @@ own keys before installing.
 | `POST /api/v1/updates/launchers/{machineId}/join-code` | (that machine's own Launcher key only; body `{}`) → `LauncherJoinCode {code, expiresInSeconds}`: a join code the site's server makes as the site's administrator (in the Site Manager's audit as `Vesper Launcher – <machine name>`), for the machine's IDN Node to join the site (`vesper-mosaic-display join CODE`, the Node embedded in Vesper Mosaic Display) when the Launcher makes it a display box. `…/idn-join`, its path before 0.2.0, answers the same for one release. Single use, 10 minutes; the machine's waiting code from before is taken back. `403` another machine's Launcher key or any other key; `503` the Site Manager isn't running |
 
 A `LauncherProduct` is `{product, name, version?, previous?, state, restarts, lastUpdate?}`:
-`state` `running` / `stopped` / `starting` / `updating` / `rollingBack` / `failed`; `previous` is
+`state` `running` / `stopped` / `starting` / `updating` / `rollingBack` / `failed` / `installed`
+(an app the Launcher installs but doesn't run, Vesper Oriel: never `starting` or `failed`);
+`previous` is
 the kept version "Roll back" returns to; `lastUpdate` is an `UpdateOutcome {from?, to, result
 (installed / rolledBack / failed), message, at}`. An update that doesn't come up healthy (its
 `GET /api/v1/server` answering with the new version) within the Launcher's health timeout is

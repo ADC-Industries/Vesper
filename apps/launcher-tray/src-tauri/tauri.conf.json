@@ -2,25 +2,13 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Vesper Launcher",
   "mainBinaryName": "vesper-launcher-tray",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "identifier": "org.vesper.launcher",
   "build": {
     "frontendDist": "../ui"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "Vesper Launcher",
-        "url": "index.html",
-        "width": 440,
-        "height": 640,
-        "minWidth": 380,
-        "minHeight": 480,
-        "center": true,
-        "visible": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

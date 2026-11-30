@@ -229,8 +229,11 @@ pub struct Overview {
     /// How each product is installed, by product: `deb` and `nsis` (the system runs it, and
     /// Launch starts it whatever version is known), `dir` (the Launcher runs its installed
     /// folder), `self` (the Launcher itself: no Launch or Stop), or `package` (a package of
-    /// programs, the bundled IDN Node: updated only, no Launch or Stop).
+    /// programs, or an app people open themselves, Vesper Oriel: installed and updated only,
+    /// no Launch or Stop; its state is `installed`).
     pub kinds: BTreeMap<String, &'static str>,
+    /// Whether the Launcher has a log to show, by product (not for an app: Logs is hidden).
+    pub has_log: BTreeMap<String, bool>,
     /// The site's channel.
     pub channel: ChannelView,
     /// The first-run setup.
@@ -270,6 +273,71 @@ fn light(status: &LauncherReport, channel: &ChannelView, setup: &SetupView) -> &
         "updating"
     } else {
         "ok"
+    }
+}
+
+/// What a check found of a product.
+#[derive(Debug)]
+pub(crate) enum Found {
+    /// An app ([`ProductConfig::is_app`]): whether it is installed.
+    App { installed: bool },
+    /// A service: its health check's answer.
+    Service(crate::health::Probe),
+}
+
+/// Whether an app is installed: dpkg has it (a `.deb`, Linux); else (a Windows installer) the
+/// Launcher's manifest has a version of it and its program's file is still there when that
+/// file is known (`program_there`).
+pub(crate) fn app_installed(
+    install: &InstallKind,
+    dpkg_has: bool,
+    in_manifest: bool,
+    program_there: Option<bool>,
+) -> bool {
+    match install {
+        InstallKind::Deb { .. } => dpkg_has,
+        InstallKind::Nsis { .. } | InstallKind::Dir { .. } => {
+            in_manifest && program_there != Some(false)
+        }
+    }
+}
+
+/// A product's state after a check, from the one before (`prev`), what the check `found`,
+/// whether it was stopped by hand (`held`), whether the Launcher has a version of it
+/// installed, and for how long a service has been expected up and isn't (`down_for`, timed
+/// from when it went down: `Starting` for the health timeout `grace`, then `Failed`). An app
+/// is `Installed` or (not installed) `Stopped`: never `Starting` or `Failed`.
+pub(crate) fn checked_state(
+    prev: ProductState,
+    found: &Found,
+    held: bool,
+    installed: bool,
+    down_for: Option<Duration>,
+    grace: Duration,
+) -> ProductState {
+    use ProductState as S;
+    match found {
+        Found::App { installed: true } => S::Installed,
+        Found::App { installed: false } => S::Stopped,
+        Found::Service(crate::health::Probe::Up(_)) => S::Running,
+        Found::Service(crate::health::Probe::Down(_)) if held => S::Stopped,
+        Found::Service(crate::health::Probe::Down(_)) => match prev {
+            S::Running | S::Starting if down_for.unwrap_or_default() < grace => S::Starting,
+            S::Running | S::Starting => S::Failed,
+            _ if !installed => S::Stopped,
+            _ => S::Failed,
+        },
+    }
+}
+
+/// The state an app shows for one an update or a start sets: `Installed` for `Running`,
+/// `Starting` and `Failed` (an app isn't run, so it neither starts nor fails; an update that
+/// didn't work says so in its outcome), the others as they are.
+pub(crate) fn app_state(state: ProductState) -> ProductState {
+    use ProductState as S;
+    match state {
+        S::Running | S::Starting | S::Failed => S::Installed,
+        s => s,
     }
 }
 
@@ -824,11 +892,17 @@ impl Launcher {
                 (p.product.clone(), kind)
             })
             .collect();
+        let has_log = self
+            .products()
+            .iter()
+            .map(|p| (p.product.clone(), p.has_log()))
+            .collect();
         Overview {
             light: light(&status, &channel, &setup),
             status,
             available,
             kinds,
+            has_log,
             channel,
             setup,
             github: self
@@ -872,9 +946,9 @@ impl Launcher {
         if p.is_self {
             return Err(LauncherError::Invalid("the Launcher is running".into()));
         }
-        if p.health_url.is_empty() {
+        if p.is_app() {
             return Err(LauncherError::Invalid(format!(
-                "{} is a package of programs: there is nothing to launch",
+                "{} isn't run by the Launcher (an app people open, or a package of programs): there is nothing to launch",
                 p.name
             )));
         }
@@ -914,9 +988,9 @@ impl Launcher {
                 "the Launcher doesn't stop itself from here (systemctl stop vesper-launcher, or its scheduled task)".into(),
             ));
         }
-        if p.health_url.is_empty() {
+        if p.is_app() {
             return Err(LauncherError::Invalid(format!(
-                "{} is a package of programs: there is nothing to stop",
+                "{} isn't run by the Launcher (an app people open, or a package of programs): there is nothing to stop",
                 p.name
             )));
         }
@@ -1110,7 +1184,13 @@ impl Launcher {
         }
     }
 
+    /// Sets `product`'s state; an app's as [`app_state`] has it (an update's `Running` is
+    /// `Installed` there).
     fn set_state(&self, product: &str, state: ProductState) {
+        let state = match self.product(product) {
+            Ok(p) if p.is_app() => app_state(state),
+            _ => state,
+        };
         if let Some(r) = lock(&self.runtimes).get_mut(product) {
             r.state = state;
             r.down_since = (state == ProductState::Starting).then(Instant::now);
@@ -1910,27 +1990,41 @@ impl Launcher {
             {
                 continue;
             }
-            let url = p.health_url.clone();
-            let (dpkg, name) = (self.cfg.dpkg.clone(), p.product.clone());
-            let probe = tokio::task::spawn_blocking(move || {
-                if url.is_empty() {
-                    // A package of programs: up while dpkg has it installed.
-                    match install::deb_installed_version(&dpkg, &name) {
-                        Some(_) => crate::health::Probe::Up(None),
-                        None => crate::health::Probe::Down("not installed".into()),
+            // An app (Oriel): installed or not, never probed for health. A service: its health
+            // check.
+            let app = p.is_app().then(|| {
+                (
+                    p.install.clone(),
+                    self.installed(&p.product).version.is_some(),
+                    // On Windows, its uninstaller (the file Remove runs: `Program Files\Vesper
+                    // Oriel\uninstall.exe`) is still there.
+                    self.cfg.system.uninstallers.get(&p.product).cloned(),
+                )
+            });
+            let (url, dpkg, name) = (
+                p.health_url.clone(),
+                self.cfg.dpkg.clone(),
+                p.product.clone(),
+            );
+            let found = tokio::task::spawn_blocking(move || match app {
+                Some((install, in_manifest, program)) => {
+                    let dpkg_has = matches!(install, InstallKind::Deb { .. })
+                        && install::deb_installed_version(&dpkg, &name).is_some();
+                    let there = program.map(|f| f.exists());
+                    Found::App {
+                        installed: app_installed(&install, dpkg_has, in_manifest, there),
                     }
-                } else {
-                    crate::health::probe(&url, Duration::from_secs(2))
                 }
+                None => Found::Service(crate::health::probe(&url, Duration::from_secs(2))),
             })
             .await
-            .unwrap_or(crate::health::Probe::Down(String::new()));
+            .unwrap_or(Found::Service(crate::health::Probe::Down(String::new())));
             // The version installed outside the Launcher (apt, the Windows installer), never
             // while an update runs: dpkg's for a `.deb`, the one it reports for an installer
             // (a newer one installed by hand over the Launcher's is taken too, so an older
             // channel package is never offered as an update).
             if let Ok(_idle) = self.busy.try_lock() {
-                let found = match (&p.install, &probe) {
+                let adopted = match (&p.install, &found) {
                     (InstallKind::Deb { .. }, _) => {
                         let (dpkg, name) = (self.cfg.dpkg.clone(), p.product.clone());
                         tokio::task::spawn_blocking(move || {
@@ -1940,12 +2034,13 @@ impl Launcher {
                         .ok()
                         .flatten()
                     }
-                    (InstallKind::Nsis { .. }, crate::health::Probe::Up(Some(v))) => {
-                        Some(v.clone())
-                    }
+                    (
+                        InstallKind::Nsis { .. },
+                        Found::Service(crate::health::Probe::Up(Some(v))),
+                    ) => Some(v.clone()),
                     _ => None,
                 };
-                if let Some(v) = found {
+                if let Some(v) = adopted {
                     self.adopt(&p.product, &v);
                 }
             }
@@ -1961,32 +2056,28 @@ impl Launcher {
                 // (An update started while it was probed.)
                 continue;
             }
-            match probe {
-                crate::health::Probe::Up(_) => {
-                    r.state = ProductState::Running;
+            match &found {
+                Found::Service(crate::health::Probe::Up(_)) => {
                     r.down_since = None;
                     r.held = false;
                 }
-                crate::health::Probe::Down(_) if r.held => {
-                    r.state = ProductState::Stopped;
+                // Starting, or restarting after it went down: timed from now.
+                Found::Service(crate::health::Probe::Down(_))
+                    if !r.held
+                        && matches!(r.state, ProductState::Running | ProductState::Starting) =>
+                {
+                    r.down_since.get_or_insert_with(Instant::now);
                 }
-                crate::health::Probe::Down(_) => {
-                    r.state = match r.state {
-                        // Starting, or restarting after it went down: for the health
-                        // timeout, then it failed.
-                        ProductState::Running | ProductState::Starting => {
-                            let since = *r.down_since.get_or_insert_with(Instant::now);
-                            if since.elapsed() < grace {
-                                ProductState::Starting
-                            } else {
-                                ProductState::Failed
-                            }
-                        }
-                        _ if !installed => ProductState::Stopped,
-                        _ => ProductState::Failed,
-                    };
-                }
+                _ => {}
             }
+            r.state = checked_state(
+                r.state,
+                &found,
+                r.held,
+                installed,
+                r.down_since.map(|t| t.elapsed()),
+                grace,
+            );
         }
     }
 
@@ -2162,5 +2253,118 @@ mod tests {
         );
         l.check().await;
         assert_eq!(state(), ProductState::Failed);
+    }
+
+    /// The state a check gives: an app installed or not (Windows, by the manifest and its
+    /// program's file; Linux, by dpkg), a service up or down (held, within the health timeout,
+    /// after it).
+    #[test]
+    fn the_checked_state_of_apps_and_services() {
+        use crate::health::Probe;
+        use ProductState as S;
+        let nsis = InstallKind::Nsis {
+            args: Vec::new(),
+            task: None,
+        };
+        let deb = InstallKind::Deb { units: Vec::new() };
+        // Windows: the manifest, and the uninstaller when its path is known.
+        assert!(app_installed(&nsis, false, true, Some(true)));
+        assert!(app_installed(&nsis, false, true, None));
+        assert!(
+            !app_installed(&nsis, false, true, Some(false)),
+            "removed by hand"
+        );
+        assert!(!app_installed(&nsis, false, false, Some(true)));
+        assert!(
+            !app_installed(&nsis, true, false, None),
+            "no dpkg on Windows"
+        );
+        // Linux: dpkg alone.
+        assert!(app_installed(&deb, true, false, None));
+        assert!(!app_installed(&deb, false, true, Some(true)));
+
+        let grace = Duration::from_secs(60);
+        let app = |installed| Found::App { installed };
+        for prev in [S::Running, S::Stopped, S::Starting, S::Failed, S::Installed] {
+            for held in [false, true] {
+                let installed = checked_state(prev, &app(true), held, true, None, grace);
+                assert_eq!(installed, S::Installed, "{prev:?}, held {held}");
+                let gone = checked_state(prev, &app(false), held, true, None, grace);
+                assert_eq!(gone, S::Stopped, "{prev:?}, held {held}");
+            }
+        }
+
+        let up = Found::Service(Probe::Up(None));
+        let down = Found::Service(Probe::Down("refused".into()));
+        let secs = |s| Some(Duration::from_secs(s));
+        assert_eq!(
+            checked_state(S::Failed, &up, false, true, None, grace),
+            S::Running
+        );
+        assert_eq!(
+            checked_state(S::Running, &down, true, true, secs(0), grace),
+            S::Stopped
+        );
+        assert_eq!(
+            checked_state(S::Running, &down, false, true, secs(5), grace),
+            S::Starting
+        );
+        assert_eq!(
+            checked_state(S::Starting, &down, false, true, secs(61), grace),
+            S::Failed
+        );
+        assert_eq!(
+            checked_state(S::Stopped, &down, false, false, None, grace),
+            S::Stopped
+        );
+        assert_eq!(
+            checked_state(S::Stopped, &down, false, true, None, grace),
+            S::Failed
+        );
+
+        // An update or a start never leaves an app `Running`, `Starting` or `Failed`.
+        assert_eq!(app_state(S::Running), S::Installed);
+        assert_eq!(app_state(S::Starting), S::Installed);
+        assert_eq!(app_state(S::Failed), S::Installed);
+        assert_eq!(app_state(S::Updating), S::Updating);
+        assert_eq!(app_state(S::RollingBack), S::RollingBack);
+        assert_eq!(app_state(S::Stopped), S::Stopped);
+    }
+
+    /// The owner's report (Windows, Oriel installed by the Launcher with its installer, no
+    /// health URL, no task): `Installed`, not `Failed`; once its program is gone, `Stopped`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_app_installed_with_its_installer_shows_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let uninstaller = dir.path().join("uninstall.exe");
+        std::fs::write(&uninstaller, "").unwrap();
+        let mut cfg: Config = serde_json::from_value(serde_json::json!({
+            "stateDir": dir.path().join("state"),
+            "keyDir": null,
+            "dpkg": {"query": dir.path().join("no-dpkg-query")},
+            "products": [],
+        }))
+        .unwrap();
+        cfg.products
+            .push(crate::github::template("vesper-oriel", "windows-x86_64").unwrap());
+        cfg.system
+            .uninstallers
+            .insert("vesper-oriel".into(), uninstaller.clone());
+        let l = Launcher::open(cfg).unwrap();
+        let state = || l.report().products[0].state;
+        l.check().await;
+        assert_eq!(state(), ProductState::Stopped, "not installed yet");
+        l.set_installed("vesper-oriel", |i| i.version = Some("0.4.1".into()));
+        l.set_state("vesper-oriel", ProductState::Running);
+        assert_eq!(state(), ProductState::Installed, "as an update leaves it");
+        for _ in 0..3 {
+            l.check().await;
+            assert_eq!(state(), ProductState::Installed);
+        }
+        assert!(!l.overview().has_log["vesper-oriel"]);
+        assert_eq!(l.overview().light, "ok");
+        std::fs::remove_file(&uninstaller).unwrap();
+        l.check().await;
+        assert_eq!(state(), ProductState::Stopped, "removed by hand");
     }
 }

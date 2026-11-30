@@ -11,6 +11,7 @@ const STATE: Record<ProductState, string> = {
   updating: "Updating",
   rollingBack: "Rolling back",
   failed: "Not running",
+  installed: "Installed",
 };
 
 /** A product's state in words. */
@@ -18,7 +19,7 @@ export function stateLabel(s: ProductState): string {
   return STATE[s] ?? s;
 }
 
-/** The state's status dot: green running, amber busy, red not running, grey stopped. */
+/** The state's status dot: green running, amber busy, red not running, grey stopped or installed (an app people open). */
 export function stateTone(s: ProductState): Status {
   if (s === "running") return "ok";
   if (s === "starting" || s === "updating" || s === "rollingBack") return "warn";

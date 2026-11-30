@@ -1,8 +1,8 @@
 <!doctype html>
 <!-- The tray icon's flyout (served by the Launcher's local API at http://127.0.0.1:5556/tray; the
      tray app shows it in a small borderless window by the icon): how this PC stands, an alert
-     when something needs attention, the apps on this PC, and Open / Check for updates / Check
-     this PC / Quit. Its buttons navigate to /tray/do/<action>, which the tray app acts on (a
+     when something needs attention, the apps on this PC, and Open / Site settings (in Oriel or
+     the browser) / Check for updates / Check this PC / Quit. Its buttons navigate to /tray/do/<action>, which the tray app acts on (a
      browser just stays on the page: the service answers 204). -->
 <html lang="en">
 <head>
@@ -68,12 +68,15 @@ function render() {
   if (s.level === "work" && s.pct != null) h += `<div class="bar" role="progressbar" aria-label="${esc(s.text)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${s.pct}"><div style="width:${s.pct}%"></div></div>`;
   if (s.alert) h += `<button type="button" role="menuitem" class="item alert ${s.level}" data-do="open"><span class="bang" aria-hidden="true">!</span><span style="display:flex;flex-direction:column;gap:2px"><span style="font-weight:600">${esc(s.alert.title)}</span><span class="txt">${esc(s.alert.text)}</span></span></button>`;
   if (ov) {
-    const apps = ov.status.products.filter((p) => VL.isApp(ov, p.product) && p.version);
+    // The apps the Launcher runs, and those it only installs (Oriel: Installed, opened from
+    // the Start menu or the app menu; clicking it opens the Launcher, never starts it).
+    const apps = ov.status.products.filter((p) => (VL.isApp(ov, p.product) || VL.installedOnly(ov, p.product)) && p.version);
     if (apps.length) {
       h += `<div class="sep" role="separator"></div><span class="cap" aria-hidden="true">ON THIS PC</span>` + apps.map((p) => {
         const [letter, tile] = VL.tile(p.product, p.name);
         const [label, cls] = VL.productState(p);
-        return `<button type="button" role="menuitem" class="item" data-do="${p.state === "running" ? "open" : "start:" + esc(p.product)}" aria-label="${esc(p.name)}: ${esc(label)}${p.state === "running" ? "" : ". Start it"}">
+        const startable = VL.isApp(ov, p.product) && p.state !== "running";
+        return `<button type="button" role="menuitem" class="item" data-do="${startable ? "start:" + esc(p.product) : "open"}" aria-label="${esc(p.name)}: ${esc(label)}${startable ? ". Start it" : ""}">
           <span class="tile" style="background:${tile}" aria-hidden="true">${esc(letter)}</span><span>${esc(p.name)}</span>
           <span class="state t-${cls}"><span class="d ${cls}" aria-hidden="true"></span>${esc(label)}</span></button>`;
       }).join("");
@@ -81,6 +84,9 @@ function render() {
   }
   h += `<div class="sep" role="separator"></div>`;
   h += `<button type="button" role="menuitem" class="item" data-do="open">Open Vesper Launcher</button>`;
+  // The site's settings, in Oriel or the browser (none without a site): the tray app opens it.
+  const site = VL.siteSettings(ov, true);
+  if (site) h += `<button type="button" role="menuitem" class="item" data-do="site" title="${esc(site.server)}">Site settings…<span class="hint">${site.oriel ? "in Oriel" : "in the browser"}</span></button>`;
   if (ov) {
     const busy = s.level === "work";
     h += `<button type="button" role="menuitem" class="item" data-do="check" ${busy || checking ? 'aria-disabled="true"' : ""}>${checking ? "Checking…" : busy ? "Updating…" : "Check for updates"}<span class="hint">${esc(lastCheck())}</span></button>`;
@@ -105,6 +111,11 @@ document.addEventListener("click", async (e) => {
     const p = d.slice(6);
     try { await fetch(`/launcher/v1/products/${encodeURIComponent(p)}/start`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch {}
     return refresh();
+  }
+  if (d === "site") {
+    const site = VL.siteSettings(ov, true);
+    if (site) location.href = site.open; // /tray/do/open-url?u=…
+    return;
   }
   if (d === "check") {
     // The Launcher checks now (the site's server, or GitHub without one): at most once a

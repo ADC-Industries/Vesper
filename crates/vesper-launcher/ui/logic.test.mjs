@@ -281,3 +281,79 @@ test("Add app installs the version of this PC's release channel (R12 B4-3)", () 
   assert.equal(VL.addVersion({ beta: "0.5.0-beta1" }, "stable"), null);
   assert.equal(VL.addVersion({ beta: "0.5.0-beta1" }, undefined), null);
 });
+
+test("an app the Launcher installs but doesn't run (Oriel) shows Installed: no Start, Stop, crash panel or Logs", () => {
+  const oriel = { product: "vesper-oriel", name: "Oriel", state: "installed", version: "0.4.1", restarts: 0 };
+  const server = { product: "vesper", name: "Vesper server", state: "running", version: "0.4.1", restarts: 0 };
+  const ov = overview({
+    status: { machineName: "Booth PC", platform: "windows-x86_64", products: [oriel, server], health: {} },
+    kinds: { "vesper-oriel": "package", vesper: "nsis", "vesper-launcher": "self" },
+    hasLog: { "vesper-oriel": false, vesper: true },
+  });
+  assert.deepEqual(VL.productState(oriel), ["Installed", "off"]);
+  assert.equal(VL.installedOnly(ov, "vesper-oriel"), true);
+  assert.equal(VL.installedOnly(ov, "vesper"), false);
+  assert.deepEqual(VL.card(ov, oriel), { crashed: false, start: false, stop: false, logs: false, note: "Open it from the Start menu" });
+  const linux = { ...ov, status: { ...ov.status, platform: "linux-x86_64" } };
+  assert.equal(VL.card(linux, oriel).note, "Open it from the app menu");
+  // Even a state from an older Launcher (`failed`, restarted) never shows the crash panel or Start.
+  const old = VL.card(ov, { ...oriel, state: "failed", restarts: 2 });
+  assert.deepEqual([old.crashed, old.start, old.stop], [false, false, false]);
+  // Not installed any more (removed by hand): no way to open it.
+  assert.equal(VL.card(ov, { ...oriel, state: "stopped" }).note, "Not installed");
+  // A service keeps its Stop, Logs and crash panel.
+  assert.deepEqual(VL.card(ov, server), { crashed: false, start: false, stop: true, logs: true, note: "Running" });
+  const down = VL.card(ov, { ...server, state: "failed", restarts: 3 });
+  assert.deepEqual([down.crashed, down.start, down.logs, down.note], [true, false, true, "Not running"]);
+  assert.equal(VL.card(ov, { ...server, state: "stopped" }).start, true);
+  // An older Launcher without `hasLog`: an installed-only app has no log, the rest do.
+  const noMap = { ...ov, hasLog: undefined };
+  assert.equal(VL.hasLog(noMap, "vesper-oriel"), false);
+  assert.equal(VL.hasLog(noMap, "vesper"), true);
+  // The flyout's line for the PC: Oriel installed is all good, not "stopped by itself".
+  assert.deepEqual(VL.status(overview({ status: { ...ov.status, products: [oriel] }, kinds: ov.kinds })), { level: "ok", text: "All good · joined Example Church" });
+});
+
+test("Site settings: this PC's server or the site's, in Oriel or the browser; none without a site", () => {
+  const oriel = { product: "vesper-oriel", name: "Oriel", state: "installed", version: "0.2.0" };
+  const server = { product: "vesper", name: "Vesper server", state: "running", version: "0.2.0" };
+  const with_ = (products, over = {}) => overview({ status: { ...overview().status, products }, ...over });
+  // An operator station joined to a site, Oriel installed: Oriel, at the site's server.
+  const op = VL.siteSettings(with_([oriel]));
+  assert.deepEqual([op.server, op.here, op.oriel, op.href, op.open], [
+    "192.0.2.10:5555", false, true, "vesper-oriel://site?server=192.0.2.10%3A5555", "vesper-oriel://site?server=192.0.2.10%3A5555",
+  ]);
+  assert.equal(op.where, "Opens in Oriel");
+  // In the tray, the tray app opens it.
+  assert.equal(VL.siteSettings(with_([oriel]), true).open, "/tray/do/open-url?u=" + encodeURIComponent("vesper-oriel://site?server=192.0.2.10%3A5555"));
+  // Both on this PC: this PC's server, even when the channel names another.
+  const both = VL.siteSettings(with_([oriel, server]));
+  assert.deepEqual([both.server, both.here, both.href], ["127.0.0.1:5555", true, "vesper-oriel://site?server=127.0.0.1%3A5555"]);
+  // A server without Oriel (or not joined: it is its own site): the browser, on this PC.
+  const srv = VL.siteSettings(with_([server], { channel: { server: null }, setup: { join: { state: "notJoined" } } }));
+  assert.deepEqual([srv.href, srv.open, srv.where], ["http://127.0.0.1:5555/#/site", "http://127.0.0.1:5555/#/site", "Opens in the browser"]);
+  assert.equal(VL.siteSettings(with_([server]), true).open, "/tray/do/open-url?u=" + encodeURIComponent("http://127.0.0.1:5555/#/site"));
+  // A display box joined to a site (no Oriel): the site server's web control.
+  const display = { product: "vesper-mosaic-display", name: "Mosaic Display", state: "running", version: "0.2.0" };
+  assert.equal(VL.siteSettings(with_([display])).href, "http://192.0.2.10:5555/#/site");
+  // Oriel listed but not installed (no version): the browser.
+  assert.equal(VL.siteSettings(with_([{ ...oriel, version: null, state: "stopped" }])).oriel, false);
+  // Joined but the channel isn't known yet: the join's server; its port when it has one.
+  assert.equal(VL.siteSettings(with_([oriel], { channel: { server: null }, setup: { join: { state: "joined", server: "http://booth-server.local:6000" } } })).server, "booth-server.local:6000");
+  // No site: not joined (or only waiting for approval) and no server here.
+  assert.equal(VL.siteSettings(with_([oriel], { channel: { server: null }, setup: { join: { state: "notJoined" } } })), null);
+  assert.equal(VL.siteSettings(with_([oriel], { channel: { server: null }, setup: { join: { state: "waiting", server: "http://192.0.2.10:5555" } } })), null);
+  // Left the site, its channel not forgotten yet: no site either.
+  assert.equal(VL.siteSettings(with_([oriel], { setup: { join: { state: "notJoined" } } })), null);
+  assert.equal(VL.siteSettings(null), null);
+});
+
+test("server addresses as host:port", () => {
+  assert.equal(VL.hostPort("http://192.0.2.10:5555"), "192.0.2.10:5555");
+  assert.equal(VL.hostPort("http://192.0.2.10"), "192.0.2.10:5555");
+  assert.equal(VL.hostPort("booth-server"), "booth-server:5555");
+  assert.equal(VL.hostPort("192.0.2.10:6000"), "192.0.2.10:6000");
+  assert.equal(VL.hostPort("http://[fd00::10]:5555"), "[fd00::10]:5555");
+  assert.equal(VL.hostPort(""), null);
+  assert.equal(VL.hostPort(null), null);
+});

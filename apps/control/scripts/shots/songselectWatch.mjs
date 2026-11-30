@@ -40,6 +40,8 @@ export default async function ({ page, stub, step, shotOf }) {
           }
           if (cmd === "downloads_song") return { name: args.name, title: "Lanterns Over Kettle Bay", data: bytes };
           if (cmd === "discover_servers") return [];
+          if (cmd === "launch_link") return null;
+          if (cmd === "plugin:event|listen") return 1;
           throw new Error(`${cmd}: not in the shots`);
         },
       };
@@ -52,6 +54,10 @@ export default async function ({ page, stub, step, shotOf }) {
   };
   try {
     await tab.goto(stub.url + "/");
+    // The desktop app starts on the connect screen: connect to the stub (its address is the
+    // last server's).
+    await tab.locator("#addr").fill(stub.url);
+    await tab.getByRole("button", { name: "Connect", exact: true }).click();
     await step("songselect watcher: the notice", async () => {
       await tab.getByTestId("songselect-download-notice").waitFor({ timeout: 15_000 });
       await settle(300);

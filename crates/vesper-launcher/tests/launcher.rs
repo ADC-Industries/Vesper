@@ -1441,8 +1441,8 @@ async fn a_machine_joins_from_the_command_line_and_its_roles_are_acted_on() {
 
 /// H04-2 / R3-2 (bug run 7): a package of programs (the bundled IDN Node, `vesper-idn-node`:
 /// no health URL) is a product like the others for updates from the channel: installed with
-/// dpkg and healthy once dpkg has the version (else put back), up while installed, and never
-/// launched or stopped.
+/// dpkg and healthy once dpkg has the version (else put back), `Installed` while installed
+/// (never `Running`: the Launcher runs nothing of it), and never launched or stopped.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_package_of_programs_is_updated_like_a_product() {
     let fx = deb_fixture("0.3.6~beta17-1");
@@ -1455,7 +1455,7 @@ async fn a_package_of_programs_is_updated_like_a_product() {
     let p = &l.report().products[0];
     assert_eq!(
         (p.version.as_deref(), p.state),
-        (Some("0.3.6~beta17-1"), ProductState::Running)
+        (Some("0.3.6~beta17-1"), ProductState::Installed)
     );
     assert_eq!(l.overview().kinds["vesper-idn-node"], "package");
     assert!(l.start_product("vesper-idn-node").await.is_err());
@@ -1481,8 +1481,9 @@ async fn a_package_of_programs_is_updated_like_a_product() {
     let o = l.update("vesper-idn-node", "0.3.6~beta18-1").await.unwrap();
     assert_eq!(o.result, UpdateResult::Installed, "{}", o.message);
     assert_eq!(fx.installed(), "0.3.6~beta18-1");
+    assert_eq!(l.report().products[0].state, ProductState::Installed);
     l.check().await;
-    assert_eq!(l.report().products[0].state, ProductState::Running);
+    assert_eq!(l.report().products[0].state, ProductState::Installed);
     // A package dpkg doesn't end up having (its version not installed): put back.
     add("0.3.6~beta19-1", "version=0.3.6~beta19-0\n");
     let o = l.update("vesper-idn-node", "0.3.6~beta19-1").await.unwrap();

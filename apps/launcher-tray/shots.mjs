@@ -76,7 +76,8 @@ function statusProducts() {
   const v = [];
   for (const [key, product, name] of PRODUCTS) {
     if (!product || !S.installed[key]) continue;
-    v.push({ product, name, version: "0.2.0", state: "running", restarts: 0, ...S.product[product] });
+    // (Oriel is an app the Launcher installs but doesn't run: `installed`.)
+    v.push({ product, name, version: "0.2.0", state: product === "vesper-oriel" ? "installed" : "running", restarts: 0, ...S.product[product] });
   }
   v.push({ product: "vesper-launcher", name: "Vesper Launcher", version: "0.2.0", state: "running", restarts: 0 });
   return v;
@@ -85,7 +86,8 @@ function overview() {
   return {
     status: { machineId: "4f1c2a9e-0000-4000-8000-000000000001", machineName: "Booth PC", launcherVersion: "0.2.0", platform: platform(), roles: [], products: statusProducts(),
       health: { cpus: 8, cpuPercent: 9, memoryTotal: 16e9, memoryAvailable: 9.4e9, diskTotal: 512e9, diskFree: 318e9, gpus: [] } },
-    available: S.available, kinds: { "vesper-oriel": "dir", vesper: "nsis", "vesper-launcher": "self" },
+    available: S.available, kinds: { "vesper-oriel": "package", vesper: "nsis", "vesper-mosaic-display": "nsis", "vesper-launcher": "self" },
+    hasLog: { "vesper-oriel": false, vesper: true, "vesper-mosaic-display": true, "vesper-launcher": true },
     channel: S.channel,
     setup: { firstRun: S.firstRun, roles: [], availableRoles: [], join: S.join, roleStatus: { applied: [] }, machineName: S.name ?? "BOOTH-PC", defaultMachineName: "BOOTH-PC", machineId: "4f1c2a9e-0000-4000-8000-000000000001", role: S.role, runState: S.run.state },
     github: { direct: false, status: {} }, run: S.run, light: "ok", settings: S.settings, lastCheck: S.lastCheck,
@@ -171,7 +173,7 @@ async function api(route) {
   }
   if (p === "/diagnostics") return json(doctor);
   if (p === "/catalogue") return json({ products: [] });
-  if (/\/logs$/.test(p)) return route.fulfill({ contentType: "text/plain", body: ["Oriel 0.2.0 starting", "connected to 192.0.2.10:5555", "playlist opened"].map((l, i) => `2026-11-29T09:0${i}:00Z  INFO ${l}`).join("\n") });
+  if (/\/logs$/.test(p)) return route.fulfill({ contentType: "text/plain", body: ["Vesper 0.2.0 starting", "listening on 0.0.0.0:5555", "output 1 on display 2"].map((l, i) => `2026-11-29T09:0${i}:00Z  INFO ${l}`).join("\n") });
   if (/\/start$|\/stop$/.test(p)) return route.fulfill({ status: 204 });
   return json({ error: { code: "notFound", message: "no such route" } }, 404);
 }
@@ -344,9 +346,23 @@ try {
   await page.waitForSelector(".prod");
   await sleep(400);
   await shot("20-window-products");
+  // Site settings: Oriel at this PC's server (Both); in the tray app's window, through the tray.
+  const siteHref = () => page.getAttribute('[data-act="site-settings"][data-v="head"]', "href");
+  if ((await siteHref()) !== "vesper-oriel://site?server=127.0.0.1%3A5555") console.error("unexpected Site settings link:", await siteHref());
+  await page.goto(BASE + "/?in=tray");
+  await page.waitForSelector(".prod");
+  if ((await siteHref()) !== "/tray/do/open-url?u=" + encodeURIComponent("vesper-oriel://site?server=127.0.0.1%3A5555")) console.error("unexpected Site settings link in the tray:", await siteHref());
+  await page.hover('[data-act="site-settings"][data-v="head"]');
+  await shot("20b-window-site-settings-tray");
+  // The tray window's own size.
+  await page.setViewportSize({ width: 440, height: 640 });
+  await shot("20c-window-site-settings-440");
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.goto(BASE + "/");
+  await page.waitForSelector(".prod");
   await click('[data-product="vesper-oriel"] [data-act="update-ask"]');
   await shot("21-window-update-ask");
-  S.product["vesper-oriel"] = { state: "failed", restarts: 3 };
+  S.product["vesper"] = { state: "failed", restarts: 3 };
   S.available = {};
   await click('[data-act="manage-open"]');
   await tick();
@@ -446,11 +462,16 @@ try {
   await page.waitForSelector(".prod");
   await sleep(400);
   await shot("31b-operator-server-unreachable");
+  if ((await page.getAttribute('[data-act="site-settings"][data-v="head"]', "href")) !== "vesper-oriel://site?server=192.0.2.10%3A5555") console.error("an operator station's Site settings isn't Oriel at the site's server");
   await click('.alert.bad [data-act="leave-ask"]');
   await shot("31c-operator-unreachable-leave-dialog");
   await click('[data-act="leave"]');
   await tick();
   await shot("31d-operator-left-join-again");
+  if (await page.$('[data-act="site-settings"]')) console.error("Site settings shown without a site");
+  await click('[data-act="tab"][data-v="pc"]');
+  await sleep(300);
+  await shot("31e-this-pc-no-site");
 
   // ---- A PC an earlier Launcher set up (role not chosen here, first run not finished): no setup ----
   fresh();
@@ -511,6 +532,11 @@ try {
   fresh();
   Object.assign(S, { role: "operator", firstRun: false, installed: { oriel: true }, join: JOINED, channel: { server: SITE.url, lastReport: "2026-11-29T06:00:00Z", problem: null } });
   await flyout("40-tray-ok");
+  // A display box (no Oriel): Site settings in the browser, at the site's server.
+  S.installed = { display: true };
+  await flyout("40b-tray-display-site-in-browser");
+  if ((await tray.getAttribute('[data-do="site"]', "title")) !== "192.0.2.10:5555") console.error("the flyout's Site settings isn't at the site's server");
+  S.installed = { oriel: true };
   S.available = { "vesper-oriel": "0.2.1" };
   await tray.click('[data-do="check"]');
   await sleep(500);
@@ -522,7 +548,8 @@ try {
   setRun("applying", [progress("oriel", "installing", 60)]);
   await flyout("41-tray-working");
   setRun("done", []);
-  S.product["vesper-oriel"] = { state: "failed", restarts: 3 };
+  S.installed.server = true;
+  S.product["vesper"] = { state: "failed", restarts: 3 };
   await flyout("42-tray-attention");
   S.dead = true;
   await flyout("43-tray-not-answering");

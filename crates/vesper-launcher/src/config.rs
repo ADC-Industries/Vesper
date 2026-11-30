@@ -330,10 +330,12 @@ pub struct ProductConfig {
     pub name: String,
     /// How its packages are installed and how it runs.
     pub install: InstallKind,
-    /// Its health check: answers `200` (with `{"version": …}` when it reports one). Empty: a
-    /// package of programs rather than a service (`deb` only: the bundled IDN Node,
-    /// `vesper-idn-node`), up while dpkg has it installed and healthy once dpkg has the new
-    /// version; it has nothing to Launch or Stop. (Older Launchers need the field: product
+    /// Its health check: answers `200` (with `{"version": …}` when it reports one). Empty: an
+    /// app or a package of programs rather than a service ([`ProductConfig::is_app`]: Vesper
+    /// Oriel, added with its `.deb` or its Windows installer; the bundled IDN Node,
+    /// `vesper-idn-node`, in a product file: `deb` only), `Installed` while installed and
+    /// healthy once dpkg has the new version (or its Windows installer succeeded); it has
+    /// nothing to Launch or Stop. (Older Launchers need the field: product
     /// files write `"healthUrl": ""`.)
     #[serde(default)]
     pub health_url: String,
@@ -344,6 +346,24 @@ pub struct ProductConfig {
     /// through [`crate::selfupdate`], a helper that outlives the Launcher's restart.
     #[serde(default, rename = "self")]
     pub is_self: bool,
+}
+
+impl ProductConfig {
+    /// Installed by the Launcher but never run by it (no health URL): an app people open
+    /// (Vesper Oriel, on Linux and Windows) or a package of programs. It shows
+    /// [`protocol::ProductState::Installed`], has nothing to Launch or Stop, and no log of its
+    /// own unless one is configured.
+    pub fn is_app(&self) -> bool {
+        self.health_url.is_empty() && !self.is_self
+    }
+
+    /// Whether the Launcher has a log to show for it: a configured file, a unit's journal, the
+    /// supervised process's log, a service's; not an app's (it keeps none the Launcher knows).
+    pub fn has_log(&self) -> bool {
+        self.log_file.is_some()
+            || !self.is_app()
+            || matches!(&self.install, InstallKind::Deb { units } if !units.is_empty())
+    }
 }
 
 /// How a product's packages are installed.

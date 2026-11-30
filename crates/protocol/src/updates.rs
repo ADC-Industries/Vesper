@@ -59,6 +59,9 @@ pub enum ProductState {
     RollingBack,
     /// Not answering and not coming back by itself.
     Failed,
+    /// An app the Launcher installs but doesn't run (Vesper Oriel): installed, opened by
+    /// people from the Start menu or the app menu. Never `Failed` or `Starting`.
+    Installed,
 }
 
 /// How an update (or a rollback) ended.

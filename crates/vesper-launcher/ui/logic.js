@@ -280,12 +280,39 @@
     updating: ["Updating…", "work"],
     rollingBack: ["Going back…", "work"],
     failed: ["Stopped by itself", "bad"],
+    installed: ["Installed", "off"],
   };
   /** A product's state for its card and the flyout: words and colour (`ok`, `off`, `work`, `bad`). */
   VL.productState = (p) => STATES[p.state] ?? [String(p.state ?? ""), "off"];
 
   /** Products with a Launch and Stop (not the Launcher itself, nor a package of programs). */
   VL.isApp = (ov, product) => !["self", "package"].includes(ov?.kinds?.[product] ?? "dir");
+
+  /** Installed but not run by the Launcher (Oriel: an app people open themselves; a package of programs). */
+  VL.installedOnly = (ov, product) => ov?.kinds?.[product] === "package";
+
+  /** Whether the Launcher has a log to show for a product (not for an app it doesn't run). */
+  VL.hasLog = (ov, product) => ov?.hasLog?.[product] ?? !VL.installedOnly(ov, product);
+
+  /**
+   * What a product's card shows besides its state: whether it shows the "stopped by itself"
+   * panel (`crashed`), Start, Stop and Logs, and its note. An app the Launcher installs but
+   * doesn't run (Oriel) shows `Installed` and how to open it: no Start or Stop, no crash panel,
+   * no restarts, and no Logs when it has none.
+   */
+  VL.card = (ov, p) => {
+    const avail = ov?.available?.[p.product];
+    const runnable = VL.isApp(ov, p.product);
+    const running = p.state === "running";
+    const crashed = runnable && p.state === "failed";
+    const where = VL.osName(ov?.status?.platform) === "Windows" ? "the Start menu" : "the app menu";
+    const note = crashed ? "Not running"
+      : avail ? `Version ${avail} is ready.`
+      : p.lastUpdate?.result === "installed" && p.previous ? `Updated from ${p.previous}`
+      : VL.installedOnly(ov, p.product) ? (p.state === "installed" ? `Open it from ${where}` : p.version ? "Not installed" : "Not installed yet")
+      : running ? "Running" : p.version ? "Not running" : "Not installed yet";
+    return { crashed, start: runnable && !crashed && !running, stop: runnable && running, logs: VL.hasLog(ov, p.product), note };
+  };
 
   /**
    * The sites found on the network as the setup lists them: by the site's name, else (an older
@@ -298,6 +325,43 @@
   VL.siteName = (ov) => {
     const j = ov?.setup?.join;
     return j && j.state !== "notJoined" ? j.serverName || j.server : "";
+  };
+
+  /** The Vesper server's port (the site's servers and the one on this PC). */
+  VL.SERVER_PORT = 5555;
+
+  /** `http://192.0.2.10:5555` (or `192.0.2.10`, `host:port`) → `192.0.2.10:5555`; null when it isn't an address. */
+  VL.hostPort = (s) => {
+    const t = String(s ?? "").trim();
+    if (!t) return null;
+    try {
+      const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : "http://" + t);
+      return u.hostname ? `${u.hostname}:${u.port || VL.SERVER_PORT}` : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * "Site settings": where the site is managed from this PC (`ov`: the overview; `inTray`: the
+   * page is in the tray app's window or flyout). The server: the one on this PC when it has the
+   * Vesper server, else the site's server this PC is joined to; none (null) without a site. It
+   * opens in Oriel when Oriel is installed here (`vesper-oriel://site?server=…`), else in the
+   * browser (the server's web control, `http://<server>/#/site`). In the tray, the page can't
+   * open either itself: `open` asks the tray app (`/tray/do/open-url?u=…`), which opens it on
+   * the desktop (only these addresses: it checks).
+   */
+  VL.siteSettings = (ov, inTray = false) => {
+    const products = ov?.status?.products ?? [];
+    const has = (id) => products.some((p) => p.product === id && p.version);
+    const here = has("vesper");
+    const j = ov?.setup?.join;
+    // (Joined only: a channel left behind after leaving the site doesn't count.)
+    const server = here ? `127.0.0.1:${VL.SERVER_PORT}` : j?.state === "joined" ? VL.hostPort(ov?.channel?.server || j.server) : null;
+    if (!server) return null;
+    const oriel = has("vesper-oriel");
+    const href = oriel ? `vesper-oriel://site?server=${encodeURIComponent(server)}` : `http://${server}/#/site`;
+    return { server, here, oriel, href, open: inTray ? "/tray/do/open-url?u=" + encodeURIComponent(href) : href, where: oriel ? "Opens in Oriel" : "Opens in the browser" };
   };
 
   /**

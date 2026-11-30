@@ -3,11 +3,33 @@
   import ConnectScreen from "./lib/components/ConnectScreen.svelte";
   import MainView from "./lib/shell/MainView.svelte";
   import { session } from "./lib/state/session.svelte";
+  import { isTauri, launchLink, onLink } from "./lib/tauri";
 
   let booted = $state(false);
 
   onMount(() => {
-    void session.autoConnect().finally(() => (booted = true));
+    // The desktop app starts on the connect screen (this PC's server, the linked ones and the
+    // ones on the network); a link it was started with connects and opens its page. The browser
+    // build is served by a server: it connects to it (or the last one) by itself.
+    if (!isTauri()) {
+      void session.autoConnect().finally(() => (booted = true));
+      return;
+    }
+    booted = true;
+    let stop = () => {};
+    let gone = false;
+    void launchLink()
+      .then((url) => {
+        if (url) void session.followLink(url);
+      })
+      .catch(() => {});
+    void onLink((url) => void session.followLink(url))
+      .then((f) => (gone ? f() : (stop = f)))
+      .catch(() => {});
+    return () => {
+      gone = true;
+      stop();
+    };
   });
 </script>
 

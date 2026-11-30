@@ -18,6 +18,9 @@ describe("Site ▸ Updates words", () => {
     expect(stateTone("running")).toBe("ok");
     expect(stateTone("updating")).toBe("warn");
     expect(stateTone("failed")).toBe("error");
+    // An app the Launcher installs but doesn't run (Oriel): calm, never an error.
+    expect(stateLabel("installed")).toBe("Installed");
+    expect(stateTone("installed")).toBe("off");
     expect(outcomeText({ from: "0.1.0", to: "0.2.0", result: "installed", message: "", at: "" })).toBe("Updated 0.1.0 → 0.2.0");
     expect(outcomeText({ from: "0.1.0", to: "0.2.0", result: "rolledBack", message: "x", at: "" })).toBe("0.2.0 didn't come up healthy: back on 0.1.0");
     expect(outcomeText({ from: "0.2.0", to: "0.1.0", result: "installed", message: "rolled back by hand", at: "" })).toBe("Rolled back 0.2.0 → 0.1.0");

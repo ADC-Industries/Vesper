@@ -2,7 +2,7 @@
 # the WebKitGTK system libraries to build (see ../README.md, "Desktop app (Tauri)").
 [package]
 name = "oriel"
-version = "0.4.1"
+version = "0.4.2"
 description = "Operator control app (desktop shell)"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -22,10 +22,14 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
+# `generate_context!` writes the plugins' configuration (tauri.conf.json, `plugins`) with it.
+serde_json = "1"
 # Wire types and mDNS discovery (the same crate the server uses).
 protocol = { path = "../../../crates/protocol", features = ["discover"] }
 # SongSelect files recognised by content (the SongSelect Downloads watcher).
 model = { path = "../../../crates/model" }
+tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = "2"
 
 [profile.release]
 codegen-units = 1

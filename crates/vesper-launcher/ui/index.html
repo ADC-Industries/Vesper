@@ -44,6 +44,7 @@ button:disabled { opacity: .45; cursor: default; }
 .btn.danger { border-color: #c0353d; background: var(--bad-btn); color: #fff; font-weight: 700; }
 .link { padding: 0; border: 0; background: none; color: var(--link); cursor: pointer; font-size: 12.5px; text-align: left; }
 .link:hover { text-decoration: underline; }
+a.btn { color: inherit; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
 .field { background: var(--raised); border: 1px solid var(--line-2); border-radius: 7px; padding: 9px 11px; font-size: 14px; width: 100%; }
 .field::placeholder { color: var(--meta); }
 label.lab { display: flex; flex-direction: column; gap: 6px; font-weight: 600; }
@@ -139,12 +140,12 @@ select.field { width: auto; padding: 6px 10px; font-size: 13px; }
 .review-row .tg { flex: none; width: 76px; }
 
 /* ---- the window ---- */
-.pc { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 11px 16px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.pc { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 11px 16px; border-bottom: 1px solid var(--line); background: var(--bg); }
 .pc .nm { font-size: 16px; font-weight: 800; }
 .pc .sub { color: var(--label); font-size: 12px; }
 .pill { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; }
 .pill.bad { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad-soft); }
-.hl { display: flex; flex-direction: column; gap: 3px; width: 88px; }
+.hl { display: flex; flex-direction: column; gap: 3px; width: 80px; }
 .hl .l { gap: 6px; }
 .hl .l { display: flex; justify-content: space-between; font-size: 11px; color: var(--label); }
 .hl .l b { color: var(--text); font-weight: 400; font-variant-numeric: tabular-nums; }
@@ -258,6 +259,9 @@ let nextPc = null;          // the code for the next PC: { code, until } | { err
 let nextServer = { open: false }; // a site join code for a next PC that is a server: { open, code?, until?, error?, loading? }
 let checking = null;        // "Check for updates" in This PC: { busy } | { text }
 const cardUi = {};          // product → { asking, busy }
+// In the tray app's window (it loads this page with `?in=tray`): links to other apps go through
+// the tray app (`/tray/do/open-url`), which opens them on the desktop; in a browser, plain links.
+const IN_TRAY = new URLSearchParams(location.search).get("in") === "tray";
 let wz = null;              // the setup's state (newSetup())
 
 function newSetup(manage, step) {
@@ -710,10 +714,30 @@ function windowView() {
   else body = pcTab();
   return `<div class="frame window">
     <div class="pc"><div class="col" style="gap:2px"><span class="nm">${esc(s.machineName)}</span><span class="sub">${esc(role)} · ${esc(VL.osName(s.platform))}</span></div>
-      <span class="pill ${pill[2]}"><span class="dot ${pill[1]}" aria-hidden="true"></span>${esc(pill[0])}</span><span class="grow"></span>${health}</div>
+      <span class="pill ${pill[2]}"><span class="dot ${pill[1]}" aria-hidden="true"></span>${esc(pill[0])}</span>${siteButton("head")}<span class="grow"></span>${health}</div>
     <div role="tablist" aria-label="Launcher" class="tabs">${tabs.map(([id, n, b, cls]) => `<button type="button" role="tab" id="tab-${id}" class="tab" aria-selected="${tab === id}" aria-controls="panel" data-act="tab" data-v="${id}" tabindex="${tab === id ? 0 : -1}">${n}${b ? `<span class="badge ${cls}">${b}<span class="sr"> need attention</span></span>` : ""}</button>`).join("")}</div>
     <div class="scroll body" id="panel" role="tabpanel" aria-labelledby="tab-${tab}">${body}</div>
     ${dialog ? dialogView() : ""}</div>`;
+}
+
+// "Site settings": the site's settings in Oriel (installed here) or the server's web control,
+// at this PC's server or the site's; nothing without a site.
+const OUT = `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 2H2v8h8V7M7 1.5h3.5V5M10.5 1.5 5.5 6.5"/></svg>`;
+function siteButton(where) {
+  const s = VL.siteSettings(ov, IN_TRAY);
+  if (!s) return "";
+  const blank = !IN_TRAY && !s.oriel ? ' target="_blank" rel="noopener"' : "";
+  // (`data-act`: keeps the focus when the page is drawn again; the link itself opens it.)
+  return `<a class="btn sm" href="${esc(s.open)}"${blank} data-act="site-settings" data-v="${where}" title="${esc(s.where)}: ${esc(s.server)}">Site settings${OUT}</a>`;
+}
+
+function siteCard() {
+  const s = VL.siteSettings(ov, IN_TRAY);
+  const words = !s ? "This PC isn't in a site yet. Set it up or join a site first."
+    : (s.oriel ? "Opens Oriel on its Site page" : "Opens the server's web control in the browser, on its Site page") + (s.here ? ", at the server on this PC." : `, at the site's server (${s.server}).`);
+  return `<section class="card col" style="padding:12px;gap:10px" aria-label="Site"><h2 class="cap">Site</h2>
+    <div class="row" style="flex-wrap:nowrap;gap:12px"><span class="col grow" style="gap:2px"><span style="font-weight:700">${esc(VL.siteName(ov) || (s?.here ? "The site on this PC" : "No site yet"))}</span><span style="font-size:12px;color:var(--label);line-height:1.45">${esc(words)}${s ? " Its servers, PCs, join requests and updates are managed there." : ""}</span></span>
+    ${s ? siteButton("card") : `<button type="button" class="btn sm" disabled>Site settings</button>`}</div></section>`;
 }
 
 function runCard() {
@@ -764,15 +788,15 @@ function productCard(p) {
   const [label, cls] = VL.productState(p);
   const [letter, tile] = VL.tile(p.product, p.name);
   const avail = ov.available[p.product];
-  const app = VL.isApp(ov, p.product);
+  const card = VL.card(ov, p);
   const running = p.state === "running";
-  const crashed = p.state === "failed";
+  const crashed = card.crashed;
   const busy = ui.busy || ["starting", "updating", "rollingBack"].includes(p.state);
   const what = machine?.products?.find((x) => x.product === p.product)?.what ?? (p.product === "vesper-launcher" ? "Installs, updates and watches Vesper on this PC" : "");
   const lu = p.lastUpdate;
   const undone = lu && lu.result !== "installed" && !ui.dismissed;
   const state = avail && !busy && !crashed ? label + " · update available" : ui.busy ?? label;
-  let note = crashed ? "Not running" : avail ? `Version ${avail} is ready.` : lu?.result === "installed" && p.previous ? `Updated from ${p.previous}` : running ? "Running" : p.version ? "Not running" : "Not installed yet";
+  const note = card.note;
   return `<section class="card prod ${crashed ? "crashed" : ""}" aria-label="${esc(p.name)}" data-product="${esc(p.product)}">
     <div class="top"><span class="tile" style="background:${tile}" aria-hidden="true">${esc(letter)}</span>
       <div class="col grow" style="gap:2px"><span class="row" style="gap:8px"><span class="nm">${esc(p.name)}</span><span class="ver">${p.version ? "v" + esc(p.version) : ""}</span></span><span class="what">${esc(what)}</span></div>
@@ -783,13 +807,13 @@ function productCard(p) {
     ${ui.asking && avail ? `<div class="panel ask"><span class="t">Update ${esc(p.name)} to ${esc(avail)}?</span><span class="b">${running ? esc(p.name) + " will close for about a minute and open again by itself. " : ""}Don't update during a service. If anything goes wrong, the Launcher puts version ${esc(p.version ?? "")} back.</span>
       <div class="row"><button type="button" class="btn pri sm" data-act="update-now">Update now</button><button type="button" class="btn sm" data-act="update-no">Not now</button></div></div>` : ""}
     ${undone ? `<div role="alert" class="panel warn"><span class="t">${lu.result === "rolledBack" ? "The update didn't work, so nothing changed" : "The update didn't work"}</span><span class="b">${esc(lu.message)}</span>
-      <div class="row">${avail ? `<button type="button" class="btn sm" data-act="update-now">Try again</button>` : ""}<button type="button" class="btn sm" data-act="logs">See what happened</button><button type="button" class="btn sm" data-act="dismiss">OK</button></div></div>` : ""}
+      <div class="row">${avail ? `<button type="button" class="btn sm" data-act="update-now">Try again</button>` : ""}${card.logs ? `<button type="button" class="btn sm" data-act="logs">See what happened</button>` : ""}<button type="button" class="btn sm" data-act="dismiss">OK</button></div></div>` : ""}
     <div class="acts"><span class="note">${esc(note)}</span>
-      ${app && !crashed && !running ? `<button type="button" class="btn pri sm" data-act="start" ${busy ? "disabled" : ""}>Start</button>` : ""}
-      ${app && running ? `<button type="button" class="btn sm" data-act="stop" ${busy ? "disabled" : ""}>Stop</button>` : ""}
+      ${card.start ? `<button type="button" class="btn pri sm" data-act="start" ${busy ? "disabled" : ""}>Start</button>` : ""}
+      ${card.stop ? `<button type="button" class="btn sm" data-act="stop" ${busy ? "disabled" : ""}>Stop</button>` : ""}
       ${avail && !ui.asking && !crashed ? `<button type="button" class="btn sm" data-act="update-ask" ${busy ? "disabled" : ""}>Update to ${esc(avail)}</button>` : ""}
       ${lu?.result === "installed" && p.previous && !busy ? `<button type="button" class="btn sm" data-act="rollback">Go back to ${esc(p.previous)}</button>` : ""}
-      <button type="button" class="btn sm" data-act="logs">Logs</button></div></section>`;
+      ${card.logs ? `<button type="button" class="btn sm" data-act="logs">Logs</button>` : ""}</div></section>`;
 }
 
 function manageBox() {
@@ -843,7 +867,7 @@ async function runDiagnostics() {
 }
 
 function logsTab() {
-  const list = ov.status.products;
+  const list = ov.status.products.filter((p) => VL.hasLog(ov, p.product));
   if (!logs.product && list.length) { logs.product = list[0].product; loadLogs(); }
   return `<div class="row"><div role="radiogroup" aria-label="Show the log of" class="seg">${list.map((p) => `<button type="button" role="radio" aria-checked="${logs.product === p.product}" data-act="log-pick" data-v="${esc(p.product)}">${esc(p.name)}</button>`).join("")}</div>
       <span class="grow"></span><button type="button" class="btn sm" data-act="log-refresh">Refresh</button><button type="button" class="btn pri sm" data-act="log-copy">Copy for support</button></div>
@@ -868,6 +892,7 @@ function pcTab() {
   return `<section class="card col" style="padding:12px;gap:10px"><h2 class="cap">What this PC does</h2>
       <div class="row"><span class="grow" style="font-size:14px;font-weight:700">${role ? esc(roleName(role)) : "Not set up yet"}</span>${role ? `<button type="button" class="btn sm" data-act="manage-show">Add or remove products</button>` : `<button type="button" class="btn pri sm" data-act="setup">Set up this PC</button>`}</div>
       ${role ? `<span class="hint">Set up by the first setup. Products are added and removed one by one on the Products tab.</span>` : ""}</section>
+    ${siteCard()}
     ${nameCard()}
     ${settingsCard()}
     ${idnSitesCard()}
@@ -1002,6 +1027,7 @@ document.addEventListener("click", async (e) => {
   try {
     switch (act) {
       // the setup
+      case "site-settings": return; // a link: the browser, or the tray app, opens it
       case "setup": openSetup(); return;
       case "setup-install": openSetup("install", !!machine?.role && !ov?.setup.firstRun); wz.putAt = 1; wz.prevAt = "-"; render(); return;
       case "setup-join": openSetup("join"); render(); return;

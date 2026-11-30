@@ -11,8 +11,13 @@
 //! (the flyout, under the top bar by the pointer), "Open Vesper Launcher" and "Quit".
 //!
 //! The flyout's buttons navigate to `/tray/do/<action>` (`open`, `diagnostics`, `hide`, `quit`,
-//! `size?h=`); the tray acts on those navigations and stops them, so its pages need no Tauri
-//! commands.
+//! `size?h=`, `open-url?u=`); the tray acts on those navigations and stops them, so its pages
+//! need no Tauri commands. `open-url` (Site settings, from the flyout or the window) opens the
+//! site's settings on the desktop with the system's opener: the service runs as SYSTEM/root and
+//! can't, so the tray, in the person's session, does. It opens only Oriel's `vesper-oriel://site`
+//! and `vesper-oriel://open` links and the server's web control (`http(s)://<server>:<port>/…`),
+//! at the server on this PC or the site's server this PC is joined to ([`open_target`]). The
+//! window's page is loaded with `?in=tray` so that it sends its links here.
 //!
 //! It talks only to the local Launcher service (loopback), as a program on the machine: it
 //! asks `GET /launcher/v1/overview` every two seconds. The page in the window is the
@@ -168,10 +173,138 @@ fn tooltip(light: &str) -> &'static str {
     }
 }
 
+/// The site's server this PC is joined to, from the service's overview: `(host, port)` of its
+/// channel's server, else of the joined server (`None`: not in a site, or waiting to join).
+fn site_server(o: &serde_json::Value) -> Option<(String, u16)> {
+    if o["setup"]["join"]["state"].as_str() != Some("joined") {
+        return None;
+    }
+    let s = o["channel"]["server"]
+        .as_str()
+        .or(o["setup"]["join"]["server"].as_str())?
+        .trim();
+    let url = if s.contains("://") {
+        Url::parse(s)
+    } else {
+        Url::parse(&format!("http://{s}"))
+    }
+    .ok()?;
+    Some((
+        url.host_str()?.to_string(),
+        url.port().unwrap_or(SERVER_PORT),
+    ))
+}
+
+/// The Vesper server's port (this PC's server).
+const SERVER_PORT: u16 = 5555;
+
+/// Whether `host:port` is the server on this PC or the site's server (`site`).
+fn is_site_server(host: &str, port: u16, site: Option<&(String, u16)>) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let local = matches!(host, "127.0.0.1" | "localhost" | "::1") && port == SERVER_PORT;
+    let theirs = site.is_some_and(|(h, p)| {
+        h.trim_start_matches('[')
+            .trim_end_matches(']')
+            .eq_ignore_ascii_case(host)
+            && *p == port
+    });
+    local || theirs
+}
+
+/// What `/tray/do/open-url?u=<link>` may open (`site`: the site's server, [`site_server`]):
+/// Oriel's `vesper-oriel://site` or `vesper-oriel://open` (its `?server=`, when given, the
+/// server on this PC or the site's), or the web control of the server on this PC or the site's
+/// (`http(s)://<server>:<port>/`, any `#/page`). Nothing else: no other scheme, host, port, path
+/// or user name. `None`: refused.
+fn open_target(link: &str, site: Option<&(String, u16)>) -> Option<Url> {
+    let url = Url::parse(link).ok()?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    match url.scheme() {
+        "vesper-oriel" => {
+            let page = url.host_str()?;
+            if !matches!(page, "site" | "open") || !matches!(url.path(), "" | "/") {
+                return None;
+            }
+            for (k, v) in url.query_pairs() {
+                if k != "server" {
+                    return None;
+                }
+                let (host, port) = match v.rsplit_once(':') {
+                    Some((h, p)) => (h, p.parse::<u16>().ok()?),
+                    None => (v.as_ref(), SERVER_PORT),
+                };
+                if !is_site_server(host, port, site) {
+                    return None;
+                }
+            }
+            Some(url)
+        }
+        "http" | "https" => {
+            let host = url.host_str()?;
+            let port = url.port_or_known_default()?;
+            (url.path() == "/" && url.query().is_none() && is_site_server(host, port, site))
+                .then_some(url)
+        }
+        _ => None,
+    }
+}
+
+/// Opens `url` on the desktop with the system's opener (the browser, or the app its scheme is
+/// registered to): `xdg-open`; on Windows the shell's URL handler (no command line in between).
+fn open_on_desktop(url: &Url) {
+    #[cfg(windows)]
+    let child = std::process::Command::new("rundll32.exe")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(url.as_str())
+        .spawn();
+    #[cfg(not(windows))]
+    let child = std::process::Command::new("xdg-open")
+        .arg(url.as_str())
+        .spawn();
+    match child {
+        // (Waited for so that it leaves no zombie behind.)
+        Ok(mut c) => {
+            std::thread::spawn(move || {
+                let _ = c.wait();
+            });
+        }
+        Err(e) => log(&format!("couldn't open {url}: {e}")),
+    }
+}
+
+/// `/tray/do/open-url?u=…`: opens the link when [`open_target`] allows it (the site's server
+/// asked from the service now), else writes why not to the log.
+fn open_url(action: &Url) {
+    let Some(link) = action
+        .query_pairs()
+        .find(|(k, _)| k == "u")
+        .map(|(_, v)| v.into_owned())
+    else {
+        return;
+    };
+    let site = overview(api_addr()).as_ref().and_then(site_server);
+    match open_target(&link, site.as_ref()) {
+        Some(url) => open_on_desktop(&url),
+        None => log(&format!(
+            "refused to open {link:?}: not this PC's or the site's server"
+        )),
+    }
+}
+
+/// Whether `url` is the Launcher service's own page (the tray acts only on those).
+fn from_service(url: &Url) -> bool {
+    let addr = api_addr();
+    url.scheme() == "http"
+        && url.host_str() == Some(&addr.ip().to_string())
+        && url.port_or_known_default() == Some(addr.port())
+}
+
 /// Opens the window on the Launcher's diagnostics page (IDN's network checks in plain language, "Copy
 /// report").
 fn diagnostics(app: &AppHandle) {
-    let url = format!("http://{}/#diagnostics", api_addr()).parse::<tauri::Url>();
+    let url = format!("http://{}/?in=tray#diagnostics", api_addr()).parse::<tauri::Url>();
     if let (Some(w), Ok(url)) = (app.get_webview_window("main"), url) {
         let _ = w.navigate(url);
     }
@@ -284,6 +417,10 @@ fn flyout_action(app: &AppHandle, url: &Url) {
             diagnostics(app);
         }
         "hide" => hide(),
+        "open-url" => {
+            hide();
+            open_url(url);
+        }
         "quit" => app.exit(0),
         "size" => {
             let h = url
@@ -312,7 +449,8 @@ fn flyout_action(app: &AppHandle, url: &Url) {
 /// once it answers (and the window opens by itself on the first run).
 fn watch(app: AppHandle) {
     let addr = api_addr();
-    let page: tauri::Url = format!("http://{addr}/").parse().expect("a URL");
+    // (`?in=tray`: the page sends its links to other apps here, `/tray/do/open-url`.)
+    let page: tauri::Url = format!("http://{addr}/?in=tray").parse().expect("a URL");
     let tray_page: tauri::Url = format!("http://{addr}/tray").parse().expect("a URL");
     let mut last_light = String::new();
     let mut on_page = false;
@@ -374,6 +512,25 @@ fn main() {
                 height: 300.0,
                 hidden_at: None,
             }));
+            // The window: the service's page (its own fallback page until the service answers).
+            // Site settings there navigates to `/tray/do/open-url`: opened here, not loaded.
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("Vesper Launcher")
+                .inner_size(440.0, 640.0)
+                .min_inner_size(380.0, 480.0)
+                .center()
+                .visible(false)
+                .on_navigation(|url| {
+                    if url.path() == "/tray/do/open-url" {
+                        if from_service(url) {
+                            let url = url.clone();
+                            std::thread::spawn(move || open_url(&url));
+                        }
+                        return false;
+                    }
+                    true
+                })
+                .build()?;
             // The flyout: borderless, on top, not in the taskbar, hidden until the icon is
             // clicked. Its page's buttons navigate to `/tray/do/…`: acted on here, not loaded.
             let handle = app.handle().clone();
@@ -471,5 +628,66 @@ mod tests {
         assert!(wanted_at_sign_in(Some(&on)));
         assert!(!wanted_at_sign_in(Some(&off)));
         assert!(wanted_at_sign_in(Some(&older)));
+    }
+
+    #[test]
+    fn the_site_server_comes_from_the_channel_or_the_join() {
+        let o = serde_json::json!({"channel": {"server": "http://192.0.2.10:5555"}, "setup": {"join": {"state": "joined", "server": "http://192.0.2.99:5555"}}});
+        assert_eq!(site_server(&o), Some(("192.0.2.10".into(), 5555)));
+        let o = serde_json::json!({"channel": {"server": null}, "setup": {"join": {"state": "joined", "server": "booth-server.local:6000"}}});
+        assert_eq!(site_server(&o), Some(("booth-server.local".into(), 6000)));
+        let o = serde_json::json!({"channel": {"server": null}, "setup": {"join": {"state": "joined", "server": "http://192.0.2.10"}}});
+        assert_eq!(site_server(&o), Some(("192.0.2.10".into(), 5555)));
+        // Waiting for approval, or not joined: no site.
+        let o = serde_json::json!({"channel": {"server": null}, "setup": {"join": {"state": "waiting", "server": "http://192.0.2.10:5555"}}});
+        assert_eq!(site_server(&o), None);
+        // Left the site, the channel not forgotten yet: no site either.
+        let o = serde_json::json!({"channel": {"server": "http://192.0.2.10:5555"}, "setup": {"join": {"state": "notJoined"}}});
+        assert_eq!(site_server(&o), None);
+        assert_eq!(site_server(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn open_url_opens_only_oriel_and_the_servers_web_control() {
+        let site = ("192.0.2.10".to_string(), 5555);
+        let ok = |l: &str| open_target(l, Some(&site)).is_some();
+        let alone = |l: &str| open_target(l, None).is_some();
+        // Oriel's links (the page's, with `?server=` encoded or not).
+        assert!(ok("vesper-oriel://site?server=192.0.2.10%3A5555"));
+        assert!(ok("vesper-oriel://site?server=127.0.0.1%3A5555"));
+        assert!(ok("vesper-oriel://site?server=192.0.2.10"));
+        assert!(ok("vesper-oriel://site"));
+        assert!(ok("vesper-oriel://open"));
+        assert!(alone("vesper-oriel://site?server=127.0.0.1:5555"));
+        // The web control of this PC's server or the site's.
+        assert!(ok("http://127.0.0.1:5555/#/site"));
+        assert!(ok("http://192.0.2.10:5555/#/site"));
+        assert!(ok("https://192.0.2.10:5555/#/site"));
+        assert!(alone("http://127.0.0.1:5555/#/site"));
+        // Nothing else.
+        for bad in [
+            "https://example.com/",
+            "http://192.0.2.10:5555/api/v1/site",
+            "http://192.0.2.10:5555/?x=1#/site",
+            "http://192.0.2.10:8080/#/site",
+            "http://192.0.2.10/#/site",
+            "http://192.0.2.11:5555/#/site",
+            "http://user@192.0.2.10:5555/#/site",
+            "http://127.0.0.1:5556/#/site",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "vesper-oriel://site?server=203.0.113.5%3A5555",
+            "vesper-oriel://site?server=192.0.2.10%3A9999",
+            "vesper-oriel://site?other=1",
+            "vesper-oriel://library",
+            "vesper-oriel://site/x",
+            "ms-settings:network",
+            "not a url",
+        ] {
+            assert!(!ok(bad), "{bad} was allowed");
+        }
+        // Without a site, only this PC's server.
+        assert!(!alone("http://192.0.2.10:5555/#/site"));
+        assert!(!alone("vesper-oriel://site?server=192.0.2.10%3A5555"));
     }
 }
