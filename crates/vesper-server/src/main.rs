@@ -312,9 +312,13 @@ async fn run() -> anyhow::Result<()> {
     let idn_node = {
         // Managed by Vesper in the Site Manager; never switching sites by itself.
         let opts = vesper_server::mosaic::node::host_options(data_dir.clone(), a.idn_node);
-        std::sync::Arc::new(
+        let node = std::sync::Arc::new(
             tokio::task::spawn_blocking(move || vesper_idn_host::MachineNode::open(opts)).await?,
-        )
+        );
+        // A client of another program's Node: its auto-switch held again soon after that Node
+        // restarts, its notices read about every second.
+        vesper_idn_host::MachineNode::keep_every(&node, std::time::Duration::from_secs(1));
+        node
     };
     let config = ServerConfig {
         update_keys,

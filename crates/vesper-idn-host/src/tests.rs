@@ -14,6 +14,69 @@ struct Fake {
     machine: Option<io::ErrorKind>,
     user: Option<io::ErrorKind>,
     starts: RefCell<Vec<PlaceKind>>,
+    /// A client connects to its Node ([`FakeClient`]); else the default backend's none.
+    clients: bool,
+}
+
+/// What the fake client's Node does (this test's thread).
+#[derive(Default)]
+struct ClientState {
+    /// The next call on the connection fails (the Node restarted), once.
+    broken: bool,
+    /// The hold is refused.
+    refuse_hold: bool,
+    /// The next notices read says some were lost, once.
+    lost: bool,
+    notices: Vec<Notice>,
+}
+
+thread_local! {
+    static CLIENT: RefCell<ClientState> = RefCell::new(ClientState::default());
+}
+
+/// A client's connection to the fake Node: its calls go to [`CALLS`].
+struct FakeClient;
+
+impl FakeClient {
+    fn call(what: String) -> io::Result<()> {
+        called(what);
+        CLIENT.with(|c| {
+            if std::mem::take(&mut c.borrow_mut().broken) {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "the Node went"))
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+impl ClientNode for FakeClient {
+    fn hold_site(&self, reason: &str) -> io::Result<()> {
+        Self::call(format!("hold {reason}"))?;
+        if CLIENT.with(|c| c.borrow().refuse_hold) {
+            return Err(io::Error::other("unknown request site_hold"));
+        }
+        Ok(())
+    }
+    fn release_site(&self) -> io::Result<()> {
+        Self::call("release".into())
+    }
+    fn sites(&self) -> io::Result<Vec<RememberedSite>> {
+        Self::call("sites".into())?;
+        Ok(vec![
+            remembered("site-1", "Church A", true),
+            remembered("site-2", "Church B", false),
+        ])
+    }
+    fn notices_since(&self, after: u64) -> io::Result<(Vec<Notice>, u64, bool)> {
+        Self::call(format!("notices {after}"))?;
+        Ok(CLIENT.with(|c| {
+            let mut c = c.borrow_mut();
+            let from = (after as usize).min(c.notices.len());
+            let lost = std::mem::take(&mut c.lost);
+            (c.notices[from..].to_vec(), c.notices.len() as u64, lost)
+        }))
+    }
 }
 
 static STOPS: AtomicUsize = AtomicUsize::new(0);
@@ -169,6 +232,13 @@ impl Backend for &Fake {
     }
     fn already_running(&self, e: &io::Error) -> bool {
         e.kind() == io::ErrorKind::AddrInUse
+    }
+    fn connect_client(&self, endpoint: &str, app: &str) -> io::Result<Box<dyn ClientNode + Send>> {
+        if !self.clients {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "no clients"));
+        }
+        called(format!("connect {endpoint} as {app}"));
+        Ok(Box::new(FakeClient))
     }
 }
 
@@ -748,4 +818,246 @@ fn remembered_sites_and_notices_go_on_the_wire() {
         (notice.site.as_deref(), notice.auto),
         (Some("Church B"), true)
     );
+}
+
+/// A machine whose installed Node answers, its client connecting to it.
+fn client_of_installed() -> Fake {
+    Fake {
+        running: RefCell::new(vec![Some("installed.sock".into())]),
+        clients: true,
+        ..Default::default()
+    }
+}
+
+fn server_options() -> Options {
+    Options::new("data").product("Vesper").never_auto_switch()
+}
+
+/// A Vesper server that is a client of another program's Node holds its auto-switch back right
+/// after connecting, again after a reconnect, and lets go at a clean stop.
+#[test]
+fn a_client_holds_the_auto_switch_and_again_after_a_reconnect() {
+    let f = client_of_installed();
+    let n = MachineNode::open_with(&f, server_options());
+    assert_eq!(n.mode(), Mode::Client);
+    assert_eq!(
+        calls(),
+        [
+            "connect installed.sock as Vesper",
+            "hold presentation server",
+            "notices 0",
+        ]
+    );
+    // Kept: the same connection, no second hold.
+    n.keep();
+    assert_eq!(calls().len(), 4);
+    assert_eq!(calls()[3], "notices 0");
+    // The Node restarted: the failed call drops the connection, the next keep connects and
+    // holds again.
+    CLIENT.with(|c| c.borrow_mut().broken = true);
+    n.keep();
+    n.keep();
+    assert_eq!(
+        calls()[4..],
+        [
+            "notices 0",
+            "connect installed.sock as Vesper",
+            "hold presentation server",
+            "notices 0",
+        ]
+    );
+    n.stop().unwrap();
+    assert_eq!(calls().last().map(String::as_str), Some("release"));
+    // Stopped: nothing more reaches the Node.
+    let before = calls().len();
+    n.keep();
+    assert!(n.sites().is_empty());
+    n.stop().unwrap();
+    assert_eq!(calls().len(), before);
+}
+
+/// No hold without `Some(false)` (a display box keeps the Node's own setting), nor while the
+/// Node is hosted here (the hosting config carries it).
+#[test]
+fn no_hold_when_hosted_or_the_setting_is_the_nodes() {
+    let f = client_of_installed();
+    let n = MachineNode::open_with(&f, Options::new("data").product("Vesper Mosaic Display"));
+    assert_eq!(n.mode(), Mode::Client);
+    n.stop().unwrap();
+    assert_eq!(
+        calls(),
+        [
+            "connect installed.sock as Vesper Mosaic Display",
+            "notices 0"
+        ],
+        "no hold, nothing to let go"
+    );
+
+    CALLS.with(|c| c.borrow_mut().clear());
+    let hosted = Fake {
+        clients: true,
+        ..Default::default()
+    };
+    let n = MachineNode::open_with(&hosted, server_options());
+    assert_eq!(n.mode(), Mode::Hosted);
+    n.keep();
+    let _ = n.sites();
+    n.stop().unwrap();
+    assert!(
+        calls()
+            .iter()
+            .all(|c| !c.starts_with("connect") && !c.starts_with("hold")),
+        "{:?}",
+        calls()
+    );
+}
+
+/// A client that becomes one later (its Node started after this program) holds right then.
+#[test]
+fn a_client_found_later_holds_too() {
+    let f = Fake {
+        running: RefCell::new(vec![None, Some("later.sock".into())]),
+        clients: true,
+        ..Default::default()
+    };
+    let mut o = server_options();
+    o.hosting = Hosting::ClientOnly;
+    let n = MachineNode::open_with(&f, o);
+    assert_eq!(n.mode(), Mode::Unavailable);
+    assert!(calls().is_empty());
+    assert_eq!(n.endpoint_now().as_deref(), Ok("later.sock"));
+    assert_eq!(
+        calls()[..2],
+        ["connect later.sock as Vesper", "hold presentation server"]
+    );
+}
+
+/// A refused hold (an older Node) is logged once: the connection stays, for the sites and
+/// notices, and nothing is let go at stop.
+#[test]
+fn a_refused_hold_keeps_the_connection() {
+    CLIENT.with(|c| c.borrow_mut().refuse_hold = true);
+    let f = client_of_installed();
+    let n = MachineNode::open_with(&f, server_options());
+    n.keep();
+    assert_eq!(n.sites().len(), 2);
+    n.stop().unwrap();
+    assert_eq!(
+        calls(),
+        [
+            "connect installed.sock as Vesper",
+            "hold presentation server",
+            "notices 0",
+            "notices 0",
+            "sites",
+        ]
+    );
+}
+
+/// A client's sites and site notices read over its connection, named from the sites by id
+/// (T1), the place passed back; a gap in the notices reads the sites again.
+#[test]
+fn a_client_reads_sites_and_notices() {
+    let f = client_of_installed();
+    let n = MachineNode::open_with(&f, server_options());
+    let sites = n.sites();
+    assert_eq!(sites.len(), 2);
+    assert!(sites[0].active);
+    assert_eq!(n.site_notice(), None);
+    CLIENT.with(|c| {
+        c.borrow_mut().notices.extend([
+            notice("clock_lost", serde_json::json!({})),
+            notice(
+                "site_switched",
+                serde_json::json!({"from": "0000000000000001", "to": "0000000000000002",
+                    "why": "auto"}),
+            ),
+        ])
+    });
+    let s = n.site_notice().expect("a switch");
+    assert_eq!(
+        (s.kind, s.site.as_deref(), s.from.as_deref(), s.auto),
+        (
+            SiteNoticeKind::Switched,
+            Some("Church B"),
+            Some("Church A"),
+            true
+        )
+    );
+    // The place moved on: asked from 2 next, the notice kept.
+    assert_eq!(n.site_notice(), Some(s.clone()));
+    let c = calls();
+    assert!(
+        c.ends_with(&["notices 0".into(), "sites".into(), "notices 2".into()]),
+        "{c:?}"
+    );
+    // Some missed: the sites are read again though no notice came.
+    CLIENT.with(|c| c.borrow_mut().lost = true);
+    assert_eq!(n.site_notice(), Some(s));
+    assert!(
+        calls().ends_with(&["notices 2".into(), "sites".into()]),
+        "{:?}",
+        calls()
+    );
+    // On the wire as a hosted Node's.
+    let (wire, notice) = n.sites_wire();
+    assert_eq!(wire.len(), 2);
+    assert_eq!(notice.unwrap().site.as_deref(), Some("Church B"));
+    // Membership changes stay the hosting program's.
+    assert!(n.switch_site("site-2").unwrap_err().starts_with(NOT_HOSTED));
+}
+
+/// A client's remembered sites and notices as a hosted Node's.
+#[test]
+// IDN's client type is non-exhaustive: built from its default.
+#[allow(clippy::field_reassign_with_default)]
+fn client_sites_and_notices_map_to_the_hosted_types() {
+    let mut r = idn_open_protocol::node::sites::RememberedSite::default();
+    r.slot = "site-3".into();
+    r.id = "00000000000000c3".into();
+    r.name = "Chapel".into();
+    r.server = "192.0.2.3:5960".into();
+    r.last_address = Some("192.0.2.3".into());
+    r.admin = true;
+    r.found = true;
+    r.joined = true;
+    r.last_active = 1_800_000_000;
+    let m = remembered_of(&r);
+    assert_eq!(
+        (m.slot.as_str(), m.id.as_str(), m.name.as_str(), m.role),
+        ("site-3", "00000000000000c3", "Chapel", SiteRole::Admin)
+    );
+    assert_eq!(m.last_address.as_deref(), Some("192.0.2.3"));
+    assert!(m.found && m.joined && !m.active && !m.revoked && !m.locked);
+    assert_eq!(m.last_active, 1_800_000_000);
+    r.admin = false;
+    assert_eq!(remembered_of(&r).role, SiteRole::Member);
+
+    for (level, want) in [
+        ("error", idn_node::host::Level::Error),
+        ("warning", idn_node::host::Level::Warning),
+        ("ok", idn_node::host::Level::Ok),
+        ("info", idn_node::host::Level::Info),
+        ("", idn_node::host::Level::Info),
+    ] {
+        let n = notice_of(
+            "site_revoked".into(),
+            level,
+            "revoked".into(),
+            7,
+            serde_json::json!({"site": "00000000000000c3"}),
+        );
+        assert_eq!(n.level, want, "{level}");
+        assert_eq!(
+            (n.event.as_str(), n.text.as_str(), n.at),
+            ("site_revoked", "revoked", 7)
+        );
+        assert_eq!(
+            SiteNotice::of(&n, std::slice::from_ref(&m))
+                .unwrap()
+                .site
+                .as_deref(),
+            Some("Chapel")
+        );
+    }
 }

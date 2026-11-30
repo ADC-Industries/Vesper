@@ -82,7 +82,9 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
 /// How the Vesper server opens the machine's IDN Node (`data_dir`: its data folder; `hosting`:
 /// its setting): a Node hosted here is shown in the Site Manager as managed by Vesper
 /// ([`APP_NAME`]), and never switches sites by itself: a server's outputs and screens mustn't
-/// move to another remembered site mid-service when its own is out of reach for a while.
+/// move to another remembered site mid-service when its own is out of reach for a while. A
+/// Node another program runs has its auto-switch held back while the server is connected
+/// (`vesper_idn_host::HOLD_REASON`, since IDN v0.3.8-Beta28).
 pub fn host_options(data_dir: PathBuf, hosting: Hosting) -> vesper_idn_host::Options {
     vesper_idn_host::Options {
         data_dir,
@@ -205,10 +207,13 @@ impl IdnNodes {
     /// (never hosts one): [`IdnNodes::hosting`] is the server's.
     pub fn new(local: bool) -> Self {
         let machine = local.then(|| {
-            Arc::new(MachineNode::open(host_options(
+            let m = Arc::new(MachineNode::open(host_options(
                 PathBuf::new(),
                 Hosting::ClientOnly,
-            )))
+            )));
+            // Its auto-switch held while connected, again after the Node restarts.
+            MachineNode::keep_every(&m, std::time::Duration::from_secs(1));
+            m
         });
         Self::with_machine(machine)
     }

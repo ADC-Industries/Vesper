@@ -23,10 +23,15 @@
 //! site unless asked. The Node may switch by itself to the one other remembered site found when
 //! the active one is out of reach: [`Options::auto_switch`] `Some(false)` never lets a Node
 //! hosted here (a Vesper server, whose screens mustn't move mid-service). A Node another
-//! program runs keeps its own setting (`sites.auto_switch`, on by default): IDN gives its
-//! clients no way to override it, so a client with `Some(false)` says so in its log
-//! ([`AUTO_SWITCH_NOT_HERE`]). The latest switch, revocation or "too many sites" is kept from
-//! the hosted Node's notices ([`MachineNode::site_notice`]).
+//! program runs keeps its own setting (`sites.auto_switch`, on by default), so a client with
+//! `Some(false)` holds its auto-switch back while connected (IDN's `Node::hold_site`, as
+//! [`HOLD_REASON`]): taken right after connecting and again after a reconnect, let go at
+//! [`MachineNode::stop`] (and by the Node when the connection ends); switching by hand still
+//! works. Only a hold the Node refuses is logged ([`AUTO_SWITCH_NOT_HELD`]). A client keeps a
+//! connection of its own for this ([`MachineNode::keep`], every second with
+//! [`MachineNode::keep_every`]). The remembered sites and the latest switch, revocation or
+//! "too many sites" are read from the Node either way: a hosted one's directly, a client's over
+//! that connection ([`MachineNode::sites`], [`MachineNode::site_notice`]).
 //!
 //! A hosted Node is shown in the Site Manager as managed by [`Options::product`]. Only a hosted
 //! Node's membership is this program's to change: [`MachineNode::set_site`],
@@ -47,6 +52,7 @@ pub use idn_node::server::{RememberedSite, SiteRole};
 pub use idn_open_protocol::discovery::site::SiteInfo;
 use idn_open_protocol::node::Node;
 use idn_open_protocol::node::clock::ClockInfo;
+use idn_open_protocol::node::sites as client_sites;
 use idn_open_protocol::trust::Enrollment;
 use idn_open_protocol::web::TokenCheck;
 use std::io;
@@ -131,6 +137,95 @@ pub trait Backend {
     fn start(&self, place: PlaceKind, state: &Path) -> io::Result<Self::Handle>;
     /// Whether `e` from [`Backend::start`] means another Node already answers there.
     fn already_running(&self, e: &io::Error) -> bool;
+    /// A connection of this program's own to the Node at `endpoint` as `app` (a client's:
+    /// [`MachineNode::keep`]). By default none: a backend without one reads no sites or notices
+    /// as a client and holds nothing.
+    fn connect_client(&self, endpoint: &str, app: &str) -> io::Result<Box<dyn ClientNode + Send>> {
+        let _ = (endpoint, app);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no client connections with this backend",
+        ))
+    }
+}
+
+/// What a client of a Node another program runs asks it ([`Node`]'s methods since IDN
+/// v0.3.8-Beta28; a fake in tests).
+pub trait ClientNode {
+    /// Holds the Node's auto-switch back while this connection lasts ([`Node::hold_site`]).
+    fn hold_site(&self, reason: &str) -> io::Result<()>;
+    /// Lets go of the hold ([`Node::release_site`]).
+    fn release_site(&self) -> io::Result<()>;
+    /// The sites the Node remembers, one active ([`Node::sites`]).
+    fn sites(&self) -> io::Result<Vec<RememberedSite>>;
+    /// The Node's notices after place `after`, the place to ask from next, and whether some
+    /// after `after` are no longer kept ([`Node::notices_since`]).
+    fn notices_since(&self, after: u64) -> io::Result<(Vec<Notice>, u64, bool)>;
+}
+
+impl ClientNode for Node {
+    fn hold_site(&self, reason: &str) -> io::Result<()> {
+        Node::hold_site(self, reason)
+    }
+    fn release_site(&self) -> io::Result<()> {
+        Node::release_site(self)
+    }
+    fn sites(&self) -> io::Result<Vec<RememberedSite>> {
+        Ok(Node::sites(self)?.sites.iter().map(remembered_of).collect())
+    }
+    fn notices_since(&self, after: u64) -> io::Result<(Vec<Notice>, u64, bool)> {
+        let (notices, now, lost) = Node::notices_since(self, after)?;
+        let notices = notices
+            .into_iter()
+            .map(|n| notice_of(n.event, &n.level, n.text, n.at, n.fields))
+            .collect();
+        Ok((notices, now, lost))
+    }
+}
+
+/// A remembered site as a client reads it, as a hosted Node lists it.
+pub fn remembered_of(r: &client_sites::RememberedSite) -> RememberedSite {
+    RememberedSite {
+        slot: r.slot.clone(),
+        id: r.id.clone(),
+        name: r.name.clone(),
+        server: r.server.clone(),
+        last_address: r.last_address.clone(),
+        role: if r.admin {
+            SiteRole::Admin
+        } else {
+            SiteRole::Member
+        },
+        active: r.active,
+        found: r.found,
+        locked: r.locked,
+        revoked: r.revoked,
+        joined: r.joined,
+        last_active: r.last_active,
+    }
+}
+
+/// A client's notice (its parts; `level`: `error`, `warning`, `info` or `ok`), as a hosted
+/// Node gives it.
+pub fn notice_of(
+    event: String,
+    level: &str,
+    text: String,
+    at: u64,
+    fields: serde_json::Value,
+) -> Notice {
+    Notice {
+        event,
+        level: match level {
+            "error" => host::Level::Error,
+            "warning" => host::Level::Warning,
+            "ok" => host::Level::Ok,
+            _ => host::Level::Info,
+        },
+        text,
+        at,
+        fields,
+    }
 }
 
 /// What [`decide`] came to.
@@ -149,13 +244,16 @@ const OFF: &str = "IDN_NODE=off: IDN programs on this machine run without an IDN
 /// Why a client can't change the machine's membership.
 pub const NOT_HOSTED: &str = "the machine's IDN Node runs in another program: its site \
     membership is changed there (or with `idn-node`), not through this program";
+/// Why a client holds the Node's auto-switch back (shown on the Node's panel and by
+/// `idn-node sites`): [`Options::auto_switch`] `Some(false)`, the Vesper server's.
+pub const HOLD_REASON: &str = "presentation server";
 /// Logged when this program wants the Node never to switch sites by itself
-/// ([`Options::auto_switch`] `Some(false)`) but is a client of a Node another program runs: the
-/// override only reaches a Node hosted here.
-pub const AUTO_SWITCH_NOT_HERE: &str = "the machine's IDN Node runs in another program, so \
-    this program can't stop it switching sites by itself: it follows its own setting (on by \
-    default), and may move to another site it remembers when its site is out of reach for a \
-    while; to turn that off: idn-node set sites.auto_switch=false";
+/// ([`Options::auto_switch`] `Some(false)`), is a client of a Node another program runs, and
+/// that Node refused the hold ([`HOLD_REASON`]; an IDN Node older than v0.3.8-Beta28 has none).
+pub const AUTO_SWITCH_NOT_HELD: &str = "the machine's IDN Node runs in another program and \
+    refused to hold its auto-switch, so it follows its own setting (on by default) and may move \
+    to another site it remembers when its site is out of reach for a while; it is turned off \
+    with the Node's setting sites.auto_switch (its panel)";
 /// Why there is no Node with hosting off.
 const CLIENT_ONLY: &str =
     "hosting the IDN Node is off on this machine (client only) and no IDN Node runs here";
@@ -253,6 +351,10 @@ impl Backend for Idn {
     fn already_running(&self, e: &io::Error) -> bool {
         host::already_running(e)
     }
+
+    fn connect_client(&self, endpoint: &str, app: &str) -> io::Result<Box<dyn ClientNode + Send>> {
+        Ok(Box::new(Node::connect_to(endpoint, app)?))
+    }
 }
 
 /// How a program opens the machine's Node.
@@ -268,7 +370,8 @@ pub struct Options {
     /// The remembered sites' auto-switch while the Node is hosted here: `Some(false)` never
     /// switches by itself (a Vesper server), `None` the Node's own setting (on by default: a
     /// display box or a Launcher PC moved between churches follows the site it finds). A Node
-    /// this program is only a client of keeps its own setting ([`AUTO_SWITCH_NOT_HERE`]).
+    /// this program is only a client of keeps its own setting, its auto-switch held back while
+    /// this program is connected when `Some(false)` ([`HOLD_REASON`]).
     pub auto_switch: Option<bool>,
 }
 
@@ -299,17 +402,24 @@ impl Options {
         self.data_dir.join(STATE_DIR)
     }
 
-    /// Whether this program wants a Node that never switches sites by itself, which a Node
-    /// it is only a client of doesn't give it ([`AUTO_SWITCH_NOT_HERE`]).
-    fn auto_switch_not_here(&self) -> bool {
+    /// Whether a client holds its Node's auto-switch back ([`HOLD_REASON`]).
+    fn holds(&self) -> bool {
         self.auto_switch == Some(false)
     }
 
-    fn warn_auto_switch(&self) {
-        if self.auto_switch_not_here() {
-            tracing::warn!("idn-node: {AUTO_SWITCH_NOT_HERE}");
-        }
+    /// The name a client's own connection gives the Node (its panel shows it).
+    fn app(&self) -> &str {
+        self.product.as_deref().unwrap_or("Vesper")
     }
+}
+
+/// A client's own connection to its Node ([`MachineNode::keep`]).
+struct ClientConn {
+    /// The Node's endpoint it is connected to.
+    endpoint: String,
+    node: Box<dyn ClientNode + Send>,
+    /// It holds the Node's auto-switch back.
+    held: bool,
 }
 
 enum Inner<H> {
@@ -327,6 +437,9 @@ pub struct MachineNode<B: Backend = Idn> {
     inner: Mutex<Inner<B::Handle>>,
     /// The Node's notices read so far: where to ask from next, and the latest site notice.
     notices: Mutex<(u64, Option<SiteNotice>)>,
+    /// A client's own connection to its Node (none while hosted or without a Node). Locked
+    /// before `inner` is read, never while `inner` is held.
+    client: Mutex<Option<ClientConn>>,
     /// Held while one caller decides again ([`MachineNode::connect`] with none): one decision
     /// at a time, without holding `inner` (whose readers, such as the site status, never wait
     /// for a Node to start).
@@ -449,7 +562,6 @@ impl<B: Backend> MachineNode<B> {
             }
             Outcome::Client(ep) => {
                 tracing::info!("idn-node: an IDN Node already runs here ({ep}): using it");
-                opts.warn_auto_switch();
                 Inner::Client(ep)
             }
             Outcome::Unavailable(why) => {
@@ -457,13 +569,20 @@ impl<B: Backend> MachineNode<B> {
                 Inner::Unavailable(why)
             }
         };
-        MachineNode {
+        let client = matches!(inner, Inner::Client(_));
+        let n = MachineNode {
             backend,
             opts,
             inner: Mutex::new(inner),
             notices: Mutex::new((0, None)),
+            client: Mutex::new(None),
             deciding: Mutex::new(()),
+        };
+        if client {
+            // Its own connection now: the hold taken right away.
+            n.keep();
         }
+        n
     }
 
     /// Hosted, a client, or none.
@@ -558,17 +677,26 @@ impl<B: Backend> MachineNode<B> {
             }
             Outcome::Client(ep) => {
                 tracing::info!("idn-node: an IDN Node runs here now ({ep}): using it");
-                self.opts.warn_auto_switch();
                 Inner::Client(ep)
             }
             Outcome::Unavailable(why) => Inner::Unavailable(why),
         };
-        match &*inner {
+        let r = match &*inner {
             Inner::Hosted(h) => Ok(h.endpoint().to_owned()),
             Inner::Client(ep) => Ok(ep.clone()),
             Inner::Unavailable(why) => Err(why.clone()),
             Inner::Stopped => unreachable!(),
+        };
+        let client = matches!(&*inner, Inner::Client(_));
+        drop(inner);
+        if r.is_ok() {
+            // Another Node than before: its notices are asked from its start.
+            lock(&self.notices).0 = 0;
         }
+        if client {
+            self.keep();
+        }
+        r
     }
 
     /// Marks a client's Node as gone (a connection to it failed and no Node answers on the
@@ -678,10 +806,81 @@ impl<B: Backend> MachineNode<B> {
         });
     }
 
-    /// The sites the hosted Node remembers, one active ([`Handle::sites`]; empty unless
-    /// hosted).
+    /// The sites the Node remembers, one active: a hosted one's ([`Handle::sites`]), a
+    /// client's read over its own connection ([`Node::sites`]); empty without a Node or when
+    /// the client's can't be read.
     pub fn sites(&self) -> Vec<RememberedSite> {
+        if self.mode() == Mode::Client {
+            return self.with_client(|c| c.sites()).unwrap_or_default();
+        }
         self.hosted(|h| Ok(h.sites())).unwrap_or_default()
+    }
+
+    /// Runs `f` on a client's own connection to its Node, connecting first when it has none
+    /// (and then holding the Node's auto-switch back when [`Options::auto_switch`] is
+    /// `Some(false)`). A failed call drops the connection: the next one connects and holds
+    /// again. `None`: not a client, no connection, or `f` failed.
+    fn with_client<T>(&self, f: impl FnOnce(&dyn ClientNode) -> io::Result<T>) -> Option<T> {
+        let mut client = lock(&self.client);
+        let ep = match &*lock(&self.inner) {
+            Inner::Client(ep) => Some(ep.clone()),
+            _ => None,
+        };
+        let Some(ep) = ep else {
+            // Hosted, none or stopped now: no client connection kept.
+            *client = None;
+            return None;
+        };
+        if client.as_ref().is_some_and(|c| c.endpoint != ep) {
+            *client = None;
+        }
+        if client.is_none() {
+            let node = match self.backend.connect_client(&ep, self.opts.app()) {
+                Ok(n) => n,
+                Err(e) => {
+                    tracing::debug!("idn-node: no connection of its own to the Node at {ep}: {e}");
+                    return None;
+                }
+            };
+            let held = self.opts.holds()
+                && match node.hold_site(HOLD_REASON) {
+                    Ok(()) => {
+                        tracing::info!(
+                            "idn-node: the IDN Node's auto-switch is held while this program is \
+                             connected ({HOLD_REASON})"
+                        );
+                        true
+                    }
+                    Err(e) => {
+                        tracing::warn!("idn-node: {AUTO_SWITCH_NOT_HELD} ({e})");
+                        false
+                    }
+                };
+            *client = Some(ClientConn {
+                endpoint: ep,
+                node,
+                held,
+            });
+        }
+        let c = client.as_ref().expect("connected");
+        match f(c.node.as_ref()) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                tracing::debug!(
+                    "idn-node: the connection to the Node at {} failed: {e}",
+                    c.endpoint
+                );
+                *client = None;
+                None
+            }
+        }
+    }
+
+    /// Keeps a client's own connection to its Node: connects when it has none (holding the
+    /// auto-switch back when [`Options::auto_switch`] is `Some(false)`) and reads the Node's
+    /// notices ([`MachineNode::site_notice`]). A hosted Node's notices are read too.
+    pub fn keep(&self) {
+        let _ = self.site_notice();
     }
 
     /// Makes a remembered site the active one (`which`: its slot, id or name;
@@ -696,22 +895,44 @@ impl<B: Backend> MachineNode<B> {
         self.hosted(|h| h.forget_site(which))
     }
 
-    /// The latest site notice of the hosted Node (a switch, a revocation, too many sites),
-    /// read from its notices now, its sites named as the Node remembers them
-    /// ([`SiteNotice::of`]); kept until a newer one (`None`: none since this program started
-    /// the Node, or not hosted).
+    /// The latest site notice of the Node (a switch, a revocation, too many sites), read from
+    /// its notices now (a client's over its own connection), its sites named as the Node
+    /// remembers them ([`SiteNotice::of`]); kept until a newer one (`None`: none read yet, or
+    /// no Node). A hosted Node's notices are those since this program started it; a client's
+    /// first read gets those its Node kept.
     pub fn site_notice(&self) -> Option<SiteNotice> {
-        let read = self.hosted(|h| {
-            let seq = lock(&self.notices).0;
-            let (notices, next) = h.notices_since(seq);
-            // The sites' names for the ids the notices give, read while they are remembered.
-            let sites = if notices.is_empty() {
-                Vec::new()
-            } else {
-                h.sites()
-            };
-            Ok((notices, next, sites))
-        });
+        let read = if self.mode() == Mode::Client {
+            self.with_client(|c| {
+                let seq = lock(&self.notices).0;
+                let (notices, next, lost) = c.notices_since(seq)?;
+                if lost {
+                    tracing::debug!(
+                        "idn-node: some of the Node's notices were missed: sites read again"
+                    );
+                }
+                // The sites' names for the ids the notices give; read again after a gap too.
+                let sites = if notices.is_empty() && !lost {
+                    Vec::new()
+                } else {
+                    c.sites()?
+                };
+                Ok((notices, next, sites))
+            })
+            .ok_or(())
+        } else {
+            self.hosted(|h| {
+                let seq = lock(&self.notices).0;
+                let (notices, next) = h.notices_since(seq);
+                // The sites' names for the ids the notices give, read while they are remembered.
+                let sites = if notices.is_empty() {
+                    Vec::new()
+                } else {
+                    h.sites()
+                };
+                Ok((notices, next, sites))
+            })
+            .map_err(|_| ())
+        };
         let mut kept = lock(&self.notices);
         if let Ok((notices, next, sites)) = read {
             kept.0 = next;
@@ -722,9 +943,19 @@ impl<B: Backend> MachineNode<B> {
         kept.1.clone()
     }
 
-    /// Stops a hosted Node (returns once its services have); a client's is left running.
+    /// Stops a hosted Node (returns once its services have); a client's is left running, its
+    /// auto-switch let go and this program's own connection to it closed.
     pub fn stop(&self) -> io::Result<()> {
         let was = std::mem::replace(&mut *lock(&self.inner), Inner::Stopped);
+        if let Some(c) = lock(&self.client).take()
+            && c.held
+        {
+            match c.node.release_site() {
+                Ok(()) => tracing::info!("idn-node: the IDN Node's auto-switch let go"),
+                // Closing the connection ends it too.
+                Err(e) => tracing::debug!("idn-node: letting go of the auto-switch: {e}"),
+            }
+        }
         match was {
             Inner::Hosted(h) => {
                 tracing::info!("idn-node: stopping the hosted IDN Node");
@@ -863,9 +1094,39 @@ pub fn site_to_wire(r: &RememberedSite) -> protocol::IdnSite {
     }
 }
 
+impl<B> MachineNode<B>
+where
+    B: Backend + Send + Sync + 'static,
+    B::Handle: Send,
+{
+    /// Keeps a client's connection to its Node every `every` ([`MachineNode::keep`]: the hold
+    /// taken again soon after the Node restarts, its notices read) on a thread of its own,
+    /// until `node` is stopped or dropped. Nothing is done while the Node is hosted here.
+    pub fn keep_every(node: &Arc<Self>, every: std::time::Duration) {
+        let weak = Arc::downgrade(node);
+        let spawned = std::thread::Builder::new()
+            .name("idn-node-keep".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(every);
+                    let Some(n) = weak.upgrade() else { break };
+                    match &*lock(&n.inner) {
+                        Inner::Stopped => break,
+                        Inner::Client(_) => {}
+                        _ => continue,
+                    }
+                    n.keep();
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("idn-node: can't keep the client connection: {e}");
+        }
+    }
+}
+
 impl<B: Backend> MachineNode<B> {
     /// The remembered sites and the latest site notice, as the wire types carry them (empty
-    /// and `None` unless hosted).
+    /// and `None` without a Node).
     pub fn sites_wire(&self) -> (Vec<protocol::IdnSite>, Option<protocol::IdnSiteNotice>) {
         (
             self.sites().iter().map(site_to_wire).collect(),

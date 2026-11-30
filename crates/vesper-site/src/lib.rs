@@ -767,11 +767,17 @@ fn event_thread(
 ) {
     while !stop.load(Ordering::Relaxed) {
         let batch = h.events_wait(since, wait);
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
         let Some(site) = site.upgrade() else { break };
         since = batch.next;
+        // A batch that came in as the site stops is still taken (a machine seen just before a
+        // shutdown keeps its last-seen time).
+        if batch.missed || !batch.events.is_empty() {
+            site.take_events(batch);
+        }
+    }
+    // What happened after the last wait, up to the stop: taken too, without waiting.
+    if let Some(site) = site.upgrade() {
+        let batch = h.events(since);
         if batch.missed || !batch.events.is_empty() {
             site.take_events(batch);
         }
