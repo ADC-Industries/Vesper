@@ -89,6 +89,23 @@ pub struct MachineView {
     pub join: crate::setup::JoinState,
     /// The change under way, or the last.
     pub run: RunView,
+    /// The sites this PC's IDN Node remembers (hosted by Vesper Mosaic Display or the Vesper
+    /// server here), as that program says on loopback; `None`: neither says (none here).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idn_sites: Option<IdnSitesView>,
+}
+
+/// The sites this PC's IDN Node remembers, one active (This PC shows them; read-only).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdnSitesView {
+    /// The program hosting the Node (`Vesper Mosaic Display`, `Vesper`).
+    pub program: &'static str,
+    /// The sites, one active.
+    pub sites: Vec<protocol::IdnSite>,
+    /// Its latest site switch, revocation or "too many sites".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<protocol::IdnSiteNotice>,
 }
 
 /// A role run as the screens show it (`GET /launcher/v1/machine/run`).
@@ -300,6 +317,10 @@ impl Launcher {
     /// Saves the person's choice (`setup.json`) and has it acted on: the services' roles
     /// follow it, products are installed and removed for it. `code`: a join code for a server
     /// joining a site (kept in memory only).
+    ///
+    /// On a PC an earlier Launcher set up (its role from its old roles, none chosen here), the
+    /// first-run setup is over with it: that PC was never asked to set itself up, and Add or
+    /// remove products there must not make it a first run that opens by itself (R12 B4-1).
     pub fn set_machine(
         &self,
         c: Choice,
@@ -307,9 +328,13 @@ impl Launcher {
         code: Option<String>,
     ) -> Result<(), LauncherError> {
         let w = machine::wanted(&c, self.display_ok()).map_err(LauncherError::Invalid)?;
+        let upgraded = matches!(self.machine_role(), (Some(_), false));
         {
             let mut s = lock(self.setup_file());
             let mut next = s.clone();
+            if upgraded {
+                next.done = true;
+            }
             next.role = Some(c.role);
             next.products = c.products;
             next.site = c.site;
@@ -415,6 +440,7 @@ impl Launcher {
         let source = lock(self.setup_file()).source;
         let join = self.setup_view().join;
         let run = self.machine_run();
+        let idn_sites = self.idn_sites(mosaic, server).await;
         MachineView {
             platform: self.platform().to_string(),
             role,
@@ -430,7 +456,42 @@ impl Launcher {
             source,
             join,
             run,
+            idn_sites,
         }
+    }
+
+    /// The sites this PC's IDN Node remembers: Vesper Mosaic Display's (`mosaic`: installed),
+    /// else the Vesper server's (`server`), as each says on loopback (blocking, short).
+    async fn idn_sites(&self, mosaic: bool, server: bool) -> Option<IdnSitesView> {
+        let addr = self.config().system.mosaic_display_addr;
+        let url = server
+            .then(|| crate::diagnostics::server_site_url(self))
+            .flatten();
+        tokio::task::spawn_blocking(move || {
+            let from_box = mosaic
+                .then(|| crate::mosaic_display::sites_at(addr))
+                .flatten()
+                .filter(|(s, _)| !s.is_empty())
+                .map(|(sites, notice)| IdnSitesView {
+                    program: "Vesper Mosaic Display",
+                    sites,
+                    notice,
+                });
+            from_box.or_else(|| {
+                let r =
+                    crate::http::request("GET", &url?, &[], None, Duration::from_secs(1)).ok()?;
+                (r.status == 200).then_some(())?;
+                let (sites, notice) = crate::diagnostics::server_sites(&r.body)?;
+                (!sites.is_empty()).then_some(IdnSitesView {
+                    program: "Vesper",
+                    sites,
+                    notice,
+                })
+            })
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// What `c` would do here, before anything happens (with the downloads' sizes where the

@@ -110,6 +110,9 @@ struct State {
     last_error: Option<String>,
     /// Newer versions on GitHub for this machine's products.
     available: BTreeMap<String, String>,
+    /// Counts release channel changes: a check that started before one is thrown away when it
+    /// ends (it looked in the other channel) and made again (R12 B3-1).
+    channel_changes: u64,
 }
 
 /// The Launcher's GitHub client and what it found.
@@ -149,6 +152,7 @@ impl Direct {
         let mut s = lock(&self.state);
         s.schedule.reset();
         s.available.clear();
+        s.channel_changes += 1;
     }
 
     /// What the window shows (`channel`: the release channel in use).
@@ -271,18 +275,29 @@ impl Launcher {
 
     async fn github_check(self: &Arc<Self>, force: bool) -> Option<Option<String>> {
         let cfg = self.config().github.clone();
-        {
+        let mut started = {
             let mut s = lock(&self.direct.state);
             if s.status.checking || !(force || s.schedule.due(cfg.interval())) {
                 return None;
             }
             s.status.checking = true;
-        }
-        let l = self.clone();
-        let r = tokio::task::spawn_blocking(move || l.check_github_now())
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
-        let mut s = lock(&self.direct.state);
+            s.channel_changes
+        };
+        let (r, mut s) = loop {
+            let l = self.clone();
+            let r = tokio::task::spawn_blocking(move || l.check_github_now())
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let s = lock(&self.direct.state);
+            if s.channel_changes == started {
+                break (r, s);
+            }
+            // The release channel changed while it ran: what it found is the other channel's,
+            // so it is thrown away and the check is made again at once, in the channel now
+            // chosen (the check that the change started found this one under way).
+            tracing::info!("the release channel changed during a GitHub check: checking again");
+            started = s.channel_changes;
+        };
         s.status.checking = false;
         s.status.last_check = Some(crate::launcher::now());
         s.schedule.attempted(r.is_ok());

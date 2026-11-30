@@ -439,6 +439,25 @@ export function idnNodeNote(n: IdnNodeStatus | null | undefined): { text: string
 }
 
 /** The program a display box runs, in words (D3): Vesper Mosaic Display and its version. */
+/**
+ * What the box's IDN Node last did with its sites, for the box's panel: "Switched to Example
+ * Church (auto)" when it came back by itself, a site that revoked it, and the other sites it
+ * remembers. `null`: nothing to say.
+ */
+export function boxSiteText(b: Pick<MosaicBox, "siteNotice" | "otherSites">): string | null {
+  const parts: string[] = [];
+  const n = b.siteNotice;
+  if (n) {
+    const site = n.site || "another site";
+    if (n.kind === "switched") parts.push(`Switched to ${site}${n.auto ? " (auto)" : ""}${n.auto && n.from ? `: ${n.from} was out of reach` : ""}.`);
+    else if (n.kind === "revoked") parts.push(`${site} revoked this box.`);
+    else if (n.kind === "tooMany") parts.push(`It remembers too many sites${n.max ? ` (at most ${n.max})` : ""}: forget one on the box.`);
+  }
+  const others = b.otherSites ?? [];
+  if (others.length) parts.push(`Also remembers ${others.join(", ")}.`);
+  return parts.length ? parts.join(" ") : null;
+}
+
 export function boxProduct(b: Pick<MosaicBox, "version">): string {
   return b.version ? `Vesper Mosaic Display ${b.version}` : "Vesper Mosaic Display";
 }

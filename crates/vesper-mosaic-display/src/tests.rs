@@ -606,6 +606,67 @@ impl Identity for FakeIdentity {
     fn warning(&self) -> Option<String> {
         self.0.is_none().then(|| "not in a site yet".to_string())
     }
+    fn sites(&self) -> (Vec<protocol::IdnSite>, Option<protocol::IdnSiteNotice>) {
+        if self.0.is_none() {
+            return (Vec::new(), None);
+        }
+        (
+            vec![
+                protocol::IdnSite {
+                    name: "Main Campus".into(),
+                    active: true,
+                    found: true,
+                    joined: true,
+                    ..Default::default()
+                },
+                protocol::IdnSite {
+                    name: "Chapel".into(),
+                    joined: true,
+                    ..Default::default()
+                },
+            ],
+            Some(protocol::IdnSiteNotice {
+                kind: protocol::IdnSiteNoticeKind::Switched,
+                site: Some("Main Campus".into()),
+                from: Some("Chapel".into()),
+                auto: true,
+                at: 1_800_000_000,
+                ..Default::default()
+            }),
+        )
+    }
+}
+
+/// `GET state` lists the sites the box's IDN Node remembers and its latest switch (the server
+/// shows it in Oriel; the Launcher's This PC reads it on loopback).
+#[test]
+fn the_box_state_lists_its_remembered_sites() {
+    let (fake, engine, dir) = rig("sites", vec![FakeDisplays::display("HDMI-A-1", "", true)]);
+    let app = App {
+        screens: screens(&fake, &engine, &dir),
+        identity: Arc::new(FakeIdentity(Some("fp-0123"))),
+        machine: "machine-a".into(),
+        problem: None,
+        media: crate::media_store::MediaStore::new(&dir),
+        diag: no_idn_diag(),
+        power: no_cec(&fake),
+        slideshows: None,
+    };
+    let st = serde_json::to_value(app.state()).unwrap();
+    assert_eq!(st["sites"][0]["name"], "Main Campus", "{st}");
+    assert_eq!(st["sites"][0]["active"], true);
+    assert_eq!(st["sites"][1]["active"], false);
+    assert_eq!(st["siteNotice"]["kind"], "switched");
+    assert_eq!(st["siteNotice"]["auto"], true);
+    let lonely = App {
+        identity: Arc::new(FakeIdentity(None)),
+        ..app
+    };
+    let st = serde_json::to_value(lonely.state()).unwrap();
+    assert!(
+        st.get("sites").is_none() && st.get("siteNotice").is_none(),
+        "{st}"
+    );
 }
 
 #[test]
@@ -720,14 +781,19 @@ impl Backend for FakeBackend {
             return Err(ApiError::new(ErrorCode::Conflict, "already in a site"));
         }
         self.joins.lock().unwrap().push(req.clone());
-        self.join_state()
+        // `135790`: a remembered site took the box back, the code unused.
+        Ok(api::JoinState {
+            switched_to: (req.code == "135790").then(|| "Chapel".into()),
+            ..self.join_state()?
+        })
     }
     fn join_state(&self) -> Result<api::JoinState, ApiError> {
+        let joins = self.joins.lock().unwrap();
         Ok(api::JoinState {
-            state: if self.joins.lock().unwrap().is_empty() {
-                "none".into()
-            } else {
-                "code_accepted".into()
+            state: match joins.last() {
+                None => "none".into(),
+                Some(j) if j.code == "135790" => "enrolled".into(),
+                Some(_) => "code_accepted".into(),
             },
             server: Some("192.0.2.1:5960".into()),
             ..Default::default()
@@ -1033,7 +1099,8 @@ mod join {
     use std::sync::Arc;
     use std::time::Duration;
     use vesper_idn_host::{
-        Backend, HostedNode, Hosting, MachineNode, Options, PlaceKind, SiteInfo, SiteStatus,
+        Backend, HostedNode, Hosting, MachineNode, Notice, Options, PlaceKind, RememberedSite,
+        SiteInfo, SiteRole, SiteStatus,
     };
 
     /// The fake Node's script and what it was asked.
@@ -1050,6 +1117,13 @@ mod join {
         /// The membership before the code went (an earlier attempt's answer).
         before: Option<SiteStatus>,
         joined: bool,
+        /// The sites the Node remembers.
+        remembered: Vec<RememberedSite>,
+        /// The membership after a switch, until a code goes (first to last; the last one
+        /// repeats); empty: as `states`.
+        after_switch: Vec<SiteStatus>,
+        switched: bool,
+        coded: bool,
         calls: Vec<String>,
     }
 
@@ -1077,7 +1151,13 @@ mod join {
         fn site_status(&self) -> SiteStatus {
             let mut s = self.0.borrow_mut();
             let server = s.server.clone();
-            let mut now = if let Some(b) = s.before.clone().filter(|_| !s.joined) {
+            let mut now = if s.switched && !s.coded && !s.after_switch.is_empty() {
+                if s.after_switch.len() > 1 {
+                    s.after_switch.remove(0)
+                } else {
+                    s.after_switch[0].clone()
+                }
+            } else if let Some(b) = s.before.clone().filter(|_| !s.joined) {
                 b
             } else if !s.joined {
                 st(if server.is_some() {
@@ -1112,6 +1192,7 @@ mod join {
                 return Err(e);
             }
             s.joined = true;
+            s.coded = true;
             Ok(())
         }
         fn leave_site(&self) -> Result<(), String> {
@@ -1124,8 +1205,52 @@ mod join {
         fn search_sites(&self) {
             self.0.borrow_mut().calls.push("search".into());
         }
+        fn sites(&self) -> Vec<RememberedSite> {
+            self.0.borrow().remembered.clone()
+        }
+        fn switch_site(&self, which: &str) -> Result<(), String> {
+            let mut s = self.0.borrow_mut();
+            s.calls.push(format!("switch {which}"));
+            s.switched = true;
+            let mut to = None;
+            for r in &mut s.remembered {
+                r.active = r.slot == which;
+                if r.active {
+                    to = Some(r.server.clone());
+                }
+            }
+            // The membership is the switched-to site's now.
+            if to.is_some() {
+                s.server = to;
+            }
+            Ok(())
+        }
+        fn forget_site(&self, which: &str) -> Result<(), String> {
+            self.0.borrow_mut().calls.push(format!("forget {which}"));
+            Ok(())
+        }
+        fn notices_since(&self, _seq: u64) -> (Vec<Notice>, u64) {
+            (Vec::new(), 0)
+        }
         fn stop(self) -> io::Result<()> {
             Ok(())
+        }
+    }
+
+    fn remembered(slot: &str, name: &str, server: &str, active: bool) -> RememberedSite {
+        RememberedSite {
+            slot: slot.into(),
+            id: "00112233aabbccdd".into(),
+            name: name.into(),
+            server: server.into(),
+            last_address: None,
+            role: SiteRole::Member,
+            active,
+            found: true,
+            locked: false,
+            revoked: false,
+            joined: true,
+            last_active: 0,
         }
     }
 
@@ -1166,6 +1291,7 @@ mod join {
             search: Duration::from_millis(50),
             poll: Duration::from_millis(5),
             grace: Duration::from_millis(100),
+            switch: Duration::from_millis(100),
         }
     }
 
@@ -1358,17 +1484,153 @@ mod join {
         });
         let e = join_with(&n, "482913", None, fast()).unwrap_err();
         assert_eq!(e.code, exit::REFUSED);
-        assert!(e.message.contains("leave first"), "{e}");
+        assert!(
+            e.message.contains("in the site at 192.0.2.1 already") && e.message.contains("--site"),
+            "{e}"
+        );
+        // The same site given by its host: the same answer, nothing sent.
+        let e = join_with(&n, "482913", Some("192.0.2.1"), fast()).unwrap_err();
+        assert_eq!(e.code, exit::REFUSED, "{e}");
         assert!(calls(&s).is_empty());
         assert_eq!(leave_with(&n).unwrap(), "left the site");
         assert_eq!(calls(&s), ["leave"]);
     }
 
+    /// In a site, a code for another (`--site`) joins that one too: the one the box was in
+    /// stays remembered by the Node, nothing is left or forgotten.
+    #[test]
+    fn joining_another_site_keeps_the_one_it_was_in() {
+        let (n, s) = node(Script {
+            server: Some("192.0.2.1:5959".into()),
+            joined: true,
+            states: vec![st("enrolled")],
+            ..Default::default()
+        });
+        let said = join_with(&n, "482913", Some("192.0.2.7"), fast()).unwrap();
+        assert!(
+            said.contains("joined the site at 192.0.2.7:5959")
+                && said.contains("192.0.2.1:5959 stays remembered"),
+            "{said}"
+        );
+        assert_eq!(calls(&s), ["set_site 192.0.2.7:5959", "join 482913"]);
+    }
+
+    /// A site the box remembers is switched back to by its slot, without sending the code.
+    #[test]
+    fn a_remembered_site_is_switched_back_to_without_a_code() {
+        let (n, s) = node(Script {
+            server: Some("192.0.2.1:5959".into()),
+            joined: true,
+            states: vec![st("enrolled")],
+            remembered: vec![
+                remembered("site-1", "Main Campus", "192.0.2.1:5959", true),
+                remembered("site-2", "Chapel", "chapel.example:5959", false),
+            ],
+            ..Default::default()
+        });
+        let said = join_with(&n, "482913", Some("Chapel.example"), fast()).unwrap();
+        assert!(
+            said.starts_with("switched to Chapel at Chapel.example:5959"),
+            "{said}"
+        );
+        assert_eq!(calls(&s), ["switch site-2"]);
+        // A revoked one isn't switched to: the code is used.
+        let mut gone = remembered("site-3", "Old Hall", "192.0.2.30:5959", false);
+        gone.revoked = true;
+        let (n, s) = node(Script {
+            server: Some("192.0.2.1:5959".into()),
+            joined: true,
+            states: vec![st("enrolled")],
+            remembered: vec![gone],
+            ..Default::default()
+        });
+        join_with(&n, "482913", Some("192.0.2.30"), fast()).unwrap();
+        assert_eq!(calls(&s), ["set_site 192.0.2.30:5959", "join 482913"]);
+    }
+
+    /// A remembered site that refuses the box after the switch (it removed the box while
+    /// another site was active, unseen by the box) gets the code after all; one that doesn't
+    /// answer in time is said so, not "switched" (R12 B2-1).
+    #[test]
+    fn a_remembered_site_that_refuses_the_box_gets_the_code() {
+        let sites = || {
+            vec![
+                remembered("site-1", "Main Campus", "192.0.2.1:5959", true),
+                remembered("site-2", "Chapel", "chapel.example:5959", false),
+            ]
+        };
+        let (n, s) = node(Script {
+            server: Some("192.0.2.1:5959".into()),
+            joined: true,
+            states: vec![st("enrolled")],
+            remembered: sites(),
+            after_switch: vec![st("pending"), st("revoked")],
+            ..Default::default()
+        });
+        let said = join_with(&n, "482913", Some("chapel.example"), fast()).unwrap();
+        assert!(
+            said.contains("joined the site at chapel.example:5959")
+                && said.contains("192.0.2.1:5959 stays remembered"),
+            "{said}"
+        );
+        assert_eq!(
+            calls(&s),
+            [
+                "switch site-2",
+                "set_site chapel.example:5959",
+                "join 482913"
+            ]
+        );
+        // No answer from it within the time: the box is there now, no code sent.
+        let (n, s) = node(Script {
+            server: Some("192.0.2.1:5959".into()),
+            joined: true,
+            states: vec![st("enrolled")],
+            remembered: sites(),
+            after_switch: vec![st("pending")],
+            ..Default::default()
+        });
+        let e = join_with(&n, "482913", Some("chapel.example"), fast()).unwrap_err();
+        assert_eq!(e.code, exit::NO_ANSWER, "{e}");
+        assert!(e.message.starts_with("switched to Chapel"), "{e}");
+        assert_eq!(calls(&s), ["switch site-2"]);
+    }
+
     #[test]
     fn a_box_not_in_a_site_has_nothing_to_leave() {
         let (n, s) = node(Script::default());
-        assert_eq!(leave_with(&n).unwrap(), "this box isn't in a site");
+        assert_eq!(leave_with(&n).unwrap(), "this box has no active site");
         assert!(calls(&s).is_empty());
+        // Sites remembered, none active: said, none forgotten.
+        let (n, s) = node(Script {
+            remembered: vec![remembered("site-1", "Chapel", "192.0.2.4:5959", false)],
+            ..Default::default()
+        });
+        assert_eq!(
+            leave_with(&n).unwrap(),
+            "this box has no active site; it still remembers Chapel (their membership is kept)"
+        );
+        assert!(calls(&s).is_empty());
+    }
+
+    /// Leaving leaves the active site only; the others stay remembered.
+    #[test]
+    fn leaving_keeps_the_other_sites() {
+        let (n, s) = node(Script {
+            server: Some("192.0.2.1:5959".into()),
+            joined: true,
+            states: vec![st("enrolled")],
+            remembered: vec![
+                remembered("site-1", "Main Campus", "192.0.2.1:5959", true),
+                remembered("site-2", "Chapel", "192.0.2.4:5959", false),
+            ],
+            ..Default::default()
+        });
+        assert_eq!(
+            leave_with(&n).unwrap(),
+            "left the site; it still remembers Chapel (their membership is kept)"
+        );
+        assert_eq!(calls(&s), ["leave"]);
     }
 
     #[test]
@@ -1631,6 +1893,17 @@ mod loopback_join {
         // The fake site took the code and waits for approval.
         assert_eq!(e.code, exit::WAITING, "{e}");
         assert_eq!(b.joins.lock().unwrap().len(), 1);
+        // The service switched back to a remembered site: the CLI says so (R12 B2-1).
+        let said = crate::node::join(
+            "135790",
+            Some("chapel.example"),
+            &state,
+            vesper_idn_host::Hosting::ClientOnly,
+            port,
+            std::time::Duration::from_millis(300),
+        )
+        .unwrap();
+        assert!(said.starts_with("switched to Chapel at "), "{said}");
     }
 }
 

@@ -1,6 +1,7 @@
 // Remembered servers and pairing tokens (localStorage in the web build).
 
 import { LEGACY_STORAGE_PREFIX, STORAGE_PREFIX } from "../config";
+import { siteOf } from "./siteKey";
 
 export interface KVStore {
   getItem(key: string): string | null;
@@ -58,8 +59,40 @@ export class Credentials {
     return this.get(`token.${serverId}`);
   }
 
-  setToken(serverId: string, token: string | null): void {
+  /**
+   * Saves (or, `null`, forgets) the key for a server. A site key is kept by its site too (a site
+   * key works on every server of its site), but only when `serverSite`, the site of the server
+   * that gave or took it (`ServerInfo.siteId`), is the site the key names: the key's claims are
+   * read unchecked, so a server can't put a key in another site's place.
+   */
+  setToken(serverId: string, token: string | null, serverSite?: string | null): void {
+    const old = this.token(serverId);
     this.set(`token.${serverId}`, token);
+    // The server's key forgotten or replaced by another of its site: forgotten for that site
+    // too. (Replaced by a key of another site, the server moved: the old site's key still
+    // works on that site's servers.)
+    if (old && old !== token && (token === null || siteOf(token) === siteOf(old))) this.dropSiteKey(old);
+    const site = token ? siteOf(token) : null;
+    if (site && site === serverSite) this.set(`siteKey.${site}`, token);
+  }
+
+  /**
+   * Forgets a key a server refused or that was revoked (`key`: the one actually sent, which
+   * may have been saved for another server of the site): from this server, and from its site.
+   */
+  forgetKey(serverId: string, key: string): void {
+    if (this.token(serverId) === key) this.set(`token.${serverId}`, null);
+    this.dropSiteKey(key);
+  }
+
+  private dropSiteKey(key: string): void {
+    const site = siteOf(key);
+    if (site && this.get(`siteKey.${site}`) === key) this.set(`siteKey.${site}`, null);
+  }
+
+  /** This client's key for site `siteId` (`siteOf`), saved from any server of that site. */
+  siteToken(siteId: string): string | null {
+    return this.get(`siteKey.${siteId}`);
   }
 
   lastServer(): SavedServer | null {

@@ -54,11 +54,21 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     }
     /// Hands the join code `code`, which the site's server issued for it, to this machine's
     /// own Node, the one this server hosts, so it joins this server's site (`site`), on a site
-    /// whose join mode needs a code ([`Site::admit_own_node`]). Refused (with why) when the
-    /// Node isn't hosted here, or is set to another site.
+    /// whose join mode needs a code ([`Site::admit_own_node`], which only asks while the site
+    /// doesn't count the Node as a device, or lists it as removed). A Node in another site
+    /// joins this one and keeps that one remembered. One that still remembers this site as
+    /// joined is refused, not switched: the site removed it, so that membership is revoked
+    /// ([`OwnSiteStep::Revoked`]). Refused (with why) when the Node isn't hosted here.
     fn join_own_site(&self, site: &Site, code: &str) -> Result<(), String> {
         let _ = (site, code);
         Err("this server doesn't host the machine's IDN Node".into())
+    }
+    /// Switches this machine's own hosted Node back to this server's site (`site`) when it is
+    /// still a device there but another site it remembers is active ([`switch_back_slot`]);
+    /// asked each round only while the site lists the Node as a device, not removed. Nothing
+    /// to do otherwise (or when the Node isn't hosted here).
+    fn own_site_back(&self, site: &Site) {
+        let _ = site;
     }
     /// The machine's IDN Node as this server has it (`SiteStatus.idnNode`; doesn't connect).
     fn status(&self) -> protocol::IdnNodeStatus {
@@ -69,26 +79,42 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     }
 }
 
+/// How the Vesper server opens the machine's IDN Node (`data_dir`: its data folder; `hosting`:
+/// its setting): a Node hosted here is shown in the Site Manager as managed by Vesper
+/// ([`APP_NAME`]), and never switches sites by itself: a server's outputs and screens mustn't
+/// move to another remembered site mid-service when its own is out of reach for a while.
+pub fn host_options(data_dir: PathBuf, hosting: Hosting) -> vesper_idn_host::Options {
+    vesper_idn_host::Options {
+        data_dir,
+        hosting,
+        product: Some(APP_NAME.into()),
+        auto_switch: None,
+    }
+    .never_auto_switch()
+}
+
 /// Where this machine's hosted Node should look for this server's own site before it joins
-/// with a code ([`Nodes::join_own_site`]): `Ok(None)` when its site address already is this
-/// site's (`server`: the Node's, `HOST[:PORT]`); with none set, `Ok(Some(address))`: this
-/// site as site search found it (its CA `ca`), else this machine at the site's discovery
-/// port. A Node set to another site's address is left alone (`Err`, with why).
+/// with a code ([`Nodes::join_own_site`]): `None` when its site address already is this
+/// site's (`server`: the Node's, `HOST[:PORT]`); else `Some(address)`: this site as site
+/// search found it (its CA `ca`), else this machine at the site's discovery port. A Node set
+/// to another site joins this one and keeps the other remembered (IDN's remembered sites, since
+/// v0.3.8-Beta27): nothing is forgotten.
 pub fn own_site_address(
     server: Option<&str>,
     found: &[vesper_idn_host::SiteInfo],
     ca: &str,
     port: u16,
-) -> Result<Option<String>, String> {
+) -> Option<String> {
     let ours = found.iter().find(|f| f.ca == ca);
+    let address = || {
+        ours.map(|f| f.server())
+            .unwrap_or_else(|| format!("127.0.0.1:{port}"))
+    };
     let Some(server) = server.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(Some(
-            ours.map(|f| f.server())
-                .unwrap_or_else(|| format!("127.0.0.1:{port}")),
-        ));
+        return Some(address());
     };
     if ours.is_some_and(|f| f.server() == server) {
-        return Ok(None);
+        return None;
     }
     // `HOST`, `HOST:PORT`, `[V6]:PORT`; without a port, IDN's standard one.
     let (host, at) = match server.rsplit_once(':') {
@@ -102,11 +128,62 @@ pub fn own_site_address(
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback());
     if local && at == port {
-        return Ok(None);
+        return None;
     }
-    Err(format!(
-        "its IDN Node is set to the site at {server}, not this server's site"
-    ))
+    Some(address())
+}
+
+/// What the hosted Node does to be in this server's own site (id `site_id`), given the sites
+/// it remembers, when the site doesn't count it as a device ([`Nodes::join_own_site`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnSiteStep {
+    /// In it and active already: nothing to do (the code isn't sent).
+    InIt,
+    /// It remembers this site as joined (not revoked as far as it knows) though the site
+    /// doesn't list it (removed in Site ▸ Devices): that membership is revoked, and the Node
+    /// only learns so for its active site. Never switched to (a switch would leave the site
+    /// it is in for one that refuses its certificate); forgetting it on the Node lets it join
+    /// with a code (`slot`).
+    Revoked(String),
+    /// A join with the code.
+    Join,
+}
+
+/// [`OwnSiteStep`] for the remembered `sites` (`enrolled`: the membership now is `enrolled`).
+pub fn own_site_step(
+    sites: &[vesper_idn_host::RememberedSite],
+    site_id: &str,
+    enrolled: bool,
+) -> OwnSiteStep {
+    let Some(r) = sites
+        .iter()
+        .find(|r| !site_id.is_empty() && r.id == site_id && r.joined && !r.revoked)
+    else {
+        return OwnSiteStep::Join;
+    };
+    if r.active {
+        if enrolled {
+            OwnSiteStep::InIt
+        } else {
+            // Active but not enrolled now (a join still waiting): the code is still needed.
+            OwnSiteStep::Join
+        }
+    } else {
+        OwnSiteStep::Revoked(r.slot.clone())
+    }
+}
+
+/// The slot of this server's site (id `site_id`) to switch the hosted Node back to, while the
+/// site still lists the Node as a device ([`Nodes::own_site_back`]): remembered, joined, not
+/// revoked and not active (another site is). `None`: nothing to switch.
+pub fn switch_back_slot(
+    sites: &[vesper_idn_host::RememberedSite],
+    site_id: &str,
+) -> Option<String> {
+    sites
+        .iter()
+        .find(|r| !site_id.is_empty() && r.id == site_id && r.joined && !r.revoked && !r.active)
+        .map(|r| r.slot.clone())
 }
 
 /// The real ones: the Site Manager, and this machine's IDN Node (when the server uses it).
@@ -116,6 +193,10 @@ pub struct IdnNodes {
     node: Mutex<Option<Arc<Node>>>,
     tried: Mutex<Option<Instant>>,
     fingerprint: Mutex<Option<String>>,
+    /// When the hosted Node was last switched back to this server's site (one try per
+    /// [`RETRY`]: a switch the Node refuses, such as away from a site that locked it, isn't
+    /// asked again each round).
+    switched_back: Mutex<Option<Instant>>,
 }
 
 impl IdnNodes {
@@ -124,11 +205,10 @@ impl IdnNodes {
     /// (never hosts one): [`IdnNodes::hosting`] is the server's.
     pub fn new(local: bool) -> Self {
         let machine = local.then(|| {
-            Arc::new(MachineNode::open(vesper_idn_host::Options {
-                data_dir: PathBuf::new(),
-                hosting: Hosting::ClientOnly,
-                product: Some(APP_NAME.into()),
-            }))
+            Arc::new(MachineNode::open(host_options(
+                PathBuf::new(),
+                Hosting::ClientOnly,
+            )))
         });
         Self::with_machine(machine)
     }
@@ -145,6 +225,7 @@ impl IdnNodes {
             node: Mutex::new(None),
             tried: Mutex::new(None),
             fingerprint: Mutex::new(None),
+            switched_back: Mutex::new(None),
         }
     }
 
@@ -234,6 +315,7 @@ impl Nodes for IdnNodes {
         };
         // Not held across the Node's calls below.
         let fingerprint = lock(&self.fingerprint).clone();
+        let (sites, site_notice) = m.sites_wire();
         protocol::IdnNodeStatus {
             mode,
             reason: m.reason(),
@@ -243,6 +325,8 @@ impl Nodes for IdnNodes {
             site_state: m.site_status().map(|s| s.state),
             clock_locked: m.clock().map(|c| c.usable()),
             admission_problem: None,
+            sites,
+            site_notice,
         }
     }
 
@@ -261,16 +345,59 @@ impl Nodes for IdnNodes {
             // Says why: a client of another program's Node, or none.
             return m.join_with_code(code);
         };
+        let site_id = h.authority().site_id();
+        match own_site_step(&m.sites(), &site_id, st.state == "enrolled") {
+            OwnSiteStep::InIt => return Ok(()),
+            OwnSiteStep::Revoked(slot) => {
+                return Err(format!(
+                    "it remembers this site ({slot}) as joined, but the site no longer lists it \
+                     (removed in Site ▸ Devices), so that membership is revoked and it isn't \
+                     switched to; forget this site on the IDN Node (idn-node forget {slot}) and \
+                     the server joins it again with a code"
+                ));
+            }
+            OwnSiteStep::Join => {}
+        }
         let ca = h.authority().ca_fingerprint();
         if let Some(server) = own_site_address(
             st.server.as_deref(),
             &m.sites_found(),
             &ca,
             h.discovery_port(),
-        )? {
+        ) {
+            // Set to another site: this one is joined, that one stays remembered.
             m.set_site(Some(&server))?;
         }
         m.join_with_code(code)
+    }
+
+    fn own_site_back(&self, site: &Site) {
+        let Some(m) = &self.machine else { return };
+        let Some(h) = site.handle() else { return };
+        if m.site_status().is_none() {
+            // Not hosted here: another program's Node is switched there.
+            return;
+        }
+        let Some(slot) = switch_back_slot(&m.sites(), &h.authority().site_id()) else {
+            return;
+        };
+        {
+            let mut at = lock(&self.switched_back);
+            if at.is_some_and(|t| t.elapsed() < RETRY) {
+                return;
+            }
+            *at = Some(Instant::now());
+        }
+        match m.switch_site(&slot) {
+            Ok(()) => tracing::info!(
+                slot = %slot,
+                "site: the hosted IDN Node switches back to this server's site (another site it remembers was active)"
+            ),
+            Err(e) => tracing::warn!(
+                slot = %slot,
+                "site: the hosted IDN Node didn't switch back to this server's site: {e}"
+            ),
+        }
     }
 
     fn doctor_node(&self) -> Option<Arc<Node>> {
@@ -293,21 +420,21 @@ mod tests {
         }
     }
 
-    /// The hosted Node is pointed at this server's site only when it has no site address;
-    /// one already set to this site is kept, and one set to another site is left alone.
+    /// The hosted Node is pointed at this server's site unless it is set to it already; one set
+    /// to another site joins this one (that one stays remembered by the Node).
     #[test]
-    fn the_own_node_joins_only_this_servers_site() {
+    fn the_own_node_joins_this_servers_site() {
         let ours = found([192, 0, 2, 10], 5959, "ca-ours");
         let other = found([192, 0, 2, 20], 5959, "ca-other");
         let both = [other.clone(), ours.clone()];
         // None set: this site as found, else this machine at the site's port.
         assert_eq!(
             own_site_address(None, &both, "ca-ours", 5959),
-            Ok(Some("192.0.2.10:5959".into()))
+            Some("192.0.2.10:5959".into())
         );
         assert_eq!(
             own_site_address(Some(" "), std::slice::from_ref(&other), "ca-ours", 5959),
-            Ok(Some("127.0.0.1:5959".into()))
+            Some("127.0.0.1:5959".into())
         );
         // Set to this site: kept.
         for s in [
@@ -320,22 +447,95 @@ mod tests {
         ] {
             assert_eq!(
                 own_site_address(Some(s), &both, "ca-ours", 5959),
-                Ok(None),
+                None,
                 "{s}"
             );
         }
-        // Set elsewhere: refused, never moved.
+        // Set elsewhere: this site is joined (the other stays remembered).
         for s in [
             "192.0.2.20:5959",
             "192.0.2.20",
             "127.0.0.1:6000",
             "site.example",
         ] {
-            let e = own_site_address(Some(s), &both, "ca-ours", 5959).unwrap_err();
-            assert!(
-                e.contains(s) && e.contains("not this server's site"),
-                "{s}: {e}"
+            assert_eq!(
+                own_site_address(Some(s), &both, "ca-ours", 5959),
+                Some("192.0.2.10:5959".into()),
+                "{s}"
             );
         }
+        assert_eq!(
+            own_site_address(Some("site.example"), &[other], "ca-ours", 5959),
+            Some("127.0.0.1:5959".into())
+        );
+    }
+
+    fn remembered(slot: &str, id: &str, active: bool) -> vesper_idn_host::RememberedSite {
+        vesper_idn_host::RememberedSite {
+            slot: slot.into(),
+            id: id.into(),
+            name: format!("Site {slot}"),
+            server: "192.0.2.10:5959".into(),
+            last_address: None,
+            role: vesper_idn_host::SiteRole::Member,
+            active,
+            found: true,
+            locked: false,
+            revoked: false,
+            joined: true,
+            last_active: 0,
+        }
+    }
+
+    /// While the site doesn't list the Node: one that remembers this site as joined isn't
+    /// switched to (the site removed it: that membership is revoked, R12 B1-1); one in it
+    /// already does nothing; otherwise the code is used.
+    #[test]
+    fn the_own_node_never_switches_into_a_site_that_removed_it() {
+        let ours = "00112233aabbccdd";
+        let other = remembered("site-1", "ffeeddccbbaa9988", true);
+        let back = [other.clone(), remembered("site-2", ours, false)];
+        assert_eq!(
+            own_site_step(&back, ours, true),
+            OwnSiteStep::Revoked("site-2".into())
+        );
+        let here = [remembered("site-2", ours, true)];
+        assert_eq!(own_site_step(&here, ours, true), OwnSiteStep::InIt);
+        assert_eq!(own_site_step(&here, ours, false), OwnSiteStep::Join);
+        let mut revoked = remembered("site-2", ours, false);
+        revoked.revoked = true;
+        assert_eq!(
+            own_site_step(&[other.clone(), revoked], ours, true),
+            OwnSiteStep::Join
+        );
+        assert_eq!(own_site_step(&[other], ours, true), OwnSiteStep::Join);
+        assert_eq!(own_site_step(&[], "", false), OwnSiteStep::Join);
+    }
+
+    /// While the site lists the Node as a device: switched back to this site when another one
+    /// it remembers is active; not when it is active here, waits to join, or knows it revoked.
+    #[test]
+    fn the_own_node_still_in_this_site_is_switched_back() {
+        let ours = "00112233aabbccdd";
+        let other = remembered("site-1", "ffeeddccbbaa9988", true);
+        assert_eq!(
+            switch_back_slot(&[other.clone(), remembered("site-2", ours, false)], ours),
+            Some("site-2".into())
+        );
+        assert_eq!(
+            switch_back_slot(&[remembered("site-2", ours, true)], ours),
+            None
+        );
+        let mut revoked = remembered("site-2", ours, false);
+        revoked.revoked = true;
+        assert_eq!(switch_back_slot(&[other.clone(), revoked], ours), None);
+        let mut waiting = remembered("site-2", ours, false);
+        waiting.joined = false;
+        assert_eq!(switch_back_slot(&[other.clone(), waiting], ours), None);
+        assert_eq!(switch_back_slot(&[other], ours), None);
+        assert_eq!(
+            switch_back_slot(&[remembered("site-2", "", false)], ""),
+            None
+        );
     }
 }

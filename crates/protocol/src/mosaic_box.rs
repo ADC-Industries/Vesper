@@ -128,6 +128,14 @@ pub struct BoxState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<BoxSlideshowInfo>>")]
     pub slideshows: Vec<BoxSlideshowInfo>,
+    /// The sites the box's IDN Node remembers, one active (empty: none, or an older box).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<crate::IdnSite>>")]
+    pub sites: Vec<crate::IdnSite>,
+    /// The box's IDN Node's latest site switch, revocation or "too many sites".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site_notice: Option<crate::IdnSiteNotice>,
 }
 
 /// A screen's settings on a box: the site's Mosaic settings plus its display mode.
@@ -603,6 +611,8 @@ mod tests {
             displays: Some("kms".into()),
             warning: None,
             slideshows: vec![],
+            sites: vec![],
+            site_notice: None,
         };
         let j = round_trip(&state);
         let s = &j["screens"][0]["settings"];
@@ -624,6 +634,9 @@ mod tests {
         assert_eq!(j["displays"], "kms");
         assert!(!j.as_object().unwrap().contains_key("warning"));
         assert!(!j.as_object().unwrap().contains_key("slideshows"));
+        // No remembered sites (an older box, or none): neither key.
+        assert!(!j.as_object().unwrap().contains_key("sites"));
+        assert!(!j.as_object().unwrap().contains_key("siteNotice"));
     }
 
     #[test]

@@ -53,6 +53,7 @@ async fn server_info(
             Access::Paired(c) if c.credential == crate::auth::Credential::Legacy
         )
         .then_some(true),
+        site_id: app.shared.site.handle().map(|h| h.authority().site_id()),
     })
 }
 

@@ -1139,7 +1139,9 @@ impl Launcher {
     /// client-only join CODE --site HOST`, the site this Launcher is in; tried again while that
     /// Node starts, not when the service is another IDN Node's client), then done once the box
     /// reports a fingerprint in the site; within [`SystemConfig::mosaic_join_wait_secs`], else
-    /// a clear error. A box already in a site is left as it is.
+    /// a clear error. A box already in this site is left as it is; one whose active site is
+    /// another (its `GET state` says so) joins this one too, its IDN Node keeping the other
+    /// remembered.
     ///
     /// [`SystemConfig::mosaic_join_wait_secs`]: crate::config::SystemConfig::mosaic_join_wait_secs
     async fn mosaic_join(self: &Arc<Self>) -> Result<Option<String>, String> {
@@ -1151,12 +1153,49 @@ impl Launcher {
                 .ok()
                 .flatten()
         };
-        if let Some(fp) = probe().await.and_then(|b| b.fingerprint) {
-            return Ok(Some(format!("-already in the site (fingerprint {fp})")));
-        }
         let Some(site) = self.site() else {
+            if let Some(fp) = probe().await.and_then(|b| b.fingerprint) {
+                return Ok(Some(format!("-already in a site (fingerprint {fp})")));
+            }
             return Err("join this machine to the site first (the setup's second step): the display box then joins with a code from the site's server".into());
         };
+        let host = url_host(&site.server).ok_or_else(|| format!("{} has no host", site.server))?;
+        // In this site, unless the box says its active site is another (an older box says
+        // nothing: a fingerprint is taken as this site's). The machine's key is the same in
+        // every site, so the fingerprint alone doesn't tell. The site is matched by the id its
+        // server reports, else by the server's host: the box may know the server under another
+        // address (R12 B3-2).
+        let site_id = match self.channel() {
+            Some(c) => tokio::task::spawn_blocking(move || c.site_id())
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        let in_this_site = {
+            let host = host.clone();
+            move || {
+                let (host, site_id) = (host.clone(), site_id.clone());
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let sites = crate::mosaic_display::sites_at(addr)
+                            .map(|(s, _)| s)
+                            .unwrap_or_default();
+                        crate::mosaic_display::active_site_is(&sites, &host, site_id.as_deref())
+                            != Some(false)
+                    })
+                    .await
+                    .unwrap_or(true)
+                }
+            }
+        };
+        if let Some(fp) = probe().await.and_then(|b| b.fingerprint) {
+            if in_this_site().await {
+                return Ok(Some(format!("-already in the site (fingerprint {fp})")));
+            }
+            // A box in another site joins this one too; its IDN Node keeps the other remembered.
+            tracing::info!(site = %host, "display box role: the box is in another site; it joins this one too (the other stays remembered)");
+        }
         let channel = self.channel().ok_or("no site to join")?;
         let machine = self.machine_id().to_string();
         let code = tokio::task::spawn_blocking(move || channel.join_code(&machine))
@@ -1169,7 +1208,6 @@ impl Launcher {
         // The site this Launcher is in (its server's host, the site's discovery server at its
         // default port): not left to the box's own
         // address or a site search, which finds none, or several sites (R10 B1-3).
-        let host = url_host(&site.server).ok_or_else(|| format!("{} has no host", site.server))?;
         let (args, shown) = mosaic_join_args(&code.code, &host);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         // The box's service is another IDN Node's client: no join through it, however long
@@ -1207,7 +1245,9 @@ impl Launcher {
             }
         };
         loop {
-            if let Some(fp) = probe().await.and_then(|b| b.fingerprint) {
+            if let Some(fp) = probe().await.and_then(|b| b.fingerprint)
+                && in_this_site().await
+            {
                 return Ok(Some(format!(
                     "joined through {} (fingerprint {fp})",
                     site.server_name
@@ -1388,7 +1428,8 @@ mod tests {
         assert!(plan_machine(&bare, &want("operator", &[("oriel", false)], new)).is_empty());
     }
 
-    /// Changing role: what goes is stopped and removed first (the server's library backed up
+    /// Products removed and added (Add or remove products, or a first setup on a PC that has
+    /// some already): what goes is stopped and removed first (the server's library backed up
     /// before it goes), then what comes is installed; the PC keeps its place in the site.
     #[test]
     fn a_change_of_role_removes_then_installs() {

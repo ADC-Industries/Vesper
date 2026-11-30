@@ -136,6 +136,10 @@ pub struct JoinState {
     /// Why, for `error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// `POST join` only: a site the box remembers was switched back to and took the box (its
+    /// name), the code not sent ([`crate::node::Started::switched_to`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switched_to: Option<String>,
 }
 
 impl From<vesper_idn_host::SiteStatus> for JoinState {
@@ -145,6 +149,7 @@ impl From<vesper_idn_host::SiteStatus> for JoinState {
             code_left: s.code_left,
             server: s.server,
             error: s.error,
+            switched_to: None,
         }
     }
 }

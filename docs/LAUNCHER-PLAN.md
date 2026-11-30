@@ -132,8 +132,15 @@ model still takes `none` and `copy`, which are only recorded.
   removed. Each product's progress, a failure in plain words and its details, and the attempt
   are in `GET /launcher/v1/machine/run`. A failed run is tried again every minute and at once
   with retry; a cancelled one waits for the person.
-- **Changing role**: `POST /launcher/v1/machine/review` says what is kept, installed and removed
-  before anything happens; removing the server needs `confirm: true`. The steps
+- **The setup is a first-run helper** (owner, 2026-11-29): its questions ("Which Vesper server
+  will this PC use?", "Will someone run services from this PC?") give the role, and the role only
+  suggests what to install. There is no "change what this PC does": after the first run,
+  products are added and removed one by one (Products ▸ Add or remove products; the PC keeps
+  its role and its site). A PC that should run something else drops what it no longer needs
+  (Oriel uninstalled, the server stays), and a PC whose site's server moved leaves the site and
+  joins again.
+- **Adding and removing products**: `POST /launcher/v1/machine/review` says what is kept,
+  installed and removed before anything happens; removing the server needs `confirm: true`. The steps
   (`roles.rs`, `plan_machine`): services stopped, products removed (the server's library and
   settings copied first into the Launcher's `backups/`, without its caches and media, which stay
   in its data folder: apt remove doesn't purge, the Windows uninstaller keeps
@@ -148,7 +155,8 @@ model still takes `none` and `copy`, which are only recorded.
   discovery is always 5959); a display box may finish on the TV (`{onTv: true}`).
 - **Migration**: a machine set up by an earlier Launcher (`roles` `presentation` / `display`)
   shows the matching role (`both` with Oriel installed, else `server`; `display`) with
-  `roleChosen: false`; nothing is installed or removed until someone chooses.
+  `roleChosen: false`; nothing is installed or removed until someone adds or removes a product,
+  and the setup doesn't open by itself there: it just sees its products.
 - The API (routes and JSON shapes) is in `crates/vesper-launcher/src/api.rs`.
 
 ## Health

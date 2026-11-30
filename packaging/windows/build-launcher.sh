@@ -80,5 +80,10 @@ done
 [[ $missing == 0 ]] || exit 1
 
 setup="$out/vesper-launcher-${version}-setup.exe"
+rm -f -- "$setup.channel"
 makensis -V2 -DVERSION="$version" -DSTAGE="$stage" -DOUTFILE="$setup" "$here/vesper-launcher.nsi"
+# The release channel the installer's launcher.json starts on, beside it: scripts/release.sh
+# refuses to publish it in the other channel (R12 B6-1).
+python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("github", {}).get("channel", "stable"))' \
+  "$stage/launcher.json" > "$setup.channel"
 echo "$setup"

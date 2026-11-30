@@ -260,6 +260,97 @@ pub struct IdnNodeStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub admission_problem: Option<String>,
+    /// The sites the hosted Node remembers (one active; IDN keeps a machine's membership of
+    /// several sites). Empty: none, or not hosted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<IdnSite>>")]
+    pub sites: Vec<IdnSite>,
+    /// The hosted Node's latest site switch, revocation or "too many sites".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site_notice: Option<IdnSiteNotice>,
+}
+
+/// A site a machine's IDN Node remembers (IDN's remembered sites: one active, the others kept
+/// to switch back to without asking the site again).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IdnSite {
+    /// Its name as announced (else its Site Manager's host name).
+    pub name: String,
+    /// Its id (16 hex digits of its CA fingerprint); absent while the machine waits to join.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub id: Option<String>,
+    /// Its server (Discovery Server) as set.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[ts(optional, as = "Option<String>")]
+    pub server: String,
+    /// Active now.
+    #[serde(default)]
+    pub active: bool,
+    /// Found on the network at the last look.
+    #[serde(default)]
+    pub found: bool,
+    /// It approved this machine (false while waiting to join).
+    #[serde(default)]
+    pub joined: bool,
+    /// It refused this machine's certificate: only forgetting it is left.
+    #[ts(optional, as = "Option<bool>")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revoked: bool,
+    /// It locked this machine (while active, switching away is refused).
+    #[ts(optional, as = "Option<bool>")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// The machine holds the site's administrator role (else a member).
+    #[ts(optional, as = "Option<bool>")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub admin: bool,
+}
+
+/// What a machine's IDN Node did with its sites ([`IdnSiteNotice`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum IdnSiteNoticeKind {
+    /// It switched its active site.
+    #[default]
+    Switched,
+    /// A remembered site refused its certificate.
+    Revoked,
+    /// It was asked to join more sites than it remembers.
+    TooMany,
+}
+
+/// A machine's IDN Node's latest site notice: a switch (by itself, or by hand), a revocation,
+/// too many sites.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IdnSiteNotice {
+    /// What happened.
+    pub kind: IdnSiteNoticeKind,
+    /// The site switched to, or the one that revoked the machine (its name, else its id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site: Option<String>,
+    /// The site switched from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from: Option<String>,
+    /// The Node switched by itself (the active site out of reach, one other found).
+    #[ts(optional, as = "Option<bool>")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+    /// The most sites it remembers (`tooMany`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max: Option<u32>,
+    /// The Node's words.
+    #[serde(default)]
+    pub text: String,
+    /// When (Unix seconds).
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// `POST /api/v1/site/join` (admins): join another Vesper server's site as one of its

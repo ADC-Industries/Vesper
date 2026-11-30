@@ -399,6 +399,15 @@ pub struct MosaicBox {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub power: Option<MosaicPower>,
+    /// The box's IDN Node's latest site switch or revocation, as the box last said it (a box
+    /// back in this site by itself after a while in another, one another site revoked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site_notice: Option<crate::IdnSiteNotice>,
+    /// The other sites the box remembers (their names; it can be switched to them on the box).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub other_sites: Vec<String>,
 }
 
 /// A site-wide channel.

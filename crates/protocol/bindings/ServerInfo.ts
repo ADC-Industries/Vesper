@@ -39,4 +39,10 @@ pairingCode?: string,
  * `true` when this request came with a credential from before site API keys: swap it
  * once with `POST /api/v1/pair/upgrade` (no one pairs again). Absent otherwise.
  */
-upgradeCredential?: boolean, };
+upgradeCredential?: boolean, 
+/**
+ * The id of the site this server runs (16 hex digits of its CA fingerprint; what site
+ * search announces anyway), while its Site Manager runs: a client holding keys of several
+ * sites picks the one whose `site` it is. Absent: no site running here.
+ */
+siteId?: string, };

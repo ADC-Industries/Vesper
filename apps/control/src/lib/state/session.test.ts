@@ -447,6 +447,81 @@ describe("batch 7: connecting from the main view and the Codex box", () => {
     await vi.waitFor(() => expect(asked).toEqual([SHOW]));
   });
 
+  /** A synthetic site key (signature not checked by Oriel) naming site `site`. */
+  function siteKeyFor(site: string, sub = "oriel-test"): string {
+    const b64 = (v: string) => btoa(v).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return `idn1.${b64(JSON.stringify({ v: 1, site, sub }))}.${b64("x".repeat(64))}`;
+  }
+  const SITE = "00112233aabbccdd";
+  const OTHER_SITE = "ffeeddccbbaa9988";
+  /** A WebSocket that never opens (the main view needs one; nothing is listening here). */
+  class QuietSocket {
+    binaryType = "";
+    readyState = 0;
+    onopen = null;
+    onclose = null;
+    onerror = null;
+    onmessage = null;
+    send() {}
+    close() {}
+  }
+
+  it("a key saved at another server of the site is saved for this one too, so uploads find it; Forget forgets it (R12 B5-1, B5-2)", async () => {
+    const k = siteKeyFor(SITE);
+    creds.setToken("server-a", k, SITE);
+    vi.stubGlobal("WebSocket", QuietSocket);
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      const auth = new Headers(init?.headers).get("Authorization");
+      if (path === "/api/v1/server")
+        return Promise.resolve(json(200, { ...SERVER, id: "server-b", siteId: SITE, auth: auth === `Bearer ${k}` ? "paired" : "unpaired" }));
+      return Promise.resolve(json(404, { code: "notFound", message: "not here" }));
+    });
+    await session.connect(SHOW);
+    expect(session.view).toBe("main");
+    expect(creds.token("server-b")).toBe(k);
+    // The key uploads and the Codex side link send.
+    expect(session.siteKey()).toBe(k);
+    session.forgetServer();
+    expect(creds.token("server-b")).toBeNull();
+    // Nothing left to connect with silently: Forget forgot it.
+    expect(creds.siteToken(SITE)).toBeNull();
+    expect(creds.token("server-a")).toBe(k);
+  });
+
+  it("a site key refused by a server of its site is forgotten for the site; this server's other key is kept (R12 B5-2)", async () => {
+    const k = siteKeyFor(SITE);
+    const other = siteKeyFor(OTHER_SITE);
+    creds.setToken("server-a", k, SITE);
+    creds.setToken("server-b", other, OTHER_SITE);
+    const sent: (string | null)[] = [];
+    vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {
+      sent.push(new Headers(init?.headers).get("Authorization"));
+      return Promise.resolve(json(200, { ...SERVER, id: "server-b", siteId: SITE, auth: "unpaired" }));
+    });
+    await session.connect(SHOW);
+    expect(sent).toEqual([null, `Bearer ${k}`]);
+    expect(session.pairing?.server.id).toBe("server-b");
+    expect(creds.siteToken(SITE)).toBeNull();
+    expect(creds.token("server-b")).toBe(other);
+    expect(creds.siteToken(OTHER_SITE)).toBe(other);
+  });
+
+  it("a key from pairing is kept for its site only when the server is of that site (R12 B5-3)", async () => {
+    const mine = siteKeyFor(SITE);
+    creds.setToken("server-a", mine, SITE);
+    const forged = siteKeyFor(SITE, "rogue");
+    vi.stubGlobal("fetch", (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/api/v1/pair") return Promise.resolve(json(200, { token: forged, clientId: "ab" }));
+      return Promise.reject(new TypeError("fetch failed"));
+    });
+    session.pairing = { baseUrl: CODEX, server: { ...SERVER, id: "rogue", siteId: OTHER_SITE } };
+    await session.pair("123456");
+    expect(creds.token("rogue")).toBe(forged);
+    expect(creds.siteToken(SITE)).toBe(mine);
+  });
+
   it("the site key for the Codex box's side connection: the main one, else the one got there (X1-3)", () => {
     session.server = { ...SERVER, id: "show", auth: "local" };
     expect(session.siteKey("hub")).toBeNull();

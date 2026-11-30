@@ -23,34 +23,74 @@
   VL.isServerRole = (role) => role === "both" || role === "server";
 
   /**
-   * The setup's steps. `change`: the PC already has a role (Change what this PC does: a review
-   * before anything happens, no joining: the PC keeps its place in its site). A server sets up
-   * its site in the site & library step and joins it during the install; the others join after.
+   * The setup's steps. The setup is a first-run helper: its questions suggest what to install,
+   * then the PC joins its site. A server sets up its site in the site & library step and joins
+   * it during the install; the others join after. `manage`: Add or remove products (one product
+   * added or removed after the first run): the review, the install, done; no questions and no
+   * joining (the PC keeps its place in its site).
    */
-  VL.stepOrder = ({ change, role }) => {
+  VL.stepOrder = ({ manage, role }) => {
+    if (manage) return ["review", "install", "done"];
     const srv = VL.isServerRole(role);
     const v = ["role"];
     if (srv) v.push("server");
-    if (change) v.push("review");
     v.push("install");
-    if (!srv && !change) v.push("join");
+    if (!srv) v.push("join");
     v.push("done");
     return v;
   };
 
   /**
-   * Whether the setup changes what this PC does (`machine`: `GET /machine`; `ov`: the overview):
-   * a PC with a role, also one an earlier Launcher set up (`roleChosen: false`: its old roles
-   * shown as the role that matches them), outside the first run. It then gets the review, and
-   * the server it runs keeps its site.
+   * Whether the first-run setup opens by itself (`machine`: `GET /machine`; `ov`: the overview):
+   * on the first run, but never on a PC an earlier Launcher set up (`roleChosen: false` with the
+   * role that matches its old roles): it just sees its products.
    */
-  VL.isChange = (machine, ov) => !!machine?.role && !ov?.setup?.firstRun;
+  VL.setupOpensItself = (machine, ov) => !!ov?.setup?.firstRun && !!machine && !(machine.role && !machine.roleChosen);
 
   /**
-   * The role suggested without answers (the API's `machine/recommend` has the two questions):
-   * an Operator station where a site was found on the network, else Both on this PC.
+   * Whether the setup shows its Close button: after the first run, in Add or remove products,
+   * and on a PC an earlier Launcher set up (its role not chosen here), which is never made to
+   * finish a setup it opened from a button (R12 B4-2). Only a first run is seen through.
    */
-  VL.recommendWithout = (sitesFound) => (sitesFound > 0 ? "operator" : "both");
+  VL.setupClosable = (machine, ov, manage) => !ov?.setup?.firstRun || !!manage || !!(machine?.role && !machine.roleChosen);
+
+  /**
+   * Add or remove products: the ticks to send when `key` is added (`on`) or removed, from what
+   * this PC wants now (`products`: `GET /machine`'s, each with `wanted` and `default`), so the
+   * products added or removed before stay as they are.
+   */
+  VL.manageOver = (products, key, on) => {
+    const o = {};
+    for (const p of products ?? []) if (p.wanted !== p.default) o[p.key] = p.wanted;
+    o[key] = on;
+    return o;
+  };
+
+  /** The library a server's saved site has (its choice, else its mode's default). */
+  VL.siteLibrary = (site) => site?.library ?? (site?.mode === "join" ? "site" : "here");
+
+  /**
+   * The setup's first question, "Which Vesper server will this PC use?": `local` (on this PC),
+   * `remote` (on another computer) or `both` (this PC runs a server too, in the site found).
+   */
+  VL.CONNS = ["local", "remote", "both"];
+
+  /** The answer suggested: another computer where a Vesper server was found on the network, else this PC. */
+  VL.suggestedConn = (sitesFound) => (sitesFound > 0 ? "remote" : "local");
+
+  /**
+   * The role the two answers give (`operated`: someone runs services from this PC): another
+   * computer's server makes an Operator station or a Display box; a server here makes Both on
+   * this PC or a Server.
+   */
+  VL.roleFor = (conn, operated) => (conn === "remote" ? (operated ? "operator" : "display") : operated ? "both" : "server");
+
+  /** The site a server starts with: Both joins the site found; On this PC starts a new one. */
+  VL.siteModeFor = (conn) => (conn === "both" ? "join" : "new");
+
+  /** The Done screen's first words, by the first answer. */
+  VL.doneLine = (conn) =>
+    ({ local: "It uses the server on this PC.", remote: "It uses the server on another computer.", both: "It runs a server and works with the site\u2019s other servers." })[conn] ?? "";
 
   /** The library a server gets: a new site keeps it here or not; joining uses the site's, or keeps a copy. */
   VL.library = (siteMode, codexHere) =>
@@ -137,6 +177,17 @@
     if (rc?.from === "config" && rc?.channel === "beta") out.push("Beta because this Launcher was installed from a beta release.");
     if (site) out.push(`In ${site}, updates come from the site's server, which picks its releases in Oriel › Site › Updates. This choice counts when this PC looks on GitHub itself and for Add app.`);
     return out.join(" ");
+  };
+
+  /**
+   * The version Add app installs from a catalogue entry (`c`: `{stable, beta}`, the beta only
+   * when newer) in this PC's release channel (`channel`: "stable" or "beta"): `{version, beta}`,
+   * or null when the channel has none (a product with only a beta, on Stable) (R12 B4-3).
+   */
+  VL.addVersion = (c, channel) => {
+    if (channel === "beta" && c?.beta) return { version: c.beta, beta: true };
+    if (c?.stable) return { version: c.stable, beta: false };
+    return null;
   };
 
   /** "checked at 6:00 AM" for a check made at `iso` (RFC 3339), or "". */
@@ -329,6 +380,34 @@
           ? "Starts full-screen by itself when this box switches on."
           : "Starts full-screen by itself when the box's display account signs in: set this PC to sign in automatically.";
     }
+  };
+
+  /**
+   * The sites this PC's IDN Node remembers, as This PC shows them (`machine.idnSites`; read-only):
+   * the active one, the others with how they stand, and the latest switch or revocation.
+   * `null` when there are none.
+   */
+  VL.idnSites = (view) => {
+    const sites = view?.sites ?? [];
+    if (!sites.length) return null;
+    const name = (s) => (s.name || "").trim() || s.id || s.server || "A site";
+    const active = sites.find((s) => s.active);
+    const others = sites
+      .filter((s) => !s.active)
+      .map((s) => ({
+        name: name(s),
+        how: s.revoked ? "Removed this PC" : !s.joined ? "Waiting to join" : s.found ? "Found on this network" : "Not on this network now",
+        bad: !!s.revoked,
+      }));
+    const n = view.notice;
+    let notice = null;
+    if (n) {
+      const site = n.site || "another site";
+      if (n.kind === "switched") notice = { text: n.auto ? `Switched to ${site} by itself${n.from ? ` (${n.from} was out of reach)` : ""}` : `Switched to ${site}`, bad: !!n.auto };
+      else if (n.kind === "revoked") notice = { text: `${site} removed this PC`, bad: true };
+      else if (n.kind === "tooMany") notice = { text: `Too many sites remembered${n.max ? ` (at most ${n.max})` : ""}`, bad: true };
+    }
+    return { program: view.program, active: active ? name(active) : null, others, notice };
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = VL;

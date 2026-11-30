@@ -6,6 +6,10 @@ license.workspace = true
 description = "The machine's IDN Node for a Vesper program: hosted in the program's own process, or a client of a Node that already runs"
 
 [dependencies]
-idn-node = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta26" }
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta26" }
+idn-node = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta27" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta27" }
+protocol = { path = "../protocol" }
 tracing = "0.1"
+
+[dev-dependencies]
+serde_json = "1.0.154"

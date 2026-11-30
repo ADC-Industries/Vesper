@@ -355,26 +355,6 @@ pub fn from_legacy(roles: &[String], oriel_installed: bool) -> Option<&'static s
     }
 }
 
-/// The role the two questions suggest (the setup's "Not sure?"): `only` this computer runs
-/// Vesper; someone sits at it during services (`seat`: `yes`, `rack` or `tv`); `linux`: a
-/// display box can be set up here. Without answers: Operator station when a site was found on
-/// the network, else Both on this PC.
-pub fn recommend(
-    only: Option<bool>,
-    seat: Option<&str>,
-    linux: bool,
-    site_found: bool,
-) -> &'static str {
-    match (only, seat) {
-        (Some(true), Some(_)) => "both",
-        (Some(false), Some("yes")) => "operator",
-        (Some(false), Some("tv")) if linux => "display",
-        (Some(false), Some(_)) => "server",
-        _ if site_found => "operator",
-        _ => "both",
-    }
-}
-
 /// What the machine has now, for [`review`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Have {
@@ -756,17 +736,6 @@ mod tests {
         assert_eq!(from_legacy(&v(&["display"]), true), Some("display"));
         assert_eq!(from_legacy(&v(&[]), true), None);
         assert_eq!(from_legacy(&v(&["mixer"]), false), None);
-    }
-
-    #[test]
-    fn two_questions_suggest_a_role() {
-        assert_eq!(recommend(Some(true), Some("rack"), true, true), "both");
-        assert_eq!(recommend(Some(false), Some("yes"), true, true), "operator");
-        assert_eq!(recommend(Some(false), Some("tv"), true, true), "display");
-        assert_eq!(recommend(Some(false), Some("tv"), false, true), "server");
-        assert_eq!(recommend(Some(false), Some("rack"), true, false), "server");
-        assert_eq!(recommend(None, None, true, true), "operator");
-        assert_eq!(recommend(Some(true), None, true, false), "both");
     }
 
     #[test]

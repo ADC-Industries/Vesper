@@ -1127,6 +1127,7 @@ fn json_field_names_match_typescript() {
             auth: AuthStatus::Local,
             pairing_code: Some("123456".into()),
             upgrade_credential: Some(true),
+            site_id: Some("00112233aabbccdd".into()),
         },
     );
     agree(
@@ -1446,6 +1447,33 @@ fn site_wire_shapes() {
             site_state: Some("enrolled".into()),
             clock_locked: Some(true),
             admission_problem: None,
+            sites: vec![
+                IdnSite {
+                    name: "Main Campus".into(),
+                    id: Some("0011223344556677".into()),
+                    server: "192.0.2.10:5959".into(),
+                    active: true,
+                    found: true,
+                    joined: true,
+                    revoked: false,
+                    locked: false,
+                    admin: true,
+                },
+                IdnSite {
+                    name: "Chapel".into(),
+                    revoked: true,
+                    ..Default::default()
+                },
+            ],
+            site_notice: Some(IdnSiteNotice {
+                kind: IdnSiteNoticeKind::Switched,
+                site: Some("Main Campus".into()),
+                from: Some("Chapel".into()),
+                auto: true,
+                max: None,
+                text: "switched".into(),
+                at: 1_800_000_000,
+            }),
         },
     };
     agree("SiteStatus", &status);

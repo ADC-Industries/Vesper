@@ -705,7 +705,13 @@ asset with `minisign -S -s ~/.config/vesper-release/vesper-automation.key` (anot
 checks every signature against the public key, writes the manifest, puts the release together in
 `packaging/out/release/<tag>/` and publishes it with `gh release create <tag> [--prerelease]`
 (another repository with `VESPER_RELEASE_REPO`). GitHub makes the tag on the repository's default
-branch: publish the code first. An existing tag is refused.
+branch: publish the code first. An existing tag is refused. The Launcher's packages start on the
+channel they were built for (`launcher.json`'s `github.channel`, from `VESPER_RELEASE_CHANNEL`,
+which the script sets): a Launcher release checks it before signing (the `.deb`'s
+`/etc/vesper/launcher.json`; for the Windows installer, the `<installer>.channel` file
+`build-launcher.sh` writes beside it) and refuses packages built for the other channel, for
+example a beta-built `.deb` left by a beta server release, or packages built by hand without
+`VESPER_RELEASE_CHANNEL=beta` for `--beta --no-build`.
 
 **How releases reach the machines.** The church's Vesper server checks the repository every 6
 hours and brings the newest release of each product its machines run into the site's update

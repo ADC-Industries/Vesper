@@ -1030,6 +1030,17 @@ async fn the_right_code_at_a_relay_pairs_at_once() {
     let made = token::peek(&key).unwrap();
     let years = (made.exp - made.iat) as f64 / (365.25 * 86_400.0);
     assert!(years > 9.0, "a relayed key lives 10 years: {years}");
+    // The key names its site as the server says the site's id (a client holding keys of
+    // several sites picks this one for it: `token::site_of`).
+    let st = get_json_auth(a, "/api/v1/site", admin).await;
+    assert_eq!(
+        token::site_of(&key).as_deref(),
+        st["siteId"].as_str(),
+        "{st}"
+    );
+    // `GET /api/v1/server` (no key needed) says the same id, to pick a key by.
+    let info = call(a, "GET", "/api/v1/server", None, None).await.json();
+    assert_eq!(info["siteId"], st["siteId"], "{info}");
     // The Site Manager audited the approval, with the machine it came through.
     let audit = get_json_auth(a, "/api/v1/site/audit", admin).await;
     assert!(

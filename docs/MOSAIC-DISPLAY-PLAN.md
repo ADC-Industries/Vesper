@@ -11,7 +11,7 @@ Mosaic once migrated (the Launcher moves them, [below](#7-launcher-the-display-b
 **Owner's decisions (2026-11-28, later): no separate IDN Node, the Node embedded.** There is
 no separate IDN Node installer or package on any machine (the `vesper-idn-node` package and its
 `idn-node-v…` releases go). Instead the Node's core runs **inside** Vesper's own programs through
-IDN's supported hosting API (`idn_node::host`, since IDN v0.3.8-Beta25; Beta26 now): the Vesper server and
+IDN's supported hosting API (`idn_node::host`, since IDN v0.3.8-Beta25; Beta27 now): the Vesper server and
 Vesper Mosaic Display each host the machine's Node. That keeps what the Node gives (PTP site
 time, routers, shared-memory transfer between programs on one machine, one machine identity)
 without a second install ([§6a](#6a-vesper-and-the-embedded-idn-node)).
@@ -283,6 +283,29 @@ Node by the API `idn_node::host` documents since Beta26). It then appears in the
 health and removal as for any device), gets the site's encryption for receiving, and its **site
 LAN certificate** (`lan_cert`) for its HTTPS port, as the display service had.
 
+**Remembered sites (Beta27).** The Node keeps its membership of several sites, one active (a
+volunteer's box serving two churches): joining another site while in one adds it and keeps the
+active one remembered; a site it remembers is switched back to without a code
+(`vesper-mosaic-display join CODE --site HOST` with that site's host switches; when that site
+refuses the box after the switch, as one that removed it while another site was active does, the
+code is sent after all); `leave` leaves the active site only; nothing in Vesper forgets a site
+(IDN's tools do, on someone's word). A box's and a Launcher PC's Node may switch by itself to the
+one other remembered site it finds when its own is out of reach for 2 minutes (IDN's default);
+**a Node a Vesper server hosts never does** (`auto_switch: Some(false)`: its outputs mustn't
+move mid-service). A server that is only the client of a Node another program runs (one
+installed by hand) can't override that Node's own setting: it says so in its log, with how to
+turn it off (`idn-node set sites.auto_switch=false`), and shows no remembered sites or notices
+for it (IDN offers its clients no documented way to read them). The server's own site: a hosted
+Node that is still a device of the server's site but active in another site it remembers is
+switched back (as a join would move it); one this site removed is never switched into its
+revoked membership (the server says to forget that site on the Node, then joins it with a code). A
+box's `GET state` lists its remembered sites (`sites`) and its Node's latest switch, revocation
+or "too many sites" (`siteNotice`); the server carries them to Oriel's box panel ("Switched to
+… (auto)"), the box's diagnostics list them (`box.sites`, `box.site-notice`), and the Launcher's
+This PC shows them (read-only). The display box role leaves a box in this site as it is; one whose
+active site is another joins this one too. Box tokens are kept per site (`site_of`), and
+`GET /api/v1/server` says the site's id so Oriel picks the key of the server's site.
+
 **Joining, as built (Beta26).** Only the process hosting the Node can join it
 (`join_with_code`), so the running service takes the code itself: `POST join {code, site?}` on
 its loopback port (127.0.0.1 only: a request naming another host or carrying a browser's
@@ -402,7 +425,7 @@ automatic rollback on a failed health check.
 
 No machine installs the IDN Node as a separate program. The Vesper server and Vesper Mosaic
 Display host it in their own process through IDN's supported API (`idn_node::host`, IDN
-v0.3.8-Beta25, Beta26 now; IDN's guide "Embedding the Node in a product"), each giving its
+v0.3.8-Beta25, Beta27 now; IDN's guide "Embedding the Node in a product"), each giving its
 product's name (`Config::product`) so the Site Manager shows the Node as managed by Vesper or
 Vesper Mosaic Display.
 
@@ -595,6 +618,9 @@ answered by IDN v0.3.8-Beta24, Beta25 and Beta26 (2026-11-28) except ARM:
 8. ~~Joining a site from the embedded Node~~: `Handle::set_site`, `join_with_code`,
    `leave_site`, `sites_found`, `search_sites`; token checks that follow the membership
    (`Handle::token_check`) (Beta26).
+9. ~~Several sites~~: remembered sites (`Handle::sites`, `switch_site`, `forget_site`,
+   `Config::auto_switch`, notices `site_switched`, `site_revoked`, `too_many_sites`;
+   `trust::token::site_of`) (Beta27).
 
 ## 13. Owner decisions (2026-11-28)
 

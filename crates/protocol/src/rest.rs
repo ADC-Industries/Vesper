@@ -42,6 +42,12 @@ pub struct ServerInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub upgrade_credential: Option<bool>,
+    /// The id of the site this server runs (16 hex digits of its CA fingerprint; what site
+    /// search announces anyway), while its Site Manager runs: a client holding keys of several
+    /// sites picks the one whose `site` it is. Absent: no site running here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site_id: Option<String>,
 }
 
 /// How a request was authenticated.

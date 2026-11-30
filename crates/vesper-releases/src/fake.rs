@@ -33,6 +33,10 @@ struct State {
     /// Releases per page at most (GitHub's `per_page`, capped).
     page_size: Option<usize>,
     base: String,
+    /// Release-list requests wait before they are answered ([`FakeGitHub::hold_listings`]).
+    hold_listings: bool,
+    /// Release-list requests that have waited so far.
+    held: usize,
 }
 
 /// The fake GitHub.
@@ -186,6 +190,17 @@ impl FakeGitHub {
         lock(&self.state).page_size = Some(n.max(1));
     }
 
+    /// Makes release-list requests wait (`true`) until called again with `false`: a check that
+    /// is under way while the test changes something.
+    pub fn hold_listings(&self, on: bool) {
+        lock(&self.state).hold_listings = on;
+    }
+
+    /// How many release-list requests have waited ([`FakeGitHub::hold_listings`]) so far.
+    pub fn held_listings(&self) -> usize {
+        lock(&self.state).held
+    }
+
     /// The requests answered so far.
     pub fn requests(&self) -> Vec<Request> {
         lock(&self.state).requests.clone()
@@ -222,6 +237,21 @@ fn serve(c: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
                     .and_then(|r| r.strip_suffix('-'))
                     .and_then(|n| n.parse().ok());
             }
+        }
+    }
+    if path.starts_with("/repos/") && path.contains("/releases") {
+        let mut counted = false;
+        loop {
+            let mut s = lock(state);
+            if !s.hold_listings {
+                break;
+            }
+            if !counted {
+                s.held += 1;
+                counted = true;
+            }
+            drop(s);
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
     let mut cut = None;

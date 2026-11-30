@@ -245,6 +245,104 @@ fn short_fp(fp: &str) -> &str {
     fp.get(..12).unwrap_or(fp)
 }
 
+/// A remembered site's name for people (its id while it has no name).
+fn site_name(s: &protocol::IdnSite) -> String {
+    if s.name.trim().is_empty() {
+        s.id.clone().unwrap_or_else(|| s.server.clone())
+    } else {
+        s.name.clone()
+    }
+}
+
+/// `box.sites`: the sites the box's IDN Node remembers (none: no check).
+fn sites_check(sites: &[protocol::IdnSite]) -> Option<DiagCheck> {
+    if sites.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = sites
+        .iter()
+        .map(|s| {
+            let mut how = Vec::new();
+            if s.active {
+                how.push("active");
+            }
+            if !s.joined {
+                how.push("waiting to join");
+            }
+            if s.revoked {
+                how.push("revoked");
+            } else if !s.found && !s.active {
+                how.push("not found on the network");
+            }
+            if s.admin {
+                how.push("administrator");
+            }
+            if how.is_empty() {
+                site_name(s)
+            } else {
+                format!("{} ({})", site_name(s), how.join(", "))
+            }
+        })
+        .collect();
+    let text = format!("Sites remembered: {}.", list.join("; "));
+    let revoked: Vec<String> = sites.iter().filter(|s| s.revoked).map(site_name).collect();
+    Some(if !revoked.is_empty() {
+        DiagCheck::new("box.sites", DiagMark::Warn, text).hint(format!(
+            "{} refused this box: it can't be switched back to. Forget it on the box with IDN's \
+             tools (idn-node forget NAME), or join it again with a new code.",
+            revoked.join(", ")
+        ))
+    } else if !sites.iter().any(|s| s.active) {
+        DiagCheck::new("box.sites", DiagMark::Warn, text).hint(
+            "No site is active: join one with `vesper-mosaic-display join CODE --site HOST` \
+             (a site the box remembers is switched back to without a code).",
+        )
+    } else {
+        DiagCheck::new("box.sites", DiagMark::Ok, text)
+    })
+}
+
+/// `box.site-notice`: the box's IDN Node's latest site switch, revocation or "too many".
+fn site_notice_check(n: &protocol::IdnSiteNotice, now: SystemTime) -> DiagCheck {
+    use protocol::IdnSiteNoticeKind as K;
+    let when = ago(now, UNIX_EPOCH + Duration::from_secs(n.at));
+    let site = n.site.clone().unwrap_or_else(|| "another site".into());
+    match n.kind {
+        K::Switched if n.auto => DiagCheck::new(
+            "box.site-notice",
+            DiagMark::Warn,
+            format!(
+                "The IDN Node switched to {site} by itself {when}{}.",
+                n.from
+                    .as_ref()
+                    .map(|f| format!(" ({f} was out of reach)"))
+                    .unwrap_or_default()
+            ),
+        )
+        .hint("A box moved between sites follows the one it finds. If it should stay in this site, check that the site's server is on and reachable."),
+        K::Switched => DiagCheck::new(
+            "box.site-notice",
+            DiagMark::Ok,
+            format!("Switched to {site} {when}."),
+        ),
+        K::Revoked => DiagCheck::new(
+            "box.site-notice",
+            DiagMark::Warn,
+            format!("{site} revoked this box {when}."),
+        )
+        .hint("An admin of that site removed the box. Join it again with a new code if that was a mistake."),
+        K::TooMany => DiagCheck::new(
+            "box.site-notice",
+            DiagMark::Warn,
+            format!(
+                "The IDN Node remembers too many sites (at most {}) {when}.",
+                n.max.map(|m| m.to_string()).unwrap_or_else(|| "its limit".into())
+            ),
+        )
+        .hint("Forget a site the box no longer serves (idn-node forget NAME), then join again."),
+    }
+}
+
 /// The "Display box" section.
 pub fn box_section(f: &BoxFacts) -> DiagSection {
     let now = f.now.unwrap_or_else(SystemTime::now);
@@ -292,6 +390,14 @@ pub fn box_section(f: &BoxFacts) -> DiagSection {
             format!("Site LAN certificate valid for {} more days.", (until - now_s) / 86_400),
         ),
     });
+
+    // The sites the box's IDN Node remembers, and what it last did with them.
+    if let Some(c) = sites_check(&f.state.sites) {
+        checks.push(c);
+    }
+    if let Some(n) = &f.state.site_notice {
+        checks.push(site_notice_check(n, now));
+    }
 
     // The site's server.
     let c = &f.contact;
@@ -821,6 +927,64 @@ mod tests {
         assert_eq!(
             c.text,
             "Fallback slideshows on the box: screen 2 (3 stills, 3.0 MB, put 10 min ago, playing now)."
+        );
+    }
+
+    #[test]
+    fn remembered_sites_and_the_latest_switch_are_shown() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let mut f = BoxFacts {
+            now: Some(now),
+            ..Default::default()
+        };
+        let find = |f: &BoxFacts, id: &str| box_section(f).checks.into_iter().find(|c| c.id == id);
+        assert!(find(&f, "box.sites").is_none(), "none remembered: no check");
+        let site = |name: &str, active, found, revoked| protocol::IdnSite {
+            name: name.into(),
+            active,
+            found,
+            revoked,
+            joined: true,
+            ..Default::default()
+        };
+        f.state.sites = vec![
+            site("Main Campus", true, true, false),
+            site("Chapel", false, false, false),
+        ];
+        let c = find(&f, "box.sites").unwrap();
+        assert_eq!(c.mark, DiagMark::Ok);
+        assert_eq!(
+            c.text,
+            "Sites remembered: Main Campus (active); Chapel (not found on the network)."
+        );
+        f.state.sites.push(site("Old Hall", false, true, true));
+        let c = find(&f, "box.sites").unwrap();
+        assert_eq!(c.mark, DiagMark::Warn);
+        assert!(c.hint.unwrap().starts_with("Old Hall refused"));
+
+        f.state.site_notice = Some(protocol::IdnSiteNotice {
+            kind: protocol::IdnSiteNoticeKind::Switched,
+            site: Some("Main Campus".into()),
+            from: Some("Chapel".into()),
+            auto: true,
+            at: 1_800_000_000 - 300,
+            ..Default::default()
+        });
+        let c = find(&f, "box.site-notice").unwrap();
+        assert_eq!(c.mark, DiagMark::Warn);
+        assert_eq!(
+            c.text,
+            "The IDN Node switched to Main Campus by itself 5 min ago (Chapel was out of reach)."
+        );
+        f.state.site_notice = Some(protocol::IdnSiteNotice {
+            kind: protocol::IdnSiteNoticeKind::Revoked,
+            site: Some("Old Hall".into()),
+            at: 1_800_000_000 - 30,
+            ..Default::default()
+        });
+        assert_eq!(
+            find(&f, "box.site-notice").unwrap().text,
+            "Old Hall revoked this box 30 s ago."
         );
     }
 }

@@ -114,6 +114,18 @@ impl Channel {
         Ok(serde_json::from_slice(&b)?)
     }
 
+    /// The id of the site the server runs (`GET /api/v1/server`'s `siteId`); `None` when it
+    /// runs none, is of an earlier release or doesn't answer.
+    pub fn site_id(&self) -> Option<String> {
+        let b = self.call("GET", "/server", None).ok()?;
+        let v: serde_json::Value = serde_json::from_slice(&b).ok()?;
+        v.get("siteId")?
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
     /// The channel's packages.
     pub fn packages(&self) -> anyhow::Result<Vec<UpdatePackage>> {
         Ok(serde_json::from_slice(&self.call(

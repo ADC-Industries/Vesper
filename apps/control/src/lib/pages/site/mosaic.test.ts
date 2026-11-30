@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { MosaicBox, MosaicChannel, MosaicScreen, MosaicState, MosaicWall } from "$protocol";
 import {
   boxProduct,
+  boxSiteText,
   dbLabel,
   hasSound,
   newSound,
@@ -342,6 +343,20 @@ describe("Vesper Mosaic Display boxes (D3)", () => {
   const hd = { width: 1920, height: 1080, refreshMhz: 60000 };
   const pal = { width: 1920, height: 1080, refreshMhz: 50000 };
   const ntsc = { width: 1920, height: 1080, refreshMhz: 59940 };
+
+  it("says what the box's IDN Node did with its sites (B27)", () => {
+    expect(boxSiteText(box("Foyer"))).toBeNull();
+    const back = { kind: "switched" as const, site: "Example Church", from: "Example Chapel", auto: true, text: "", at: 1 };
+    expect(boxSiteText(box("Foyer", { siteNotice: back, otherSites: ["Example Chapel"] }))).toBe(
+      "Switched to Example Church (auto): Example Chapel was out of reach. Also remembers Example Chapel.",
+    );
+    expect(boxSiteText(box("Foyer", { siteNotice: { ...back, auto: false } }))).toBe("Switched to Example Church.");
+    expect(boxSiteText(box("Foyer", { siteNotice: { kind: "revoked", site: "Old Hall", text: "", at: 1 } }))).toBe("Old Hall revoked this box.");
+    expect(boxSiteText(box("Foyer", { siteNotice: { kind: "tooMany", max: 8, text: "", at: 1 } }))).toBe(
+      "It remembers too many sites (at most 8): forget one on the box.",
+    );
+    expect(boxSiteText(box("Foyer", { otherSites: ["A", "B"] }))).toBe("Also remembers A, B.");
+  });
 
   it("names the program a box runs", () => {
     expect(boxProduct(box("Foyer", { version: "0.1.0" }))).toBe("Vesper Mosaic Display 0.1.0");

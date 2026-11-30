@@ -310,12 +310,8 @@ async fn run() -> anyhow::Result<()> {
     // The machine's IDN Node: hosted here, or a client of one already running (blocking: a
     // hosted Node is up when it returns).
     let idn_node = {
-        let opts = vesper_idn_host::Options {
-            data_dir: data_dir.clone(),
-            hosting: a.idn_node,
-            // The Site Manager shows a Node hosted here as managed by Vesper.
-            product: Some(vesper_server::mosaic::node::APP_NAME.into()),
-        };
+        // Managed by Vesper in the Site Manager; never switching sites by itself.
+        let opts = vesper_server::mosaic::node::host_options(data_dir.clone(), a.idn_node);
         std::sync::Arc::new(
             tokio::task::spawn_blocking(move || vesper_idn_host::MachineNode::open(opts)).await?,
         )

@@ -35,9 +35,11 @@ import {
   RestClient,
   awaitPairing,
   isPending,
+  keyForSite,
   normaliseBaseUrl,
   pairingEndedText,
   settleCredential,
+  siteOf,
   type WaitControl,
 } from "../server";
 import { isTauri } from "../tauri";
@@ -207,13 +209,23 @@ class Session {
           `This server speaks protocol version ${first.protocolVersion}; this app needs version ${PROTOCOL_VERSION}. Update the app or the server.`,
         );
       }
-      const saved = creds.token(first.id) ?? (site?.token && first.id === site.serverId ? site.token : null);
+      // The key for this server's site (`siteOf`): its own, else one saved at another server of
+      // its site, else the Codex box's key the caller passed.
+      const saved = keyForSite(first.siteId, [
+        creds.token(first.id),
+        first.siteId ? creds.siteToken(first.siteId) : null,
+        site?.token && (first.id === site.serverId || (first.siteId && siteOf(site.token) === first.siteId)) ? site.token : null,
+      ]);
       const shown = saved ? await new RestClient({ baseUrl, token: () => saved }).serverInfo() : first;
       if (shown.auth === "unpaired") {
-        if (saved) creds.setToken(shown.id, null);
+        // Forget the key that was refused (maybe one saved at another server of the site).
+        if (saved) creds.forgetKey(shown.id, saved);
         this.pairing = { baseUrl, server: shown };
         return;
       }
+      // A key saved at another server of the site (or the Codex box's) works here: save it for
+      // this server too, so siteKey() finds it for uploads, and Forget forgets it.
+      if (saved && shown.auth === "paired" && creds.token(shown.id) !== saved) creds.setToken(shown.id, saved, shown.siteId);
       // Paired before site keys: swap the old credential for this client's site key, once.
       const { info, token } = await settleCredential(baseUrl, shown, saved, creds, { browser: !isTauri() });
       this.begin(baseUrl, info, info.auth === "local" ? null : token);
@@ -326,7 +338,7 @@ class Session {
       if (isPending(res)) return;
       // The key is made: keep it even if the operator went back meanwhile (the next connect
       // to this server uses it), but go on to the server only if they are still here.
-      creds.setToken(p.server.id, res.token);
+      creds.setToken(p.server.id, res.token, p.server.siteId);
       if (ctl.cancelled) return;
       if (p.returnTo) {
         // Paired for the key only: back to the box Oriel came from.
@@ -389,6 +401,8 @@ class Session {
 
   /** Forget this server's token and go back to the connect screen. */
   forgetServer() {
+    // (The key this connection used is saved for this server at connect, even one saved at
+    // another server of the site: forgetting it here forgets it for the site too.)
     if (this.server) creds.setToken(this.server.id, null);
     creds.setLastServer(null);
     this.disconnect();

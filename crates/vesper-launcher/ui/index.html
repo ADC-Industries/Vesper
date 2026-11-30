@@ -96,18 +96,18 @@ label.lab { display: flex; flex-direction: column; gap: 6px; font-weight: 600; }
 .wz-main { padding: 18px 22px; }
 .wz-foot { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 20px; background: var(--panel); border-top: 1px solid var(--line); }
 .wz-foot .note { flex: 1; min-width: 0; font-size: 12px; color: var(--label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.roles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.role { display: flex; gap: 12px; align-items: center; padding: 12px; border-radius: 10px; border: 2px solid var(--line); background: var(--panel); cursor: pointer; text-align: left; min-height: 96px; }
+.roles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.role { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 10px; border: 2px solid var(--line); background: var(--panel); cursor: pointer; text-align: left; }
 .role[aria-checked="true"] { border-color: var(--accent); background: var(--sel); }
-.role svg { flex: none; }
-.role .n { font-size: 15px; font-weight: 800; }
-.role .d { font-size: 12.5px; color: var(--label); line-height: 1.4; }
-.role .note { font-size: 11.5px; color: var(--meta); }
-.role .note.unavail { color: var(--warn); }
+.role svg { flex: none; width: 100%; height: 58px; }
+.role .n { font-size: 14.5px; font-weight: 800; }
+.role .d { font-size: 12px; color: var(--label); line-height: 1.4; }
+.suggest { padding: 10px 12px; gap: 4px; display: flex; flex-direction: column; border-color: var(--info-line); background: var(--info-bg); }
+.suggest .note { font-size: 12px; color: var(--label); line-height: 1.4; }
+.suggest .note.unavail { color: var(--warn); }
 .later { padding: 3px 10px; border-radius: 12px; border: 1px dashed var(--line-2); color: var(--meta); }
-.qs { padding: 12px; gap: 8px; display: flex; flex-direction: column; border-color: var(--info-line); background: var(--info-bg); }
 .q { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.q .qt { flex: 1 1 240px; font-weight: 600; }
+.q .qt { flex: 1 1 260px; font-weight: 600; }
 .q .btn[aria-checked="true"] { background: var(--sel-2); border-color: var(--accent); }
 .item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; }
 .item label, .item .top { display: flex; align-items: center; gap: 10px; }
@@ -201,8 +201,8 @@ select.field { width: auto; padding: 6px 10px; font-size: 13px; }
 /* The tray window's smallest size (380×480) and narrow windows: one column. */
 @media (max-width: 600px) {
   .roles, .grid2, .grid3 { grid-template-columns: 1fr; }
-  .role { min-height: 0; }
-  .role svg { width: 60px; height: 42px; }
+  .role { flex-direction: row; align-items: center; gap: 10px; }
+  .role svg { width: 74px; height: 36px; }
   .wz-main, .body { padding: 12px; }
   .wz-head, .wz-foot { padding: 10px 12px; }
   .wz-foot .note { display: none; }
@@ -234,13 +234,12 @@ const api = async (method, path, body, headers) => {
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const STAR = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#A99BFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8l-6.2 4.5 2.4-7.4L2 9.4h7.6z"/></svg>`;
 const TICK = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>`;
-// The roles' drawings (the design's).
-const ART = {
-  both: ["M8 12h46v30H8zM24 50h14M31 42v8M60 20h24v16H60zM54 28h6", "M14 18h22v6H14zM14 28h34M14 34h26"],
-  operator: ["M6 14h44v28H6zM20 50h16M28 42v8M66 18h18v30H66zM70 24h10M70 30h10", "M50 28h16M60 24l6 4-6 4"],
-  server: ["M10 14h28v36H10zM16 22h16M16 30h16M56 12h28v16H56zM56 36h28v16H56z", "M38 26h18M38 40h18"],
-  display: ["M14 8h64v38H14zM38 56h16M46 46v10", "M60 30h12v10H60z"],
-};
+// The first question's answers: [id, name, words, drawing, highlight] (the design's).
+const CONNS = [
+  ["local", "On this PC", "This PC runs its own server. For a church using one computer, or the first server in a new site.", "M30 6h60v36H30zM52 52h16M60 42v10", "M40 14h18v8H40zM40 26h40"],
+  ["remote", "On another computer", "The server is somewhere else on the network. This PC connects to it.", "M6 10h44v30H6zM20 50h16M28 40v10M80 8h32v20H80zM80 32h32v20H80z", "M50 25h30M73 20l7 5-7 5"],
+  ["both", "Both", "This PC runs a server too, and works with the site’s other servers.", "M6 10h44v30H6zM20 50h16M28 40v10M80 8h32v20H80zM80 32h32v20H80z", "M14 18h16v7H14zM50 25h30M73 20l7 5-7 5"],
+];
 
 let ov = null;              // GET /overview
 let machine = null;         // GET /machine
@@ -261,8 +260,8 @@ let checking = null;        // "Check for updates" in This PC: { busy } | { text
 const cardUi = {};          // product → { asking, busy }
 let wz = null;              // the setup's state (newSetup())
 
-function newSetup(change, step) {
-  return { change, step: step ?? "role", role: "", helpOpen: false, q1: "", q2: "", recName: "", recRole: "",
+function newSetup(manage, step) {
+  return { manage, step: step ?? (manage ? "review" : "role"), role: "", conn: "", op: "",
     siteMode: "", siteName: "", siteServer: "", typeOpen: false, typed: "", siteCode: "", over: {},
     source: "", otherOpen: false, files: [], uploading: false, review: null, reviewError: "", reviewKey: "",
     warnOk: false, detailsOpen: false, way: "ask", code: "", error: "", busy: false, joinedBy: "", pcName: null,
@@ -282,14 +281,15 @@ async function refresh() {
   try {
     ov = await api("GET", "/overview");
     if (view === "setup" || manageOpen || !machine || tab === "pc") machine = await api("GET", "/machine");
-    if (ov.setup.firstRun && view === "main" && !dismissed) openSetup();
+    if (VL.setupOpensItself(machine, ov) && view === "main" && !dismissed) openSetup();
   } catch { ov = null; }
   render();
 }
 
-function openSetup(step) {
-  const change = VL.isChange(machine, ov);
-  wz = newSetup(change, step);
+// The first-run setup, or (`manage`) Add or remove products: its review, install and done.
+function openSetup(step, manage = false) {
+  wz = newSetup(manage, step);
+  if (machine?.role) wz.role = manage || step ? machine.role : "";
   view = "setup";
   if (sites === null) lookForSites();
   api("GET", "/machine").then((m) => { machine = m; render(); }).catch(() => {});
@@ -297,24 +297,34 @@ function openSetup(step) {
 }
 
 // ---------- the setup's choices, from what was picked and what the API offers ----------
+// The two answers of the first step: those picked, else the suggested server with someone
+// running services here.
+function answers() {
+  return { conn: wz.conn || VL.suggestedConn(foundSites().length), operated: wz.op ? wz.op === "yes" : true };
+}
+// The role: set directly (Add or remove products and a setup reopened keep the PC's), else
+// from the answers.
 function roleNow() {
   if (wz.role) return wz.role;
-  if (wz.change && machine?.role) return machine.role;
-  const r = wz.recRole || VL.recommendWithout(foundSites().length);
-  return machine?.roles?.find((x) => x.id === r)?.available === false ? "server" : r;
+  const a = answers();
+  return VL.roleFor(a.conn, a.operated);
 }
+const roleOffHere = (id) => machine?.roles?.find((r) => r.id === id)?.available === false;
 function roleName(id) { return machine?.roles?.find((r) => r.id === id)?.name ?? id ?? ""; }
-// The site name a change keeps: the one chosen here, else (a server an earlier Launcher set up)
-// the site the server on this PC is in.
+// The site name Add or remove products keeps: the one chosen here, else (a server an earlier
+// Launcher set up) the site the server on this PC is in.
 const serverHere = () => !!machine?.products?.some((p) => p.key === "server" && p.installed);
 function keptSiteName() {
-  if (!wz.change) return "";
+  if (!wz.manage) return "";
   return machine?.site?.name || (serverHere() ? VL.siteName(ov) : "") || "";
 }
-function siteMode() { return wz.siteMode || (wz.change && machine?.site?.mode) || (foundSites().length ? "join" : "new"); }
+// A server's site: chosen in the site & library step, else what the first answer gives (Both
+// joins the site found); Add or remove products keeps the site this PC has.
+function siteMode() { return wz.siteMode || (wz.manage ? machine?.site?.mode ?? "new" : VL.siteModeFor(answers().conn)); }
 // The library follows the site: a new site keeps it here, a server joining one uses the site's
-// (the owner left the other choices out until the server can do them).
-function library() { return siteMode() === "join" ? "site" : "here"; }
+// (the owner left the other choices out until the server can do them); Add or remove products
+// keeps the one this PC has.
+function library() { return wz.manage ? VL.siteLibrary(machine?.site) : siteMode() === "join" ? "site" : "here"; }
 function joinTarget() {
   const f = foundSites();
   if (wz.typeOpen || !f.length) return wz.typed.trim() ? { host: wz.typed.trim(), url: wz.typed.trim(), name: wz.typed.trim() } : null;
@@ -325,11 +335,12 @@ function ticks() { return VL.ticked(machine?.roles, roleNow(), library(), wz.ove
 function choice() {
   const role = roleNow();
   const { ticked, defaults } = ticks();
-  const site = {};
+  // Add or remove products keeps the site as it is (also a display box finishing on the TV).
+  const site = wz.manage ? { ...(machine?.site ?? {}) } : {};
   if (VL.isServerRole(role)) {
     site.mode = siteMode();
     if (site.mode === "new") site.name = wz.siteName.trim() || keptSiteName() || undefined;
-    else site.server = joinTarget()?.host ?? (wz.change ? machine?.site?.server : undefined);
+    else site.server = (wz.manage ? machine?.site?.server : undefined) ?? joinTarget()?.host;
     site.library = VL.library(site.mode, ticked.codex);
   }
   const body = { role, products: VL.overrides(ticked, defaults), site };
@@ -379,7 +390,7 @@ async function loadReview() {
 // ---------- the setup's screens ----------
 function setupView() {
   const role = roleNow();
-  const order = VL.stepOrder({ change: wz.change, role });
+  const order = VL.stepOrder({ manage: wz.manage, role });
   if (!order.includes(wz.step)) wz.step = order[Math.min(order.length - 1, 1)];
   const idx = order.indexOf(wz.step);
   const f = { label: "Next", off: false, note: "", back: idx > 0 && wz.step !== "done", backLabel: "Back", act: "next" };
@@ -391,9 +402,9 @@ function setupView() {
   else if (wz.step === "join") body = joinStep(f);
   else body = doneStep(f);
   const steps = order.map((id, i) => `<li ${i === idx ? 'aria-current="step"' : ""} class="${i < idx ? "past" : ""}"><span class="num" aria-hidden="true">${i < idx ? "✓" : i + 1}</span>${esc(VL.STEP_NAMES[id])}${i < idx ? '<span class="sr"> (done)</span>' : ""}${i < order.length - 1 ? '<span class="gap" aria-hidden="true"></span>' : ""}</li>`).join("");
-  const closeBtn = !ov?.setup.firstRun || wz.change ? `<button type="button" class="link" data-act="setup-close">Close</button>` : "";
+  const closeBtn = VL.setupClosable(machine, ov, wz.manage) ? `<button type="button" class="link" data-act="setup-close">Close</button>` : "";
   return `<div class="frame setup">
-    <header class="wz-head">${STAR}<span class="ttl">${wz.change ? "Change what this PC does" : "Set up Vesper on this PC"}</span><span class="grow"></span>
+    <header class="wz-head">${STAR}<span class="ttl">${wz.manage ? "Add or remove products" : "Set up Vesper on this PC"}</span><span class="grow"></span>
       <ol class="steps" aria-label="Steps">${steps}</ol>${closeBtn}</header>
     <main class="scroll wz-main" id="main">${body}</main>
     <footer class="wz-foot"><span class="note">${esc(f.note)}</span>
@@ -403,48 +414,44 @@ function setupView() {
 
 function roleStep(f) {
   const role = roleNow();
-  const rec = wz.change ? "" : wz.recRole || VL.recommendWithout(foundSites().length);
-  f.off = !role || machine?.roles?.find((r) => r.id === role)?.available === false;
-  f.note = "This sets what gets installed to start with. You can add or remove products later from the Launcher.";
-  const qs = [["q1", "Is this the only computer that will run Vesper?", [["yes", "Yes, just this one"], ["no", "No, there are others"]]],
-    ["q2", "Will someone sit at this PC during services?", [["yes", "Yes"], ["rack", "No, it's in a rack or closet"], ["tv", "No, it's behind a TV"]]]];
-  const displayOff = machine?.roles?.find((r) => r.id === "display")?.available === false;
-  const answer = wz.q1 && wz.q2 ? (wz.recName ? `That sounds like “${esc(wz.recName)}”. It's selected below.${wz.q2 === "tv" && displayOff ? " (A display box needs Linux for now, so this PC would be a server.)" : ""}` : "…") : "Answer both and we'll pick for you.";
-  const help = wz.helpOpen ? `<div class="card qs">${qs.map(([k, q, opts]) => `<div class="q"><span class="qt" id="${k}-l">${esc(q)}</span>
-      <div role="radiogroup" aria-labelledby="${k}-l" class="row" style="gap:4px">${opts.map(([v, n]) => `<button type="button" role="radio" class="btn sm" aria-checked="${wz[k] === v}" data-act="q" data-q="${k}" data-v="${v}">${esc(n)}</button>`).join("")}</div></div>`).join("")}
-      <span role="status" style="font-size:12.5px;color:var(--link)">${answer}</span></div>` : "";
-  const roles = (machine?.roles ?? []).map((r) => {
-    const on = role === r.id && r.available;
-    const [art, hi] = ART[r.id] ?? ["", ""];
-    return `<button type="button" role="radio" class="role" aria-checked="${on}" data-act="role" data-role="${esc(r.id)}" ${r.available ? "" : 'aria-disabled="true" disabled'}>
-      <svg width="92" height="64" viewBox="0 0 92 64" fill="none" stroke="${r.available ? "#C5C8D1" : "#5A5E68"}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${art}"/><path d="${hi}" stroke="#A99BFF"/></svg>
-      <span class="col grow" style="gap:3px"><span class="row" style="gap:8px"><span class="n">${esc(r.name)}</span>${rec === r.id && r.available ? '<span class="tag rec">Recommended for this PC</span>' : ""}${wz.change && machine?.role === r.id ? '<span class="tag">This PC now</span>' : ""}</span>
-      <span class="d">${esc(r.description)}</span><span class="note ${r.available ? "" : "unavail"}">${esc(r.note)}</span></span></button>`;
-  }).join("");
-  return `<div class="row" style="align-items:flex-end;gap:12px"><div class="col" style="gap:3px;flex:1 1 260px"><h1 class="h" id="role-h">What is this PC for?</h1><p class="p">Pick the one that fits. It decides what we install to start with.</p></div>
-      <button type="button" class="link" data-act="help" aria-expanded="${wz.helpOpen}">${wz.helpOpen ? "Hide the questions" : "Not sure? Answer two questions"}</button></div>
-    ${help}
-    ${machine ? `<div role="radiogroup" aria-labelledby="role-h" class="roles">${roles}</div>` : `<div class="empty">Reading this PC…</div>`}
+  const { conn, operated } = answers();
+  const found = foundSites();
+  const rec = VL.suggestedConn(found.length);
+  const off = roleOffHere(role);
+  f.off = !machine || off;
+  f.note = sites === "looking" ? "Looking on this network…" : found.length ? `Found ${found[0].name} on this network` : "No Vesper server found on this network yet";
+  const conns = CONNS.map(([id, name, desc, art, hi]) => `<button type="button" role="radio" class="role" aria-checked="${conn === id}" data-act="conn" data-v="${id}">
+      <svg viewBox="0 0 120 58" fill="none" stroke="#C5C8D1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${art}"/><path d="${hi}" stroke="#A99BFF"/></svg>
+      <span class="col" style="gap:6px;min-width:0"><span class="row" style="gap:6px"><span class="n">${esc(name)}</span>${rec === id ? '<span class="tag rec">Suggested</span>' : ""}</span>
+      <span class="d">${esc(desc)}</span></span></button>`).join("");
+  const ops = [["yes", "Yes"], ["no", conn === "remote" ? "No, it’s behind a TV" : "No, it sits in a rack or closet"]];
+  const { ticked } = ticks();
+  const names = Object.entries(ticked).filter(([, on]) => on).map(([k]) => machine?.products?.find((p) => p.key === k)?.name ?? k);
+  const note = off ? "A display box can’t be set up on this kind of PC yet, so there is nothing to suggest. Choose another answer above." : "Every product is optional. You can tick or untick them on the install step, and add or remove them later from the Launcher.";
+  return `<div class="col" style="gap:3px"><h1 class="h" id="conn-h">Which Vesper server will this PC use?</h1><p class="p">The server is what sends slides, lyrics and media to your screens. We’ll suggest what to install from your answers.</p></div>
+    <div role="radiogroup" aria-labelledby="conn-h" class="roles">${conns}</div>
+    <div class="q"><span class="qt" id="op-l">Will someone run services from this PC?</span>
+      <div role="radiogroup" aria-labelledby="op-l" class="row" style="gap:4px">${ops.map(([v, n]) => `<button type="button" role="radio" class="btn sm" aria-checked="${operated === (v === "yes")}" data-act="op" data-v="${v}">${esc(n)}</button>`).join("")}</div></div>
+    ${machine ? `<div class="card suggest" role="status"><span class="cap">We’ll suggest installing</span><span style="font-weight:700">${esc(!off && names.length ? names.join(" · ") : "Nothing yet")}</span>
+      <span class="note ${off ? "unavail" : ""}">${esc(note)}</span></div>` : `<div class="empty">Reading this PC…</div>`}
     <div class="row" style="font-size:12px;color:var(--meta)"><span>Coming later:</span>${(machine?.laterRoles ?? []).map((l) => `<span class="later">${esc(l.name)} · Later</span>`).join("")}</div>`;
 }
 
 function serverStep(f) {
   const mode = siteMode(), found = foundSites();
   const target = joinTarget();
-  f.off = (mode === "new" ? !wz.siteName.trim() && !keptSiteName() : !target) || (!wz.change && wz.pcName !== null && !!VL.pcNameProblem(wz.pcName));
-  f.note = f.off ? (mode === "new" ? "Give the site a name" : "Choose the site, or type its server's name") : "Next: " + (wz.change ? "review" : "install") + (mode === "join" ? ", then this PC joins the site" : "");
-  // A change on a PC whose server already runs its site keeps that site.
-  const keeps = wz.change && serverHere() ? keptSiteName() : "";
-  const modes = [["new", keeps ? "Keep its site" : "Start a new site", keeps ? `The server on this PC keeps running ${keeps}.` : found.length ? "For a separate site. Most churches only need one." : "This is the first Vesper PC here, so it starts the site. Others join it later.", !found.length],
+  f.off = (mode === "new" ? !wz.siteName.trim() : !target) || (wz.pcName !== null && !!VL.pcNameProblem(wz.pcName));
+  f.note = f.off ? (mode === "new" ? "Give the site a name" : "Choose the site, or type its server's name") : "Next: install" + (mode === "join" ? ", then this PC joins the site" : "");
+  const modes = [["new", "Start a new site", found.length ? "For a separate site. Most churches only need one." : "This is the first Vesper PC here, so it starts the site. Others join it later.", !found.length],
     ["join", found.length === 1 ? "Join " + found[0].name : "Join an existing site", found.length ? "We found it on this network. This PC becomes another server in it." : "None found on this network yet. You can type its server's name.", found.length > 0]];
   const radio = (list, cur, act) => list.map(([id, n, d, rec]) => `<button type="button" role="radio" class="choice" aria-checked="${cur === id}" data-act="${act}" data-v="${id}"><span class="n">${esc(n)}${rec ? '<span class="tag rec">Recommended</span>' : ""}</span><span class="d">${esc(d)}</span></button>`).join("");
   let site = "";
   if (mode === "new") {
-    site = `<div class="grid2" style="align-items:start"><label class="lab">Site name<input class="field" id="siteName" type="text" value="${esc(wz.siteName || keptSiteName())}" placeholder="Your church's name" autocomplete="off"></label>${wz.change ? "" : pcNameField("Booth Server")}</div>`;
+    site = `<div class="grid2" style="align-items:start"><label class="lab">Site name<input class="field" id="siteName" type="text" value="${esc(wz.siteName)}" placeholder="Your church's name" autocomplete="off"></label>${pcNameField("Booth Server")}</div>`;
   } else {
     site = (found.length > 1 && !wz.typeOpen ? `<div role="radiogroup" aria-label="Sites found" class="col">${found.map((s, i) => siteButton(s, i)).join("")}</div>` : "") +
       typeToggle() +
-      (wz.change ? "" : pcNameField("Booth Server")) +
+      pcNameField("Booth Server") +
       `<label class="lab">Pairing code from Oriel › Site <span class="hint">Optional. Without one, someone approves this server in Oriel.</span><input class="field code" id="siteCode" type="text" inputmode="numeric" value="${esc(wz.siteCode)}" placeholder="000 000" autocomplete="off"></label>`;
   }
   return `<div class="col" style="gap:3px"><h1 class="h">Set up the site and its library</h1><p class="p">This PC will run the server, so two more questions.</p></div>
@@ -483,7 +490,7 @@ function itemsList(choosing) {
     const off = !p.available || needsServer;
     const size = rows.find((r) => r.key === p.key)?.sizeBytes;
     const status = p.installed ? "Installed" : size ? VL.mb(size) : "";
-    const tag = !p.available ? "Linux only for now" : needsServer ? "Needs the Vesper server" : def ? "Usual for this role" : "";
+    const tag = !p.available ? "Not on this kind of PC yet" : needsServer ? "Needs the Vesper server" : def ? "Suggested" : "";
     const what = p.what;
     return `<div class="card item ${off ? "off" : on ? "" : "unticked"}" data-key="${esc(p.key)}">
       <label>${choosing ? `<input type="checkbox" data-act="tick" data-key="${esc(p.key)}" ${on ? "checked" : ""} ${off ? "disabled" : ""}>` : ""}
@@ -495,19 +502,18 @@ function itemsList(choosing) {
 function reviewStep(f) {
   loadReview();
   const r = wz.review;
-  const name = roleName(roleNow());
-  f.label = "Change this PC to " + name;
+  f.label = "Make these changes";
   f.act = "apply";
   f.off = !r || r.nothing || (r.needsConfirm && !wz.warnOk) || wz.busy;
   f.note = r?.nothing ? "Nothing changes" : "Takes a few minutes";
   const row = (tag, cls, x) => `<div class="card review-row"><span class="tg"><span class="tag" style="${cls}">${tag}</span></span><span class="col grow" style="gap:1px"><span style="font-weight:700">${esc(x.name)}</span><span style="font-size:12px;color:var(--label);line-height:1.45">${esc(x.detail)}</span></span></div>`;
   const rows = r ? [...r.kept.map((x) => row("Kept", "", x)), ...r.installed.map((x) => row("Installed", "background:var(--ok-bg);color:var(--ok-soft)", x)), ...r.removed.map((x) => row("Removed", "background:var(--bad-bg);color:var(--bad-text)", x))].join("") : "";
-  return `<div class="col" style="gap:3px"><h1 class="h">Change this PC to ${esc(name)}?</h1><p class="p">Nothing happens until you press the button below.${r?.downloadBytes ? " " + esc(VL.mb(r.downloadBytes)) + " to download." : ""}</p></div>
+  return `<div class="col" style="gap:3px"><h1 class="h">Make these changes to this PC?</h1><p class="p">Nothing happens until you press the button below.${r?.downloadBytes ? " " + esc(VL.mb(r.downloadBytes)) + " to download." : ""}</p></div>
     ${wz.reviewError ? `<div role="alert" class="alert bad"><span class="b">${esc(wz.reviewError)}</span></div>` : ""}
     ${r ? `<div class="col">${rows}</div>` : wz.reviewError ? "" : `<div class="empty">Working out what changes…</div>`}
     ${removeWarning(r)}
-    <details class="card" style="padding:10px 12px" ${Object.keys(wz.over).length ? "open" : ""}><summary class="link" style="font-weight:600">Change what gets installed</summary>
-      <p class="p" style="margin:8px 0">These are the usual products for “${esc(name)}”. Tick or untick to change them.</p><div class="col">${itemsList(true)}</div></details>
+    <details class="card" style="padding:10px 12px" ${Object.keys(wz.over).length ? "open" : ""}><summary class="link" style="font-weight:600">Tick or untick products</summary>
+      <p class="p" style="margin:8px 0">Tick what you want on this PC and untick what you don't. The list above follows.</p><div class="col">${itemsList(true)}</div></details>
     ${wz.error ? `<div role="alert" class="alert bad"><span class="b">${esc(wz.error)}</span></div>` : ""}`;
 }
 
@@ -525,9 +531,8 @@ function installStep(f) {
   let phase = VL.runPhase(run);
   // Just asked: until the run says it started, it is starting.
   if (wz.putAt && run?.at === wz.prevAt && phase !== "run" && Date.now() - wz.putAt < 15000) phase = "run";
-  if (!wz.putAt && !wz.change) phase = "ready";
+  if (!wz.putAt && !wz.manage) phase = "ready";
   const linux = VL.osName(machine?.platform ?? ov?.status.platform) === "Linux";
-  const name = roleName(roleNow());
   const creates = VL.isServerRole(roleNow());
   let body = "";
   if (phase === "ready") {
@@ -567,7 +572,7 @@ function installStep(f) {
         <div class="bar" role="progressbar" aria-label="${esc(p.name)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${g.pct}"><div class="${g.bar}" style="width:${g.pct}%"></div></div></div>`;
     }).join("");
     if (phase === "run") {
-      f.label = wz.change ? "Working…" : "Installing…"; f.off = true; f.back = true; f.backLabel = "Cancel"; f.backAct = "run-cancel";
+      f.label = wz.manage ? "Working…" : "Installing…"; f.off = true; f.back = true; f.backLabel = "Cancel"; f.backAct = "run-cancel";
       f.note = "You can keep using this PC while it installs";
     } else if (phase === "fail" || phase === "stopped") {
       f.label = "Next"; f.off = true; f.back = true; f.backAct = "back";
@@ -575,7 +580,7 @@ function installStep(f) {
     } else {
       f.back = false;
       f.note = "Installed";
-      f.act = wz.change ? "to-done" : creates ? "to-done" : "to-join";
+      f.act = wz.manage || creates ? "to-done" : "to-join";
       f.label = "Next";
     }
     let after = "";
@@ -593,13 +598,13 @@ function installStep(f) {
         <div class="row"><button type="button" class="btn pri" data-act="run-retry">Carry on</button><button type="button" class="btn" data-act="other-way">Install another way</button></div></div>`;
     } else if (phase === "ok") {
       const names = prods.filter((p) => p.action === "install").map((p) => p.name);
-      after = `<div role="status" class="alert ok">${TICK}<span>${names.length ? esc(names.join(", ")) + (names.length > 1 ? " are" : " is") + " installed. " : ""}${wz.change ? "Press Next to finish." : creates ? "Press Next to finish." : "Next, join your church's site."}</span></div>`;
+      after = `<div role="status" class="alert ok">${TICK}<span>${names.length ? esc(names.join(", ")) + (names.length > 1 ? " are" : " is") + " installed. " : ""}${wz.manage || creates ? "Press Next to finish." : "Next, join your church's site."}</span></div>`;
     }
     const notes = (run?.notes ?? []).map((n) => `<p class="p">${esc(n)}</p>`).join("");
     body = `<div class="col">${rows || `<div class="empty">Starting…</div>`}</div>${after}${notes}`;
   }
-  const title = phase === "ok" ? (wz.change ? "This PC has been changed" : "Everything is installed") : phase === "run" ? (wz.change ? "Changing this PC…" : "Installing…") : phase === "fail" ? "The install stopped" : phase === "stopped" ? "The install was stopped" : "Choose what to install";
-  const sub = phase === "ready" ? `The usual choices for “${esc(name)}” are ticked. Every one is optional: tick or untick what you want on this PC.` : phase === "run" ? "This usually takes a few minutes. Don't switch the PC off." : phase === "fail" ? "It got part of the way. You can carry on from where it stopped." : phase === "stopped" ? "Nothing was lost." : "Press Next to carry on.";
+  const title = phase === "ok" ? (wz.manage ? "The changes are made" : "Everything is installed") : phase === "run" ? (wz.manage ? "Making the changes…" : "Installing…") : phase === "fail" ? "The install stopped" : phase === "stopped" ? "The install was stopped" : "Choose what to install";
+  const sub = phase === "ready" ? "What we suggested from your answers is ticked. Every one is optional: tick or untick what you want on this PC." : phase === "run" ? "This usually takes a few minutes. Don't switch the PC off." : phase === "fail" ? "It got part of the way. You can carry on from where it stopped." : phase === "stopped" ? "Nothing was lost." : "Press Next to carry on.";
   return `<div class="col" style="gap:3px"><h1 class="h">${title}</h1><p class="p">${sub}</p></div>${body}`;
 }
 
@@ -626,7 +631,7 @@ function joinStep(f) {
   else { f.label = "Ask to join"; f.act = "join"; f.off = !target || wz.busy; f.note = !target ? "Choose a site, or type the server's name" : "Joining " + target.name; }
   if (wz.busy) f.label = "Joining…";
   if (wz.pcName !== null && VL.pcNameProblem(wz.pcName)) f.off = true;
-  f.back = !wz.change; f.backAct = "back";
+  f.back = true; f.backAct = "back";
   const title = found.length === 0 ? "Find your church's site" : found.length === 1 ? "Join " + found[0].name : "Which site is this PC joining?";
   const sub = sites === "looking" ? "Looking on this network…" : found.length === 0 ? "We looked on this network and found nothing yet." : found.length === 1 ? "We found your church's site on this network." : "We found more than one on this network.";
   const ways = [["ask", "Ask to join", "Someone running Oriel approves this PC. Best when the booth is staffed."], ["code", "I have a pairing code", "Type the 6-digit code shown in Oriel › Site."]]
@@ -634,7 +639,7 @@ function joinStep(f) {
   return `<div class="col" style="gap:3px"><h1 class="h">${esc(title)}</h1><p class="p">${esc(sub)}</p></div>
     ${found.length && !wz.typeOpen ? `<div role="radiogroup" aria-label="Sites found" class="col">${found.map((s, i) => siteButton(s, i)).join("")}</div>` : ""}
     ${!found.length && sites !== "looking" ? `<div class="card col" style="padding:12px;gap:8px"><span style="font-weight:700">We couldn't find a site on this network</span>
-      <ul style="margin:0;padding-left:18px;color:var(--label);font-size:12.5px;line-height:1.6"><li>Is the server PC switched on?</li><li>Is this PC on the same network (same Wi-Fi or switch) as the server?</li><li>If this is the first PC for your church, go back and choose “Both on this PC” or “Server”.</li></ul>
+      <ul style="margin:0;padding-left:18px;color:var(--label);font-size:12.5px;line-height:1.6"><li>Is the server PC switched on?</li><li>Is this PC on the same network (same Wi-Fi or switch) as the server?</li><li>If this is the first PC for your church, go back and choose “On this PC”.</li></ul>
       <div class="row"><button type="button" class="btn" data-act="look">Look again</button></div></div>` : ""}
     ${typeToggle()}
     ${pcNameField("Booth PC")}
@@ -648,12 +653,11 @@ function doneStep(f) {
   const { ticked } = ticks();
   const linux = VL.osName(machine?.platform) === "Linux";
   const site = VL.siteName(ov) || joinTarget()?.name || wz.siteName || machine?.site?.name || "";
-  const name = roleName(role);
   f.back = false;
   f.label = ticked.oriel ? "Open Oriel" : "Close";
   f.act = ticked.oriel ? "done-oriel" : "done-close";
   f.note = "The Launcher stays in the tray, next to the clock";
-  const title = wz.change ? "This PC is now " + (role === "both" ? "a PC doing both jobs" : (role === "operator" ? "an " : "a ") + name)
+  const title = wz.manage ? "The changes are made"
     : VL.isServerRole(role) && siteMode() === "new" ? (site || "Your site") + " is ready"
     : wz.joinedBy === "tv" ? "This box is ready to go behind the TV" : site ? "This PC has joined " + site : "This PC is set up";
   const rows = Object.entries(ticked).filter(([, on]) => on).map(([k]) => {
@@ -661,10 +665,10 @@ function doneStep(f) {
     return [p?.name ?? k, VL.howToOpen(k, { linux, role, site, library: library() }), k === "oriel" ? ["Open Oriel", "open-oriel"] : null, "ok"];
   });
   if (role === "display") rows.push(["No keyboard or mouse needed from here", wz.joinedBy === "tv" ? "Unplug them, put the box behind the TV and switch it on. The TV shows a join code; someone approves it in Oriel › Site if the codes match." : "Unplug them and put the box behind the TV. If it ever loses the site, the TV shows a join code to approve in Oriel › Site.", null, "info"]);
-  rows.push(["Vesper Launcher", "The small icon next to the clock. Green means all is well. Click it to update, see problems, or change what this PC does.", ["Open the Launcher", "done-close"], "ok"]);
+  rows.push(["Vesper Launcher", "The small icon next to the clock. Green means all is well. Click it to update, add or remove products, or see problems.", ["Open the Launcher", "done-close"], "ok"]);
   // A new site: the code the next PC joins it with.
   let next = "";
-  if (!wz.change && VL.isServerRole(role) && siteMode() === "new") {
+  if (!wz.manage && VL.isServerRole(role) && siteMode() === "new") {
     if (!nextPc || (nextPc.until && nextPc.until <= Date.now())) { if (!nextPc?.loading) loadNextPc(); }
     const mins = nextPc?.until ? Math.max(1, Math.ceil((nextPc.until - Date.now()) / 60000)) : 0;
     const code = nextPc?.code ? VL.spaced(nextPc.code) : "";
@@ -681,7 +685,7 @@ function doneStep(f) {
       <button type="button" class="link" data-act="next-server" aria-expanded="${ns.open}" aria-controls="next-server">${ns.open ? "Hide the server's code" : "Is the next PC another server? Get a site join code for it"}</button>
       ${server}</div>`;
   }
-  return `<div class="row" style="gap:12px;flex-wrap:nowrap"><span class="big-ok" aria-hidden="true">${TICK}</span><div class="col" style="gap:2px"><h1 class="h">${esc(title)}</h1><p class="p">${wz.change ? "" : "It is set up as: " + esc(name) + ". "}Here is what runs on it and how to open it.</p></div></div>
+  return `<div class="row" style="gap:12px;flex-wrap:nowrap"><span class="big-ok" aria-hidden="true">${TICK}</span><div class="col" style="gap:2px"><h1 class="h">${esc(title)}</h1><p class="p">${wz.manage ? "" : esc(VL.doneLine(answers().conn)) + " "}Here is what runs on it and how to open it.</p></div></div>
     ${next}
     <div class="col">${rows.map(([n, how, btn, dot]) => `<div class="card row" style="gap:12px;padding:10px 12px;flex-wrap:nowrap"><span class="dot ${dot}" aria-hidden="true"></span><span class="col grow" style="gap:2px"><span style="font-weight:700">${esc(n)}</span><span style="font-size:12px;color:var(--label);line-height:1.4">${esc(how)}</span></span>${btn ? `<button type="button" class="btn sm" data-act="${btn[1]}">${esc(btn[0])}</button>` : ""}</div>`).join("")}</div>`;
 }
@@ -730,16 +734,19 @@ function productsTab() {
   const site = VL.siteName(ov);
   const role = machine?.role;
   let top = "";
-  if (!role || ov.setup.firstRun) {
+  // Not set up yet, or a first setup left before its end (never a PC an earlier Launcher set up).
+  if (!role || (ov.setup.firstRun && machine?.roleChosen)) {
     top += `<section class="alert info"><span class="t">Set up this PC</span><span class="b">Choose what this PC is for. The Launcher installs what it needs and joins it to your church's site.</span><div class="row"><button type="button" class="btn pri sm" data-act="setup">Set up this PC</button></div></section>`;
   }
   top += runCard();
   if (j.state === "joined" && ov.channel.problem) {
+    // (A server's Launcher reports to the server on this PC: nothing to point elsewhere.)
+    const moved = !VL.isServerRole(role);
     top += `<section role="alert" class="alert bad"><span class="t" style="font-size:14px">Can't reach ${esc(site)}'s server</span>
       <span class="b" style="font-size:13px">Updates and reports wait until the server answers. The Launcher keeps trying by itself, so you don't need to restart anything.</span>
-      <ul style="margin:0;padding-left:18px;color:var(--text-3);line-height:1.6;font-size:12.5px"><li>Is the server PC switched on? It's ${esc(j.server)}.</li><li>Is this PC's network cable in, or its Wi-Fi connected?</li><li>Did the server get replaced or renamed? Point this PC at the new one: This PC › Change what this PC does.</li></ul>
+      <ul style="margin:0;padding-left:18px;color:var(--text-3);line-height:1.6;font-size:12.5px"><li>Is the server PC switched on? It's ${esc(j.server)}.</li><li>Is this PC's network cable in, or its Wi-Fi connected?</li>${moved ? "<li>Did the server get replaced or renamed? Leave the site, then join the new server: this PC asks to join again and someone approves it in Oriel.</li>" : ""}</ul>
       <span class="details">${esc(ov.channel.problem)}</span>
-      <div class="row"><button type="button" class="btn pri sm" data-act="refresh">Try again now</button><button type="button" class="btn sm" data-act="tab" data-v="diag">Check this PC</button></div></section>`;
+      <div class="row"><button type="button" class="btn pri sm" data-act="refresh">Try again now</button><button type="button" class="btn sm" data-act="tab" data-v="diag">Check this PC</button>${moved ? `<span class="grow"></span><button type="button" class="btn sm" data-act="leave-ask">Leave the site…</button>` : ""}</div></section>`;
   } else if (j.state === "waiting") {
     top += `<section class="alert warn sticky" aria-label="Waiting for approval"><span class="t">Waiting for approval</span><span class="b">Ask someone to open Oriel › Site › Join requests on ${esc(j.serverName || j.server)} and approve ${esc(ov.setup.machineName)}${j.checkCode ? ` if they see this request's check code there: <strong class="mono" style="color:var(--text);letter-spacing:.08em">${esc(VL.spaced(j.checkCode))}</strong>` : ""}.</span><div class="row"><button type="button" class="btn sm" data-act="join-cancel">Cancel</button></div></section>`;
   } else if (j.state === "notJoined" && role && !VL.isServerRole(role)) {
@@ -794,16 +801,18 @@ function manageBox() {
       ${p.key === "codex" ? `<span style="font-size:11.5px;color:var(--text-2)">${here ? "Kept on this PC" : "Not on this PC"}</span>` : `<button type="button" class="btn sm" data-act="manage" data-key="${esc(p.key)}" data-on="${here ? "false" : "true"}" ${off || !machine.role ? "disabled" : ""}>${here ? "Remove" : "Install"}</button>`}</div>`;
   }).join("") : "";
   return `<div class="manage"><button type="button" class="link" data-act="manage-open" aria-expanded="${manageOpen}" style="font-weight:600">${manageOpen ? "Hide" : "Add or remove products on this PC"}</button>
-    ${manageOpen ? `<span style="font-size:12px;color:var(--label)">${machine?.role ? `This PC is set up as ${esc(roleName(machine.role))}. You can add or remove anything here; you see what changes before anything happens.` : "Set up this PC first."}</span>${rows}
-      <div class="row"><button type="button" class="link" data-act="setup">Change what this PC does</button><span class="grow"></span><button type="button" class="link" data-act="add-open">More apps…</button></div>${add.open ? addList() : ""}` : ""}</div>`;
+    ${manageOpen ? `<span style="font-size:12px;color:var(--label)">${machine?.role ? "Add or remove products one by one. You see what is kept, installed and removed before anything happens." : "Set up this PC first."}</span>${rows}
+      <div class="row"><span class="grow"></span><button type="button" class="link" data-act="add-open">More apps…</button></div>${add.open ? addList() : ""}` : ""}</div>`;
 }
 
 function addList() {
   if (add.list === null) return add.error ? `<span class="c-bad">${esc(add.error)}</span>` : `<span class="hint">Looking for apps…</span>`;
   if (!add.list.length) return `<span class="hint">Nothing more to add: this PC has every app it can run.</span>`;
   return (add.error ? `<span class="c-bad">${esc(add.error)}</span>` : "") + add.list.map((c) => {
-    const v = c.stable ?? c.beta;
-    return `<div class="mrow" data-product="${esc(c.product)}" data-version="${esc(v)}"><span class="col grow"><span style="font-weight:600">${esc(c.name)}</span><span style="color:var(--label);font-size:11.5px">Version ${esc(v)}${!c.stable ? " (beta)" : ""}</span></span>
+    // The version in this PC's release channel (This PC › Settings).
+    const v = VL.addVersion(c, ov?.releaseChannel?.channel);
+    if (!v) return `<div class="mrow" data-product="${esc(c.product)}"><span class="col grow"><span style="font-weight:600">${esc(c.name)}</span><span style="color:var(--label);font-size:11.5px">Only a beta (${esc(c.beta ?? "")}) so far: choose Beta under Release channel in This PC › Settings to install it.</span></span></div>`;
+    return `<div class="mrow" data-product="${esc(c.product)}" data-version="${esc(v.version)}"><span class="col grow"><span style="font-weight:600">${esc(c.name)}</span><span style="color:var(--label);font-size:11.5px">Version ${esc(v.version)}${v.beta ? " (beta)" : ""}</span></span>
       <button type="button" class="btn sm" data-act="add-install" ${add.busy ? "disabled" : ""}>${add.busy === c.product ? "Installing…" : "Install"}</button></div>`;
   }).join("");
 }
@@ -857,13 +866,25 @@ function pcTab() {
   const details = [["Machine ID", ov.setup.machineId], ["Host name", ov.setup.defaultMachineName], ["Platform", ov.status.platform], ["Launcher version", ov.status.launcherVersion],
     ["Site's server", j.state === "joined" ? j.server : "—"], ["Updates from", SOURCE_WORDS[machine?.source ?? "auto"] ?? ""]];
   return `<section class="card col" style="padding:12px;gap:10px"><h2 class="cap">What this PC does</h2>
-      <div class="row"><span class="grow" style="font-size:14px;font-weight:700">${role ? esc(roleName(role)) : "Not set up yet"}</span><button type="button" class="btn pri sm" data-act="setup">${role ? "Change what this PC does…" : "Set up this PC"}</button></div>
-      ${role ? `<span class="hint">You see what is kept, installed and removed before anything changes.</span>` : ""}</section>
+      <div class="row"><span class="grow" style="font-size:14px;font-weight:700">${role ? esc(roleName(role)) : "Not set up yet"}</span>${role ? `<button type="button" class="btn sm" data-act="manage-show">Add or remove products</button>` : `<button type="button" class="btn pri sm" data-act="setup">Set up this PC</button>`}</div>
+      ${role ? `<span class="hint">Set up by the first setup. Products are added and removed one by one on the Products tab.</span>` : ""}</section>
     ${nameCard()}
     ${settingsCard()}
+    ${idnSitesCard()}
     <section class="card col" style="padding:12px;gap:8px"><h2 class="cap">Details</h2><div class="kv">${details.map(([k, v]) => `<span>${esc(k)}</span><span class="v">${esc(v)}</span>`).join("")}</div></section>
     ${j.state === "joined" ? `<section class="card col" style="padding:12px;gap:10px"><h2 class="cap">Leaving</h2>
       <div class="leave"><span class="col grow" style="gap:2px"><span style="font-weight:700">Leave ${esc(site)}</span><span style="font-size:12px;color:var(--label);line-height:1.45">This PC stops being part of the site. Vesper stays installed.</span></span><button type="button" class="btn sm danger" data-act="leave-ask">Leave the site…</button></div></section>` : ""}`;
+}
+
+// The sites this PC's IDN Node remembers (read-only): switching and forgetting are done where
+// the Node runs (its program, or IDN's tools).
+function idnSitesCard() {
+  const v = VL.idnSites(machine?.idnSites);
+  if (!v) return "";
+  return `<section class="card col" style="padding:12px;gap:8px" aria-label="Sites this PC remembers"><h2 class="cap">Sites this PC remembers</h2>
+    <div class="kv"><span>Active</span><span class="v">${esc(v.active ?? "None")}</span>${v.others.map((o) => `<span>${esc(o.name)}</span><span class="v ${o.bad ? "c-bad" : ""}">${esc(o.how)}</span>`).join("")}</div>
+    ${v.notice ? `<span class="hint ${v.notice.bad ? "c-bad" : ""}" role="status">${esc(v.notice.text)}</span>` : ""}
+    <span class="hint">Kept by the IDN Node in ${esc(v.program)}. This PC can go back to a site it remembers without asking again.</span></section>`;
 }
 
 function nameCard() {
@@ -905,7 +926,7 @@ function dialogView() {
 function render() {
   const el = document.getElementById("app");
   const focus = document.activeElement;
-  const fid = focus?.id, fact = focus?.dataset?.act, fv = focus?.dataset?.v ?? focus?.dataset?.role ?? focus?.dataset?.key ?? focus?.dataset?.i ?? focus?.dataset?.q;
+  const fid = focus?.id, fact = focus?.dataset?.act, fv = focus?.dataset?.v ?? focus?.dataset?.key ?? focus?.dataset?.i;
   const fprod = focus?.closest?.("[data-product]")?.dataset.product;
   const scroll = document.getElementById("main")?.scrollTop ?? document.getElementById("panel")?.scrollTop ?? 0;
   const sel = focus && "selectionStart" in focus ? [focus.selectionStart, focus.selectionEnd] : null;
@@ -914,7 +935,7 @@ function render() {
   if (sc) sc.scrollTop = scroll;
   // Keep the focus where it was (the page is drawn again every two seconds).
   let f = fid ? document.getElementById(fid) : null;
-  if (!f && fact) f = [...el.querySelectorAll(`[data-act="${fact}"]`)].find((x) => (x.dataset.v ?? x.dataset.role ?? x.dataset.key ?? x.dataset.i ?? x.dataset.q) === fv && (!fprod || x.closest("[data-product]")?.dataset.product === fprod));
+  if (!f && fact) f = [...el.querySelectorAll(`[data-act="${fact}"]`)].find((x) => (x.dataset.v ?? x.dataset.key ?? x.dataset.i) === fv && (!fprod || x.closest("[data-product]")?.dataset.product === fprod));
   if (f && f !== document.activeElement) { f.focus({ preventScroll: true }); if (sel && f.setSelectionRange) try { f.setSelectionRange(...sel); } catch {} }
 }
 
@@ -982,20 +1003,12 @@ document.addEventListener("click", async (e) => {
     switch (act) {
       // the setup
       case "setup": openSetup(); return;
-      case "setup-install": openSetup("install"); wz.putAt = 1; wz.prevAt = "-"; render(); return;
-      case "setup-join": openSetup("join"); wz.change = false; render(); return;
-      case "setup-join-code": openSetup("join"); wz.change = false; wz.way = "code"; render(); return;
+      case "setup-install": openSetup("install", !!machine?.role && !ov?.setup.firstRun); wz.putAt = 1; wz.prevAt = "-"; render(); return;
+      case "setup-join": openSetup("join"); render(); return;
+      case "setup-join-code": openSetup("join"); wz.way = "code"; render(); return;
       case "setup-close": view = "main"; dismissed = true; wz = null; break;
-      case "help": wz.helpOpen = !wz.helpOpen; break;
-      case "q": {
-        wz[b.dataset.q] = v; wz.role = "";
-        if (wz.q1 && wz.q2) {
-          const r = await api("GET", `/machine/recommend?only=${wz.q1 === "yes" ? "yes" : "no"}&seat=${wz.q2}`);
-          wz.recRole = r.role; wz.recName = r.name;
-        }
-        break;
-      }
-      case "role": wz.role = b.dataset.role; wz.over = {}; wz.reviewKey = ""; wz.warnOk = false; break;
+      case "conn": wz.conn = v; wz.role = ""; wz.siteMode = ""; wz.over = {}; wz.reviewKey = ""; wz.warnOk = false; break;
+      case "op": wz.op = v; wz.role = ""; wz.over = {}; wz.reviewKey = ""; wz.warnOk = false; break;
       case "sitemode": wz.siteMode = v; wz.reviewKey = ""; break;
       case "pick-site": wz.pick = Number(b.dataset.i); wz.typeOpen = false; wz.error = ""; break;
       case "type": wz.typeOpen = !wz.typeOpen; break;
@@ -1006,14 +1019,14 @@ document.addEventListener("click", async (e) => {
       case "details": wz.detailsOpen = !wz.detailsOpen; break;
       case "way": wz.way = v; wz.error = ""; break;
       case "back": {
-        const order = VL.stepOrder({ change: wz.change, role: roleNow() });
+        const order = VL.stepOrder({ manage: wz.manage, role: roleNow() });
         const i = order.indexOf(wz.step);
         if (wz.step === "install" && wz.putAt) { wz.putAt = 0; break; }
         wz.step = order[Math.max(0, i - 1)]; wz.error = "";
         break;
       }
       case "next": {
-        const order = VL.stepOrder({ change: wz.change, role: roleNow() });
+        const order = VL.stepOrder({ manage: wz.manage, role: roleNow() });
         if (wz.step === "role" && !wz.role) wz.role = roleNow();
         wz.step = order[order.indexOf(wz.step) + 1]; wz.error = ""; wz.reviewKey = "";
         break;
@@ -1030,7 +1043,7 @@ document.addEventListener("click", async (e) => {
         finally { wz.busy = false; }
         break;
       }
-      case "install-skip": { const order = VL.stepOrder({ change: wz.change, role: roleNow() }); wz.step = order[order.indexOf("install") + 1]; break; }
+      case "install-skip": { const order = VL.stepOrder({ manage: wz.manage, role: roleNow() }); wz.step = order[order.indexOf("install") + 1]; break; }
       case "to-join": wz.step = "join"; break;
       case "to-done": wz.step = "done"; wz.joinedBy = "created"; break;
       case "run-retry": wz && (wz.putAt = Date.now(), wz.prevAt = ov?.run?.at); await api("POST", "/machine/run/retry", {}); break;
@@ -1077,12 +1090,14 @@ document.addEventListener("click", async (e) => {
       case "log-copy": await copy(logs.text); say("Copied the log. Paste it into a message for support."); break;
       case "manage-open": manageOpen = !manageOpen; if (manageOpen) machine = await api("GET", "/machine"); break;
       case "manage": {
-        // One product added or removed: the change's review first.
+        // One product added or removed: the review first (no questions: the PC keeps its role
+        // and its site; the other products stay as they are).
         const key = b.dataset.key, on = b.dataset.on === "true";
-        openSetup("review");
-        wz.role = machine.role; wz.over = { [key]: on };
+        openSetup("review", true);
+        wz.over = VL.manageOver(machine.products, key, on);
         render(); return;
       }
+      case "manage-show": tab = "products"; manageOpen = true; history.replaceState(null, "", "#"); machine = await api("GET", "/machine").catch(() => machine); break;
       case "add-open": add.open = !add.open; if (add.open) { add.list = null; add.error = ""; render(); try { add.list = (await api("GET", "/catalogue")).products; } catch (err) { add.error = err.message; } } break;
       case "add-install": {
         const version = b.closest("[data-version]")?.dataset.version;

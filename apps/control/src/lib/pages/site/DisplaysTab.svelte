@@ -19,7 +19,7 @@
   import { mosaicPage } from "../../state/mosaic.svelte";
   import { sitePage } from "../../state/site.svelte";
   import { shell } from "../../state/shell.svelte";
-  import { boxProduct, hasSound, modeChoices, modeValue, parseMode, addressNote, boxLogoNote, idnNodeNote, logoNote, boxesWithoutScreens, displaySources, displayTiles, editableSettings, feedChoices, feedLabel, feedValue, ownDisplays, parseFeed, sameSettings, SCREEN_DRAG, screenLabel, screenStatus, settingsToSave, slideshowNote, offlineMarkNote, type DisplayTile } from "./mosaic";
+  import { boxProduct, boxSiteText, hasSound, modeChoices, modeValue, parseMode, addressNote, boxLogoNote, idnNodeNote, logoNote, boxesWithoutScreens, displaySources, displayTiles, editableSettings, feedChoices, feedLabel, feedValue, ownDisplays, parseFeed, sameSettings, SCREEN_DRAG, screenLabel, screenStatus, settingsToSave, slideshowNote, offlineMarkNote, type DisplayTile } from "./mosaic";
   import WallsSection from "./WallsSection.svelte";
   import BoxDiagnostics from "./BoxDiagnostics.svelte";
   import ScreenSound from "./ScreenSound.svelte";
@@ -204,6 +204,7 @@
       {/if}
     </div>
     {#if sel.box.note}<p class="st-meta" data-testid="mosaic-box-note">{sel.box.note}</p>{/if}
+    {#if boxSiteText(sel.box)}<p class={sel.box.siteNotice?.auto || sel.box.siteNotice?.kind === "revoked" ? "st-problem" : "st-meta"} data-testid="mosaic-box-site">{boxSiteText(sel.box)}</p>{/if}
     <div class="st-row">
       <span class="lbl">Shows</span>
       <Select label="What this screen shows" options={feedChoices(sources, channels, sel.screen.feed)} value={feedValue(sel.screen.feed)} onchange={(v) => sel && choose(sel, v)} disabled={!!sel.screen.wall} data-testid="mosaic-feed" />

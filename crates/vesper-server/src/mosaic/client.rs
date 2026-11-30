@@ -121,6 +121,9 @@ pub struct BoxState {
     pub info: Option<BoxInfo>,
     /// The address its embedded Node reports to the site.
     pub site_address: Option<String>,
+    /// The sites its IDN Node remembers, and its latest site notice (switched, revoked).
+    pub sites: Vec<protocol::IdnSite>,
+    pub site_notice: Option<protocol::IdnSiteNotice>,
 }
 
 /// A read that failed.
@@ -349,6 +352,8 @@ impl BoxApi for VesperClient<'_> {
             // never comes from a box (R9 A2-3).
             site_address: st.site_address.as_deref().and_then(box_site_address),
             info: Some(info),
+            sites: st.sites,
+            site_notice: st.site_notice,
         })
     }
 

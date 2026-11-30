@@ -591,6 +591,9 @@ struct Live {
     info: Option<BoxInfo>,
     /// The address the box's embedded Node reports to the site.
     site_address: Option<String>,
+    /// The sites the box's IDN Node remembers and its latest site notice, as last read.
+    sites: Vec<protocol::IdnSite>,
+    site_notice: Option<protocol::IdnSiteNotice>,
     /// Where the box was last read, and where that address came from (it is tried first).
     reached: Option<(String, MosaicAddressFrom)>,
     /// The addresses it didn't answer at since it last did (the next one is tried: R9 A2-1).
@@ -878,6 +881,28 @@ fn reported_of(c: &Candidate, live: Option<&Live>) -> Option<(String, MosaicAddr
         .find(|(a, _)| !failed.contains(a))
         .or(options.first())
         .cloned()
+}
+
+/// Whether `token` names site `site_id` (its `site` claim, read without checking it: IDN's
+/// `trust::token::site_of`, for a holder of keys of several sites). The box checks it.
+fn token_is_for_site(token: &str, site_id: &str) -> bool {
+    idn_open_protocol::trust::token::site_of(token).is_some_and(|s| s == site_id)
+}
+
+/// The names of the sites a box remembers besides its active one (a revoked one is left out:
+/// it can't be switched to).
+fn other_sites(sites: &[protocol::IdnSite]) -> Vec<String> {
+    sites
+        .iter()
+        .filter(|s| !s.active && !s.revoked && s.joined)
+        .map(|s| {
+            if s.name.trim().is_empty() {
+                s.id.clone().unwrap_or_else(|| s.server.clone())
+            } else {
+                s.name.clone()
+            }
+        })
+        .collect()
 }
 
 /// A note on how box `c` is managed ([`MosaicBox::note`]): it says it is another machine's
@@ -1536,17 +1561,21 @@ impl Mosaic {
 
     /// A box's token, issued or renewed through the Site Manager (blocking): for Vesper Mosaic
     /// Display ([`mosaic_box::AUDIENCE`]), for that box's fingerprint alone.
+    /// A token kept from another site (this server's site made again, or restored from a
+    /// backup) is never sent: its `site` ([`token_is_for_site`]) must be this site's.
     fn token(&self, site: &Site, machine: &str) -> Result<String, String> {
         let engine = mosaic_box::AUDIENCE;
         let key = format!("{engine} {machine}");
-        if let Some((t, until)) = lock(&self.tokens).get(&key)
-            && until.saturating_duration_since(Instant::now()) > TOKEN_RENEW
-        {
-            return Ok(t.clone());
-        }
         let h = site
             .handle()
             .ok_or("the site's Site Manager isn't running here")?;
+        let site_id = h.authority().site_id();
+        if let Some((t, until)) = lock(&self.tokens).get(&key)
+            && until.saturating_duration_since(Instant::now()) > TOKEN_RENEW
+            && token_is_for_site(t, &site_id)
+        {
+            return Ok(t.clone());
+        }
         let aud = TokenAud {
             engine: engine.into(),
             machine: Some(machine.to_string()),
@@ -1733,7 +1762,14 @@ impl Mosaic {
         let mut reachable = false;
         let problem: Option<String>;
         let mut read: Option<Vec<client::ScreenState>> = None;
-        let mut said: Option<(Option<BoxInfo>, Option<String>)> = None;
+        // What the box said: what it is, its site address, its remembered sites and notice.
+        #[allow(clippy::type_complexity)]
+        let mut said: Option<(
+            Option<BoxInfo>,
+            Option<String>,
+            Vec<protocol::IdnSite>,
+            Option<protocol::IdnSiteNotice>,
+        )> = None;
         // The address read (not an admin's), and whether the box answered there.
         let mut tried: Option<((String, MosaicAddressFrom), bool)> = None;
         // Each screen Vesper keeps: `Some`: what it refused; `None`: as Vesper wants it.
@@ -1776,7 +1812,12 @@ impl Mosaic {
                     }
                     Ok(state) => {
                         reachable = true;
-                        said = Some((state.info.clone(), state.site_address.clone()));
+                        said = Some((
+                            state.info.clone(),
+                            state.site_address.clone(),
+                            state.sites.clone(),
+                            state.site_notice.clone(),
+                        ));
                         problem = None;
                         type Wanted = (u32, Option<String>, Option<serde_json::Value>, bool);
                         let wanted: Vec<Wanted> = {
@@ -1842,9 +1883,11 @@ impl Mosaic {
         let l = live.entry(machine.to_string()).or_default();
         l.reachable = reachable;
         l.problem = problem;
-        if let Some((info, address)) = said {
+        if let Some((info, address, sites, notice)) = said {
             l.info = info;
             l.site_address = address;
+            l.sites = sites;
+            l.site_notice = notice;
         }
         if let Some(o) = other_machine {
             l.other_machine = o;
@@ -1993,9 +2036,18 @@ impl Mosaic {
     /// Nodes the site's Vesper servers report as theirs (each through its own authenticated
     /// presence report, [`Mosaic::note_vesper_node`], while it is a live device of the site),
     /// so the channels' routers, applied through the Site Manager by fingerprint, work
-    /// (blocking). Never a fingerprint a client gives.
+    /// (blocking). Never a fingerprint a client gives. The own Node still a device of the site
+    /// (not removed) but active in another site it remembers is switched back first
+    /// ([`Nodes::own_site_back`]).
     fn approve_vesper_nodes(&self, site: &Site) {
         if let Some(own) = self.nodes.own() {
+            let member = site
+                .devices()
+                .iter()
+                .any(|d| d.fingerprint == own && !matches!(d.health, DeviceHealth::Removed));
+            if member {
+                self.nodes.own_site_back(site);
+            }
             site.admit_own_node(&own, &|code| self.nodes.join_own_site(site, code));
         }
         let mut nodes: Vec<String> = Vec::new();
@@ -2166,6 +2218,8 @@ impl Mosaic {
                         .map(|i| i.capabilities.clone())
                         .unwrap_or_default(),
                     power: power::box_power(&sb, lv.info.as_ref()),
+                    site_notice: lv.site_notice.clone(),
+                    other_sites: other_sites(&lv.sites),
                 }
             })
             .collect::<Vec<MosaicBox>>();
@@ -3805,6 +3859,50 @@ mod tests {
         }
     }
 
+    /// A kept box token is used only for the site it names (two sites' tokens).
+    #[test]
+    fn a_kept_token_is_used_only_for_its_site() {
+        use base64::Engine as _;
+        let token = |site: &str| {
+            let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+            let claims = serde_json::json!({"v": 1, "site": site, "sub": "vesper",
+                "aud": {"engine": "app:vesper-mosaic-display", "machine": "fp"},
+                "scope": "control", "iat": 1, "exp": 2, "jti": "0123456789abcdef"});
+            format!(
+                "idn1.{}.{}",
+                b64.encode(claims.to_string()),
+                b64.encode([0u8; 64])
+            )
+        };
+        let (a, b) = ("00112233aabbccdd", "ffeeddccbbaa9988");
+        assert!(token_is_for_site(&token(a), a));
+        assert!(!token_is_for_site(&token(b), a));
+        assert!(token_is_for_site(&token(b), b));
+        assert!(!token_is_for_site("not a token", a));
+    }
+
+    /// Oriel lists the sites a box can be switched to: joined, not active, not revoked.
+    #[test]
+    fn a_boxs_other_sites_are_those_it_can_switch_to() {
+        let site = |name: &str, active, joined, revoked| protocol::IdnSite {
+            name: name.into(),
+            id: Some("0123456789abcdef".into()),
+            active,
+            joined,
+            revoked,
+            ..Default::default()
+        };
+        let sites = [
+            site("Here", true, true, false),
+            site("Chapel", false, true, false),
+            site("Old", false, true, true),
+            site("Asked", false, false, false),
+            site(" ", false, true, false),
+        ];
+        assert_eq!(other_sites(&sites), ["Chapel", "0123456789abcdef"]);
+        assert!(other_sites(&[]).is_empty());
+    }
+
     #[test]
     fn a_walls_state_is_its_tiles_worst_and_their_sync() {
         let wall = StoredWall {
@@ -3851,6 +3949,8 @@ mod tests {
                 note: None,
                 capabilities: vec![],
                 power: None,
+                site_notice: None,
+                other_sites: vec![],
             }]
         };
         let ok = wall_state(

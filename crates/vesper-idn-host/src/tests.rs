@@ -23,6 +23,39 @@ thread_local! {
     static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    /// The hosted fake's notices so far (this test's thread); `seq` is their count.
+    static NOTICES: RefCell<Vec<Notice>> = const { RefCell::new(Vec::new()) };
+}
+
+fn notice(event: &str, fields: serde_json::Value) -> Notice {
+    Notice {
+        event: event.into(),
+        level: idn_node::host::Level::Info,
+        text: format!("{event} happened"),
+        at: 1_800_000_000,
+        fields,
+    }
+}
+
+fn remembered(slot: &str, name: &str, active: bool) -> RememberedSite {
+    RememberedSite {
+        slot: slot.into(),
+        // Each slot its own id: `site-2` → `0000000000000002`.
+        id: format!("{:0>16}", slot.trim_start_matches("site-")),
+        name: name.into(),
+        server: "192.0.2.1:5960".into(),
+        last_address: None,
+        role: SiteRole::Member,
+        active,
+        found: true,
+        locked: false,
+        revoked: false,
+        joined: true,
+        last_active: 0,
+    }
+}
+
 fn called(what: String) {
     CALLS.with(|c| c.borrow_mut().push(what));
 }
@@ -82,6 +115,27 @@ impl HostedNode for FakeHandle {
     }
     fn search_sites(&self) {
         called("search".into());
+    }
+    fn sites(&self) -> Vec<RememberedSite> {
+        vec![
+            remembered("site-1", "Church A", true),
+            remembered("site-2", "Church B", false),
+        ]
+    }
+    fn switch_site(&self, which: &str) -> Result<(), String> {
+        called(format!("switch {which}"));
+        Ok(())
+    }
+    fn forget_site(&self, which: &str) -> Result<(), String> {
+        called(format!("forget {which}"));
+        Err("refused: the active site".into())
+    }
+    fn notices_since(&self, seq: u64) -> (Vec<Notice>, u64) {
+        NOTICES.with(|n| {
+            let all = n.borrow();
+            let from = (seq as usize).min(all.len());
+            (all[from..].to_vec(), all.len() as u64)
+        })
     }
     fn stop(self) -> io::Result<()> {
         STOPS.fetch_add(1, Ordering::SeqCst);
@@ -501,4 +555,197 @@ fn readers_dont_wait_for_a_node_starting() {
     );
     assert_eq!(n.mode(), Mode::Unavailable);
     assert_eq!(n.reason().as_deref(), Some("stopped"));
+}
+
+/// A Vesper server's Node never switches sites by itself; boxes and Launcher PCs keep the
+/// Node's own setting (on by default).
+#[test]
+fn the_auto_switch_goes_to_the_hosting_config() {
+    let place = Place {
+        state: PathBuf::from("data/idn-node"),
+        endpoint: "node.sock".into(),
+        system: false,
+    };
+    let server = Options::new("data").product("Vesper").never_auto_switch();
+    assert_eq!(server.auto_switch, Some(false));
+    let cfg = Idn::from(&server).config(place.clone());
+    assert_eq!(cfg.auto_switch, Some(false));
+    assert_eq!(cfg.product.as_deref(), Some("Vesper"));
+    let boxed = Options::new("data").product("Vesper Mosaic Display");
+    assert_eq!(Idn::from(&boxed).config(place).auto_switch, None);
+}
+
+#[test]
+fn a_hosted_node_lists_switches_and_forgets_remembered_sites() {
+    let f = Fake::default();
+    let n = MachineNode::open_with(&f, Options::new("data"));
+    let sites = n.sites();
+    assert_eq!(sites.len(), 2);
+    assert!(sites[0].active && !sites[1].active);
+    n.switch_site("Church B").unwrap();
+    // The Node's refusal comes back as it said it.
+    assert!(n.forget_site("site-1").unwrap_err().contains("active"));
+    assert_eq!(calls(), ["switch Church B", "forget site-1"]);
+
+    let client = Fake {
+        running: RefCell::new(vec![Some("installed.sock".into())]),
+        ..Default::default()
+    };
+    let c = MachineNode::open_with(&client, Options::new("data"));
+    assert!(c.sites().is_empty());
+    assert!(c.switch_site("site-2").unwrap_err().starts_with(NOT_HOSTED));
+    assert!(c.forget_site("site-2").is_err());
+    assert_eq!(c.site_notice(), None);
+}
+
+/// The latest site notice is kept until a newer one; other notices don't replace it.
+#[test]
+fn the_latest_site_notice_is_kept() {
+    let f = Fake::default();
+    let n = MachineNode::open_with(&f, Options::new("data"));
+    assert_eq!(n.site_notice(), None);
+    NOTICES.with(|v| {
+        v.borrow_mut().extend([
+            notice("clock_lost", serde_json::json!({})),
+            notice(
+                "site_switched",
+                serde_json::json!({"from": "a1", "to": "b2", "from_name": "Church A",
+                    "to_name": "Church B", "why": "auto"}),
+            ),
+        ])
+    });
+    let s = n.site_notice().expect("a switch");
+    assert_eq!(s.kind, SiteNoticeKind::Switched);
+    assert_eq!(
+        (s.site.as_deref(), s.from.as_deref(), s.auto),
+        (Some("Church B"), Some("Church A"), true)
+    );
+    // Read once: the place moved on, the notice stays.
+    NOTICES.with(|v| {
+        v.borrow_mut()
+            .push(notice("clock_ok", serde_json::json!({})))
+    });
+    assert_eq!(n.site_notice(), Some(s));
+    // A revocation names its site by id: shown as the remembered site's name (T1).
+    NOTICES.with(|v| {
+        v.borrow_mut().push(notice(
+            "site_revoked",
+            serde_json::json!({"site": "0000000000000002", "server": "192.0.2.30"}),
+        ))
+    });
+    let r = n.site_notice().unwrap();
+    assert_eq!(
+        (r.kind, r.site.as_deref(), r.auto),
+        (SiteNoticeKind::Revoked, Some("Church B"), false)
+    );
+    // A site the Node doesn't remember (any more): its id.
+    NOTICES.with(|v| {
+        v.borrow_mut().push(notice(
+            "site_revoked",
+            serde_json::json!({"site": "c3c3c3c3c3c3c3c3", "server": "192.0.2.30"}),
+        ))
+    });
+    let r = n.site_notice().unwrap();
+    assert_eq!(r.site.as_deref(), Some("c3c3c3c3c3c3c3c3"));
+}
+
+/// `why` is exactly `hand` or `auto`; `from`/`to` are site ids (named from the remembered
+/// sites when the notice has no names), `from` null when no site was active (T1).
+#[test]
+fn site_notices_read_exactly() {
+    let sites = [
+        remembered("site-1", "Church A", false),
+        remembered("site-2", "Church B", true),
+    ];
+    let by_hand = SiteNotice::of(
+        &notice(
+            "site_switched",
+            serde_json::json!({"from": "0000000000000001", "to": "0000000000000002",
+                "why": "hand"}),
+        ),
+        &sites,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            by_hand.site.as_deref(),
+            by_hand.from.as_deref(),
+            by_hand.auto
+        ),
+        (Some("Church B"), Some("Church A"), false)
+    );
+    // Only `auto` itself is the auto-switch.
+    for why in ["hand", "automatic", "auto-switch", "AUTO"] {
+        let n = SiteNotice::of(
+            &notice("site_switched", serde_json::json!({"to": "b2", "why": why})),
+            &sites,
+        )
+        .unwrap();
+        assert!(!n.auto, "{why}");
+    }
+    // None active before: no `from`; an id not remembered stays the id.
+    let first = SiteNotice::of(
+        &notice(
+            "site_switched",
+            serde_json::json!({"from": null, "to": "ffffffffffffffff", "why": "auto"}),
+        ),
+        &sites,
+    )
+    .unwrap();
+    assert_eq!(
+        (first.site.as_deref(), first.from, first.auto),
+        (Some("ffffffffffffffff"), None, true)
+    );
+    // A revocation's `site` is an id, never a name: a `name` field isn't read.
+    let revoked = SiteNotice::of(
+        &notice(
+            "site_revoked",
+            serde_json::json!({"site": "0000000000000001", "name": "Elsewhere"}),
+        ),
+        &sites,
+    )
+    .unwrap();
+    assert_eq!(revoked.site.as_deref(), Some("Church A"));
+    let no_id = SiteNotice::of(
+        &notice("site_revoked", serde_json::json!({"server": "192.0.2.30"})),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(no_id.site.as_deref(), Some("192.0.2.30"));
+    let many = SiteNotice::of(
+        &notice("too_many_sites", serde_json::json!({"max": 8})),
+        &[],
+    )
+    .unwrap();
+    assert_eq!((many.kind, many.max), (SiteNoticeKind::TooMany, Some(8)));
+    assert!(SiteNotice::of(&notice("revoked", serde_json::json!({})), &[]).is_none());
+}
+
+#[test]
+fn remembered_sites_and_notices_go_on_the_wire() {
+    let mut r = remembered("site-3", "Chapel", false);
+    r.role = SiteRole::Admin;
+    r.revoked = true;
+    let w = site_to_wire(&r);
+    assert_eq!(w.name, "Chapel");
+    assert!(w.admin && w.revoked && !w.active && w.joined);
+    r.id.clear();
+    assert_eq!(site_to_wire(&r).id, None, "waiting to join: no id yet");
+
+    let f = Fake::default();
+    let n = MachineNode::open_with(&f, Options::new("data"));
+    NOTICES.with(|v| {
+        v.borrow_mut().push(notice(
+            "site_switched",
+            serde_json::json!({"to_name": "Church B", "why": "auto"}),
+        ))
+    });
+    let (sites, notice) = n.sites_wire();
+    assert_eq!(sites.len(), 2);
+    let notice = notice.unwrap();
+    assert_eq!(notice.kind, protocol::IdnSiteNoticeKind::Switched);
+    assert_eq!(
+        (notice.site.as_deref(), notice.auto),
+        (Some("Church B"), true)
+    );
 }

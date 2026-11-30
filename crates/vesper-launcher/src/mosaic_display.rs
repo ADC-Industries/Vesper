@@ -121,6 +121,67 @@ pub fn warning_at(addr: SocketAddr) -> Option<String> {
     parse_warning(&get(addr, "state")?)
 }
 
+/// The sites the box's IDN Node remembers and its latest site notice, as its loopback
+/// `GET state` says (`None`: it doesn't answer).
+pub fn sites_at(addr: SocketAddr) -> Option<IdnSites> {
+    parse_sites(&get(addr, "state")?)
+}
+
+/// A machine's IDN Node's remembered sites (one active) and latest site notice.
+pub type IdnSites = (Vec<protocol::IdnSite>, Option<protocol::IdnSiteNotice>);
+
+/// An HTTP answer to `GET state`: its `sites` and `siteNotice` (absent: none, or an older box).
+fn parse_sites(raw: &[u8]) -> Option<IdnSites> {
+    let state: serde_json::Value = serde_json::from_slice(body_of(raw)?).ok()?;
+    let sites = state
+        .get("sites")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let notice = state
+        .get("siteNotice")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    Some((sites, notice))
+}
+
+/// Whether the box's active site is this one: the site whose id is `site_id` (what its server
+/// says in `GET /api/v1/server`), or whose server is at `host` (by its server as set,
+/// `HOST:PORT`). `None` when the box says nothing about its sites (an older box, or none).
+///
+/// The id counts first: the box may know the site's server under another address than the
+/// Launcher (an old IP, or the one a site search found, while the Launcher has its name), and
+/// the box matches its remembered sites by their last address too, which it doesn't report
+/// (R12 B3-2).
+pub fn active_site_is(
+    sites: &[protocol::IdnSite],
+    host: &str,
+    site_id: Option<&str>,
+) -> Option<bool> {
+    if sites.is_empty() {
+        return None;
+    }
+    let site_id = site_id.map(str::trim).filter(|i| !i.is_empty());
+    let host_of = |s: &str| {
+        let s = s.trim();
+        let h = match s.rsplit_once(':') {
+            Some((h, p)) if (!h.contains(':') || h.ends_with(']')) && p.parse::<u16>().is_ok() => h,
+            _ => s,
+        };
+        h.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase()
+    };
+    let want = host_of(host);
+    Some(
+        sites
+            .iter()
+            .filter(|s| s.active && s.joined)
+            .any(|s| {
+                let same_id = matches!((site_id, s.id.as_deref()), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b.trim()));
+                same_id || host_of(&s.server) == want
+            }),
+    )
+}
+
 /// The box's warning when its IDN Node runs in another program (it is that Node's client), so
 /// it can't join the site through its own Node (R10 B3-4).
 pub fn another_node(warning: &str) -> bool {
@@ -221,6 +282,69 @@ mod tests {
         assert_eq!(hosting_failed(&w), None);
         assert_eq!(parse_warning(answer(r#"{"screens":[]}"#).as_bytes()), None);
         assert_eq!(parse_warning(b"HTTP/1.1 404 No\r\n\r\n{}"), None);
+    }
+
+    #[test]
+    fn reads_the_boxs_remembered_sites() {
+        let ok = b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"screens\":[],\"sites\":[{\"name\":\"Main Campus\",\"server\":\"192.0.2.10:5959\",\"active\":true,\"found\":true,\"joined\":true},{\"name\":\"Chapel\",\"server\":\"chapel.example:5959\",\"active\":false,\"found\":false,\"joined\":true}],\"siteNotice\":{\"kind\":\"switched\",\"site\":\"Main Campus\",\"auto\":true,\"text\":\"\",\"at\":1}}";
+        let (sites, notice) = parse_sites(ok).unwrap();
+        assert_eq!(sites.len(), 2);
+        assert!(notice.unwrap().auto);
+        assert_eq!(active_site_is(&sites, "192.0.2.10", None), Some(true));
+        assert_eq!(active_site_is(&sites, "chapel.example", None), Some(false));
+        assert_eq!(
+            active_site_is(&sites, "Chapel.example:5959", None),
+            Some(false)
+        );
+        // An older box says nothing about its sites.
+        let old = b"HTTP/1.0 200 OK\r\n\r\n{\"screens\":[]}";
+        let (sites, notice) = parse_sites(old).unwrap();
+        assert!(sites.is_empty() && notice.is_none());
+        assert_eq!(active_site_is(&sites, "192.0.2.10", None), None);
+        assert!(parse_sites(b"HTTP/1.0 500 Oops\r\n\r\n{}").is_none());
+    }
+
+    #[test]
+    fn the_boxs_active_site_is_matched_by_its_id_under_any_address() {
+        // The box set this site at an old address; the Launcher knows its server by name.
+        let site = |id: Option<&str>, server: &str, active: bool| protocol::IdnSite {
+            name: "Main Campus".into(),
+            id: id.map(str::to_string),
+            server: server.into(),
+            active,
+            found: true,
+            joined: true,
+            ..Default::default()
+        };
+        let sites = vec![
+            site(Some("0123456789ABCDEF"), "192.0.2.20:5959", true),
+            site(Some("fedcba9876543210"), "chapel.example:5959", false),
+        ];
+        // By the id its server reports: in this site, whatever address it was set with.
+        assert_eq!(
+            active_site_is(&sites, "main-server.example", Some("0123456789abcdef")),
+            Some(true)
+        );
+        // Another site's id, and no address that matches: not in this site.
+        assert_eq!(
+            active_site_is(&sites, "chapel.example", Some("fedcba9876543210")),
+            Some(false)
+        );
+        // A server that reports no id: its address as before.
+        assert_eq!(active_site_is(&sites, "192.0.2.20", None), Some(true));
+        assert_eq!(
+            active_site_is(&sites, "main-server.example", None),
+            Some(false)
+        );
+        // A site the box is still waiting to join (no id yet) isn't taken for this one.
+        let waiting = vec![protocol::IdnSite {
+            joined: false,
+            ..site(None, "192.0.2.20:5959", true)
+        }];
+        assert_eq!(
+            active_site_is(&waiting, "main-server.example", Some("0123456789abcdef")),
+            Some(false)
+        );
     }
 
     #[test]

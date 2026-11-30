@@ -105,6 +105,9 @@ function initial() {
         // A 0.1.0 box keeps no media: not sent the logo (a note, R9 X2-2).
         logoState: "notKept",
         // Its service still runs with an ID of its own (R10 X1-1): driven by its fingerprint.
+        // B27: back in this site by itself after a while in another it remembers.
+        siteNotice: { kind: "switched", site: "Example Church", from: "Example Chapel", auto: true, text: "", at: 1800000000 },
+        otherSites: ["Example Chapel"],
         note: "Its Launcher reports it as machine machine-foyer, but the box says it is machine 0b6c1e52-example: it is driven as this box alone, and its screens won't follow it if it joins the site again. Restart its service (vesper-mosaic-display) so it takes its Launcher's machine ID.",
         reachable: true,
         screens: [

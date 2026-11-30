@@ -17,6 +17,17 @@
 //!    [`host::already_running`] recognises (another Node took the endpoint meanwhile) makes it
 //!    that Node's client.
 //!
+//! Remembered sites: the Node keeps its membership of several sites, one active
+//! ([`MachineNode::sites`], [`MachineNode::switch_site`], [`MachineNode::forget_site`]). Joining
+//! another site while in one adds it (the active one stays remembered); nothing here forgets a
+//! site unless asked. The Node may switch by itself to the one other remembered site found when
+//! the active one is out of reach: [`Options::auto_switch`] `Some(false)` never lets a Node
+//! hosted here (a Vesper server, whose screens mustn't move mid-service). A Node another
+//! program runs keeps its own setting (`sites.auto_switch`, on by default): IDN gives its
+//! clients no way to override it, so a client with `Some(false)` says so in its log
+//! ([`AUTO_SWITCH_NOT_HERE`]). The latest switch, revocation or "too many sites" is kept from
+//! the hosted Node's notices ([`MachineNode::site_notice`]).
+//!
 //! A hosted Node is shown in the Site Manager as managed by [`Options::product`]. Only a hosted
 //! Node's membership is this program's to change: [`MachineNode::set_site`],
 //! [`MachineNode::join_with_code`], [`MachineNode::leave_site`]; its site tokens are checked
@@ -27,10 +38,12 @@
 //!
 //! Blocking: call from `spawn_blocking` or a thread of its own.
 
+use idn_node::host::{self, Config, Handle, Place};
 /// The membership and site types a [`HostedNode`] speaks (re-exported, so programs need no
 /// `idn-node` of their own).
-pub use idn_node::host::SiteStatus;
-use idn_node::host::{self, Config, Handle, Place};
+pub use idn_node::host::{Notice, SiteStatus};
+/// The sites the Node remembers (IDN's remembered sites, one active).
+pub use idn_node::server::{RememberedSite, SiteRole};
 pub use idn_open_protocol::discovery::site::SiteInfo;
 use idn_open_protocol::node::Node;
 use idn_open_protocol::node::clock::ClockInfo;
@@ -136,6 +149,13 @@ const OFF: &str = "IDN_NODE=off: IDN programs on this machine run without an IDN
 /// Why a client can't change the machine's membership.
 pub const NOT_HOSTED: &str = "the machine's IDN Node runs in another program: its site \
     membership is changed there (or with `idn-node`), not through this program";
+/// Logged when this program wants the Node never to switch sites by itself
+/// ([`Options::auto_switch`] `Some(false)`) but is a client of a Node another program runs: the
+/// override only reaches a Node hosted here.
+pub const AUTO_SWITCH_NOT_HERE: &str = "the machine's IDN Node runs in another program, so \
+    this program can't stop it switching sites by itself: it follows its own setting (on by \
+    default), and may move to another site it remembers when its site is out of reach for a \
+    while; to turn that off: idn-node set sites.auto_switch=false";
 /// Why there is no Node with hosting off.
 const CLIENT_ONLY: &str =
     "hosting the IDN Node is off on this machine (client only) and no IDN Node runs here";
@@ -182,6 +202,29 @@ pub fn decide<B: Backend>(b: &B, hosting: Hosting, state: &Path) -> Outcome<B::H
 pub struct Idn {
     /// The host product's name (`None`: "the program hosting this Node").
     pub product: Option<String>,
+    /// The remembered sites' auto-switch while hosted here ([`Options::auto_switch`]).
+    pub auto_switch: Option<bool>,
+}
+
+impl From<&Options> for Idn {
+    /// The real backend for `opts`: its product and auto-switch.
+    fn from(opts: &Options) -> Idn {
+        Idn {
+            product: opts.product.clone(),
+            auto_switch: opts.auto_switch,
+        }
+    }
+}
+
+impl Idn {
+    /// The hosting configuration at `place`: [`Config::hosted`], the product and the
+    /// auto-switch given.
+    pub fn config(&self, place: Place) -> Config {
+        let mut cfg = Config::hosted(place);
+        cfg.product = self.product.clone();
+        cfg.auto_switch = self.auto_switch;
+        cfg
+    }
 }
 
 impl Backend for Idn {
@@ -204,9 +247,7 @@ impl Backend for Idn {
             },
             PlaceKind::User => Place::user(Some(state.to_path_buf()), None)?,
         };
-        let mut cfg = Config::hosted(place);
-        cfg.product = self.product.clone();
-        host::start(cfg)
+        host::start(self.config(place))
     }
 
     fn already_running(&self, e: &io::Error) -> bool {
@@ -224,6 +265,11 @@ pub struct Options {
     /// The product's name the Site Manager shows as who updates a Node hosted here
     /// (`Vesper`, `Vesper Mosaic Display`; `None`: IDN's words for "the host program").
     pub product: Option<String>,
+    /// The remembered sites' auto-switch while the Node is hosted here: `Some(false)` never
+    /// switches by itself (a Vesper server), `None` the Node's own setting (on by default: a
+    /// display box or a Launcher PC moved between churches follows the site it finds). A Node
+    /// this program is only a client of keeps its own setting ([`AUTO_SWITCH_NOT_HERE`]).
+    pub auto_switch: Option<bool>,
 }
 
 impl Options {
@@ -233,7 +279,14 @@ impl Options {
             data_dir: data_dir.into(),
             hosting: Hosting::Host,
             product: None,
+            auto_switch: None,
         }
+    }
+
+    /// As this, the hosted Node never switching sites by itself (a Vesper server).
+    pub fn never_auto_switch(mut self) -> Self {
+        self.auto_switch = Some(false);
+        self
     }
 
     /// As this, the Node hosted here shown as managed by `product`.
@@ -244,6 +297,18 @@ impl Options {
 
     fn state(&self) -> PathBuf {
         self.data_dir.join(STATE_DIR)
+    }
+
+    /// Whether this program wants a Node that never switches sites by itself, which a Node
+    /// it is only a client of doesn't give it ([`AUTO_SWITCH_NOT_HERE`]).
+    fn auto_switch_not_here(&self) -> bool {
+        self.auto_switch == Some(false)
+    }
+
+    fn warn_auto_switch(&self) {
+        if self.auto_switch_not_here() {
+            tracing::warn!("idn-node: {AUTO_SWITCH_NOT_HERE}");
+        }
     }
 }
 
@@ -260,6 +325,8 @@ pub struct MachineNode<B: Backend = Idn> {
     backend: B,
     opts: Options,
     inner: Mutex<Inner<B::Handle>>,
+    /// The Node's notices read so far: where to ask from next, and the latest site notice.
+    notices: Mutex<(u64, Option<SiteNotice>)>,
     /// Held while one caller decides again ([`MachineNode::connect`] with none): one decision
     /// at a time, without holding `inner` (whose readers, such as the site status, never wait
     /// for a Node to start).
@@ -282,10 +349,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl MachineNode<Idn> {
     /// Opens the machine's Node with IDN (blocking: a hosted Node is up when it returns).
     pub fn open(opts: Options) -> Self {
-        let backend = Idn {
-            product: opts.product.clone(),
-        };
-        Self::open_with(backend, opts)
+        Self::open_with(Idn::from(&opts), opts)
     }
 }
 
@@ -308,6 +372,15 @@ pub trait HostedNode {
     fn sites_found(&self) -> Vec<SiteInfo>;
     /// [`Handle::search_sites`].
     fn search_sites(&self);
+    /// [`Handle::sites`].
+    fn sites(&self) -> Vec<RememberedSite>;
+    /// [`Handle::switch_site`].
+    fn switch_site(&self, which: &str) -> Result<(), String>;
+    /// [`Handle::forget_site`].
+    fn forget_site(&self, which: &str) -> Result<(), String>;
+    /// The Node's notices after place `seq`, and the place to ask from next
+    /// ([`host::notices_since`]).
+    fn notices_since(&self, seq: u64) -> (Vec<Notice>, u64);
     fn stop(self) -> io::Result<()>;
 }
 
@@ -345,6 +418,18 @@ impl HostedNode for Handle {
     fn search_sites(&self) {
         Handle::search_sites(self)
     }
+    fn sites(&self) -> Vec<RememberedSite> {
+        Handle::sites(self)
+    }
+    fn switch_site(&self, which: &str) -> Result<(), String> {
+        Handle::switch_site(self, which)
+    }
+    fn forget_site(&self, which: &str) -> Result<(), String> {
+        Handle::forget_site(self, which)
+    }
+    fn notices_since(&self, seq: u64) -> (Vec<Notice>, u64) {
+        host::notices_since(self.core(), seq)
+    }
     fn stop(self) -> io::Result<()> {
         Handle::stop(self)
     }
@@ -364,6 +449,7 @@ impl<B: Backend> MachineNode<B> {
             }
             Outcome::Client(ep) => {
                 tracing::info!("idn-node: an IDN Node already runs here ({ep}): using it");
+                opts.warn_auto_switch();
                 Inner::Client(ep)
             }
             Outcome::Unavailable(why) => {
@@ -375,6 +461,7 @@ impl<B: Backend> MachineNode<B> {
             backend,
             opts,
             inner: Mutex::new(inner),
+            notices: Mutex::new((0, None)),
             deciding: Mutex::new(()),
         }
     }
@@ -471,6 +558,7 @@ impl<B: Backend> MachineNode<B> {
             }
             Outcome::Client(ep) => {
                 tracing::info!("idn-node: an IDN Node runs here now ({ep}): using it");
+                self.opts.warn_auto_switch();
                 Inner::Client(ep)
             }
             Outcome::Unavailable(why) => Inner::Unavailable(why),
@@ -590,6 +678,50 @@ impl<B: Backend> MachineNode<B> {
         });
     }
 
+    /// The sites the hosted Node remembers, one active ([`Handle::sites`]; empty unless
+    /// hosted).
+    pub fn sites(&self) -> Vec<RememberedSite> {
+        self.hosted(|h| Ok(h.sites())).unwrap_or_default()
+    }
+
+    /// Makes a remembered site the active one (`which`: its slot, id or name;
+    /// [`Handle::switch_site`]); refused with why.
+    pub fn switch_site(&self, which: &str) -> Result<(), String> {
+        self.hosted(|h| h.switch_site(which))
+    }
+
+    /// Forgets a remembered site that isn't active ([`Handle::forget_site`]). Only on
+    /// someone's word: nothing in Vesper forgets a site by itself.
+    pub fn forget_site(&self, which: &str) -> Result<(), String> {
+        self.hosted(|h| h.forget_site(which))
+    }
+
+    /// The latest site notice of the hosted Node (a switch, a revocation, too many sites),
+    /// read from its notices now, its sites named as the Node remembers them
+    /// ([`SiteNotice::of`]); kept until a newer one (`None`: none since this program started
+    /// the Node, or not hosted).
+    pub fn site_notice(&self) -> Option<SiteNotice> {
+        let read = self.hosted(|h| {
+            let seq = lock(&self.notices).0;
+            let (notices, next) = h.notices_since(seq);
+            // The sites' names for the ids the notices give, read while they are remembered.
+            let sites = if notices.is_empty() {
+                Vec::new()
+            } else {
+                h.sites()
+            };
+            Ok((notices, next, sites))
+        });
+        let mut kept = lock(&self.notices);
+        if let Ok((notices, next, sites)) = read {
+            kept.0 = next;
+            if let Some(n) = notices.iter().rev().find_map(|n| SiteNotice::of(n, &sites)) {
+                kept.1 = Some(n);
+            }
+        }
+        kept.1.clone()
+    }
+
     /// Stops a hosted Node (returns once its services have); a client's is left running.
     pub fn stop(&self) -> io::Result<()> {
         let was = std::mem::replace(&mut *lock(&self.inner), Inner::Stopped);
@@ -600,6 +732,145 @@ impl<B: Backend> MachineNode<B> {
             }
             _ => Ok(()),
         }
+    }
+}
+
+/// What a site notice says happened ([`SiteNotice`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteNoticeKind {
+    /// The Node switched its active site (`site_switched`).
+    Switched,
+    /// A remembered site refused this machine's certificate (`site_revoked`).
+    Revoked,
+    /// A site joined beyond the most the Node remembers (`too_many_sites`).
+    TooMany,
+}
+
+/// One of the Node's site notices, as Vesper shows it: the latest is kept
+/// ([`MachineNode::site_notice`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteNotice {
+    /// What happened.
+    pub kind: SiteNoticeKind,
+    /// The site it is about: switched to, or the one that revoked this machine (its name as
+    /// the Node remembers it, else its id; a revocation without an id: its server).
+    pub site: Option<String>,
+    /// Switched from (its name, else its id; `None` when no site was active).
+    pub from: Option<String>,
+    /// Switched by the Node itself (`why` is `auto`), not by hand (`hand`).
+    pub auto: bool,
+    /// Why, as the Node said it (`site_switched`'s `why`: `hand` or `auto`).
+    pub why: Option<String>,
+    /// The most sites remembered (`too_many_sites`).
+    pub max: Option<u32>,
+    /// The Node's words.
+    pub text: String,
+    /// When (Unix seconds).
+    pub at: u64,
+}
+
+impl SiteNotice {
+    /// The site notice `n` is (`None`: another kind of notice), its sites named from `sites`
+    /// (the Node's remembered sites, [`Handle::sites`]).
+    ///
+    /// The Node's fields: `site_switched` has `from` and `to` (site ids; `from` null when no
+    /// site was active), `from_name` and `to_name`, and `why` (exactly `hand` or `auto`);
+    /// `site_revoked` has `site` (the site's id, never its name) and `server`;
+    /// `too_many_sites` has `max`. An id is shown as its site's name when a remembered site
+    /// has that id, else as the id itself.
+    pub fn of(n: &Notice, sites: &[RememberedSite]) -> Option<SiteNotice> {
+        let kind = match n.event.as_str() {
+            "site_switched" => SiteNoticeKind::Switched,
+            "site_revoked" => SiteNoticeKind::Revoked,
+            "too_many_sites" => SiteNoticeKind::TooMany,
+            _ => return None,
+        };
+        let field = |k: &str| {
+            n.fields
+                .get(k)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        // A site id as its remembered site's name, else the id.
+        let named = |id: String| {
+            sites
+                .iter()
+                .find(|r| !r.id.is_empty() && r.id.eq_ignore_ascii_case(&id))
+                .map(|r| r.name.trim())
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .unwrap_or(id)
+        };
+        let why = field("why");
+        let (site, from) = match kind {
+            SiteNoticeKind::Switched => (
+                field("to_name").or_else(|| field("to").map(named)),
+                field("from_name").or_else(|| field("from").map(named)),
+            ),
+            SiteNoticeKind::Revoked => (field("site").map(named).or_else(|| field("server")), None),
+            SiteNoticeKind::TooMany => (None, None),
+        };
+        Some(SiteNotice {
+            kind,
+            site,
+            from,
+            auto: kind == SiteNoticeKind::Switched && why.as_deref() == Some("auto"),
+            why,
+            max: n
+                .fields
+                .get("max")
+                .and_then(|v| v.as_u64())
+                .and_then(|m| u32::try_from(m).ok()),
+            text: n.text.clone(),
+            at: n.at,
+        })
+    }
+}
+
+impl SiteNotice {
+    /// As Vesper's wire types carry it (`GET state` of a box, the server's `idnNode`).
+    pub fn to_wire(&self) -> protocol::IdnSiteNotice {
+        protocol::IdnSiteNotice {
+            kind: match self.kind {
+                SiteNoticeKind::Switched => protocol::IdnSiteNoticeKind::Switched,
+                SiteNoticeKind::Revoked => protocol::IdnSiteNoticeKind::Revoked,
+                SiteNoticeKind::TooMany => protocol::IdnSiteNoticeKind::TooMany,
+            },
+            site: self.site.clone(),
+            from: self.from.clone(),
+            auto: self.auto,
+            max: self.max,
+            text: self.text.clone(),
+            at: self.at,
+        }
+    }
+}
+
+/// A remembered site as Vesper's wire types carry it.
+pub fn site_to_wire(r: &RememberedSite) -> protocol::IdnSite {
+    protocol::IdnSite {
+        name: r.name.clone(),
+        id: (!r.id.is_empty()).then(|| r.id.clone()),
+        server: r.server.clone(),
+        active: r.active,
+        found: r.found,
+        joined: r.joined,
+        revoked: r.revoked,
+        locked: r.locked,
+        admin: r.role == SiteRole::Admin,
+    }
+}
+
+impl<B: Backend> MachineNode<B> {
+    /// The remembered sites and the latest site notice, as the wire types carry them (empty
+    /// and `None` unless hosted).
+    pub fn sites_wire(&self) -> (Vec<protocol::IdnSite>, Option<protocol::IdnSiteNotice>) {
+        (
+            self.sites().iter().map(site_to_wire).collect(),
+            self.site_notice().map(|n| n.to_wire()),
+        )
     }
 }
 

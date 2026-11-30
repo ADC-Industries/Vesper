@@ -152,16 +152,7 @@ fn hosting_failures(l: &Launcher) -> Vec<String> {
     {
         why.push(format!("Vesper Mosaic Display has none ({r})"));
     }
-    let site = l
-        .products()
-        .into_iter()
-        .find(|p| p.product == protocol::PRODUCT_ID)
-        .and_then(|p| {
-            p.health_url
-                .strip_suffix("/api/v1/server")
-                .map(|base| format!("{base}/api/v1/site"))
-        });
-    if let Some(url) = site
+    if let Some(url) = server_site_url(l)
         && let Ok(r) = crate::http::request("GET", &url, &[], None, Duration::from_secs(1))
         && r.status == 200
         && let Some(reason) = server_hosting_failed(&r.body)
@@ -169,6 +160,34 @@ fn hosting_failures(l: &Launcher) -> Vec<String> {
         why.push(format!("the Vesper server has none ({reason})"));
     }
     why
+}
+
+/// The Vesper server's `GET /api/v1/site` on this PC (from its health check's address), when
+/// it is installed here.
+pub(crate) fn server_site_url(l: &Launcher) -> Option<String> {
+    l.products()
+        .into_iter()
+        .find(|p| p.product == protocol::PRODUCT_ID)
+        .and_then(|p| {
+            p.health_url
+                .strip_suffix("/api/v1/server")
+                .map(|base| format!("{base}/api/v1/site"))
+        })
+}
+
+/// The sites the Vesper server's hosted IDN Node remembers and its latest site notice, as its
+/// `GET site` answer says (`idnNode.sites`, `idnNode.siteNotice`).
+pub(crate) fn server_sites(body: &[u8]) -> Option<crate::mosaic_display::IdnSites> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let n = v.get("idnNode")?;
+    let sites = n
+        .get("sites")
+        .and_then(|s| serde_json::from_value(s.clone()).ok())
+        .unwrap_or_default();
+    let notice = n
+        .get("siteNotice")
+        .and_then(|s| serde_json::from_value(s.clone()).ok());
+    Some((sites, notice))
 }
 
 /// The reason in the Vesper server's `GET site` answer when it should host the machine's IDN
@@ -398,5 +417,18 @@ mod tests {
         assert!(!r.contains("482"), "{r}");
         assert!(!r.contains("913"), "{r}");
         assert!(r.contains("joined 3 screens"), "{r}");
+    }
+
+    #[test]
+    fn reads_the_servers_remembered_sites() {
+        let (sites, notice) = server_sites(
+            br#"{"idnNode":{"mode":"hosted","sites":[{"name":"Main Campus","active":true,"found":true,"joined":true}],"siteNotice":{"kind":"revoked","site":"Old Hall","text":"","at":1}}}"#,
+        )
+        .unwrap();
+        assert_eq!(sites[0].name, "Main Campus");
+        assert_eq!(notice.unwrap().kind, protocol::IdnSiteNoticeKind::Revoked);
+        let (sites, notice) = server_sites(br#"{"idnNode":{"mode":"client"}}"#).unwrap();
+        assert!(sites.is_empty() && notice.is_none());
+        assert!(server_sites(br#"{"enabled":true}"#).is_none());
     }
 }

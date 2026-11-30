@@ -123,8 +123,9 @@ pub trait Identity: Send + Sync + 'static {
     fn site_address(&self) -> Option<String>;
     /// Why the box can't be managed (no Node, not in a site), if so.
     fn warning(&self) -> Option<String>;
-    /// Hands the site's join code to the Node this program hosts ([`node::service_join`]).
-    fn join(&self, _code: &str, _site: Option<&str>) -> Result<(), node::Failure> {
+    /// Hands the site's join code to the Node this program hosts ([`node::service_join`]);
+    /// `Some(name)`: a site the box remembers was switched back to instead and took it.
+    fn join(&self, _code: &str, _site: Option<&str>) -> Result<Option<String>, node::Failure> {
         Err(node::Failure::new(
             node::exit::NOT_HERE,
             "this box's service has no IDN Node of its own to join with",
@@ -133,6 +134,11 @@ pub trait Identity: Send + Sync + 'static {
     /// The hosted Node's membership (`None`: it hosts none).
     fn join_state(&self) -> Option<vesper_idn_host::SiteStatus> {
         None
+    }
+    /// The sites the hosted Node remembers (one active) and its latest site notice (a switch,
+    /// a revocation); empty and `None` when it hosts none.
+    fn sites(&self) -> (Vec<protocol::IdnSite>, Option<protocol::IdnSiteNotice>) {
+        (Vec::new(), None)
     }
     /// When the site LAN certificate for the HTTPS port runs out, Unix seconds (`None`: none
     /// issued, the port shows a self-signed one).
@@ -148,11 +154,15 @@ impl Identity for MachineNode {
     fn site_address(&self) -> Option<String> {
         MachineNode::site_address(self).map(|a| a.to_string())
     }
-    fn join(&self, code: &str, site: Option<&str>) -> Result<(), node::Failure> {
-        node::service_join(self, code, site, &node::Timing::new(Duration::ZERO)).map(|_| ())
+    fn join(&self, code: &str, site: Option<&str>) -> Result<Option<String>, node::Failure> {
+        node::service_join(self, code, site, &node::Timing::new(Duration::ZERO))
+            .map(|s| s.switched_to)
     }
     fn join_state(&self) -> Option<vesper_idn_host::SiteStatus> {
         self.site_status()
+    }
+    fn sites(&self) -> (Vec<protocol::IdnSite>, Option<protocol::IdnSiteNotice>) {
+        self.sites_wire()
     }
     fn lan_cert_until(&self) -> Option<i64> {
         self.enrollment()
@@ -260,6 +270,7 @@ impl api::Backend for App {
             s.slideshows = ss.list(&self.numbers(&s));
         }
         s.site_address = self.identity.site_address();
+        (s.sites, s.site_notice) = self.identity.sites();
         s.displays = Some(self.screens.backend().to_string());
         let desktop =
             (cfg!(target_os = "linux") && self.screens.backend() == "window").then(|| {
@@ -387,10 +398,14 @@ impl api::Backend for App {
     }
 
     fn join(&self, req: &api::JoinRequest) -> Result<api::JoinState, ApiError> {
-        self.identity
+        let switched_to = self
+            .identity
             .join(&req.code, req.site.as_deref())
             .map_err(|f| f.to_api())?;
-        self.join_state()
+        Ok(api::JoinState {
+            switched_to,
+            ..self.join_state()?
+        })
     }
 
     fn join_state(&self) -> Result<api::JoinState, ApiError> {
@@ -493,6 +508,9 @@ pub fn run(opts: RunOptions) -> anyhow::Result<()> {
         hosting: opts.hosting,
         // The Site Manager shows the Node hosted here as managed by this program.
         product: Some(node::APP_NAME.into()),
+        // The Node's own setting (on by default): a box moved between churches follows the
+        // site it finds.
+        auto_switch: None,
     }));
     // Temporary files a crash or power cut left during a save (older than a minute).
     state::clean_temp_all(&opts.state_dir, Duration::from_secs(60));

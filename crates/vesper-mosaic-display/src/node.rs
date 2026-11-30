@@ -4,6 +4,12 @@
 //! joins the site with its join code ([`join`]) and `leave` leaves it ([`leave`]), both
 //! through the Node this program hosts (`MachineNode::join_with_code`, `leave_site`).
 //!
+//! The Node remembers several sites, one active (IDN's remembered sites): joining another site
+//! while in one adds it and keeps the one it was in remembered; a site it remembers is switched
+//! back to without a code, the code sent after all when that site refuses the box after the
+//! switch (it removed the box while another site was active, [`start_join`]); `leave` leaves
+//! the active one only. Nothing here forgets a remembered site.
+//!
 //! A join or leave changes the machine's membership, which only the program hosting the Node
 //! may do: while the box's service runs (it hosts the Node), stop it first; the command then
 //! hosts the Node with the box's state folder for the join, and the service carries on with
@@ -154,6 +160,9 @@ pub struct Timing {
     /// earlier attempt's `wrong_code`, `code_expired`, …, or `code_needed`): an answer that
     /// looks the same as before counts only after this.
     pub grace: Duration,
+    /// For a remembered site switched back to to take the box ([`start_join`]): refused
+    /// meanwhile, the code is sent after all.
+    pub switch: Duration,
 }
 
 impl Timing {
@@ -164,6 +173,7 @@ impl Timing {
             search: Duration::from_secs(4),
             poll: Duration::from_millis(250),
             grace: Duration::from_secs(3),
+            switch: Duration::from_secs(8),
         }
     }
 }
@@ -216,20 +226,19 @@ fn other_node<B: Backend>(node: &MachineNode<B>) -> Option<Failure> {
     })
 }
 
-/// The site's address to join: `--site`, else the one the box has, else the one site found
-/// on the network (set on the Node when it isn't the box's already).
+/// The site's address to join: `site` (`--site` as its discovery address), else the one the
+/// box has, else the one site found on the network (set on the Node when it isn't the box's
+/// already).
 fn choose_site<B: Backend>(
     node: &MachineNode<B>,
     site: Option<&str>,
     t: &Timing,
 ) -> Result<String, Failure> {
     let refused = |e: String| Failure::new(exit::REFUSED, format!("the site's address: {e}"));
-    if let Some(s) = site.map(str::trim).filter(|s| !s.is_empty()) {
-        // Its host alone: a site's discovery server is always on IDN's port.
-        let s = protocol::site_discovery_address(s)
-            .map_err(|e| Failure::new(exit::USAGE, format!("--site: {e}")))?;
-        node.set_site(Some(&s)).map_err(refused)?;
-        return Ok(s);
+    if let Some(s) = site {
+        // While in another site, this joins `s` and keeps that one remembered.
+        node.set_site(Some(s)).map_err(refused)?;
+        return Ok(s.to_owned());
     }
     if let Some(s) = node.site_status().and_then(|st| st.server) {
         return Ok(s);
@@ -268,15 +277,59 @@ fn choose_site<B: Backend>(
     }
 }
 
+/// The host of a site's address (`HOST`, `HOST:PORT`, `[V6]:PORT`), lowercase.
+fn host_of(server: &str) -> String {
+    let s = server.trim();
+    let host = match s.rsplit_once(':') {
+        Some((h, p)) if (!h.contains(':') || h.ends_with(']')) && p.parse::<u16>().is_ok() => h,
+        _ => s,
+    };
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase()
+}
+
+/// Whether two sites' addresses name the same host.
+fn same_host(a: &str, b: &str) -> bool {
+    !a.trim().is_empty() && host_of(a) == host_of(b)
+}
+
+/// The remembered site at `server` the box can switch to: joined, not active, not revoked (its
+/// server as set, or where it was last reached).
+fn remembered_at(
+    sites: &[vesper_idn_host::RememberedSite],
+    server: &str,
+) -> Option<vesper_idn_host::RememberedSite> {
+    sites
+        .iter()
+        .find(|r| {
+            r.joined
+                && !r.active
+                && !r.revoked
+                && (same_host(&r.server, server)
+                    || r.last_address
+                        .as_deref()
+                        .is_some_and(|a| same_host(a, server)))
+        })
+        .cloned()
+}
+
 /// Hands `code` to the site through `node`, which must host the machine's Node: the site's
 /// address from `site`, the box's own, or site search. Returns the site's address; the answer
 /// comes in the membership ([`follow`]). What the service's loopback `POST join` runs.
+///
+/// While the box is in a site, a code for another (`site` given) joins that one too, the one
+/// it is in staying remembered; a site the box remembers is switched back to without sending
+/// the code, the membership then followed for up to `t.switch`
+/// (`follow_switch`): when that site refuses the box (it may have removed the box while
+/// another site was active, which the box can't have seen), the code is sent after all. A code
+/// for the site it is in already is refused here.
 pub fn start_join<B: Backend>(
     node: &MachineNode<B>,
     code: &str,
     site: Option<&str>,
     t: &Timing,
-) -> Result<String, Failure> {
+) -> Result<Started, Failure> {
     let code = normalize_code(code).ok_or_else(|| {
         Failure::new(
             exit::USAGE,
@@ -286,24 +339,147 @@ pub fn start_join<B: Backend>(
     if let Some(f) = not_here(node, JOIN_ELSEWHERE) {
         return Err(f);
     }
+    let given = match site.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Some(
+            protocol::site_discovery_address(s)
+                .map_err(|e| Failure::new(exit::USAGE, format!("--site: {e}")))?,
+        ),
+        None => None,
+    };
     if let Some(st) = node.site_status().filter(|s| s.state == "enrolled") {
-        return Err(Failure::new(
-            exit::REFUSED,
-            format!(
-                "this box is in a site already ({}): vesper-mosaic-display leave first to join \
-                 another",
-                st.server.unwrap_or_else(|| "its address unknown".into())
-            ),
-        ));
+        let now = st.server.clone().unwrap_or_default();
+        // A code for the site the box is in already: the Node refuses it (already_in_site).
+        if given.as_deref().is_none_or(|g| same_host(g, &now)) {
+            return Err(Failure::new(
+                exit::REFUSED,
+                format!(
+                    "this box is in the site at {} already: to join another site as well, give \
+                     its server with --site HOST (this one stays remembered)",
+                    if now.is_empty() {
+                        "its address unknown"
+                    } else {
+                        &now
+                    }
+                ),
+            ));
+        }
     }
-    let server = choose_site(node, site, t)?;
+    // A site the Node remembers is switched back to, without a code, unless it refuses the
+    // box then.
+    if let Some(g) = &given
+        && let Some(r) = remembered_at(&node.sites(), g)
+    {
+        node.switch_site(&r.slot).map_err(|e| {
+            Failure::new(
+                exit::REFUSED,
+                format!("the IDN Node didn't switch to {}: {e}", r.name),
+            )
+        })?;
+        match follow_switch(node, &r, g, t) {
+            Switch::In => {
+                return Ok(Started {
+                    server: g.clone(),
+                    switched_to: Some(r.name),
+                });
+            }
+            Switch::Refused(state) => {
+                tracing::info!(
+                    site = %r.name,
+                    %state,
+                    "join: the remembered site refused this box after the switch: sending the code"
+                );
+            }
+            Switch::NoAnswer(state) => {
+                return Err(Failure::new(
+                    exit::NO_ANSWER,
+                    format!(
+                        "switched to {}, a site this box remembers, but it didn't take the box \
+                         within {} s (state: {state}): it stays the active site; check the \
+                         network, then join again (if it refuses the box, the code is sent)",
+                        r.name,
+                        t.switch.as_secs()
+                    ),
+                ));
+            }
+        }
+    }
+    let server = choose_site(node, given.as_deref(), t)?;
     node.join_with_code(&code).map_err(|e| {
         Failure::new(
             exit::REFUSED,
             format!("the IDN Node refused the code for {server}: {e}"),
         )
     })?;
-    Ok(server)
+    Ok(Started {
+        server,
+        switched_to: None,
+    })
+}
+
+/// What became of a switch to a remembered site ([`follow_switch`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Switch {
+    /// The site took the box (`enrolled`).
+    In,
+    /// The site refused it (its state).
+    Refused(String),
+    /// Neither within the time (the state last read).
+    NoAnswer(String),
+}
+
+/// Whether the membership's address `server` is the remembered site `r` switched to (`given`:
+/// its address as typed). Without one, it counts as that site.
+fn is_switched_site(
+    server: Option<&str>,
+    r: &vesper_idn_host::RememberedSite,
+    given: &str,
+) -> bool {
+    server.is_none_or(|s| {
+        same_host(s, given)
+            || same_host(s, &r.server)
+            || r.last_address.as_deref().is_some_and(|a| same_host(s, a))
+    })
+}
+
+/// Follows the membership after the Node switched to the remembered site `r` (`given`: its
+/// address as typed) for up to `t.switch`: in once it is `enrolled` there; refused once it says
+/// so (`revoked`, `denied`, or a code asked for: no membership there). A membership that still
+/// names another site (the one before) isn't this one's answer.
+fn follow_switch<B: Backend>(
+    node: &MachineNode<B>,
+    r: &vesper_idn_host::RememberedSite,
+    given: &str,
+    t: &Timing,
+) -> Switch {
+    let until = Instant::now() + t.switch;
+    loop {
+        let st = node.site_status().unwrap_or_default();
+        if is_switched_site(st.server.as_deref(), r, given) {
+            match st.state.as_str() {
+                "enrolled" => return Switch::In,
+                "revoked" | "denied" | "code_needed" => return Switch::Refused(st.state),
+                _ => {}
+            }
+        }
+        if Instant::now() >= until {
+            return Switch::NoAnswer(if st.state.is_empty() {
+                "unknown".into()
+            } else {
+                st.state
+            });
+        }
+        std::thread::sleep(t.poll);
+    }
+}
+
+/// What [`start_join`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Started {
+    /// The site's address.
+    pub server: String,
+    /// A site the box remembers was switched back to and took the box (its name): no code
+    /// was sent.
+    pub switched_to: Option<String>,
 }
 
 /// Whether `now` may still be the membership from before the code went (`before`, read just
@@ -320,7 +496,7 @@ pub fn service_join<B: Backend>(
     code: &str,
     site: Option<&str>,
     t: &Timing,
-) -> Result<String, Failure> {
+) -> Result<Started, Failure> {
     if normalize_code(code).is_some()
         && let Some(f) = other_node(node)
     {
@@ -414,6 +590,14 @@ pub fn follow(
     }
 }
 
+/// What `join` says when a remembered site took the box back without the code.
+fn switched_text(name: &str, server: &str) -> String {
+    format!(
+        "switched to {name} at {server}, a site this box remembers (no code needed; the site it \
+         was in stays remembered)"
+    )
+}
+
 /// Joins the site with `code` through `node`, which must host the machine's Node
 /// ([`start_join`], then [`follow`]).
 pub fn join_with<B: Backend>(
@@ -423,28 +607,61 @@ pub fn join_with<B: Backend>(
     t: Timing,
 ) -> Outcome {
     let before = node.site_status();
-    let server = start_join(node, code, site, &t)?;
-    follow(
+    let started = start_join(node, code, site, &t)?;
+    if let Some(name) = started.switched_to {
+        return Ok(switched_text(&name, &started.server));
+    }
+    let said = follow(
         || Ok(node.site_status().unwrap_or_default()),
         before.as_ref(),
-        &server,
+        &started.server,
         t,
+    )?;
+    // In another site before: that one stays remembered.
+    Ok(
+        match before
+            .filter(|b| b.state == "enrolled")
+            .and_then(|b| b.server)
+        {
+            Some(was) if !same_host(&was, &started.server) => {
+                format!("{said}; the site at {was} stays remembered")
+            }
+            _ => said,
+        },
     )
 }
 
-/// Leaves the site (or cancels a join still waiting) through `node`, which must host the
-/// machine's Node.
+/// Leaves the active site (or cancels a join still waiting) through `node`, which must host
+/// the machine's Node. The other sites it remembers stay remembered.
 pub fn leave_with<B: Backend>(node: &MachineNode<B>) -> Outcome {
     if let Some(f) = not_here(node, LEAVE_ELSEWHERE) {
         return Err(f);
     }
     let st = node.site_status().unwrap_or_default();
+    let others = |sites: &[vesper_idn_host::RememberedSite]| {
+        let names: Vec<String> = sites
+            .iter()
+            .filter(|r| !r.active)
+            .map(|r| r.name.clone())
+            .collect();
+        if names.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; it still remembers {} (their membership is kept)",
+                names.join(", ")
+            )
+        }
+    };
     if matches!(st.state.as_str(), "none" | "") && st.server.is_none() {
-        return Ok("this box isn't in a site".into());
+        return Ok(format!(
+            "this box has no active site{}",
+            others(&node.sites())
+        ));
     }
     node.leave_site()
-        .map(|()| "left the site".into())
-        .map_err(|e| Failure::new(exit::REFUSED, format!("the IDN Node didn't leave: {e}")))
+        .map_err(|e| Failure::new(exit::REFUSED, format!("the IDN Node didn't leave: {e}")))?;
+    Ok(format!("left the site{}", others(&node.sites())))
 }
 
 /// Opens the machine's Node as the box does (hosted with the state in `state_dir`, when
@@ -489,7 +706,11 @@ pub fn join(
     match service.join(code, site) {
         Ok(started) => {
             let server = started.server.unwrap_or_else(|| "the site".into());
-            follow(|| service.join_state(), before.as_ref(), &server, t)
+            let said = follow(|| service.join_state(), before.as_ref(), &server, t)?;
+            Ok(match started.switched_to {
+                Some(name) => switched_text(&name, &server),
+                None => said,
+            })
         }
         Err(crate::loopback::Error::NoService) => {
             with_node(state_dir, hosting, |n| join_with(n, code, site, t))

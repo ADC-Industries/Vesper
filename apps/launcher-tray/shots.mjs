@@ -44,9 +44,10 @@ const SITE2 = { name: "HALL-SERVER", site: null, url: "http://192.0.2.30:5555", 
 const JOINED = { state: "joined", server: SITE.url, serverName: SITE.site, keyId: "k1", joinedAt: "2026-11-29T10:00:00Z" };
 
 let S;
-function fresh({ linux = false } = {}) {
+// `noDisplay`: a PC where the Launcher can't set up a display box (no Mosaic Display package).
+function fresh({ linux = false, noDisplay = false } = {}) {
   S = {
-    linux, role: null, roleChosen: false, firstRun: true, installed: {}, site: { mode: "new" }, library: null,
+    linux, noDisplay, role: null, roleChosen: false, firstRun: true, installed: {}, products: {}, site: { mode: "new" }, library: null,
     sites: [SITE], join: { state: "notJoined" }, run: { state: "idle", target: [], products: [], steps: [], notes: [], at: null },
     available: {}, channel: { server: null, lastReport: null, problem: null }, product: {}, dead: false,
     name: null, settings: { autoRestart: true, updates: "ask", trayAtLogin: true }, lastCheck: null,
@@ -58,16 +59,17 @@ function machine() {
   return {
     platform: platform(), role: S.role, roleChosen: S.roleChosen,
     roles: ROLE_DEFS.map(([id, name, description, products]) => {
-      const available = id !== "display" || S.linux;
-      return { id, name, description, available, note: available ? "Installs " + products.map((k) => PRODUCTS.find((p) => p[0] === k)[2]).join(" and ") + " by default" : "Linux only for now. Coming to Windows later.", products };
+      const available = id !== "display" || !S.noDisplay;
+      return { id, name, description, available, note: available ? "Installs " + products.map((k) => PRODUCTS.find((p) => p[0] === k)[2]).join(" and ") + " by default" : "Not available on this kind of PC yet.", products };
     }),
     laterRoles: [{ id: "mixer", name: "Audio mixer" }, { id: "switcher", name: "Video switcher" }, { id: "intercom", name: "Intercom station" }],
     products: PRODUCTS.map(([key, product, name, what]) => {
       const def = ROLE_DEFS.find((r) => r[0] === S.role)?.[3] ?? [];
-      const available = key !== "display" || S.linux;
-      return { key, ...(product ? { product } : {}), name, what, wanted: def.includes(key), default: def.includes(key), installed: !!S.installed[key], ...(S.installed[key] ? { version: "0.2.0" } : {}), available, ...(available ? {} : { note: "Linux only for now. Coming to Windows later." }) };
+      const available = key !== "display" || !S.noDisplay;
+      return { key, ...(product ? { product } : {}), name, what, wanted: S.products[key] ?? def.includes(key), default: def.includes(key), installed: !!S.installed[key], ...(S.installed[key] ? { version: "0.2.0" } : {}), available, ...(available ? {} : { note: "Not available on this kind of PC yet." }) };
     }),
     site: S.site, library: S.library, source: "auto", join: S.join, run: S.run,
+    ...(S.idnSites ? { idnSites: S.idnSites } : {}),
   };
 }
 function statusProducts() {
@@ -136,18 +138,13 @@ async function api(route) {
   if (p === "/overview") return json(overview());
   if (p === "/machine" && m === "GET") return json(machine());
   if (p === "/sites") { await sleep(300); return json(S.sites); }
-  if (p === "/machine/recommend") {
-    const only = u.searchParams.get("only"), seat = u.searchParams.get("seat");
-    const role = only === "yes" ? "both" : seat === "yes" ? "operator" : seat === "tv" && S.linux ? "display" : "server";
-    return json({ role, name: NAMES[role] });
-  }
   if (p === "/machine/review") return json(review(req.postDataJSON()));
   if (p === "/machine" && m === "PUT") {
     const c = req.postDataJSON();
     const r = review(c);
     // As the Launcher answers: removing the server takes the person's word.
     if (r.needsConfirm && !c.confirm) return json({ error: { code: "confirm", message: "this removes the Vesper server from this PC: " + r.warnings.join(" ") + ' Send it again with "confirm": true' } }, 409);
-    S.role = c.role; S.roleChosen = true;
+    S.role = c.role; S.roleChosen = true; S.products = c.products ?? {}; S.lastPut = c;
     setRun("applying", [...r.installed.filter((x) => x.sizeBytes).map((x, i) => progress(x.key, i ? "waiting" : "downloading", i ? 0 : 12)), ...r.removed.map((x) => ({ ...progress(x.key, "waiting", 0), action: "remove" }))]);
     return json(machine());
   }
@@ -206,14 +203,33 @@ const open = async (opts, prep) => {
 
 try {
   // ---- The setup, Windows, one site on the network ----
+  // Step 1: a server found, so "On another computer" is suggested; each answer.
   await open();
   await shot("01-setup-role");
-  await click('[data-act="help"]');
-  await click('[data-q="q1"][data-v="no"]');
-  await click('[data-q="q2"][data-v="rack"]');
-  await shot("02-setup-two-questions");
-  // A server joining the site found: the site & library step; then a new site.
-  await click('[data-role="both"]');
+  await click('[data-act="op"][data-v="no"]');
+  await shot("02a-setup-role-remote-no");
+  await click('[data-act="conn"][data-v="local"]');
+  await shot("02b-setup-role-local-no");
+  await click('[data-act="op"][data-v="yes"]');
+  await shot("02c-setup-role-local-yes");
+  await click('[data-act="conn"][data-v="both"]');
+  await shot("02d-setup-role-both-yes");
+  await click('[data-act="op"][data-v="no"]');
+  await shot("02e-setup-role-both-no");
+  // No server found: "On this PC" suggested (Windows, then Linux).
+  await open({}, () => { S.sites = []; });
+  await shot("02f-setup-role-none-found");
+  await open({ linux: true }, () => { S.sites = []; });
+  await click('[data-act="conn"][data-v="remote"]');
+  await click('[data-act="op"][data-v="no"]');
+  await shot("02g-setup-role-linux-display");
+  // A PC where a display box can't be set up: nothing suggested, Next off.
+  await open({ noDisplay: true });
+  await click('[data-act="op"][data-v="no"]');
+  await shot("02h-setup-role-display-unavailable");
+  // Both: a server joining the site found: the site & library step; then a new site.
+  await open();
+  await click('[data-act="conn"][data-v="both"]');
   await next();
   await page.waitForSelector('[data-act="sitemode"]');
   await shot("03-setup-site-library-join");
@@ -247,7 +263,7 @@ try {
 
   // ---- An operator station: install, then join ----
   await open();
-  await click('[data-role="operator"]');
+  await click('[data-act="conn"][data-v="remote"]');
   await next();
   await page.waitForSelector(".item input");
   await sleep(300);
@@ -287,7 +303,7 @@ try {
   // ---- Joining: several sites, none found, a typed name ----
   for (const [name, list] of [["12-join-several", [SITE, SITE2]], ["13-join-none", []]]) {
     await open({}, () => { S.installed.oriel = true; S.sites = list; });
-    await click('[data-role="operator"]');
+    await click('[data-act="conn"][data-v="remote"]');
     await next();
     await page.waitForSelector(".item input");
     await sleep(400);
@@ -300,7 +316,8 @@ try {
 
   // ---- A display box on Linux: finish on the TV, done ----
   await open({ linux: true });
-  await click('[data-role="display"]');
+  await click('[data-act="conn"][data-v="remote"]');
+  await click('[data-act="op"][data-v="no"]');
   await next();
   await page.waitForSelector(".item input");
   await sleep(300);
@@ -367,26 +384,46 @@ try {
   await click('[data-act="pc-name-save"]');
   await tick();
   await shot("26c-window-this-pc-saved");
+  // B27: the sites this PC's IDN Node remembers (read-only), after it came back by itself.
+  S.idnSites = {
+    program: "Vesper Mosaic Display",
+    sites: [
+      { name: "Example Church", active: true, found: true, joined: true },
+      { name: "Example Chapel", active: false, found: false, joined: true },
+      { name: "Example Hall", active: false, found: true, joined: true, revoked: true },
+    ],
+    notice: { kind: "switched", site: "Example Church", from: "Example Chapel", auto: true, text: "", at: 1800000000 },
+  };
+  await tick();
+  await page.waitForSelector('[aria-label="Sites this PC remembers"]');
+  await page.locator('[aria-label="Sites this PC remembers"]').scrollIntoViewIfNeeded();
+  await sleep(200);
+  await shot("26d-window-this-pc-idn-sites");
+  S.idnSites = null;
   await click('[data-act="leave-ask"]');
   await shot("27-window-leave-dialog");
   await page.keyboard.press("Escape");
 
-  // ---- Change what this PC does: Both → Operator station removes the server ----
-  await page.setViewportSize({ width: 760, height: 560 });
-  await click('[data-act="setup"]');
-  await page.waitForSelector(".role");
-  await sleep(400);
-  await click('[data-role="operator"]');
-  await next();
+  // ---- Add or remove products: Both on this PC removes the server (no questions) ----
+  await click('[data-act="tab"][data-v="products"]');
+  await page.waitForSelector('[data-act="manage-open"]');
+  if (!(await page.$('[data-act="manage"]'))) await click('[data-act="manage-open"]');
+  await page.waitForSelector('[data-act="manage"][data-key="server"]');
+  await tick();
+  await page.evaluate(() => { const p = document.getElementById("panel"); p.scrollTop = p.scrollHeight; });
+  await sleep(200);
+  await shot("27b-products-add-remove");
+  await click('[data-act="manage"][data-key="server"]');
   await page.waitForSelector(".review-row");
   await sleep(400);
-  await shot("28-change-review");
+  await shot("28-remove-server-review");
   await click('[data-act="warn-ok"]');
   await next();
   await sleep(300);
+  if (S.lastPut?.role !== "both" || S.lastPut?.products?.server !== false || S.lastPut?.site?.name !== "Example Church") console.error("unexpected PUT /machine:", JSON.stringify(S.lastPut));
   setRun("applying", [{ ...progress("server", "removing", 50), action: "remove" }]);
   await tick();
-  await shot("29-change-running");
+  await shot("29-remove-server-running");
 
   // ---- The smallest window (380×480) ----
   setRun("done", []);
@@ -399,33 +436,37 @@ try {
   await page.setViewportSize({ width: 380, height: 480 });
   await shot("31-setup-role-small");
 
-  // ---- A PC an earlier Launcher set up (role not chosen here), its own server on the network ----
+  // ---- An Operator station whose site's server can't be reached: leave and join again ----
   fresh();
-  Object.assign(S, { role: "both", roleChosen: false, firstRun: false, installed: { oriel: true, server: true, codex: true }, site: { mode: "new" },
-    join: JOINED, sites: [{ ...SITE, here: true }], channel: { server: SITE.url, lastReport: "2026-11-29T10:00:00Z", problem: null } });
+  Object.assign(S, { role: "operator", roleChosen: true, firstRun: false, installed: { oriel: true }, join: JOINED,
+    channel: { server: SITE.url, lastReport: "2026-11-29T06:00:00Z", problem: "can't reach 192.0.2.10:5555: connection refused" } });
   setRun("done", []);
   await page.setViewportSize({ width: 760, height: 560 });
   await page.goto(BASE + "/");
   await page.waitForSelector(".prod");
+  await sleep(400);
+  await shot("31b-operator-server-unreachable");
+  await click('.alert.bad [data-act="leave-ask"]');
+  await shot("31c-operator-unreachable-leave-dialog");
+  await click('[data-act="leave"]');
+  await tick();
+  await shot("31d-operator-left-join-again");
+
+  // ---- A PC an earlier Launcher set up (role not chosen here, first run not finished): no setup ----
+  fresh();
+  Object.assign(S, { role: "both", roleChosen: false, firstRun: true, installed: { oriel: true, server: true, codex: true }, site: { mode: "new" },
+    join: JOINED, sites: [{ ...SITE, here: true }], channel: { server: SITE.url, lastReport: "2026-11-29T10:00:00Z", problem: null } });
+  setRun("done", []);
+  await page.goto(BASE + "/");
+  await page.waitForSelector(".prod");
+  await tick();
+  if (await page.$(".wz-head")) console.error("the setup opened by itself on a PC an earlier Launcher set up");
+  await shot("32-legacy-products");
   await click('[data-act="tab"][data-v="pc"]');
   await sleep(300);
-  await click('[data-act="setup"]');
-  await page.waitForSelector(".role");
-  await sleep(600);
-  await shot("32-legacy-change-role");
-  await click('[data-role="server"]');
-  await next();
-  await page.waitForSelector('[data-act="sitemode"]');
-  await sleep(300);
-  await shot("33-legacy-change-site");
-  await next();
-  await page.waitForSelector(".review-row");
-  await sleep(400);
-  await shot("34-legacy-change-review");
+  await shot("33-legacy-this-pc");
   // Add or remove products › Remove the server: the review, with its warning to confirm.
-  await click('[data-act="setup-close"]');
-  await click('[data-act="tab"][data-v="products"]');
-  await click('[data-act="manage-open"]');
+  await click('[data-act="manage-show"]');
   await page.waitForSelector('[data-act="manage"][data-key="server"]');
   await click('[data-act="manage"][data-key="server"]');
   await page.waitForSelector(".review-row");
@@ -440,7 +481,7 @@ try {
 
   // ---- A first setup on a PC that has the server: Operator station removes it, confirmed ----
   await open({}, () => { S.installed = { server: true, codex: true }; });
-  await click('[data-role="operator"]');
+  await click('[data-act="conn"][data-v="remote"]');
   await next();
   await page.waitForSelector(".item input");
   await sleep(400);

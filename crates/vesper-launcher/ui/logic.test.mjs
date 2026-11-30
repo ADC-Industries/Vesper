@@ -11,19 +11,54 @@ const ROLES = [
   { id: "display", products: ["display"] },
 ];
 
-test("the steps follow the role and whether the PC is being changed", () => {
-  assert.deepEqual(VL.stepOrder({ change: false, role: "operator" }), ["role", "install", "join", "done"]);
-  assert.deepEqual(VL.stepOrder({ change: false, role: "display" }), ["role", "install", "join", "done"]);
+test("the first-run steps follow the role; Add or remove products asks no questions", () => {
+  assert.deepEqual(VL.stepOrder({ role: "operator" }), ["role", "install", "join", "done"]);
+  assert.deepEqual(VL.stepOrder({ role: "display" }), ["role", "install", "join", "done"]);
   // A server sets up its site before the install and joins it during the install.
-  assert.deepEqual(VL.stepOrder({ change: false, role: "both" }), ["role", "server", "install", "done"]);
-  // Changing: a review first, no joining (the PC keeps its place in its site).
-  assert.deepEqual(VL.stepOrder({ change: true, role: "operator" }), ["role", "review", "install", "done"]);
-  assert.deepEqual(VL.stepOrder({ change: true, role: "server" }), ["role", "server", "review", "install", "done"]);
+  assert.deepEqual(VL.stepOrder({ role: "both" }), ["role", "server", "install", "done"]);
+  // Add or remove products: the review first, no questions and no joining (the PC keeps its
+  // place in its site), whatever the role.
+  for (const role of ["operator", "server", "both", "display"]) {
+    assert.deepEqual(VL.stepOrder({ manage: true, role }), ["review", "install", "done"], role);
+  }
 });
 
-test("the role suggested without answers depends on a site being found", () => {
-  assert.equal(VL.recommendWithout(0), "both");
-  assert.equal(VL.recommendWithout(2), "operator");
+test("the server suggested depends on a server being found; the two answers give the role", () => {
+  assert.equal(VL.suggestedConn(0), "local");
+  assert.equal(VL.suggestedConn(2), "remote");
+  assert.equal(VL.roleFor("remote", true), "operator");
+  assert.equal(VL.roleFor("remote", false), "display");
+  assert.equal(VL.roleFor("local", true), "both");
+  assert.equal(VL.roleFor("local", false), "server");
+  // Both: a server here too, by the second answer, that joins the site found.
+  assert.equal(VL.roleFor("both", true), "both");
+  assert.equal(VL.roleFor("both", false), "server");
+  assert.equal(VL.siteModeFor("both"), "join");
+  assert.equal(VL.siteModeFor("local"), "new");
+  assert.equal(VL.siteModeFor("remote"), "new");
+  assert.match(VL.doneLine("local"), /server on this PC/);
+  assert.match(VL.doneLine("remote"), /another computer/);
+  assert.match(VL.doneLine("both"), /site\u2019s other servers/);
+});
+
+test("Add or remove products changes one product and keeps the others as they are", () => {
+  const products = [
+    { key: "oriel", wanted: true, default: false }, // added before
+    { key: "server", wanted: true, default: true },
+    { key: "codex", wanted: true, default: true },
+    { key: "display", wanted: false, default: false },
+  ];
+  assert.deepEqual(VL.manageOver(products, "server", false), { oriel: true, server: false });
+  assert.deepEqual(VL.manageOver(products, "oriel", false), { oriel: false });
+  assert.deepEqual(VL.manageOver(undefined, "oriel", true), { oriel: true });
+  // The ticks it gives: only the one product changes.
+  const { ticked } = VL.ticked(ROLES, "server", VL.siteLibrary({ mode: "new" }), VL.manageOver(products, "server", false));
+  assert.deepEqual(ticked, { oriel: true, server: false, codex: false, display: false });
+  // The library this PC's site has: its choice, else its mode's default.
+  assert.equal(VL.siteLibrary({ mode: "new" }), "here");
+  assert.equal(VL.siteLibrary({ mode: "join" }), "site");
+  assert.equal(VL.siteLibrary({ mode: "join", library: "copy" }), "copy");
+  assert.equal(VL.siteLibrary(undefined), "here");
 });
 
 test("the library follows the site; Codex is ticked with it and never without the server", () => {
@@ -162,25 +197,27 @@ test("a check for updates says what it found", () => {
   assert.match(VL.checkedAt("2026-03-01T06:00:00Z"), /^checked at /);
 });
 
-test("a PC with a role is changed, also one set up by an earlier Launcher (R11 B4-1)", () => {
+test("the setup is a first-run helper; a PC an earlier Launcher set up isn't asked (R11 B4-1)", () => {
   const ov = (firstRun) => ({ setup: { firstRun } });
-  // An earlier Launcher's roles are shown as a role not chosen here: still a change, with its review.
-  assert.equal(VL.isChange({ role: "both", roleChosen: false }, ov(false)), true);
-  assert.equal(VL.isChange({ role: "server", roleChosen: true }, ov(false)), true);
-  // No role yet, or the first run: the first-time setup.
-  assert.equal(VL.isChange({ role: null, roleChosen: false }, ov(false)), false);
-  assert.equal(VL.isChange({ role: "both", roleChosen: true }, ov(true)), false);
-  assert.equal(VL.isChange(null, ov(false)), false);
-  // "Add or remove products" asks for the review step: it is there for a legacy server.
-  assert.ok(VL.stepOrder({ change: VL.isChange({ role: "both", roleChosen: false }, ov(false)), role: "both" }).includes("review"));
+  // The first run opens the setup, also one left before its end with a role chosen.
+  assert.equal(VL.setupOpensItself({ role: null, roleChosen: false }, ov(true)), true);
+  assert.equal(VL.setupOpensItself({ role: "both", roleChosen: true }, ov(true)), true);
+  // After the first run, never; an earlier Launcher's roles (a role not chosen here): never.
+  assert.equal(VL.setupOpensItself({ role: "both", roleChosen: true }, ov(false)), false);
+  assert.equal(VL.setupOpensItself({ role: "both", roleChosen: false }, ov(true)), false);
+  assert.equal(VL.setupOpensItself({ role: "server", roleChosen: false }, ov(false)), false);
+  // Not before this PC is read.
+  assert.equal(VL.setupOpensItself(null, ov(true)), false);
+  // Add or remove products has its review on any PC, also one an earlier Launcher set up.
+  assert.ok(VL.stepOrder({ manage: true, role: "both" }).includes("review"));
 });
 
 test("the server on this PC is never a site found (R11 B4-1)", () => {
   const own = { name: "BOOTH-SERVER", site: "Example Church", host: "192.0.2.10", here: true };
   const other = { name: "HALL-SERVER", site: null, host: "hall-server.local", here: false };
   assert.deepEqual(VL.sitesFound([own, other]).map((s) => s.name), ["hall-server.local"]);
-  // Only its own server on the network: no site found, so no Operator station suggested, no join.
-  assert.equal(VL.recommendWithout(VL.sitesFound([own]).length), "both");
+  // Only its own server on the network: no server found elsewhere, so "On this PC" is suggested, no join.
+  assert.equal(VL.suggestedConn(VL.sitesFound([own]).length), "local");
 });
 
 test("the release channel: two choices, a hint that says where it applies", () => {
@@ -195,4 +232,52 @@ test("the release channel: two choices, a hint that says where it applies", () =
   // In a site, the site's server picks what comes into its channel.
   assert.match(VL.releaseChannelHint({ channel: "stable", from: "settings" }, "Example Church"), /In Example Church, .*Oriel › Site › Updates/);
   assert.match(VL.releaseChannelHint(undefined, null), /Beta gets new features earlier/);
+});
+
+test("This PC lists the IDN Node's remembered sites, the active one first", () => {
+  assert.equal(VL.idnSites(null), null);
+  assert.equal(VL.idnSites({ sites: [] }), null);
+  const v = VL.idnSites({
+    program: "Vesper Mosaic Display",
+    sites: [
+      { name: "Chapel", active: false, found: false, joined: true },
+      { name: "Main Campus", active: true, found: true, joined: true },
+      { name: "", id: "00112233aabbccdd", active: false, found: true, joined: true, revoked: true },
+      { name: "Hall", active: false, found: true, joined: false },
+    ],
+    notice: { kind: "switched", site: "Main Campus", from: "Chapel", auto: true, text: "", at: 1 },
+  });
+  assert.equal(v.active, "Main Campus");
+  assert.deepEqual(v.others, [
+    { name: "Chapel", how: "Not on this network now", bad: false },
+    { name: "00112233aabbccdd", how: "Removed this PC", bad: true },
+    { name: "Hall", how: "Waiting to join", bad: false },
+  ]);
+  assert.deepEqual(v.notice, { text: "Switched to Main Campus by itself (Chapel was out of reach)", bad: true });
+  assert.deepEqual(VL.idnSites({ sites: [{ name: "A", active: true }], notice: { kind: "revoked", site: "Old Hall" } }).notice, { text: "Old Hall removed this PC", bad: true });
+  assert.equal(VL.idnSites({ sites: [{ name: "A", active: false, joined: true }] }).active, null);
+});
+
+test("the setup can be closed except on a first run; an upgraded PC is never held in it (R12 B4-2)", () => {
+  const ov = (firstRun) => ({ setup: { firstRun } });
+  // A first run is seen through.
+  assert.equal(VL.setupClosable({ role: null, roleChosen: false }, ov(true), false), false);
+  assert.equal(VL.setupClosable({ role: "both", roleChosen: true }, ov(true), false), false);
+  // After it, in Add or remove products, and on a PC an earlier Launcher set up: Close.
+  assert.equal(VL.setupClosable({ role: "both", roleChosen: true }, ov(false), false), true);
+  assert.equal(VL.setupClosable({ role: "operator", roleChosen: true }, ov(true), true), true);
+  assert.equal(VL.setupClosable({ role: "operator", roleChosen: false }, ov(true), false), true);
+  assert.equal(VL.setupClosable(null, ov(true), false), false);
+});
+
+test("Add app installs the version of this PC's release channel (R12 B4-3)", () => {
+  const both = { stable: "0.3.2", beta: "0.4.0-beta1" };
+  assert.deepEqual(VL.addVersion(both, "stable"), { version: "0.3.2", beta: false });
+  assert.deepEqual(VL.addVersion(both, "beta"), { version: "0.4.0-beta1", beta: true });
+  // No beta newer than the stable one: the stable one on Beta too.
+  assert.deepEqual(VL.addVersion({ stable: "0.3.2" }, "beta"), { version: "0.3.2", beta: false });
+  // Only a beta: offered on Beta, not installed on Stable.
+  assert.deepEqual(VL.addVersion({ beta: "0.5.0-beta1" }, "beta"), { version: "0.5.0-beta1", beta: true });
+  assert.equal(VL.addVersion({ beta: "0.5.0-beta1" }, "stable"), null);
+  assert.equal(VL.addVersion({ beta: "0.5.0-beta1" }, undefined), null);
 });

@@ -5,7 +5,7 @@ import { RestClient, type RestOptions } from "./rest";
 
 /** Where the client keeps its key per server. */
 export interface TokenStore {
-  setToken(serverId: string, token: string | null): void;
+  setToken(serverId: string, token: string | null, serverSite?: string | null): void;
 }
 
 /**
@@ -34,7 +34,7 @@ export async function settleCredential(
   } catch {
     return { info, token };
   }
-  store.setToken(info.id, key);
+  store.setToken(info.id, key, info.siteId);
   try {
     // The key's first use: the server drops the old credential now.
     const next = await new RestClient({ ...rest, baseUrl, token: () => key }).serverInfo();

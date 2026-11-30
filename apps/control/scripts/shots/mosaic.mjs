@@ -182,6 +182,8 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await mode.waitFor({ timeout: 5000 });
       await page.getByTestId("mosaic-box-product").getByText("Vesper Mosaic Display 0.1.0").waitFor({ timeout: 3000 });
       await page.getByTestId("mosaic-box-note").getByText("the box says it is machine").waitFor({ timeout: 3000 });
+      // B27: the box's IDN Node came back to this site by itself; the other site it remembers.
+      await page.getByTestId("mosaic-box-site").getByText("Switched to Example Church (auto)").waitFor({ timeout: 3000 });
       await mode.getByRole("combobox").selectOption({ label: "1280×720 · 60 Hz" });
       await mode.getByText("Shows 1280×720 now").waitFor({ timeout: 5000 });
       await page.getByTestId("mosaic-detail").scrollIntoViewIfNeeded();

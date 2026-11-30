@@ -3383,6 +3383,109 @@ async fn the_site_server_gives_its_own_node_a_code_on_a_code_site() {
     drop(server);
 }
 
+/// [`CodeNode`] that also counts the server's asks to switch its own Node back to this site
+/// ([`Nodes::own_site_back`](vesper_server::mosaic::Nodes::own_site_back)).
+#[derive(Debug)]
+struct BackNode(CodeNode, Arc<std::sync::atomic::AtomicUsize>);
+
+impl vesper_server::mosaic::Nodes for BackNode {
+    fn own(&self) -> Option<String> {
+        self.0.own()
+    }
+    fn source_name(&self, name: &str) -> String {
+        self.0.source_name(name)
+    }
+    fn apply(
+        &self,
+        site: &vesper_server::site::Site,
+        machine: &str,
+        settings: serde_json::Map<String, Value>,
+    ) -> Result<(), String> {
+        self.0.apply(site, machine, settings)
+    }
+    fn report(
+        &self,
+        site: &vesper_server::site::Site,
+        machine: &str,
+    ) -> Option<idn_open_protocol::xml::Element> {
+        self.0.report(site, machine)
+    }
+    fn join_own_site(&self, site: &vesper_server::site::Site, code: &str) -> Result<(), String> {
+        self.0.join_own_site(site, code)
+    }
+    fn own_site_back(&self, _site: &vesper_server::site::Site) {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The server asks to switch its own Node back to this site only while the site lists the Node
+/// as a device: not while it is out (then it gets a code), but once it is in (a Node active in
+/// another site it remembers is still a device here, and the join path never ran for it:
+/// R12 B1-1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_site_server_switches_its_own_node_back_only_while_it_is_a_device() {
+    use std::sync::atomic::Ordering;
+    let fx = fixture("site-mosaic-own-back");
+    let own_fp = probe_fingerprint(&fx, "SITE-NODE");
+    let codes = Arc::new(Mutex::new(Vec::new()));
+    let backs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server = start(ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        trust_localhost: true,
+        mdns: false,
+        site: SiteConfig::loopback(),
+        mosaic_poll: Duration::from_millis(200),
+        mosaic_nodes: Some(Arc::new(BackNode(
+            CodeNode(OwnNode(own_fp.clone()), codes.clone()),
+            backs.clone(),
+        ))),
+        ..ServerConfig::new(&fx.dir)
+    })
+    .await
+    .expect("server starts");
+    let addr = server.addr;
+    until_state(addr, "managed", |s| s["managed"] == true).await;
+    let r = call(
+        addr,
+        "PUT",
+        "/api/v1/site/settings",
+        None,
+        Some(json!({"enabled": true, "joinMode": "code_and_approval", "access": "open"})),
+    )
+    .await;
+    ok(&r, 200, "join mode");
+    let ds = get_json(addr, "/api/v1/site").await["discoveryPort"]
+        .as_u64()
+        .unwrap() as u16;
+    let t = Instant::now();
+    let code = loop {
+        if let Some(c) = codes.lock().unwrap().first().cloned() {
+            break c;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "a code for the Node");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    // Not a device yet: a code, no switch back.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(backs.load(Ordering::SeqCst), 0, "not a device yet");
+    let own = machine(&fx, ds, "SITE-NODE");
+    own.join_with_code(&code).unwrap();
+    until(&own, "its own Node is approved", |s| {
+        matches!(s, TrustState::Enrolled { .. })
+    })
+    .await;
+    let t = Instant::now();
+    while backs.load(Ordering::SeqCst) == 0 {
+        assert!(
+            t.elapsed() < Duration::from_secs(20),
+            "the server asks to switch its Node back once it is a device"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(codes.lock().unwrap().len(), 1, "one code");
+    drop(server);
+}
+
 /// The probe's fingerprint for machine `name` (its Node made once and dropped).
 fn probe_fingerprint(fx: &Fixture, name: &str) -> String {
     std::fs::create_dir_all(fx.dir.join("machines")).unwrap();

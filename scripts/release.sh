@@ -153,6 +153,30 @@ for a in "${assets[@]}"; do
   [[ "$file" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "\"$file\" would be renamed by GitHub" >&2; exit 1; }
 done
 
+# The Launcher's packages start on the release channel they were built for (its
+# launcher.json, packaging/launcher-channel.sh): never published in the other one, which
+# --no-build or a package rebuilt by another release could otherwise do (R12 B6-1). The .deb's
+# /etc/vesper/launcher.json is read; the Windows installer's channel is in the
+# <installer>.channel file build-launcher.sh writes beside it.
+json_channel() { python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("github", {}).get("channel", "stable"))'; }
+if [[ $product == launcher ]]; then
+  for a in "${assets[@]}"; do
+    f="${a%%|*}"
+    case "$f" in
+      *.deb)
+        built="$(dpkg-deb --fsys-tarfile "$f" | tar -xO ./etc/vesper/launcher.json | json_channel)" \
+          || { echo "can't read /etc/vesper/launcher.json in $f" >&2; exit 1; } ;;
+      *.exe)
+        [[ -f "$f.channel" ]] \
+          || { echo "$f has no $(basename "$f").channel beside it (built before it was recorded): build it again" >&2; exit 1; }
+        built="$(tr -d '[:space:]' < "$f.channel")" ;;
+      *) continue ;;
+    esac
+    [[ "$built" == "$channel" ]] \
+      || { echo "$(basename "$f") was built for the $built channel, not $channel: build it again for this release (drop --no-build, or set VESPER_RELEASE_CHANNEL=$channel for the build scripts)" >&2; exit 1; }
+  done
+fi
+
 command -v "$minisign" > /dev/null || { echo "minisign not found ($minisign)" >&2; exit 1; }
 [[ -f "$key" ]] || { echo "no signing key at the configured path" >&2; exit 1; }
 

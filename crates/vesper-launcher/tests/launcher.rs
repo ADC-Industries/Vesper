@@ -1276,7 +1276,8 @@ fn fake_site_with(
             let (status, answer) = match (method.as_str(), path.as_str()) {
                 ("GET", "/api/v1/server") => (
                     "200 OK",
-                    r#"{"name":"Main Server","version":"0.1.0"}"#.to_string(),
+                    r#"{"name":"Main Server","version":"0.1.0","siteId":"0123456789abcdef"}"#
+                        .to_string(),
                 ),
                 ("POST", "/api/v1/pair") if body["code"] == "123456" => (
                     "200 OK",
@@ -1726,7 +1727,14 @@ async fn a_display_box_gets_vesper_mosaic_display_end_to_end() {
                 } else {
                     ""
                 };
-                ("200 OK", format!(r#"{{"screens":[]{w}}}"#))
+                // Its remembered sites (R12 B3-2): this site, active, set at an old address
+                // of its server (not the one the Launcher has).
+                let sites = if flags2.join("sites").exists() {
+                    r#","sites":[{"name":"Main Campus","id":"0123456789ABCDEF","server":"192.0.2.20:5959","active":true,"found":true,"joined":true},{"name":"Chapel","id":"fedcba9876543210","server":"127.0.0.1:5959","active":false,"found":false,"joined":true}]"#
+                } else {
+                    ""
+                };
+                ("200 OK", format!(r#"{{"screens":[]{w}{sites}}}"#))
             } else {
                 let fp = if flags2.join("joined").exists() {
                     r#","fingerprint":"fp-test""#
@@ -2027,7 +2035,10 @@ async fn a_display_box_gets_vesper_mosaic_display_end_to_end() {
 
     // A display box again: installed and in the site already, so it is only started. Its
     // service was started meanwhile (by an admin) without the machine ID's drop-in: written,
-    // and the running service restarted to read it (R10 X2-2).
+    // and the running service restarted to read it (R10 X2-2). Its active site is this one,
+    // known to the box under an old address of its server: matched by the site's id, so no
+    // join is made again (R12 B3-2).
+    std::fs::write(flags.join("sites"), "").unwrap();
     std::fs::remove_file(root.join("systemd/vesper-mosaic-display.service.d/vesper-launcher.conf"))
         .unwrap();
     std::fs::write(flags.join("running"), "").unwrap();
@@ -2481,6 +2492,80 @@ async fn without_a_church_server_the_launcher_updates_from_github() {
         .unwrap_err();
     assert!(e.to_string().contains("isn't one of"), "{e}");
     assert_eq!(l.installed("vesper").version.as_deref(), Some("1.1.0"));
+    l.shutdown().await;
+}
+
+/// A GitHub check under way when the release channel changes doesn't bring back what it found
+/// in the channel left: it is made again in the channel chosen (R12 B3-1).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_github_check_under_way_when_the_channel_changes_is_made_again() {
+    let fake = vesper_releases::fake::FakeGitHub::start();
+    let platform = this_platform();
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    for (tag, v, pre) in [
+        ("server-v1.1.0", "1.1.0", false),
+        ("server-v1.2.0-beta1", "1.2.0-beta1", true),
+    ] {
+        let b = server_package(port, v);
+        fake.release(
+            tag,
+            v,
+            pre,
+            &[("vesper", platform.as_str(), &format!("vesper-{v}"), &b)],
+        );
+    }
+    let mut cfg: Config = serde_json::from_value(serde_json::json!({
+        "stateDir": dir.path().join("state"),
+        "listen": "127.0.0.1:0",
+        "keyDir": null,
+        "keys": [fake.public_key()],
+        "healthTimeoutSecs": 4,
+        "products": [{
+            "product": "vesper", "name": "Vesper", "install": {"kind": "dir"},
+            "healthUrl": format!("http://127.0.0.1:{port}/api/v1/server"),
+        }],
+    }))
+    .unwrap();
+    cfg.github = github_config(&fake);
+    cfg.github.channel = protocol::ReleaseChannel::Beta;
+    let l = Launcher::open(cfg).unwrap();
+    let v0 = server_package(port, "1.0.0");
+    let p0 = dir.path().join("vesper-1.0.0");
+    std::fs::write(&p0, &v0).unwrap();
+    l.add_package(
+        &p0,
+        "vesper-1.0.0",
+        &fake.sign(&v0, "vesper", "1.0.0", &platform),
+    )
+    .unwrap();
+    assert_eq!(
+        l.update("vesper", "1.0.0").await.unwrap().result,
+        UpdateResult::Installed
+    );
+
+    // A check in the beta channel waits for GitHub's answer; meanwhile Stable is chosen.
+    fake.hold_listings(true);
+    let l2 = l.clone();
+    let check = tokio::spawn(async move { l2.check_github_now_forced().await });
+    for _ in 0..400 {
+        if fake.held_listings() > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(fake.held_listings() > 0, "the check asked GitHub");
+    l.set_settings(&serde_json::from_str(r#"{"releaseChannel":"stable"}"#).unwrap())
+        .unwrap();
+    // (What the change itself starts finds the check under way: nothing.)
+    assert_eq!(l.check_github_now_forced().await, None);
+    fake.hold_listings(false);
+    let r = check.await.unwrap();
+    assert_eq!(r, Some(None), "{r:?}");
+    // The beta found by the check that started in Beta isn't offered: the stable one is.
+    let ov = serde_json::to_value(l.overview()).unwrap();
+    assert_eq!(ov["available"]["vesper"], "1.1.0", "{ov}");
+    assert_eq!(ov["github"]["status"]["checking"], false, "{ov}");
     l.shutdown().await;
 }
 
@@ -3513,19 +3598,9 @@ async fn a_server_joins_a_site_and_leaving_the_role_keeps_a_backup() {
     );
     assert_eq!(v["roles"].as_array().unwrap().len(), 4);
     assert_eq!(v["laterRoles"].as_array().unwrap().len(), 3);
-    let (s, b) = call(
-        "GET",
-        "machine/recommend?only=no&seat=rack",
-        serde_json::Value::Null,
-    )
-    .await;
-    assert_eq!(
-        (
-            s,
-            serde_json::from_str::<serde_json::Value>(&b).unwrap()["role"].clone()
-        ),
-        (200, "server".into())
-    );
+    // The setup's questions are answered on the page (a first-run helper): no route suggests a role.
+    let (s, _) = call("GET", "machine/recommend", serde_json::Value::Null).await;
+    assert_eq!(s, 404);
 
     let server =
         serde_json::json!({"role": "server", "site": {"mode": "join", "server": "192.0.2.10"}});
@@ -3535,10 +3610,14 @@ async fn a_server_joins_a_site_and_leaving_the_role_keeps_a_backup() {
     assert_eq!(r["kept"][0]["key"], "server");
     assert_eq!(r["library"], "site");
     assert_eq!(r["needsConfirm"], false);
+    assert!(l.setup_view().first_run);
     let mut put = server.clone();
     put["code"] = "482 913".into();
     let (s, b) = call("PUT", "machine", put).await;
     assert_eq!(s, 200, "{b}");
+    // A PC an earlier Launcher set up: choosing its products here (Add or remove products)
+    // ends the first run, so the setup never opens by itself there (R12 B4-1).
+    assert!(!l.setup_view().first_run);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let run = loop {
         let run = run_of(&l);
@@ -3733,7 +3812,6 @@ async fn a_new_site_is_named_once_and_a_named_one_keeps_its_name() {
         assert_eq!(run["state"], "done", "{run}");
         let want = already.unwrap_or("Example Church");
         assert_eq!(named.lock().unwrap().as_deref(), Some(want));
-        assert_eq!(l.machine_view().await.site.name.as_deref(), Some(want));
         {
             let seen = seen.lock().unwrap();
             assert!(seen.iter().any(|h| h.starts_with("PUT /api/v1/site/name")));
@@ -3742,6 +3820,8 @@ async fn a_new_site_is_named_once_and_a_named_one_keeps_its_name() {
                 already.is_some()
             );
         }
+        // (After the run's requests: This PC reads the server's `GET site` for its IDN sites.)
+        assert_eq!(l.machine_view().await.site.name.as_deref(), Some(want));
         // Codex unticked after that run finished: the library step is planned again and runs
         // (not passed over as done in the finished run), and the run is done (R11 B3-1).
         let library = |v: &serde_json::Value| v["library"].clone();

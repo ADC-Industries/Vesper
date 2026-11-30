@@ -32,7 +32,12 @@ function server(answer: (path: string, auth: string | null) => Response) {
 
 function store() {
   const saved = new Map<string, string | null>();
-  return { saved, setToken: (id: string, t: string | null) => void saved.set(id, t) };
+  const sites = new Map<string, string | null | undefined>();
+  return {
+    saved,
+    sites,
+    setToken: (id: string, t: string | null, site?: string | null) => void (saved.set(id, t), sites.set(id, site)),
+  };
 }
 
 describe("settleCredential", () => {
@@ -45,8 +50,10 @@ describe("settleCredential", () => {
           }),
     );
     const s = store();
-    const r = await settleCredential(BASE, info({ upgradeCredential: true }), "old", s, { fetch: fetchFake });
+    const r = await settleCredential(BASE, info({ upgradeCredential: true, siteId: "00112233aabbccdd" }), "old", s, { fetch: fetchFake });
     expect(r.token).toBe(KEY);
+    // Stored with the server's site, so the key is kept by its site only when they match (R12 B5-3).
+    expect(s.sites.get("srv")).toBe("00112233aabbccdd");
     expect(r.info.upgradeCredential).toBeUndefined();
     expect(s.saved.get("srv")).toBe(KEY);
     expect(calls.map((c) => [c.method, c.path, c.auth])).toEqual([

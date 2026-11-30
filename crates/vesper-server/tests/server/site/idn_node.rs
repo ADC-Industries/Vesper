@@ -172,3 +172,45 @@ async fn client_only_without_a_node_is_no_hosting_problem() {
     assert_eq!(r["problems"], 0, "{r}");
     server.shutdown().await.unwrap();
 }
+
+/// The hosted Node's remembered sites and its latest site notice reach `GET /api/v1/site`
+/// (the Launcher's This PC reads them on loopback).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hosted_nodes_remembered_sites_are_reported() {
+    let fx = fixture("site-idn-node-sites");
+    let site = |name: &str, active: bool| protocol::IdnSite {
+        name: name.into(),
+        id: Some("00112233aabbccdd".into()),
+        server: "192.0.2.10:5959".into(),
+        active,
+        found: active,
+        joined: true,
+        ..Default::default()
+    };
+    let server = start_reporting(
+        &fx,
+        protocol::IdnNodeStatus {
+            mode: protocol::IdnNodeMode::Hosted,
+            site_state: Some("enrolled".into()),
+            sites: vec![site("Main Campus", true), site("Chapel", false)],
+            site_notice: Some(protocol::IdnSiteNotice {
+                kind: protocol::IdnSiteNoticeKind::Revoked,
+                site: Some("Old Hall".into()),
+                text: "Old Hall revoked this machine".into(),
+                at: 1_800_000_000,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .await;
+    let st = get_json(server.addr, "/api/v1/site").await;
+    let n = &st["idnNode"];
+    assert_eq!(n["sites"][0]["name"], "Main Campus", "{st}");
+    assert_eq!(n["sites"][0]["active"], true);
+    assert_eq!(n["sites"][1]["active"], false);
+    assert!(n["sites"][1].get("revoked").is_none(), "{st}");
+    assert_eq!(n["siteNotice"]["kind"], "revoked");
+    assert_eq!(n["siteNotice"]["site"], "Old Hall");
+    server.shutdown().await.unwrap();
+}

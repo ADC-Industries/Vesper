@@ -37,10 +37,9 @@
 //! | `GET  /launcher/v1/products/{product}/logs?lines=200` | its log, as text |
 //! | `GET  /launcher/v1/diagnostics` | `Diagnostics`: IDN's network checks (its doctor library: groups, problems first, each with its explanation and fix; `doctor` is a `protocol::IdnDoctorReport`), the Launcher's status, a report to copy (keys and tokens redacted) |
 //! | `GET  /launcher/v1/version` | `{version}`: the Launcher's own health check (its self-update) |
-//! | `GET  /launcher/v1/machine` | `MachineView`: what this PC does (role, products with their state, site, source), the roles offered, the change under way |
-//! | `GET  /launcher/v1/machine/recommend?only=yes\|no&seat=yes\|rack\|tv` | `{role, name}`: the role the setup's two questions suggest |
+//! | `GET  /launcher/v1/machine` | `MachineView`: what this PC does (the role the first setup chose, products with their state, site, source), the roles offered, the run under way |
 //! | `POST /launcher/v1/machine/review` | `{role, products?, site?, source?}` → `Review`: kept, installed, removed (nothing changes) |
-//! | `PUT  /launcher/v1/machine` | `{role, products?, site?, source?, code?, confirm?}` → `MachineView`: saved and acted on (`409 confirm` when it removes the server without `confirm: true`) |
+//! | `PUT  /launcher/v1/machine` | `{role, products?, site?, source?, code?, confirm?}` → `MachineView`: saved and acted on (`409 confirm` when it removes the server without `confirm: true`). The first setup sends the role its questions gave; Add or remove products sends the PC's role and site again with the products ticked |
 //! | `GET  /launcher/v1/machine/run` | `RunView`: each product's install or removal (phase, bytes, percent, plain words, details), the steps |
 //! | `POST /launcher/v1/machine/run/retry`, `…/cancel` | carry on now (from where the downloads stopped) / stop (what was downloaded is kept) → `RunView` |
 //! | `GET  /launcher/v1/sites` | the sites found on the network (their servers, mDNS): `[{name, site, url, host, version, here}]` (`site`: the site's name, `null` from an older server or one in another server's site; `here`: it is the server on this PC) |
@@ -88,7 +87,6 @@ pub fn router(l: Arc<Launcher>) -> Router {
         .route("/launcher/v1/site-join-code", post(site_join_code))
         .route("/launcher/v1/sites", get(servers))
         .route("/launcher/v1/machine", get(machine).put(set_machine))
-        .route("/launcher/v1/machine/recommend", get(recommend))
         .route("/launcher/v1/machine/review", post(review))
         .route("/launcher/v1/machine/run", get(run_view))
         .route("/launcher/v1/machine/run/retry", post(retry))
@@ -584,22 +582,6 @@ async fn logs(
 
 async fn machine(State(l): State<Arc<Launcher>>) -> Response {
     axum::Json(l.machine_view().await).into_response()
-}
-
-async fn recommend(
-    State(l): State<Arc<Launcher>>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    let only = q.get("only").map(|v| v == "yes");
-    let found = l.site().is_some();
-    let role = crate::machine::recommend(
-        only,
-        q.get("seat").map(String::as_str),
-        l.display_ok(),
-        found,
-    );
-    let name = crate::machine::role_def(role).map_or(role, |r| r.name);
-    axum::Json(json!({"role": role, "name": name})).into_response()
 }
 
 /// `PUT /launcher/v1/machine` and `POST …/review`: a [`crate::machine::Choice`] with these.

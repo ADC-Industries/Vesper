@@ -71,7 +71,7 @@ Without a valid key, everything except `GET /api/v1/server`, `POST /api/v1/pair`
 
 | Route | Response |
 |---|---|
-| `GET /api/v1/server` | `ServerInfo`: `{id, name, version, protocolVersion, capabilities, auth, pairingCode?, upgradeCredential?}` |
+| `GET /api/v1/server` | `ServerInfo`: `{id, name, version, protocolVersion, capabilities, auth, pairingCode?, upgradeCredential?, siteId?}` (`siteId`: the site this server runs, 16 hex digits; a client holding keys of several sites sends the one whose `site` it is) |
 | `POST /api/v1/pair` | `PairRequest {code?, clientName, browser?, launcher?}` (`launcher`: a Vesper Launcher's machine ID, see [Updates](#updates)) → `PairResponse` (a named site API key), or `202 PairPending` waiting for an admin's approval (a Launcher's carries `checkCode`: 6 random digits made for that request, which it shows while it waits and `GET /site/pairings` lists with the request as `checkCode`, so the person approving can compare) |
 | `GET /api/v1/pair/{pairingId}` | a waiting pairing: `202 PairPending`, `200 PairResponse` (once), `403` refused, `404` ended |
 | `DELETE /api/v1/pair/{pairingId}` | the client takes a waiting pairing back: `204`; `404` unknown or answered |
