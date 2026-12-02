@@ -1,6 +1,4 @@
-// The one store of remembered servers, pairing tokens and UI preferences (localStorage),
-// shared by the state modules.
+// The one store of remembered servers, pairing keys and UI preferences: the connection
+// module's (`connection/creds.ts`), for the state modules.
 
-import { Credentials } from "../server";
-
-export const creds = new Credentials();
+export { creds } from "../connection/creds";

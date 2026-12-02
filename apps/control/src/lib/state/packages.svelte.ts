@@ -8,6 +8,7 @@ import type { CollectionSummary, DocumentKind, DocumentVersions, PackageImported
 import { CodexBoxError } from "../server/codexBox";
 import { ApiRequestError } from "../server/rest";
 import { PackagesClient, packageProblem, packageRefusal } from "../server/packages";
+import { applyChoices, collisionState, settled, type CollisionState } from "../server/collisions";
 import { errorText } from "./errors";
 import { libraryPage } from "./library.svelte";
 import { session } from "./session.svelte";
@@ -38,7 +39,8 @@ class Packages {
   collections = $state.raw<CollectionSummary[]>([]);
   target = $state<string>(NEW_COLLECTION);
   name = $state("");
-  replace = $state(false);
+  /** The collision choices for the preview's conflicts and same-name documents. */
+  collisions = $state.raw<CollisionState | null>(null);
   result = $state.raw<PackageImported | null>(null);
   /** Who may back up a collection and import packages, as last read for this connection
    *  (null: not read, or kept on the Codex box of a show box). */
@@ -91,7 +93,7 @@ class Packages {
     this.preview = null;
     this.target = NEW_COLLECTION;
     this.name = "";
-    this.replace = false;
+    this.collisions = null;
     this.result = null;
   }
 
@@ -148,7 +150,7 @@ class Packages {
   }
 
   /**
-   * Runs a role-gated request (backing up, importing); on 403 asks for the site's PIN or a
+   * Runs a role-gated request (backing up, importing); on 403 asks to unlock admin (the site's admin password) or a
    * sign-in, as the site's admin actions do, and runs it again.
    */
   private async gated<T>(fn: () => Promise<T>): Promise<T> {
@@ -162,12 +164,12 @@ class Packages {
     }
   }
 
-  /** Before a large upload: on a site with a PIN or user accounts where this user's role isn't
-   *  known (locked, not signed in), the PIN or sign-in is asked first, not after the whole
+  /** Before a large upload: on a site with an admin password or user accounts where this user's role isn't
+   *  known (locked, not signed in), the unlock or sign-in is asked first, not after the whole
    *  file was sent. False: not unlocked. */
   private async unlockedFirst(): Promise<boolean> {
     const you = sitePage.status?.you;
-    if (!you || you.role || (you.access !== "pin" && you.access !== "users")) return true;
+    if (!you || you.role || (you.access !== "operatorPcs" && you.access !== "users")) return true;
     return sitePage.unlockFor();
   }
 
@@ -210,7 +212,7 @@ class Packages {
     this.busy = true;
     try {
       if (!(await this.unlockedFirst())) {
-        if (gen === this.gen) this.problem = "Unlock the site or sign in first: importing needs a site role.";
+        if (gen === this.gen) this.problem = "Unlock admin or sign in first: importing needs a site role.";
         return;
       }
       if (gen !== this.gen) return;
@@ -227,6 +229,7 @@ class Packages {
       }
       this.collections = collections;
       this.preview = preview;
+      this.collisions = collisionState(preview.items);
       this.target = preview.sameCollection ?? NEW_COLLECTION;
       this.name = preview.manifest.kind === "playlist" ? (preview.manifest.playlistName ?? "") : preview.manifest.source.name;
       if (this.target) await this.compare();
@@ -244,19 +247,28 @@ class Packages {
     try {
       const target = this.target || null;
       const next = await libraryPage.onCodexBox((rest) => new PackagesClient(rest).preview(p.id, target));
-      if (this.preview?.id === p.id) this.preview = next;
+      if (this.preview?.id === p.id) {
+        this.preview = next;
+        this.collisions = collisionState(next.items);
+      }
     } catch (e) {
       this.problem = failed(e);
     }
   }
 
+  /** Every conflict was answered (Import may go). */
+  get ready(): boolean {
+    return !!this.preview && (!this.target || !this.collisions || settled(this.collisions));
+  }
+
   async apply() {
     const p = this.preview;
-    if (!p || this.busy) return;
+    if (!p || this.busy || !this.ready) return;
     this.busy = true;
     this.problem = null;
     try {
-      const body = this.target ? { collection: this.target, replace: this.replace } : { name: this.name.trim() || undefined, replace: this.replace };
+      const choices = this.target && this.collisions ? applyChoices(this.collisions) : {};
+      const body = this.target ? { collection: this.target, ...choices } : { name: this.name.trim() || undefined };
       this.result = await this.gated(() => libraryPage.onCodexBox((rest) => new PackagesClient(rest).apply(p.id, body)));
     } catch (e) {
       this.problem = failed(e);

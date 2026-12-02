@@ -7,10 +7,13 @@
 //! - a named site API key from the Site Manager with its own audience, `app:vesper-launcher`
 //!   ([`launcher_audience`]), scope `control`, living as long as IDN allows. Every other route
 //!   of the server refuses it: it isn't for `app:vesper` ([`Site::verify`] takes only those);
-//! - **bound to the machine** it was asked for: the site's server keeps key ID → machine ID in
-//!   `site.json` (`launcherKeys`), so the key only reports as that machine and only picks up
-//!   that machine's queued actions ([`Site::verify_launcher`]). A new key for the same machine
-//!   (the wizard run again) revokes the one before.
+//! - **bound to the machine** it was asked for: it is the Launcher key of the machine's PC row
+//!   ([`crate::pcs`], whose id is the machine ID), so the key only reports as that machine and
+//!   only picks up that machine's queued actions ([`Site::verify_launcher`]). A new key for the
+//!   same machine (the wizard run again) revokes the one before.
+//! - with it, unless the machine is a display box, the PC's **Oriel key** (`PairResponse.oriel`),
+//!   which the Launcher holds until Oriel is installed, and re-issues with its Launcher key
+//!   ([`Site::reissue_oriel_key`]).
 //!
 //! IDN offers an audience per program (`app:<name>`), not a binding of a key to the machine
 //! holding it (a token's `aud.machine` is where it may be *used*), hence the binding here.
@@ -83,50 +86,27 @@ impl Site {
             return None;
         }
         let key_id = c.sub.strip_prefix("key:")?.to_string();
-        let machine_id = lock(&self.state)
+        let st = lock(&self.state);
+        let machine_id = st
             .stored
-            .launcher_keys
-            .get(&key_id)
-            .cloned()?;
+            .pcs
+            .iter()
+            .find(|(_, p)| p.launcher_key.as_deref() == Some(key_id.as_str()))
+            .map(|(id, _)| id.clone())?;
         Some(LauncherKey { key_id, machine_id })
     }
 
-    /// Makes machine `machine`'s Launcher key at the site's server, as `user` for `caller`
-    /// (in the Site Manager's audit), and binds it to the machine; the machine's key from
-    /// before is revoked. `(key, id)`.
+    /// Makes a machine's Launcher key at the site's server, as `user` for `caller` (in the
+    /// Site Manager's audit); its PC row binds it ([`Site::add_pc`]). `(key, id)`.
     pub(super) fn make_launcher_key(
         &self,
         user: &str,
         caller: &host::Caller,
         name: &str,
-        machine: &str,
     ) -> Result<(String, String), ApiError> {
-        let h = self.running()?;
-        let v = h
-            .run_from(
-                user,
-                caller,
-                &SiteCommand::ApiKey {
-                    name: name.to_string(),
-                    aud: TokenAud {
-                        engine: launcher_audience(),
-                        machine: None,
-                    },
-                    scope: "control".into(),
-                    days: None,
-                },
-            )
-            .map_err(from_idn)?;
-        let (Some(key), Some(id)) = (v["key"].as_str(), v["id"].as_str()) else {
-            return Err(api_err(
-                ErrorCode::Internal,
-                format!("unexpected answer from the Site Manager: {}", v["ok"]),
-            ));
-        };
-        self.record_pairing_key(id);
-        self.bind_launcher_key(id, machine);
-        tracing::info!(key = %id, %machine, "{name}: Launcher key made for its machine");
-        Ok((key.to_string(), id.to_string()))
+        let (key, id) = self.make_key(user, caller, name, launcher_audience(), None)?;
+        tracing::info!(key = %id, "{name}: Launcher key made for its machine");
+        Ok((key, id))
     }
 
     /// An IDN join code for the machine of Launcher key `key`: its IDN Node (a display box)
@@ -176,108 +156,11 @@ impl Site {
             expires_in_seconds: expires.saturating_sub(unix_now()),
         })
     }
-
-    /// Binds key `id` to `machine`; the machine's keys from before are revoked (one Launcher
-    /// key per machine).
-    fn bind_launcher_key(&self, id: &str, machine: &str) {
-        let before: Vec<String> = {
-            let mut st = lock(&self.state);
-            let before = st
-                .stored
-                .launcher_keys
-                .iter()
-                .filter(|(k, m)| *m == machine && *k != id)
-                .map(|(k, _)| k.clone())
-                .collect::<Vec<_>>();
-            for k in &before {
-                st.stored.launcher_keys.remove(k);
-            }
-            st.stored
-                .launcher_keys
-                .insert(id.to_string(), machine.to_string());
-            self.save(&st);
-            before
-        };
-        for k in before {
-            match self.revoke_key_as_server(&k) {
-                Ok(()) => {
-                    tracing::info!(key = %k, %machine, "the machine's Launcher key from before is revoked")
-                }
-                Err(e) => {
-                    tracing::warn!(key = %k, %machine, "revoking the machine's Launcher key from before: {}", e.message)
-                }
-            }
-        }
-        self.changed([SitePart::ApiKeys]);
-    }
-
-    /// The IDs of the Launcher keys bound now (taken before the site's keys are listed, for
-    /// [`Site::forget_launcher_keys`]).
-    pub(super) fn bound_launcher_keys(&self) -> BTreeSet<String> {
-        lock(&self.state)
-            .stored
-            .launcher_keys
-            .keys()
-            .cloned()
-            .collect()
-    }
-
-    /// Forgets the bindings of Launcher keys that are gone or revoked (`keys`: the site's, as
-    /// listed after `bound` was taken). A key bound since (a Launcher that joined meanwhile)
-    /// isn't in that list yet, and keeps its binding.
-    pub(super) fn forget_launcher_keys(&self, bound: &BTreeSet<String>, keys: &[host::ApiKeyInfo]) {
-        let live: BTreeSet<&str> = keys
-            .iter()
-            .filter(|k| !k.revoked)
-            .map(|k| k.id.as_str())
-            .collect();
-        let mut st = lock(&self.state);
-        if forget_bindings(&mut st.stored.launcher_keys, bound, &live) {
-            self.save(&st);
-        }
-    }
-}
-
-/// Removes from `bindings` the keys of `bound` that aren't `live`; whether any was removed.
-fn forget_bindings(
-    bindings: &mut BTreeMap<String, String>,
-    bound: &BTreeSet<String>,
-    live: &BTreeSet<&str>,
-) -> bool {
-    let before = bindings.len();
-    bindings.retain(|id, _| !bound.contains(id) || live.contains(id.as_str()));
-    bindings.len() != before
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The unused-key sweep lists the site's keys, then revokes (Site Manager runs), then
-    /// forgets the bindings of keys gone or revoked: a Launcher key made and bound meanwhile
-    /// isn't in its list, and keeps its binding.
-    #[test]
-    fn a_launcher_key_bound_during_the_sweep_keeps_its_binding() {
-        let mut bindings: BTreeMap<String, String> = [
-            ("k1", "machine-a"),
-            ("k2", "machine-b"),
-            ("k3", "machine-c"),
-        ]
-        .into_iter()
-        .map(|(k, m)| (k.to_string(), m.to_string()))
-        .collect();
-        // Taken before the keys were listed: k1, k2, k3 (k3 is gone from the site since).
-        let bound: BTreeSet<String> = bindings.keys().cloned().collect();
-        let live: BTreeSet<&str> = ["k1", "k2"].into_iter().collect();
-        // Meanwhile machine-d joined: k4 made and bound after the list was taken.
-        bindings.insert("k4".into(), "machine-d".into());
-        assert!(forget_bindings(&mut bindings, &bound, &live));
-        assert_eq!(
-            bindings.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["k1", "k2", "k4"]
-        );
-        assert!(!forget_bindings(&mut bindings, &bound, &live));
-    }
 
     #[test]
     fn launcher_keys_have_their_own_audience_and_name() {

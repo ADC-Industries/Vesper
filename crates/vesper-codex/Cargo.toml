@@ -30,6 +30,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # Vesper packages (a collection or a playlist with its media, `package`): stored entries only.
 zip = { version = "9.8.2", default-features = false }
+# The package format (entry names, the writer), shared with Oriel.
+vesper-package = { path = "../vesper-package" }
 
 # Free disk space (uploads and storage) and low-priority media workers.
 [target.'cfg(unix)'.dependencies]

@@ -30,23 +30,32 @@
 //! **Import**: the file is uploaded (`<data>/codex-packages/in/<id>.zip`, kept an
 //! hour), checked (format, version, every entry's SHA-256, no document of a newer schema) and
 //! previewed against a collection; then applied into a new collection or an existing one.
-//! The rules are the Codex's: a document the collection lacks is added with its ID, one it has
-//! with the same content is left alone, one with other content is kept unless `replace` (a
-//! presentation's or playlist's current version stays in its history). Media files go into
-//! the media library (deduplicated by SHA-256 there) and the assets point at them. A library
-//! of the package the collection lacks, when the collection has one of the same name, is
-//! merged into that one (the presentations go there). Made packages wait in
-//! `<data>/codex-packages/out/` for their download, an hour.
+//! Every document is classified and resolved by the collision model ([`crate::collision`]:
+//! `new`, `identical`, `conflict`, `sameName`, with the user's per-item and bulk choices).
+//! Media files go into the media library (deduplicated by SHA-256 there) and the assets point
+//! at them. Made packages wait in `<data>/codex-packages/out/` for their download, an hour.
+//!
+//! **From another program** (Import ▸ ProPresenter Library…): Oriel converts the library on
+//! the operator's computer and makes the package there ([`vesper_package`], the format); its
+//! manifest names the program and the library (`origin`). Its import records, per document,
+//! where it came from and its content at import, so the next import of that library tells
+//! what changed there from what was edited here ([`crate::collision`], "Re-imports"); a
+//! document kept beside one of the same name gets " (ProPresenter)" after its name.
+//!
+//! **Omitted media** (Send to): a package made for a Codex that has some of its media files
+//! already ([`media_have`]) leaves them out (`CreatePackage::omit_media`; listed `omitted` in
+//! the manifest). Importing it takes those files from the media library by SHA-256; its
+//! preview (and apply) fails when the library lacks one.
 
 use crate::Shared;
 use crate::data::CollectionContent;
 use crate::host::Show;
 use model::{AssetLocation, ChangeBy, CollectionId, DocumentKind, PlaylistId};
 use protocol::{
-    ApiError, ApplyPackage, CreatePackage, ErrorCode, PACKAGE_FORMAT, PACKAGE_VERSION,
-    PackageComparison, PackageDocument, PackageImported, PackageInfo, PackageKind, PackageManifest,
-    PackageMedia, PackageMissing, PackagePreview, PackagePreviewItem, PackageSettings,
-    PackageSource, SiteRole, UpdatePackageSettings,
+    ApiError, ApplyPackage, CreatePackage, ErrorCode, MediaHad, MediaHave, PACKAGE_FORMAT,
+    PACKAGE_VERSION, PackageExisting, PackageImported, PackageInfo, PackageKind, PackageManifest,
+    PackageMedia, PackagePreview, PackagePreviewItem, PackageSettings, PackageSource, SiteRole,
+    UpdatePackageSettings,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -57,12 +66,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use vesper_core::change::ConfigError;
 
-/// A collection's package.
-pub const COLLECTION_EXTENSION: &str = "vespercollection";
-/// A playlist's package.
-pub const PLAYLIST_EXTENSION: &str = "vesperplaylist";
-/// The manifest's entry.
-pub const MANIFEST: &str = "vesper-package.json";
+pub use vesper_package::{
+    AllMedia, COLLECTION_EXTENSION, KINDS, MANIFEST, Omit, PLAYLIST_EXTENSION, entry_name, hex,
+    safe_file_name,
+};
 /// How long a made package or an uploaded one waits.
 pub const EXPIRY: Duration = Duration::from_secs(3600);
 /// Largest manifest or document entry read.
@@ -71,21 +78,6 @@ const MAX_JSON: u64 = 64 << 20;
 const MAX_DOCUMENTS: usize = 200_000;
 /// Most bytes of documents a package may hold in all (they are read and parsed in memory).
 const MAX_DOCUMENT_BYTES: u64 = 512 << 20;
-
-/// The kinds a package holds, in the order an import adds them (what others refer to first).
-pub const KINDS: &[DocumentKind] = &[
-    DocumentKind::MediaAsset,
-    DocumentKind::GlobalGroup,
-    DocumentKind::Theme,
-    DocumentKind::Library,
-    DocumentKind::MediaBin,
-    DocumentKind::Presentation,
-    DocumentKind::PlaylistNode,
-    DocumentKind::Timer,
-    DocumentKind::Message,
-    DocumentKind::Prop,
-    DocumentKind::StageLayout,
-];
 
 fn api(code: ErrorCode, msg: impl Into<String>) -> ApiError {
     ApiError::new(code, msg)
@@ -97,10 +89,6 @@ fn io(e: impl std::fmt::Display) -> ApiError {
 
 fn join_err(e: tokio::task::JoinError) -> ApiError {
     api(ErrorCode::Internal, e.to_string())
-}
-
-fn hex(d: &[u8]) -> String {
-    d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// `<data>/codex-packages/`.
@@ -190,13 +178,6 @@ fn drop_expired(root: &Path) {
     }
 }
 
-fn name_of(v: &Value) -> String {
-    v.get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
-}
-
 fn id_of(v: &Value) -> Option<uuid::Uuid> {
     v.get("id")
         .and_then(Value::as_str)
@@ -204,7 +185,7 @@ fn id_of(v: &Value) -> Option<uuid::Uuid> {
 }
 
 /// Every UUID-shaped string in `v`.
-fn uuids(v: &Value, out: &mut HashSet<uuid::Uuid>) {
+pub(crate) fn uuids(v: &Value, out: &mut HashSet<uuid::Uuid>) {
     match v {
         Value::String(s) if s.len() == 36 => {
             if let Ok(u) = s.parse() {
@@ -340,102 +321,21 @@ pub fn select(
     Ok(out)
 }
 
-fn entry_name(kind: DocumentKind, id: &str) -> String {
-    format!("documents/{}/{id}.json", crate::data::kind_dir(kind))
-}
+/// Each media asset's file on the Codex box (whatever its location: library, old store, a
+/// media root, a theme folder).
+struct CodexMedia<'a>(&'a CollectionContent);
 
-/// A file name every platform takes, from `name` (no folders).
-fn safe_file_name(name: &str) -> String {
-    let s: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control() || r#"/\<>:"|?*"#.contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .take(150)
-        .collect();
-    let s = s
-        .trim()
-        .trim_start_matches('.')
-        .trim_end_matches(['.', ' ']);
-    if s.is_empty() {
-        "file".into()
-    } else {
-        s.to_string()
-    }
-}
-
-fn sha_of_file(p: &Path) -> std::io::Result<String> {
-    let mut f = std::fs::File::open(p)?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(hex(&h.finalize()))
-}
-
-/// Writes a package of `docs` (from `c`) to `out`. Blocking.
-pub fn write(
-    c: &CollectionContent,
-    docs: &[(DocumentKind, Value)],
-    mut manifest: PackageManifest,
-    out: &Path,
-) -> anyhow::Result<PackageManifest> {
-    if let Some(d) = out.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let partial = out.with_extension("partial");
-    let file = std::fs::File::create(&partial)?;
-    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored)
-        .large_file(true);
-    let mut media: BTreeMap<String, PackageMedia> = BTreeMap::new();
-    for (kind, v) in docs {
-        let id = id_of(v).map(|u| u.to_string()).unwrap_or_default();
-        let bytes = serde_json::to_vec_pretty(v)?;
-        let path = entry_name(*kind, &id);
-        zip.start_file(path.as_str(), opts)?;
-        zip.write_all(&bytes)?;
-        manifest.documents.push(PackageDocument {
-            kind: *kind,
-            id: id.clone(),
-            name: name_of(v),
-            path,
-            sha256: hex(&Sha256::digest(&bytes)),
-            size: bytes.len() as u64,
-        });
-        if *kind != DocumentKind::MediaAsset {
-            continue;
-        }
-        let Some(aid) = id_of(v) else { continue };
+impl vesper_package::MediaSource for CodexMedia<'_> {
+    fn file(&self, aid: uuid::Uuid, _: &Value) -> Result<vesper_package::MediaFile, String> {
+        let c = self.0;
         let asset = c.assets.get(&model::MediaAssetId(aid));
-        let file = c.asset_path(model::MediaAssetId(aid)).and_then(|p| {
+        let p = c.asset_path(model::MediaAssetId(aid)).and_then(|p| {
             if p.is_file() {
                 Ok(p)
             } else {
                 Err("its file isn't on the Codex box".to_string())
             }
-        });
-        let p = match file {
-            Ok(p) => p,
-            Err(reason) => {
-                manifest.missing.push(PackageMissing {
-                    asset: id,
-                    name: name_of(v),
-                    reason,
-                });
-                continue;
-            }
-        };
+        })?;
         // The stored SHA-256 is the file's only when the file is the one at the asset's
         // location (not its prepared copy's original, played when the copy isn't here).
         let known = match asset {
@@ -452,40 +352,23 @@ pub fn write(
             }
             _ => None,
         };
-        let sha = match known {
-            Some(s) => s,
-            None => sha_of_file(&p)?,
-        };
-        if let Some(m) = media.get_mut(&sha) {
-            m.assets.push(id);
-            continue;
-        }
-        let name = safe_file_name(&p.file_name().unwrap_or_default().to_string_lossy());
-        let path = format!("media/{sha}/{name}");
-        zip.start_file(path.as_str(), opts)?;
-        let mut f = std::fs::File::open(&p)?;
-        let size = std::io::copy(&mut f, &mut zip)?;
-        media.insert(
-            sha.clone(),
-            PackageMedia {
-                name,
-                path,
-                sha256: sha,
-                size,
-                assets: vec![id],
-            },
-        );
+        Ok(vesper_package::MediaFile {
+            path: p,
+            sha256: known,
+        })
     }
-    manifest.media = media.into_values().collect();
-    zip.start_file(MANIFEST, opts)?;
-    zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
-    let mut w = zip.finish()?;
-    w.flush()?;
-    w.into_inner()
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .sync_all()?;
-    std::fs::rename(&partial, out)?;
-    Ok(manifest)
+}
+
+/// Writes a package of `docs` (from `c`) to `out`, leaving out the media files `omit` names
+/// (listed `omitted`). Blocking.
+pub fn write(
+    c: &CollectionContent,
+    docs: &[(DocumentKind, Value)],
+    manifest: PackageManifest,
+    omit: &dyn Omit,
+    out: &Path,
+) -> anyhow::Result<PackageManifest> {
+    vesper_package::write(docs, manifest, &CodexMedia(c), omit, out, &mut |_| true)
 }
 
 /// An opened, checked package.
@@ -623,7 +506,7 @@ pub fn open(path: &Path, media: bool) -> Result<Opened, ApiError> {
         documents.push((d.kind, v));
     }
     if media {
-        for m in &manifest.media {
+        for m in manifest.media.iter().filter(|m| !m.omitted) {
             let mut entry = zip
                 .by_name(&m.path)
                 .map_err(|_| bad(format!("the package lacks {}", m.path)))?;
@@ -736,6 +619,7 @@ pub async fn create(sh: &Arc<Shared>, req: CreatePackage) -> Result<PackageInfo,
         documents: Vec::new(),
         media: Vec::new(),
         missing: Vec::new(),
+        origin: None,
     };
     let root = dir(&sh.data().root);
     let id = uuid::Uuid::new_v4().to_string();
@@ -751,10 +635,35 @@ pub async fn create(sh: &Arc<Shared>, req: CreatePackage) -> Result<PackageInfo,
         }
     );
     let fname = file_name.clone();
+    let mut omit = HashSet::new();
+    for h in req.omit_media {
+        if !crate::blobs::is_sha256(&h) {
+            return Err(ApiError::invalid(
+                "omitMedia",
+                format!("{h:?} is not a SHA-256 (64 lowercase hex digits)"),
+            ));
+        }
+        omit.insert(h);
+    }
+    let list_only = req.list_only;
     tokio::task::spawn_blocking(move || -> Result<PackageInfo, ApiError> {
         drop_expired(&root);
         let docs = select(&content, playlist)?;
-        let manifest = write(&content, &docs, manifest, &out)
+        if list_only {
+            // Every media file left out, the file not kept: the manifest is the answer.
+            let out = root.join("out").join(format!("{id}.list"));
+            let r = write(&content, &docs, manifest, &AllMedia, &out);
+            let _ = std::fs::remove_file(&out);
+            let mut manifest = r.map_err(|e| io(format!("listing the package failed: {e:#}")))?;
+            manifest.media.iter_mut().for_each(|m| m.omitted = false);
+            return Ok(PackageInfo {
+                id: String::new(),
+                file_name: fname,
+                size: 0,
+                manifest,
+            });
+        }
+        let manifest = write(&content, &docs, manifest, &omit, &out)
             .map_err(|e| io(format!("writing the package failed: {e:#}")))?;
         let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
         let info = PackageInfo {
@@ -899,6 +808,88 @@ pub fn sweep(data_root: &Path) {
     drop_expired(&dir(data_root));
 }
 
+/// Each media asset's file's SHA-256 in a package, by asset ID.
+fn asset_shas(m: &PackageManifest) -> HashMap<uuid::Uuid, String> {
+    m.media
+        .iter()
+        .flat_map(|f| {
+            f.assets
+                .iter()
+                .filter_map(|a| a.parse().ok())
+                .map(|a| (a, f.sha256.clone()))
+        })
+        .collect()
+}
+
+/// The media files a package left out are in this Codex's media library (`409` naming the
+/// first one that isn't: the package was made for another Codex, or the file went since).
+fn omitted_present(sh: &Shared, media: &[PackageMedia]) -> Result<(), ApiError> {
+    let lib = sh.library();
+    match media
+        .iter()
+        .find(|m| m.omitted && lib.by_sha(&m.sha256).is_none())
+    {
+        Some(m) => Err(api(
+            ErrorCode::Conflict,
+            format!(
+                "the package leaves out the media file “{}” (SHA-256 {}), and this Codex's media library doesn't have it: send it again",
+                m.name, m.sha256
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Most SHA-256s one [`media_have`] asks about.
+pub const MAX_HAVE: usize = 100_000;
+
+/// `POST /codex/media/have`: which of these files the media library has (by SHA-256).
+pub fn media_have(sh: &Shared, req: &MediaHave) -> Result<MediaHad, ApiError> {
+    host(sh)?;
+    if req.sha256s.len() > MAX_HAVE {
+        return Err(ApiError::invalid(
+            "sha256s",
+            format!("at most {MAX_HAVE} SHA-256s"),
+        ));
+    }
+    if let Some(h) = req.sha256s.iter().find(|h| !crate::blobs::is_sha256(h)) {
+        return Err(ApiError::invalid(
+            "sha256s",
+            format!("{h:?} is not a SHA-256 (64 lowercase hex digits)"),
+        ));
+    }
+    let lib = sh.library();
+    let mut seen = HashSet::new();
+    let have = req
+        .sha256s
+        .iter()
+        .filter(|h| seen.insert(h.as_str()) && lib.by_sha(h).is_some())
+        .cloned()
+        .collect();
+    Ok(MediaHad { have })
+}
+
+/// `GET /codex/import-sources?collection=`: the other programs' libraries imported into the
+/// collection (default: this box's active collection).
+pub fn import_sources(
+    sh: &Shared,
+    collection: Option<CollectionId>,
+) -> Result<protocol::ImportSources, ApiError> {
+    host(sh)?;
+    let collection = collection.unwrap_or(sh.codex().active);
+    if sh.codex().collection(collection).is_none() {
+        return Err(api(
+            ErrorCode::NotFound,
+            format!("collection {collection} is not in the Codex"),
+        ));
+    }
+    let b = crate::collision::Baselines::load(&sh.codex().layout.collection(collection));
+    Ok(protocol::ImportSources {
+        collection,
+        sources: b.sources(),
+    })
+}
+
 /// `GET /codex/package-imports/{id}?collection=`: the uploaded package checked (media too)
 /// and compared with `collection` (default: the collection with the source's ID, if any).
 pub async fn preview(
@@ -926,39 +917,47 @@ pub async fn preview(
         })?),
         None => None,
     };
-    let items = opened
-        .documents
+    omitted_present(sh, &opened.manifest.media)?;
+    let mut opened = opened;
+    let mut shas = asset_shas(&opened.manifest);
+    let baselines = match (&opened.manifest.origin, compared_with) {
+        (Some(_), Some(c)) => Some(crate::collision::Baselines::load(
+            &sh.codex().layout.collection(c),
+        )),
+        _ => None,
+    };
+    if let Some(b) = &baselines {
+        crate::collision::remap_incoming(&mut opened.documents, &mut shas, b);
+    }
+    let classes = crate::collision::classify_with(
+        content.as_deref(),
+        &opened.documents,
+        &shas,
+        baselines.as_ref(),
+    );
+    let items = classes
         .iter()
-        .map(|(kind, v)| {
-            let id = id_of(v).unwrap_or_default();
-            let comparison = match content
-                .as_ref()
-                .and_then(|c| crate::writer::current_revision(c, *kind, id))
-            {
-                None => PackageComparison::New,
-                Some(cur)
-                    if content
-                        .as_ref()
-                        .map(|c| crate::writer::as_replacement(c, *kind, v))
-                        .and_then(|v| crate::writer::doc_revision(*kind, &v))
-                        .as_deref()
-                        == Some(&cur) =>
-                {
-                    PackageComparison::Same
-                }
-                Some(_) => PackageComparison::Differs,
-            };
-            PackagePreviewItem {
-                kind: *kind,
+        .map(|c| PackagePreviewItem {
+            kind: c.kind,
+            id: c.id.to_string(),
+            name: c.name.clone(),
+            class: c.class,
+            existing: c.existing.as_ref().map(|(id, name)| PackageExisting {
                 id: id.to_string(),
-                name: name_of(v),
-                comparison,
-            }
+                name: name.clone(),
+            }),
+            default_choice: c.default_choice(),
         })
         .collect();
     Ok(PackagePreview {
         id: id.to_string(),
-        media_bytes: opened.manifest.media.iter().map(|m| m.size).sum(),
+        media_bytes: opened
+            .manifest
+            .media
+            .iter()
+            .filter(|m| !m.omitted)
+            .map(|m| m.size)
+            .sum(),
         manifest: opened.manifest,
         same_collection: same,
         compared_with,
@@ -989,11 +988,36 @@ pub async fn apply(
     crate::writer::writable(sh).map_err(config)?;
     let path = upload_path(sh, id).map_err(config)?;
     let p2 = path.clone();
-    let opened = tokio::task::spawn_blocking(move || open(&p2, true))
+    let mut opened = tokio::task::spawn_blocking(move || open(&p2, true))
         .await
         .map_err(|e| config(join_err(e)))?
         .map_err(config)?;
+    // A re-import (a package from another program's library into a collection that took it
+    // before): its documents mapped where the earlier imports put them, first.
+    let mut shas = asset_shas(&opened.manifest);
+    let baselines = match (&opened.manifest.origin, req.collection) {
+        (Some(_), Some(c)) => Some(crate::collision::Baselines::load(
+            &sh.codex().layout.collection(c),
+        )),
+        _ => None,
+    };
+    let remapped = match &baselines {
+        Some(b) => crate::collision::remap_incoming(&mut opened.documents, &mut shas, b),
+        None => HashMap::new(),
+    };
+    let reimport = Reimport {
+        baselines,
+        remapped,
+        shas,
+    };
     let m = &opened.manifest;
+    let decisions = crate::collision::Decisions::from_wire(
+        &req.decisions,
+        req.conflicts,
+        req.same_name,
+        &opened.documents,
+    )
+    .map_err(config)?;
     // What a new collection would fail on later is checked before it is made.
     if !m.media.is_empty() {
         media_ready(sh, &m.media).map_err(config)?;
@@ -1052,8 +1076,17 @@ pub async fn apply(
             (s.collection.id, true)
         }
     };
-    let replace = req.replace;
-    let r = apply_into(sh, show, &path, opened, collection, replace, by.clone()).await;
+    let r = apply_into(
+        sh,
+        show,
+        &path,
+        opened,
+        collection,
+        &decisions,
+        reimport,
+        by.clone(),
+    )
+    .await;
     match r {
         Ok(mut r) => {
             r.created = created;
@@ -1087,10 +1120,11 @@ fn media_ready(sh: &Shared, media: &[PackageMedia]) -> Result<(), ApiError> {
         ));
     }
     // (A file the library has already isn't written again.)
+    omitted_present(sh, media)?;
     let lib = sh.library();
     let new: Vec<u64> = media
         .iter()
-        .filter(|m| lib.by_sha(&m.sha256).is_none())
+        .filter(|m| !m.omitted && lib.by_sha(&m.sha256).is_none())
         .map(|m| m.size)
         .collect();
     let total: u64 = new.iter().sum();
@@ -1100,24 +1134,37 @@ fn media_ready(sh: &Shared, media: &[PackageMedia]) -> Result<(), ApiError> {
     crate::uploads::check_space(&sh.uploads().options, &root, total.saturating_add(largest))
 }
 
-/// The package's media and documents into `collection`.
+/// What an apply knows of earlier imports ([`crate::collision::Baselines`]): the baselines of
+/// the collection (a package from another program's library into an existing collection),
+/// the IDs mapped (the collection's → the program's), and each asset's file's SHA-256 under
+/// its ID as mapped.
+struct Reimport {
+    baselines: Option<crate::collision::Baselines>,
+    remapped: HashMap<uuid::Uuid, uuid::Uuid>,
+    shas: HashMap<uuid::Uuid, String>,
+}
+
+/// The package's media and documents into `collection`, by the collision model.
+#[allow(clippy::too_many_arguments)]
 async fn apply_into(
     sh: &Arc<Shared>,
     show: &dyn Show,
     path: &Path,
     opened: Opened,
     collection: CollectionId,
-    replace: bool,
+    decisions: &crate::collision::Decisions,
+    reimport: Reimport,
     by: ChangeBy,
 ) -> Result<PackageImported, ConfigError> {
     let m = &opened.manifest;
+    let origin = m.origin.clone();
     let col_name = sh
         .codex()
         .collection(collection)
         .map(|c| c.collection.name.clone())
         .unwrap_or_default();
 
-    // The media, into the library.
+    // The media, into the library (omitted ones: found there by SHA-256).
     let mut located: HashMap<String, (String, String)> = HashMap::new();
     if !m.media.is_empty() {
         media_ready(sh, &m.media).map_err(config)?;
@@ -1134,6 +1181,16 @@ async fn apply_into(
         let r = tokio::task::spawn_blocking(move || {
             let mut out = HashMap::new();
             for (i, mf) in media.iter().enumerate() {
+                if mf.omitted {
+                    let (item, _) = lib.by_sha(&mf.sha256).ok_or_else(|| {
+                        api(
+                            ErrorCode::Conflict,
+                            format!("the media library no longer has “{}”", mf.name),
+                        )
+                    })?;
+                    out.insert(mf.sha256.clone(), (item, mf.sha256.clone()));
+                    continue;
+                }
                 // (`open` checked the name; named again here so no manifest can lead out.)
                 let to = st.join(i.to_string()).join(safe_file_name(&mf.name));
                 extract(&zp, mf, &to)?;
@@ -1150,76 +1207,92 @@ async fn apply_into(
         let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(st)).await;
         located = r.map_err(|e| config(join_err(e)))?.map_err(config)?;
     }
-    let by_asset: HashMap<&str, &str> = m
-        .media
-        .iter()
-        .flat_map(|mf| {
-            mf.assets
-                .iter()
-                .map(move |a| (a.as_str(), mf.sha256.as_str()))
-        })
-        .collect();
+    let Reimport {
+        baselines,
+        remapped,
+        shas,
+    } = reimport;
 
-    // The documents, rewritten for this Codex.
-    let content = sh
-        .collection_content(collection)
-        .ok_or_else(|| config(api(ErrorCode::NotFound, "the collection is gone")))?;
-    let mut lib_map: HashMap<String, (String, String)> = HashMap::new();
-    for (kind, v) in &opened.documents {
-        if *kind != DocumentKind::Library {
-            continue;
-        }
-        let Some(lid) = id_of(v) else { continue };
-        if content.libraries.contains_key(&model::LibraryId(lid)) {
-            continue;
-        }
-        let name = name_of(v).to_lowercase();
-        if let Some(l) = content
-            .libraries
-            .values()
-            .filter(|l| !name.is_empty() && l.name.to_lowercase() == name)
-            .min_by_key(|l| l.sort_key.clone())
-        {
-            lib_map.insert(lid.to_string(), (l.id.0.to_string(), l.name.clone()));
-        }
-    }
+    // The assets point at their files here (before they are compared: their own location
+    // isn't part of the comparison).
     let mut docs = Vec::new();
     for (kind, mut v) in opened.documents {
-        let did = id_of(&v).map(|u| u.to_string()).unwrap_or_default();
-        match kind {
-            DocumentKind::Library if lib_map.contains_key(&did) => continue,
-            DocumentKind::Presentation => {
-                let to = v
-                    .get("library")
-                    .and_then(Value::as_str)
-                    .and_then(|l| lib_map.get(l))
-                    .map(|(to, _)| to.clone());
-                if let Some(to) = to {
-                    v["library"] = Value::String(to);
-                }
-            }
-            DocumentKind::MediaAsset => {
-                if let Some((item, sha)) = by_asset.get(did.as_str()).and_then(|s| located.get(*s))
-                    && let Ok(mut a) = serde_json::from_value::<model::MediaAsset>(v.clone())
-                {
-                    a.location = AssetLocation::Library {
-                        id: item.clone(),
-                        sha256: sha.clone(),
-                    };
-                    a.prep = None;
-                    v = to_value(&a);
-                }
-            }
-            _ => {}
+        if kind == DocumentKind::MediaAsset
+            && let Some((item, sha)) = id_of(&v)
+                .and_then(|id| shas.get(&id))
+                .and_then(|s| located.get(s))
+            && let Ok(mut a) = serde_json::from_value::<model::MediaAsset>(v.clone())
+        {
+            a.location = AssetLocation::Library {
+                id: item.clone(),
+                sha256: sha.clone(),
+            };
+            a.prep = None;
+            v = to_value(&a);
         }
         docs.push((kind, v));
     }
+
+    // Classified against the collection now, resolved with the user's choices.
+    let content = sh
+        .collection_content(collection)
+        .ok_or_else(|| config(api(ErrorCode::NotFound, "the collection is gone")))?;
+    let classes =
+        crate::collision::classify_with(Some(&*content), &docs, &shas, baselines.as_ref());
+    let incoming = origin.as_ref().map(|_| docs.clone());
+    let mut plan = crate::collision::resolve(
+        docs,
+        &classes,
+        decisions,
+        Some(&*content),
+        &crate::collision::suffix_for(origin.as_ref()),
+    );
     let mut r = sh
         .codex_writer()
-        .merge(sh, show, collection, docs, replace, by)
+        .merge(sh, show, collection, std::mem::take(&mut plan.docs), by)
         .await?;
+    let skipped: HashSet<(DocumentKind, String)> =
+        r.skipped.iter().map(|x| (x.kind, x.id.clone())).collect();
+    let updated = plan
+        .updated
+        .iter()
+        .filter(|(k, id)| !skipped.contains(&(*k, id.to_string())))
+        .count() as u32;
+    r.replaced = r.replaced.saturating_sub(updated);
+    r.updated = updated;
+    r.kept_here = plan.kept_here;
+    r.not_restored = plan.not_restored;
+    // A re-import's baselines: what each document is now, here and there.
+    if let (Some(origin), Some(incoming), Some(after)) =
+        (&origin, &incoming, sh.collection_content(collection))
+    {
+        let mut b = baselines.unwrap_or_default();
+        let refused: HashSet<(DocumentKind, uuid::Uuid)> = r
+            .skipped
+            .iter()
+            .filter_map(|x| Some((x.kind, x.id.parse().ok()?)))
+            .collect();
+        b.record(origin, incoming, &plan, &remapped, &after, &refused);
+        let dir = sh.codex().layout.collection(collection);
+        if let Err(e) = tokio::task::spawn_blocking(move || b.save(&dir))
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))
+            .and_then(|r| r)
+        {
+            tracing::warn!(%collection, "recording the import's baselines failed: {e}");
+        }
+    }
+    let kept_both = plan
+        .kept_both
+        .iter()
+        .filter(|(k, id)| !skipped.contains(&(*k, id.to_string())))
+        .count() as u32;
+    r.added = r.added.saturating_sub(kept_both);
+    r.kept_both = kept_both;
+    r.same += plan.identical;
+    r.kept += plan.kept;
     r.media = located.len() as u32;
-    r.merged_libraries = lib_map.into_values().map(|(_, n)| n).collect();
+    r.merged_libraries = plan.merged_libraries.clone();
     sh.library().marks_due();
     tracing::info!(
         %collection,
@@ -1227,6 +1300,7 @@ async fn apply_into(
         replaced = r.replaced,
         same = r.same,
         kept = r.kept,
+        kept_both = r.kept_both,
         skipped = r.skipped.len(),
         media = r.media,
         "Codex: package imported"
@@ -1382,7 +1456,7 @@ mod tests {
         let m: PackageManifest = serde_json::from_value(manifest(json!([]), json!([]))).unwrap();
         let out = dir.join("out.zip");
         let docs = vec![(DocumentKind::MediaAsset, to_value(&a))];
-        let made = write(&d.content, &docs, m, &out).unwrap();
+        let made = write(&d.content, &docs, m, &HashSet::new(), &out).unwrap();
         assert_eq!(made.media[0].sha256, sha(b"synthetic original"));
         assert_eq!(open(&out, true).unwrap().manifest.media.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1434,6 +1508,75 @@ mod tests {
         let m = media_entry(&s, "a.png", &mp, 1);
         let p = crafted(&dir, &manifest(json!([]), json!([m, m])), &[(&mp, payload)]);
         assert!(refused(&p).contains("twice"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Send to: a media file the package leaves out (`omitted`) has no entry in the zip and
+    /// opens; its listing is still checked (no path out of the package); the writer leaves out
+    /// what it is told to, listing it.
+    #[test]
+    fn omitted_media_need_no_entry_and_are_still_checked() {
+        let dir = temp("omitted");
+        let s = sha(b"bytes the target has");
+        let path = format!("media/{s}/Walk-in.png");
+        let mut m = media_entry(&s, "Walk-in.png", &path, 20);
+        m["omitted"] = json!(true);
+        let p = crafted(&dir, &manifest(json!([]), json!([m])), &[]);
+        let o = open(&p, true).unwrap();
+        assert!(o.manifest.media[0].omitted);
+        // Without `omitted` the missing entry is refused.
+        let mut m2 = media_entry(&s, "Walk-in.png", &path, 20);
+        m2["omitted"] = json!(false);
+        let p = crafted(&dir, &manifest(json!([]), json!([m2])), &[]);
+        assert!(refused(&p).contains("lacks"));
+        // An omitted entry's name is checked as any.
+        let bad = format!("media/{s}/../x.png");
+        let mut m3 = media_entry(&s, "../x.png", &bad, 20);
+        m3["omitted"] = json!(true);
+        let p = crafted(&dir, &manifest(json!([]), json!([m3])), &[]);
+        assert!(refused(&p).contains("unexpected entry"));
+
+        // The writer: a library asset whose bytes are omitted is listed, not stored.
+        let (content, media) = (dir.join("collection"), dir.join("blobs"));
+        std::fs::create_dir_all(&media).unwrap();
+        std::fs::create_dir_all(dir.join("portable")).unwrap();
+        let bytes = b"synthetic picture bytes";
+        let bsha = sha(bytes);
+        std::fs::write(media.join(format!("{bsha}.png")), bytes).unwrap();
+        let a = model::MediaAsset {
+            name: "Picture".into(),
+            location: AssetLocation::Managed {
+                sha256: bsha.clone(),
+                extension: "png".into(),
+            },
+            ..model::MediaAsset::default()
+        };
+        crate::store::apply(&content, &[crate::store::DocWrite::put(&a).unwrap()]).unwrap();
+        let d = crate::data::ShowData::load_from(
+            &dir,
+            &content,
+            media,
+            crate::library::MediaLibrary::detached(),
+        )
+        .unwrap();
+        let docs = vec![(DocumentKind::MediaAsset, to_value(&a))];
+        let empty: PackageManifest =
+            serde_json::from_value(manifest(json!([]), json!([]))).unwrap();
+        let out = dir.join("omit.zip");
+        let omit: HashSet<String> = [bsha.clone()].into();
+        let made = write(&d.content, &docs, empty.clone(), &omit, &out).unwrap();
+        assert_eq!(made.media.len(), 1);
+        assert!(made.media[0].omitted);
+        assert_eq!(made.media[0].size, bytes.len() as u64);
+        let raw = std::fs::read(&out).unwrap();
+        assert!(!raw.windows(bytes.len()).any(|w| w == bytes));
+        assert!(open(&out, true).unwrap().manifest.media[0].omitted);
+        // Nothing omitted: the bytes are in it.
+        let out2 = dir.join("all.zip");
+        let made = write(&d.content, &docs, empty, &HashSet::new(), &out2).unwrap();
+        assert!(!made.media[0].omitted);
+        let raw = std::fs::read(&out2).unwrap();
+        assert!(raw.windows(bytes.len()).any(|w| w == bytes));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

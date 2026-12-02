@@ -165,6 +165,7 @@ export async function putUploadChunk(
   };
   const t = auth.token();
   if (t) headers.Authorization = `Bearer ${t}`;
+  Object.assign(headers, rest.sessionHeader());
   if (auth.clientId) headers["X-Client-Id"] = auth.clientId;
   let res: Response;
   try {
@@ -197,7 +198,7 @@ export type CodexFailure =
   | { kind: "liveShow"; message: string; live: string[] | null }
   /** A show box: this is managed on the Codex box (`box`, null while the box doesn't know it). */
   | { kind: "elsewhere"; box: CodexBox | null; message: string }
-  /** An admin action at this access level: unlock or sign in first. */
+  /** An admin action at this access setup: unlock or sign in first. */
   | { kind: "forbidden"; message: string }
   /** The site's Codex can't be reached (a show box), or the media library is closed. */
   | { kind: "unavailable"; box: CodexBox | null; message: string }
@@ -223,5 +224,5 @@ export function codexFailure(e: unknown): CodexFailure {
 
 /** The plain-words message for a refused admin action (Oriel has no unlock prompt yet). */
 export function forbiddenText(action: string): string {
-  return `${action} is for the site's admins. Unlock the site with its PIN or sign in as an admin on the server, then try again.`;
+  return `${action} is for the site's admins. Unlock admin with the site's admin password, or sign in as an admin, then try again.`;
 }

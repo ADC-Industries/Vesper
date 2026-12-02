@@ -1,0 +1,15 @@
+[package]
+name = "vesper-client"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Vesper's shared Rust client for a site's Vesper server: pairing (with approval polling), a typed REST client over the protocol types, error mapping, and the stored site keys (a Launcher's own key and the PC's Oriel key it holds)"
+
+[dependencies]
+protocol = { path = "../protocol" }
+anyhow = "1.0.104"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -5,6 +5,8 @@
 #   packaging/oriel/build.sh windows   # NSIS setup .exe, cross-built (x86_64-pc-windows-gnu)
 #
 # Linux needs the WebKitGTK development packages (apps/control/README.md, "Desktop app").
+# Oriel reads ProPresenter libraries (Import ▸ ProPresenter Library…, crates/pro-import): the
+# ProPresenter 7 schemas it is built from come from scripts/fetch-propresenter-proto.sh.
 # Windows needs rustup's x86_64-pc-windows-gnu target, gcc/g++-mingw-w64-x86-64 and nsis;
 # Tauri's bundler downloads its NSIS plugins on the first run.
 set -euo pipefail
@@ -16,6 +18,7 @@ out="$root/packaging/out"
 target_dir="${ORIEL_TARGET_DIR:-${CARGO_TARGET_DIR:-$root/target}/oriel}"
 export CARGO_TARGET_DIR="$target_dir"
 
+"$root/scripts/fetch-propresenter-proto.sh"
 cd "$app"
 [[ -d node_modules ]] || npm ci --prefer-offline
 mkdir -p "$out"

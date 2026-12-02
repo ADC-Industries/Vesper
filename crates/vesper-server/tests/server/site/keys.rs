@@ -566,7 +566,7 @@ async fn at_access_users_a_key_runs_the_show_and_signing_in_is_for_admin_only() 
         200,
         "add an admin",
     );
-    ok(&set_access(addr, k, "users", None).await, 200, "users");
+    ok(&set_access(addr, k, "users").await, 200, "users");
 
     // Not signed in: the show runs on the key alone.
     assert_eq!(
@@ -589,7 +589,7 @@ async fn at_access_users_a_key_runs_the_show_and_signing_in_is_for_admin_only() 
     // Site admin actions need a sign-in.
     let r = call(addr, "POST", "/api/v1/site/join-code", k, None).await;
     assert_eq!(r.status, 403);
-    ok(
+    let s = ok(
         &call(
             addr,
             "POST",
@@ -601,14 +601,15 @@ async fn at_access_users_a_key_runs_the_show_and_signing_in_is_for_admin_only() 
         200,
         "sign in",
     );
+    let signed = format!("{key}#{}", s["session"].as_str().unwrap());
     ok(
-        &call(addr, "POST", "/api/v1/site/join-code", k, None).await,
+        &call(addr, "POST", "/api/v1/site/join-code", Some(&signed), None).await,
         201,
         "a join code, signed in",
     );
     // Signed out: still running the show.
     ok(
-        &call(addr, "DELETE", "/api/v1/site/session", k, None).await,
+        &call(addr, "DELETE", "/api/v1/site/session", Some(&signed), None).await,
         204,
         "sign out",
     );
@@ -670,7 +671,7 @@ async fn pairing_answer(addr: SocketAddr, secret: &str) -> Resp {
 }
 
 /// The pairing code relay `server` shows, once the site's server gave it one.
-async fn relay_code(server: &RunningServer) -> protocol::PairingCode {
+async fn relay_code(server: &RunningServer) -> protocol::SitePairingCode {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         if let Some(c) = server.shared.site.relay_code() {
@@ -1127,9 +1128,10 @@ async fn a_relay_code_is_refreshed_once_it_ends() {
     t.end().await;
 }
 
-/// Keys Vesper recorded as made for Oriel pairings that are never used are revoked a day after
-/// they were made (here: 2 seconds), audited; a key in use, and keys an admin made by hand in the
-/// Site Manager (even one named `Oriel – …`: only recorded keys are swept), stay.
+/// PCs' keys that are never used are revoked a day after they were made (here: 2 seconds),
+/// audited, and their PC rows go; a key in use, an Oriel key a Launcher holds, and keys an admin
+/// made by hand in the Site Manager (even one named `Oriel – …`: only PCs' keys are swept),
+/// stay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pairing_keys_never_used_are_revoked_after_a_day() {
     let fx = fixture("site-unused-keys");
@@ -1182,6 +1184,33 @@ async fn pairing_keys_never_used_are_revoked_after_a_day() {
     };
     let hand = by_hand("Lighting desk");
     let named = by_hand("Oriel – Hand made");
+    // A Launcher's PC: its key in use, its Oriel key held for an Oriel not installed yet.
+    let r = ok(
+        &call(
+            addr,
+            "POST",
+            "/api/v1/pair",
+            None,
+            Some(json!({"code": server.pairing_code(), "clientName": "Lobby PC", "launcher": "m-held"})),
+        )
+        .await,
+        200,
+        "a Launcher pairs",
+    );
+    let launcher_key = r["token"].as_str().unwrap().to_string();
+    let held = r["oriel"]["keyId"].as_str().unwrap().to_string();
+    ok(
+        &call(
+            addr,
+            "GET",
+            "/api/v1/updates/packages",
+            Some(&launcher_key),
+            None,
+        )
+        .await,
+        200,
+        "the Launcher key in use",
+    );
     let find = |keys: &Value, id: &str| {
         keys.as_array()
             .unwrap()
@@ -1225,12 +1254,24 @@ async fn pairing_keys_never_used_are_revoked_after_a_day() {
         assert!(Instant::now() < deadline, "no audit entry: {audit}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    // Later sweeps leave the others alone.
+    // Later sweeps leave the others alone, and the Oriel key a Launcher holds.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let keys = get_json_auth(addr, "/api/v1/site/api-keys", k).await;
     assert_eq!(find(&keys, &hand)["revoked"], false);
     assert_eq!(find(&keys, &named)["revoked"], false);
     assert_eq!(find(&keys, &key_id(&used))["revoked"], false);
+    assert_eq!(find(&keys, &held)["revoked"], false, "held by the Launcher");
+    assert_eq!(find(&keys, &held)["pc"], "m-held");
+    // The swept key's PC row went with it; the Launcher's row says Oriel isn't installed yet.
+    let pcs = get_json_auth(addr, "/api/v1/site/pcs", k).await;
+    let names: Vec<&str> = pcs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Booth", "Lobby PC"], "{pcs}");
+    assert_eq!(pcs[1]["orielState"], "notInstalled", "{pcs}");
     server.shutdown().await.unwrap();
     std::fs::remove_dir_all(&fx.dir).ok();
 }

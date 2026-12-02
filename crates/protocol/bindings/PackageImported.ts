@@ -15,7 +15,7 @@ collection: CollectionId,
  */
 created: boolean, 
 /**
- * Documents added.
+ * Documents added (not counting `keptBoth`).
  */
 added: number, 
 /**
@@ -27,18 +27,38 @@ replaced: number,
  */
 same: number, 
 /**
- * Documents it had with other content, kept (no `replace`).
+ * Conflicts and same-name documents whose collection's own document was kept
+ * (`keepExisting`).
  */
 kept: number, 
+/**
+ * Documents added beside the collection's own (`keepBoth`).
+ */
+keptBoth: number, 
 /**
  * Media files taken into the media library (or found there with the same bytes).
  */
 media: number, 
 /**
+ * Re-imports: documents changed in the other program and replaced here (counted apart
+ * from `replaced`).
+ */
+updated: number, 
+/**
+ * Re-imports: documents edited here and unchanged in the other program, kept as they are
+ * (counted apart from `kept`).
+ */
+keptHere: number, 
+/**
+ * Re-imports: documents deleted here since the last import and left deleted.
+ */
+notRestored: number, 
+/**
  * Documents left out, and why.
  */
 skipped: Array<PackageSkipped>, 
 /**
- * A library of the same name the presentations went into instead of the package's.
+ * A library of the same name the presentations went into instead of the package's
+ * (a `sameName` library kept).
  */
 mergedLibraries?: Array<string>, };

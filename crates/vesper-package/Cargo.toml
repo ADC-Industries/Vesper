@@ -1,0 +1,16 @@
+[package]
+name = "vesper-package"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The Vesper package format (a zip of vesper-package.json, documents and media files): entry names, the writer and SHA-256 helpers, shared by Vesper Codex and Oriel's native side (Import ▸ ProPresenter Library…)"
+
+[dependencies]
+model = { path = "../model" }
+protocol = { path = "../protocol" }
+anyhow = "1.0.104"
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+uuid = "1.28.0"
+# Stored entries only (media are compressed already).
+zip = { version = "9.8.2", default-features = false }

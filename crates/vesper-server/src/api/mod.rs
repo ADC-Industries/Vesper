@@ -63,7 +63,9 @@
 //! `/api/v1` answers CORS requests from any origin (the packaged desktop app's pages come from
 //! `tauri://localhost`); preflight `OPTIONS` requests need no token. Everything outside `/api`
 //! is the built control UI ([`crate::ServerConfig::ui_dir`]) with a single-page-app fallback
-//! to `index.html`; it needs no token either (the UI pairs itself).
+//! to `index.html`, except under the other pages' prefixes ([`UI_PAGES`]: `/admin` and its
+//! client routes get `admin.html`, the web admin panel); it needs no token either (the UI pairs
+//! itself).
 
 // Each area keeps its own routes (`routes()`), merged by [`router`].
 mod captions;
@@ -83,6 +85,7 @@ mod reports;
 mod screens;
 mod scripture;
 mod server;
+mod server_machine;
 mod show;
 mod signage;
 mod songselect;
@@ -122,7 +125,7 @@ use model::{
 };
 use protocol::{
     ApiError, Command, CommandResponse, ErrorCode, LibrarySummary, MediaAssetInfo, MediaBinDetail,
-    MediaBinItemInfo, MediaBinNode, MediaBinNodeType, PairRequest, PairResponse, PlaylistDetail,
+    MediaBinItemInfo, MediaBinNode, MediaBinNodeType, PairRequest, PlaylistDetail,
     PlaylistItemDetail, PlaylistNodeType, PlaylistTreeNode, PresentationSummary, ServerInfo,
 };
 use std::collections::{HashMap, HashSet};
@@ -236,6 +239,8 @@ pub fn router(app: AppState) -> Router {
             header::RANGE,
             header::CONTENT_RANGE,
             header::HeaderName::from_static("x-client-id"),
+            // A session of the site (an unlock, a sign-in): its token.
+            header::HeaderName::from_static(protocol::SESSION_HEADER),
             // Site ▸ Updates: a package's signature (`POST /updates/packages`).
             header::HeaderName::from_static(vesper_launcher::api::SIGNATURE_HEADER),
         ])
@@ -274,6 +279,7 @@ pub fn router(app: AppState) -> Router {
         .merge(crate::site::api::routes::<AppState>())
         .merge(crate::codex::api::routes())
         .merge(updates::routes())
+        .merge(server_machine::routes())
         .merge(mosaic::routes())
         .merge(signage::routes())
         .merge(reports::routes())
@@ -299,15 +305,32 @@ pub fn router(app: AppState) -> Router {
         .with_state(app)
 }
 
-/// Everything outside `/api/v1`: the control UI (single-page app: unknown paths get
-/// `index.html`), or a JSON 404 for `/api/...` and when no UI is configured.
+/// The control UI's pages besides Oriel's own (`index.html`), each a separate entry of the same
+/// build: a path at or under the prefix that names no file gets that page.
+const UI_PAGES: &[(&str, &str)] = &[("/admin", "admin.html")];
+
+/// The page a UI path that names no file falls back to (see [`UI_PAGES`]).
+fn ui_page(path: &str) -> &'static str {
+    UI_PAGES
+        .iter()
+        .find(|(prefix, _)| {
+            path.strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+        .map_or("index.html", |(_, page)| page)
+}
+
+/// Everything outside `/api/v1`: the control UI (single-page apps: unknown paths get
+/// `index.html`, or another page under its prefix, [`ui_page`]), or a JSON 404 for
+/// `/api/...` and when no UI is configured.
 async fn ui_or_not_found(State(app): State<AppState>, req: Request) -> Response {
     let path = req.uri().path();
     let api = path == "/api" || path.starts_with("/api/");
     match &app.ui_dir {
         Some(dir) if !api && matches!(*req.method(), Method::GET | Method::HEAD) => {
+            let page = ui_page(path);
             let serve = tower_http::services::ServeDir::new(dir)
-                .fallback(tower_http::services::ServeFile::new(dir.join("index.html")));
+                .fallback(tower_http::services::ServeFile::new(dir.join(page)));
             match serve.oneshot(req).await {
                 Ok(r) => r.map(Body::new),
                 Err(e) => err(ErrorCode::Internal, e.to_string()).into_response(),
@@ -323,16 +346,6 @@ fn parse_id<T: From<uuid::Uuid>>(s: &str, what: &str) -> Result<T, Error> {
     s.parse::<uuid::Uuid>()
         .map(T::from)
         .map_err(|_| err(ErrorCode::BadRequest, format!("{what} {s:?} is not a UUID")))
-}
-
-fn require_local(access: &Access) -> Result<(), Error> {
-    match access {
-        Access::Local => Ok(()),
-        _ => Err(err(
-            ErrorCode::Forbidden,
-            "only available on the server machine itself",
-        )),
-    }
 }
 
 async fn not_found_route(req: Request) -> Error {
@@ -378,7 +391,17 @@ pub(crate) fn request_access(
     } else {
         peer.ip()
     };
-    app.shared.classify(ip, token.as_deref())
+    let mut access = app.shared.classify(ip, token.as_deref());
+    if let Access::Paired(c) = &mut access {
+        c.session = req
+            .headers()
+            .get(protocol::SESSION_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .map(str::to_owned);
+    }
+    access
 }
 
 /// The key a request shows: `Authorization: Bearer`, or `?token=`.
@@ -458,16 +481,16 @@ async fn authenticate(
         || (req.method() == Method::GET && path == "/api/v1/server")
         || (req.method() == Method::POST && path == "/api/v1/pair")
         || ((req.method() == Method::GET || req.method() == Method::DELETE)
-            && path.starts_with("/api/v1/pair/")
-            && path != "/api/v1/pair/upgrade");
+            && path.starts_with("/api/v1/pair/"));
     let launcher = launcher.filter(|_| updates::launcher_route(req.method(), path));
-    // The site's name, during the Launcher's first-run setup: the server machine may name a
-    // site never named even when the server doesn't trust it (`--no-trust-localhost`); the
-    // route checks the rest (`crate::site::naming`).
+    // The site's name, during the Launcher's first-run setup, and the admin password's reset:
+    // the server machine may name a site never named and reset the admin password even when
+    // the server doesn't trust it (`--no-trust-localhost`); the routes check the rest
+    // (`crate::site::naming`, `Site::set_admin_password`).
     let first_run_name = forwarded.is_none()
         && matches!(access, Access::Unpaired)
         && req.method() == Method::PUT
-        && path == "/api/v1/site/name"
+        && (path == "/api/v1/site/name" || path == "/api/v1/site/admin-password")
         && machine_request(peer, &req);
     let public = public || first_run_name;
     if !public && !access.allowed() && launcher.is_none() {

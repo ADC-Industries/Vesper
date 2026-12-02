@@ -2,7 +2,7 @@
 // and the channels (`GET /mosaic`), read while the tab is shown: again on `siteChanged`
 // (`mosaic`) and every few seconds for the thumbnails. Also this server's own displays and the
 // outputs driving them (read-only: they are Vesper's, Configure Screens), and the network's
-// sources for the feed picker. Changes go through `sitePage.admin`, so a 403 asks for the PIN or
+// sources for the feed picker. Changes go through `sitePage.admin`, so a 403 asks to unlock admin or
 // a sign-in.
 
 import type { DisplayInfo, DisplayMode, MosaicFeed, MosaicPowerEvent, MosaicScreenSettings, MosaicState, OutputEntry, PutMosaicPower, PutMosaicWall, ScreenEntry } from "$protocol";

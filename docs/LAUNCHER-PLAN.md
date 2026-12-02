@@ -249,7 +249,7 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   role. **Presentation server:** the server's unit enabled and started (`vesper.service`, or
   `vesper-display.service` when that one is enabled; Windows: the "Vesper" task). **Display box:**
   the server stopped and disabled; `idn-node install`; a join code the site's server makes for
-  this machine (`POST /api/v1/updates/launchers/{machineId}/idn-join`, with the machine's own
+  this machine (`POST /api/v1/updates/launchers/{machineId}/join-code`, with the machine's own
   Launcher key; the server runs `SiteCommand::JoinCode` as the site's admin, in the Site
   Manager's audit as `Vesper Launcher – <machine>`; one waiting code per machine) and `idn-node
   set server=<site's server>`, `idn-node join CODE`, so the volunteer types the server's pairing
@@ -280,9 +280,8 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   `mosaicOn` (a drop-in `/etc/systemd/system/vesper-mosaic-display.service.d/vesper-launcher.conf`
   hands the service the Launcher's machine ID as `VESPER_MACHINE_ID`, since the Launcher's state
   folder isn't readable by the service's user; then `systemctl enable --now`); `mosaicJoin` (a
-  code from `POST /api/v1/updates/launchers/{machineId}/join-code`, named `idn-join` before 0.2.0
-  and still asked there once when the new path answers 401, 404 or 405 (an older server refuses
-  a path it doesn't let Launcher keys reach with 401), handed over with `vesper-mosaic-display --idn-node
+  code from `POST /api/v1/updates/launchers/{machineId}/join-code` (the old `idn-join` path is
+  gone), handed over with `vesper-mosaic-display --idn-node
   client-only join CODE --site HOST`, HOST being the Launcher's own site server (bug run 10:
   never left to the box's old address or a site search), tried again while the service's Node
   starts but not when the box says it is another IDN Node's client (its `GET state` warning:

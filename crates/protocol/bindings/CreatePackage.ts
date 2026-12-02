@@ -14,4 +14,15 @@ collection?: CollectionId,
 /**
  * The playlist to package (a playlist, not a folder).
  */
-playlist?: string, };
+playlist?: string, 
+/**
+ * SHA-256s (lowercase hex) of media files to leave out: the Codex the package goes to has
+ * them already ([`MediaHave`]). They are listed in the manifest as `omitted`.
+ */
+omitMedia?: Array<string>, 
+/**
+ * Only list what it would hold: the answer's `manifest` (every media file listed with
+ * its SHA-256 and size, none copied), no file (`id` empty, `size` 0). Send to lists a
+ * playlist's media first, to ask the target which ones it has.
+ */
+listOnly?: boolean, };

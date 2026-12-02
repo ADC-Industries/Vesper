@@ -14,6 +14,8 @@
   import { showView } from "../state/show.svelte";
   import { slidesImport } from "../state/slidesImport.svelte";
   import { packages } from "../state/packages.svelte";
+  import { sendTo } from "../state/sendTo.svelte";
+  import { importProPresenter } from "../state/ppImport.svelte";
   import { CLOSED, clickItem, hoverItem, inCategories, paneMenuKey, pickCategory, type MenuItem, type MenuNav } from "./menu";
   import { orielMenu } from "./orielMenu";
   import { editTargets } from "./editTargets.svelte";
@@ -71,6 +73,8 @@
           shell.go("site");
         },
         packages: (w) => (w === "import" ? packages.openImport() : w === "playlist" ? packages.openPlaylist() : packages.openCollection()),
+        sendTo: () => sendTo.open(),
+        importProPresenter: (opts) => importProPresenter(opts),
         exportDialog: (k) => shell.closeDialogs() && (shell.exportDialog = k),
       },
     }),

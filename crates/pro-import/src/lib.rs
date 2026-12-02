@@ -19,6 +19,7 @@
 //! | [`report`] | [`ImportReport`] (categories) and `report.md` |
 //! | [`convert`] | the converters, split into the slides / media / content / config areas |
 //! | [`census`] | invariants of the reference backup (`--check`) |
+//! | [`pick`] | choosing what to take (Oriel's ProPresenter import): sections, what the picked documents use, media files on this computer |
 //!
 //! ## Phase order (lookups flow forward only)
 //! 1. **Libraries** (`Libraries/LibraryData` + folders) → `lookups.libraries`.
@@ -45,6 +46,7 @@ pub mod bundle;
 pub mod census;
 pub mod context;
 pub mod convert;
+pub mod pick;
 pub mod report;
 pub mod source;
 

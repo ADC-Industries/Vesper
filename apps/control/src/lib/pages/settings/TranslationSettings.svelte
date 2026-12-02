@@ -38,7 +38,7 @@
     timer = setTimeout(() => void load(), downloading ? 1000 : 5000);
   }
 
-  // The site's admin only: on a locked site this asks for the PIN or a sign-in and tries again.
+  // The site's admin only: on a locked site this asks to unlock admin or sign in and tries again.
   async function act(m: TranslationModel, what: "download" | "stop" | "delete") {
     const rest = session.conn?.rest;
     if (!rest) return;

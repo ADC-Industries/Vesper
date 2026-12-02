@@ -2,11 +2,14 @@
 //! machine's **Launcher key**.
 //!
 //! Joining pairs the Launcher with the site's server (`POST /api/v1/pair` with
-//! `launcher: <machineId>`): with the server's pairing code the key comes back at once;
-//! without one the pairing waits for an admin's approval in Oriel (Site ▸ Pairings), and the
-//! Launcher asks for the answer every two seconds. The key it gets is its machine's own
-//! (audience `app:vesper-launcher`, bound to the machine ID at the site's server): it reports
-//! only as this machine and picks up only this machine's actions; it controls nothing else.
+//! `launcher: <machineId>`, through `vesper-client`): with the server's pairing code the key
+//! comes back at once; without one the pairing waits for an admin's approval in Oriel (Site ▸
+//! Pairings), and the Launcher asks for the answer every two seconds. The key it gets is its
+//! machine's own (audience `app:vesper-launcher`, bound to the machine ID at the site's server):
+//! it reports only as this machine and picks up only this machine's actions; it controls
+//! nothing else. Unless this PC is a display box (`oriel: false`), the pairing also brings the
+//! PC's **Oriel key**, which the Launcher holds in `site.json` and hands over to Oriel on this
+//! PC (`GET /launcher/v1/oriel-key`, [`crate::api`]).
 //!
 //! State folder:
 //!
@@ -14,11 +17,17 @@
 //! |---|---|
 //! | `setup.json` | what this PC does (`role`, `products` ticked or unticked, `site`, `source`: [`crate::machine`]), the roles of earlier Launchers (`roles`), the wizard finished, the name for this PC (`machineName`) |
 //! | `settings.json` | [`crate::settings`] |
-//! | `site.json` | the site's server and this machine's Launcher key (readable by the Launcher's account only) |
+//! | `site.json` | [`SiteKeys`]: the site's server and site, this PC's row and role, this machine's Launcher key and the PC's Oriel key held for Oriel (readable by the Launcher's account only) |
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// `site.json`: the site this machine joined, with its keys.
+pub use vesper_client::SiteKeys;
+/// The state files: JSON, written atomically (`secret`: readable by the Launcher's account
+/// only).
+pub use vesper_client::keys::{read_json as read, write_json as write};
 
 /// The roles the wizard offers (`id`, name, available now).
 pub const ROLES: &[(&str, &str, bool)] = &[
@@ -64,23 +73,6 @@ pub struct SetupFile {
     pub machine_name: Option<String>,
 }
 
-/// `site.json`: the site this machine joined.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SiteKey {
-    /// The site's server (`http://host:5555`).
-    pub server: String,
-    /// Its name, as it answered.
-    #[serde(default)]
-    pub server_name: String,
-    /// This machine's Launcher key.
-    pub token: String,
-    /// The key's ID in the site (an admin revokes it by this in Site ▸ API keys).
-    pub key_id: String,
-    /// When it joined (RFC 3339).
-    pub joined_at: String,
-}
-
 /// Where joining stands (`GET /launcher/v1/setup`'s `join`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -107,10 +99,13 @@ pub enum JoinState {
         /// Seconds until it ends unanswered (as of the last answer).
         expires_in_seconds: u64,
         /// The check code the site's server made for this request (6 digits): shown while it
-        /// waits, as Oriel's Site ▸ Join requests shows it with the request. `None` from a
+        /// waits, as Oriel's Site ▸ Pairings shows it with the request. `None` from a
         /// server before 0.3.0, which makes none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         check_code: Option<String>,
+        /// The site's server as it named itself, kept for `site.json` once approved.
+        #[serde(skip)]
+        identity: ServerAt,
     },
     /// In the site, with this machine's Launcher key.
     Joined {
@@ -122,7 +117,25 @@ pub enum JoinState {
         key_id: String,
         /// Since when.
         joined_at: String,
+        /// This PC's role in the site, as paired (absent: not told).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<protocol::PcRole>,
+        /// The Launcher holds the PC's Oriel key for Oriel (none for a display box).
+        #[serde(default)]
+        oriel_key: bool,
     },
+}
+
+/// The site's server being joined, as it answered `GET /api/v1/server`, and the site's name
+/// as known then.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerAt {
+    /// Its id.
+    pub server_id: String,
+    /// The site's id.
+    pub site_id: String,
+    /// The site's name (the site search's, or the new site's; empty: the server's name).
+    pub site_name: String,
 }
 
 /// What `POST /launcher/v1/setup/join` takes.
@@ -134,6 +147,10 @@ pub struct JoinRequest {
     /// The pairing code it shows (none: wait for an admin's approval).
     #[serde(default)]
     pub code: Option<String>,
+    /// The site's name as the site search listed it (`GET /launcher/v1/sites`' `site`): kept
+    /// with the site's keys for Oriel's hand-over.
+    #[serde(default)]
+    pub site_name: Option<String>,
 }
 
 /// What `POST /launcher/v1/setup/join` takes: a join ([`JoinRequest`]), or, for a display box,
@@ -187,38 +204,6 @@ pub fn server_url(s: &str) -> Result<String, String> {
     })
 }
 
-/// Reads a JSON state file (`None` when there is none).
-pub fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<Option<T>> {
-    match std::fs::read(path) {
-        Ok(b) => Ok(Some(serde_json::from_slice(&b).map_err(|e| {
-            anyhow::anyhow!("{} isn't valid: {e}", path.display())
-        })?)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// Writes a JSON state file atomically; `secret`: readable by this account only (Unix).
-pub fn write<T: Serialize>(path: &Path, v: &T, secret: bool) -> std::io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    let _ = std::fs::remove_file(&tmp);
-    {
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        #[cfg(unix)]
-        if secret {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        #[cfg(not(unix))]
-        let _ = secret;
-        let mut f = o.open(&tmp)?;
-        std::io::Write::write_all(&mut f, &serde_json::to_vec_pretty(v)?)?;
-        f.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)
-}
-
 /// The state folder's `setup.json`.
 pub fn setup_path(state: &Path) -> PathBuf {
     state.join("setup.json")
@@ -229,111 +214,20 @@ pub fn site_path(state: &Path) -> PathBuf {
     state.join("site.json")
 }
 
-/// The answer of the site's server to a pairing.
-pub enum PairAnswer {
-    /// The key: `(token, keyId)`.
-    Key(String, String),
-    /// Waiting for approval: `(pairingId, expiresInSeconds, checkCode)`.
-    Waiting(String, u64, Option<String>),
-    /// Refused, ended, or the server can't be reached: why, for people.
-    No(String),
-}
-
-fn message(body: &[u8]) -> String {
-    serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-        .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_string())
-}
-
-fn pair_answer(status: u16, body: &[u8]) -> PairAnswer {
-    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
-    match status {
-        200 => match (v["token"].as_str(), v["clientId"].as_str()) {
-            (Some(t), Some(id)) => PairAnswer::Key(t.into(), id.into()),
-            _ => PairAnswer::No("the site's server answered something unexpected".into()),
-        },
-        202 => match v["pairingId"].as_str() {
-            Some(id) => PairAnswer::Waiting(
-                id.into(),
-                v["expiresInSeconds"].as_u64().unwrap_or(0),
-                v["checkCode"]
-                    .as_str()
-                    .filter(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_digit()))
-                    .map(str::to_string),
-            ),
-            None => PairAnswer::No("the site's server answered something unexpected".into()),
-        },
-        401 => PairAnswer::No(
-            "that code isn't right (or it changed meanwhile): type the code the site's server shows now"
-                .into(),
-        ),
-        403 => PairAnswer::No(format!("refused: {}", message(body))),
-        404 => PairAnswer::No(
-            "the request ended without an answer (after 10 minutes): join again".into(),
-        ),
-        429 => PairAnswer::No(format!("{} ", message(body)).trim().to_string()),
-        _ => PairAnswer::No(format!(
-            "the site's server answered {status}: {}",
-            message(body)
+/// Asks the site's server at `url` what it is (a Vesper server answers `GET /api/v1/server`).
+pub fn server_identity(url: &str) -> Result<vesper_client::ServerIdentity, String> {
+    let c = vesper_client::Client::new(url).with_timeout(TIMEOUT);
+    match c.server() {
+        Ok(s) if !s.name.is_empty() => Ok(s),
+        Ok(_)
+        | Err(vesper_client::ClientError::Api { .. } | vesper_client::ClientError::Unexpected(_)) => {
+            Err(format!("{url} isn't a Vesper server"))
+        }
+        Err(e) => Err(format!(
+            "no Vesper server answers at {url}: {}",
+            e.message()
         )),
     }
-}
-
-/// Asks the site's server at `url` what it is: its name (a Vesper server answers
-/// `GET /api/v1/server`).
-pub fn server_name(url: &str) -> Result<String, String> {
-    let r = crate::http::request("GET", &format!("{url}/api/v1/server"), &[], None, TIMEOUT)
-        .map_err(|e| format!("no Vesper server answers at {url}: {e}"))?;
-    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
-    match (r.status, v["name"].as_str()) {
-        (200, Some(n)) => Ok(n.to_string()),
-        _ => Err(format!("{url} isn't a Vesper server")),
-    }
-}
-
-/// `POST /api/v1/pair` for this machine's Launcher.
-pub fn pair(url: &str, machine_name: &str, machine_id: &str, code: Option<&str>) -> PairAnswer {
-    let mut body = serde_json::json!({"clientName": machine_name, "launcher": machine_id});
-    if let Some(c) = code {
-        body["code"] = c.into();
-    }
-    let body = body.to_string();
-    match crate::http::request(
-        "POST",
-        &format!("{url}/api/v1/pair"),
-        &[("Content-Type", "application/json")],
-        Some(body.as_bytes()),
-        TIMEOUT,
-    ) {
-        Ok(r) => pair_answer(r.status, &r.body),
-        Err(e) => PairAnswer::No(format!("the site's server can't be reached: {e}")),
-    }
-}
-
-/// `GET /api/v1/pair/{id}`: the waiting pairing's answer. `None`: the server can't be
-/// reached now (asked again).
-pub fn pairing_status(url: &str, id: &str) -> Option<PairAnswer> {
-    crate::http::request(
-        "GET",
-        &format!("{url}/api/v1/pair/{id}"),
-        &[],
-        None,
-        TIMEOUT,
-    )
-    .ok()
-    .map(|r| pair_answer(r.status, &r.body))
-}
-
-/// `DELETE /api/v1/pair/{id}`: takes the waiting pairing back (best effort).
-pub fn withdraw(url: &str, id: &str) {
-    let _ = crate::http::request(
-        "DELETE",
-        &format!("{url}/api/v1/pair/{id}"),
-        &[],
-        None,
-        TIMEOUT,
-    );
 }
 
 #[cfg(test)]
@@ -359,24 +253,5 @@ mod tests {
         assert!(server_url("").is_err());
         assert!(server_url("https://x").is_err());
         assert!(server_url("x/y").is_err());
-    }
-
-    #[test]
-    fn a_waiting_answer_carries_its_check_code() {
-        let code = |body: &str| match pair_answer(202, body.as_bytes()) {
-            PairAnswer::Waiting(id, secs, c) => {
-                assert_eq!((id.as_str(), secs), ("s1", 540));
-                c
-            }
-            _ => panic!("waiting"),
-        };
-        let base = r#""pairingId":"s1","expiresInSeconds":540"#;
-        assert_eq!(
-            code(&format!(r#"{{{base},"checkCode":"305718"}}"#)).as_deref(),
-            Some("305718")
-        );
-        // A server before 0.3.0 makes none; anything but six digits isn't shown.
-        assert_eq!(code(&format!("{{{base}}}")), None);
-        assert_eq!(code(&format!(r#"{{{base},"checkCode":"<b>x</b>"}}"#)), None);
     }
 }

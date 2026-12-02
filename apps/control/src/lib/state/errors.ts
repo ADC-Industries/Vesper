@@ -1,4 +1,5 @@
-import { ApiRequestError, CommandError } from "../server";
+import { ApiRequestError } from "../server/rest";
+import { CommandError } from "../server/socket";
 
 /** A failure in plain words, for toasts and dialogs. */
 export function errorText(e: unknown): string {

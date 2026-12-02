@@ -91,25 +91,14 @@ impl Site {
             }
         }
         if before.is_some() && new_password {
-            // A new password (perhaps because the old one leaked) ends the user's sign-ins on
-            // other clients (owner, 2026-11-24); the client that set it, signed in as them,
-            // stays signed in.
+            // A new password (perhaps because the old one leaked) ends the user's other
+            // sign-ins (owner, 2026-11-24); the session that set it, signed in as them, stays
+            // signed in.
             let own = actor
-                .client_id
+                .session
                 .as_deref()
-                .filter(|_| actor.user.as_deref() == Some(name));
-            let ended = {
-                let mut st = lock(&self.state);
-                let n = st.stored.sessions.len();
-                st.stored
-                    .sessions
-                    .retain(|c, u| u != name || Some(c.as_str()) == own);
-                let ended = n - st.stored.sessions.len();
-                if ended > 0 {
-                    self.save(&st);
-                }
-                ended
-            };
+                .filter(|_| actor.signed_in && actor.user.as_deref() == Some(name));
+            let ended = self.end_sessions_of_user(name, own);
             if ended > 0 {
                 tracing::info!(user = %name, ended, "a new password: the user's other sign-ins ended");
                 self.changed([SitePart::Users, SitePart::Session]);
@@ -127,7 +116,7 @@ impl Site {
             .list()
             .iter()
             .any(|(n, r)| *r == Role::Admin && n != name);
-        if lock(&self.state).stored.access == SiteAccess::Users && !others {
+        if lock(&self.state).stored.access == AccessSetup::Users && !others {
             return Err(api_err(
                 ErrorCode::Conflict,
                 format!(
@@ -169,10 +158,8 @@ impl Site {
         if let Err(e) = h.withdraw_tokens(name) {
             tracing::warn!("withdrawing {name}'s tokens: {e}");
         }
-        {
-            let mut st = lock(&self.state);
-            st.stored.sessions.retain(|_, u| u != name);
-            self.save(&st);
+        if self.end_sessions_of_user(name, None) > 0 {
+            self.changed([SitePart::Session]);
         }
         self.changed([SitePart::Users]);
         Ok(())

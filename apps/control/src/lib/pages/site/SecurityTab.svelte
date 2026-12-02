@@ -1,24 +1,27 @@
 <script lang="ts">
-  // Site ▸ Security (not on the canvas, plan question 11): the site's name (what other PCs'
-  // Launchers list it by), who may do the site's admin actions
-  // (open / PIN / users) with unlock and lock, the site's users, the paired computers (the
-  // site's API keys) with Revoke, this server's membership of another site (join, leave) and
-  // the audit list.
-  import type { SiteAccess, SiteApiKey, SiteRole } from "$protocol";
+  // Site ▸ Security (README "Site access and pairing"): the site's name (what other PCs'
+  // Launchers list it by), who may do the site's admin actions (the access setups: Open,
+  // Operator PCs + admin password, Full users), the admin password, this window's unlock or
+  // sign-in, the site's users, the API keys that belong to no PC (Stream Deck, Companion) with
+  // Revoke, this server's membership of another site (join, leave) and the audit list. The PCs
+  // and their keys are on Site ▸ PCs.
+  import type { AccessSetup, SiteApiKey } from "$protocol";
   import { Button } from "../../ui";
-  import { sitePage } from "../../state/site.svelte";
-  import { shell } from "../../state/shell.svelte";
-  import { ACCESS, SITE_NAME_MAX, ago, formatWhen, inOtherSite, membershipText, siteNameProblem, spacedCode } from "./logic";
+  import { useSite } from "../../site/host";
+  import { SITE_NAME_MAX, ago, formatWhen, inOtherSite, membershipText, siteNameProblem, spacedCode } from "./logic";
+  import AccessSetupCard from "./AccessSetupCard.svelte";
+  import AdminPasswordCard from "./AdminPasswordCard.svelte";
+  import WindowAccessCard from "./WindowAccessCard.svelte";
+  import UsersCard from "./UsersCard.svelte";
+
+  const { page: sitePage } = useSite();
 
   let you = $derived(sitePage.status?.you);
-  let pinFor = $state<SiteAccess | null>(null);
-  let pin = $state("");
-  let newUser = $state({ name: "", role: "operator" as SiteRole, password: "" });
   let joinAddr = $state("");
   let joinCode = $state("");
   let m = $derived(sitePage.membership);
 
-  const refresh = () => Promise.all([sitePage.loadStatus(), sitePage.loadSecurity()]);
+  const refresh = () => Promise.all([sitePage.loadStatus(), sitePage.loadSettings(), sitePage.loadSecurity()]);
 
   // The site's name: a draft while editing (null: showing the server's).
   let nameDraft = $state<string | null>(null);
@@ -32,18 +35,12 @@
     if (await sitePage.act("Naming the site", (s) => s.setName(n), sitePage.loadStatus)) nameDraft = null;
   }
 
-  async function setAccess(a: SiteAccess) {
+  // (Operator PCs needs the admin password set; Full users an admin user: the card says so
+  // before the server would.) A change ends every unlock and sign-in, this window's too.
+  async function setAccess(a: AccessSetup) {
     if (!sitePage.status || a === you?.access) return;
-    if (a === "pin" && !pinFor) {
-      pinFor = "pin";
-      pin = "";
-      return;
-    }
     const rev = sitePage.status.revision;
-    const body = a === "pin" ? { access: a, pin } : { access: a };
-    pinFor = null;
-    pin = "";
-    await sitePage.act("Changing who can do admin actions", (s) => s.saveSettings(body, rev), refresh);
+    await sitePage.act("Changing who can do admin actions", (s) => s.saveSettings({ access: a }, rev), refresh);
   }
   // After damaged site settings the access reads "users" (the radio can't be chosen again):
   // keeping it sets it again, which ends the lockdown.
@@ -53,18 +50,8 @@
     await sitePage.act("Setting the access again", (s) => s.saveSettings({ access: st.you.access }, st.revision), refresh);
   }
   async function revoke(k: SiteApiKey) {
-    if (!(await shell.confirm("Revoke this computer?", `“${k.name}” stops working on every server of the site at once. It can pair again later.`, "Revoke"))) return;
+    if (!(await sitePage.confirm("Revoke this key?", `“${k.name}” stops working on every server of the site at once.`, "Revoke"))) return;
     await sitePage.act(`Revoking ${k.name}`, (s) => s.revokeKey(k.id), sitePage.loadSecurity);
-  }
-  async function addUser() {
-    const u = { ...newUser };
-    if (!u.name.trim() || u.password.length < 8) return;
-    if (await sitePage.act(`Adding ${u.name}`, (s) => s.putUser(u.name.trim(), { role: u.role, password: u.password }), sitePage.loadSecurity))
-      newUser = { name: "", role: "operator", password: "" };
-  }
-  async function removeUser(name: string) {
-    if (!(await shell.confirm("Remove this user?", `${name} can't sign in to the site any more.`, "Remove"))) return;
-    await sitePage.act(`Removing ${name}`, (s) => s.removeUser(name), sitePage.loadSecurity);
   }
   async function join() {
     const server = joinAddr.trim();
@@ -74,10 +61,11 @@
     joinCode = "";
   }
   async function leave() {
-    if (!(await shell.confirm("Leave that site?", "This server runs its own site again; computers paired through that site pair again here.", "Leave"))) return;
+    if (!(await sitePage.confirm("Leave that site?", "This server runs its own site again; computers paired through that site pair again here.", "Leave"))) return;
     await sitePage.act("Leaving the site", (s) => s.leave(), sitePage.loadStatus);
   }
-  let keys = $derived([...sitePage.apiKeys].sort((a, b) => Number(a.revoked) - Number(b.revoked)));
+  // The PCs' own keys are on Site ▸ PCs (Remove revokes them all).
+  let keys = $derived(sitePage.apiKeys.filter((k) => !k.pc).sort((a, b) => Number(a.revoked) - Number(b.revoked)));
 </script>
 
 <div class="st-head"><h1>Security</h1></div>
@@ -109,84 +97,45 @@
   {#if sitePage.status && !sitePage.status.enabled}<span class="st-meta">This server is in another server's site: that server's site name is the one other computers see.</span>{/if}
 </section>
 
-<section class="st-card" aria-labelledby="access-h">
-  <h2 id="access-h">Who can do admin actions</h2>
-  <span class="st-meta">Approving and removing devices, site codes, restores, exports and these settings. Running the show never needs a PIN or a sign-in.</span>
-  <div role="radiogroup" aria-labelledby="access-h" class="modes">
-    {#each Object.entries(ACCESS) as [value, a] (value)}
-      <label class="mode">
-        <input type="radio" name="site-access" checked={(pinFor ?? you?.access) === value} onchange={() => setAccess(value as SiteAccess)} disabled={!you} />
-        <span class="st-two"><span class="st-strong">{a.name}</span><span class="st-meta">{a.desc}</span></span>
-      </label>
-    {/each}
-  </div>
-  {#if pinFor === "pin"}
-    <div class="st-row">
-      <label class="st-row">New PIN<input type="password" inputmode="numeric" maxlength="8" bind:value={pin} placeholder="4–8 digits" /></label>
-      <Button size="sm" onclick={() => (pinFor = null)}>Cancel</Button>
-      <Button size="sm" variant="primary" disabled={!/^\d{4,8}$/.test(pin)} onclick={() => setAccess("pin")}>Use this PIN</Button>
-    </div>
-  {/if}
-  {#if sitePage.status?.settingsDamaged && you}
-    <div class="st-row" data-testid="site-keep-access">
-      <span class="st-meta">The site settings were damaged, so the access was set to {ACCESS[you.access].name} and paired computers can only view. Choose an access, or keep this one.</span>
-      <Button size="sm" variant={you.role === "admin" ? "primary" : undefined} onclick={keepAccess}>Keep {ACCESS[you.access].name}</Button>
-    </div>
-  {/if}
-  {#if you && you.access !== "open"}
-    <div class="st-row you">
-      {#if you.unlocked || you.signedIn}
-        <span class="ok">This computer acts as {you.user ?? "admin"}{you.unlockSecondsLeft ? ` · locks in ${Math.ceil(you.unlockSecondsLeft / 60)} min` : ""}</span>
-        <Button size="sm" onclick={() => sitePage.lock()}>{you.access === "users" ? "Sign out" : "Lock"}</Button>
-      {:else}
-        <span class="st-meta">This computer is locked: it can read the site but not change it.</span>
-        <Button size="sm" variant="primary" onclick={() => sitePage.unlockFor()}>{you.access === "users" ? "Sign in…" : "Unlock…"}</Button>
-      {/if}
-    </div>
-  {/if}
-</section>
+<AccessSetupCard
+  you={you ?? null}
+  adminPasswordSet={sitePage.settings ? sitePage.settings.adminPasswordSet : null}
+  users={sitePage.users}
+  damaged={!!sitePage.status?.settingsDamaged}
+  onchoose={setAccess}
+  onkeep={keepAccess}
+/>
 
-<h2 class="st-section">Paired computers</h2>
+<WindowAccessCard you={you ?? null} onunlock={() => void sitePage.unlockFor()} onlock={() => void sitePage.lock()} />
+
+<AdminPasswordCard
+  isSet={sitePage.settings ? sitePage.settings.adminPasswordSet : null}
+  canAdmin={isAdmin}
+  onsave={(current, password) => sitePage.setAdminPassword(current, password)}
+/>
+
+<h2 class="st-section">Users</h2>
+<UsersCard />
+
+<h2 class="st-section">Other API keys</h2>
 {#if sitePage.problems.apiKeys}<p class="st-problem">{sitePage.problems.apiKeys}</p>{/if}
 <div class="st-table-wrap">
   <table class="st" data-testid="api-keys">
-    <thead><tr><th>Computer</th><th>Paired</th><th>Last used</th><th>Expires</th><th aria-label="Actions"></th></tr></thead>
+    <thead><tr><th>Key</th><th>Made</th><th>Last used</th><th>Expires</th><th aria-label="Actions"></th></tr></thead>
     <tbody>
       {#each keys as k (k.id)}
         <tr class:revoked={k.revoked}>
-          <td><span class="st-two"><span class="st-strong">{k.name}</span><span class="st-meta">by {k.by}</span></span></td>
+          <td><span class="st-two"><span class="st-strong">{k.name}</span><span class="st-meta">{k.engine} · {k.scope} · by {k.by}</span></span></td>
           <td>{formatWhen(k.createdAt)}</td>
           <td>{k.lastUsed ? `${ago(k.lastUsed)}${k.lastMachine ? ` on ${k.lastMachine}` : ""}` : "Never"}</td>
           <td>{k.revoked ? `Revoked ${formatWhen(k.revokedAt)}` : formatWhen(k.expiresAt)}</td>
-          <td class="actions">{#if !k.revoked}<Button size="sm" onclick={() => revoke(k)}>Revoke</Button>{/if}</td>
+          <td class="actions">{#if !k.revoked && isAdmin}<Button size="sm" onclick={() => revoke(k)}>Revoke</Button>{/if}</td>
         </tr>
       {:else}
-        <tr><td colspan="5" class="st-empty">No paired computers (this server isn't the site's server, or none paired yet).</td></tr>
+        <tr><td colspan="5" class="st-empty">No other keys. The PCs' keys are on the PCs tab.</td></tr>
       {/each}
     </tbody>
   </table>
-</div>
-
-<h2 class="st-section">Users</h2>
-<div class="st-card">
-  {#each sitePage.users as u (u.name)}
-    <div class="st-row">
-      <span class="st-strong user">{u.name}</span>
-      <span class="st-meta role">{u.role}</span>
-      <span class="st-grow"></span>
-      <Button size="sm" onclick={() => removeUser(u.name)}>Remove</Button>
-    </div>
-  {:else}
-    <span class="st-empty">No users yet. They are needed for the “Users” level.</span>
-  {/each}
-  <div class="st-row add">
-    <input type="text" placeholder="User name" aria-label="New user's name" bind:value={newUser.name} />
-    <select aria-label="Role" bind:value={newUser.role}>
-      <option value="admin">Admin</option><option value="operator">Operator</option><option value="viewer">Viewer</option>
-    </select>
-    <input type="password" placeholder="Password (8+ characters)" aria-label="Password" autocomplete="new-password" bind:value={newUser.password} />
-    <Button size="sm" onclick={addUser} disabled={!newUser.name.trim() || newUser.password.length < 8}>Add user</Button>
-  </div>
 </div>
 
 <h2 class="st-section">This server</h2>
@@ -240,36 +189,8 @@
     flex: 1;
     max-width: 420px;
   }
-  .modes {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .mode {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    cursor: pointer;
-  }
-  .mode input {
-    margin-top: 3px;
-    accent-color: var(--accent);
-  }
-  .ok {
-    color: var(--ok-text);
-  }
   tr.revoked td {
     color: var(--text-meta);
-  }
-  .user {
-    min-width: 160px;
-  }
-  .role {
-    text-transform: capitalize;
-  }
-  .add {
-    padding-top: 6px;
-    border-top: 1px solid var(--line);
   }
   .fail {
     color: var(--danger-text);

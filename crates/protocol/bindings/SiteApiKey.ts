@@ -52,4 +52,8 @@ lastUsed?: string,
 /**
  * The machine it was last used on (its fingerprint), where told.
  */
-lastMachine?: string, };
+lastMachine?: string, 
+/**
+ * The PC row it belongs to (`SitePc.id`).
+ */
+pc?: string, };

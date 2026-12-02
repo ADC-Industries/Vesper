@@ -4,7 +4,7 @@
 //! (audited `codex.package`) and importing a package (audited `codex.packageUpload`,
 //! `codex.packageImport`) need the least site role in `PackageSettings` (operators by default;
 //! the site's admin chooses, audited `codex.packageSettings`); a playlist's package any paired
-//! client's.
+//! client's. A refusal for the import role names the role needed.
 //!
 //! | Route | |
 //! |---|---|
@@ -14,7 +14,9 @@
 //! | `POST /codex/package-imports` | the file as the body → `201 PackagePreview` |
 //! | `GET /codex/package-imports/{id}?collection=` | `PackagePreview` against that collection |
 //! | `DELETE /codex/package-imports/{id}` | `204` |
-//! | `POST /codex/package-imports/{id}/apply` | `ApplyPackage` → `PackageImported` |
+//! | `POST /codex/package-imports/{id}/apply` | `ApplyPackage` (the collision choices) → `PackageImported` |
+//! | `POST /codex/media/have` | `MediaHave` → `MediaHad` (the import role): the media files the library has, for Send to |
+//! | `GET /codex/import-sources?collection=` | `ImportSources`: the other programs' libraries imported into the collection (Import ▸ ProPresenter Library…) |
 
 use crate::api::{AppState, Error, err, parse_body};
 use crate::auth::Access;
@@ -44,6 +46,43 @@ pub fn routes() -> Router<AppState> {
             get(preview).delete(drop_upload),
         )
         .route("/codex/package-imports/{id}/apply", post(apply))
+        .route("/codex/media/have", post(media_have))
+        .route("/codex/import-sources", get(import_sources))
+}
+
+/// `GET /codex/import-sources?collection=`: the other programs' libraries imported into a
+/// collection (any paired client).
+async fn import_sources(
+    State(app): State<AppState>,
+    axum::extract::RawQuery(q): axum::extract::RawQuery,
+) -> Response {
+    let collection = match collection_query(q.as_deref()) {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    match crate::codex::package::import_sources(&app.codex, collection) {
+        Ok(s) => axum::Json(s).into_response(),
+        Err(e) => Error(e).into_response(),
+    }
+}
+
+/// `?collection=<id>` (none or empty: `None`; `400` with `field` when it isn't an ID).
+fn collection_query(q: Option<&str>) -> Result<Option<model::CollectionId>, Error> {
+    let collection = q.and_then(|q| {
+        q.split('&')
+            .find_map(|kv| kv.strip_prefix("collection="))
+            .map(str::to_string)
+    });
+    match collection.filter(|c| !c.is_empty()) {
+        Some(c) => match c.parse::<uuid::Uuid>() {
+            Ok(u) => Ok(Some(model::CollectionId(u))),
+            Err(_) => Err(Error(protocol::ApiError::invalid(
+                "collection",
+                format!("{c:?} is not a collection ID"),
+            ))),
+        },
+        None => Ok(None),
+    }
 }
 
 async fn settings(State(app): State<AppState>) -> Response {
@@ -88,6 +127,54 @@ async fn put_settings(
 /// The least role importing a package needs now.
 fn import_role(app: &AppState) -> protocol::SiteRole {
     app.shared.codex_writer.package_settings(&app.codex).import
+}
+
+/// The caller may import packages here (the role the package settings name); a refusal of a
+/// signed-in user names the role needed ("Importing packages on this Codex needs the
+/// operator role (you are a site viewer)").
+async fn importer(
+    app: &AppState,
+    access: &Access,
+    peer: SocketAddr,
+    action: &str,
+    detail: &serde_json::Value,
+) -> Result<crate::site::Actor, Error> {
+    let role = import_role(app);
+    at_least(app, access, peer, role, action, detail)
+        .await
+        .map_err(|Error(mut e)| {
+            if let Some(you) = e.message.strip_prefix("a site ")
+                && let Some(you) = you.strip_suffix(" may not do this")
+            {
+                let need = match role {
+                    protocol::SiteRole::Admin => "admin",
+                    _ => "operator",
+                };
+                e.message = format!(
+                    "Importing packages on this Codex needs the {need} role (you are a site {you})"
+                );
+            }
+            Error(e)
+        })
+}
+
+async fn media_have(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> Response {
+    let req: protocol::MediaHave = match parse_body(&body) {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = importer(&app, &access, peer, "codex.mediaHave", &json!({})).await {
+        return e.into_response();
+    }
+    match crate::codex::package::media_have(&app.codex, &req) {
+        Ok(h) => axum::Json(h).into_response(),
+        Err(e) => Error(e).into_response(),
+    }
 }
 
 async fn create(
@@ -191,8 +278,7 @@ async fn upload(
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
-    let role = import_role(&app);
-    let actor = match at_least(&app, &access, peer, role, action, &json!({})).await {
+    let actor = match importer(&app, &access, peer, action, &json!({})).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -222,23 +308,9 @@ async fn preview(
     Path(id): Path<String>,
     axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> Response {
-    let collection = q.as_deref().and_then(|q| {
-        q.split('&')
-            .find_map(|kv| kv.strip_prefix("collection="))
-            .map(str::to_string)
-    });
-    let collection = match collection.filter(|c| !c.is_empty()) {
-        Some(c) => match c.parse::<uuid::Uuid>() {
-            Ok(u) => Some(model::CollectionId(u)),
-            Err(_) => {
-                return Error(protocol::ApiError::invalid(
-                    "collection",
-                    format!("{c:?} is not a collection ID"),
-                ))
-                .into_response();
-            }
-        },
-        None => None,
+    let collection = match collection_query(q.as_deref()) {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
     };
     match crate::codex::package::preview(&app.codex, &id, collection).await {
         Ok(p) => axum::Json(p).into_response(),
@@ -252,11 +324,10 @@ async fn drop_upload(
     axum::Extension(peer): axum::Extension<SocketAddr>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(e) = at_least(
+    if let Err(e) = importer(
         &app,
         &access,
         peer,
-        import_role(&app),
         "codex.packageDrop",
         &json!({"import": id}),
     )
@@ -286,8 +357,9 @@ async fn apply(
         }
     };
     let action = "codex.packageImport";
-    let detail = json!({"import": id, "collection": req.collection, "replace": req.replace});
-    let actor = match at_least(&app, &access, peer, import_role(&app), action, &detail).await {
+    let detail = json!({"import": id, "collection": req.collection,
+        "decisions": req.decisions.len(), "conflicts": req.conflicts, "sameName": req.same_name});
+    let actor = match importer(&app, &access, peer, action, &detail).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
@@ -295,7 +367,7 @@ async fn apply(
     let r = crate::codex::package::apply(&app.codex, &app.show, &id, req, by).await;
     let detail = match &r {
         Ok(i) => {
-            json!({"import": id, "collection": i.collection, "created": i.created, "added": i.added, "replaced": i.replaced, "media": i.media})
+            json!({"import": id, "collection": i.collection, "created": i.created, "added": i.added, "replaced": i.replaced, "updated": i.updated, "keptBoth": i.kept_both, "media": i.media})
         }
         Err(_) => detail,
     };

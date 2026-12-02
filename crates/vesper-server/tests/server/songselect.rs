@@ -203,7 +203,7 @@ async fn ccli_settings_and_the_licence_number_imported_songs_carry() {
         assert_eq!(r.status, 400, "{bad}: {}", String::from_utf8_lossy(&r.body));
     }
 
-    // A locked client (access `pin`) is no admin.
+    // An operator PC (access `operatorPcs`), locked, is no admin.
     let r = http(
         addr,
         "POST",
@@ -215,15 +215,7 @@ async fn ccli_settings_and_the_licence_number_imported_songs_carry() {
     assert_eq!(r.status, 200);
     let key = r.json()["token"].as_str().unwrap().to_string();
     let bearer = format!("Bearer {key}");
-    let r = http(
-        addr,
-        "PUT",
-        "/api/v1/site/settings",
-        &[],
-        Some(json!({"enabled": true, "joinMode": "code_or_approval", "access": "pin", "pin": "2468"})),
-    )
-    .await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    crate::site::operator_pcs(addr, None).await;
     let r = http(
         addr,
         "PUT",

@@ -58,6 +58,12 @@ export interface OrielMenuContext {
     checkUpdates: () => void;
     /** Vesper packages: Back Up Codex…, Package Playlist…, Import ▸ Codex Export File…. */
     packages: (what: "collection" | "playlist" | "import") => void;
+    /** File ▸ Send to…: the open playlist to another Vesper's Codex. */
+    sendTo: () => void;
+    /** Import ▸ ProPresenter Library… (desktop only): a ProPresenter library on this computer
+     *  into a Codex (`state/ppImport`). `collectionName`: the collection to import into (an
+     *  existing one of that name, else a new one so named; the setup wizard's). */
+    importProPresenter: (opts?: { collectionName?: string }) => void;
     /** File ▸ Print… and Export's slides and order of service (the export dialog). */
     exportDialog: (kind: "pdf" | "images" | "order" | "print") => void;
   };
@@ -97,6 +103,7 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
         item("new-library", "New Library…", { run: c.act.newLibrary }),
         sep,
         item("package", "Package Playlist…", { title: "The open playlist with its presentations and media in one file", run: () => c.act.packages("playlist") }),
+        item("send-to", "Send to…", { title: "The open playlist with what it uses, to another Vesper's Codex", run: c.act.sendTo }),
         item("print", "Print…", { title: "The open presentation's slides or the playlist's order of service", run: () => c.act.exportDialog("print") }),
         sep,
         item("disconnect", "Disconnect / Switch Server", { run: c.act.disconnect }),
@@ -173,6 +180,16 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
           run: c.act.importMedia,
         }),
         item("codex-import", "Codex Export File…", { title: "A .vespercollection or .vesperplaylist file: checked, previewed, then imported", run: () => c.act.packages("import"), ...refused(c.packageRefusal?.import) }),
+        // Desktop only: it reads the library's files on this computer.
+        ...(c.desktop
+          ? [
+              item("propresenter", "ProPresenter Library…", {
+                title: "A ProPresenter library on this computer: pick what to bring over, with its media, into a Codex",
+                run: () => c.act.importProPresenter(),
+                ...refused(c.packageRefusal?.import),
+              }),
+            ]
+          : []),
         sep,
         app("songselect", "Song from SongSelect…", "importSongSelect", { title: "Songs downloaded from CCLI SongSelect (lyrics .txt, ChordPro, .usr) or pasted SongSelect lyrics" }),
         later("word", "Lyrics from Word…"),

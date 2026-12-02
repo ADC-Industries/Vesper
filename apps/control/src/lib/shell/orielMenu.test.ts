@@ -62,6 +62,17 @@ describe("Oriel menu", () => {
     }
   });
 
+  it("offers File ▸ Send to… right after Package Playlist…", () => {
+    const sendTo = vi.fn();
+    const act = new Proxy({}, { get: (_t, k) => (k === "sendTo" ? sendTo : vi.fn()) }) as OrielMenuContext["act"];
+    const file = items([orielMenu({ ...ctx(), act })[0]!]);
+    const at = file.findIndex((i) => i.id === "package");
+    expect(file[at + 1]!.id).toBe("send-to");
+    expect(file[at + 1]!.label).toBe("Send to…");
+    file[at + 1]!.run?.();
+    expect(sendTo).toHaveBeenCalledOnce();
+  });
+
   it("disables Back Up Codex… and Codex Export File… with the reason when the user's role isn't allowed", () => {
     const why = "Only the site's admins may back up the Codex (Settings ▸ Backup & import)";
     const all = items(orielMenu({ ...ctx(), packageRefusal: { backup: why, import: "A site viewer may not import Codex export files" } }));
@@ -175,5 +186,19 @@ describe("Oriel menu", () => {
     expect(on.disabled).toBe(false);
     on.run?.();
     expect(checkUpdates).toHaveBeenCalledOnce();
+  });
+
+  it("offers Import ▸ ProPresenter Library… on the desktop only, refused as the Codex export file is", () => {
+    const pp = vi.fn();
+    const act = new Proxy({}, { get: (_t, k) => (k === "importProPresenter" ? pp : vi.fn()) }) as OrielMenuContext["act"];
+    const imp = (desktop: boolean, over: Partial<OrielMenuContext> = {}) => items([orielMenu({ ...ctx({ desktop, ...over }), act })[3]!]);
+    expect(imp(false).some((i) => i.id === "propresenter")).toBe(false);
+    const item = imp(true).find((i) => i.id === "propresenter")!;
+    expect(item.label).toBe("ProPresenter Library…");
+    expect(item.disabled).toBeFalsy();
+    item.run?.();
+    expect(pp).toHaveBeenCalledTimes(1);
+    const refused = imp(true, { packageRefusal: { backup: null, import: "A site viewer may not import Codex export files" } }).find((i) => i.id === "propresenter")!;
+    expect(refused.disabled).toBe(true);
   });
 });

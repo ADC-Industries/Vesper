@@ -116,8 +116,20 @@ async fn idn_checks_for_operators_problems_first() {
     );
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 
-    // Access "pin", locked: a paired client is a viewer and may not run the checks.
-    ok(&set_access(addr, a, "pin", Some("2468")).await, 200, "pin");
+    // Access "users", nobody signed in: a paired PC is a viewer and may not run the checks.
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/site/users/root",
+            a,
+            Some(json!({"role": "admin", "password": "root-password"})),
+        )
+        .await,
+        200,
+        "an admin user",
+    );
+    ok(&set_access(addr, a, "users").await, 200, "users");
     assert_eq!(
         call(addr, "GET", "/api/v1/diagnostics/idn", b, None)
             .await

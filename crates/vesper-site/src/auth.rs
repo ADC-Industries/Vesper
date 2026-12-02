@@ -8,37 +8,29 @@
 //!   request addressed to any host name but the machine's own ([`local_host`]). Every
 //!   other client pairs once and then sends its key (`Authorization: Bearer <key>`, or the
 //!   `token` query parameter for the WebSocket, which browsers cannot add headers to).
-//! - **Pairing:** the server shows a 6-digit code in its log, at `GET /api/v1/pairing/code`
-//!   and in `GET /api/v1/server` (both only for trusted local requests). The code rotates when
-//!   used (at once, so it pairs one client), every 10 minutes, and after
-//!   [`WRONG_CODES_PER_CODE`] wrong codes from any addresses. At a machine of another server's
-//!   site (a relay) the code shown is the one the site's Site Manager gives it instead
-//!   ([`crate::pairing`]), and this server's own isn't used or logged
-//!   ([`Auth::set_local_code_shown`]).
-//!   `POST /api/v1/pair {code?, clientName}` checks the code here; the client gets a **named
-//!   site API key** the site's Site Manager makes: audience `app:vesper` (every Vesper server
-//!   of the site), scope `control`, named `Oriel – <client name>`, living as long as IDN allows (10 years; a browser's a year).
-//!   Revoking it in the site is the control. Without a code the pairing waits for a site
-//!   admin's approval; at a server of the site that isn't its server it is relayed to the site's
-//!   server, which checks the code ([`crate::pairing`]). Pair attempts are limited to 5 per minute per IP address
-//!   ([`PerIp`]).
+//! - **Pairing** (README, "Site access and pairing"): the server's **rolling code** shows in
+//!   its log and at `GET /api/v1/site/pairing-code` (the server machine and the site's
+//!   admins). It rotates when used (at once, so it pairs one client), every 10 minutes, and
+//!   after [`WRONG_CODES_PER_CODE`] wrong codes from any addresses; each rotation is told
+//!   ([`Auth::set_on_change`]). It gives the role [`Site::rolling_role`]: admin until the site
+//!   is set up, operator after. One-time codes an admin mints with a role are the site's
+//!   ([`crate::Site::take_minted_code`]), checked here first. At a machine of another
+//!   server's site (a relay) the code shown is the one the site's Site Manager gives it
+//!   instead ([`crate::pairing`]), and this server's own isn't used or logged
+//!   ([`Auth::set_local_code_shown`]). Pair attempts are limited to 5 per minute per IP
+//!   address ([`PerIp`]).
 //! - **Checking:** every request's key is checked locally by the site module
-//!   ([`crate::Site::verify`]): the site's signature, the audience and the key's
-//!   revocation, which the site pushes to every machine.
-//! - **Credentials from before site keys** (`<data>/machine/clients.json`, token hashes only)
-//!   still work until their client swaps them, once, for a key (`POST /api/v1/pair/upgrade`).
-//!   The old credential is dropped when the new key is first used; once none is left, the
-//!   file is removed and this store isn't consulted any more.
+//!   ([`crate::Site::verify`]): the site's signature, the audience, the key's revocation
+//!   (which the site pushes to every machine), and at the site's server its PC.
 
 use crate::Site;
-use protocol::{ApiError, ClientInfo, ErrorCode, PairingCode};
+use protocol::{ApiError, ErrorCode, PairingCodeKind, PcRole, SitePairingCode};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 
@@ -48,8 +40,6 @@ pub const CODE_LIFETIME: Duration = Duration::from_secs(600);
 pub const PAIR_ATTEMPTS_PER_MINUTE: usize = 5;
 /// Wrong codes (from any addresses) after which the code changes.
 pub const WRONG_CODES_PER_CODE: usize = 10;
-/// Last-seen times are written to disk at most this often per client.
-const LAST_SEEN_PERSIST: Duration = Duration::from_secs(300);
 /// A paired client's key name: this, then the client's name (at most [`KEY_NAME_MAX`]
 /// characters in all, IDN's limit).
 pub const KEY_NAME_PREFIX: &str = "Oriel – ";
@@ -66,53 +56,22 @@ pub struct Identity {
     pub name: String,
 }
 
-/// A credential from before site keys.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ClientRecord {
-    id: Uuid,
-    name: String,
-    /// Lowercase hex SHA-256 of the token.
-    token_sha256: String,
-    created_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_seen: Option<String>,
-    /// The site key handed over in its place (`POST /api/v1/pair/upgrade`), not used yet:
-    /// this record goes when it is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    upgraded_to: Option<String>,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-struct ClientsFile {
-    #[serde(default)]
-    clients: Vec<ClientRecord>,
-}
-
-/// What a paired client showed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Credential {
-    /// A site API key (or another site-signed token for `app:vesper`).
-    Key,
-    /// A credential from before site keys (to be swapped for a key).
-    Legacy,
-}
-
 /// A paired client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Client {
-    /// Its id: the key's id (a token's user), or a legacy credential's UUID.
+    /// Its id: the key's id (a token's user).
     pub id: String,
     /// Its name (the key's: `Oriel – Booth laptop`).
     pub name: String,
-    /// What it showed.
-    pub credential: Credential,
+    /// The session token it sent (`X-Vesper-Session`), unchecked: the site looks it up.
+    pub session: Option<String>,
 }
 
-/// A request extension the server adds to `PUT /api/v1/site/name` only: the request has no key
-/// and comes from the server machine (loopback, addressed to a local host name, not a web page
-/// from elsewhere), which the server doesn't trust (`--no-trust-localhost`). It may name a site
-/// that was never named (the Launcher's first-run setup, [`crate::naming`]), nothing else.
+/// A request extension the server adds to `PUT /api/v1/site/name` and
+/// `PUT /api/v1/site/admin-password` only: the request has no key and comes from the server
+/// machine (loopback, addressed to a local host name, not a web page from elsewhere), which the
+/// server doesn't trust (`--no-trust-localhost`). It may name a site that was never named (the
+/// Launcher's first-run setup, [`crate::naming`]) and reset the admin password, nothing else.
 #[derive(Clone, Copy, Debug)]
 pub struct MachineRequest;
 
@@ -222,18 +181,25 @@ impl PerIp {
     }
 }
 
-/// Identity, pairing codes and the credentials from before site keys.
+/// A code typed in a pairing that was right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeUse {
+    /// The rolling code (its role: [`Site::rolling_role`]).
+    Rolling,
+    /// A minted code, with its role.
+    Minted(PcRole),
+}
+
+/// Told when the rolling code changes.
+type OnChange = Box<dyn Fn() + Send + Sync>;
+
+/// Identity and the rolling pairing code.
 pub struct Auth {
     identity: Identity,
     trust_localhost: bool,
-    clients_path: PathBuf,
-    /// Credentials from before site keys, until swapped.
-    clients: Mutex<Vec<ClientRecord>>,
-    /// Some legacy credential is still stored (else the store isn't looked at).
-    any_legacy: AtomicBool,
-    /// Last time each client's lastSeen was written to disk.
-    persisted_seen: Mutex<HashMap<Uuid, Instant>>,
     code: Mutex<Code>,
+    /// Told when the code changes ([`Auth::set_on_change`]).
+    on_change: OnceLock<OnChange>,
     /// This server's own code is the one shown (not at a relay).
     shown: AtomicBool,
     attempts: Mutex<PerIp>,
@@ -255,15 +221,8 @@ fn new_code() -> String {
     format!("{n:06}")
 }
 
-fn sha256_hex(s: &str) -> String {
-    Sha256::digest(s.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// Constant-time string comparison (equal lengths are compared in full).
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())
@@ -339,7 +298,7 @@ pub fn key_name(client: &str, ip: IpAddr) -> String {
 }
 
 impl Auth {
-    /// Loads (or creates) the identity and the legacy credentials from `<data>/machine/`.
+    /// Loads (or creates) the identity from `<data>/machine/`.
     pub fn load(data_dir: &Path, trust_localhost: bool) -> anyhow::Result<Auth> {
         let machine = data_dir.join("machine");
         let id_path = machine.join("server.json");
@@ -366,35 +325,11 @@ impl Auth {
             }
             Err(e) => return Err(anyhow::anyhow!("reading {}: {e}", id_path.display())),
         };
-        let clients_path = machine.join("clients.json");
-        let clients = match std::fs::read(&clients_path) {
-            Ok(b) => match serde_json::from_slice::<ClientsFile>(&b) {
-                Ok(f) => f.clients,
-                Err(e) => {
-                    // Damaged: the server still starts; those clients pair again.
-                    let aside = vesper_core::fs::keep_aside(&clients_path)
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|e| format!("(not moved: {e})"));
-                    tracing::error!(file = %clients_path.display(), kept = %aside, "the paired clients' credentials from before site keys are damaged ({e}): those clients pair again");
-                    Vec::new()
-                }
-            },
-            Err(_) => Vec::new(),
-        };
-        if !clients.is_empty() {
-            tracing::info!(
-                "{} paired clients still use their credential from before site keys; each swaps it for a site key when it next connects",
-                clients.len()
-            );
-        }
         Ok(Auth {
             identity,
             trust_localhost,
-            clients_path,
-            any_legacy: AtomicBool::new(!clients.is_empty()),
-            clients: Mutex::new(clients),
-            persisted_seen: Mutex::new(HashMap::new()),
             code: Mutex::new(Code::new()),
+            on_change: OnceLock::new(),
             shown: AtomicBool::new(true),
             attempts: Mutex::new(PerIp::default()),
         })
@@ -410,13 +345,28 @@ impl Auth {
         self.trust_localhost
     }
 
-    /// The current pairing code (rotated first when expired).
-    pub fn pairing_code(&self) -> PairingCode {
+    /// The current rolling code (rotated first when expired), giving `role`.
+    pub fn pairing_code(&self, role: PcRole) -> SitePairingCode {
         self.rotate_if_expired();
         let c = lock(&self.code);
-        PairingCode {
+        SitePairingCode {
             code: c.code.clone(),
+            role,
+            kind: PairingCodeKind::Rolling,
             expires_in_seconds: CODE_LIFETIME.saturating_sub(c.created.elapsed()).as_secs(),
+            id: None,
+            made_by: None,
+        }
+    }
+
+    /// `f` is called each time the rolling code changes (once; later calls are ignored).
+    pub fn set_on_change(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.on_change.set(Box::new(f));
+    }
+
+    fn told(&self) {
+        if let Some(f) = self.on_change.get() {
+            f();
         }
     }
 
@@ -431,6 +381,7 @@ impl Auth {
     fn rotate(&self) {
         *lock(&self.code) = Code::new();
         self.log_pairing_code();
+        self.told();
     }
 
     /// Whether this server's own code is the one shown: not while it relays pairings to its
@@ -452,24 +403,14 @@ impl Auth {
         tracing::info!("pairing code: {c} (valid 10 minutes or until used)");
     }
 
-    /// Who is making a request: a client with a site key (checked by the site, here), one
-    /// with a legacy credential, the server machine itself, or no one paired.
+    /// Who is making a request: a client with a site key (checked by the site, here), the
+    /// server machine itself, or no one paired.
     pub fn classify(&self, site: &Site, ip: IpAddr, token: Option<&str>) -> Access {
-        if let Some(t) = token.filter(|t| !t.is_empty()) {
-            if t.starts_with(idn_open_protocol::trust::token::PREFIX) {
-                if let Some(c) = site.verify(t) {
-                    if self.any_legacy.load(Ordering::Relaxed)
-                        && let Some(old) = self.key_used(&c.id)
-                    {
-                        site.rebind_client(&old, &c.id);
-                    }
-                    return Access::Paired(c);
-                }
-            } else if self.any_legacy.load(Ordering::Relaxed)
-                && let Some(c) = self.legacy(t)
-            {
-                return Access::Paired(c);
-            }
+        if let Some(t) = token.filter(|t| !t.is_empty())
+            && t.starts_with(idn_open_protocol::trust::token::PREFIX)
+            && let Some(c) = site.verify(t)
+        {
+            return Access::Paired(c);
         }
         if self.trust_localhost && is_loopback(ip) {
             Access::Local
@@ -478,51 +419,26 @@ impl Auth {
         }
     }
 
-    /// The legacy credential `token`'s client.
-    fn legacy(&self, token: &str) -> Option<Client> {
-        let h = sha256_hex(token);
-        let mut clients = lock(&self.clients);
-        let c = clients.iter_mut().find(|c| same(&c.token_sha256, &h))?;
-        let (id, name) = (c.id, c.name.clone());
-        let now = rfc3339(SystemTime::now(), false);
-        let changed = c.last_seen.as_deref() != Some(now.as_str());
-        c.last_seen = Some(now);
-        drop(clients);
-        if changed {
-            self.persist_seen(id);
-        }
-        Some(Client {
-            id: id.to_string(),
-            name,
-            credential: Credential::Legacy,
-        })
-    }
-
-    /// The key `key` was used: the legacy credential it replaced (if any) is dropped now.
-    /// Its id.
-    fn key_used(&self, key: &str) -> Option<String> {
-        let old = {
-            let mut clients = lock(&self.clients);
-            let i = clients
-                .iter()
-                .position(|c| c.upgraded_to.as_deref() == Some(key))?;
-            clients.remove(i)
-        };
-        tracing::info!(client = %old.name, key, "the client swapped its old credential for its site key; the old one is dropped");
-        self.save();
-        Some(old.id.to_string())
-    }
-
-    /// Pairing: checks the rate limit and the code, if one was typed (`Ok(true)`: right;
-    /// `Ok(false)`: none, the pairing waits for approval). A right code is used up here, at
+    /// Pairing: checks the rate limit and the code, if one was typed (`Ok(None)`: none, the
+    /// pairing waits for approval). A minted code of the site's is looked for first
+    /// ([`Site::take_minted_code`]), then the rolling code. A right code is used up here, at
     /// once, so it pairs one client even when sent twice at the same time (and stays used up
-    /// if the pairing then fails: the new one is shown). After [`WRONG_CODES_PER_CODE`] wrong
-    /// codes from any addresses, the code changes.
-    pub fn check_code(&self, ip: IpAddr, code: Option<&str>) -> Result<bool, ApiError> {
+    /// if the pairing then fails: the next is shown). After [`WRONG_CODES_PER_CODE`] wrong
+    /// codes from any addresses, the rolling code changes (minted ones stay).
+    pub fn check_code(
+        &self,
+        site: &Site,
+        ip: IpAddr,
+        code: Option<&str>,
+    ) -> Result<Option<CodeUse>, ApiError> {
         self.pair_attempt(ip)?;
         let Some(code) = code.map(str::trim).filter(|c| !c.is_empty()) else {
-            return Ok(false);
+            return Ok(None);
         };
+        if let Some(role) = site.take_minted_code(code) {
+            tracing::info!(%ip, role = ?role, "a minted pairing code used");
+            return Ok(Some(CodeUse::Minted(role)));
+        }
         self.rotate_if_expired();
         let mut c = lock(&self.code);
         if same(code, &c.code) {
@@ -530,7 +446,8 @@ impl Auth {
             drop(c);
             tracing::info!(%ip, "pairing code used");
             self.log_pairing_code();
-            return Ok(true);
+            self.told();
+            return Ok(Some(CodeUse::Rolling));
         }
         c.wrong += 1;
         let changed = c.wrong >= WRONG_CODES_PER_CODE;
@@ -544,6 +461,7 @@ impl Auth {
                 "{WRONG_CODES_PER_CODE} wrong pairing codes were tried: the pairing code changed"
             );
             self.log_pairing_code();
+            self.told();
         }
         Err(ApiError::new(
             ErrorCode::Unauthorized,
@@ -562,82 +480,6 @@ impl Auth {
             ));
         }
         Ok(())
-    }
-
-    /// A legacy credential `id` was swapped for the key `key` (not used yet). The key handed
-    /// over before for it, if any (never used: revoke it).
-    pub fn upgraded(&self, id: &str, key: &str) -> Option<String> {
-        let prev = {
-            let mut clients = lock(&self.clients);
-            let c = clients.iter_mut().find(|c| c.id.to_string() == id)?;
-            c.upgraded_to.replace(key.to_string())
-        };
-        self.save();
-        prev
-    }
-
-    fn persist_seen(&self, id: Uuid) {
-        let due = {
-            let mut p = lock(&self.persisted_seen);
-            let due = p.get(&id).is_none_or(|t| t.elapsed() >= LAST_SEEN_PERSIST);
-            if due {
-                p.insert(id, Instant::now());
-            }
-            due
-        };
-        if due {
-            self.save();
-        }
-    }
-
-    /// Writes the legacy credentials (the file goes with the last one).
-    fn save(&self) {
-        let clients = lock(&self.clients).clone();
-        self.any_legacy
-            .store(!clients.is_empty(), Ordering::Relaxed);
-        if clients.is_empty() {
-            match std::fs::remove_file(&self.clients_path) {
-                Ok(()) => tracing::info!(
-                    "every client uses a site key now: {} removed",
-                    self.clients_path.display()
-                ),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => tracing::error!("removing {}: {e}", self.clients_path.display()),
-            }
-            return;
-        }
-        let res = serde_json::to_vec_pretty(&ClientsFile { clients })
-            .map_err(std::io::Error::other)
-            .and_then(|b| write_atomic(&self.clients_path, &b));
-        if let Err(e) = res {
-            tracing::error!("writing {}: {e}", self.clients_path.display());
-        }
-    }
-
-    /// The clients still on a legacy credential.
-    pub fn legacy_clients(&self) -> Vec<ClientInfo> {
-        lock(&self.clients)
-            .iter()
-            .map(|c| ClientInfo {
-                id: c.id.to_string(),
-                name: c.name.clone(),
-                created_at: c.created_at.clone(),
-                last_seen: c.last_seen.clone(),
-            })
-            .collect()
-    }
-
-    /// Drops a legacy credential. `None` for unknown IDs; else the site key handed over for
-    /// it and not used yet, if any (the client has it: revoke it too).
-    pub fn revoke_legacy(&self, id: &str) -> Option<Option<String>> {
-        let removed = {
-            let mut c = lock(&self.clients);
-            let i = c.iter().position(|r| r.id.to_string() == id)?;
-            c.remove(i)
-        };
-        tracing::info!(%id, "legacy client credential revoked");
-        self.save();
-        Some(removed.upgraded_to)
     }
 }
 
@@ -682,6 +524,7 @@ pub fn rfc3339(t: SystemTime, seconds: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn timestamps() {
@@ -700,7 +543,6 @@ mod tests {
         assert_eq!(c.len(), 6);
         assert!(c.chars().all(|c| c.is_ascii_digit()));
         assert!(same("abc", "abc") && !same("abc", "abd") && !same("abc", "ab"));
-        assert_eq!(sha256_hex("abc").len(), 64);
         assert!(is_loopback("::ffff:127.0.0.1".parse().unwrap()));
         assert!(!is_loopback("192.0.2.2".parse().unwrap()));
         for o in [
@@ -770,6 +612,12 @@ mod tests {
         dir
     }
 
+    /// A site (no Site Manager) for the minted codes.
+    fn site(dir: &Path) -> std::sync::Arc<Site> {
+        let (tx, _) = tokio::sync::broadcast::channel(4);
+        Site::load(dir, "Booth", crate::SiteConfig::off(), tx).unwrap()
+    }
+
     /// The `n`th address of 2001:db8::/32 (documentation addresses).
     fn v6(n: u32) -> IpAddr {
         IpAddr::V6(std::net::Ipv6Addr::new(
@@ -791,20 +639,25 @@ mod tests {
     fn many_wrong_codes_from_many_addresses_change_the_code() {
         let dir = scratch("guess");
         let auth = Auth::load(&dir, true).unwrap();
-        let code = auth.pairing_code().code;
+        let site = site(&dir);
+        let code = auth.pairing_code(PcRole::Admin).code;
         let wrong = if code == "000000" { "000001" } else { "000000" };
         for n in 0..WRONG_CODES_PER_CODE {
-            assert!(auth.check_code(v6(n as u32), Some(wrong)).is_err());
+            assert!(auth.check_code(&site, v6(n as u32), Some(wrong)).is_err());
         }
-        assert_ne!(auth.pairing_code().code, code, "the code changed");
+        assert_ne!(
+            auth.pairing_code(PcRole::Admin).code,
+            code,
+            "the code changed"
+        );
         // The per-address limit stays.
         let ip = v6(999);
         let wrong = "x";
         for _ in 0..PAIR_ATTEMPTS_PER_MINUTE {
-            let e = auth.check_code(ip, Some(wrong)).unwrap_err();
+            let e = auth.check_code(&site, ip, Some(wrong)).unwrap_err();
             assert_eq!(e.code, ErrorCode::Unauthorized);
         }
-        let e = auth.check_code(ip, Some(wrong)).unwrap_err();
+        let e = auth.check_code(&site, ip, Some(wrong)).unwrap_err();
         assert_eq!(e.code, ErrorCode::RateLimited);
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -814,10 +667,14 @@ mod tests {
     fn a_code_works_once() {
         let dir = scratch("once");
         let auth = Auth::load(&dir, true).unwrap();
-        let code = auth.pairing_code().code;
-        assert!(matches!(auth.check_code(v6(1), Some(&code)), Ok(true)));
-        assert_ne!(auth.pairing_code().code, code);
-        assert!(auth.check_code(v6(2), Some(&code)).is_err());
+        let site = site(&dir);
+        let code = auth.pairing_code(PcRole::Admin).code;
+        assert!(matches!(
+            auth.check_code(&site, v6(1), Some(&code)),
+            Ok(Some(CodeUse::Rolling))
+        ));
+        assert_ne!(auth.pairing_code(PcRole::Admin).code, code);
+        assert!(auth.check_code(&site, v6(2), Some(&code)).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -827,12 +684,13 @@ mod tests {
     fn the_pair_rate_limit_forgets_old_addresses() {
         let dir = scratch("prune");
         let auth = Auth::load(&dir, true).unwrap();
+        let site = site(&dir);
         for n in 0..1000 {
-            auth.check_code(v6(n), None).unwrap();
+            auth.check_code(&site, v6(n), None).unwrap();
         }
         assert_eq!(auth.attempts_tracked(), 1000);
         auth.age_attempts(Duration::from_secs(61));
-        auth.check_code(v6(5000), None).unwrap();
+        auth.check_code(&site, v6(5000), None).unwrap();
         assert_eq!(
             auth.attempts_tracked(),
             1,

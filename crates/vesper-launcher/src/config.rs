@@ -72,6 +72,11 @@ pub struct Config {
     /// ([`crate::github`]).
     #[serde(default)]
     pub github: crate::github::GithubConfig,
+    /// The folder holding the Launcher's window (`launcher.html` and its `assets/`, from Oriel's
+    /// web build), default [`default_ui_dir`]; `--ui-dir` or `VESPER_LAUNCHER_UI_DIR` override
+    /// it. Without it the local API serves a short page saying the window isn't installed.
+    #[serde(default)]
+    pub ui_dir: Option<PathBuf>,
     /// The file it was read from ([`Config::load`]): the self-update's helper reads it too.
     #[serde(skip)]
     pub path: Option<PathBuf>,
@@ -441,6 +446,22 @@ pub fn default_key_dir() -> Option<PathBuf> {
     }
 }
 
+/// Where the packages install the Launcher's window: `/usr/share/vesper-launcher/ui` (the
+/// .deb), `ui` next to `vesper-launcher.exe` (the Windows installer).
+pub fn default_ui_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.join("ui")))
+            .unwrap_or_else(|| PathBuf::from("ui"))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/usr/share/vesper-launcher/ui")
+    }
+}
+
 /// The default configuration file.
 pub fn default_config_file() -> PathBuf {
     #[cfg(windows)]
@@ -461,6 +482,11 @@ fn program_data() -> PathBuf {
 }
 
 impl Config {
+    /// The folder the Launcher's window is served from ([`Config::ui_dir`]).
+    pub fn ui_folder(&self) -> PathBuf {
+        self.ui_dir.clone().unwrap_or_else(default_ui_dir)
+    }
+
     /// Reads a configuration file.
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)

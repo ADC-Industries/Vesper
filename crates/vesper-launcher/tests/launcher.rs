@@ -67,6 +67,8 @@ fn fixture() -> Fixture {
         "roles": ["presentation"],
         "machineName": "test-box",
         "healthTimeoutSecs": 4,
+        // (No window installed: the page says so.)
+        "uiDir": root.join("ui"),
         "products": [{
             "product": "fake",
             "name": "Fake product",
@@ -362,13 +364,12 @@ async fn the_local_api_reports_and_answers_only_on_this_machine() {
     assert_eq!(s, 403);
     let (s, _) = get(addr, "/launcher/v1/products/nothing/logs", "localhost").await;
     assert_eq!(s, 404);
-    // The window, the tray's flyout and their shared logic; the flyout's buttons navigate to
-    // `/tray/do/…` (the tray app acts on it; a browser stays on the page).
+    // The window and the tray's flyout (here not installed: a page says so); the flyout's
+    // buttons navigate to `/tray/do/…` (the tray app acts on it; a browser stays on the page).
     let here = format!("127.0.0.1:{}", addr.port());
     for (path, expect) in [
-        ("/", "Vesper Launcher"),
-        ("/tray", "tray"),
-        ("/logic.js", "VL.status"),
+        ("/", "<title>Vesper Launcher</title>"),
+        ("/tray", "isn't installed"),
     ] {
         let (s, body) = get(addr, path, &here).await;
         assert_eq!(s, 200, "{path}");
@@ -1185,10 +1186,11 @@ fn script(path: &Path, text: &str) {
 }
 
 /// A fake site's server for a Launcher: its name, pairing with code `123456` (the machine's
-/// Launcher key `tok-1`), reports, the package list, and a join code (`482913`) for the
-/// machine whose key asks. The paths it was asked, in order.
+/// Launcher key `tok-1`, and the PC's Oriel key `oriel-1` unless the pairing says
+/// `oriel: false`), reports, the package list, a join code (`482913`) and a new Oriel key
+/// (`oriel-2`, `oriel-3`, …) for the machine whose key asks. The paths it was asked, in order.
 fn fake_site() -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
-    fake_site_with(Vec::new(), false)
+    fake_site_with(Vec::new())
 }
 
 /// A package in a fake site's channel: its entry, its file and its signature.
@@ -1198,27 +1200,24 @@ struct FakePackage {
     signature: String,
 }
 
-/// [`fake_site`] with `packages` in its channel; `old_server`: a server of an earlier release,
-/// whose join code path is only `…/idn-join` (it refuses the new path with 401, as it lets a
-/// Launcher key reach only the routes it knows: R9 X1-2).
+/// [`fake_site`] with `packages` in its channel.
 fn fake_site_with(
     packages: Vec<FakePackage>,
-    old_server: bool,
 ) -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
-    fake_site_full(packages, old_server, false)
+    fake_site_full(packages, false)
 }
 
 /// [`fake_site_with`]; `reject_reports`: the server refuses every report with 400, as one of
 /// an earlier release does a report with a value it doesn't know.
 fn fake_site_full(
     packages: Vec<FakePackage>,
-    old_server: bool,
     reject_reports: bool,
 ) -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let asked2 = asked.clone();
+    let oriel_keys = std::sync::atomic::AtomicU32::new(0);
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
@@ -1286,32 +1285,41 @@ fn fake_site_full(
             let (status, answer) = match (method.as_str(), path.as_str()) {
                 ("GET", "/api/v1/server") => (
                     "200 OK",
-                    r#"{"name":"Main Server","version":"0.1.0","siteId":"0123456789abcdef"}"#
+                    r#"{"id":"srv-1","name":"Main Server","version":"0.1.0","siteId":"0123456789abcdef"}"#
                         .to_string(),
                 ),
-                ("POST", "/api/v1/pair") if body["code"] == "123456" => (
-                    "200 OK",
-                    r#"{"token":"tok-1","clientId":"key-1"}"#.to_string(),
-                ),
+                ("POST", "/api/v1/pair") if body["code"] == "123456" => {
+                    let mut r = serde_json::json!({
+                        "token": "tok-1", "clientId": "key-1",
+                        "pcId": body["launcher"], "role": "admin",
+                    });
+                    if body["oriel"] != false {
+                        r["oriel"] = serde_json::json!({"token": "oriel-1", "keyId": "oriel-key-1"});
+                    }
+                    ("200 OK", r.to_string())
+                }
                 ("POST", "/api/v1/pair") => ("401 Unauthorized", "{}".to_string()),
-                ("POST", p) if p.ends_with("/join-code") && old_server => (
-                    "401 Unauthorized",
-                    r#"{"error":"this client is not paired with the server: pair it first"}"#
-                        .to_string(),
-                ),
                 ("POST", p) if p.contains("/launchers/") && !authed => (
                     "401 Unauthorized",
-                    r#"{"error":"this client is not paired with the server: pair it first"}"#
+                    r#"{"error":{"code":"unauthorized","message":"this key was revoked"}}"#
                         .to_string(),
                 ),
-                ("POST", p)
-                    if (p.ends_with("/join-code") || p.ends_with("/idn-join")) && authed =>
-                {
+                ("POST", p) if p.ends_with("/join-code") && authed => (
+                    "200 OK",
+                    r#"{"code":"482913","expiresInSeconds":600}"#.to_string(),
+                ),
+                ("POST", p) if p.ends_with("/oriel-key") && authed => {
+                    let n = oriel_keys.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 2;
                     (
-                        "200 OK",
-                        r#"{"code":"482913","expiresInSeconds":600}"#.to_string(),
+                        "201 Created",
+                        format!(r#"{{"token":"oriel-{n}","keyId":"oriel-key-{n}"}}"#),
                     )
                 }
+                ("PUT", _) if !authed => (
+                    "401 Unauthorized",
+                    r#"{"error":{"code":"unauthorized","message":"this key was revoked"}}"#
+                        .to_string(),
+                ),
                 ("PUT", _) if authed && reject_reports => (
                     "400 Bad Request",
                     r#"{"error":"products[0].state: unknown variant `installed`"}"#.to_string(),
@@ -1630,8 +1638,8 @@ async fn a_box_program_removed_outside_the_launcher_is_installed_again() {
 /// the new one with 401: the Launcher asks at the old name then (R9 X1-2). A key the server
 /// really refuses is asked once more, not again and again, and says so.
 #[test]
-fn a_join_code_comes_from_a_server_of_an_earlier_release_too() {
-    let (site, asked) = fake_site_with(Vec::new(), true);
+fn a_join_code_comes_from_the_site_server_with_the_launcher_key() {
+    let (site, asked) = fake_site();
     let channel = |token: &str| {
         vesper_launcher::channel::Channel::new(&vesper_launcher::config::ChannelConfig {
             url: format!("http://{site}"),
@@ -1642,33 +1650,16 @@ fn a_join_code_comes_from_a_server_of_an_earlier_release_too() {
     assert_eq!(channel("tok-1").join_code("m-1").unwrap().code, "482913");
     assert_eq!(
         std::mem::take(&mut *asked.lock().unwrap()),
-        [
-            "POST /api/v1/updates/launchers/m-1/join-code",
-            "POST /api/v1/updates/launchers/m-1/idn-join"
-        ]
+        ["POST /api/v1/updates/launchers/m-1/join-code"]
     );
+    // A revoked key: said so, asked once (the old `…/idn-join` name is gone).
     let e = channel("tok-revoked")
         .join_code("m-1")
         .unwrap_err()
         .to_string();
-    assert!(
-        e.contains("401 to POST /updates/launchers/m-1/join-code"),
-        "{e}"
-    );
-    assert!(
-        e.contains("401 to POST /updates/launchers/m-1/idn-join"),
-        "{e}"
-    );
+    assert!(e.contains("401"), "{e}");
+    assert!(e.contains("/updates/launchers/m-1/join-code"), "{e}");
     assert!(e.contains("Launcher key"), "{e}");
-    assert_eq!(asked.lock().unwrap().len(), 2, "asked once at each name");
-    // A new server: the new name only.
-    let (site, asked) = fake_site_with(Vec::new(), false);
-    let c = vesper_launcher::channel::Channel::new(&vesper_launcher::config::ChannelConfig {
-        url: format!("http://{site}"),
-        token: Some("tok-1".into()),
-        interval_secs: 30,
-    });
-    assert_eq!(c.join_code("m-1").unwrap().code, "482913");
     assert_eq!(
         *asked.lock().unwrap(),
         ["POST /api/v1/updates/launchers/m-1/join-code"]
@@ -1692,7 +1683,7 @@ fn a_refused_report_still_offers_the_channels_updates() {
         file: Vec::new(),
         signature: String::new(),
     };
-    let (site, asked) = fake_site_full(vec![pkg], true, true);
+    let (site, asked) = fake_site_full(vec![pkg], true);
     let c = vesper_launcher::channel::Channel::new(&vesper_launcher::config::ChannelConfig {
         url: format!("http://{site}"),
         token: Some("tok-1".into()),
@@ -1831,14 +1822,11 @@ async fn a_display_box_gets_vesper_mosaic_display_end_to_end() {
         "size": file.len(), "sha256": "", "keyId": "", "trustedComment": "", "uploadedAt": "2026-11-25T00:00:00Z",
     }))
     .unwrap();
-    let (site, asked) = fake_site_with(
-        vec![FakePackage {
-            entry,
-            file,
-            signature,
-        }],
-        false,
-    );
+    let (site, asked) = fake_site_with(vec![FakePackage {
+        entry,
+        file,
+        signature,
+    }]);
     let mut cfg = fx.json.clone();
     cfg["products"][0]["install"]["units"] =
         serde_json::json!(["vesper.service", "vesper-display.service"]);
@@ -1852,7 +1840,7 @@ async fn a_display_box_gets_vesper_mosaic_display_end_to_end() {
     });
     let cfg: Config = serde_json::from_value(cfg).unwrap();
     let l = Launcher::open(cfg).unwrap();
-    l.join(&site.to_string(), Some("123456".into()))
+    l.join(&site.to_string(), Some("123456".into()), None)
         .await
         .unwrap();
     let calls_now = || {
@@ -3590,7 +3578,7 @@ async fn a_server_joins_a_site_and_leaving_the_role_keeps_a_backup() {
                     )
                 }
             }
-            ("GET", "/api/v1/pairing/code") => {
+            ("GET", "/api/v1/site/pairing-code") => {
                 j(serde_json::json!({"code": "123456", "expiresInSeconds": 60}))
             }
             ("POST", "/api/v1/pair") if body["code"] == "123456" => {
@@ -3706,7 +3694,7 @@ async fn a_server_joins_a_site_and_leaving_the_role_keeps_a_backup() {
         seen.lock()
             .unwrap()
             .iter()
-            .any(|h| h.starts_with("GET /api/v1/pairing/code"))
+            .any(|h| h.starts_with("GET /api/v1/site/pairing-code"))
     );
 
     // Made an operator station without Oriel: removing the server asks first.
@@ -3835,7 +3823,7 @@ async fn a_new_site_is_named_once_and_a_named_one_keeps_its_name() {
                 ("GET", "/api/v1/site") => {
                     j(serde_json::json!({"name": named2.lock().unwrap().clone(), "nameSet": true}))
                 }
-                ("GET", "/api/v1/pairing/code") => {
+                ("GET", "/api/v1/site/pairing-code") => {
                     j(serde_json::json!({"code": "123456", "expiresInSeconds": 60}))
                 }
                 ("POST", "/api/v1/pair") if body["code"] == "123456" => {
@@ -3919,7 +3907,7 @@ async fn a_new_choice_during_a_run_stops_the_old_plan() {
                 j(serde_json::json!({"name": "Booth Server", "version": "0.1.0"}))
             }
             ("PUT", "/api/v1/site/name") => j(serde_json::json!({"name": body["name"]})),
-            ("GET", "/api/v1/pairing/code") => {
+            ("GET", "/api/v1/site/pairing-code") => {
                 j(serde_json::json!({"code": "123456", "expiresInSeconds": 60}))
             }
             ("POST", "/api/v1/pair") if body["code"] == "123456" => {
@@ -4256,17 +4244,14 @@ async fn settings_are_kept_and_updates_are_checked_at_most_once_a_minute() {
         "uploadedAt": "2026-11-25T00:00:00Z",
     }))
     .unwrap();
-    let (site, _) = fake_site_with(
-        vec![FakePackage {
-            entry,
-            file: Vec::new(),
-            signature: String::new(),
-        }],
-        false,
-    );
+    let (site, _) = fake_site_with(vec![FakePackage {
+        entry,
+        file: Vec::new(),
+        signature: String::new(),
+    }]);
     let joined = fx
         .launcher
-        .join(&site.to_string(), Some("123456".into()))
+        .join(&site.to_string(), Some("123456".into()), None)
         .await
         .unwrap();
     assert!(matches!(
@@ -4345,13 +4330,13 @@ async fn updates_are_installed_by_themselves_as_the_setting_says() {
 }
 
 /// L3: "Setting up another computer?": the code comes from the Vesper server on this PC
-/// (`GET /api/v1/pairing/code`, its own machine only); without a server here, there is none.
+/// (`GET /api/v1/site/pairing-code`, its own machine only); without a server here, there is none.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_next_pcs_code_comes_from_the_server_on_this_pc() {
     let server = fake_http(vec![
         (
-            "/api/v1/pairing/code",
-            r#"{"code":"482913","expiresInSeconds":540}"#.to_string(),
+            "/api/v1/site/pairing-code",
+            r#"{"code":"482913","role":"operator","kind":"rolling","expiresInSeconds":540}"#.to_string(),
         ),
         (
             "/api/v1/site/join-code",
@@ -4372,7 +4357,7 @@ async fn the_next_pcs_code_comes_from_the_server_on_this_pc() {
     assert_eq!(s, 200, "{v}");
     assert_eq!(
         v,
-        serde_json::json!({"code": "482913", "expiresInSeconds": 540})
+        serde_json::json!({"code": "482913", "role": "operator", "kind": "rolling", "expiresInSeconds": 540})
     );
     // The next PC is another server: a site join code, made by the server here.
     let (s, v) = api_json(api, "POST", "/launcher/v1/site-join-code", "{}").await;
@@ -4393,4 +4378,781 @@ async fn the_next_pcs_code_comes_from_the_server_on_this_pc() {
     );
     let (s, v) = api_json(api, "POST", "/launcher/v1/site-join-code", "{}").await;
     assert_eq!(s, 409, "{v}");
+}
+
+/// A fake server answering `answer(method, path, body)` → `(status line, body)`.
+fn fake_fn(
+    answer: impl Fn(&str, &str, &str) -> (&'static str, String) + Send + 'static,
+) -> std::net::SocketAddr {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let (head, mut body) = loop {
+                let n = s.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break (String::from_utf8_lossy(&buf).into_owned(), Vec::new());
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break (
+                        String::from_utf8_lossy(&buf[..i]).into_owned(),
+                        buf[i + 4..].to_vec(),
+                    );
+                }
+            };
+            let len: usize = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse().ok())?
+                })
+                .unwrap_or(0);
+            while body.len() < len {
+                let n = s.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..n]);
+            }
+            let mut w = head.split_whitespace();
+            let (method, path) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+            let (status, answer) = answer(method, path, &String::from_utf8_lossy(&body));
+            let _ = write!(
+                s,
+                "HTTP/1.0 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    addr
+}
+
+/// A raw request to the Launcher's API at `addr` with extra `headers` (each ending `\r\n`).
+fn api_req(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: &str,
+) -> String {
+    format!(
+        "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+        addr.port(),
+        body.len()
+    )
+}
+
+/// K2: the PC's Oriel key comes with the Launcher's pairing, is kept with the site's keys
+/// (readable by the Launcher's account only), handed to Oriel on this PC by
+/// `GET /launcher/v1/oriel-key` (never to a web page), re-issued on demand, kept over a
+/// restart, and forgotten when the PC leaves the site.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pcs_oriel_key_is_held_handed_over_and_reissued() {
+    let fx = fixture();
+    let l = &fx.launcher;
+    let (api, _) = serve_api(l);
+    // Not in a site: nothing to hand over or re-issue.
+    for (m, p) in [
+        ("GET", "/launcher/v1/oriel-key"),
+        ("POST", "/launcher/v1/oriel-key/reissue"),
+    ] {
+        let (s, v) = api_json(api, m, p, if m == "GET" { "" } else { "{}" }).await;
+        assert_eq!(s, 404, "{p}: {v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("isn't in a site"),
+            "{v}"
+        );
+    }
+
+    let (site, asked) = fake_site();
+    let (s, v) = api_json(
+        api,
+        "POST",
+        "/launcher/v1/setup/join",
+        &format!(r#"{{"server":"{site}","code":"123456","siteName":"Example Church"}}"#),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["join"]["state"], "joined", "{v}");
+    assert_eq!(v["join"]["role"], "admin", "{v}");
+    assert_eq!(v["join"]["orielKey"], true, "{v}");
+
+    let (s, v) = api_json(api, "GET", "/launcher/v1/oriel-key", "").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "siteId": "0123456789abcdef",
+            "siteName": "Example Church",
+            "serverId": "srv-1",
+            "baseUrl": format!("http://{site}"),
+            "pcId": l.machine_id(),
+            "key": {"token": "oriel-1", "keyId": "oriel-key-1"},
+        })
+    );
+    // Kept with the Launcher's own key, readable by its account only.
+    let path = fx.root.join("state/site.json");
+    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(file["token"], "tok-1");
+    assert_eq!(file["oriel"]["token"], "oriel-1");
+    assert_eq!(file["pcId"], l.machine_id());
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "site.json is private: {mode:o}");
+    }
+    // A web page (even the Launcher's own) never gets it.
+    for h in [
+        format!("Origin: http://127.0.0.1:{}\r\n", api.port()),
+        format!("Referer: http://127.0.0.1:{}/\r\n", api.port()),
+        "Sec-Fetch-Site: none\r\n".to_string(),
+    ] {
+        let (s, body) = send(api, &api_req(api, "GET", "/launcher/v1/oriel-key", &h, "")).await;
+        assert_eq!(s, 403, "{h}: {body}");
+        assert!(!body.contains("oriel-1"), "{body}");
+        let (s, _) = send(
+            api,
+            &api_req(api, "POST", "/launcher/v1/oriel-key/reissue", &h, "{}"),
+        )
+        .await;
+        assert_eq!(s, 403, "{h}");
+    }
+
+    // Re-issued: the site's server makes a new one with the Launcher key; stored and handed.
+    let (s, v) = api_json(api, "POST", "/launcher/v1/oriel-key/reissue", "{}").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["key"],
+        serde_json::json!({"token": "oriel-2", "keyId": "oriel-key-2"})
+    );
+    assert_eq!(v["siteName"], "Example Church");
+    assert!(asked.lock().unwrap().iter().any(|p| p
+        == &format!(
+            "POST /api/v1/updates/launchers/{}/oriel-key",
+            l.machine_id()
+        )),);
+    let (_, v) = api_json(api, "GET", "/launcher/v1/oriel-key", "").await;
+    assert_eq!(v["key"]["token"], "oriel-2");
+    // Kept over a restart.
+    let again = Launcher::open(l.config().clone()).unwrap();
+    assert_eq!(again.oriel_handoff().unwrap().key.key_id, "oriel-key-2");
+
+    // Leaving the site forgets it.
+    let (s, _) = api_json(api, "DELETE", "/launcher/v1/setup/join", "").await;
+    assert_eq!(s, 200);
+    let (s, _) = api_json(api, "GET", "/launcher/v1/oriel-key", "").await;
+    assert_eq!(s, 404);
+    assert!(!path.exists());
+}
+
+/// Writes `site.json` for a Launcher about to open: in the site at `server` with key `token`,
+/// holding the Oriel key `oriel-1`.
+fn joined_state(state: &Path, server: &str, token: &str) {
+    std::fs::create_dir_all(state).unwrap();
+    std::fs::write(
+        state.join("site.json"),
+        serde_json::json!({
+            "server": server, "serverName": "Main Server", "serverId": "srv-1",
+            "siteId": "0123456789abcdef", "siteName": "Example Church", "pcId": "m-1",
+            "role": "operator", "token": token, "keyId": "key-1",
+            "joinedAt": "2026-12-01T10:00:00Z",
+            "oriel": {"token": "oriel-1", "keyId": "oriel-key-1"},
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// K2: a display box pairs without an Oriel key (`oriel: false`) and has none to hand over or
+/// re-issue; a PC removed from the site (its Launcher key refused) forgets the Oriel key it
+/// held, at its next report or when asked to re-issue; a server that can't be reached is `503`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_display_box_has_no_oriel_key_and_a_removed_pc_forgets_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str, roles: &[&str]| {
+        let cfg: Config = serde_json::from_value(serde_json::json!({
+            "stateDir": dir.path().join(name), "keyDir": null, "machineName": name,
+            "roles": roles, "github": {"enabled": false}, "products": [],
+        }))
+        .unwrap();
+        Launcher::open(cfg).unwrap()
+    };
+    let (site, _) = fake_site();
+
+    let tv = open("lobby-tv", &["display"]);
+    assert!(tv.is_display_box());
+    let j = tv
+        .join(&site.to_string(), Some("123456".into()), None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            j,
+            vesper_launcher::setup::JoinState::Joined {
+                oriel_key: false,
+                ..
+            }
+        ),
+        "{j:?}"
+    );
+    assert!(tv.site().unwrap().oriel.is_none());
+    let (api, _) = serve_api(&tv);
+    let (s, v) = api_json(api, "GET", "/launcher/v1/oriel-key", "").await;
+    assert_eq!(s, 404, "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("display box"),
+        "{v}"
+    );
+    let (s, v) = api_json(api, "POST", "/launcher/v1/oriel-key/reissue", "{}").await;
+    assert_eq!(s, 404, "{v}");
+
+    // Removed: its next report is refused, and the Oriel key held is forgotten.
+    joined_state(
+        &dir.path().join("booth"),
+        &format!("http://{site}"),
+        "tok-revoked",
+    );
+    let booth = open("booth", &[]);
+    assert!(booth.oriel_handoff().is_some());
+    let c = booth.channel().unwrap();
+    let e = vesper_launcher::channel::report_once(&c, &booth).unwrap_err();
+    assert!(e.to_string().contains("401"), "{e}");
+    assert!(booth.oriel_handoff().is_none());
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("booth/site.json")).unwrap())
+            .unwrap();
+    assert!(file.get("oriel").is_none(), "{file}");
+    assert_eq!(
+        file["token"], "tok-revoked",
+        "the Launcher key stays until it leaves"
+    );
+
+    // Asked to re-issue with a refused key: 409, and nothing held.
+    joined_state(
+        &dir.path().join("booth2"),
+        &format!("http://{site}"),
+        "tok-revoked",
+    );
+    let booth2 = open("booth2", &[]);
+    let (api, _) = serve_api(&booth2);
+    let (s, v) = api_json(api, "POST", "/launcher/v1/oriel-key/reissue", "{}").await;
+    assert_eq!(s, 409, "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("join the site again"),
+        "{v}"
+    );
+    assert!(booth2.oriel_handoff().is_none());
+
+    // The site's server can't be reached: 503, and the key held stays.
+    joined_state(&dir.path().join("booth3"), "http://127.0.0.1:9", "tok-1");
+    let booth3 = open("booth3", &[]);
+    let (api, _) = serve_api(&booth3);
+    let (s, v) = api_json(api, "POST", "/launcher/v1/oriel-key/reissue", "{}").await;
+    assert_eq!(s, 503, "{v}");
+    assert_eq!(booth3.oriel_handoff().unwrap().key.token, "oriel-1");
+}
+
+/// K2: `POST /launcher/v1/products/{p}/uninstall` (the site's server passes an admin's
+/// "uninstall" on to its own machine's Launcher): unknown `404`, not installed `409`; the Vesper
+/// server only from a program seen on this machine (not with its peer unknown, not passed on
+/// by a proxy); a product with no role chosen is removed at once, and with a role chosen it is
+/// unticked so the role doesn't install it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn products_are_uninstalled_through_the_launchers_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str, setup: Option<serde_json::Value>| {
+        let state = dir.path().join(name);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("manifest.json"),
+            r#"{"products":{"vesper-oriel":{"version":"1.0.0"}}}"#,
+        )
+        .unwrap();
+        if let Some(s) = setup {
+            std::fs::write(state.join("setup.json"), s.to_string()).unwrap();
+        }
+        let cfg: Config = serde_json::from_value(serde_json::json!({
+            "stateDir": state, "keyDir": null, "machineName": name,
+            "github": {"enabled": false},
+            "products": [
+                {"product": "vesper-oriel", "name": "Oriel", "install": {"kind": "dir"}, "healthUrl": ""},
+                {"product": "vesper", "name": "Vesper", "install": {"kind": "dir"},
+                    "healthUrl": "http://127.0.0.1:9/api/v1/server"},
+            ],
+        }))
+        .unwrap();
+        Launcher::open(cfg).unwrap()
+    };
+    let l = open("booth", None);
+    let (api, _) = serve_api(&l);
+    let (s, v) = api_json(api, "POST", "/launcher/v1/products/nope/uninstall", "{}").await;
+    assert_eq!(s, 404, "{v}");
+    // The Vesper server isn't installed here: 409 (from this machine).
+    let (s, v) = api_json(api, "POST", "/launcher/v1/products/vesper/uninstall", "{}").await;
+    assert_eq!(s, 409, "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("isn't installed"),
+        "{v}"
+    );
+    // Passed on by a proxy, or its peer unknown: refused before anything else.
+    for h in [
+        "X-Forwarded-For: 192.0.2.7\r\n",
+        "Forwarded: for=192.0.2.7\r\n",
+    ] {
+        let (s, body) = send(
+            api,
+            &api_req(
+                api,
+                "POST",
+                "/launcher/v1/products/vesper/uninstall",
+                h,
+                "{}",
+            ),
+        )
+        .await;
+        assert_eq!(s, 403, "{h}: {body}");
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let blind = listener.local_addr().unwrap();
+    let app = vesper_launcher::api::router(l.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (s, body) = send(
+        blind,
+        &api_req(
+            blind,
+            "POST",
+            "/launcher/v1/products/vesper/uninstall",
+            "",
+            "{}",
+        ),
+    )
+    .await;
+    assert_eq!(s, 403, "{body}");
+    // Another product isn't held to that.
+    let (s, v) = api_json(blind, "POST", "/launcher/v1/products/nope/uninstall", "{}").await;
+    assert_eq!(s, 404, "{v}");
+
+    // No role chosen here: Oriel is removed at once (after the answer).
+    let (s, v) = api_json(
+        api,
+        "POST",
+        "/launcher/v1/products/vesper-oriel/uninstall",
+        "{}",
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    assert_eq!(v, serde_json::json!({}));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while l.installed("vesper-oriel").version.is_some() {
+        assert!(std::time::Instant::now() < deadline, "Oriel wasn't removed");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let (s, v) = api_json(
+        api,
+        "POST",
+        "/launcher/v1/products/vesper-oriel/uninstall",
+        "{}",
+    )
+    .await;
+    assert_eq!(s, 409, "removed already: {v}");
+
+    // An operator station chosen here: Oriel is unticked (so it isn't installed again).
+    let op = open(
+        "station",
+        Some(serde_json::json!({"role": "operator", "done": true, "roles": ["presentation"]})),
+    );
+    let (api, _) = serve_api(&op);
+    let (s, v) = api_json(
+        api,
+        "POST",
+        "/launcher/v1/products/vesper-oriel/uninstall",
+        "{}",
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let setup: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("station/setup.json")).unwrap())
+            .unwrap();
+    assert_eq!(setup["products"]["oriel"], false, "{setup}");
+    assert_eq!(setup["role"], "operator");
+}
+
+/// K2: a headless server's new site from the command line: named once on the Vesper server on
+/// this machine (asked on a terminal, `--name` in a script), then the pairing code for the
+/// first PC with its role and how to use it; run again, it keeps the name and shows the code.
+#[test]
+fn a_headless_servers_site_is_made_from_the_command_line() {
+    let named: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+    let named2 = named.clone();
+    let server = fake_fn(move |method, path, body| {
+        let mut n = named2.lock().unwrap();
+        match (method, path) {
+            ("GET", "/api/v1/site") => (
+                "200 OK",
+                serde_json::json!({
+                    "name": n.clone().unwrap_or_else(|| "SERVER-1".into()),
+                    "nameSet": n.is_some(), "enabled": true, "running": true,
+                    "setup": {"setUp": false, "youHold": true},
+                })
+                .to_string(),
+            ),
+            ("PUT", "/api/v1/site/name") if n.is_some() => ("403 Forbidden", "{}".into()),
+            ("PUT", "/api/v1/site/name") => {
+                let v: serde_json::Value = serde_json::from_str(body).unwrap();
+                *n = Some(v["name"].as_str().unwrap().trim().to_string());
+                ("200 OK", serde_json::json!({"name": n.clone()}).to_string())
+            }
+            ("GET", "/api/v1/site/pairing-code") => (
+                "200 OK",
+                r#"{"code":"482913","role":"admin","kind":"rolling","expiresInSeconds":540}"#
+                    .into(),
+            ),
+            _ => ("404 Not Found", "{}".into()),
+        }
+    });
+    let a = vesper_launcher::cli::SiteArgs {
+        server: format!("http://{server}"),
+        name: None,
+        host: Some("main-server".into()),
+        json: false,
+    };
+    let run = |a: &vesper_launcher::cli::SiteArgs, input: &str, tty: bool| {
+        let mut out = Vec::new();
+        let r = vesper_launcher::cli::create_site(
+            a,
+            &mut std::io::Cursor::new(input.as_bytes().to_vec()),
+            tty,
+            &mut out,
+        );
+        (r, String::from_utf8(out).unwrap())
+    };
+    // A script without --name: says what to give; nothing is named.
+    let (r, _) = run(&a, "", false);
+    assert!(r.unwrap_err().to_string().contains("--name"));
+    assert!(named.lock().unwrap().is_none());
+    // On a terminal: asked (again after a blank answer).
+    let (r, out) = run(&a, "   \nExample Church\n", true);
+    let code = r.unwrap();
+    assert_eq!(code.role, protocol::PcRole::Admin);
+    assert_eq!(named.lock().unwrap().as_deref(), Some("Example Church"));
+    assert_eq!(out.matches("Name for the new site").count(), 2, "{out}");
+    assert!(
+        out.contains("The site \"Example Church\" runs on this server."),
+        "{out}"
+    );
+    assert!(
+        out.contains("Pairing code for the first PC:  482 913"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Role it gives: Admin, until the site is set up"),
+        "{out}"
+    );
+    assert!(
+        out.contains("vesper-launcher join 482913 --server main-server"),
+        "{out}"
+    );
+    assert!(out.contains("Oriel"), "{out}");
+    assert!(
+        out.contains(&format!("http://main-server:{}/admin", server.port())),
+        "{out}"
+    );
+    assert!(out.contains("Valid for 9 more minutes"), "{out}");
+    // Again, with another name in a script: the site keeps its name; the code is shown.
+    let a2 = vesper_launcher::cli::SiteArgs {
+        name: Some("Other".into()),
+        json: true,
+        ..a.clone()
+    };
+    let (r, out) = run(&a2, "", false);
+    r.unwrap();
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(v["site"], "Example Church");
+    assert_eq!(v["code"]["code"], "482913");
+    assert_eq!(v["code"]["role"], "admin");
+    assert_eq!(named.lock().unwrap().as_deref(), Some("Example Church"));
+    // No server here.
+    let gone = vesper_launcher::cli::SiteArgs {
+        server: "http://127.0.0.1:9".into(),
+        ..a2
+    };
+    let (r, _) = run(&gone, "", false);
+    assert!(
+        r.unwrap_err()
+            .to_string()
+            .contains("no Vesper server answers")
+    );
+}
+
+/// K2: `vesper-launcher admin-password reset` sends the new password (from standard input in a
+/// script) to the server on this machine without the current one: the reset.
+#[test]
+fn the_admin_password_is_reset_on_the_server_machine() {
+    let got: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let got2 = got.clone();
+    let server = fake_fn(move |method, path, body| {
+        got2.lock().unwrap().push(format!("{method} {path} {body}"));
+        match (method, path) {
+            ("PUT", "/api/v1/site/admin-password") => ("204 No Content", String::new()),
+            _ => ("404 Not Found", "{}".into()),
+        }
+    });
+    let url = format!("http://{server}");
+    let reset = |input: &str| {
+        let mut out = Vec::new();
+        vesper_launcher::cli::admin_password_reset(
+            &url,
+            &mut std::io::Cursor::new(input.as_bytes().to_vec()),
+            false,
+            &mut out,
+        )
+        .map(|()| String::from_utf8(out).unwrap())
+    };
+    let e = reset("short\n").unwrap_err().to_string();
+    assert!(e.contains("8 characters"), "{e}");
+    assert!(got.lock().unwrap().is_empty(), "not sent");
+    let out = reset("correct horse battery\n").unwrap();
+    assert!(out.contains("reset"), "{out}");
+    let sent = got.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    let body: serde_json::Value =
+        serde_json::from_str(sent[0].splitn(3, ' ').nth(2).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"password": "correct horse battery"})
+    );
+    assert!(!out.contains("correct horse"), "never echoed: {out}");
+}
+
+/// Sends `raw`: the whole answer (status line, headers and body) as text.
+async fn send_raw(addr: std::net::SocketAddr, raw: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(raw.as_bytes()).await.unwrap();
+    let mut b = Vec::new();
+    s.read_to_end(&mut b).await.unwrap();
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+async fn serve(l: Arc<Launcher>) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = vesper_launcher::api::router(l)
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+/// The window is Oriel's web build's Launcher entry, installed in the UI folder next to the
+/// Launcher: `/` and `/tray` serve its `launcher.html`, `/assets/…` its files (nothing outside
+/// that folder); without it, a page says to reinstall.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_is_served_from_its_ui_folder() {
+    let fx = fixture();
+    let ui = fx.root.join("ui");
+    std::fs::create_dir_all(ui.join("assets/fonts")).unwrap();
+    std::fs::write(
+        ui.join("launcher.html"),
+        "<!doctype html><title>Vesper Launcher</title><script type=\"module\" src=\"./assets/launcher-x1.js\"></script>",
+    )
+    .unwrap();
+    std::fs::write(ui.join("assets/launcher-x1.js"), "console.log('window')").unwrap();
+    std::fs::write(ui.join("assets/launcher-x1.css"), "body{}").unwrap();
+    std::fs::write(ui.join("assets/fonts/inter.woff2"), "wOF2").unwrap();
+    std::fs::write(fx.root.join("secret.txt"), "not served").unwrap();
+    let addr = serve(fx.launcher.clone()).await;
+    let host = format!("127.0.0.1:{}", addr.port());
+    let get_raw = |path: &str| format!("GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n");
+
+    for path in ["/", "/tray"] {
+        let t = send_raw(addr, &get_raw(path)).await;
+        assert!(t.starts_with("HTTP/1.0 200"), "{path}: {t}");
+        assert!(t.contains("./assets/launcher-x1.js"), "{path}: {t}");
+        let lower = t.to_ascii_lowercase();
+        assert!(lower.contains("x-frame-options: deny"), "{t}");
+        assert!(lower.contains("frame-ancestors 'none'"), "{t}");
+        assert!(
+            lower.contains("script-src 'self';"),
+            "only its own scripts: {t}"
+        );
+    }
+    for (path, kind) in [
+        ("/assets/launcher-x1.js", "text/javascript"),
+        ("/assets/launcher-x1.css", "text/css"),
+        ("/assets/fonts/inter.woff2", "font/woff2"),
+    ] {
+        let t = send_raw(addr, &get_raw(path)).await;
+        assert!(t.starts_with("HTTP/1.0 200"), "{path}: {t}");
+        assert!(
+            t.to_ascii_lowercase()
+                .contains(&format!("content-type: {kind}")),
+            "{path}: {t}"
+        );
+    }
+    // Nothing else: a missing file, a way out of the folder.
+    for path in [
+        "/assets/nothing.js",
+        "/assets/../launcher.html",
+        "/assets/../../secret.txt",
+        "/assets/%2e%2e/%2e%2e/secret.txt",
+        "/assets/fonts/..%5c..%5c..%5csecret.txt",
+    ] {
+        let t = send_raw(addr, &get_raw(path)).await;
+        assert!(!t.contains("not served"), "{path}: {t}");
+        assert!(!t.starts_with("HTTP/1.0 200"), "{path}: {t}");
+    }
+
+    // The files gone (a broken install): the page says to reinstall.
+    std::fs::remove_file(ui.join("launcher.html")).unwrap();
+    let (s, body) = get(addr, "/", &host).await;
+    assert_eq!(s, 200);
+    assert!(
+        body.contains("The Launcher's window isn't installed"),
+        "{body}"
+    );
+    assert!(body.contains("Reinstall"), "{body}");
+    fx.launcher.shutdown().await;
+}
+
+/// The Launcher window's admin password reset (a desktop server machine): passed on to the
+/// Vesper server on this PC without the current password, as `admin-password reset` does; only
+/// from the window itself or a program, never from another page in a browser.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_resets_the_admin_password_on_the_server_here() {
+    let got: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let got2 = got.clone();
+    let server = fake_fn(move |method, path, body| {
+        got2.lock().unwrap().push(format!("{method} {path} {body}"));
+        match (method, path) {
+            ("PUT", "/api/v1/site/admin-password") => ("204 No Content", String::new()),
+            _ => ("404 Not Found", "{}".into()),
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let launcher_with = |name: &str, health: String| {
+        let cfg: Config = serde_json::from_value(serde_json::json!({
+            "stateDir": dir.path().join(name),
+            "listen": "127.0.0.1:0",
+            "keyDir": null,
+            "machineName": "test-box",
+            "uiDir": dir.path().join("ui"),
+            "products": [{
+                "product": "vesper",
+                "name": "Vesper",
+                "install": {"kind": "dir"},
+                "healthUrl": health,
+            }],
+        }))
+        .unwrap();
+        Launcher::open(cfg).unwrap()
+    };
+    let l = launcher_with("here", format!("http://{server}/api/v1/server"));
+    let addr = serve(l.clone()).await;
+    let host = format!("127.0.0.1:{}", addr.port());
+    let own = format!("http://{host}");
+    let post = |headers: &str, body: &str| {
+        format!(
+            "POST /launcher/v1/admin-password/reset HTTP/1.0\r\nHost: {host}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let page = format!("Origin: {own}\r\nReferer: {own}/\r\nSec-Fetch-Site: same-origin\r\n");
+
+    // Too short: refused here, nothing sent.
+    let (s, body) = send(addr, &post(&page, r#"{"password":"short"}"#)).await;
+    assert_eq!(s, 400, "{body}");
+    assert!(body.contains("8 characters"), "{body}");
+    assert!(got.lock().unwrap().is_empty());
+    // Another page in a browser on this machine, or a browser request not marked as the
+    // window's own (a navigation, a form): refused, nothing sent.
+    for headers in [
+        "Origin: http://attacker.example\r\n".to_string(),
+        "Sec-Fetch-Site: cross-site\r\n".to_string(),
+        format!("Referer: {own}/\r\nSec-Fetch-Site: none\r\n"),
+    ] {
+        let (s, body) = send(
+            addr,
+            &post(&headers, r#"{"password":"correct horse battery"}"#),
+        )
+        .await;
+        assert_eq!(s, 403, "{headers}: {body}");
+    }
+    assert!(got.lock().unwrap().is_empty());
+    // The window: passed on without the current password.
+    let (s, body) = send(
+        addr,
+        &post(&page, r#"{"password":"correct horse battery"}"#),
+    )
+    .await;
+    assert_eq!(s, 204, "{body}");
+    // A program on this PC (no browser headers) too.
+    let (s, body) = send(addr, &post("", r#"{"password":"another good one"}"#)).await;
+    assert_eq!(s, 204, "{body}");
+    let sent = got.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(
+        sent[0].starts_with("PUT /api/v1/site/admin-password "),
+        "{sent:?}"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(sent[0].splitn(3, ' ').nth(2).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"password": "correct horse battery"})
+    );
+    l.shutdown().await;
+
+    // No server answering on this PC: says so.
+    let gone = launcher_with("gone", "http://127.0.0.1:9/api/v1/server".into());
+    let addr = serve(gone.clone()).await;
+    let host = format!("127.0.0.1:{}", addr.port());
+    let json = r#"{"password":"correct horse battery"}"#;
+    let (s, body) = send(
+        addr,
+        &format!(
+            "POST /launcher/v1/admin-password/reset HTTP/1.0\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json}",
+            json.len()
+        ),
+    )
+    .await;
+    assert_eq!(s, 503, "{body}");
+    assert!(body.contains("doesn't answer"), "{body}");
+    gone.shutdown().await;
+}
+
+/// Without the Vesper server on this PC there is no admin password to reset here.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_admin_password_reset_without_a_server_here() {
+    let fx = fixture();
+    let addr = serve(fx.launcher.clone()).await;
+    let host = format!("127.0.0.1:{}", addr.port());
+    let body = r#"{"password":"correct horse battery"}"#;
+    let (s, answer) = send(
+        addr,
+        &format!(
+            "POST /launcher/v1/admin-password/reset HTTP/1.0\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+    .await;
+    assert_eq!(s, 409, "{answer}");
+    assert!(answer.contains("isn't installed"), "{answer}");
+    fx.launcher.shutdown().await;
 }

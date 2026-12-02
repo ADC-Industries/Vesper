@@ -1,8 +1,13 @@
 // Shots of the Site page (see scripts/shots.mjs for `ctx`) on the synthetic two-box site of
 // test/stub/routes/site.mjs: each tab (Devices with a device's services to restart, its logs
-// and the Remove confirmation, a Vesper box relaying pairings (its Relay off / on), Join requests with a machine and an Oriel computer waiting, Codex with an
+// and the Remove confirmation, a Vesper box relaying pairings (its Relay off / on), PCs (the
+// rows with their app keys, two PCs waiting: approved with a role, a rename, the Remove
+// confirmation), Pairing codes (the rolling code, a new one-time Admin code, cancelled), Join
+// requests with a machine waiting, Codex with an
 // export in progress and an import preview, Backups with a restore preview, also onto this box,
-// Security, the site's name: invalid, editing, saved), the unlock prompt on a 403 at access level "pin", and the warning while the Site
+// Security, the site's name: invalid, editing, saved; at Operator PCs: this window locked,
+// Unlock admin, unlocked, locked again; the admin password form), the unlock prompt on a 403 at
+// access "operatorPcs", and the warning while the Site
 // Manager runs without its admin panel (its port taken), and the warning after a start from
 // damaged site settings (Open Security, Keep the access).
 const ctl = (url, body) => fetch(`${url}/api/v1/__stub/site`, { method: "POST", body: JSON.stringify(body) });
@@ -52,6 +57,45 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await row.getByRole("button", { name: "Remove from site" }).click();
       await settle(200);
       await shot("site-devices-remove");
+    });
+    await step("site pcs", async () => {
+      await tab("pcs");
+      await page.getByTestId("site-pc").first().waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-pcs");
+    });
+    await step("site pcs: approve with a role, rename, remove", async () => {
+      // The Oriel PC waiting: approved as an Admin PC; its row appears.
+      const waiting = page.getByTestId("pairing-request").filter({ hasText: "Youth Laptop" });
+      await waiting.getByRole("combobox").selectOption("admin");
+      await waiting.getByRole("button", { name: "Approve" }).click();
+      await page.getByTestId("site-pc").filter({ hasText: "Youth Laptop" }).waitFor({ timeout: 5000 });
+      const row = page.getByTestId("site-pc").filter({ hasText: "Stage Laptop" });
+      await row.getByRole("button", { name: "Rename" }).click();
+      // (The row's name is an input now: it no longer holds the name as text.)
+      const name = page.getByTestId("site-pcs").getByRole("textbox", { name: "PC name" });
+      await name.fill("Stage Left Laptop");
+      await name.press("Enter");
+      await page.getByTestId("site-pc").filter({ hasText: "Stage Left Laptop" }).waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-pcs-approved");
+      await page.getByTestId("site-pc").filter({ hasText: "Office Browser" }).getByRole("button", { name: "Remove…" }).click();
+      await settle(300);
+      await shot("site-pcs-remove");
+      await page.getByRole("dialog").getByRole("button", { name: "Remove" }).click();
+      await page.getByTestId("site-pc").filter({ hasText: "Office Browser" }).waitFor({ state: "detached", timeout: 5000 });
+    });
+    await step("site pairing codes", async () => {
+      await tab("codes");
+      await page.getByTestId("rolling-code").getByText("Operator", { exact: true }).waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-codes");
+      await page.getByTestId("minted-codes").getByRole("button", { name: "Admin", exact: true }).click();
+      await page.getByTestId("minted-code-new").waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-codes-new");
+      await page.getByTestId("minted-code-new").getByRole("button", { name: "Cancel code" }).click();
+      await page.getByTestId("minted-code-new").waitFor({ state: "detached", timeout: 5000 });
     });
     await step("site join requests", async () => {
       await tab("join");
@@ -115,8 +159,42 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await settle(300);
       await shot("site-name-saved");
     });
+    await step("site security: unlock admin in this window", async () => {
+      await ctl(stub.url, { access: "operatorPcs" });
+      await openPage("Library");
+      await openPage("Site");
+      await tab("security");
+      const card = page.getByTestId("site-window");
+      await card.getByRole("button", { name: "Unlock admin…" }).waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-security-locked");
+      await card.getByRole("button", { name: "Unlock admin…" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.locator('input[type="password"]').fill("wrong password");
+      await dialog.getByRole("button", { name: "Unlock" }).click();
+      await dialog.getByText("Wrong admin password").waitFor({ timeout: 5000 });
+      await settle(200);
+      await shot("site-unlock-wrong");
+      await dialog.locator('input[type="password"]').fill("correct horse");
+      await dialog.getByRole("button", { name: "Unlock" }).click();
+      await card.getByText("Admin is unlocked in this window", { exact: false }).waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-security-unlocked");
+    });
+    await step("site security: the admin password form", async () => {
+      const card = page.getByTestId("admin-password");
+      await card.getByRole("button", { name: "Change admin password…" }).click();
+      await card.locator('input[type="password"]').nth(1).fill("new lantern");
+      await card.locator('input[type="password"]').nth(2).fill("new lanterns");
+      await settle(200);
+      await shot("site-admin-password");
+      await card.getByRole("button", { name: "Cancel" }).click();
+      // Lock: this window acts as the Operator PC again.
+      await page.getByTestId("site-window").getByRole("button", { name: "Lock" }).click();
+      await page.getByTestId("site-window").getByRole("button", { name: "Unlock admin…" }).waitFor({ timeout: 5000 });
+    });
     await step("site unlock prompt", async () => {
-      await ctl(stub.url, { access: "pin" });
+      await ctl(stub.url, { access: "operatorPcs" });
       await page.getByRole("button", { name: "New code" }).click();
       await settle(400);
       await shot("site-unlock");

@@ -81,3 +81,109 @@ export async function onLink(fn: (url: string) => void): Promise<() => void> {
   const { listen } = await import("@tauri-apps/api/event");
   return listen<string>("oriel-link", (e) => fn(e.payload));
 }
+
+// ---- Import ▸ ProPresenter Library… (the shell's `ppimport`) ----------------------------------
+
+/** One document of the ProPresenter import's picker (`pro_import::pick::PickItem`). */
+export interface PpPickItem {
+  kind: import("$protocol").DocumentKind;
+  id: string;
+  name: string;
+  /** A presentation's library ID; a playlist's or bin's folder path. */
+  group?: string;
+}
+
+/** One section of the picker (`pro_import::pick::PickSection`). */
+export interface PpPickSection {
+  key: string;
+  label: string;
+  /** Configuration: ticked by default only on the first import into a collection. */
+  config: boolean;
+  /** Why a collection can't take it (listed, not imported). */
+  unavailable?: string;
+  items: PpPickItem[];
+}
+
+/** The conversion's report (`pro_import::ImportReport`, the parts Oriel shows). */
+export interface PpReport {
+  counts: Record<string, number>;
+  missingMedia: { name: string; files: { path: string; references: number }[] }[];
+  unsupportedActions: Record<string, number>;
+  unmappedFeatures: Record<string, number>;
+  fonts: { family: string; face?: string; uses: number; availability: string; substitute?: string | null }[];
+  parseFailures: { file: string; error: string }[];
+}
+
+/** A ProPresenter library read (`pp_scan`). */
+export interface PpScan {
+  scan: string;
+  folder: string;
+  /** A name for a new collection. */
+  name: string;
+  /** The library's identity on this computer. */
+  identity: string;
+  sections: PpPickSection[];
+  report: PpReport;
+}
+
+/** Where `pp_send` sends: a Codex box, with Oriel's key there and this window's session. */
+export interface PpTarget {
+  baseUrl: string;
+  token: string | null;
+  session: string | null;
+}
+
+/** One step's progress of `pp_send`. */
+export interface PpProgress {
+  phase: "hash" | "have" | "write" | "upload";
+  done: number;
+  total: number;
+}
+
+/** What `pp_send` did: the Codex's preview of the package. */
+export interface PpSent {
+  preview: import("$protocol").PackagePreview;
+  omitted: number;
+  missing: { name: string; reason: string }[];
+}
+
+async function invokeShell<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+/** `Documents/ProPresenter` when it is there (null in a browser). */
+export async function ppDefaultFolder(): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invokeShell<string | null>("pp_default_folder");
+}
+
+/** The system's folder picker (null: closed, or a browser). */
+export async function ppPickFolder(start: string | null): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invokeShell<string | null>("pp_pick_folder", { start });
+}
+
+/** Reads (converts) the ProPresenter library in `folder`. */
+export async function ppScan(folder: string): Promise<PpScan> {
+  return invokeShell<PpScan>("pp_scan", { folder });
+}
+
+/** Packages the picked documents of a scan and uploads the package to `target`: its preview. */
+export async function ppSend(scan: string, picked: string[], target: PpTarget, onProgress: (p: PpProgress) => void): Promise<PpSent> {
+  const { Channel, invoke } = await import("@tauri-apps/api/core");
+  const ch = new Channel<PpProgress>();
+  ch.onmessage = onProgress;
+  return invoke<PpSent>("pp_send", { scan, picked, target, onProgress: ch });
+}
+
+/** Stops a `ppSend` under way. */
+export async function ppCancel(): Promise<void> {
+  if (!isTauri()) return;
+  await invokeShell<void>("pp_cancel");
+}
+
+/** Save report…: the save dialog, then the file written; its path, or null. */
+export async function ppSaveReport(text: string, name: string): Promise<string | null> {
+  return invokeShell<string | null>("pp_save_report", { text, name });
+}

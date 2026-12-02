@@ -3,6 +3,7 @@ import type { PackageDocument } from "./PackageDocument";
 import type { PackageKind } from "./PackageKind";
 import type { PackageMedia } from "./PackageMedia";
 import type { PackageMissing } from "./PackageMissing";
+import type { PackageOrigin } from "./PackageOrigin";
 import type { PackageSource } from "./PackageSource";
 
 /**
@@ -48,4 +49,10 @@ media: Array<PackageMedia>,
 /**
  * Media assets without their file.
  */
-missing?: Array<PackageMissing>, };
+missing?: Array<PackageMissing>, 
+/**
+ * Another program's library the package was made from (Import ▸ ProPresenter Library…):
+ * the import records, per document, where it came from and its content at import, so a
+ * later import of the same library tells "changed there" from "edited here".
+ */
+origin?: PackageOrigin, };

@@ -27,7 +27,7 @@ async fn control_protocol_end_to_end() {
     let info = get_json(addr, "/api/v1/server").await;
     assert_eq!(info["protocolVersion"], 1);
     assert_eq!(info["auth"], "local");
-    assert_eq!(info["pairingCode"].as_str().unwrap().len(), 6, "{info}");
+    assert!(info.get("pairingCode").is_none(), "{info}");
     assert!(
         info["capabilities"]
             .as_array()
@@ -504,7 +504,7 @@ async fn control_protocol_end_to_end() {
     }
 
     // ---- local pairing management: without a site (this server runs none) no key can be made
-    let code = get_json(addr, "/api/v1/pairing/code").await;
+    let code = get_json(addr, "/api/v1/site/pairing-code").await;
     let r = http(
         addr,
         "POST",
@@ -516,11 +516,10 @@ async fn control_protocol_end_to_end() {
     assert_eq!(r.status, 503, "pairing needs a site");
     assert_eq!(r.json()["error"]["code"], "unavailable");
     assert_eq!(
-        get_json(addr, "/api/v1/pairing/code").await["code"],
+        get_json(addr, "/api/v1/site/pairing-code").await["code"],
         code["code"],
         "a pairing that failed doesn't use up the code"
     );
-    assert_eq!(get_json(addr, "/api/v1/clients").await, json!([]));
 
     // ---- reload -------------------------------------------------------------------------------
     let mut renamed = fx.second.clone();

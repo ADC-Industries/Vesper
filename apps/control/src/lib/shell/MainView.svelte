@@ -20,10 +20,13 @@
   import AboutDialog from "../components/AboutDialog.svelte";
   import SlidesImportDialog from "../components/SlidesImportDialog.svelte";
   import PackageDialog from "../components/PackageDialog.svelte";
+  import SendToDialog from "../components/SendToDialog.svelte";
+  import PpImportDialog from "../components/PpImportDialog.svelte";
   import VersionHistoryDialog from "../components/VersionHistoryDialog.svelte";
   import ExportDialog from "../components/ExportDialog.svelte";
   import UnlockDialog from "../pages/site/UnlockDialog.svelte";
-  import { sitePage } from "../state/site.svelte";
+  import { siteState, sitePage } from "../state/site.svelte";
+  import SetupDialog from "./SetupDialog.svelte";
   import ContextMenu from "../components/ContextMenu.svelte";
   import ChunkError from "../components/ChunkError.svelte";
   import PromptDialog from "../components/PromptDialog.svelte";
@@ -146,9 +149,12 @@
   {#if shell.showAbout}<AboutDialog />{/if}
   {#if shell.showSlidesImport}<SlidesImportDialog />{/if}
   {#if shell.showPackages}<PackageDialog />{/if}
+  {#if shell.showSendTo}<SendToDialog />{/if}
+  {#if shell.showPpImport}<PpImportDialog />{/if}
   {#if shell.showVersions}<VersionHistoryDialog />{/if}
   {#if shell.exportDialog}{#key shell.exportDialog}<ExportDialog kind={shell.exportDialog} />{/key}{/if}
-  {#if sitePage.ask}<UnlockDialog ask={sitePage.ask} />{/if}
+  {#if siteState.wizardOpen}<SetupDialog />{/if}
+  {#if sitePage.ask}<UnlockDialog ask={sitePage.ask} onreply={(v) => sitePage.reply(v)} />{/if}
   {#if shell.messageEditor}{#key shell.messageEditor}<MessageDialog />{/key}{/if}
   {#if shell.chordPro}{#key shell.chordPro}<ChordProDialog />{/key}{/if}
   {#if shell.songSelect}{#key shell.songSelect}<SongSelectDialog />{/key}{/if}

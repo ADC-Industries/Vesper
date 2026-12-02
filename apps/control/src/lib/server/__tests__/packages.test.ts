@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PackageImported, PackagePreview } from "$protocol";
-import { bytesText, comparisonCounts, importedSummary, PackagesClient, packageProblem, packageRefusal, packageRuleText, previewGroups, previewSummary, versionTime } from "../packages";
+import { bytesText, classCounts, classCountsText, importedSummary, PackagesClient, sentSummary, packageProblem, packageRefusal, packageRuleText, previewGroups, previewSummary, versionTime } from "../packages";
 import type { RestClient } from "../rest";
 
 function preview(kind: "playlist" | "collection"): PackagePreview {
@@ -20,9 +20,9 @@ function preview(kind: "playlist" | "collection"): PackagePreview {
     },
     mediaBytes: 3 * 1024 * 1024,
     items: [
-      { kind: "presentation", id: "s1", name: "Lanterns", comparison: "differs" },
-      { kind: "presentation", id: "s2", name: "Amber", comparison: "new" },
-      { kind: "playlistNode", id: "p1", name: "Sunday", comparison: "same" },
+      { kind: "presentation", id: "s1", name: "Lanterns", class: "conflict", defaultChoice: "keepExisting" },
+      { kind: "presentation", id: "s2", name: "Amber", class: "new" },
+      { kind: "playlistNode", id: "p1", name: "Sunday", class: "identical" },
     ],
   };
 }
@@ -42,12 +42,17 @@ describe("packages", () => {
     const groups = previewGroups(preview("playlist").items);
     expect(groups.map((g) => g.label)).toEqual(["Playlists", "Presentations"]);
     expect(groups[1]!.items.map((i) => i.name)).toEqual(["Amber", "Lanterns"]);
-    expect(comparisonCounts(preview("playlist").items)).toEqual({ new: 1, same: 1, differs: 1 });
+    const c = classCounts(preview("playlist").items);
+    expect(c).toEqual({ new: 1, identical: 1, conflict: 1, sameName: 0, updated: 0, editedHere: 0, deletedHere: 0 });
+    expect(classCountsText(c)).toBe("1 new, 1 already there, 1 different here");
+    expect(classCountsText({ ...c, sameName: 2 })).toBe("1 new, 1 already there, 1 different here, 2 with a name used here");
   });
 
   it("says what an import did", () => {
-    const r: PackageImported = { collection: "c", created: true, added: 1, replaced: 0, same: 2, kept: 1, media: 3, skipped: [], mergedLibraries: [] };
-    expect(importedSummary(r)).toBe("1 item added, 1 kept as they were, 2 already there, 3 media files.");
+    const r: PackageImported = { collection: "c", created: true, added: 1, replaced: 0, same: 2, kept: 1, keptBoth: 0, media: 3, updated: 0, keptHere: 0, notRestored: 0, skipped: [], mergedLibraries: [] };
+    expect(importedSummary(r)).toBe("1 added, 2 already there, 1 kept as they were, 3 media files.");
+    const sent = { ...r, added: 4, replaced: 1, keptBoth: 1, kept: 0 };
+    expect(sentSummary(sent, "Sunday", "Hall", "Main")).toBe("Sent “Sunday” to Hall ▸ Main: 4 added, 2 already there, 1 replaced, 1 kept both");
     expect(bytesText(2 * 1024 ** 3)).toBe("2.0 GB");
   });
 
@@ -72,6 +77,14 @@ describe("packages", () => {
     await c.preview("u", "c");
     expect(get).toHaveBeenLastCalledWith("/codex/package-imports/u", { collection: "c" });
     expect(c.fileUrl("u")).toBe("http://x/api/v1/codex/packages/u/file?token=t");
+    await c.have(["a".repeat(64)]);
+    expect(request).toHaveBeenLastCalledWith("POST", "/codex/media/have", { sha256s: ["a".repeat(64)] });
+    await c.apply("u", { collection: "c", decisions: [{ kind: "presentation", id: "s", choice: "keepBoth" }], conflicts: "replace" });
+    expect(request).toHaveBeenLastCalledWith("POST", "/codex/package-imports/u/apply", {
+      collection: "c",
+      decisions: [{ kind: "presentation", id: "s", choice: "keepBoth" }],
+      conflicts: "replace",
+    });
   });
 });
 
@@ -90,7 +103,7 @@ describe("package rules", () => {
     expect(packageRefusal("backup", { backup: "operator", import: "admin" }, "operator")).toBeNull();
     expect(packageRefusal("import", admins, "admin")).toBeNull();
   });
-  it("leaves an unknown role to the server (it asks for the PIN or a sign-in)", () => {
+  it("leaves an unknown role to the server (it asks to unlock admin or sign in)", () => {
     expect(packageRefusal("backup", admins, undefined)).toBeNull();
     expect(packageRefusal("import", admins, null)).toBeNull();
   });

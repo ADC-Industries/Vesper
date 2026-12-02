@@ -10,9 +10,11 @@
   import { onDestroy, onMount } from "svelte";
   import type { LauncherEntry, LauncherProduct, ReleaseChannel } from "$protocol";
   import { Button, Select, StatusDot, Switch } from "../../ui";
-  import { updatesPage } from "../../state/updates.svelte";
+  import { useSite } from "../../site/host";
   import { formatWhen } from "./logic";
   import { addVersion, broughtIn, byProduct, bytes, failedAdds, githubLine, packageSource, productName, queuedAdds, roleLabel, canAct, healthLine, outcomeText, pendingFor, platformLabel, seenAgo, sourcesText, stateLabel, stateTone, updateFor } from "./updates";
+
+  const { updates: updatesPage } = useSite();
 
   onMount(() => updatesPage.open());
   onDestroy(() => updatesPage.close());

@@ -1,0 +1,117 @@
+/* The Site tabs' shared look (Oriel's Site page and the web admin panel): inside an element
+   with the class `site-page`. */
+
+.site-page .st-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.site-page .st-head h1 {
+  margin: 0;
+  font-size: 18px;
+}
+.site-page .st-head .sub {
+  color: var(--text-label);
+}
+.site-page .st-grow {
+  flex: 1;
+}
+.site-page .st-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--r-card);
+  background: var(--surface-panel);
+  border: 1px solid var(--line);
+}
+.site-page .st-card h2 {
+  margin: 0;
+  font-size: var(--fs);
+}
+.site-page h2.st-section {
+  margin: 6px 0 0;
+  font-size: var(--fs);
+  color: var(--text-label);
+}
+.site-page .st-note {
+  margin: 0;
+  color: var(--text-label);
+  line-height: 1.5;
+}
+.site-page .st-meta {
+  color: var(--text-meta);
+  font-size: 11.5px;
+}
+.site-page .st-problem {
+  margin: 0;
+  color: var(--danger-text);
+}
+.site-page .st-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+}
+.site-page table.st {
+  width: 100%;
+  border-collapse: collapse;
+}
+.site-page table.st th {
+  padding: 8px 10px;
+  text-align: left;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-label);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  background: var(--surface-panel);
+}
+.site-page table.st td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--surface-raised);
+  vertical-align: middle;
+}
+.site-page table.st tr:last-child td {
+  border-bottom: 0;
+}
+.site-page td.actions {
+  white-space: nowrap;
+  text-align: right;
+}
+.site-page td.actions > * {
+  margin-left: 4px;
+}
+.site-page .st-two {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.site-page .st-strong {
+  font-weight: 600;
+}
+.site-page .st-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.site-page .st-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--danger-bg);
+  background: var(--surface-panel);
+}
+.site-page .st-empty {
+  margin: 0;
+  color: var(--text-meta);
+}
+.site-page .st-mono {
+  font-family: var(--mono);
+}

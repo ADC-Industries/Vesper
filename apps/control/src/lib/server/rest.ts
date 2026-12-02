@@ -126,6 +126,9 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** The header a site session's token goes in (`protocol::SESSION_HEADER`), with the key. */
+export const SESSION_HEADER = "X-Vesper-Session";
+
 /** Extra request options: `ifMatch` sends `If-Match: "<revision>"` (optimistic edits). */
 export interface RequestOptions {
   ifMatch?: string | null;
@@ -151,6 +154,9 @@ export interface RestOptions {
   baseUrl: string;
   /** Returns the pairing token, if any. */
   token: () => string | null;
+  /** Returns this window's site session token (`X-Vesper-Session`: an unlock or a sign-in),
+   *  if any. Only for the server the session was made at. */
+  session?: () => string | null;
   /** Request timeout in ms. */
   timeoutMs?: number;
   fetch?: typeof fetch;
@@ -178,12 +184,14 @@ export class RestClient {
     return null;
   }
   private token: () => string | null;
+  private session: () => string | null;
   private timeoutMs: number;
   private fetchImpl: typeof fetch;
 
   constructor(opts: RestOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
     this.token = opts.token;
+    this.session = opts.session ?? (() => null);
     this.timeoutMs = opts.timeoutMs ?? 8000;
     this.fetchImpl = opts.fetch ?? ((...a) => fetch(...a));
   }
@@ -195,6 +203,13 @@ export class RestClient {
     const t = withToken ? this.token() : null;
     if (t) u.searchParams.set("token", t);
     return u.toString();
+  }
+
+  /** The site session header (`X-Vesper-Session`) for requests that aren't made here (uploads,
+   *  files): empty without a session. */
+  sessionHeader(): Record<string, string> {
+    const s = this.session();
+    return s ? { [SESSION_HEADER]: s } : {};
   }
 
   /** WebSocket URL (`ws://…/api/v1/ws?protocolVersion=1&token=…`). */
@@ -216,6 +231,7 @@ export class RestClient {
     if (this.clientId) headers["X-Client-Id"] = this.clientId;
     const t = this.token();
     if (t) headers.Authorization = `Bearer ${t}`;
+    Object.assign(headers, this.sessionHeader());
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? this.timeoutMs);
@@ -295,8 +311,6 @@ export class RestClient {
    * Swaps a credential from before site keys (the one this client sends) for its site key, once.
    * `browser`: this is a web browser (its key lives a year).
    */
-  upgradeCredential = (browser = false) =>
-    this.request<PairResponse>("POST", "/pair/upgrade", browser ? { browser: true } : undefined);
   state = () => this.get<StateSnapshot>("/state");
   libraries = () => this.get<LibrarySummary[]>("/libraries");
   libraryPresentations = (id: string) => this.get<PresentationSummary[]>(`/libraries/${id}/presentations`);

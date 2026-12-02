@@ -1,6 +1,6 @@
 [package]
 name = "vesper-launcher"
-version = "0.4.3"
+version = "0.5.0"
 edition.workspace = true
 license.workspace = true
 description = "Vesper Launcher: installs, updates (signed, with automatic rollback), starts and monitors the Vesper products on a machine; its local API; minisign-compatible package signatures"
@@ -21,6 +21,8 @@ protocol = { path = "../protocol", features = ["discover", "idn-doctor"] }
 idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta28" }
 # Signatures, packages and Vesper's releases on GitHub (the direct mode, "Add app").
 vesper-releases = { path = "../vesper-releases" }
+# The site's server: pairing, its REST API and update channel, the stored site keys.
+vesper-client = { path = "../vesper-client" }
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

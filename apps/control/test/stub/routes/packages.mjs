@@ -3,12 +3,20 @@
 // - `POST /codex/packages` answers a made package (a playlist's or the collection's) with a
 //   made-up manifest; `GET /codex/packages/{id}/file` a tiny zip-looking file.
 // - `POST /codex/package-imports` (any body) answers a preview of a made-up playlist package
-//   ("Sunday Morning", three songs, two media files); `GET …/{id}?collection=` compares it
-//   (one song differs, one is there already); `POST …/{id}/apply` answers what was imported.
+//   ("Sunday Morning", three songs, two media files); `GET …/{id}?collection=` classifies it
+//   (a song and the playlist differ, one song is there already, one has a name used there);
+//   `POST …/{id}/apply` answers what was imported by the decisions sent.
+// - Send to: `POST /codex/media/have` (the first media file is there), `listOnly` packages;
+//   `GET /server` asked at `localhost` (rather than 127.0.0.1) answers another server ("Hall
+//   (stub)"), so Send to has a target that is online.
 // - `GET /codex/history/{kind}/{id}` three earlier versions of any presentation; `POST …/restore`
 //   answers a restore; `GET /codex/history/settings` the defaults.
 // - `GET`, `PUT /codex/package-settings`: who may back up the Codex and import packages
 //   (operators by default; a PUT changes them, `viewer` refused with 400).
+// - Import ▸ ProPresenter Library… (the desktop shell's part stands in the shots): the upload
+//   `PP_UPLOAD` previews as a re-import (changed in ProPresenter, edited here, changed on both
+//   sides, deleted here, a name used here); `GET /codex/import-sources` says every collection
+//   took a ProPresenter import before.
 
 const SOURCE = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
 const SONGS = [
@@ -40,13 +48,48 @@ function manifest(kind) {
   };
 }
 
+const HALL = "a7b6c5d4-1111-4222-8333-944455566677";
+
+/** The ProPresenter import's upload (scripts/shots/ppImport.mjs). */
+const PP_UPLOAD = "5e5e5e5e-1111-4222-8333-944455566677";
+
+function ppPreview(collection) {
+  const p = (n, name, cls, extra = {}) => ({ kind: "presentation", id: `5e5e5e5e-1111-4222-8333-9444555666${String(n).padStart(2, "0")}`, name, ...(collection ? { class: cls, ...extra } : { class: "new" }) });
+  const items = [
+    p(1, "Paper Lanterns", "conflict", { defaultChoice: "keepExisting" }),
+    p(2, "Quiet Harbour", "conflict", { defaultChoice: "keepExisting" }),
+    p(3, "Morning Has Come", "updated"),
+    p(4, "Rivers of Grace", "updated"),
+    p(5, "Evening Hymn", "editedHere"),
+    p(6, "Lanterns", "sameName", { existing: { id: "b1b2b3b4-1111-4222-8333-944455566677", name: "Lanterns" }, defaultChoice: "keepBoth" }),
+    p(7, "Harvest Song", "deletedHere", { defaultChoice: "keepExisting" }),
+    p(8, "Welcome Loop", "identical"),
+    p(9, "Brand New Song", "new"),
+  ];
+  const m = manifest("collection");
+  return {
+    id: PP_UPLOAD,
+    manifest: { ...m, source: { id: SOURCE, name: "Made-up Church" }, origin: { program: "proPresenter", library: "made-up", name: "Made-up Church" } },
+    mediaBytes: 12_400_000,
+    ...(collection ? { comparedWith: collection } : {}),
+    items,
+  };
+}
+
+function classOf(i, kind) {
+  if (i === 0 || kind === "playlistNode") return { class: "conflict", defaultChoice: "keepExisting" };
+  if (i === 1) return { class: "identical" };
+  if (i === 2) return { class: "sameName", existing: { id: "b1b2b3b4-1111-4222-8333-944455566677", name: "Lanterns" }, defaultChoice: "keepBoth" };
+  return { class: "new" };
+}
+
 function preview(id, collection) {
   const m = manifest("playlist");
   const items = m.documents.map((d, i) => ({
     kind: d.kind,
     id: d.id,
     name: d.name,
-    comparison: !collection ? "new" : i === 0 ? "differs" : i === 1 ? "same" : "new",
+    ...(!collection ? { class: "new" } : classOf(i, d.kind)),
   }));
   return { id, manifest: m, mediaBytes: 50_100_000, ...(collection ? { comparedWith: collection } : {}), items };
 }
@@ -86,7 +129,18 @@ export default function packagesRoutes(ctx) {
 
   return function handle(req, res, { path, parts, query }) {
     const m = req.method;
+    if (path === "/server" && m === "GET" && (req.headers.host ?? "").startsWith("localhost")) {
+      return json(res, 200, { ...ctx.fx.get("server"), id: HALL, name: "Hall (stub)", siteId: undefined }), true;
+    }
+    if (path === "/codex/media/have" && m === "POST") {
+      body(req, (b) => json(res, 200, { have: (b.sha256s ?? []).slice(0, 1) }));
+      return true;
+    }
     if (path === "/codex/package-settings" && m === "GET") return json(res, 200, rules), true;
+    if (path === "/codex/import-sources" && m === "GET") {
+      const collection = query.get?.("collection") ?? SOURCE;
+      return json(res, 200, { collection, sources: [{ program: "proPresenter", library: "made-up", name: "Made-up Church", documents: 42, lastImport: "2026-11-22T18:00:00Z" }] }), true;
+    }
     if (path === "/codex/package-settings" && m === "PUT") {
       body(req, (b) => {
         for (const f of ["backup", "import"]) {
@@ -102,7 +156,7 @@ export default function packagesRoutes(ctx) {
         const kind = b.playlist ? "playlist" : "collection";
         seq += 1;
         json(res, 201, {
-          id: `00000000-0000-4000-8000-00000000000${seq % 10}`,
+          id: b.listOnly ? "" : `00000000-0000-4000-8000-00000000000${seq % 10}`,
           fileName: kind === "playlist" ? "Sunday Morning 2026-11-28.vesperplaylist" : "Main Campus 2026-11-28.vespercollection",
           size: 50_400_000,
           manifest: manifest(kind),
@@ -122,22 +176,27 @@ export default function packagesRoutes(ctx) {
     }
     if (parts[0] === "codex" && parts[1] === "package-imports" && parts[2]) {
       if (parts[3] === "apply" && m === "POST") {
-        body(req, (b) =>
+        body(req, (b) => {
+          const n = (c) => (b.decisions ?? []).filter((d) => d.choice === c).length;
+          const pp = parts[2] === PP_UPLOAD;
           json(res, 200, {
             collection: b.collection ?? "8e8d8c8b-1111-4222-8333-944455566677",
             created: !b.collection,
-            added: 6,
-            replaced: b.replace ? 1 : 0,
+            added: b.collection ? (pp ? 1 : 3) : 7,
+            replaced: n("replace"),
             same: b.collection ? 1 : 0,
-            kept: b.collection && !b.replace ? 1 : 0,
+            kept: n("keepExisting"),
+            keptBoth: n("keepBoth"),
             media: 2,
+            ...(pp ? { updated: 2, keptHere: 1, notRestored: 1 } : {}),
             skipped: [],
-          }),
-        );
+          });
+        });
         return true;
       }
       if (m === "GET") {
-        json(res, 200, preview(parts[2], query.get?.("collection") ?? null));
+        const c = query.get?.("collection") ?? null;
+        json(res, 200, parts[2] === PP_UPLOAD ? ppPreview(c) : preview(parts[2], c));
         return true;
       }
       if (m === "DELETE") {

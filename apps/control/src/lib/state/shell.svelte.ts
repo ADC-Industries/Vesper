@@ -47,6 +47,10 @@ class Shell {
   showSlidesImport = $state(false);
   /** The package dialogs (`state/packages`: Back Up Codex, Package Playlist, Codex Export File). */
   showPackages = $state(false);
+  /** File ▸ Send to… (a playlist to another Vesper's Codex). */
+  showSendTo = $state(false);
+  /** Import ▸ ProPresenter Library… (desktop; `state/ppImport`). */
+  showPpImport = $state(false);
   /** The version history dialog (`state/packages`). */
   showVersions = $state(false);
   /** The live output dialog (the old toolbar's "Live" popover). */
@@ -177,6 +181,8 @@ class Shell {
     this.showAbout = false;
     this.showSlidesImport = false;
     this.showPackages = false;
+    this.showSendTo = false;
+    this.showPpImport = false;
     this.showVersions = false;
     this.showLive = false;
     this.exportDialog = null;
@@ -211,6 +217,8 @@ class Shell {
     this.showAbout = false;
     this.showSlidesImport = false;
     this.showPackages = false;
+    this.showSendTo = false;
+    this.showPpImport = false;
     this.showVersions = false;
     this.showLive = false;
     this.exportDialog = null;
@@ -240,6 +248,8 @@ class Shell {
       this.showAbout ||
       this.showSlidesImport ||
       this.showPackages ||
+      this.showSendTo ||
+      this.showPpImport ||
       this.showVersions ||
       this.showLive ||
       this.exportDialog !== null ||

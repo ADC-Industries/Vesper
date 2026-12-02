@@ -18,7 +18,7 @@ id: string,
  */
 manifest: PackageManifest, 
 /**
- * Media bytes in it.
+ * Media bytes in it (not counting omitted files).
  */
 mediaBytes: number, 
 /**

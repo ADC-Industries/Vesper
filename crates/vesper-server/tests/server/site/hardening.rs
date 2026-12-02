@@ -1,7 +1,7 @@
 //! Holes closed in the site's access checks (each test proves one):
 //!
-//! - a burst of PIN unlocks sent at once tries no more PINs than [`PIN_TRIES`] before the
-//!   lockout;
+//! - a burst of unlocks sent at once tries no more admin passwords than [`PASSWORD_TRIES`]
+//!   before the lockout;
 //! - a client can't mint itself a token for Vesper's own audience (`app:vesper`), which would
 //!   be taken as a paired client's key and outlive the revocation of its real one;
 //! - odd spellings of a path don't get past the token check;
@@ -18,32 +18,29 @@
 //! - a Site Manager whose API port is taken runs without its API, and its status says why
 //!   (until a start with the API).
 //! - a server started from a damaged `site.json` says so in its status (`settingsDamaged`)
-//!   until an admin sets the access again.
+//!   until an admin sets the access again, and fails closed: set up (the rolling code gives
+//!   operator), access `users`, PCs only view.
 
 use super::*;
-use vesper_server::site::PIN_TRIES;
+use vesper_server::site::PASSWORD_TRIES;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_burst_of_pin_unlocks_tries_no_more_than_the_allowed_pins() {
-    let fx = fixture("site-pin-burst");
+async fn a_burst_of_unlocks_tries_no_more_than_the_allowed_passwords() {
+    let fx = fixture("site-password-burst");
     let server = start_with(
         &fx,
         false,
         SiteConfig {
-            pin_lockout: Duration::from_secs(600),
+            password_lockout: Duration::from_secs(600),
             ..SiteConfig::loopback()
         },
     )
     .await;
     let addr = server.addr;
     let a = pair(&server, "Booth").await;
-    ok(
-        &set_access(addr, Some(&a), "pin", Some("97531")).await,
-        200,
-        "pin",
-    );
+    operator_pcs(addr, Some(&a)).await;
 
-    // 40 wrong PINs at once, as a guesser would send them.
+    // 40 wrong passwords at once, as a guesser would send them.
     let tries: Vec<_> = (0..40)
         .map(|i| {
             let a = a.clone();
@@ -53,7 +50,7 @@ async fn a_burst_of_pin_unlocks_tries_no_more_than_the_allowed_pins() {
                     "POST",
                     "/api/v1/site/unlock",
                     Some(&a),
-                    Some(json!({"pin": format!("{:04}", 1000 + i)})),
+                    Some(json!({"password": format!("guess number {i}")})),
                 )
                 .await
                 .status
@@ -69,17 +66,17 @@ async fn a_burst_of_pin_unlocks_tries_no_more_than_the_allowed_pins() {
         }
     }
     assert!(
-        checked <= PIN_TRIES as usize,
-        "{checked} PINs were checked before the lockout (at most {PIN_TRIES})"
+        checked <= PASSWORD_TRIES as usize,
+        "{checked} passwords were checked before the lockout (at most {PASSWORD_TRIES})"
     );
-    // Locked out: even the right PIN waits.
+    // Locked out: even the right password waits.
     assert_eq!(
         call(
             addr,
             "POST",
             "/api/v1/site/unlock",
             Some(&a),
-            Some(json!({"pin": "97531"}))
+            Some(json!({"password": ADMIN_PW}))
         )
         .await
         .status,
@@ -206,7 +203,7 @@ async fn a_web_page_from_elsewhere_is_not_the_server_machine() {
     let addr = server.addr;
     let code = |origin: Option<&'static str>| async move {
         let h: Vec<(&str, &str)> = origin.map(|o| vec![("Origin", o)]).unwrap_or_default();
-        http(addr, "GET", "/api/v1/pairing/code", &h, None).await
+        http(addr, "GET", "/api/v1/site/pairing-code", &h, None).await
     };
     // The server's own programs: no browser (no Origin), the desktop app's pages, a page
     // the server machine serves itself.
@@ -242,7 +239,6 @@ async fn a_web_page_from_elsewhere_is_not_the_server_machine() {
             .await
             .json();
         assert_eq!(info["auth"], "unpaired", "{origin}");
-        assert!(info.get("pairingCode").is_none(), "{origin}: {info}");
     }
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let mut req = format!("ws://{addr}/api/v1/ws")
@@ -341,8 +337,8 @@ async fn a_user_named_with_spaces_around_is_that_user() {
     let fx = fixture("site-user-spaces");
     let server = start_site(&fx, false).await;
     let addr = server.addr;
-    let a = pair(&server, "Booth").await;
-    let a = Some(a.as_str());
+    let key = pair(&server, "Booth").await;
+    let a = Some(key.as_str());
     ok(
         &call(
             addr,
@@ -355,8 +351,8 @@ async fn a_user_named_with_spaces_around_is_that_user() {
         200,
         "add an admin",
     );
-    ok(&set_access(addr, a, "users", None).await, 200, "users");
-    ok(
+    ok(&set_access(addr, a, "users").await, 200, "users");
+    let s = ok(
         &call(
             addr,
             "POST",
@@ -368,6 +364,8 @@ async fn a_user_named_with_spaces_around_is_that_user() {
         200,
         "sign in",
     );
+    let signed = format!("{key}#{}", s["session"].as_str().unwrap());
+    let a = Some(signed.as_str());
 
     // The site's last admin user, spelled with a space after: still the last admin.
     let r = call(
@@ -738,20 +736,22 @@ async fn a_damaged_site_file_shows_in_the_status_until_the_access_is_set_again()
     assert_eq!(st["settingsDamaged"], true, "{st}");
     assert_eq!(st["you"]["access"], "users", "{st}");
     assert_eq!(st["you"]["role"], "viewer", "{st}");
+    // Fails closed: set up, so the rolling code gave an operator PC, never an admin one.
+    assert_eq!(st["setup"]["setUp"], true, "{st}");
+    assert_eq!(st["you"]["pc"]["role"], "operator", "{st}");
+    let code = get_json_auth(addr, "/api/v1/site/pairing-code", None).await;
+    assert_eq!(code["role"], "operator", "{code}");
     let st = get_json_auth(addr, "/api/v1/site", None).await;
     assert_eq!(st["settingsDamaged"], true, "{st}");
     // The paired client can't clear it; the server machine sets the access again (the same
     // `users`), and it goes, for everyone and after a restart.
-    assert_eq!(
-        set_access(addr, Some(&key), "users", None).await.status,
-        403
-    );
+    assert_eq!(set_access(addr, Some(&key), "users").await.status, 403);
     assert_eq!(
         get_json_auth(addr, "/api/v1/site", None).await["settingsDamaged"],
         true
     );
     ok(
-        &set_access(addr, None, "users", None).await,
+        &set_access(addr, None, "users").await,
         200,
         "access set again",
     );

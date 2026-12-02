@@ -24,6 +24,11 @@ struct Args {
     /// task passes `%ProgramData%\Vesper Launcher\logs\launcher.log`: a task has no console.
     #[arg(long, value_name = "FILE")]
     log_file: Option<PathBuf>,
+    /// The folder the Launcher's window is served from (`launcher.html` and its `assets/`;
+    /// default: where the package installs it). For development: `apps/control/dist` after
+    /// `npm run build` there. `VESPER_LAUNCHER_UI_DIR` does the same.
+    #[arg(long, value_name = "DIR")]
+    ui_dir: Option<PathBuf>,
 }
 
 /// The log file, opened for appending (its folder made; started again past 10 MB).
@@ -62,12 +67,55 @@ enum Command {
         #[arg(long, value_name = "ADDRESS", default_value = vesper_launcher::config::DEFAULT_LISTEN)]
         api: String,
     },
+    /// The site of a headless server (the Vesper server on this machine).
+    Site {
+        #[command(subcommand)]
+        command: SiteCommand,
+    },
+    /// The site's admin password, on the server machine.
+    AdminPassword {
+        #[command(subcommand)]
+        command: AdminPasswordCommand,
+    },
     /// The self-update helper (started by the Launcher itself).
     #[command(hide = true)]
     SelfUpdate {
         /// Its request file.
         #[arg(long, value_name = "FILE")]
         request: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum SiteCommand {
+    /// Makes this server's new site: names it, then prints the pairing code for the first PC
+    /// and the role it gives. Asks for the name on a terminal; give --name in a script. Run
+    /// again for the current code.
+    Create {
+        /// The site's name (people see it: the church's name, say).
+        #[arg(long)]
+        name: Option<String>,
+        /// The Vesper server on this machine.
+        #[arg(long, value_name = "URL", default_value = vesper_launcher::cli::LOCAL_SERVER)]
+        server: String,
+        /// The name or address other PCs reach this server by (default: this machine's name).
+        #[arg(long, value_name = "HOST")]
+        host: Option<String>,
+        /// Print only the result, as JSON (`{site, code}`).
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AdminPasswordCommand {
+    /// Sets a new admin password on the Vesper server on this machine (only the server machine
+    /// may reset it). Asked twice without echo on a terminal; else read as one line from
+    /// standard input.
+    Reset {
+        /// The Vesper server on this machine.
+        #[arg(long, value_name = "URL", default_value = vesper_launcher::cli::LOCAL_SERVER)]
+        server: String,
     },
 }
 
@@ -125,6 +173,49 @@ async fn run(args: Args) -> anyhow::Result<()> {
             })
             .await?;
         }
+        Some(Command::Site {
+            command:
+                SiteCommand::Create {
+                    name,
+                    server,
+                    host,
+                    json,
+                },
+        }) => {
+            let a = vesper_launcher::cli::SiteArgs {
+                server,
+                name,
+                host,
+                json,
+            };
+            return tokio::task::spawn_blocking(move || {
+                use std::io::IsTerminal;
+                let interactive = std::io::stdin().is_terminal();
+                vesper_launcher::cli::create_site(
+                    &a,
+                    &mut std::io::stdin().lock(),
+                    interactive,
+                    &mut std::io::stdout(),
+                )
+                .map(|_| ())
+            })
+            .await?;
+        }
+        Some(Command::AdminPassword {
+            command: AdminPasswordCommand::Reset { server },
+        }) => {
+            return tokio::task::spawn_blocking(move || {
+                use std::io::IsTerminal;
+                let interactive = std::io::stdin().is_terminal();
+                vesper_launcher::cli::admin_password_reset(
+                    &server,
+                    &mut std::io::stdin().lock(),
+                    interactive,
+                    &mut std::io::stderr(),
+                )
+            })
+            .await?;
+        }
         Some(Command::SelfUpdate { request }) => {
             let o = tokio::task::spawn_blocking(move || {
                 vesper_launcher::selfupdate::run_helper(&request)
@@ -143,7 +234,13 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let path = args
         .config
         .unwrap_or_else(vesper_launcher::config::default_config_file);
-    let cfg = Config::load(&path)?;
+    let mut cfg = Config::load(&path)?;
+    if let Some(dir) = args
+        .ui_dir
+        .or_else(|| std::env::var_os("VESPER_LAUNCHER_UI_DIR").map(PathBuf::from))
+    {
+        cfg.ui_dir = Some(dir);
+    }
     let launcher = Launcher::open(cfg)?;
     if let (Some(pkg), Some(sig)) = (args.verify, args.signature) {
         let d = vesper_launcher::sign::Hasher::file(&pkg)?;

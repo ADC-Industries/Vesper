@@ -394,6 +394,61 @@ async fn serves_the_control_ui_with_spa_fallback() {
     server.shutdown().await.unwrap();
 }
 
+/// The web admin panel is a second page of the same build: `/admin` and its client routes get
+/// `admin.html`, its assets are the build's, and every other path stays Oriel's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serves_the_admin_page_under_admin() {
+    let fx = fixture("ui-admin");
+    let ui = fx.dir.join("ui");
+    std::fs::create_dir_all(ui.join("assets")).unwrap();
+    std::fs::write(ui.join("index.html"), "<!doctype html><title>Oriel</title>").unwrap();
+    std::fs::write(ui.join("admin.html"), "<!doctype html><title>Admin</title>").unwrap();
+    std::fs::write(ui.join("assets/admin.js"), "console.log(2)").unwrap();
+    let server = start(ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        trust_localhost: false,
+        mdns: false,
+        ui_dir: Some(ui.clone()),
+        site: vesper_server::site::SiteConfig::off(),
+        ..ServerConfig::new(&fx.dir)
+    })
+    .await
+    .unwrap();
+    let addr = server.addr;
+    let title = |r: &Resp| {
+        let body = String::from_utf8_lossy(&r.body).into_owned();
+        body.split("<title>")
+            .nth(1)
+            .and_then(|t| t.split("</title>").next())
+            .unwrap_or("")
+            .to_owned()
+    };
+    for path in [
+        "/admin",
+        "/admin/",
+        "/admin/pcs",
+        "/admin/server-machine/logs",
+    ] {
+        let r = http(addr, "GET", path, &[], None).await;
+        assert_eq!(r.status, 200, "{path}");
+        assert_eq!(title(&r), "Admin", "{path} is the admin page");
+    }
+    for path in ["/", "/administrator", "/show/admin", "/admin.htm"] {
+        let r = http(addr, "GET", path, &[], None).await;
+        assert_eq!(r.status, 200, "{path}");
+        assert_eq!(title(&r), "Oriel", "{path} stays Oriel");
+    }
+    let r = http(addr, "GET", "/admin.html", &[], None).await;
+    assert_eq!(title(&r), "Admin");
+    let r = http(addr, "GET", "/assets/admin.js", &[], None).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, b"console.log(2)");
+    // The API never falls back to a page, under /admin's name neither.
+    let r = http(addr, "GET", "/api/v1/admin", &[], None).await;
+    assert_eq!(r.status, 401);
+    server.shutdown().await.unwrap();
+}
+
 /// The live look after a start, as a fresh client sees it.
 async fn look_after_restart(fx: &Fixture) -> (RunningServer, Client) {
     let server = start_server(fx, true, false).await;

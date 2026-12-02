@@ -6375,6 +6375,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "vesper-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "vesper-codex"
 version = "0.1.0"
 dependencies = [
@@ -6398,6 +6409,7 @@ dependencies = [
  "tracing",
  "uuid",
  "vesper-core",
+ "vesper-package",
  "vesper-site",
  "windows-sys 0.61.2",
  "zip",
@@ -6427,7 +6439,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-launcher"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6445,6 +6457,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "vesper-client",
  "vesper-releases",
 ]
 
@@ -6483,6 +6496,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vesper-package"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "model",
+ "protocol",
+ "serde_json",
+ "sha2 0.11.1",
+ "uuid",
+ "zip",
+]
+
+[[package]]
 name = "vesper-releases"
 version = "0.1.0"
 dependencies = [
@@ -6516,7 +6542,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-server"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "audio",

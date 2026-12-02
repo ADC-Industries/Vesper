@@ -11,7 +11,6 @@ import type {
   ImportRequest,
   MembershipState,
   RestoreState,
-  SiteAccess,
   SiteDevice,
   SiteEvent,
   SiteMembership,
@@ -19,7 +18,7 @@ import type {
 } from "$protocol";
 import type { Status } from "../../ui/types";
 
-export type SiteTab = "devices" | "join" | "displays" | "codex" | "backups" | "updates" | "security" | "signage";
+export type SiteTab = "devices" | "pcs" | "codes" | "join" | "displays" | "codex" | "backups" | "updates" | "security" | "signage";
 
 export const HEALTH: Record<DeviceHealth, { label: string; status: Status }> = {
   online: { label: "Online", status: "ok" },
@@ -100,12 +99,6 @@ export const JOIN_MODES = [
   { value: "code_and_approval" as const, name: "Site code, then approval", desc: "A device types the site code, then waits for approval here." },
   { value: "approval" as const, name: "Approval only", desc: "Devices ask to join; you compare the code both screens show and approve." },
 ];
-
-export const ACCESS: Record<SiteAccess, { name: string; desc: string }> = {
-  open: { name: "Open", desc: "Every paired computer may approve devices, remove them and change the site's settings." },
-  pin: { name: "Admin PIN", desc: "Admin actions need the site's PIN; Oriel locks again after 30 minutes without one." },
-  users: { name: "Users", desc: "Admin actions need a site user with the admin role." },
-};
 
 /** "482913" → "482 913". */
 export function spacedCode(code: string | undefined | null): string {
@@ -292,7 +285,7 @@ export function damagedWarning(s: Pick<SiteStatus, "settingsDamaged" | "you"> | 
   if (!s?.settingsDamaged) return null;
   const fix =
     s.you.role === "admin"
-      ? "Set the access again in Security to fix it (keeping Users is enough)."
+      ? "Set the access again in Security to fix it (keeping Full users is enough)."
       : "Set the access again in Security, on the server machine or signed in as a site admin, to fix it.";
   return `The site settings were damaged, so this server started locked down: paired computers can only view. ${fix}`;
 }

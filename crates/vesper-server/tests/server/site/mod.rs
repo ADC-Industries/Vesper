@@ -7,10 +7,11 @@
 //!   and the audit with who and where;
 //! - `code_and_approval` (a right code still waits for approval), wrong codes counting down
 //!   to the burn, a code taken back, the settings' `If-Match`;
-//! - the access levels: `open` (every paired client is the site's admin), `pin` (unlock with
-//!   the admin PIN; idle re-lock, lock on demand, lockout after wrong PINs), `users` (users,
-//!   roles, sign-in per paired client, engine tokens per scope and role), switching between
-//!   them and their audit (the existing pairing is used to get the clients);
+//! - the access setups: `open` (every paired PC is the site's admin), `operatorPcs` (a PC's
+//!   role; a session unlocked with the admin password; idle re-lock, lock on demand, lockout
+//!   after wrong passwords), `users` (users, roles, sign-in per session, the user's own role, not the PC's
+//!   role, engine tokens per scope and role), switching between them and their audit (the
+//!   existing pairing is used to get the clients);
 //! - turning the module off and on, and a restart keeping the site.
 //!
 //! The code's 10-minute expiry is checked by an ignored test (`--ignored`): it waits it out.
@@ -20,8 +21,10 @@
 //! relays: [`relays`]. Mosaic's display boxes and channels against fake Vesper Mosaic Display boxes:
 //! [`mosaic`]. How the server has the machine's IDN Node (`SiteStatus.idnNode`): [`idn_node`].
 //! IDN's network checks (`GET /api/v1/diagnostics/idn`) and who may run them: [`idn_doctor`].
-//! The site's name and who may set it: [`naming`].
+//! The site's name and who may set it: [`naming`]. PCs, codes with a role, the set-up flag,
+//! the admin password and the server machine's Launcher: [`access`].
 
+mod access;
 mod codex_member;
 mod hardening;
 mod idn_doctor;
@@ -82,12 +85,92 @@ async fn pair(server: &RunningServer, name: &str) -> String {
 }
 
 /// `PUT /api/v1/site/settings` with the current join mode.
-async fn set_access(addr: SocketAddr, auth: Option<&str>, access: &str, pin: Option<&str>) -> Resp {
-    let mut body = json!({"enabled": true, "joinMode": "code_or_approval", "access": access});
-    if let Some(p) = pin {
-        body["pin"] = json!(p);
-    }
+pub(crate) async fn set_access(addr: SocketAddr, auth: Option<&str>, access: &str) -> Resp {
+    let body = json!({"enabled": true, "joinMode": "code_or_approval", "access": access});
     call(addr, "PUT", "/api/v1/site/settings", auth, Some(body)).await
+}
+
+/// The admin password the tests set.
+pub(crate) const ADMIN_PW: &str = "correct horse";
+
+/// Access `operatorPcs` with the admin password [`ADMIN_PW`], made by `auth` (an admin: the
+/// server machine, or any PC while the site is open), every PC paired so far an operator: no
+/// PC is an admin until a session unlocks.
+pub(crate) async fn operator_pcs(addr: SocketAddr, auth: Option<&str>) {
+    let st = get_json_auth(addr, "/api/v1/site", auth).await;
+    let set_up = st["setup"]["setUp"] == true;
+    if !set_up {
+        ok(
+            &call(
+                addr,
+                "POST",
+                "/api/v1/site/setup/take-over",
+                auth,
+                Some(json!({})),
+            )
+            .await,
+            200,
+            "take the setup over",
+        );
+    }
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/site/admin-password",
+            auth,
+            Some(json!({"password": ADMIN_PW})),
+        )
+        .await,
+        204,
+        "the admin password",
+    );
+    let pcs = get_json_auth(addr, "/api/v1/site/pcs", auth).await;
+    for pc in pcs.as_array().unwrap() {
+        let path = format!("/api/v1/site/pcs/{}", pc["id"].as_str().unwrap());
+        ok(
+            &call(addr, "PUT", &path, auth, Some(json!({"role": "operator"}))).await,
+            200,
+            "an operator PC",
+        );
+    }
+    if set_up {
+        ok(
+            &set_access(addr, auth, "operatorPcs").await,
+            200,
+            "operatorPcs",
+        );
+    } else {
+        ok(
+            &call(
+                addr,
+                "POST",
+                "/api/v1/site/setup",
+                auth,
+                Some(json!({"access": "operatorPcs"})),
+            )
+            .await,
+            200,
+            "set up as operatorPcs",
+        );
+    }
+}
+
+/// Unlocks a session of the PC of key `key` with [`ADMIN_PW`]: `key#session` for [`call`].
+pub(crate) async fn unlocked(addr: SocketAddr, key: &str) -> String {
+    let s = ok(
+        &call(
+            addr,
+            "POST",
+            "/api/v1/site/unlock",
+            Some(key),
+            Some(json!({"password": ADMIN_PW})),
+        )
+        .await,
+        200,
+        "unlock",
+    );
+    format!("{key}#{}", s["session"].as_str().unwrap())
 }
 
 /// A machine asking to join the site at `ds_port`.
@@ -122,6 +205,7 @@ async fn until(m: &Arc<Enrollment>, what: &str, pred: fn(&TrustState) -> bool) -
     .unwrap()
 }
 
+/// A request with `auth`: a key, or `key#session` (a session's token in its header too).
 pub(crate) async fn call(
     addr: SocketAddr,
     method: &str,
@@ -129,11 +213,19 @@ pub(crate) async fn call(
     auth: Option<&str>,
     body: Option<Value>,
 ) -> Resp {
-    let bearer = auth.map(|t| format!("Bearer {t}"));
-    let headers: Vec<(&str, &str)> = bearer
+    let (key, session) = match auth.map(|a| a.split_once('#')) {
+        Some(Some((k, s))) => (Some(k), Some(s)),
+        Some(None) => (auth, None),
+        None => (None, None),
+    };
+    let bearer = key.map(|t| format!("Bearer {t}"));
+    let mut headers: Vec<(&str, &str)> = bearer
         .as_deref()
         .map(|b| vec![("Authorization", b)])
         .unwrap_or_default();
+    if let Some(s) = session {
+        headers.push(("X-Vesper-Session", s));
+    }
     http(addr, method, path, &headers, body).await
 }
 
@@ -704,15 +796,33 @@ async fn users_roles_sessions_and_tokens() {
         "the site API needs pairing like the rest"
     );
 
-    // Access "open" (the default): a paired client acts as admin and adds the users.
+    // Access "open" (the default): a paired PC acts as admin and adds the users. Paired while
+    // the site isn't set up, with the rolling code, it is an admin PC.
     let s = ok(
         &call(addr, "GET", "/api/v1/site/session", a, None).await,
         200,
         "session",
     );
     assert_eq!(
-        s,
-        json!({"access": "open", "user": "admin", "role": "admin", "signedIn": false, "unlocked": false})
+        (
+            &s["access"],
+            &s["user"],
+            &s["role"],
+            &s["signedIn"],
+            &s["unlocked"]
+        ),
+        (
+            &json!("open"),
+            &json!("admin"),
+            &json!("admin"),
+            &json!(false),
+            &json!(false)
+        ),
+        "{s}"
+    );
+    assert_eq!(
+        (&s["pc"]["name"], &s["pc"]["role"]),
+        (&json!("Booth"), &json!("admin"))
     );
     for (name, role) in [("alice", "operator"), ("vic", "viewer")] {
         let r = call(
@@ -743,7 +853,6 @@ async fn users_roles_sessions_and_tokens() {
         .await;
         assert_eq!(r.status, 400, "{why}: {}", String::from_utf8_lossy(&r.body));
         let msg = r.json()["error"]["message"].as_str().unwrap().to_string();
-        eprintln!("{why}: {msg}");
         assert!(!msg.is_empty() && !msg.contains("Error {"), "{why}: {msg}");
     }
     let r = call(
@@ -755,8 +864,7 @@ async fn users_roles_sessions_and_tokens() {
     )
     .await;
     assert_eq!(r.status, 400, "a 7-character site password");
-    eprintln!("site password: {}", r.json()["error"]["message"]);
-    let r = set_access(addr, a, "users", None).await;
+    let r = set_access(addr, a, "users").await;
     assert_eq!(r.status, 409, "access \"users\" needs an admin user");
     assert_eq!(
         get_json_auth(addr, "/api/v1/site/settings", a).await["access"],
@@ -787,34 +895,26 @@ async fn users_roles_sessions_and_tokens() {
         409,
         "signing in is for access \"users\""
     );
-    let s = ok(&set_access(addr, a, "users", None).await, 200, "users");
+    // The tablet becomes an operator PC.
+    let b_pc = get_json_auth(addr, "/api/v1/site/session", b).await["pc"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ok(
+        &call(
+            addr,
+            "PUT",
+            &format!("/api/v1/site/pcs/{b_pc}"),
+            a,
+            Some(json!({"role": "operator"})),
+        )
+        .await,
+        200,
+        "an operator PC",
+    );
+    let s = ok(&set_access(addr, a, "users").await, 200, "users");
     assert_eq!(s["access"], "users");
-    assert_eq!(s["pinSet"], false);
-    assert_eq!(
-        call(
-            addr,
-            "PUT",
-            "/api/v1/site/users/admin",
-            a,
-            Some(json!({"password": "whatever-1"}))
-        )
-        .await
-        .status,
-        400
-    );
-    assert_eq!(
-        call(
-            addr,
-            "PUT",
-            "/api/v1/site/users/nopw",
-            a,
-            Some(json!({"role": "viewer"}))
-        )
-        .await
-        .status,
-        400,
-        "a new user needs a password"
-    );
+    assert_eq!(s["adminPasswordSet"], false);
     let users = ok(
         &call(addr, "GET", "/api/v1/site/users", a, None).await,
         200,
@@ -822,34 +922,35 @@ async fn users_roles_sessions_and_tokens() {
     );
     assert_eq!(users.as_array().unwrap().len(), 3, "{users}");
 
-    // Access "users": without signing in, a client may only read.
-    let s = ok(
-        &call(addr, "GET", "/api/v1/site/session", b, None).await,
-        200,
-        "session",
-    );
-    assert_eq!(
-        s,
-        json!({"access": "users", "signedIn": false, "unlocked": false})
-    );
-    assert_eq!(set_access(addr, b, "open", None).await.status, 403);
-    let r = call(addr, "POST", "/api/v1/site/join-code", b, None).await;
-    assert_eq!(r.status, 403);
+    // Access "users": with nobody signed in, a PC only views, whatever its role.
+    for pc in [a, b] {
+        let s = ok(
+            &call(addr, "GET", "/api/v1/site/session", pc, None).await,
+            200,
+            "session",
+        );
+        assert_eq!(
+            (&s["access"], &s["role"], &s["signedIn"]),
+            (&json!("users"), &json!("viewer"), &json!(false)),
+            "{s}"
+        );
+    }
+    assert_eq!(set_access(addr, b, "open").await.status, 403);
+    let r = call(addr, "POST", "/api/v1/site/join-code", a, None).await;
+    assert_eq!(r.status, 403, "an admin PC with nobody signed in");
     assert_eq!(r.json()["error"]["code"], "forbidden");
     ok(
         &call(addr, "GET", "/api/v1/site/devices", b, None).await,
         200,
         "read",
     );
-    assert_eq!(
-        call(addr, "GET", "/api/v1/site/audit", b, None)
-            .await
-            .status,
-        403,
-        "the audit needs a site role"
+    ok(
+        &call(addr, "GET", "/api/v1/site/audit", b, None).await,
+        200,
+        "a viewer reads the audit",
     );
 
-    // Sign in (wrong password first).
+    // Sign in (wrong password first): the session's token comes back once.
     let r = call(
         addr,
         "POST",
@@ -871,16 +972,36 @@ async fn users_roles_sessions_and_tokens() {
         200,
         "sign in",
     );
+    // A viewer on an operator PC stays a viewer: in `users` the PC's role doesn't apply.
     assert_eq!(
-        s,
-        json!({"access": "users", "user": "vic", "role": "viewer", "signedIn": true, "unlocked": false})
+        (&s["user"], &s["role"], &s["userRole"], &s["signedIn"]),
+        (
+            &json!("vic"),
+            &json!("viewer"),
+            &json!("viewer"),
+            &json!(true)
+        ),
+        "{s}"
     );
+    let bv = format!("{}#{}", b.unwrap(), s["session"].as_str().unwrap());
+    let bv = Some(bv.as_str());
     assert_eq!(
-        get_json_auth(addr, "/api/v1/site", b).await["you"]["user"],
+        get_json_auth(addr, "/api/v1/site", bv).await["you"]["user"],
         "vic"
     );
+    assert_eq!(
+        get_json_auth(addr, "/api/v1/site/session", b).await["signedIn"],
+        false,
+        "a sign-in is its session's: another window of the PC isn't signed in"
+    );
+    assert!(
+        get_json_auth(addr, "/api/v1/site/session", bv)
+            .await
+            .get("session")
+            .is_none()
+    );
 
-    // A viewer: read tokens only.
+    // Tokens: only what the user's own role allows.
     let token = |scope: &str, ttl: Option<u64>| {
         let mut body = json!({"engine": "desk", "scope": scope});
         if let Some(t) = ttl {
@@ -893,7 +1014,7 @@ async fn users_roles_sessions_and_tokens() {
             addr,
             "POST",
             "/api/v1/site/tokens",
-            b,
+            bv,
             Some(token("read", None)),
         )
         .await,
@@ -903,46 +1024,49 @@ async fn users_roles_sessions_and_tokens() {
     assert!(t["token"].as_str().unwrap().starts_with("idn1."));
     assert_eq!(t["user"], "vic");
     assert_eq!(t["scope"], "read");
-    assert_eq!(t["machine"], "*");
-    for scope in ["control", "bus:main", "iem:2"] {
-        let r = call(
+    assert_eq!(
+        call(
             addr,
             "POST",
             "/api/v1/site/tokens",
-            b,
-            Some(token(scope, None)),
+            bv,
+            Some(token("control", None)),
         )
-        .await;
-        assert_eq!(r.status, 403, "viewer {scope}");
-    }
+        .await
+        .status,
+        403,
+        "a viewer may not take a control token, whatever the PC's role"
+    );
     assert_eq!(
-        call(addr, "POST", "/api/v1/site/join-code", b, None)
+        call(addr, "POST", "/api/v1/site/join-code", bv, None)
             .await
             .status,
         403,
-        "a viewer may not issue join codes"
+        "an operator may not issue join codes"
     );
 
-    // An operator: control, a bus, an IEM mix; not join codes (the admins'), not past 12 h.
-    ok(
+    // An operator (another window of the tablet): control, a bus, an IEM mix; not past 12 h.
+    let s = ok(
         &call(
             addr,
             "POST",
             "/api/v1/site/session",
-            a,
+            b,
             Some(json!({"user": "alice", "password": "alice-password"})),
         )
         .await,
         200,
         "alice signs in",
     );
+    let ba = format!("{}#{}", b.unwrap(), s["session"].as_str().unwrap());
+    let ba = Some(ba.as_str());
     for scope in ["read", "control", "bus:main", "iem:3"] {
         let t = ok(
             &call(
                 addr,
                 "POST",
                 "/api/v1/site/tokens",
-                a,
+                ba,
                 Some(token(scope, Some(3600))),
             )
             .await,
@@ -950,14 +1074,14 @@ async fn users_roles_sessions_and_tokens() {
             scope,
         );
         assert_eq!(t["scope"], scope);
-        assert!(t["expiresAt"].as_str().unwrap() > t["issuedAt"].as_str().unwrap());
+        assert_eq!(t["user"], "alice");
     }
     for (body, status) in [
         (token("control", Some(13 * 3600)), 400),
         (json!({"engine": "vesper", "scope": "read"}), 400),
         (token("everything", None), 400),
     ] {
-        let r = call(addr, "POST", "/api/v1/site/tokens", a, Some(body.clone())).await;
+        let r = call(addr, "POST", "/api/v1/site/tokens", ba, Some(body.clone())).await;
         assert_eq!(
             r.status,
             status,
@@ -965,23 +1089,21 @@ async fn users_roles_sessions_and_tokens() {
             String::from_utf8_lossy(&r.body)
         );
     }
-    let r = call(addr, "POST", "/api/v1/site/join-code", a, None).await;
-    assert_eq!(r.status, 403, "IDN: join codes are the admins'");
     assert_eq!(
-        call(addr, "DELETE", "/api/v1/site/tokens/vic", a, None)
+        call(addr, "DELETE", "/api/v1/site/tokens/vic", ba, None)
             .await
             .status,
         403,
         "only admins withdraw another user's tokens"
     );
     ok(
-        &call(addr, "DELETE", "/api/v1/site/tokens/vic", b, None).await,
+        &call(addr, "DELETE", "/api/v1/site/tokens/vic", bv, None).await,
         204,
         "vic withdraws their own",
     );
 
-    // An admin changes a role with If-Match, removes a user (their sign-in goes with them).
-    ok(
+    // An admin (root on the booth) changes a role with If-Match, removes a user.
+    let s = ok(
         &call(
             addr,
             "POST",
@@ -993,6 +1115,9 @@ async fn users_roles_sessions_and_tokens() {
         200,
         "root signs in",
     );
+    let ar_session = s["session"].as_str().unwrap().to_string();
+    let ar = format!("{}#{ar_session}", a.unwrap());
+    let ar = Some(ar.as_str());
     let vic = users
         .as_array()
         .unwrap()
@@ -1001,39 +1126,50 @@ async fn users_roles_sessions_and_tokens() {
         .unwrap()
         .clone();
     let bearer = format!("Bearer {}", a.unwrap());
+    let headers = |m: &'static str| {
+        [
+            ("Authorization", bearer.clone()),
+            ("X-Vesper-Session", ar_session.clone()),
+            ("If-Match", m.to_string()),
+        ]
+    };
+    let h = headers("\"stale\"");
+    let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let r = http(
         addr,
         "PUT",
         "/api/v1/site/users/vic",
-        &[("Authorization", &bearer), ("If-Match", "\"stale\"")],
+        &h,
         Some(json!({"role": "operator"})),
     )
     .await;
     assert_eq!(r.status, 409);
     assert_eq!(r.json()["current"]["role"], "viewer");
     let rev = format!("\"{}\"", vic["revision"].as_str().unwrap());
+    let mut h = h.clone();
+    h[2] = ("If-Match", rev.as_str());
     let r = http(
         addr,
         "PUT",
         "/api/v1/site/users/vic",
-        &[("Authorization", &bearer), ("If-Match", &rev)],
+        &h,
         Some(json!({"role": "operator"})),
     )
     .await;
     assert_eq!(ok(&r, 200, "promote")["role"], "operator");
     assert_eq!(
-        get_json_auth(addr, "/api/v1/site/session", b).await["role"],
+        get_json_auth(addr, "/api/v1/site/session", bv).await["userRole"],
         "operator",
         "the role is read at each request"
     );
-    // A new password (the old one leaked) ends the user's sign-ins on other clients; the
-    // admin's own new password keeps the admin's own sign-in.
+    // A new password (the old one leaked) ends the user's other sign-ins; the admin's own new
+    // password keeps the admin's own session.
     ok(
         &call(
             addr,
             "PUT",
             "/api/v1/site/users/vic",
-            a,
+            ar,
             Some(json!({"password": "vic-password-2"})),
         )
         .await,
@@ -1041,16 +1177,21 @@ async fn users_roles_sessions_and_tokens() {
         "vic's new password",
     );
     assert_eq!(
-        get_json_auth(addr, "/api/v1/site/session", b).await,
-        json!({"access": "users", "signedIn": false, "unlocked": false}),
+        get_json_auth(addr, "/api/v1/site/session", bv).await["signedIn"],
+        false,
         "signed out by the new password"
+    );
+    assert_eq!(
+        get_json_auth(addr, "/api/v1/site/session", ba).await["user"],
+        "alice",
+        "another user's session stays"
     );
     ok(
         &call(
             addr,
             "PUT",
             "/api/v1/site/users/root",
-            a,
+            ar,
             Some(json!({"password": "root-password"})),
         )
         .await,
@@ -1058,18 +1199,19 @@ async fn users_roles_sessions_and_tokens() {
         "root's own new password",
     );
     assert_eq!(
-        get_json_auth(addr, "/api/v1/site/session", a).await["user"],
+        get_json_auth(addr, "/api/v1/site/session", ar).await["user"],
         "root",
         "still signed in"
     );
     ok(
-        &call(addr, "DELETE", "/api/v1/site/users/vic", a, None).await,
+        &call(addr, "DELETE", "/api/v1/site/users/alice", ar, None).await,
         204,
-        "remove vic",
+        "remove alice",
     );
     assert_eq!(
-        get_json_auth(addr, "/api/v1/site/session", b).await,
-        json!({"access": "users", "signedIn": false, "unlocked": false})
+        get_json_auth(addr, "/api/v1/site/session", ba).await["signedIn"],
+        false,
+        "removed: signed out"
     );
     // The last admin user stays one while the access is "users".
     assert_eq!(
@@ -1077,7 +1219,7 @@ async fn users_roles_sessions_and_tokens() {
             addr,
             "PUT",
             "/api/v1/site/users/root",
-            a,
+            ar,
             Some(json!({"role": "operator"}))
         )
         .await
@@ -1086,57 +1228,68 @@ async fn users_roles_sessions_and_tokens() {
         "demote the last admin"
     );
     assert_eq!(
-        call(addr, "DELETE", "/api/v1/site/users/root", a, None)
+        call(addr, "DELETE", "/api/v1/site/users/root", ar, None)
             .await
             .status,
         409,
         "remove the last admin"
     );
     assert_eq!(
-        call(addr, "DELETE", "/api/v1/site/users/vic", a, None)
+        call(addr, "DELETE", "/api/v1/site/users/alice", ar, None)
             .await
             .status,
         404
     );
     ok(
-        &call(addr, "DELETE", "/api/v1/site/session", a, None).await,
+        &call(addr, "DELETE", "/api/v1/site/session", ar, None).await,
         204,
         "sign out",
     );
+    let s = get_json_auth(addr, "/api/v1/site/session", ar).await;
     assert_eq!(
-        get_json_auth(addr, "/api/v1/site/session", a).await,
-        json!({"access": "users", "signedIn": false, "unlocked": false}),
-        "signing out doesn't make a client admin again"
+        (&s["signedIn"], &s["role"]),
+        (&json!(false), &json!("viewer")),
+        "signing out doesn't make a PC admin again: {s}"
     );
 
     // The audit: who, which client, from where; no secrets.
-    let r = call(
-        addr,
-        "POST",
-        "/api/v1/site/session",
-        a,
-        Some(json!({"user": "root", "password": "root-password"})),
-    )
-    .await;
-    ok(&r, 200, "root again");
+    let ar2 = {
+        let s = ok(
+            &call(
+                addr,
+                "POST",
+                "/api/v1/site/session",
+                a,
+                Some(json!({"user": "root", "password": "root-password"})),
+            )
+            .await,
+            200,
+            "root again",
+        );
+        format!("{}#{}", a.unwrap(), s["session"].as_str().unwrap())
+    };
     let audit = ok(
-        &call(addr, "GET", "/api/v1/site/audit?n=500", a, None).await,
+        &call(addr, "GET", "/api/v1/site/audit?n=500", Some(&ar2), None).await,
         200,
         "audit",
     );
     // Tokens issued: the Site Manager's entry, with the client and its address.
     assert!(audit_has(&audit, "token (host)", |e| e["user"] == "alice"
-        && e["client"] == "Oriel – Booth"
+        && e["client"] == "Oriel – Tablet"
         && e["peer"] == "127.0.0.1"
         && e["source"] == "siteManager"
         && e["detail"]["scope"] == "bus:main"));
-    assert!(audit_has(&audit, "token", |e| e["user"] == "vic"
-        && e["ok"] == false
+    assert!(audit_has(&audit, "token", |e| e["ok"] == false
         && e["client"] == "Oriel – Tablet"));
     assert!(audit_has(&audit, "sign_in", |e| e["ok"] == false));
-    assert!(audit_has(&audit, "user", |e| e["detail"]["name"] == "vic"
+    assert!(audit_has(&audit, "sign_out", |e| e["user"] == "root"));
+    assert!(audit_has(&audit, "user", |e| e["detail"]["name"]
+        == "alice"
         && e["detail"]["action"] == "remove"
         && e["user"] == "root"));
+    assert!(audit_has(&audit, "pc/update", |e| e["detail"]["pc"]
+        == b_pc
+        && e["ok"] == true));
     let text = audit.to_string();
     for secret in ["root-password", "alice-password", "vic-password", "idn1."] {
         assert!(!text.contains(secret), "{secret} in the audit");
@@ -1151,12 +1304,15 @@ async fn users_roles_sessions_and_tokens() {
     let stored = std::fs::read_to_string(fx.dir.join("machine/site.json")).unwrap();
     assert!(!stored.contains("password"));
 
-    // Back to "open" (an admin's change): every paired client is admin again; the sign-ins end.
-    ok(&set_access(addr, a, "open", None).await, 200, "open");
+    // Back to "open" (an admin's change): every paired PC is admin again; the sign-ins end.
+    ok(&set_access(addr, Some(&ar2), "open").await, 200, "open");
     assert_eq!(
-        get_json_auth(addr, "/api/v1/site/session", b).await,
-        json!({"access": "open", "user": "admin", "role": "admin", "signedIn": false, "unlocked": false})
+        get_json_auth(addr, "/api/v1/site/session", Some(&ar2)).await["signedIn"],
+        false,
+        "the sign-ins ended"
     );
+    let s = get_json_auth(addr, "/api/v1/site/session", b).await;
+    assert_eq!((&s["role"], &s["user"]), (&json!("admin"), &json!("admin")));
     let t = ok(
         &call(
             addr,
@@ -1167,24 +1323,22 @@ async fn users_roles_sessions_and_tokens() {
         )
         .await,
         201,
-        "open: a token of the client's own",
+        "open: a token of the PC's own",
     );
-    let own = t["user"].as_str().unwrap().to_string();
-    assert!(own.starts_with("vesper:"), "{t}");
-    assert_ne!(own, "vesper:", "{t}");
+    assert_eq!(t["user"], format!("vesper:{b_pc}"));
     server.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn access_pin_unlock_lock_timeout_and_lockout() {
-    let fx = fixture("site-pin");
+async fn access_operator_pcs_unlock_lock_timeout_and_lockout() {
+    let fx = fixture("site-operator-pcs");
     let idle = Duration::from_secs(3);
     let server = start_with(
         &fx,
         false,
         SiteConfig {
             unlock_idle: idle,
-            pin_lockout: Duration::from_secs(1),
+            password_lockout: Duration::from_secs(1),
             ..SiteConfig::loopback()
         },
     )
@@ -1195,9 +1349,14 @@ async fn access_pin_unlock_lock_timeout_and_lockout() {
     let (a, b) = (Some(a.as_str()), Some(b.as_str()));
     let mut ws = Client::connect(addr, &format!("protocolVersion=1&token={}", a.unwrap())).await;
 
-    // "open" (the default): a paired client does admin actions without a PIN.
+    // "open" (the default): a paired PC does admin actions without a password.
     let st = get_json_auth(addr, "/api/v1/site", b).await;
     assert_eq!(st["you"]["access"], "open");
+    assert_eq!(st["setup"]["setUp"], false);
+    assert_eq!(
+        st["setup"]["holder"]["name"], "Booth",
+        "the first PC paired holds the setup"
+    );
     ok(
         &call(addr, "POST", "/api/v1/site/join-code", b, None).await,
         201,
@@ -1209,44 +1368,127 @@ async fn access_pin_unlock_lock_timeout_and_lockout() {
             "POST",
             "/api/v1/site/unlock",
             b,
-            Some(json!({"pin": "1234"}))
+            Some(json!({"password": ADMIN_PW}))
         )
         .await
         .status,
         409,
-        "no PIN with access \"open\""
+        "no unlock with access \"open\""
     );
 
-    // To "pin": a PIN is needed, 4 to 8 digits, and only with access "pin".
-    for (access, pin, status) in [
-        ("pin", None, 400),
-        ("pin", Some("123"), 400),
-        ("pin", Some("123456789"), 400),
-        ("pin", Some("12a4"), 400),
-        ("open", Some("1234"), 400),
-    ] {
-        assert_eq!(
-            set_access(addr, a, access, pin).await.status,
-            status,
-            "{access} {pin:?}"
-        );
-    }
-    let r = set_access(addr, a, "pin", Some("2468")).await;
-    let s = ok(&r, 200, "pin");
-    assert_eq!(s["access"], "pin");
-    assert_eq!(s["pinSet"], true);
-    assert!(s.get("pin").is_none(), "the PIN never goes out: {s}");
+    // To "operatorPcs": the admin password first, 8 characters or more, stored hashed.
+    assert_eq!(
+        set_access(addr, a, "operatorPcs").await.status,
+        409,
+        "no password yet"
+    );
+    let pw = |p: &str| json!({"password": p});
+    assert_eq!(
+        call(
+            addr,
+            "PUT",
+            "/api/v1/site/admin-password",
+            a,
+            Some(pw("short"))
+        )
+        .await
+        .status,
+        400
+    );
+    let r = call(
+        addr,
+        "PUT",
+        "/api/v1/site/admin-password",
+        b,
+        Some(pw(ADMIN_PW)),
+    )
+    .await;
+    assert_eq!(r.status, 409, "the setup is held by the booth");
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Booth"),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/site/admin-password",
+            a,
+            Some(pw(ADMIN_PW)),
+        )
+        .await,
+        204,
+        "the admin password",
+    );
+    let s = get_json_auth(addr, "/api/v1/site/settings", a).await;
+    assert_eq!(s["adminPasswordSet"], true);
+    assert!(!s.to_string().contains(ADMIN_PW), "never out: {s}");
     let stored = std::fs::read_to_string(fx.dir.join("machine/site.json")).unwrap();
     assert!(
-        !stored.contains("2468") && stored.contains("$argon2id$"),
+        !stored.contains(ADMIN_PW) && stored.contains("$argon2id$"),
         "stored hashed"
     );
+    // The booth finishes the setup; the tablet (an admin PC, paired before) becomes an
+    // operator.
+    assert_eq!(
+        call(
+            addr,
+            "POST",
+            "/api/v1/site/setup",
+            b,
+            Some(json!({"access": "operatorPcs"}))
+        )
+        .await
+        .status,
+        409
+    );
+    let st = ok(
+        &call(
+            addr,
+            "POST",
+            "/api/v1/site/setup",
+            a,
+            Some(json!({"access": "operatorPcs"})),
+        )
+        .await,
+        200,
+        "set up",
+    );
+    assert_eq!(st["setup"]["setUp"], true);
+    assert!(st["setup"].get("holder").is_none(), "{st}");
+    assert_eq!(st["you"]["role"], "admin", "the booth is an admin PC");
+    let b_pc = get_json_auth(addr, "/api/v1/site/session", b).await["pc"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ok(
+        &call(
+            addr,
+            "PUT",
+            &format!("/api/v1/site/pcs/{b_pc}"),
+            a,
+            Some(json!({"role": "operator"})),
+        )
+        .await,
+        200,
+        "an operator PC",
+    );
 
-    // Locked: the state can be read (the audit too); changes and tokens need the PIN.
+    // An operator PC: it reads, and runs; admin changes need an unlock.
     let s = get_json_auth(addr, "/api/v1/site/session", b).await;
     assert_eq!(
-        s,
-        json!({"access": "pin", "role": "viewer", "signedIn": false, "unlocked": false})
+        (&s["access"], &s["role"], &s["unlocked"], &s["pc"]["role"]),
+        (
+            &json!("operatorPcs"),
+            &json!("operator"),
+            &json!(false),
+            &json!("operator")
+        ),
+        "{s}"
     );
     for path in [
         "/api/v1/site",
@@ -1257,6 +1499,7 @@ async fn access_pin_unlock_lock_timeout_and_lockout() {
         "/api/v1/site/settings",
         "/api/v1/site/audit",
         "/api/v1/site/events",
+        "/api/v1/site/pcs",
     ] {
         get_json_auth(addr, path, b).await;
     }
@@ -1264,20 +1507,21 @@ async fn access_pin_unlock_lock_timeout_and_lockout() {
         ("POST", "/api/v1/site/join-code", None),
         ("POST", "/api/v1/site/pairing", None),
         (
+            "POST",
+            "/api/v1/site/pairing-codes",
+            Some(json!({"role": "admin"})),
+        ),
+        (
             "PUT",
             "/api/v1/site/users/eve",
             Some(json!({"role": "admin", "password": "eve-password"})),
-        ),
-        (
-            "POST",
-            "/api/v1/site/tokens",
-            Some(json!({"engine": "desk", "scope": "read"})),
         ),
         (
             "PUT",
             "/api/v1/site/settings",
             Some(json!({"enabled": true, "joinMode": "code_or_approval", "access": "open"})),
         ),
+        ("PUT", "/api/v1/site/pcs/x", Some(json!({"role": "admin"}))),
     ] {
         let r = call(addr, method, path, b, body).await;
         assert_eq!(r.status, 403, "{method} {path}");
@@ -1290,38 +1534,29 @@ async fn access_pin_unlock_lock_timeout_and_lockout() {
             String::from_utf8_lossy(&r.body)
         );
     }
-    assert_eq!(
-        get_json_auth(addr, "/api/v1/site/settings", b).await["access"],
-        "pin"
-    );
 
-    // Unlock: a wrong PIN, then the right one; admin until locked on demand.
+    // Unlock: a wrong password, then the right one; admin in that session until it locks.
     let r = call(
         addr,
         "POST",
         "/api/v1/site/unlock",
         b,
-        Some(json!({"pin": "1111"})),
+        Some(pw("wrong password")),
     )
     .await;
     assert_eq!(r.status, 401);
     let s = ok(
-        &call(
-            addr,
-            "POST",
-            "/api/v1/site/unlock",
-            b,
-            Some(json!({"pin": "2468"})),
-        )
-        .await,
+        &call(addr, "POST", "/api/v1/site/unlock", b, Some(pw(ADMIN_PW))).await,
         200,
         "unlock",
     );
     assert_eq!(s["user"], "admin");
     assert_eq!(s["unlocked"], true);
     assert_eq!(s["unlockSecondsLeft"], idle.as_secs());
+    let bs = format!("{}#{}", b.unwrap(), s["session"].as_str().unwrap());
+    let bs = Some(bs.as_str());
     ok(
-        &call(addr, "POST", "/api/v1/site/join-code", b, None).await,
+        &call(addr, "POST", "/api/v1/site/join-code", bs, None).await,
         201,
         "unlocked: a join code",
     );
@@ -1330,72 +1565,65 @@ async fn access_pin_unlock_lock_timeout_and_lockout() {
             addr,
             "POST",
             "/api/v1/site/tokens",
-            b,
+            bs,
             Some(json!({"engine": "desk", "scope": "bus:main"})),
         )
         .await,
         201,
-        "unlocked: a token of the client's own",
+        "unlocked: a token of the PC's own",
     );
-    let b_tokens = t["user"].as_str().unwrap().to_string();
-    assert!(b_tokens.starts_with("vesper:"), "{t}");
+    assert_eq!(t["user"], format!("vesper:{b_pc}"));
     assert_eq!(
-        get_json_auth(addr, "/api/v1/site/session", a).await["unlocked"],
+        get_json_auth(addr, "/api/v1/site/session", b).await["unlocked"],
         false,
-        "an unlock is per client"
+        "an unlock is its session's: another window of the PC isn't"
     );
     ok(
-        &call(addr, "DELETE", "/api/v1/site/unlock", b, None).await,
+        &call(addr, "DELETE", "/api/v1/site/unlock", bs, None).await,
         204,
         "lock",
     );
     assert_eq!(
-        call(addr, "POST", "/api/v1/site/join-code", b, None)
+        call(addr, "POST", "/api/v1/site/join-code", bs, None)
             .await
             .status,
         403,
         "locked again"
     );
-    // Each client's tokens are its own: another (locked) client may not withdraw them; the
-    // client itself may, locked or not.
-    let path = format!("/api/v1/site/tokens/{b_tokens}");
-    assert_eq!(call(addr, "DELETE", &path, a, None).await.status, 403);
-    ok(
-        &call(addr, "DELETE", &path, b, None).await,
-        204,
-        "withdraw its own",
-    );
-
-    // Idle: each admin action starts the time again; without one it locks by itself.
     ok(
         &call(
             addr,
-            "POST",
-            "/api/v1/site/unlock",
+            "DELETE",
+            &format!("/api/v1/site/tokens/vesper:{b_pc}"),
             b,
-            Some(json!({"pin": "2468"})),
+            None,
         )
         .await,
-        200,
-        "unlock",
+        204,
+        "the PC withdraws its own tokens, locked",
     );
+
+    // Idle: each admin action starts the time again; without one it locks by itself.
+    let bs = unlocked(addr, b.unwrap()).await;
+    let bs = Some(bs.as_str());
     tokio::time::sleep(idle / 2).await;
     ok(
-        &call(addr, "DELETE", "/api/v1/site/pairing", b, None).await,
+        &call(addr, "DELETE", "/api/v1/site/pairing", bs, None).await,
         204,
         "an admin action",
     );
     tokio::time::sleep(idle / 2 + Duration::from_millis(300)).await;
     assert_eq!(
-        get_json_auth(addr, "/api/v1/site/session", b).await["unlocked"],
+        get_json_auth(addr, "/api/v1/site/session", bs).await["unlocked"],
         true,
         "still unlocked: the action restarted the idle time"
     );
     tokio::time::sleep(idle).await;
+    let s = get_json_auth(addr, "/api/v1/site/session", bs).await;
     assert_eq!(
-        get_json_auth(addr, "/api/v1/site/session", b).await,
-        json!({"access": "pin", "role": "viewer", "signedIn": false, "unlocked": false}),
-        "locked after idling"
+        (&s["unlocked"], &s["role"]),
+        (&json!(false), &json!("operator")),
+        "{s}"
     );
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ws.events.iter().any(|m| {
@@ -1408,101 +1636,120 @@ async fn access_pin_unlock_lock_timeout_and_lockout() {
         }
     }
 
-    // Wrong PINs: 5 in a row lock the client out (429), longer each time; the right PIN after
-    // the lockout works and starts the count again.
-    let unlock = |pin: &'static str| {
+    // Wrong passwords: 5 in a row lock the PC out (429), longer each time; the right password
+    // after the lockout works and starts the count again.
+    let unlock = |p: &'static str| {
         call(
             addr,
             "POST",
             "/api/v1/site/unlock",
             b,
-            Some(json!({"pin": pin})),
+            Some(json!({"password": p})),
         )
     };
     for k in 0..5 {
-        assert_eq!(unlock("0000").await.status, 401, "wrong {k}");
+        assert_eq!(unlock("wrong password").await.status, 401, "wrong {k}");
     }
-    let r = unlock("2468").await;
-    assert_eq!(r.status, 429, "locked out, even with the right PIN");
+    let r = unlock(ADMIN_PW).await;
+    assert_eq!(r.status, 429, "locked out, even with the right password");
     assert!(
         r.json()["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("try again"),
+            .contains("try again")
     );
     ok(
         &call(addr, "GET", "/api/v1/site/session", a, None).await,
         200,
-        "another client isn't locked out",
+        "another PC isn't locked out",
     );
     tokio::time::sleep(Duration::from_millis(1100)).await;
     for k in 0..5 {
-        assert_eq!(unlock("0000").await.status, 401, "wrong again {k}");
+        assert_eq!(
+            unlock("wrong password").await.status,
+            401,
+            "wrong again {k}"
+        );
     }
     tokio::time::sleep(Duration::from_millis(1100)).await;
     assert_eq!(
-        unlock("2468").await.status,
+        unlock(ADMIN_PW).await.status,
         429,
         "the second lockout is longer"
     );
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    ok(&unlock("2468").await, 200, "after the lockout");
+    let bs = ok(&unlock(ADMIN_PW).await, 200, "after the lockout");
+    let bs = format!("{}#{}", b.unwrap(), bs["session"].as_str().unwrap());
+    let bs = Some(bs.as_str());
 
-    // A new PIN locks the other unlocked clients, not the one setting it.
+    // A new password: given with the current one (an unlocked operator PC must), it locks the
+    // other unlocked sessions, not the one setting it.
+    let as_ = unlocked(addr, a.unwrap()).await;
+    let as_ = Some(as_.as_str());
+    let r = call(
+        addr,
+        "PUT",
+        "/api/v1/site/admin-password",
+        bs,
+        Some(pw("new password 2")),
+    )
+    .await;
+    assert_eq!(r.status, 401, "without the current one");
     ok(
         &call(
             addr,
-            "POST",
-            "/api/v1/site/unlock",
-            a,
-            Some(json!({"pin": "2468"})),
+            "PUT",
+            "/api/v1/site/admin-password",
+            bs,
+            Some(json!({"current": ADMIN_PW, "password": "new password 2"})),
         )
         .await,
-        200,
-        "a unlocks",
-    );
-    ok(
-        &set_access(addr, a, "pin", Some("13579")).await,
-        200,
-        "new PIN",
+        204,
+        "a new password",
     );
     assert_eq!(
-        get_json_auth(addr, "/api/v1/site/session", a).await["unlocked"],
+        get_json_auth(addr, "/api/v1/site/session", bs).await["unlocked"],
         true
     );
     assert_eq!(
-        get_json_auth(addr, "/api/v1/site/session", b).await["unlocked"],
+        get_json_auth(addr, "/api/v1/site/session", as_).await["unlocked"],
         false
     );
-    assert_eq!(unlock("2468").await.status, 401, "the old PIN");
-    ok(&unlock("13579").await, 200, "the new PIN");
+    assert_eq!(unlock(ADMIN_PW).await.status, 401, "the old password");
+    ok(&unlock("new password 2").await, 200, "the new password");
 
-    // Switching levels: "users" needs an admin user; back to "open" forgets the PIN.
-    assert_eq!(set_access(addr, b, "users", None).await.status, 409);
+    // Switching setups: "users" needs an admin user; the admin password stays; every session
+    // ends.
+    assert_eq!(set_access(addr, bs, "users").await.status, 409);
     ok(
         &call(
             addr,
             "PUT",
             "/api/v1/site/users/root",
-            b,
+            bs,
             Some(json!({"role": "admin", "password": "root-password"})),
         )
         .await,
         200,
         "an admin user",
     );
-    ok(&set_access(addr, b, "users", None).await, 200, "users");
-    let s = get_json_auth(addr, "/api/v1/site/session", b).await;
+    ok(&set_access(addr, bs, "users").await, 200, "users");
+    let s = get_json_auth(addr, "/api/v1/site/session", bs).await;
     assert_eq!(
-        s,
-        json!({"access": "users", "signedIn": false, "unlocked": false})
+        (&s["access"], &s["role"], &s["unlocked"]),
+        (&json!("users"), &json!("viewer"), &json!(false)),
+        "{s}"
     );
-    let settings = get_json_auth(addr, "/api/v1/site/settings", b).await;
-    assert_eq!(settings["pinSet"], false, "leaving \"pin\" forgets the PIN");
-    assert_eq!(set_access(addr, b, "open", None).await.status, 403);
+    assert_eq!(
+        get_json_auth(addr, "/api/v1/site/settings", b).await["adminPasswordSet"],
+        true,
+        "the admin password stays"
+    );
+    assert_eq!(set_access(addr, b, "open").await.status, 403);
 
-    // The audit: unlocks (right, wrong, locked out), locks and the level changes; no PINs.
-    ok(
+    // The audit: unlocks (right, wrong, locked out), locks, the password and the setups; no
+    // secrets.
+    let s = ok(
         &call(
             addr,
             "POST",
@@ -1514,34 +1761,35 @@ async fn access_pin_unlock_lock_timeout_and_lockout() {
         200,
         "root signs in",
     );
-    let audit = get_json_auth(addr, "/api/v1/site/audit?n=500", a).await;
+    let ar = format!("{}#{}", a.unwrap(), s["session"].as_str().unwrap());
+    let audit = get_json_auth(addr, "/api/v1/site/audit?n=500", Some(&ar)).await;
     assert!(audit_has(&audit, "unlock", |e| e["ok"] == true
         && e["client"] == "Oriel – Tablet"
         && e["peer"] == "127.0.0.1"));
     assert!(audit_has(&audit, "unlock", |e| e["ok"] == false
-        && e["error"].as_str().unwrap().starts_with("wrong PIN")));
-    assert!(audit_has(&audit, "unlock", |e| e["ok"] == false
         && e["error"]
             .as_str()
             .unwrap()
-            .starts_with("too many wrong PINs")));
+            .starts_with("wrong admin password (")));
+    assert!(audit_has(&audit, "unlock", |e| e["ok"] == false
+        && e["error"].as_str().unwrap().contains("too many")));
     assert!(audit_has(&audit, "lock", |e| e["client"] == "Oriel – Tablet"));
-    for level in ["pin", "users"] {
-        assert!(
-            audit_has(&audit, "settings", |e| e["detail"]["access"] == level
-                && e["ok"] == true),
-            "{level}"
-        );
-    }
-    assert!(audit_has(&audit, "settings", |e| e["detail"]["newPin"]
-        == true
-        && e["user"] == "admin"
+    assert!(audit_has(&audit, "admin_password/set", |e| e["ok"] == true
         && e["client"] == "Oriel – Booth"));
+    assert!(audit_has(&audit, "admin_password/set", |e| e["ok"] == true
+        && e["client"] == "Oriel – Tablet"));
+    assert!(audit_has(&audit, "setup/done", |e| e["detail"]["access"]
+        == "operatorPcs"
+        && e["ok"] == true));
+    assert!(audit_has(&audit, "setup/done", |e| e["ok"] == false));
+    assert!(audit_has(&audit, "settings", |e| e["detail"]["access"]
+        == "users"
+        && e["ok"] == true));
     assert!(audit_has(&audit, "join_code", |e| e["user"] == "admin"
         && e["client"] == "Oriel – Tablet"
         && e["ok"] == true));
     let text = audit.to_string();
-    for secret in ["\"2468\"", "\"13579\"", "root-password", "idn1."] {
+    for secret in [ADMIN_PW, "new password 2", "root-password", "idn1."] {
         assert!(!text.contains(secret), "{secret} in the audit");
     }
     drop(ws);
@@ -1719,10 +1967,23 @@ async fn package_rules_default_to_operators_and_the_admin_chooses() {
             "add user",
         );
     }
-    ok(&set_access(addr, a, "users", None).await, 200, "users");
+    // Set up as "users": a signed-in session has the user's own role, a PC nobody signed in
+    // on is a viewer.
+    ok(
+        &call(
+            addr,
+            "POST",
+            "/api/v1/site/setup",
+            a,
+            Some(json!({"access": "users"})),
+        )
+        .await,
+        200,
+        "users",
+    );
     let signed_in = async |user: &str| {
         let t = pair(&server, user).await;
-        ok(
+        let s = ok(
             &call(
                 addr,
                 "POST",
@@ -1734,7 +1995,7 @@ async fn package_rules_default_to_operators_and_the_admin_chooses() {
             200,
             "sign in",
         );
-        t
+        format!("{t}#{}", s["session"].as_str().unwrap())
     };
     let root = signed_in("root").await;
     let alice = signed_in("alice").await;
@@ -1806,6 +2067,23 @@ async fn package_rules_default_to_operators_and_the_admin_chooses() {
     ] {
         assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
     }
+    // An import refusal names the role needed (Send to shows it); `media/have` is the
+    // import's too.
+    let r = upload(vic.clone()).await;
+    let msg = r.json()["error"]["message"].as_str().unwrap().to_string();
+    assert!(
+        msg.contains("needs the operator role") && msg.contains("viewer"),
+        "{msg}"
+    );
+    let have = call(
+        addr,
+        "POST",
+        "/api/v1/codex/media/have",
+        Some(&vic),
+        Some(json!({"sha256s": []})),
+    )
+    .await;
+    assert_eq!(have.status, 403, "{}", String::from_utf8_lossy(&have.body));
 
     // Only the admin changes them; a viewer as the least role is refused.
     let both_admin = json!({"backup": "admin", "import": "admin"});

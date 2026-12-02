@@ -13,9 +13,11 @@ import type {
   DocumentVersionContent,
   DocumentVersions,
   HistorySettings,
+  MediaHad,
   PackageImported,
   PackageInfo,
   PackagePreview,
+  PackageItemClass,
   PackagePreviewItem,
   PackageSettings,
   SiteRole,
@@ -43,6 +45,11 @@ export class PackagesClient {
     this.rest.get<PackagePreview>(`/codex/package-imports/${enc(id)}`, collection ? { collection } : undefined);
   apply = (id: string, body: ApplyPackage) => this.rest.request<PackageImported>("POST", `/codex/package-imports/${enc(id)}/apply`, body);
   drop = (id: string) => this.rest.request<void>("DELETE", `/codex/package-imports/${enc(id)}`);
+  /** Which of these media files (SHA-256s) the Codex's media library has (Send to: the package
+   *  made for it leaves them out). */
+  have = (sha256s: string[]) => this.rest.request<MediaHad>("POST", "/codex/media/have", { sha256s });
+  /** The URL a package is uploaded to (a raw POST with the file as the body). */
+  uploadUrl = () => this.rest.url("/codex/package-imports");
 
   /** Uploads a package (checked on the server: its preview). */
   async upload(file: Blob, auth: RawAuth): Promise<PackagePreview> {
@@ -78,7 +85,7 @@ const ROLE_RANK: Record<SiteRole, number> = { viewer: 0, operator: 1, admin: 2 }
 /**
  * Why this user may not back up a collection or import a package (the menu item's and the
  * dialog's reason), or null. An unknown role (the site locked, nobody signed in, open access)
- * is not refused here: the package dialog asks for the PIN or a sign-in (state/packages), or
+ * is not refused here: the package dialog asks to unlock admin or sign in (state/packages), or
  * the server answers.
  */
 export function packageRefusal(what: "backup" | "import", settings: PackageSettings | null, role: SiteRole | null | undefined): string | null {
@@ -147,21 +154,45 @@ export function previewSummary(p: PackagePreview): string {
   return `${what}: ${plural(pres, "presentation")}${media}`;
 }
 
-/** Counts of a preview's comparisons. */
-export function comparisonCounts(items: PackagePreviewItem[]): { new: number; same: number; differs: number } {
-  const c = { new: 0, same: 0, differs: 0 };
-  for (const i of items) c[i.comparison] += 1;
+/** Counts of a preview's classes (the collision model). */
+export function classCounts(items: PackagePreviewItem[]): Record<PackageItemClass, number> {
+  const c: Record<PackageItemClass, number> = { new: 0, identical: 0, conflict: 0, sameName: 0, updated: 0, editedHere: 0, deletedHere: 0 };
+  for (const i of items) c[i.class] += 1;
   return c;
+}
+
+/** One line of a preview's counts: "3 new, 2 already there, 1 different here, 1 with a name used
+ *  here"; a re-import from `program` adds "4 changed in ProPresenter, 1 edited here, 2 deleted
+ *  here" (and calls a conflict "changed on both sides"). */
+export function classCountsText(c: Record<PackageItemClass, number>, program?: string): string {
+  const parts = [`${c.new} new`, `${c.identical} already there`];
+  if (c.updated) parts.push(`${c.updated} changed in ${program ?? "the source"}`);
+  if (c.editedHere) parts.push(`${c.editedHere} edited here`);
+  if (c.conflict) parts.push(program ? `${c.conflict} changed on both sides` : `${c.conflict} different here`);
+  if (c.sameName) parts.push(`${c.sameName} with a name used here`);
+  if (c.deletedHere) parts.push(`${c.deletedHere} deleted here`);
+  return parts.join(", ");
+}
+
+/** The counts of an import: "2 added, 3 already there, 1 replaced, 1 kept both". */
+function resultCounts(r: PackageImported): string[] {
+  const parts = [`${r.added} added`, `${r.same} already there`];
+  if (r.replaced) parts.push(`${r.replaced} replaced`);
+  if (r.keptBoth) parts.push(`${r.keptBoth} kept both`);
+  if (r.kept) parts.push(`${r.kept} kept as they were`);
+  return parts;
 }
 
 /** One line after an import. */
 export function importedSummary(r: PackageImported): string {
-  const parts = [`${plural(r.added, "item")} added`];
-  if (r.replaced) parts.push(`${r.replaced} replaced`);
-  if (r.kept) parts.push(`${r.kept} kept as they were`);
-  if (r.same) parts.push(`${r.same} already there`);
+  const parts = resultCounts(r);
   if (r.media) parts.push(plural(r.media, "media file"));
   return parts.join(", ") + ".";
+}
+
+/** The toast after Send to: "Sent “Sunday” to Hall ▸ Main: 4 added, 2 already there, 1 replaced, 1 kept both". */
+export function sentSummary(r: PackageImported, playlist: string, server: string, collection: string): string {
+  return `Sent “${playlist}” to ${server} ▸ ${collection}: ${resultCounts(r).join(", ")}`;
 }
 
 /** "Today 14:05", "Yesterday 09:12", "12 Nov 2026 18:30" for a version's time. */

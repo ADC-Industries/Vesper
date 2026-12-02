@@ -2,20 +2,29 @@
 // site. "Booth A" (this stub) is the site's server and holds the Codex; "Chapel Box" is a show
 // box; the Codex's own membership ("builtIn"), an IDN display node that needs attention and one
 // that is offline (an older Node: no machine details; the others report theirs). A machine asks to join, an Oriel computer waits for approval, the site code
-// is up. Settings backups (four sets), restores (one queued for the show box), nightly exports,
+// is up. The site's PCs (one row each, with their app keys and role), the rolling pairing code
+// and one-time codes, the admin password, and unlocks per session (`X-Vesper-Session`). Settings backups (four sets), restores (one queued for the show box), nightly exports,
 // a manual export download and an import with its preview. Names and hosts are made up;
 // addresses are documentation ones (192.0.2.x).
 //
 // Stub control (not part of the API): `POST /api/v1/__stub/site` with
 //   {"reset": true}                 everything as at start
-//   {"access": "open"|"pin"|"users"} the access level; with "pin" admin actions answer 403
-//                                    until `POST /site/unlock {"pin": "1234"}`
+//   {"access": "open"|"operatorPcs"|"users"} the access setup; with "operatorPcs" admin actions
+//                                    answer 403 until `POST /site/unlock {"password": "correct horse"}`,
+//                                    and only for requests with the session token it answered
+//                                    (`X-Vesper-Session`); every session ends with a change
+//   {"adminPasswordSet": false}     the admin password isn't set
 //   {"exportDelay": 3000}           the manual export answers after that many ms
 //   {"apiError": "…"|null}          the Site Manager runs without its API (admin panel), for
 //                                    that reason (null: with it again)
 //   {"settingsDamaged": true|false} the server started from a damaged site.json (until a
 //                                    settings save, as on the server)
 //   {"idnNode": {…}}                the machine's IDN Node as the server has it (`idnNode`)
+//   {"setup": {setUp, youHold, holder?}} the set-up flag (`SiteStatus.setup`); `POST /site/setup`
+//                                    sets the site up, `…/take-over` makes this PC its holder
+//   {"local": true|false}           the requests come from the server machine itself (no PC:
+//                                    always the site's admin; the web admin panel's trusted
+//                                    local browser)
 
 // Times count back from the moment the stub (or a reset) set the site up.
 let NOW = Date.now();
@@ -23,7 +32,11 @@ const at = (minAgo) => new Date(NOW - minAgo * 60_000).toISOString();
 const later = (min) => new Date(NOW + min * 60_000).toISOString();
 const SERVER_ID = "ef405d09-d621-4bc9-8846-beefcf530b86";
 const CHAPEL_ID = "a7c3e512-60d4-4f0b-9b8e-3c21d5f0e7aa";
-const PIN = "1234";
+const ADMIN_PASSWORD = "correct horse";
+
+// This PC (the one Oriel runs on in the shots): its row and its role.
+const THIS_PC = { id: "6d6f636b-0000-4000-8000-000000000002", name: "Booth PC" };
+const pcKey = (id, minAgo, used = 1) => ({ keyId: id, createdAt: at(minAgo), ...(used !== null ? { lastUsed: at(used) } : {}) });
 
 function initial() {
   NOW = Date.now();
@@ -52,8 +65,23 @@ function initial() {
   };
   return {
     access: "open",
-    unlocked: false,
-    unlockedUntil: 0,
+    setup: { setUp: true, youHold: false },
+    local: false,
+    // Unlocked sessions (their tokens), and the admin password.
+    sessions: new Set(),
+    sessionSeq: 0,
+    adminPasswordSet: true,
+    pcs: [
+      { id: THIS_PC.id, name: THIS_PC.name, role: "operator", launcher: pcKey("k20", 30 * 1440), oriel: pcKey("k1", 30 * 1440), orielState: "inUse", pairedAt: at(30 * 1440), lastSeen: at(0.2) },
+      { id: "pc-1a2b3c4d5e6f7a8b", name: "Stage Laptop", role: "operator", oriel: pcKey("k7", 20 * 1440, 2 * 1440), orielState: "inUse", via: "Chapel Box", pairedAt: at(20 * 1440), lastSeen: at(2 * 1440) },
+      { id: "6d6f636b-0000-4000-8000-000000000003", name: "Chapel Box", role: "operator", launcher: pcKey("k21", 60 * 1440), oriel: pcKey("k22", 60 * 1440, null), orielState: "notInstalled", pairedAt: at(60 * 1440), lastSeen: at(1) },
+      { id: "6d6f636b-0000-4000-8000-000000000004", name: "Lobby Display", role: "operator", launcher: pcKey("k23", 40 * 1440), orielState: "none", pairedAt: at(40 * 1440), lastSeen: at(3) },
+      { id: "pc-99aa88bb77cc66dd", name: "Office Browser", role: "operator", oriel: pcKey("k24", 12 * 1440, 300), orielState: "inUse", browser: true, pairedAt: at(12 * 1440), lastSeen: at(300) },
+    ],
+    rollingCode: { code: "604217", role: "operator", kind: "rolling", expiresInSeconds: 412 },
+    codesAt: Date.now(),
+    minted: [{ code: "771940", role: "operator", kind: "minted", expiresInSeconds: 318, id: 4, madeBy: "admin on Booth PC" }],
+    mintedSeq: 4,
     exportDelay: 0,
     apiError: null,
     settingsDamaged: false,
@@ -132,7 +160,7 @@ function initial() {
     joinRequests: [{ id: 7, name: "node-7f3a", kind: "output", fingerprint: "fp-7f3a", code: "527180", address: "192.0.2.71", byCode: false, askedAt: at(2) }],
     pairings: [
       { id: "p3", client: "Youth Laptop", via: "Booth A", address: "192.0.2.88", relayed: false, askedAt: at(4) },
-      { id: "p4", client: "Vesper Launcher – Chapel Box", via: "Booth A", address: "192.0.2.89", relayed: false, askedAt: at(3), launcher: "6d6f636b-0000-4000-8000-000000000001", checkCode: "305718" },
+      { id: "p4", client: "Choir Room PC", via: "Booth A", address: "192.0.2.89", relayed: false, askedAt: at(3), launcher: "6d6f636b-0000-4000-8000-000000000001", oriel: true, checkCode: "305718" },
     ],
     joinCode: { id: 12, code: "482913", expiresAt: later(9.7), expiresInSeconds: 581, triesLeft: 5, issuer: "Oriel – Booth PC" },
     events: [
@@ -143,9 +171,10 @@ function initial() {
       { name: "device_joined", level: "ok", text: "Chapel Box joined the site", at: at(60 * 1440), fingerprint: "fp-chapel", detail: {} },
     ],
     apiKeys: [
-      { id: "k1", name: "Oriel – Booth PC", engine: "app:vesper", machine: "*", scope: "control", createdAt: at(30 * 1440), by: "admin", expiresAt: later(3650 * 1440), revoked: false, lastUsed: at(1), lastMachine: "Booth A" },
-      { id: "k7", name: "Oriel – Stage Laptop", engine: "app:vesper", machine: "*", scope: "control", createdAt: at(20 * 1440), by: "admin (via Chapel Box)", expiresAt: later(3650 * 1440), revoked: false, lastUsed: at(2 * 1440), lastMachine: "Chapel Box" },
+      { id: "k1", name: "Oriel – Booth PC", engine: "app:vesper", machine: "*", scope: "control", createdAt: at(30 * 1440), by: "admin", expiresAt: later(3650 * 1440), revoked: false, lastUsed: at(1), lastMachine: "Booth A", pc: THIS_PC.id },
+      { id: "k7", name: "Oriel – Stage Laptop", engine: "app:vesper", machine: "*", scope: "control", createdAt: at(20 * 1440), by: "admin (via Chapel Box)", expiresAt: later(3650 * 1440), revoked: false, lastUsed: at(2 * 1440), lastMachine: "Chapel Box", pc: "pc-1a2b3c4d5e6f7a8b" },
       { id: "k9", name: "Oriel – Browser", engine: "app:vesper", machine: "*", scope: "control", createdAt: at(12 * 1440), by: "admin", expiresAt: later(353 * 1440), revoked: true, revokedAt: at(5 * 1440) },
+      { id: "k30", name: "Stream Deck – Booth", engine: "app:vesper", machine: "*", scope: "control", createdAt: at(9 * 1440), by: "admin", expiresAt: later(356 * 1440), revoked: false, lastUsed: at(40), lastMachine: "Booth A" },
     ],
     users: [
       { name: "pat.admin", role: "admin", revision: "u1" },
@@ -154,7 +183,7 @@ function initial() {
     audit: [
       { at: at(0.5), user: "admin", peer: "192.0.2.15", client: "Oriel – Booth PC", action: "join_code", ok: true, detail: {}, source: "siteManager" },
       { at: at(300), user: "admin", peer: "192.0.2.15", client: "Oriel – Booth PC", action: "codex.backupNow", ok: true, detail: {}, source: "vesper" },
-      { at: at(2 * 1440), user: "viewer", peer: "192.0.2.40", client: "Oriel – Stage Laptop", action: "unlock", ok: false, error: "wrong PIN", detail: {}, source: "vesper" },
+      { at: at(2 * 1440), user: "viewer", peer: "192.0.2.40", client: "Oriel – Stage Laptop", action: "unlock", ok: false, error: "wrong admin password", detail: {}, source: "vesper" },
       { at: at(60 * 1440), user: "admin", peer: "192.0.2.15", client: "Oriel – Booth PC", action: "approve", ok: true, detail: { machine: "Chapel Box" }, source: "siteManager" },
     ],
     membership: { state: "none", connected: false },
@@ -188,6 +217,9 @@ function initial() {
 }
 
 let site = initial();
+
+/** The stub site's state now (for the other stub routes: the admin panel's). */
+export const stubSite = () => site;
 
 const NOTE = "Media files aren't included: back up the media folder separately.";
 
@@ -267,7 +299,9 @@ function importPreview(id) {
   };
 }
 
-const ADMIN_WRITES = /^\/site\/(name|settings|join-requests|pairing|join-code|join-codes|devices|pairings|api-keys|users|password|join|leave)|^\/codex\/(backups\/.+\/restore|backups\/restores|backups\/snapshots$|export)/;
+const ADMIN_WRITES = /^\/site\/(name|settings|join-requests|pairing|join-code|join-codes|devices|pairings|pcs|pairing-codes|admin-password|api-keys|users|password|join|leave)|^\/codex\/(backups\/.+\/restore|backups\/restores|backups\/snapshots$|export)/;
+/** Reads only an admin may make. */
+const ADMIN_READS = /^\/site\/(settings|pairing-code|pairing-codes)$/;
 
 export default function siteRoutes(ctx) {
   const { json, apiError } = ctx;
@@ -285,14 +319,34 @@ export default function siteRoutes(ctx) {
       fn(v);
     });
   };
-  const you = () => ({
-    access: site.access,
-    signedIn: false,
-    unlocked: site.access === "pin" && site.unlocked,
-    unlockSecondsLeft: site.access === "pin" && site.unlocked ? 1800 : undefined,
-    role: site.access === "open" || site.unlocked ? "admin" : "viewer",
-  });
-  const status = () => ({
+  const pcRow = () => site.pcs.find((p) => p.id === THIS_PC.id);
+  /** The request's session is unlocked (its `X-Vesper-Session` names an unlocked one). */
+  const unlockedFor = (req) => site.access === "operatorPcs" && site.sessions.has(String(req.headers["x-vesper-session"] ?? ""));
+  /** Who a request acts as: this PC, with its role (Operator PCs), unlocked per session. */
+  const you = (req) => {
+    // The server machine itself: always the site's admin, no PC.
+    if (site.local) return { access: site.access, signedIn: false, unlocked: false, role: "admin" };
+    const unlocked = unlockedFor(req);
+    const role = site.access === "open" || unlocked ? "admin" : site.access === "operatorPcs" ? (pcRow()?.role ?? "operator") : "viewer";
+    return {
+      access: site.access,
+      signedIn: false,
+      unlocked,
+      ...(unlocked ? { unlockSecondsLeft: 1800 } : {}),
+      role,
+      pc: { id: THIS_PC.id, name: pcRow()?.name ?? THIS_PC.name, role: pcRow()?.role ?? "operator" },
+    };
+  };
+  const isAdmin = (req) => you(req).role === "admin";
+  /** The codes with their time counted from when they were made or read. */
+  const codesNow = () => {
+    const gone = Math.floor((Date.now() - site.codesAt) / 1000);
+    site.codesAt = Date.now();
+    site.rollingCode.expiresInSeconds -= gone;
+    if (site.rollingCode.expiresInSeconds <= 0) site.rollingCode = { ...site.rollingCode, code: String(100000 + Math.floor(Math.random() * 900000)), expiresInSeconds: 600 };
+    site.minted = site.minted.map((c) => ({ ...c, expiresInSeconds: c.expiresInSeconds - gone })).filter((c) => c.expiresInSeconds > 0);
+  };
+  const status = (req) => ({
     name: site.name ?? "Booth Mac",
     nameSet: site.name !== null,
     enabled: true,
@@ -303,8 +357,9 @@ export default function siteRoutes(ctx) {
     discoveryPort: 5959,
     ...(site.apiError ? { apiError: site.apiError } : { apiPort: 29202 }),
     ...(site.settingsDamaged ? { settingsDamaged: true } : {}),
-    you: you(),
+    you: you(req),
     revision: site.revision,
+    setup: site.setup,
     membership: site.membership,
     // The machine's IDN Node, hosted in the server (synthetic values).
     idnNode: site.idnNode,
@@ -330,41 +385,138 @@ export default function siteRoutes(ctx) {
     const m = req.method;
     if (path === "/__stub/site" && m === "POST") {
       readBody(req, (b) => {
-        if (b.reset) site = initial();
+        if (b.reset) {
+          site = initial();
+          ctx.push({ type: "siteChanged", parts: ["status"] });
+        }
         if (b.access) {
           site.access = b.access;
-          site.unlocked = false;
+          site.sessions.clear();
         }
+        if (b.adminPasswordSet !== undefined) site.adminPasswordSet = b.adminPasswordSet;
         if (b.exportDelay !== undefined) site.exportDelay = b.exportDelay;
         if (b.apiError !== undefined) site.apiError = b.apiError;
         if (b.settingsDamaged !== undefined) site.settingsDamaged = b.settingsDamaged;
         if (b.idnNode) site.idnNode = b.idnNode;
+        if (b.setup) {
+          site.setup = b.setup;
+          ctx.push({ type: "siteChanged", parts: ["status"] });
+        }
+        if (b.local !== undefined) site.local = b.local;
         json(res, 200, { ok: true });
       });
       return true;
     }
     if (parts[0] !== "site" && !(parts[0] === "codex" && (parts[1] === "backups" || parts[1] === "export"))) return false;
 
-    // Admin actions at access `pin`, locked: 403 (the unlock itself is never one).
-    if (m !== "GET" && site.access !== "open" && !site.unlocked && ADMIN_WRITES.test(path) && path !== "/site/unlock") {
-      apiError(res, 403, "forbidden", "This is an admin action: unlock the site with its PIN first.");
+    // Admin actions (and admin reads) of a window that isn't an admin: 403 (the unlock itself
+    // and `DELETE /site/pcs/me` never are).
+    const adminNeeded = (m !== "GET" && ADMIN_WRITES.test(path) && path !== "/site/unlock" && path !== "/site/pcs/me") || (m === "GET" && ADMIN_READS.test(path));
+    if (adminNeeded && !isAdmin(req)) {
+      apiError(res, 403, "forbidden", "This PC isn't an admin: unlock admin with the admin password first.");
+      return true;
+    }
+    const settings = () => ({ enabled: true, joinMode: site.joinMode, access: site.access, adminPasswordSet: site.adminPasswordSet, revision: site.revision });
+
+    // ---------------------------------------------------------------- site access
+    if (path === "/site/pcs" && m === "GET") return json(res, 200, [...site.pcs].sort((a, b) => a.name.localeCompare(b.name))), true;
+    if (path === "/site/pcs/me" && m === "DELETE") return apiError(res, 409, "conflict", "This PC's row has a Launcher key"), true;
+    if (parts[1] === "pcs" && parts[2]) {
+      const pc = site.pcs.find((p) => p.id === parts[2]);
+      if (!pc) return apiError(res, 404, "notFound", "No such PC"), true;
+      if (m === "DELETE") {
+        site.pcs = site.pcs.filter((p) => p !== pc);
+        site.apiKeys = site.apiKeys.map((k) => (k.pc === pc.id ? { ...k, revoked: true, revokedAt: new Date().toISOString() } : k));
+        ctx.push({ type: "siteChanged", parts: ["pcs", "apiKeys"] });
+        return ok(res);
+      }
+      readBody(req, (b) => {
+        if (b.name !== undefined) {
+          const n = String(b.name).trim();
+          if (!n || [...n].length > 40) return apiError(res, 400, "badRequest", "a PC's name is 1 to 40 characters");
+          pc.name = n;
+        }
+        if (b.role) pc.role = b.role;
+        ctx.push({ type: "siteChanged", parts: ["pcs"] });
+        json(res, 200, pc);
+      });
+      return true;
+    }
+    if (path === "/site/pairing-code" && m === "GET") return codesNow(), json(res, 200, site.rollingCode), true;
+    if (path === "/site/pairing-codes" && m === "GET") return codesNow(), json(res, 200, site.minted), true;
+    if (path === "/site/pairing-codes" && m === "POST") {
+      readBody(req, (b) => {
+        codesNow();
+        if (site.minted.length >= 8) return apiError(res, 409, "conflict", "8 one-time codes are waiting already");
+        const c = { code: String(100000 + Math.floor(Math.random() * 900000)), role: b.role === "admin" ? "admin" : "operator", kind: "minted", expiresInSeconds: 600, id: ++site.mintedSeq, madeBy: "admin on Booth PC" };
+        site.minted = [c, ...site.minted];
+        ctx.push({ type: "siteChanged", parts: ["pairingCodes"] });
+        json(res, 201, c);
+      });
+      return true;
+    }
+    if (parts[1] === "pairing-codes" && parts[2] && m === "DELETE") {
+      const before = site.minted.length;
+      site.minted = site.minted.filter((c) => String(c.id) !== parts[2]);
+      if (site.minted.length === before) return apiError(res, 404, "notFound", "No such code"), true;
+      ctx.push({ type: "siteChanged", parts: ["pairingCodes"] });
+      return ok(res);
+    }
+    if (path === "/site/admin-password" && m === "PUT") {
+      readBody(req, (b) => {
+        if (site.adminPasswordSet && b.current !== ADMIN_PASSWORD) return apiError(res, 401, "unauthorized", "Wrong admin password");
+        if (!b.password || [...b.password].length < 8) return apiError(res, 400, "badRequest", "The admin password needs at least 8 characters");
+        site.adminPasswordSet = true;
+        ok(res);
+      });
       return true;
     }
 
     // ---------------------------------------------------------------- site
-    if (path === "/site" && m === "GET") return json(res, 200, status()), true;
+    if (path === "/site" && m === "GET") return json(res, 200, status(req)), true;
+    if (path === "/site/setup" && m === "POST") {
+      readBody(req, (b) => {
+        if (site.setup.setUp) return apiError(res, 409, "conflict", "This site is set up already");
+        if (!site.setup.youHold && !site.local) return apiError(res, 409, "conflict", `The setup is held by ${site.setup.holder?.name ?? "another PC"}`);
+        if (b.adminPassword !== undefined && [...b.adminPassword].length < 8) return apiError(res, 400, "badRequest", "The admin password needs at least 8 characters");
+        if (b.access === "operatorPcs" && !site.adminPasswordSet && !b.adminPassword) return apiError(res, 400, "badRequest", "Operator PCs needs the admin password");
+        if (b.adminPassword) site.adminPasswordSet = true;
+        site.access = b.access ?? site.access;
+        site.sessions.clear();
+        site.setup = { setUp: true, youHold: false };
+        site.pcs = site.pcs.map(({ setupHolder: _h, ...p }) => p);
+        ctx.push({ type: "siteChanged", parts: ["status", "session"] });
+        json(res, 200, status(req));
+      });
+      return true;
+    }
+    if (path === "/site/setup/take-over" && m === "POST") {
+      if (site.setup.setUp) return apiError(res, 409, "conflict", "This site is set up already"), true;
+      if (!isAdmin(req)) return apiError(res, 403, "forbidden", "Taking over the setup is for the site's admins"), true;
+      site.setup = { setUp: false, youHold: true, holder: { pcId: THIS_PC.id, name: pcRow()?.name ?? THIS_PC.name } };
+      site.pcs = site.pcs.map((p) => ({ ...p, setupHolder: p.id === THIS_PC.id || undefined }));
+      ctx.push({ type: "siteChanged", parts: ["status", "pcs"] });
+      return json(res, 200, status(req)), true;
+    }
     if (path === "/site/settings") {
-      if (m === "GET") return json(res, 200, { enabled: true, joinMode: site.joinMode, access: site.access, pinSet: site.access === "pin", revision: site.revision }), true;
+      if (m === "GET") return json(res, 200, settings()), true;
       readBody(req, (b) => {
         // Like the server: whole settings, or 400.
         const missing = ["enabled", "joinMode", "access"].find((k) => b[k] === undefined);
         if (missing) return apiError(res, 400, "badRequest", `invalid JSON: missing field \`${missing}\``);
         if (b.joinMode) site.joinMode = b.joinMode;
-        if (b.access) site.access = b.access;
+        if (b.access && b.access !== site.access) {
+          if (b.access === "operatorPcs" && !site.adminPasswordSet) return apiError(res, 409, "conflict", "Set the admin password first");
+          if (b.access === "users" && !site.users.some((u) => u.role === "admin")) return apiError(res, 409, "conflict", "Add an admin user first");
+          site.access = b.access;
+          // A change of the setup ends every session.
+          site.sessions.clear();
+          ctx.push({ type: "siteChanged", parts: ["status", "session"] });
+        }
         // Setting the access again (even the same) ends the lockdown after damaged settings.
         site.settingsDamaged = false;
         site.revision = `r${Number(site.revision.slice(1)) + 1}`;
-        json(res, 200, { enabled: true, joinMode: site.joinMode, access: site.access, pinSet: site.access === "pin", revision: site.revision });
+        json(res, 200, settings());
       });
       return true;
     }
@@ -378,18 +530,21 @@ export default function siteRoutes(ctx) {
       return true;
     }
     if (path === "/site/session") {
-      if (m === "GET") return json(res, 200, you()), true;
-      if (m === "DELETE") return (site.unlocked = false), ok(res);
+      if (m === "GET") return json(res, 200, you(req)), true;
+      if (m === "DELETE") return site.sessions.delete(String(req.headers["x-vesper-session"] ?? "")), ok(res);
       readBody(req, () => apiError(res, 401, "unauthorized", "Wrong user name or password"));
       return true;
     }
     if (path === "/site/unlock") {
-      if (m === "DELETE") return (site.unlocked = false), ok(res);
+      if (m === "DELETE") return site.sessions.delete(String(req.headers["x-vesper-session"] ?? "")), ok(res);
       readBody(req, (b) => {
-        if (site.access !== "pin") return apiError(res, 409, "conflict", "The site has no PIN");
-        if (b.pin !== PIN) return apiError(res, 401, "unauthorized", "Wrong PIN");
-        site.unlocked = true;
-        json(res, 200, you());
+        if (site.access !== "operatorPcs") return apiError(res, 409, "conflict", "Unlocking is for access operatorPcs");
+        if (b.password !== ADMIN_PASSWORD) return apiError(res, 401, "unauthorized", "Wrong admin password");
+        // A new session for this window (or the one it sent, unlocked again).
+        const token = String(req.headers["x-vesper-session"] ?? "") || `stub-session-${++site.sessionSeq}`;
+        site.sessions.add(token);
+        req.headers["x-vesper-session"] = token;
+        json(res, 200, { ...you(req), session: token });
       });
       return true;
     }
@@ -456,9 +611,17 @@ export default function siteRoutes(ctx) {
     if (path === "/site/pairings" && m === "GET") return json(res, 200, site.pairings), true;
     if (parts[1] === "pairings" && parts[3]) {
       const p = site.pairings.find((x) => x.id === parts[2]);
-      readBody(req, () => {
+      readBody(req, (b) => {
         site.pairings = site.pairings.filter((x) => x !== p);
-        if (p && parts[3] === "approve") site.apiKeys = [{ id: "k12", name: `Oriel – ${p.client}`, engine: "app:vesper", machine: "*", scope: "control", createdAt: new Date().toISOString(), by: "admin", expiresAt: later(3650 * 1440), revoked: false }, ...site.apiKeys];
+        if (p && parts[3] === "approve") {
+          const id = p.launcher ?? `pc-${String(Date.now()).padStart(16, "0").slice(-16)}`;
+          const k = (kid) => ({ keyId: kid, createdAt: new Date().toISOString() });
+          site.pcs = [
+            ...site.pcs,
+            { id, name: p.client, role: b.role ?? "operator", ...(p.launcher ? { launcher: k("k12l") } : {}), ...(p.launcher && !p.oriel ? {} : { oriel: k("k12") }), orielState: p.launcher ? (p.oriel ? "notInstalled" : "none") : "inUse", pairedAt: new Date().toISOString() },
+          ];
+          site.apiKeys = [{ id: "k12", name: `Oriel – ${p.client}`, engine: "app:vesper", machine: "*", scope: "control", createdAt: new Date().toISOString(), by: "admin", expiresAt: later(3650 * 1440), revoked: false, pc: id }, ...site.apiKeys];
+        }
         if (p) site.events = [{ name: parts[3] === "approve" ? "key_request_cancelled" : "key_request_cancelled", level: "info", text: `${p.client} was ${parts[3] === "approve" ? "approved" : "refused"}`, at: new Date().toISOString(), detail: {} }, ...site.events];
         ok(res);
       });

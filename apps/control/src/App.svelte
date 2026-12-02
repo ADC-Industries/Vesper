@@ -16,6 +16,9 @@
       return;
     }
     booted = true;
+    // The PC's Oriel key from this PC's Vesper Launcher, when it is in a site: the connect
+    // screen lists that site as Linked.
+    void session.link.fromLauncher();
     let stop = () => {};
     let gone = false;
     void launchLink()

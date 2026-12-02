@@ -6,7 +6,8 @@
 #   packaging/windows/build-launcher.sh [--no-build]
 #
 # --no-build packs what is already built.
-# Needs: rustup target x86_64-pc-windows-gnu, gcc-mingw-w64-x86-64, g++-mingw-w64-x86-64, nsis.
+# Needs: rustup target x86_64-pc-windows-gnu, gcc-mingw-w64-x86-64, g++-mingw-w64-x86-64, nsis,
+# npm (the Launcher's window is Oriel's web build's launcher.html: built here unless --no-build).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -32,7 +33,10 @@ if [[ $build == 1 ]]; then
   (cd "$root" && cargo build --release --locked --target "$target" -p vesper-launcher --bin vesper-launcher)
   # (The tray is its own workspace: built into the same target folder, where it is looked for.)
   (cd "$root/apps/launcher-tray/src-tauri" && cargo build --release --locked --target "$target" --target-dir "$target_dir")
+  (cd "$root/apps/control" && { [[ -d node_modules ]] || npm ci --prefer-offline; } && npm run build)
 fi
+ui="$root/apps/control/dist"
+[[ -f "$ui/launcher.html" ]] || { echo "missing $ui/launcher.html (npm run build in apps/control)" >&2; exit 1; }
 rel="$target_dir/$target/release"
 for f in "$rel/vesper-launcher.exe" "$rel/vesper-launcher-tray.exe"; do
   [[ -f "$f" ]] || { echo "missing $f (build first)" >&2; exit 1; }
@@ -51,6 +55,11 @@ x86_64-w64-mingw32-strip "$stage/vesper-launcher.exe" "$stage/vesper-launcher-tr
 cp "$webview2" "$stage/WebView2Loader.dll"
 cp "$root/apps/launcher-tray/src-tauri/icons/icon.ico" "$stage/vesper-launcher.ico"
 cp "$here/launcher-task.ps1" "$stage/"
+# The Launcher's window, served by its local API from ui\ next to vesper-launcher.exe: the
+# build's launcher.html and the files that page needs (from the build's manifest).
+while read -r f; do
+  install -D -m 0644 "$ui/$f" "$stage/ui/$f"
+done < <(node "$root/apps/control/scripts/page-files.mjs" "$ui" launcher.html)
 "$root/packaging/launcher-channel.sh" "$here/launcher.json" "$stage/launcher.json"
 cp "$root/COPYRIGHT" "$stage/licenses/COPYRIGHT.txt"
 cp "$root/LICENSE-MIT" "$stage/licenses/LICENSE-MIT.txt"

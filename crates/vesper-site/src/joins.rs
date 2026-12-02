@@ -574,7 +574,6 @@ mod tests {
         let admin = site.actor(&Access::Local, [127, 0, 0, 1].into());
         let mut want = site.settings();
         want.join_mode = mode;
-        want.pin = None;
         site.put_settings(&admin, want, None)
             .map_err(|(e, _)| e.message)
             .expect("join mode set");

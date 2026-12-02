@@ -833,7 +833,7 @@ class LibraryPageState {
   private fail(e: unknown, what: string) {
     const f = codexFailure(e);
     if (f.kind === "forbidden" && e instanceof ApiRequestError) {
-      // The site's unlock (PIN) or sign-in, then the operator tries again.
+      // Unlock admin (the site's admin password) or sign in, then the operator tries again.
       void sitePage.unlockFor(e).then((ok) => ok && session.conn?.pushNotice("info", `Unlocked: try ${what.toLowerCase()} again.`, `library:${what}`));
       return;
     }

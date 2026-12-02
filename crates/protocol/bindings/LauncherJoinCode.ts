@@ -2,7 +2,7 @@
 
 /**
  * A join code minted for a Launcher's machine (`POST
- * /api/v1/updates/launchers/{machineId}/join-code`, `…/idn-join` before 0.2.0): a display
+ * /api/v1/updates/launchers/{machineId}/join-code`): a display
  * box's IDN Node joins the site with it (`vesper-mosaic-display join CODE`), without a second
  * code for anyone to type.
  */

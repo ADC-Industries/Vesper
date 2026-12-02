@@ -1125,8 +1125,6 @@ fn json_field_names_match_typescript() {
             protocol_version: 1,
             capabilities: vec!["ws".into()],
             auth: AuthStatus::Local,
-            pairing_code: Some("123456".into()),
-            upgrade_credential: Some(true),
             site_id: Some("00112233aabbccdd".into()),
         },
     );
@@ -1135,6 +1133,22 @@ fn json_field_names_match_typescript() {
         &PairResponse {
             token: "t".into(),
             client_id: "c".into(),
+            pc_id: None,
+            role: None,
+            oriel: None,
+        },
+    );
+    agree(
+        "PairResponse",
+        &PairResponse {
+            token: "t".into(),
+            client_id: "c".into(),
+            pc_id: Some("6d6f636b-0000-4000-8000-000000000001".into()),
+            role: Some(PcRole::Operator),
+            oriel: Some(PairedKey {
+                token: "o".into(),
+                key_id: "k".into(),
+            }),
         },
     );
     agree(
@@ -1420,12 +1434,19 @@ fn site_wire_shapes() {
         api_port: Some(29202),
         api_certificate_sha256: Some("AB:CD".into()),
         you: SiteSession {
-            access: SiteAccess::Pin,
+            access: AccessSetup::OperatorPcs,
             user: Some("admin".into()),
             role: Some(SiteRole::Admin),
+            user_role: None,
+            pc: Some(SessionPc {
+                id: "pc-0011223344556677".into(),
+                name: "Booth laptop".into(),
+                role: PcRole::Operator,
+            }),
             signed_in: false,
             unlocked: true,
             unlock_seconds_left: Some(1800),
+            session: None,
         },
         revision: "0011223344556677".into(),
         membership: SiteMembership {
@@ -1474,6 +1495,14 @@ fn site_wire_shapes() {
                 text: "switched".into(),
                 at: 1_800_000_000,
             }),
+        },
+        setup: SiteSetupState {
+            set_up: false,
+            holder: Some(SetupHolder {
+                pc_id: Some("pc-0011223344556677".into()),
+                name: "Booth laptop".into(),
+            }),
+            you_hold: true,
         },
     };
     agree("SiteStatus", &status);
@@ -1538,6 +1567,7 @@ fn site_wire_shapes() {
             relayed: true,
             asked_at: "2026-11-20T09:30:00Z".into(),
             launcher: None,
+            oriel: false,
             check_code: None,
         },
     );
@@ -1552,6 +1582,7 @@ fn site_wire_shapes() {
             relayed: false,
             asked_at: "2026-11-20T09:31:00Z".into(),
             launcher: Some("6d6f636b-0000-4000-8000-000000000001".into()),
+            oriel: true,
             check_code: Some("305718".into()),
         },
     );
@@ -1576,6 +1607,7 @@ fn site_wire_shapes() {
             revoked_at: Some("2026-11-21T09:30:00Z".into()),
             last_used: Some("2026-11-20T10:00:00Z".into()),
             last_machine: Some("cd".repeat(32)),
+            pc: Some("pc-0011223344556677".into()),
         },
     );
     agree(
@@ -1597,18 +1629,13 @@ fn site_wire_shapes() {
         },
     );
     agree(
-        "UpgradeCredential",
-        &UpgradeCredential {
-            browser: Some(true),
-        },
-    );
-    agree(
         "PairRequest",
         &PairRequest {
             code: Some("482913".into()),
             client_name: "Booth laptop".into(),
             browser: Some(true),
             launcher: None,
+            oriel: None,
         },
     );
     agree(
@@ -1618,6 +1645,7 @@ fn site_wire_shapes() {
             client_name: "Chapel Box".into(),
             browser: None,
             launcher: Some("6d6f636b-0000-4000-8000-000000000001".into()),
+            oriel: Some(false),
         },
     );
     assert_eq!(
@@ -1627,46 +1655,46 @@ fn site_wire_shapes() {
         None,
         "no code: waits for approval"
     );
-    for p in [SitePart::Pairings, SitePart::ApiKeys] {
+    for p in [
+        SitePart::Pairings,
+        SitePart::ApiKeys,
+        SitePart::Pcs,
+        SitePart::PairingCodes,
+    ] {
         round_trip(&p);
     }
     let v = round_trip(&status);
     assert_eq!(v["joinMode"], "code_or_approval");
-    assert_eq!(v["you"]["access"], "pin");
+    assert_eq!(v["you"]["access"], "operatorPcs");
     assert_eq!(v["you"]["unlockSecondsLeft"], 1800);
-    // Access levels; open is the default.
-    assert_eq!(SiteAccess::default(), SiteAccess::Open);
-    for (a, s) in [
-        (SiteAccess::Open, "open"),
-        (SiteAccess::Pin, "pin"),
-        (SiteAccess::Users, "users"),
-    ] {
-        assert_eq!(round_trip(&a), json!(s));
-        assert_eq!(a.as_str(), s);
-    }
-    // The PIN goes in (requests) but never out: responses carry `pinSet`.
+    assert_eq!(v["setup"]["holder"]["name"], "Booth laptop");
+    // The admin password never goes out: responses carry `adminPasswordSet`.
     let settings: SiteSettings = serde_json::from_value(
-        json!({"enabled": true, "joinMode": "approval", "access": "pin", "pin": "4321"}),
+        json!({"enabled": true, "joinMode": "approval", "access": "operatorPcs"}),
     )
     .unwrap();
-    assert_eq!(settings.pin.as_deref(), Some("4321"));
-    assert!(!settings.pin_set);
+    assert!(!settings.admin_password_set);
     let shown = SiteSettings {
-        pin: None,
-        pin_set: true,
+        admin_password_set: true,
         revision: Some("0011".into()),
         ..settings
     };
     agree("SiteSettings", &shown);
-    let v = serde_json::to_value(&shown).unwrap();
-    assert!(v.get("pin").is_none(), "{v}");
-    assert_eq!(v["pinSet"], true);
+    assert_eq!(
+        serde_json::to_value(&shown).unwrap()["adminPasswordSet"],
+        true
+    );
     assert!(
         serde_json::from_value::<SiteSettings>(json!({"enabled": true, "joinMode": "approval"}))
             .is_err(),
         "access is part of the document"
     );
-    agree("SiteUnlock", &SiteUnlock { pin: "1234".into() });
+    agree(
+        "AdminUnlock",
+        &AdminUnlock {
+            password: "correct horse".into(),
+        },
+    );
     agree(
         "SiteName",
         &SiteName {

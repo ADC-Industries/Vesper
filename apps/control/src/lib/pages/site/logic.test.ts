@@ -195,7 +195,7 @@ describe("site manager status", () => {
     expect(damagedWarning({ settingsDamaged: true, you: you("viewer") })).toBe(
       "The site settings were damaged, so this server started locked down: paired computers can only view. Set the access again in Security, on the server machine or signed in as a site admin, to fix it.",
     );
-    expect(damagedWarning({ settingsDamaged: true, you: you("admin") })).toContain("keeping Users is enough");
+    expect(damagedWarning({ settingsDamaged: true, you: you("admin") })).toContain("keeping Full users is enough");
     expect(damagedWarning({ you: you("admin") })).toBeNull();
     expect(damagedWarning({ settingsDamaged: false, you: you("viewer") })).toBeNull();
     expect(damagedWarning(null)).toBeNull();

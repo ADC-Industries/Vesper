@@ -102,12 +102,8 @@ async fn the_machine_names_a_new_site_once_then_only_admins_rename_it() {
     .await;
     ok(&r, 200, "admin rename");
 
-    // At access `pin`, locked, a paired client only reads.
-    ok(
-        &set_access(addr, Some(&token), "pin", Some("2468")).await,
-        200,
-        "pin",
-    );
+    // An operator PC (access `operatorPcs`), locked, only reads.
+    operator_pcs(addr, Some(&token)).await;
     let r = call(
         addr,
         "PUT",
@@ -117,15 +113,7 @@ async fn the_machine_names_a_new_site_once_then_only_admins_rename_it() {
     )
     .await;
     assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
-    let r = call(
-        addr,
-        "POST",
-        "/api/v1/site/unlock",
-        Some(&token),
-        Some(json!({"pin": "2468"})),
-    )
-    .await;
-    ok(&r, 200, "unlock");
+    let token = unlocked(addr, &token).await;
 
     // The audit: who set it and from where, refusals too.
     let audit = ok(

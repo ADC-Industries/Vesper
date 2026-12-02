@@ -13,6 +13,8 @@
 //! - [`rest`]: REST request / response bodies (documents, pairing, server info).
 //! - [`preview`]: the binary live-preview frame header.
 //! - [`site`]: the site (the embedded IDN Site Manager): joins, devices, users, tokens, audit.
+//! - [`site_access`]: site access and pairing: PCs and their app keys, codes with a role, the
+//!   access setups, the admin password, the set-up flag, the server machine's Launcher.
 //! - [`codex`]: Vesper Codex, the site's content store: status, collections, assignment.
 //! - [`signage`]: signage channels, schedules, playlists, feeds and the override.
 //! - [`slides_import`]: PowerPoint / Keynote / Google Slides import into the Codex.
@@ -65,6 +67,7 @@ pub mod rest;
 pub mod scripture;
 pub mod signage;
 pub mod site;
+pub mod site_access;
 pub mod slides_import;
 pub mod sources;
 pub mod state;
@@ -94,6 +97,7 @@ pub use rest::*;
 pub use scripture::*;
 pub use signage::*;
 pub use site::*;
+pub use site_access::*;
 pub use slides_import::*;
 pub use sources::*;
 pub use state::*;

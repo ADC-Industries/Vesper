@@ -28,8 +28,10 @@
 //! - [`selfupdate`]: the Launcher's own update, through a helper that outlives its restart.
 //! - [`settings`]: restart products that stop, when updates are installed, the tray at sign-in;
 //!   the name for this PC and its short code.
-//! - [`http`]: a minimal HTTP/1.0 client for the LAN.
-//! - [`cli`]: `vesper-launcher join` (a headless join from the command line).
+//! - [`http`]: a minimal HTTP/1.0 client for the LAN (`vesper-client`'s, which also pairs,
+//!   talks to the site's server and stores the site's keys).
+//! - [`cli`]: the command line: `vesper-launcher join` (a headless join), `site create` (a
+//!   headless server's new site and its first PC's code), `admin-password reset`.
 
 #![warn(missing_docs)]
 
@@ -40,7 +42,6 @@ pub mod config;
 pub mod diagnostics;
 pub mod github;
 pub mod health;
-pub mod http;
 pub mod install;
 pub mod launcher;
 pub mod machine;
@@ -54,6 +55,9 @@ pub mod uninstall;
 
 /// Package signatures and what a package is (from `vesper-releases`, shared with the server).
 pub use vesper_releases::{package, sign};
+
+/// The minimal HTTP/1.0 client for the LAN (from `vesper-client`).
+pub use vesper_client::http;
 
 pub use config::Config;
 pub use launcher::Launcher;

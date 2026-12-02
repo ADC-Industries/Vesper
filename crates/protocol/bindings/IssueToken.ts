@@ -4,9 +4,9 @@
  * `POST /api/v1/site/tokens`: a site-signed token for an IDN engine.
  *
  * With access `users` it is the signed-in user's, scopes by role: viewers `read`; operators
- * and admins also `control`, `bus:<bus>` and `iem:<mix>`. With `open` and `pin` (unlocked)
- * any scope, issued to a name of the client's own (`vesper:<client id>`), so one client's
- * tokens can be withdrawn alone (`DELETE /api/v1/site/tokens/{user}`).
+ * and admins also `control`, `bus:<bus>` and `iem:<mix>`. Otherwise any scope the effective
+ * role allows, issued to a name of the PC's own (`vesper:<pc id>`), so one PC's tokens can be
+ * withdrawn alone (`DELETE /api/v1/site/tokens/{user}`).
  */
 export type IssueToken = { 
 /**

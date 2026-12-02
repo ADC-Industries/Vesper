@@ -982,6 +982,63 @@ impl Launcher {
         Ok(Some(format!("{} removed", def.name)))
     }
 
+    /// Uninstalls `product` and stops managing it (`POST /launcher/v1/products/{p}/uninstall`,
+    /// the site's server passing on an admin's action for its own machine). With a role chosen
+    /// here, the product is unticked and the choice acted on (so it isn't installed again;
+    /// the server's library is backed up first, as when the role changes); otherwise it is
+    /// removed at once. It runs after the answer: the run's progress shows how it goes.
+    pub async fn uninstall_product(self: &Arc<Self>, product: &str) -> Result<(), LauncherError> {
+        let Some(def) = machine::PRODUCTS
+            .iter()
+            .find(|d| !d.product.is_empty() && d.product == product)
+        else {
+            return Err(if self.product(product).is_ok() {
+                LauncherError::Invalid(format!(
+                    "{product} isn't uninstalled through the Launcher: uninstall it from the system"
+                ))
+            } else {
+                LauncherError::UnknownProduct(product.to_string())
+            });
+        };
+        let here = if product == crate::mosaic_display::PRODUCT_ID {
+            self.mosaic_installed_now().await
+        } else {
+            self.product_installed(product)
+        };
+        if !here {
+            return Err(LauncherError::Invalid(format!(
+                "{} isn't installed on this PC",
+                def.name
+            )));
+        }
+        let key = def.key;
+        if let Some(mut c) = self.machine_choice() {
+            c.products.insert(key.to_string(), false);
+            if key == "server" {
+                c.products.insert("codex".into(), false);
+            }
+            self.set_machine(c, None, None)?;
+            let l = self.clone();
+            tokio::spawn(async move { l.act_on_roles().await });
+        } else {
+            let l = self.clone();
+            tokio::spawn(async move {
+                if key == "server"
+                    && let Err(e) = l.backup_server().await
+                {
+                    tracing::warn!("uninstalling the Vesper server: no backup ({e}); not removed");
+                    return;
+                }
+                match l.remove_product(key).await {
+                    Ok(m) => tracing::info!("uninstalled {key}: {}", m.unwrap_or_default()),
+                    Err(e) => tracing::warn!("uninstalling {key}: {e}"),
+                }
+            });
+        }
+        tracing::info!("{} is being uninstalled", def.name);
+        Ok(())
+    }
+
     /// The server's library and settings copied into the Launcher's `backups/` before it goes
     /// (its data folder stays too: removing the server keeps it).
     pub(crate) async fn backup_server(&self) -> Result<Option<String>, String> {
@@ -1101,18 +1158,9 @@ impl Launcher {
         code: Option<&str>,
         wait: Duration,
     ) -> Result<(), String> {
-        let t = Duration::from_secs(10);
-        let membership = || -> Option<protocol::SiteMembership> {
-            let r = crate::http::request(
-                "GET",
-                &format!("{base}/api/v1/site/membership"),
-                &[],
-                None,
-                t,
-            )
-            .ok()?;
-            (r.status == 200).then(|| serde_json::from_slice(&r.body).ok())?
-        };
+        let local = vesper_client::Client::new(base);
+        let membership =
+            || -> Option<protocol::SiteMembership> { local.get("/site/membership").ok() };
         use protocol::MembershipState as M;
         let enrolled_here = |m: &protocol::SiteMembership| {
             m.state == M::Enrolled && m.server.as_deref().is_none_or(|s| s.starts_with(host))
@@ -1124,20 +1172,20 @@ impl Launcher {
         if let Some(c) = code {
             body["code"] = c.replace(' ', "").into();
         }
-        let r = crate::http::request(
-            "POST",
-            &format!("{base}/api/v1/site/join"),
-            &[("Content-Type", "application/json")],
-            Some(body.to_string().as_bytes()),
-            t,
-        )
-        .map_err(|e| format!("the Vesper server on this PC doesn't answer: {e}"))?;
-        if !(200..300).contains(&r.status) {
-            let msg = serde_json::from_slice::<serde_json::Value>(&r.body)
-                .ok()
-                .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-                .unwrap_or_else(|| String::from_utf8_lossy(&r.body).trim().to_string());
-            return Err(format!("the server here couldn't join {host}: {msg}"));
+        match local.act("POST", "/site/join", Some(&body)) {
+            Ok(()) => {}
+            Err(e @ vesper_client::ClientError::Unreachable(_)) => {
+                return Err(format!(
+                    "the Vesper server on this PC doesn't answer: {}",
+                    e.message()
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "the server here couldn't join {host}: {}",
+                    e.message()
+                ));
+            }
         }
         let until = Instant::now() + wait;
         loop {
@@ -1210,7 +1258,7 @@ impl Launcher {
     }
 
     /// The Launcher joins the site of the server on this PC: with that server's pairing code
-    /// (`GET /api/v1/pairing/code`, answered to this PC only), so nobody types one; at a
+    /// (`GET /api/v1/site/pairing-code`, answered to this PC only), so nobody types one; at a
     /// server of another site the code is the site's for it and approved at once.
     pub(crate) async fn own_join(self: &Arc<Self>) -> Result<Option<String>, String> {
         if self.site().is_some() {
@@ -1220,32 +1268,22 @@ impl Launcher {
         let base2 = base.clone();
         let code = tokio::task::spawn_blocking(move || -> Result<String, String> {
             let until = Instant::now() + Duration::from_secs(60);
+            let local = vesper_client::Client::new(&base2);
             loop {
-                let r = crate::http::request(
-                    "GET",
-                    &format!("{base2}/api/v1/pairing/code"),
-                    &[],
-                    None,
-                    Duration::from_secs(10),
-                );
-                match r {
-                    Ok(r) if r.status == 200 => {
-                        let v: serde_json::Value =
-                            serde_json::from_slice(&r.body).unwrap_or_default();
-                        if let Some(c) = v["code"].as_str() {
-                            return Ok(c.to_string());
-                        }
-                        return Err("the server here answered no pairing code".into());
+                // Only its code is needed here (read leniently).
+                match local.get::<serde_json::Value>("/site/pairing-code") {
+                    Ok(v) => {
+                        return v["code"]
+                            .as_str()
+                            .map(str::to_string)
+                            .ok_or_else(|| "the server here answered no pairing code".into());
                     }
                     // Starting, or its site hasn't given it a code yet.
                     _ if Instant::now() < until => std::thread::sleep(Duration::from_millis(500)),
-                    Ok(r) => {
-                        return Err(format!(
-                            "the server here gave no pairing code ({})",
-                            r.status
-                        ));
+                    Err(e @ vesper_client::ClientError::Unreachable(_)) => {
+                        return Err(format!("the server here doesn't answer: {}", e.message()));
                     }
-                    Err(e) => return Err(format!("the server here doesn't answer: {e}")),
+                    Err(e) => return Err(format!("the server here gave no pairing code ({e})")),
                 }
             }
         })
@@ -1265,7 +1303,7 @@ impl Launcher {
                 Err(e) => tracing::warn!("naming the new site: {e}"),
             }
         }
-        match self.join(&base, Some(code)).await {
+        match self.join(&base, Some(code), None).await {
             Ok(crate::setup::JoinState::Joined { server_name, .. }) => {
                 Ok(Some(format!("joined through {server_name}")))
             }
@@ -1283,35 +1321,24 @@ impl Launcher {
 /// Names the site of the server at `base` (on this PC: `PUT /api/v1/site/name`, keyless, which
 /// the server allows its own machine once, while the site was never named). Refused (`403`:
 /// named already): the site's name as it is (`GET /api/v1/site`). The name the site has.
-fn name_site(base: &str, name: &str) -> Result<String, String> {
-    let t = Duration::from_secs(10);
-    let body = serde_json::json!({ "name": name }).to_string();
-    let r = crate::http::request(
-        "PUT",
-        &format!("{base}/api/v1/site/name"),
-        &[("Content-Type", "application/json")],
-        Some(body.as_bytes()),
-        t,
-    )
-    .map_err(|e| format!("the server here doesn't answer: {e}"))?;
-    let read_name = |b: &[u8]| {
-        serde_json::from_slice::<serde_json::Value>(b)
-            .ok()
-            .and_then(|v| v["name"].as_str().map(str::to_string))
-    };
-    match r.status {
-        200..=299 => Ok(read_name(&r.body).unwrap_or_else(|| name.to_string())),
-        403 => {
-            let r = crate::http::request("GET", &format!("{base}/api/v1/site"), &[], None, t)
-                .map_err(|e| format!("the server here doesn't answer: {e}"))?;
-            read_name(&r.body)
-                .filter(|_| r.status == 200)
-                .ok_or_else(|| format!("the site's name can't be read ({})", r.status))
+pub fn name_site(base: &str, name: &str) -> Result<String, String> {
+    let local = vesper_client::Client::new(base);
+    match local.name_site(name) {
+        Ok(n) => Ok(n.name),
+        Err(e @ vesper_client::ClientError::Unreachable(_)) => {
+            Err(format!("the server here doesn't answer: {}", e.message()))
         }
-        s => Err(format!(
-            "the server here didn't take the name ({s}): {}",
-            String::from_utf8_lossy(&r.body).trim()
-        )),
+        Err(vesper_client::ClientError::Api { status: 403, .. }) => {
+            let v: serde_json::Value = local
+                .get("/site")
+                .map_err(|e| format!("the site's name can't be read ({e})"))?;
+            v["name"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "the site's name can't be read".to_string())
+        }
+        Err(vesper_client::ClientError::Unexpected(_)) => Ok(name.to_string()),
+        Err(e) => Err(format!("the server here didn't take the name ({e})")),
     }
 }
 

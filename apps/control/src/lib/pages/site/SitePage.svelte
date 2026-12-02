@@ -1,8 +1,11 @@
 <script lang="ts">
   // The Site page (plan 4.9): the toolbar (the site, device counts, the site code and New code),
-  // the tabs on the left (Devices, Join requests, Displays, Codex, Backups, Security, with badges) and
+  // the tabs on the left (Devices, PCs, Pairing codes, Join requests, Displays, Codex, Backups,
+  // Security, with badges) and
   // the current tab (the unlock prompt is in the main view, so the Library uses it too). Updates (G10) shows when the server has the update channel (`updates`); Signage with `signage`.
   import Monitor from "lucide-svelte/icons/monitor";
+  import Laptop from "lucide-svelte/icons/laptop";
+  import KeyRound from "lucide-svelte/icons/key-round";
   import LogIn from "lucide-svelte/icons/log-in";
   import BookOpen from "lucide-svelte/icons/book-open";
   import Download from "lucide-svelte/icons/download";
@@ -16,18 +19,33 @@
   import { Button } from "../../ui";
   import { ICON_SIZE, ICON_STROKE } from "../../ui/types";
   import { session } from "../../state/session.svelte";
+  import { shell } from "../../state/shell.svelte";
   import { siteState, sitePage } from "../../state/site.svelte";
   import { updatesPage } from "../../state/updates.svelte";
+  import { libraryPage } from "../../state/library.svelte";
+  import { serverDetails } from "../../state/details.svelte";
+  import { mosaicPage } from "../../state/mosaic.svelte";
+  import { detailsLines } from "../../shell/details";
+  import { provideSite } from "../../site/host";
+  import CodexBoxes from "./CodexBoxes.svelte";
+  import SetupWizard from "./SetupWizard.svelte";
+  import { setupView } from "../../site/setup.svelte";
+  import "./site.css";
   import { attentionCount } from "./updates";
   import { apiWarning, damagedWarning, deviceSummary, mmss, spacedCode, type SiteTab } from "./logic";
   import DevicesTab from "./DevicesTab.svelte";
   import JoinTab from "./JoinTab.svelte";
+  import PcsTab from "./PcsTab.svelte";
+  import CodesTab from "./CodesTab.svelte";
   import CodexTab from "./CodexTab.svelte";
   import BackupsTab from "./BackupsTab.svelte";
   import SecurityTab from "./SecurityTab.svelte";
   import UpdatesTab from "./UpdatesTab.svelte";
   import DisplaysTab from "./DisplaysTab.svelte";
   import SignageTab from "./SignageTab.svelte";
+
+  // The tabs read the Site state from the context (the web admin panel gives its own).
+  provideSite({ page: sitePage, updates: updatesPage });
 
   onMount(() => sitePage.open());
   onDestroy(() => sitePage.close());
@@ -36,9 +54,22 @@
   const tick = setInterval(() => (now = Date.now()), 1000);
   onDestroy(() => clearInterval(tick));
 
+  // Devices: "This Vesper" (G9) and Mosaic's display boxes (read once as the tab opens).
+  $effect(() => {
+    if (sitePage.tab !== "devices") return;
+    if (siteState.has("mosaic")) void mosaicPage.load();
+    return serverDetails.use();
+  });
+  function manageCollections() {
+    libraryPage.go({ kind: "collections" });
+    shell.go("library");
+  }
+
   let attention = $derived(sitePage.devices.filter((d) => d.health === "needsAttention").length);
   const ALL_TABS: { id: SiteTab; name: string; icon: typeof Monitor }[] = [
     { id: "devices", name: "Devices", icon: Monitor },
+    { id: "pcs", name: "PCs", icon: Laptop },
+    { id: "codes", name: "Pairing codes", icon: KeyRound },
     { id: "join", name: "Join requests", icon: LogIn },
     { id: "displays", name: "Displays", icon: MonitorPlay },
     { id: "signage", name: "Signage", icon: Tv },
@@ -50,7 +81,8 @@
   // Updates only on a server with the update channel; Displays with Mosaic (`mosaic`).
   let TABS = $derived(ALL_TABS.filter((t) => (t.id !== "updates" || siteState.has("updates")) && (t.id !== "displays" || siteState.has("mosaic")) && (t.id !== "signage" || siteState.has("signage"))));
   function badge(id: SiteTab): number {
-    if (id === "join") return sitePage.joinRequests.length + sitePage.pairings.length;
+    if (id === "join") return sitePage.joinRequests.length;
+    if (id === "pcs") return sitePage.pairings.length;
     if (id === "devices") return attention;
     if (id === "updates") return attentionCount(updatesPage.launchers);
     if (id === "backups") return sitePage.restores.filter((r) => r.state === "queued" || r.state === "applying" || r.state === "failed").length;
@@ -118,17 +150,38 @@
           {/if}
         </div>
       {/if}
+      {#if setupView(sitePage.status?.setup) === "held" && sitePage.status}
+        <SetupWizard
+          setup={sitePage.status.setup}
+          you={sitePage.status.you}
+          adminPasswordSet={null}
+          actions={sitePage.setupActions()}
+          ontakeover={() => void sitePage.takeOverSetup()}
+        />
+      {:else if setupView(sitePage.status?.setup) === "wizard" && siteState.setupLater}
+        <div class="api-warn setup" role="status" data-testid="site-setup-later">
+          <TriangleAlert size={ICON_SIZE} strokeWidth={ICON_STROKE} aria-hidden="true" />
+          <span class="grow">This site isn't set up yet: its library and who can do admin actions.</span>
+          <Button size="sm" variant="primary" onclick={() => (siteState.setupLater = false)}>Set up now…</Button>
+        </div>
+      {/if}
       {#if siteServer && (sitePage.tab === "devices" || sitePage.tab === "join")}
         <div class="st-head"><h1>{sitePage.tab === "devices" ? "Devices" : "Join requests"}</h1></div>
         <p class="st-note" data-testid="site-elsewhere">
           This server is part of the site at {siteServer}. The site's devices, join requests and site codes are managed on that server's Site page.
         </p>
       {:else if sitePage.tab === "devices"}
-        <DevicesTab />
+        <DevicesTab here={serverDetails.details ? detailsLines(serverDetails.details) : null} mosaic={mosaicPage.state} />
       {:else if sitePage.tab === "join"}
         <JoinTab />
+      {:else if sitePage.tab === "pcs"}
+        <PcsTab />
+      {:else if sitePage.tab === "codes"}
+        <CodesTab />
       {:else if sitePage.tab === "codex"}
-        <CodexTab />
+        <CodexTab onmanage={manageCollections}>
+          {#snippet boxes()}<CodexBoxes />{/snippet}
+        </CodexTab>
       {:else if sitePage.tab === "backups"}
         <BackupsTab />
       {:else if sitePage.tab === "displays" && siteState.has("mosaic")}
@@ -242,119 +295,4 @@
     color: var(--live);
   }
 
-  /* Shared by the tabs. */
-  .site-page :global(.st-head) {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-  }
-  .site-page :global(.st-head h1) {
-    margin: 0;
-    font-size: 18px;
-  }
-  .site-page :global(.st-head .sub) {
-    color: var(--text-label);
-  }
-  .site-page :global(.st-grow) {
-    flex: 1;
-  }
-  .site-page :global(.st-card) {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 12px 14px;
-    border-radius: var(--r-card);
-    background: var(--surface-panel);
-    border: 1px solid var(--line);
-  }
-  .site-page :global(.st-card h2) {
-    margin: 0;
-    font-size: var(--fs);
-  }
-  .site-page :global(h2.st-section) {
-    margin: 6px 0 0;
-    font-size: var(--fs);
-    color: var(--text-label);
-  }
-  .site-page :global(.st-note) {
-    margin: 0;
-    color: var(--text-label);
-    line-height: 1.5;
-  }
-  .site-page :global(.st-meta) {
-    color: var(--text-meta);
-    font-size: 11.5px;
-  }
-  .site-page :global(.st-problem) {
-    margin: 0;
-    color: var(--danger-text);
-  }
-  .site-page :global(.st-table-wrap) {
-    overflow-x: auto;
-    border: 1px solid var(--line);
-    border-radius: var(--r-card);
-  }
-  .site-page :global(table.st) {
-    width: 100%;
-    border-collapse: collapse;
-  }
-  .site-page :global(table.st th) {
-    padding: 8px 10px;
-    text-align: left;
-    font-size: var(--fs-xs);
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--text-label);
-    border-bottom: 1px solid var(--line);
-    white-space: nowrap;
-    background: var(--surface-panel);
-  }
-  .site-page :global(table.st td) {
-    padding: 9px 10px;
-    border-bottom: 1px solid var(--surface-raised);
-    vertical-align: middle;
-  }
-  .site-page :global(table.st tr:last-child td) {
-    border-bottom: 0;
-  }
-  .site-page :global(td.actions) {
-    white-space: nowrap;
-    text-align: right;
-  }
-  .site-page :global(td.actions > *) {
-    margin-left: 4px;
-  }
-  .site-page :global(.st-two) {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .site-page :global(.st-strong) {
-    font-weight: 600;
-  }
-  .site-page :global(.st-row) {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 12px;
-  }
-  .site-page :global(.st-confirm) {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-    padding: 12px;
-    border-radius: var(--r-card);
-    border: 1px solid var(--danger-bg);
-    background: var(--surface-panel);
-  }
-  .site-page :global(.st-empty) {
-    margin: 0;
-    color: var(--text-meta);
-  }
-  .site-page :global(.st-mono) {
-    font-family: var(--mono);
-  }
 </style>

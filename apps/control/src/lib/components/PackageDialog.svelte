@@ -8,7 +8,8 @@
   import Info from "lucide-svelte/icons/info";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import { Button, Dialog, Field, Select } from "../ui";
-  import { bytesText, comparisonCounts, importedSummary, PACKAGE_ENDINGS, packageRuleText, previewGroups, previewSummary } from "../server/packages";
+  import { bytesText, classCounts, classCountsText, importedSummary, PACKAGE_ENDINGS, packageRuleText, previewGroups, previewSummary } from "../server/packages";
+  import CollisionPanel from "./CollisionPanel.svelte";
   import { NEW_COLLECTION, packages as p } from "../state/packages.svelte";
 
   let input = $state<HTMLInputElement | null>(null);
@@ -21,7 +22,7 @@
     { value: NEW_COLLECTION, label: "A new collection" },
     ...p.collections.map((c) => ({ value: c.collection.id, label: c.collection.name ?? "" })),
   ]);
-  let counts = $derived(p.preview ? comparisonCounts(p.preview.items) : null);
+  let counts = $derived(p.preview ? classCounts(p.preview.items) : null);
   /** Why this user may not do what the dialog is for (the Codex's package settings), or null. */
   let refused = $derived(mode?.kind === "import" ? p.refusal("import") : mode?.kind === "collection" ? p.refusal("backup") : null);
 
@@ -35,7 +36,7 @@
     picked(e.dataTransfer?.files);
   }
 
-  const LABEL = { new: "new", same: "already there", differs: "differs" } as const;
+  const LABEL = { new: "new", identical: "already there", conflict: "different here", sameName: "name used here", updated: "changed there", editedHere: "edited here", deletedHere: "deleted here" } as const;
 </script>
 
 <Dialog {title} onclose={() => p.close()} width={640}>
@@ -103,15 +104,12 @@
           {/if}
         </div>
         {#if p.target !== NEW_COLLECTION && counts}
-          <p class="note">
-            {counts.new} new, {counts.same} already there, {counts.differs} different here.
+          <p class="note" data-testid="package-counts">
+            {classCountsText(counts)}.
             {#if pv.sameCollection === p.target}This is the collection the file came from.{/if}
           </p>
-          {#if counts.differs}
-            <label class="check">
-              <input type="checkbox" bind:checked={p.replace} data-testid="package-replace" />
-              Replace the {counts.differs} that differ (their current versions stay in their history)
-            </label>
+          {#if p.collisions}
+            <CollisionPanel state={p.collisions} mode="import" onchange={(s) => (p.collisions = s)} />
           {/if}
         {/if}
         <div class="groups">
@@ -122,7 +120,7 @@
                 {#each g.items.slice(0, 40) as it (it.id)}
                   <li>
                     <span class="name">{it.name || "Untitled"}</span>
-                    {#if p.target !== NEW_COLLECTION}<span class="cmp {it.comparison}">{LABEL[it.comparison]}</span>{/if}
+                    {#if p.target !== NEW_COLLECTION}<span class="cmp {it.class}">{LABEL[it.class]}</span>{/if}
                   </li>
                 {/each}
                 {#if g.items.length > 40}<li class="more">and {g.items.length - 40} more</li>{/if}
@@ -168,7 +166,9 @@
         <Button variant="primary" onclick={() => p.close()}>Done</Button>
       {:else}
         <Button onclick={() => p.close()}>Cancel</Button>
-        <Button variant="primary" disabled={!p.preview || p.busy} onclick={() => void p.apply()}>{p.busy && p.preview ? "Importing…" : "Import"}</Button>
+        <Button variant="primary" disabled={!p.preview || p.busy || !p.ready} title={p.ready ? undefined : "Answer each conflict first"} onclick={() => void p.apply()}
+          >{p.busy && p.preview ? "Importing…" : "Import"}</Button
+        >
       {/if}
     {:else if p.info && p.url}
       <Button onclick={() => p.close()}>Close</Button>
@@ -240,12 +240,6 @@
     grid-template-columns: 1fr 1fr;
     gap: 12px;
   }
-  .check {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    font-size: 13px;
-  }
   .groups {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -289,7 +283,8 @@
   .cmp.new {
     color: var(--ok-text);
   }
-  .cmp.differs {
+  .cmp.conflict,
+  .cmp.sameName {
     color: var(--warn);
   }
   .more {

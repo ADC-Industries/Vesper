@@ -23,4 +23,10 @@ size: number,
 /**
  * The media assets whose file it is.
  */
-assets: Array<string>, };
+assets: Array<string>, 
+/**
+ * The file isn't in the package: the Codex it was made for has these bytes already
+ * (`CreatePackage::omit_media`, Send to). The import takes the file from its media
+ * library by SHA-256, and its preview fails when the library doesn't have it.
+ */
+omitted?: boolean, };

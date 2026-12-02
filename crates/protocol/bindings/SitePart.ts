@@ -3,4 +3,4 @@
 /**
  * A part of the site's state that changed (`siteChanged`): refetch it.
  */
-export type SitePart = "status" | "joinRequests" | "joinCodes" | "devices" | "users" | "session" | "membership" | "pairings" | "apiKeys" | "mosaic" | "signage";
+export type SitePart = "status" | "joinRequests" | "joinCodes" | "devices" | "users" | "session" | "membership" | "pairings" | "apiKeys" | "mosaic" | "signage" | "pcs" | "pairingCodes";

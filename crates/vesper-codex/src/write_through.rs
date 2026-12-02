@@ -35,7 +35,7 @@
 //! only the routes in [`FORWARDED`].
 
 use crate::Shared;
-use crate::auth::{Access, Client, Credential};
+use crate::auth::{Access, Client};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{Method, StatusCode};
@@ -131,6 +131,7 @@ pub const CODEX_BOX: &[(&str, &str)] = &[
     ("*", "/codex/package-imports"),
     ("*", "/codex/package-imports/*"),
     ("*", "/codex/package-imports/*/apply"),
+    ("POST", "/codex/media/have"),
     ("*", "/codex/uploads"),
     ("*", "/codex/uploads/*"),
     ("*", "/codex/uploads/*/finish"),
@@ -503,7 +504,7 @@ pub async fn execute(
             Access::Paired(Client {
                 id,
                 name: req.client.name.unwrap_or_default(),
-                credential: Credential::Key,
+                session: None,
             })
         }
         ClientAccess::Local => Access::Local,

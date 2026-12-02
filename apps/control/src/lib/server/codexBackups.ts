@@ -110,6 +110,7 @@ export async function raw(
   const headers: Record<string, string> = { Accept: "application/json, application/octet-stream", "Content-Type": type, ...extra };
   const t = auth.token();
   if (t) headers.Authorization = `Bearer ${t}`;
+  Object.assign(headers, rest.sessionHeader());
   if (auth.clientId) headers["X-Client-Id"] = auth.clientId;
   let res: Response;
   try {

@@ -6,12 +6,13 @@
   // shown read-only (plan question 11).
   import type { BackupSetSummary, RestorePreview, RestoreResult, SnapshotSummary } from "$protocol";
   import { Button, StatusDot } from "../../ui";
-  import { session } from "../../state/session.svelte";
-  import { sitePage } from "../../state/site.svelte";
+  import { useSite } from "../../site/host";
   import { CodexBackupsClient, isQueued } from "../../server/codexBackups";
   import { errorText } from "../../state/errors";
   import { boxName } from "../../server/codexBox";
   import { RESTORE_STATE, formatWhen, isThisBox } from "./logic";
+
+  const { page: sitePage } = useSite();
 
   const REASON: Record<string, string> = { scheduled: "daily", change: "after a change", manual: "by hand", beforeRestore: "before a restore", upload: "from Oriel", unknown: "" };
 
@@ -30,7 +31,7 @@
   let problem = $state<string | null>(null);
   let result = $state.raw<{ set: string; r: RestoreResult } | null>(null);
 
-  let thisId = $derived(session.server?.id ?? "");
+  let thisId = $derived(sitePage.serverId ?? "");
   let elsewhere = $derived(sitePage.elsewhere("backups") && !sitePage.managedOn);
 
   function machineName(s: BackupSetSummary): string {
@@ -99,7 +100,7 @@
     if (!r) return;
     open = null;
     if (isQueued(r)) {
-      session.conn?.pushNotice("info", `The restore waits for ${r.targetName}: it applies once that box asks (at most 30 s while it's online).`, "site:restore");
+      sitePage.notice("info", `The restore waits for ${r.targetName}: it applies once that box asks (at most 30 s while it's online).`, "site:restore");
     } else {
       result = { set: s.set.id, r };
     }
@@ -109,9 +110,12 @@
     // Always asked of the box Oriel is connected to: a show box offers its own settings to the
     // Codex itself (the Codex box would back up its own instead).
     const r = await sitePage.admin("Backing up this box", () =>
-      session.conn ? new CodexBackupsClient(session.conn.rest).backUpNow() : Promise.reject(new Error("Not connected")),
+      (() => {
+        const r = sitePage.rest();
+        return r ? new CodexBackupsClient(r).backUpNow() : Promise.reject(new Error("Not connected"));
+      })(),
     );
-    if (r) session.conn?.pushNotice("info", r.created ? "This box's settings were backed up." : "Nothing changed since the last backup.", "site:backup");
+    if (r) sitePage.notice("info", r.created ? "This box's settings were backed up." : "Nothing changed since the last backup.", "site:backup");
     void sitePage.loadBackups();
   }
   async function cancel(id: string) {
@@ -178,7 +182,7 @@
                   <label class="st-row">Onto
                     <select bind:value={target} onchange={() => loadPreview(s)} data-testid="restore-target">
                       <option value={s.set.machine}>{machineName(s)} (its own box)</option>
-                      {#if s.set.machine !== thisId}<option value={thisId}>{session.server?.name ?? "this box"} (this box)</option>{/if}
+                      {#if s.set.machine !== thisId}<option value={thisId}>{sitePage.serverName ?? "this box"} (this box)</option>{/if}
                     </select>
                   </label>
                 </div>

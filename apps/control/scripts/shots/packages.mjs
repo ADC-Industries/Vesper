@@ -1,7 +1,7 @@
 // Shots of Vesper packages and the version history (see scripts/shots.mjs for `ctx`; the stub's
 // routes/packages.mjs, made-up names only): Export ▸ Back Up Codex… before and after the file is
 // made, File ▸ Package Playlist…, Import ▸ Codex Export File… (the choose step, the preview into
-// a new collection, compared with an existing one, the result), and the editor's Version
+// a new collection, compared with an existing one with its conflicts asked, the result), and the editor's Version
 // History…. Each dialog is closed with Esc; nothing changes in the stub's library.
 import { editStub } from "../../test/stub/routes/edit.mjs";
 
@@ -46,6 +46,15 @@ export default async function ({ page, stub, settle, shot, step, esc }) {
       await target.selectOption({ index: 1 });
       await settle(500);
       await shot("package-import-existing");
+      // Each conflict is asked: the first kept both, Skip all for the rest.
+      if (await page.getByTestId("collision-ask").count()) {
+        await dialog().getByRole("button", { name: "Keep both", exact: true }).click();
+        await settle(200);
+        await shot("package-import-conflict-2");
+        await dialog().getByRole("button", { name: "Keep existing", exact: true }).click();
+        await settle(300);
+        await shot("package-import-answered");
+      }
     }
     await dialog().getByRole("button", { name: "Import", exact: true }).click();
     await page.getByTestId("package-result").waitFor({ timeout: 5000 });

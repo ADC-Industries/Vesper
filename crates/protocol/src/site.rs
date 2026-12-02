@@ -7,11 +7,10 @@
 //!   and being approved by an operator who compares the 6-digit code both screens show (it is
 //!   derived from both machines' keys).
 //! - **Devices** with their health ([`DeviceHealth`]); identify, restart, logs; Remove (revoke).
-//! - **Access** ([`SiteAccess`]): who may do the site's admin actions. `open` (the default):
-//!   every paired client; `pin`: a paired client unlocked with the site's admin PIN; `users`:
-//!   site users with roles, signed in per paired client.
+//! - **Access** ([`crate::AccessSetup`], [`crate::site_access`]): who may do the site's admin
+//!   actions, from the PC's role, an unlock with the admin password, or a signed-in user.
 //! - **Users and roles** (`admin`, `operator`, `viewer`) shared with the site's other tools, a
-//!   sign-in per paired client ([`SiteSession`]), and site-signed **tokens** for the IDN engines
+//!   sign-in per session ([`SiteSession`]), and site-signed **tokens** for the IDN engines
 //!   ([`IssueToken`]).
 //! - **Audit** of every change: who, from where ([`SiteAuditEntry`]).
 //! - **Events** ([`SiteEvent`]) on the WebSocket (`siteEvent`), and `siteChanged` when a part
@@ -91,36 +90,6 @@ impl JoinMode {
     }
 }
 
-/// Who may do the site's admin actions (joins, join codes, the join mode, devices, users,
-/// tokens, the settings); the site setting `access`. Reading the site's state needs none of
-/// it. The server machine itself is always the site's administrator.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum SiteAccess {
-    /// Every paired client acts as the site's administrator; no PIN, no sign-in. Any paired
-    /// client can approve new devices into the site: pairing is the only gate.
-    #[default]
-    Open,
-    /// One admin PIN (4–8 digits): a paired client acts as the site's administrator once
-    /// unlocked with it (`POST /api/v1/site/unlock`), until it locks again (on demand, or after
-    /// 30 minutes without an admin action). Locked, it reads (as a viewer).
-    Pin,
-    /// Site users with roles ([`SiteRole`]): a paired client acts as the user it signed in as
-    /// (`POST /api/v1/site/session`). Needs an admin user.
-    Users,
-}
-
-impl SiteAccess {
-    /// The value as on the wire (`open`, `pin`, `users`).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            SiteAccess::Open => "open",
-            SiteAccess::Pin => "pin",
-            SiteAccess::Users => "users",
-        }
-    }
-}
-
 /// A user's role on the site. Ordered: each may do what the ones before it may.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -164,8 +133,8 @@ pub struct SiteStatus {
     #[ts(optional)]
     pub api_error: Option<String>,
     /// The site settings (`site.json`) were damaged at start: this server started with access
-    /// `users`, and a paired client that hasn't signed in as a site user only reads (even with
-    /// no admin user) until an admin sets the access again (`PUT /api/v1/site/settings`, from
+    /// `users` and counts the site as set up, and a PC nobody signed in on only reads (even
+    /// with no admin user) until an admin sets the access again (`PUT /api/v1/site/settings`, from
     /// the server machine or signed in as an admin), which clears it.
     #[ts(optional, as = "Option<bool>")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -207,6 +176,9 @@ pub struct SiteStatus {
     /// already running on the machine, or none (with the reason).
     #[serde(default)]
     pub idn_node: IdnNodeStatus,
+    /// Whether the site is set up, and who holds its setup until it is.
+    #[serde(default)]
+    pub setup: crate::SiteSetupState,
 }
 
 /// How this server has the machine's IDN Node (`SiteStatus.idnNode`).
@@ -454,60 +426,74 @@ pub struct SiteSettings {
     pub enabled: bool,
     /// How machines join (applies while running).
     pub join_mode: JoinMode,
-    /// Who may do admin actions. `pin` needs a PIN (set with `pin`, or one already set);
-    /// `users` needs an admin user. Leaving `pin` forgets the PIN; leaving `users` ends the
-    /// clients' sign-ins.
-    pub access: SiteAccess,
-    /// A new admin PIN, 4–8 digits (requests only, with `access: "pin"`; stored hashed, never
-    /// sent back).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub pin: Option<String>,
-    /// An admin PIN is set (responses only; ignored in requests).
+    /// Who may do admin actions. `operatorPcs` needs the admin password set
+    /// (`PUT /api/v1/site/admin-password`); `users` needs an admin user. A change ends every
+    /// unlock and sign-in.
+    pub access: crate::AccessSetup,
+    /// The admin password is set (responses only; ignored in requests).
     #[serde(default)]
-    pub pin_set: bool,
+    pub admin_password_set: bool,
     /// The settings' revision (responses only; ignored in requests).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub revision: Option<String>,
 }
 
-/// Who a client acts as on the site (`GET/DELETE /api/v1/site/session`; the answer to a
-/// sign-in or an unlock).
+/// Who a request acts as on the site (`GET/DELETE /api/v1/site/session`; the answer to a
+/// sign-in or an unlock). See README, "Site access and pairing".
 ///
-/// The server machine itself acts as `admin` whatever the [`SiteAccess`]. A paired client:
-/// - `open`: acts as `admin`.
-/// - `pin`: acts as `admin` while unlocked (`unlocked`, `unlockSecondsLeft`); locked, it reads
-///   as a viewer (no `user`).
-/// - `users`: acts as the site user it signed in as. Should the site have no admin user (one
-///   removed on another tool), a client that hasn't signed in acts as `admin`, so the site
-///   can't be locked out; otherwise a client that hasn't signed in can only read.
+/// The server machine itself acts as `admin` whatever the [`crate::AccessSetup`]. A paired PC:
+/// - `open`: `admin`.
+/// - `operatorPcs`: its own role; `admin` in a session unlocked with the admin password.
+/// - `users`: view only (`viewer`) until someone signs in in this session; then the user's
+///   own role (the PC's role doesn't apply in `users`).
+///
+/// A **session** is one Oriel window or browser tab: `POST /api/v1/site/unlock` and
+/// `POST /api/v1/site/session` answer its token (`session`, once), which the client sends with
+/// its key on every request as the header [`crate::SESSION_HEADER`]. It ends on lock or
+/// sign-out, after 30 minutes idle (for an unlock: without an admin action), when the server
+/// restarts, or when the PC is removed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteSession {
-    /// The site's access level.
-    pub access: SiteAccess,
-    /// The user (`admin`: the site's built-in administrator; none: not acting as a user).
+    /// The site's access setup.
+    pub access: crate::AccessSetup,
+    /// The user acted as (`admin`: the site's built-in administrator; none: not acting as a
+    /// user).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub user: Option<String>,
-    /// Their role (none: the status and lists only).
+    /// The effective role (none: the status and lists only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub role: Option<SiteRole>,
-    /// The client signed in as `user` (`users`).
+    /// The signed-in user's own role (`users`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_role: Option<SiteRole>,
+    /// The PC the request comes from (none: the server machine, or a server of the site that
+    /// isn't the site's server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pc: Option<crate::SessionPc>,
+    /// This session is signed in as `user` (`users`).
     pub signed_in: bool,
-    /// The client is unlocked with the admin PIN (`pin`).
+    /// This session is unlocked with the admin password (`operatorPcs`).
     #[serde(default)]
     pub unlocked: bool,
-    /// Seconds until an unlocked client locks again unless it does an admin action (each one
+    /// Seconds until an unlocked session locks again unless it does an admin action (each one
     /// starts the time again).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unlock_seconds_left: Option<u64>,
+    /// The session's token: only in the answer to an unlock or a sign-in. Send it as
+    /// [`crate::SESSION_HEADER`] with the PC's key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session: Option<String>,
 }
 
-/// `POST /api/v1/site/session`: sign this paired client in as a site user.
+/// `POST /api/v1/site/session`: sign a session of this PC in as a site user.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteSignIn {
@@ -531,16 +517,6 @@ pub struct SiteName {
 
 /// The longest site name, in characters.
 pub const SITE_NAME_MAX: usize = 60;
-
-/// `POST /api/v1/site/unlock`: unlock this paired client with the site's admin PIN
-/// (`access: "pin"`). `401` for a wrong PIN; after 5 wrong ones in a row the client is locked
-/// out for a while (`429`, longer each time).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct SiteUnlock {
-    /// The PIN.
-    pub pin: String,
-}
 
 /// A machine asking to join (`GET /api/v1/site/join-requests`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -863,9 +839,9 @@ pub struct SetSitePassword {
 /// `POST /api/v1/site/tokens`: a site-signed token for an IDN engine.
 ///
 /// With access `users` it is the signed-in user's, scopes by role: viewers `read`; operators
-/// and admins also `control`, `bus:<bus>` and `iem:<mix>`. With `open` and `pin` (unlocked)
-/// any scope, issued to a name of the client's own (`vesper:<client id>`), so one client's
-/// tokens can be withdrawn alone (`DELETE /api/v1/site/tokens/{user}`).
+/// and admins also `control`, `bus:<bus>` and `iem:<mix>`. Otherwise any scope the effective
+/// role allows, issued to a name of the PC's own (`vesper:<pc id>`), so one PC's tokens can be
+/// withdrawn alone (`DELETE /api/v1/site/tokens/{user}`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IssueToken {
@@ -909,7 +885,7 @@ pub struct IssuedToken {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SiteAuditSource {
-    /// This server's own: sign-ins, PIN unlocks and locks, the settings, withdrawn tokens, and
+    /// This server's own: sign-ins, unlocks and locks, the settings, withdrawn tokens, and
     /// requests refused before they reached the Site Manager.
     Vesper,
     /// The Site Manager's audit: the changes and tokens it carried out for this API (with the
@@ -1074,7 +1050,7 @@ pub enum SitePart {
     Devices,
     /// `GET /api/v1/site/users`.
     Users,
-    /// A client's own session (`GET /api/v1/site/session`): an unlock ended.
+    /// A client's own session (`GET /api/v1/site/session`): an unlock or a sign-in ended.
     Session,
     /// This server's membership of another site (`GET /api/v1/site/membership`).
     Membership,
@@ -1086,6 +1062,11 @@ pub enum SitePart {
     Mosaic,
     /// `GET /api/v1/signage`: signage channels, playlists, feeds, settings, the override.
     Signage,
+    /// `GET /api/v1/site/pcs`: the site's PCs.
+    Pcs,
+    /// `GET /api/v1/site/pairing-code` and `…/pairing-codes`: the rolling code rotated, or a
+    /// minted code was made, used, taken back or ended.
+    PairingCodes,
 }
 
 /// A client's pairing waiting for a site admin's approval (`GET /api/v1/site/pairings`):
@@ -1117,6 +1098,10 @@ pub struct PairingRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub launcher: Option<String>,
+    /// A Vesper Launcher asking for the PC's Oriel key too (`PairRequest.oriel`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub oriel: bool,
     /// A Vesper Launcher's request: the check code made for it (6 digits, `PairPending.checkCode`),
     /// which that machine shows while it waits. Approve only when the two match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1169,6 +1154,10 @@ pub struct SiteApiKey {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_machine: Option<String>,
+    /// The PC row it belongs to (`SitePc.id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pc: Option<String>,
 }
 
 #[cfg(test)]

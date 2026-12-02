@@ -6,7 +6,13 @@
 //! front): the installers register the scheme (`plugins.deep-link` in tauri.conf.json), the
 //! system starts Oriel with the link as its argument, and a second start hands its arguments to
 //! the running Oriel (single instance), which comes to the front and passes the link on to the
-//! frontend (`src/lib/link.ts`).
+//! frontend (`src/lib/link.ts`). And it asks this machine's Vesper Launcher for the PC's Oriel
+//! key (`launcher`), which the Launcher's local API gives programs on the machine, not web pages.
+//! Import ▸ ProPresenter Library… reads the ProPresenter library on this computer and sends the
+//! chosen part to a Codex as a Vesper package (`ppimport`).
+
+mod launcher;
+mod ppimport;
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -204,12 +210,23 @@ pub fn run() {
         }))
         // The `vesper-oriel` scheme, which the installers register (its configuration).
         .plugin(tauri_plugin_deep_link::init())
+        // The folder picker and Save report… of Import ▸ ProPresenter Library… (used from Rust).
+        .plugin(tauri_plugin_dialog::init())
         .manage(LaunchLink(Mutex::new(link_in(std::env::args()))))
+        .manage(ppimport::PpImport::default())
         .invoke_handler(tauri::generate_handler![
             discover_servers,
             downloads_list,
             downloads_song,
-            launch_link
+            launch_link,
+            launcher::launcher_oriel_key,
+            launcher::launcher_oriel_key_reissue,
+            ppimport::pp_default_folder,
+            ppimport::pp_pick_folder,
+            ppimport::pp_scan,
+            ppimport::pp_send,
+            ppimport::pp_cancel,
+            ppimport::pp_save_report
         ])
         .run(tauri::generate_context!())
         .expect("error while running the control app");

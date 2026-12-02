@@ -3,6 +3,7 @@ import type { IdnNodeStatus } from "./IdnNodeStatus";
 import type { JoinMode } from "./JoinMode";
 import type { SiteMembership } from "./SiteMembership";
 import type { SiteSession } from "./SiteSession";
+import type { SiteSetupState } from "./SiteSetupState";
 
 /**
  * `GET /api/v1/site`: the site as this server runs it.
@@ -42,8 +43,8 @@ error?: string,
 apiError?: string, 
 /**
  * The site settings (`site.json`) were damaged at start: this server started with access
- * `users`, and a paired client that hasn't signed in as a site user only reads (even with
- * no admin user) until an admin sets the access again (`PUT /api/v1/site/settings`, from
+ * `users` and counts the site as set up, and a PC nobody signed in on only reads (even
+ * with no admin user) until an admin sets the access again (`PUT /api/v1/site/settings`, from
  * the server machine or signed in as an admin), which clears it.
  */
 settingsDamaged?: boolean, 
@@ -94,4 +95,8 @@ membership: SiteMembership,
  * The machine's IDN Node as this server has it: hosted in the server, a client of one
  * already running on the machine, or none (with the reason).
  */
-idnNode: IdnNodeStatus, };
+idnNode: IdnNodeStatus, 
+/**
+ * Whether the site is set up, and who holds its setup until it is.
+ */
+setup: SiteSetupState, };

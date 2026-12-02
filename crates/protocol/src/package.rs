@@ -58,6 +58,11 @@ pub struct PackageMedia {
     pub size: u64,
     /// The media assets whose file it is.
     pub assets: Vec<String>,
+    /// The file isn't in the package: the Codex it was made for has these bytes already
+    /// (`CreatePackage::omit_media`, Send to). The import takes the file from its media
+    /// library by SHA-256, and its preview fails when the library doesn't have it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub omitted: bool,
 }
 
 /// A media asset whose file wasn't on the exporting box (its document is in the package; the
@@ -122,6 +127,43 @@ pub struct PackageManifest {
     /// Media assets without their file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<PackageMissing>,
+    /// Another program's library the package was made from (Import ▸ ProPresenter Library…):
+    /// the import records, per document, where it came from and its content at import, so a
+    /// later import of the same library tells "changed there" from "edited here".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub origin: Option<PackageOrigin>,
+}
+
+/// The program a package's documents were converted from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportProgram {
+    /// A ProPresenter 7 library (its data folder).
+    ProPresenter,
+}
+
+impl ImportProgram {
+    /// The program's name in words (and the name suffix of a document kept beside one of the
+    /// same name: "Song (ProPresenter)").
+    pub fn label(self) -> &'static str {
+        match self {
+            ImportProgram::ProPresenter => "ProPresenter",
+        }
+    }
+}
+
+/// [`PackageManifest::origin`]: the program and the library a package was made from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageOrigin {
+    /// The program.
+    pub program: ImportProgram,
+    /// The library's identity (stable across imports of the same library on one computer).
+    pub library: String,
+    /// The library's name in words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
 }
 
 /// `POST /api/v1/codex/packages`: make a package. `playlist` set: a playlist package (of the
@@ -138,6 +180,15 @@ pub struct CreatePackage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub playlist: Option<String>,
+    /// SHA-256s (lowercase hex) of media files to leave out: the Codex the package goes to has
+    /// them already ([`MediaHave`]). They are listed in the manifest as `omitted`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omit_media: Vec<String>,
+    /// Only list what it would hold: the answer's `manifest` (every media file listed with
+    /// its SHA-256 and size, none copied), no file (`id` empty, `size` 0). Send to lists a
+    /// playlist's media first, to ask the target which ones it has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub list_only: bool,
 }
 
 /// `201` to [`CreatePackage`]: the package, ready to download from
@@ -155,17 +206,59 @@ pub struct PackageInfo {
     pub manifest: PackageManifest,
 }
 
-/// A document of an uploaded package compared with a collection of this Codex.
+/// How a document of an uploaded package compares with the collection it would go into (the
+/// collision model, the same for every import: packages, Send to and the importers).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub enum PackageComparison {
-    /// Not in the collection: added.
+pub enum PackageItemClass {
+    /// Neither its ID nor (for a presentation, playlist, library or theme) its name is in the
+    /// collection: added.
     New,
-    /// In it with the same content: left alone.
-    Same,
-    /// In it with other content: kept, unless `replace` (then replaced; a presentation's or
-    /// playlist's current version stays in its history).
-    Differs,
+    /// In the collection with its ID and the same content: left alone.
+    Identical,
+    /// In the collection with its ID and other content: [`CollisionChoice`] (default
+    /// `keepExisting`).
+    Conflict,
+    /// Not in the collection by its ID, but a document of the same kind and name is (a
+    /// presentation, playlist, library or theme; [`PackagePreviewItem::existing`]):
+    /// [`CollisionChoice`] (default `keepBoth`; a library `keepExisting`: its presentations go
+    /// into the collection's library of that name).
+    SameName,
+    /// A re-import ([`PackageManifest::origin`]): changed in the other program since the last
+    /// import, untouched here: replaced (the version here goes to its history).
+    Updated,
+    /// A re-import: edited here since the last import, unchanged in the other program: the
+    /// version here is kept.
+    EditedHere,
+    /// A re-import: deleted here since the last import: not brought back unless chosen
+    /// ([`CollisionChoice::Replace`] restores it; default `keepExisting`).
+    DeletedHere,
+}
+
+/// What an import does with a `conflict` or `sameName` document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum CollisionChoice {
+    /// The package's document replaces the collection's (a presentation's or playlist's
+    /// current version stays in its history). `sameName`: it takes the collection's
+    /// document's ID, and the package's references follow.
+    Replace,
+    /// The collection's document stays as it is (Skip). `sameName`: the package's references
+    /// point at the collection's document.
+    KeepExisting,
+    /// Both stay: the package's document is added with a name suffix (" (imported)"), and a
+    /// `conflict` with a new ID that the package's references follow.
+    KeepBoth,
+}
+
+/// The collection's document a `sameName` item matches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageExisting {
+    /// Its ID.
+    pub id: String,
+    /// Its name.
+    pub name: String,
 }
 
 /// One document of a [`PackagePreview`].
@@ -180,7 +273,15 @@ pub struct PackagePreviewItem {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     /// Against the collection the preview compared with (`new` without one).
-    pub comparison: PackageComparison,
+    pub class: PackageItemClass,
+    /// `sameName`: the collection's document of that name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub existing: Option<PackageExisting>,
+    /// `conflict`, `sameName`: what an apply does without a decision for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_choice: Option<CollisionChoice>,
 }
 
 /// `POST /api/v1/codex/package-imports` (the file as the body; admins) and
@@ -193,7 +294,7 @@ pub struct PackagePreview {
     pub id: String,
     /// Its manifest.
     pub manifest: PackageManifest,
-    /// Media bytes in it.
+    /// Media bytes in it (not counting omitted files).
     pub media_bytes: u64,
     /// A collection of this Codex with the package's source collection's ID (the same
     /// collection, exported here or on a Codex it came from).
@@ -222,9 +323,31 @@ pub struct ApplyPackage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub name: Option<String>,
-    /// Documents it has with other content are replaced (default: kept).
-    #[serde(default)]
-    pub replace: bool,
+    /// A choice per `conflict` or `sameName` document (a decision for another one is
+    /// ignored; one for a document the package lacks is refused, `400` with `field`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<PackageDecision>,
+    /// Every `conflict` without a decision (default: `keepExisting`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub conflicts: Option<CollisionChoice>,
+    /// Every `sameName` document without a decision (default: `keepBoth`, a library
+    /// `keepExisting`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub same_name: Option<CollisionChoice>,
+}
+
+/// One choice of an [`ApplyPackage`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageDecision {
+    /// The document's kind.
+    pub kind: DocumentKind,
+    /// Its ID in the package.
+    pub id: String,
+    /// What to do.
+    pub choice: CollisionChoice,
 }
 
 /// A document an import left out.
@@ -250,19 +373,34 @@ pub struct PackageImported {
     pub collection: CollectionId,
     /// Whether it was made for the import.
     pub created: bool,
-    /// Documents added.
+    /// Documents added (not counting `keptBoth`).
     pub added: u32,
     /// Documents replaced.
     pub replaced: u32,
     /// Documents the collection had already with the same content.
     pub same: u32,
-    /// Documents it had with other content, kept (no `replace`).
+    /// Conflicts and same-name documents whose collection's own document was kept
+    /// (`keepExisting`).
     pub kept: u32,
+    /// Documents added beside the collection's own (`keepBoth`).
+    pub kept_both: u32,
     /// Media files taken into the media library (or found there with the same bytes).
     pub media: u32,
+    /// Re-imports: documents changed in the other program and replaced here (counted apart
+    /// from `replaced`).
+    #[serde(default)]
+    pub updated: u32,
+    /// Re-imports: documents edited here and unchanged in the other program, kept as they are
+    /// (counted apart from `kept`).
+    #[serde(default)]
+    pub kept_here: u32,
+    /// Re-imports: documents deleted here since the last import and left deleted.
+    #[serde(default)]
+    pub not_restored: u32,
     /// Documents left out, and why.
     pub skipped: Vec<PackageSkipped>,
-    /// A library of the same name the presentations went into instead of the package's.
+    /// A library of the same name the presentations went into instead of the package's
+    /// (a `sameName` library kept).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged_libraries: Vec<String>,
 }
@@ -304,4 +442,51 @@ pub struct UpdatePackageSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub import: Option<crate::SiteRole>,
+}
+
+/// `POST /api/v1/codex/media/have` (the package-import role): which of these media files the
+/// Codex's media library has (by SHA-256), so a package sent here can leave them out
+/// ([`CreatePackage::omit_media`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaHave {
+    /// SHA-256s (lowercase hex; at most 100 000).
+    pub sha256s: Vec<String>,
+}
+
+/// `GET /api/v1/codex/import-sources?collection=` (any paired client): the other programs'
+/// libraries imported into a collection (Import ▸ ProPresenter Library… unticks the
+/// configuration after the first import into it).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSources {
+    /// The collection.
+    pub collection: CollectionId,
+    /// Each library imported into it.
+    pub sources: Vec<ImportSourceSummary>,
+}
+
+/// One library of an [`ImportSources`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSourceSummary {
+    /// The program.
+    pub program: ImportProgram,
+    /// The library's identity ([`PackageOrigin::library`]).
+    pub library: String,
+    /// Its name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Documents recorded from it.
+    pub documents: u32,
+    /// The last import (RFC 3339 UTC).
+    pub last_import: String,
+}
+
+/// The answer to [`MediaHave`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaHad {
+    /// The ones the library has.
+    pub have: Vec<String>,
 }

@@ -14,7 +14,7 @@
 use crate::config::{Config, InstallKind, ProductConfig};
 use crate::install::{self, Supervisor};
 use crate::package::{self, Verified};
-use crate::setup::{JoinState, PairAnswer, SetupFile, SiteKey};
+use crate::setup::{JoinState, ServerAt, SetupFile, SiteKeys};
 use crate::sign::{self, Hasher, PublicKey};
 use protocol::{
     FailedInstall, LauncherProduct, LauncherReport, ProductState, UpdateOutcome, UpdateResult,
@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use vesper_client::pairing::PairAnswer;
 
 /// Products added on this machine ("Add app"), in the state folder.
 pub const ADDED_FILE: &str = "added-products.json";
@@ -95,6 +96,30 @@ impl std::fmt::Display for LauncherError {
 
 impl std::error::Error for LauncherError {}
 
+/// Why the PC's Oriel key can't be handed over or re-issued.
+#[derive(Debug)]
+pub enum OrielKeyError {
+    /// Not in a site, or a display box (no Oriel key): `404`.
+    NotHere(String),
+    /// The site's server refused (or the PC left meanwhile): `409`.
+    Refused(String),
+    /// The site's server can't be reached or can't make one now: `503`.
+    Unavailable(String),
+    /// Something failed on this machine.
+    Io(String),
+}
+
+impl std::fmt::Display for OrielKeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OrielKeyError::NotHere(m)
+            | OrielKeyError::Refused(m)
+            | OrielKeyError::Unavailable(m)
+            | OrielKeyError::Io(m) => f.write_str(m),
+        }
+    }
+}
+
 fn io(e: impl std::fmt::Display) -> LauncherError {
     LauncherError::Io(e.to_string())
 }
@@ -131,8 +156,9 @@ pub struct Launcher {
     busy: tokio::sync::Mutex<()>,
     /// `setup.json` ([`crate::setup`]).
     setup: Mutex<SetupFile>,
-    /// `site.json`: the site joined and this machine's Launcher key.
-    site: Mutex<Option<SiteKey>>,
+    /// `site.json`: the site joined, this machine's Launcher key and the PC's Oriel key held
+    /// for Oriel.
+    site: Mutex<Option<SiteKeys>>,
     /// A join waiting for approval, or why the last one ended (when not joined).
     joining: Mutex<JoinState>,
     /// Newer versions the site's channel has for this machine, by product (as of the last
@@ -583,7 +609,7 @@ impl Launcher {
     }
 
     /// The site joined, if any.
-    pub fn site(&self) -> Option<SiteKey> {
+    pub fn site(&self) -> Option<SiteKeys> {
         lock(&self.site).clone()
     }
 
@@ -594,6 +620,8 @@ impl Launcher {
                 server_name: s.server_name.clone(),
                 key_id: s.key_id.clone(),
                 joined_at: s.joined_at.clone(),
+                role: s.role,
+                oriel_key: s.oriel.is_some(),
             },
             None => lock(&self.joining).clone(),
         }
@@ -667,11 +695,13 @@ impl Launcher {
     }
 
     /// Joins the site at `server` (with its pairing code, or waiting for an admin's
-    /// approval: asked again every two seconds in the background).
+    /// approval: asked again every two seconds in the background). `site_name`: the site's
+    /// name as the site search listed it (kept for Oriel's hand-over).
     pub async fn join(
         self: &Arc<Self>,
         server: &str,
         code: Option<String>,
+        site_name: Option<String>,
     ) -> Result<JoinState, LauncherError> {
         let url = crate::setup::server_url(server).map_err(LauncherError::Invalid)?;
         if lock(&self.site).is_some() {
@@ -680,20 +710,37 @@ impl Launcher {
             ));
         }
         self.cancel_join();
-        let (name, id) = (self.machine_name(), self.machine_id.clone());
-        let code = code.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+        let req = protocol::PairRequest {
+            code: code.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
+            client_name: self.machine_name(),
+            browser: None,
+            launcher: Some(self.machine_id.clone()),
+            // A display box gets no Oriel key.
+            oriel: self.is_display_box().then_some(false),
+        };
+        let site_name = site_name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .or_else(|| {
+                let s = lock(&self.setup).site.clone();
+                s.name.filter(|n| !n.trim().is_empty())
+            })
+            .unwrap_or_default();
         let url2 = url.clone();
-        let (server_name, answer) = tokio::task::spawn_blocking(move || {
-            let server_name = crate::setup::server_name(&url2)?;
-            Ok::<_, String>((
-                server_name,
-                crate::setup::pair(&url2, &name, &id, code.as_deref()),
-            ))
+        let (who, answer) = tokio::task::spawn_blocking(move || {
+            let who = crate::setup::server_identity(&url2)?;
+            let c = vesper_client::Client::new(&url2);
+            Ok::<_, String>((who, vesper_client::pairing::pair(&c, &req)))
         })
         .await
         .map_err(io)?
         .map_err(LauncherError::Invalid)?;
-        self.took_answer(&url, &server_name, answer)?;
+        let at = ServerAt {
+            server_id: who.id,
+            site_id: who.site_id.unwrap_or_default(),
+            site_name,
+        };
+        self.took_answer(&url, &who.name, &at, answer)?;
         if let JoinState::Waiting { .. } = self.join_state() {
             let l = self.clone();
             tokio::spawn(async move { l.wait_for_approval().await });
@@ -701,39 +748,54 @@ impl Launcher {
         Ok(self.join_state())
     }
 
+    /// This PC is a display box (its role, or its services' roles): it pairs without an
+    /// Oriel key.
+    pub fn is_display_box(&self) -> bool {
+        self.machine_role().0.as_deref() == Some("display")
+            || self.roles().iter().any(|r| r == "display")
+    }
+
     /// Takes the site's answer to the pairing.
     fn took_answer(
         &self,
         url: &str,
         server_name: &str,
+        at: &ServerAt,
         a: PairAnswer,
     ) -> Result<(), LauncherError> {
         match a {
-            PairAnswer::Key(token, key_id) => {
-                let site = SiteKey {
+            PairAnswer::Paired(r) => {
+                let site = SiteKeys {
                     server: url.to_string(),
                     server_name: server_name.to_string(),
-                    token,
-                    key_id,
+                    server_id: at.server_id.clone(),
+                    site_id: at.site_id.clone(),
+                    site_name: at.site_name.clone(),
+                    pc_id: r.pc_id,
+                    role: r.role,
+                    token: r.token,
+                    key_id: r.client_id,
                     joined_at: now(),
+                    oriel: r.oriel,
                 };
-                crate::setup::write(&crate::setup::site_path(&self.cfg.state_dir), &site, true)
+                site.write(&crate::setup::site_path(&self.cfg.state_dir))
                     .map_err(io)?;
-                tracing::info!(server = %url, key = %site.key_id, "joined the site: this machine's Launcher key is stored");
+                tracing::info!(server = %url, key = %site.key_id, oriel = site.oriel.is_some(), "joined the site: this machine's Launcher key is stored");
                 *lock(&self.site) = Some(site);
                 *lock(&self.joining) = JoinState::NotJoined { problem: None };
                 *lock(&self.last_report) = None;
                 // A display box's IDN Node joins now.
                 self.roles_changed();
             }
-            PairAnswer::Waiting(pairing_id, expires_in_seconds, check_code) => {
+            PairAnswer::Waiting(p) => {
                 tracing::info!(server = %url, "joining the site: waiting for an admin's approval");
                 *lock(&self.joining) = JoinState::Waiting {
                     server: url.to_string(),
                     server_name: server_name.to_string(),
-                    pairing_id,
-                    expires_in_seconds,
-                    check_code,
+                    pairing_id: p.pairing_id,
+                    expires_in_seconds: p.expires_in_seconds,
+                    check_code: p.check_code,
+                    identity: at.clone(),
                 };
             }
             PairAnswer::No(why) => {
@@ -752,23 +814,26 @@ impl Launcher {
                 server,
                 server_name,
                 pairing_id,
+                identity,
                 ..
             } = lock(&self.joining).clone()
             else {
                 return;
             };
             let (s2, id2) = (server.clone(), pairing_id.clone());
-            let a = tokio::task::spawn_blocking(move || crate::setup::pairing_status(&s2, &id2))
-                .await
-                .ok()
-                .flatten();
+            let a = tokio::task::spawn_blocking(move || {
+                vesper_client::pairing::status(&vesper_client::Client::new(&s2), &id2)
+            })
+            .await
+            .ok()
+            .flatten();
             let Some(a) = a else { continue };
             // Cancelled meanwhile, or another join started.
             if !matches!(&*lock(&self.joining), JoinState::Waiting { pairing_id: p, .. } if *p == pairing_id)
             {
                 return;
             }
-            if let Err(e) = self.took_answer(&server, &server_name, a) {
+            if let Err(e) = self.took_answer(&server, &server_name, &identity, a) {
                 tracing::error!("joining the site: {e}");
                 *lock(&self.joining) = JoinState::NotJoined {
                     problem: Some(e.to_string()),
@@ -787,12 +852,15 @@ impl Launcher {
             server, pairing_id, ..
         } = prev
         {
-            std::thread::spawn(move || crate::setup::withdraw(&server, &pairing_id));
+            std::thread::spawn(move || {
+                vesper_client::pairing::withdraw(&vesper_client::Client::new(&server), &pairing_id)
+            });
         }
     }
 
-    /// Leaves the site here: forgets its Launcher key (an admin revokes it in Site ▸ API
-    /// keys; a new join replaces it). A waiting join is taken back.
+    /// Leaves the site here: forgets its keys, the Launcher's and the Oriel key it held (an
+    /// admin removes the PC in Site ▸ PCs; a new join replaces them). A waiting join is taken
+    /// back.
     pub fn leave(&self) -> Result<(), LauncherError> {
         self.cancel_join();
         let path = crate::setup::site_path(&self.cfg.state_dir);
@@ -802,11 +870,103 @@ impl Launcher {
             Err(e) => return Err(io(e)),
         }
         if let Some(s) = lock(&self.site).take() {
-            tracing::info!(server = %s.server, key = %s.key_id, "left the site here: the Launcher key is forgotten");
+            tracing::info!(server = %s.server, key = %s.key_id, "left the site here: its keys are forgotten");
         }
         lock(&self.available).clear();
         *lock(&self.last_report) = None;
         Ok(())
+    }
+
+    /// The PC's Oriel key as Oriel takes it (`GET /launcher/v1/oriel-key`): `None` when this
+    /// PC isn't in a site or holds no Oriel key (a display box).
+    pub fn oriel_handoff(&self) -> Option<protocol::OrielKeyHandoff> {
+        lock(&self.site).as_ref()?.oriel_handoff(&self.machine_id)
+    }
+
+    /// Asks the site's server for a new Oriel key for this PC (the one before is revoked:
+    /// `POST /api/v1/updates/launchers/{machineId}/oriel-key` with this machine's Launcher
+    /// key), stores it and hands it over. A Launcher key the server no longer takes (the PC
+    /// was removed, the site reset) forgets the Oriel key held.
+    pub async fn reissue_oriel_key(&self) -> Result<protocol::OrielKeyHandoff, OrielKeyError> {
+        let Some(site) = self.site() else {
+            return Err(OrielKeyError::NotHere(
+                "this PC isn't in a site: join one first".into(),
+            ));
+        };
+        if self.is_display_box() {
+            return Err(OrielKeyError::NotHere(
+                "this PC is a display box: it has no Oriel key".into(),
+            ));
+        }
+        let (c, machine) = (site.client(), self.machine_id.clone());
+        let r = tokio::task::spawn_blocking(move || c.oriel_key(&machine))
+            .await
+            .map_err(|e| OrielKeyError::Io(e.to_string()))?;
+        let key = match r {
+            Ok(k) => k,
+            Err(e) if e.is_unauthorized() => {
+                self.launcher_key_refused();
+                return Err(OrielKeyError::Refused(
+                    "the site's server no longer accepts this PC's Launcher key (the PC was removed from the site, or the site was reset): join the site again".into(),
+                ));
+            }
+            Err(vesper_client::ClientError::Api {
+                status: 503,
+                message,
+                ..
+            }) => {
+                return Err(OrielKeyError::Unavailable(format!(
+                    "the site's server can't make an Oriel key now: {message}"
+                )));
+            }
+            Err(e @ vesper_client::ClientError::Unreachable(_)) => {
+                return Err(OrielKeyError::Unavailable(format!(
+                    "the site's server can't be reached: {}",
+                    e.message()
+                )));
+            }
+            Err(e) => {
+                return Err(OrielKeyError::Refused(format!(
+                    "the site's server didn't make an Oriel key: {e}"
+                )));
+            }
+        };
+        let mut g = lock(&self.site);
+        // Left (or joined again) meanwhile: not this site's key any more.
+        let Some(cur) = g.as_mut().filter(|s| s.key_id == site.key_id) else {
+            return Err(OrielKeyError::Refused(
+                "this PC left the site meanwhile".into(),
+            ));
+        };
+        let mut next = cur.clone();
+        next.oriel = Some(key);
+        next.write(&crate::setup::site_path(&self.cfg.state_dir))
+            .map_err(|e| OrielKeyError::Io(e.to_string()))?;
+        tracing::info!(key = %next.oriel.as_ref().map_or("", |k| k.key_id.as_str()), "the PC's Oriel key was re-issued");
+        *cur = next;
+        cur.oriel_handoff(&self.machine_id)
+            .ok_or_else(|| OrielKeyError::Io("the new key wasn't kept".into()))
+    }
+
+    /// The site's server refused this machine's Launcher key (`401`): the PC was removed (or
+    /// the site reset), so the Oriel key held went with it and is forgotten. The Launcher key
+    /// stays until the PC leaves or joins again (the report's problem says so).
+    pub fn launcher_key_refused(&self) {
+        let mut g = lock(&self.site);
+        let Some(cur) = g.as_mut().filter(|s| s.oriel.is_some()) else {
+            return;
+        };
+        let mut next = cur.clone();
+        next.oriel = None;
+        match next.write(&crate::setup::site_path(&self.cfg.state_dir)) {
+            Ok(()) => {
+                tracing::warn!(
+                    "the site's server refused this machine's Launcher key: the Oriel key held is forgotten"
+                );
+                *cur = next;
+            }
+            Err(e) => tracing::error!("can't forget the Oriel key held in site.json: {e}"),
+        }
     }
 
     /// Notes a report to the channel (its error, if any) and the newer versions it has.

@@ -8,28 +8,32 @@
 //!   that isn't this API's own `http://127.0.0.1:5556`, or `Sec-Fetch-Site` other than `none`
 //!   and `same-origin`) is refused: a page open on the machine can't update or roll back. The
 //!   Launcher's own page (`GET /`: the tray window and the first-run wizard) is same-origin;
-//!   it can't be framed (`X-Frame-Options: DENY`, CSP `frame-ancestors 'none'`);
+//!   it can't be framed (`X-Frame-Options: DENY`, CSP `frame-ancestors 'none'`) and runs
+//!   only its own scripts;
 //! - a `POST`, `PUT` or `DELETE` carries `Content-Type: application/json` (or the package
 //!   signature header), which a page of another origin can't send without a CORS preflight,
 //!   and none is ever granted.
 //!
 //! | Route | |
 //! |---|---|
-//! | `GET  /` | the Launcher's window (products, the setup): one HTML page |
-//! | `GET  /tray` | the tray icon's flyout (status, alert, the apps, Open / Check for updates / Check this PC / Quit) |
-//! | `GET  /logic.js` | the logic the two pages share |
+//! | `GET  /` | the Launcher's window (products, the setup): `launcher.html` of the UI folder ([`crate::Config::ui_folder`]: Oriel's web build's Launcher entry, `apps/control/src/launcher/`), or a short page saying it isn't installed |
+//! | `GET  /tray` | the tray icon's flyout (status, alert, the apps, Open / Check for updates / Check this PC / Quit): the same page, which shows the flyout at this path |
+//! | `GET  /assets/{file}` | the page's scripts, styles and fonts, from the UI folder's `assets/` |
 //! | `GET  /tray/do/{action}` | `204`: the flyout's buttons navigate here; the tray app acts on the navigation instead (`open`, `diagnostics`, `hide`, `quit`, `size?h=`, `open-url?u=`: Site settings, from the window too) |
 //! | `GET  /launcher/v1/overview` | `Overview`: the status, newer versions in the site's channel, the channel, the setup |
 //! | `GET  /launcher/v1/setup` | `SetupView`: first run, roles (chosen, offered), joining the site |
 //! | `PUT  /launcher/v1/setup` | `{roles?, done?, machineName?}` → `SetupView` (`machineName`: the name for this PC, 1 to 60 characters; `null`: the host name again) |
 //! | `GET  /launcher/v1/settings`, `PUT …` | `Settings` `{autoRestart, updates: ask\|nightly\|asSoon, trayAtLogin, releaseChannel?: stable\|beta}`; `PUT` takes the ones to change ([`crate::settings`]) |
 //! | `POST /launcher/v1/check` | check for updates now (the site's channel; GitHub without a church server) → `CheckView` `{at, source, problem?, found}`; `429 tooSoon` (with `last`) within a minute of the last |
-//! | `GET  /launcher/v1/pairing-code` | `PairingCode` `{code, expiresInSeconds}`: a code for the next PC to join this site with, from the Vesper server on this PC (which answers it to its own machine only); `409` without a server here |
+//! | `GET  /launcher/v1/pairing-code` | `SitePairingCode` `{code, role, kind, expiresInSeconds}`: a code for the next PC to join this site with, from the Vesper server on this PC (which answers it to its own machine only); `409` without a server here |
 //! | `POST /launcher/v1/site-join-code` | `JoinCodeInfo` `{id, code: "482 913", expiresInSeconds, …}` (`201`): a site join code for the next PC when it is another server, made by the Vesper server on this PC (`POST /api/v1/site/join-code`, as the server machine: loopback is the site's administrator there unless the server runs with `--no-trust-localhost`); earlier codes made there are taken back. `409` without a server here, or when the server refuses |
-//! | `POST /launcher/v1/setup/join` | `{server, code?}`: join the site (its code, or an admin's approval) → `SetupView`; `{onTv: true}`: a display box finishes on the TV (not joined here) |
+//! | `POST /launcher/v1/setup/join` | `{server, code?, siteName?}`: join the site (its code, or an admin's approval; `siteName`: the site search's name for it, kept for Oriel's hand-over) → `SetupView`; `{onTv: true}`: a display box finishes on the TV (not joined here) |
 //! | `GET  /launcher/v1/setup/servers` | the Vesper servers on the network (mDNS, 1.5 s): as `sites` |
-//! | `DELETE /launcher/v1/setup/join` | take a waiting join back, or leave the site here (forget the key) → `SetupView` |
+//! | `DELETE /launcher/v1/setup/join` | take a waiting join back, or leave the site here (forget its keys, the Oriel key held too) → `SetupView` |
+//! | `GET  /launcher/v1/oriel-key` | `OrielKeyHandoff` `{siteId, siteName, serverId, baseUrl, pcId, key: {token, keyId}}`: the PC's Oriel key the Launcher holds, for Oriel on this PC; `404 notFound` when this PC isn't in a site or holds none (a display box) |
+//! | `POST /launcher/v1/oriel-key/reissue` | `{}` → `OrielKeyHandoff`: a new Oriel key from the site's server (the one before is revoked), stored and handed over; `404` as above, `409 conflict` refused (the PC was removed: join again), `503 unavailable` the site's server can't be reached or can't make one now |
 //! | `POST /launcher/v1/products/{product}/start`, `…/stop` | Launch, Stop (body `{}`) → `204` |
+//! | `POST /launcher/v1/products/{product}/uninstall` | `{}` → `202 {}`: uninstall it and stop managing it (the Vesper server, Oriel, Vesper Mosaic Display); it runs after the answer, the run's progress shows how it goes. `404` unknown product, `409` not installed or not one the Launcher uninstalls, `403` the Vesper server (`vesper`) from anything but a program on this PC itself |
 //! | `GET  /launcher/v1/status` | `LauncherReport`: products, versions, states, health |
 //! | `POST /launcher/v1/actions` | `LauncherAction` (update: from the store, else downloaded from the site's channel, else from GitHub; rollback; install: "Add app") → `UpdateOutcome` |
 //! | `GET  /launcher/v1/catalogue` | `Catalogue`: the products this machine can add, from the site's channel and GitHub |
@@ -42,7 +46,17 @@
 //! | `PUT  /launcher/v1/machine` | `{role, products?, site?, source?, code?, confirm?}` → `MachineView`: saved and acted on (`409 confirm` when it removes the server without `confirm: true`). The first setup sends the role its questions gave; Add or remove products sends the PC's role and site again with the products ticked |
 //! | `GET  /launcher/v1/machine/run` | `RunView`: each product's install or removal (phase, bytes, percent, plain words, details), the steps |
 //! | `POST /launcher/v1/machine/run/retry`, `…/cancel` | carry on now (from where the downloads stopped) / stop (what was downloaded is kept) → `RunView` |
+//! | `POST /launcher/v1/admin-password/reset` | `{password}` → `204`: a new admin password for the site, set on the Vesper server on this PC (`PUT /api/v1/site/admin-password` without the current one, as its own machine; the same as `vesper-launcher admin-password reset`). `400 badRequest` too short (fewer than 8 characters) or refused by the server, `409 conflict` no Vesper server installed here or it doesn't take the reset from here, `503 unavailable` the server on this PC doesn't answer. A browser's request only from the Launcher's own page |
 //! | `GET  /launcher/v1/sites` | the sites found on the network (their servers, mDNS): `[{name, site, url, host, version, here}]` (`site`: the site's name, `null` from an older server or one in another server's site; `here`: it is the server on this PC) |
+//!
+//! The Oriel key routes answer programs only (Oriel's native side): a request a browser makes
+//! (`Origin`, `Referer` or `Sec-Fetch-*`), even from the Launcher's own page, is refused. The
+//! admin password's reset answers programs and the Launcher's own page (a same-origin
+//! `fetch()`: `Origin` this API's own, or `Sec-Fetch-Site: same-origin`), no other browser
+//! request.
+//! Uninstalling the Vesper server takes a request seen to come from this machine (its peer
+//! address known and loopback) that no proxy passed on (`Forwarded`, `X-Forwarded-For`,
+//! `X-Real-IP`): the site's server passes a remote admin's request on only for other products.
 //!
 //! Errors are `{"error": {"code", "message"}}`, as on the Vesper server.
 
@@ -71,8 +85,8 @@ pub const MAX_PACKAGE: usize = 4 << 30;
 pub fn router(l: Arc<Launcher>) -> Router {
     Router::new()
         .route("/", get(page))
-        .route("/tray", get(tray_page))
-        .route("/logic.js", get(logic))
+        .route("/tray", get(page))
+        .route("/assets/{*file}", get(asset))
         .route(
             "/tray/do/{action}",
             get(|| async { StatusCode::NO_CONTENT.into_response() }),
@@ -93,6 +107,13 @@ pub fn router(l: Arc<Launcher>) -> Router {
         .route("/launcher/v1/machine/run/cancel", post(cancel))
         .route("/launcher/v1/products/{product}/start", post(start))
         .route("/launcher/v1/products/{product}/stop", post(stop))
+        .route("/launcher/v1/products/{product}/uninstall", post(uninstall))
+        .route(
+            "/launcher/v1/admin-password/reset",
+            post(reset_admin_password),
+        )
+        .route("/launcher/v1/oriel-key", get(oriel_key))
+        .route("/launcher/v1/oriel-key/reissue", post(reissue_oriel_key))
         .route("/launcher/v1/status", get(status))
         .route("/launcher/v1/actions", post(action))
         .route("/launcher/v1/catalogue", get(catalogue))
@@ -192,30 +213,69 @@ async fn loopback_only(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-/// The Launcher's window: products and the setup (`ui/index.html`).
-async fn page() -> Response {
-    html(PAGE)
+/// The Launcher's window and the tray's flyout (one page: it shows the flyout at `/tray`):
+/// `launcher.html` of the UI folder, else a short page saying the window isn't installed.
+async fn page(State(l): State<Arc<Launcher>>) -> Response {
+    let file = l.config().ui_folder().join("launcher.html");
+    match read_file(file).await {
+        Ok(b) => html(b),
+        Err(_) => html(NOT_INSTALLED.as_bytes().to_vec()),
+    }
 }
 
-/// The tray icon's flyout (`ui/tray.html`).
-async fn tray_page() -> Response {
-    html(TRAY)
+/// One of the page's files from the UI folder's `assets/` (no `..`, nothing outside it).
+async fn asset(State(l): State<Arc<Launcher>>, Path(file): Path<String>) -> Response {
+    let rel = std::path::Path::new(&file);
+    let plain = !file.contains('\\')
+        && rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !plain {
+        return error(StatusCode::NOT_FOUND, "notFound", "no such file");
+    }
+    let path = l.config().ui_folder().join("assets").join(rel);
+    match read_file(path).await {
+        Ok(b) => (
+            [
+                (header::CONTENT_TYPE, content_type(&file)),
+                // (Their names carry a hash of their content.)
+                (header::CACHE_CONTROL, "max-age=31536000, immutable"),
+            ],
+            b,
+        )
+            .into_response(),
+        Err(_) => error(StatusCode::NOT_FOUND, "notFound", "no such file"),
+    }
 }
 
-/// The logic the window and the flyout share (`ui/logic.js`).
-async fn logic() -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        LOGIC,
-    )
-        .into_response()
+/// A file of the UI folder (read off the async threads).
+async fn read_file(path: std::path::PathBuf) -> std::io::Result<Vec<u8>> {
+    tokio::task::spawn_blocking(move || std::fs::read(path))
+        .await
+        .map_err(std::io::Error::other)?
 }
 
-/// One of the Launcher's pages, never framed, scripts only its own.
-fn html(source: &'static str) -> Response {
+/// The media type of a built file, by its extension.
+fn content_type(file: &str) -> &'static str {
+    match file
+        .rsplit_once('.')
+        .map(|(_, x)| x.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("json") => "application/json",
+        Some("html") => "text/html; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The page, never framed, scripts only its own.
+fn html(source: Vec<u8>) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -223,7 +283,7 @@ fn html(source: &'static str) -> Response {
             (header::CACHE_CONTROL, "no-store"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'",
             ),
         ],
         source,
@@ -231,10 +291,15 @@ fn html(source: &'static str) -> Response {
         .into_response()
 }
 
-/// The pages' sources.
-const PAGE: &str = include_str!("../ui/index.html");
-const TRAY: &str = include_str!("../ui/tray.html");
-const LOGIC: &str = include_str!("../ui/logic.js");
+/// What `GET /` shows when the window's files aren't there (a broken install, or a build
+/// without Oriel's web build: `--ui-dir apps/control/dist` after `npm run build` there).
+const NOT_INSTALLED: &str = r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vesper Launcher</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#121317;color:#ecedf1;font:14px/1.5 system-ui,sans-serif}main{max-width:440px;padding:24px;text-align:center}h1{font-size:18px}p{color:#a3a7b3}</style>
+</head><body><main><h1>The Launcher's window isn't installed</h1>
+<p>The Vesper Launcher is running and keeps Vesper up to date, but the files of its window are missing. Reinstall the Vesper Launcher to get them back.</p></main></body></html>
+"#;
 
 async fn overview(State(l): State<Arc<Launcher>>) -> Response {
     match tokio::task::spawn_blocking(move || l.overview()).await {
@@ -362,7 +427,7 @@ async fn join(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
         Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
     };
     let l2 = l.clone();
-    match detached(async move { l2.join(&j.server, j.code).await }).await {
+    match detached(async move { l2.join(&j.server, j.code, j.site_name).await }).await {
         Ok(_) => axum::Json(l.setup_view()).into_response(),
         Err(e) => launcher_error(e),
     }
@@ -461,6 +526,169 @@ async fn stop(State(l): State<Arc<Launcher>>, Path(product): Path<String>) -> Re
     match detached(async move { l.stop_product(&product).await }).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => launcher_error(e),
+    }
+}
+
+/// Uninstalls a product (the server machine's pass-through for an admin, or a program here).
+async fn uninstall(
+    State(l): State<Arc<Launcher>>,
+    Path(product): Path<String>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    if product == protocol::PRODUCT_ID && !genuinely_local(&headers, &ext) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "the Vesper server is uninstalled only from this machine itself",
+        );
+    }
+    match detached(async move { l.uninstall_product(&product).await }).await {
+        Ok(()) => (StatusCode::ACCEPTED, axum::Json(json!({}))).into_response(),
+        Err(e) => launcher_error(e),
+    }
+}
+
+/// A request seen to come from this machine (its peer known and loopback) that no proxy passed
+/// on.
+fn genuinely_local(h: &HeaderMap, ext: &axum::http::Extensions) -> bool {
+    let peer_here = ext
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|ConnectInfo(p)| p.ip().to_canonical().is_loopback());
+    let proxied = ["forwarded", "x-forwarded-for", "x-real-ip"]
+        .iter()
+        .any(|k| h.contains_key(*k));
+    peer_here && !proxied
+}
+
+/// A request a web browser made (for any page, the Launcher's own too).
+fn from_a_browser(h: &HeaderMap) -> bool {
+    h.contains_key(header::ORIGIN)
+        || h.contains_key(header::REFERER)
+        || h.keys().any(|k| k.as_str().starts_with("sec-fetch-"))
+}
+
+fn oriel_key_error(e: crate::launcher::OrielKeyError) -> Response {
+    use crate::launcher::OrielKeyError as E;
+    match e {
+        E::NotHere(m) => error(StatusCode::NOT_FOUND, "notFound", &m),
+        E::Refused(m) => error(StatusCode::CONFLICT, "conflict", &m),
+        E::Unavailable(m) => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", &m),
+        E::Io(m) => error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &m),
+    }
+}
+
+const NOT_FOR_BROWSERS: &str =
+    "the PC's Oriel key is handed to programs on this PC only, not to web pages";
+
+/// The PC's Oriel key the Launcher holds, for Oriel on this PC.
+async fn oriel_key(State(l): State<Arc<Launcher>>, headers: HeaderMap) -> Response {
+    if from_a_browser(&headers) {
+        return error(StatusCode::FORBIDDEN, "forbidden", NOT_FOR_BROWSERS);
+    }
+    match l.oriel_handoff() {
+        Some(h) => axum::Json(h).into_response(),
+        None => error(
+            StatusCode::NOT_FOUND,
+            "notFound",
+            if l.site().is_none() {
+                "this PC isn't in a site"
+            } else {
+                "this PC holds no Oriel key (a display box)"
+            },
+        ),
+    }
+}
+
+/// A new Oriel key from the site's server, stored and handed over.
+async fn reissue_oriel_key(State(l): State<Arc<Launcher>>, headers: HeaderMap) -> Response {
+    if from_a_browser(&headers) {
+        return error(StatusCode::FORBIDDEN, "forbidden", NOT_FOR_BROWSERS);
+    }
+    let r = tokio::spawn(async move { l.reissue_oriel_key().await }).await;
+    match r {
+        Ok(Ok(h)) => axum::Json(h).into_response(),
+        Ok(Err(e)) => oriel_key_error(e),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            &e.to_string(),
+        ),
+    }
+}
+
+/// A browser's request made by the Launcher's own page: a same-origin `fetch()` (its `Origin`
+/// this API's own, or `Sec-Fetch-Site: same-origin`).
+fn from_own_page(h: &HeaderMap) -> bool {
+    let text = |k: header::HeaderName| h.get(k).and_then(|v| v.to_str().ok());
+    let host = text(header::HOST).unwrap_or("");
+    let own = format!("http://{host}");
+    text(header::ORIGIN).is_some_and(|o| o == own)
+        || h.get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.eq_ignore_ascii_case("same-origin"))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResetAdminPassword {
+    password: String,
+}
+
+/// A new admin password for the site, set on the Vesper server on this PC (the Launcher
+/// window's reset; the command line's `admin-password reset` on a headless server).
+async fn reset_admin_password(
+    State(l): State<Arc<Launcher>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if from_a_browser(&headers) && !from_own_page(&headers) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "the admin password is reset from the Launcher's window or a program on this PC only",
+        );
+    }
+    let b: ResetAdminPassword = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
+    };
+    use crate::cli::AdminPasswordError as E;
+    if b.password.chars().count() < protocol::ADMIN_PASSWORD_MIN_CHARS {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "badRequest",
+            &E::TooShort.to_string(),
+        );
+    }
+    let base = match l.local_server() {
+        Ok(b) => b,
+        Err(m) => return error(StatusCode::CONFLICT, "conflict", &m),
+    };
+    let r =
+        tokio::task::spawn_blocking(move || crate::cli::reset_admin_password(&base, b.password))
+            .await;
+    match r {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e @ (E::TooShort | E::Refused(_)))) => {
+            error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string())
+        }
+        Ok(Err(E::NotLocal(m))) => error(
+            StatusCode::CONFLICT,
+            "conflict",
+            &format!("the Vesper server on this PC doesn't take the reset from here ({m})"),
+        ),
+        Ok(Err(E::Unreachable)) => error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "the Vesper server on this PC doesn't answer: is it running?",
+        ),
+        Ok(Err(E::Other(m))) => error(StatusCode::BAD_GATEWAY, "internal", &m),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            &e.to_string(),
+        ),
     }
 }
 

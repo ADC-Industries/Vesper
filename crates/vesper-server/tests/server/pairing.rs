@@ -2,15 +2,14 @@
 //! remote client's. The server runs its own site (on loopback ports), whose Site Manager makes
 //! each paired client's key.
 //!
-//! - no key → 401, wrong code → 401, right code → a named site API key (`idn1.…`) that works
-//!   for REST and the WebSocket; revoking it in the site → 401, and its open WebSocket closes;
-//!   pair attempts are rate limited;
+//! - no key → 401, wrong code → 401, right code → a named site API key (`idn1.…`) and a PC row
+//!   with the code's role, that works for REST and the WebSocket; revoking it in the site →
+//!   401, its open WebSocket closes and its PC row goes; pair attempts are rate limited;
 //! - without a code, the pairing waits for a site admin's approval at the site's server too
-//!   (approve, deny; at access `users` only a signed-in admin answers); a browser's key lives
-//!   a year;
+//!   (approve with a role, deny; at access `users` only a signed-in admin answers); a
+//!   browser's key lives a year;
 //! - without a site, pairing answers 503 (and the code isn't used up);
-//! - a client paired before site keys swaps its credential for a key once, without pairing
-//!   again; the old credential goes when the key is first used;
+//! - the credentials from before site keys and their routes are gone;
 //! - a request addressed to another host name (DNS rebinding) is a remote client's.
 
 use crate::common::*;
@@ -40,7 +39,11 @@ async fn pairing_gives_a_site_key_and_revoking_it_stops_it() {
     assert!(info.get("pairingCode").is_none(), "{info}");
 
     // Everything else needs a key.
-    for path in ["/api/v1/state", "/api/v1/libraries", "/api/v1/pairing/code"] {
+    for path in [
+        "/api/v1/state",
+        "/api/v1/libraries",
+        "/api/v1/site/pairing-code",
+    ] {
         let r = http(addr, "GET", path, &[], None).await;
         assert_eq!(r.status, 401, "{path}");
         assert_eq!(r.json()["error"]["code"], "unauthorized");
@@ -80,9 +83,13 @@ async fn pairing_gives_a_site_key_and_revoking_it_stops_it() {
     let key_id = r.json()["clientId"].as_str().unwrap().to_string();
     assert!(key.starts_with("idn1."), "a site-signed key: {key}");
     assert_ne!(server.pairing_code(), code, "the code rotates after use");
+    // Its PC: the rolling code gives admin while the site isn't set up.
+    assert_eq!(r.json()["role"], "admin");
+    let pc_id = r.json()["pcId"].as_str().unwrap().to_string();
+    assert!(pc_id.starts_with("pc-"), "{pc_id}");
     assert!(
-        !fx.dir.join("machine/clients.json").exists(),
-        "keys aren't kept in the old credential store"
+        r.json().get("oriel").is_none(),
+        "Oriel's own pairing: one key"
     );
     let claims = idn_open_protocol::trust::token::peek(&key).unwrap();
     assert!(claims.key, "{claims:?}");
@@ -103,15 +110,40 @@ async fn pairing_gives_a_site_key_and_revoking_it_stops_it() {
         .await
         .json();
     assert_eq!(info["auth"], "paired");
-    assert!(info.get("upgradeCredential").is_none(), "{info}");
     let mut c = Client::connect(addr, &format!("protocolVersion=1&token={key}")).await;
     c.ok(json!({"type": "triggerSlide", "presentation": fx.song.id.0.to_string(), "index": 0}))
         .await;
-    // Paired clients are not the server machine: client management stays local-only.
-    for path in ["/api/v1/clients", "/api/v1/pairing/code"] {
-        let r = with_key(addr, "GET", path, &key, None).await;
-        assert_eq!(r.status, 403, "{path}");
-        assert_eq!(r.json()["error"]["code"], "forbidden");
+    // An admin PC reads the rolling code (and the role it gives).
+    let rc = with_key(addr, "GET", "/api/v1/site/pairing-code", &key, None)
+        .await
+        .json();
+    assert_eq!(
+        (&rc["code"], &rc["role"], &rc["kind"]),
+        (
+            &json!(server.pairing_code()),
+            &json!("admin"),
+            &json!("rolling")
+        )
+    );
+    let pcs = with_key(addr, "GET", "/api/v1/site/pcs", &key, None)
+        .await
+        .json();
+    assert_eq!(pcs[0]["id"], pc_id.as_str());
+    assert_eq!(pcs[0]["name"], "Tablet");
+    assert_eq!(pcs[0]["oriel"]["keyId"], key_id.as_str());
+    assert_eq!(pcs[0]["setupHolder"], true, "the first PC holds the setup");
+    // The credentials from before site keys are gone, with their routes.
+    for (method, path) in [
+        ("GET", "/api/v1/clients"),
+        ("POST", "/api/v1/pair/upgrade"),
+        ("GET", "/api/v1/pairing/code"),
+    ] {
+        let r = with_key(addr, method, path, &key, None).await;
+        assert!(
+            r.status == 404 || r.status == 405,
+            "{method} {path}: {}",
+            r.status
+        );
     }
 
     // Revoked in the site (access `open`: a paired client is the site's admin).
@@ -135,6 +167,12 @@ async fn pairing_gives_a_site_key_and_revoking_it_stops_it() {
     );
     let ws = tokio_tungstenite::connect_async(format!("ws://{addr}/api/v1/ws?token={key}")).await;
     assert!(ws.is_err(), "a revoked key cannot open a WebSocket");
+    let site = server.shared.site.clone();
+    let local = site.actor(&vesper_server::auth::Access::Local, [127, 0, 0, 1].into());
+    assert!(
+        site.pcs(&local).is_empty(),
+        "its PC row went with its only key"
+    );
     let audit = server.shared.site.audit_log(50);
     assert!(
         audit
@@ -166,108 +204,6 @@ async fn pairing_gives_a_site_key_and_revoking_it_stops_it() {
     assert_eq!(r.status, 429, "6th attempt in a minute");
     assert_eq!(r.json()["error"]["code"], "rateLimited");
 
-    server.shutdown().await.unwrap();
-    std::fs::remove_dir_all(&fx.dir).ok();
-}
-
-/// The old credential (from before site keys) used by the migration test.
-const OLD: &str = "old-pairing-credential-0001";
-/// Its SHA-256, as the old store kept it.
-const OLD_SHA256: &str = "c30d6c8bf080725e09492dd0b9539ccfe17385900cfe077f897a8613e305a362";
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_old_credential_is_swapped_for_a_site_key_once() {
-    let fx = fixture("pairing-upgrade");
-    let old_id = "6a1d1c8e-0000-4000-8000-000000000001";
-    std::fs::create_dir_all(fx.dir.join("machine")).unwrap();
-    std::fs::write(
-        fx.dir.join("machine/clients.json"),
-        serde_json::to_vec_pretty(&json!({"clients": [{
-            "id": old_id, "name": "Booth laptop", "tokenSha256": OLD_SHA256,
-            "createdAt": "2026-10-19T09:30:45Z",
-        }]}))
-        .unwrap(),
-    )
-    .unwrap();
-    let server = start_with_site(&fx, false, SiteConfig::loopback()).await;
-    let addr = server.addr;
-    assert_eq!(
-        server.shared.auth.legacy_clients()[0].name,
-        "Booth laptop",
-        "listed until swapped"
-    );
-
-    // The old credential still works, and the server asks for the swap.
-    let info = with_key(addr, "GET", "/api/v1/server", OLD, None)
-        .await
-        .json();
-    assert_eq!(info["auth"], "paired");
-    assert_eq!(info["upgradeCredential"], true);
-    assert_eq!(
-        with_key(addr, "GET", "/api/v1/state", OLD, None)
-            .await
-            .status,
-        200
-    );
-    // Only an old credential is swapped.
-    let r = http(addr, "POST", "/api/v1/pair/upgrade", &[], None).await;
-    assert_eq!(r.status, 401);
-
-    // The swap: a named key. Asked twice (the first answer lost), the first key is revoked.
-    let r = with_key(addr, "POST", "/api/v1/pair/upgrade", OLD, None).await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
-    let lost = r.json()["token"].as_str().unwrap().to_string();
-    let r = with_key(addr, "POST", "/api/v1/pair/upgrade", OLD, None).await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
-    let key = r.json()["token"].as_str().unwrap().to_string();
-    assert_ne!(key, lost);
-    assert_eq!(
-        idn_open_protocol::trust::token::peek(&key).unwrap().name,
-        "Oriel – Booth laptop"
-    );
-    assert_eq!(
-        with_key(addr, "GET", "/api/v1/state", &lost, None)
-            .await
-            .status,
-        401,
-        "the key handed over first, never used, is revoked"
-    );
-    // Until the new key is used, the old credential still works (the answer may be lost).
-    assert_eq!(
-        with_key(addr, "GET", "/api/v1/state", OLD, None)
-            .await
-            .status,
-        200
-    );
-
-    // The key used: the old credential is dropped, and the old store with it.
-    let info = with_key(addr, "GET", "/api/v1/server", &key, None)
-        .await
-        .json();
-    assert_eq!(info["auth"], "paired");
-    assert!(info.get("upgradeCredential").is_none(), "{info}");
-    assert_eq!(
-        with_key(addr, "GET", "/api/v1/state", OLD, None)
-            .await
-            .status,
-        401,
-        "the old credential is gone"
-    );
-    assert!(server.shared.auth.legacy_clients().is_empty());
-    let r = with_key(addr, "POST", "/api/v1/pair/upgrade", &key, None).await;
-    assert_eq!(r.status, 409, "a key isn't swapped");
-    assert!(
-        !fx.dir.join("machine/clients.json").exists(),
-        "no old credential left: the store is no longer used"
-    );
-    server.shutdown().await.unwrap();
-
-    // After a restart, the key still works; nothing asks to pair again.
-    let server = start_with_site(&fx, false, SiteConfig::loopback()).await;
-    let info = with_key(server.addr, "GET", "/api/v1/server", &key, None)
-        .await
-        .json();
-    assert_eq!(info["auth"], "paired");
     server.shutdown().await.unwrap();
     std::fs::remove_dir_all(&fx.dir).ok();
 }
@@ -325,12 +261,13 @@ async fn without_a_code_a_pairing_waits_for_an_admin() {
         "POST",
         &format!("/api/v1/site/pairings/{id}/approve"),
         &admin,
-        None,
+        Some(json!({"role": "operator"})),
     )
     .await;
     assert_eq!(r.status, 204, "{}", String::from_utf8_lossy(&r.body));
     let r = http(addr, "GET", &format!("/api/v1/pair/{secret}"), &[], None).await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(r.json()["role"], "operator", "the role the admin gave");
     let key = r.json()["token"].as_str().unwrap().to_string();
     let c = idn_open_protocol::trust::token::peek(&key).unwrap();
     assert_eq!(c.name, "Oriel – Tablet");
@@ -413,7 +350,16 @@ async fn without_a_code_a_pairing_waits_for_an_admin() {
     )
     .await;
     assert_eq!(r.status, 200);
-    let r = with_key(addr, "POST", &approve, &admin, None).await;
+    let session = r.json()["session"].as_str().unwrap().to_string();
+    let bearer = format!("Bearer {admin}");
+    let r = http(
+        addr,
+        "POST",
+        &approve,
+        &[("Authorization", &bearer), ("X-Vesper-Session", &session)],
+        None,
+    )
+    .await;
     assert_eq!(r.status, 204, "{}", String::from_utf8_lossy(&r.body));
     let r = http(addr, "GET", &format!("/api/v1/pair/{secret}"), &[], None).await;
     assert_eq!(r.status, 200);
@@ -423,63 +369,6 @@ async fn without_a_code_a_pairing_waits_for_an_admin() {
             .iter()
             .any(|e| e.action == "pairing/approve" && e.user == "root" && e.ok),
         "{audit:?}"
-    );
-    server.shutdown().await.unwrap();
-    std::fs::remove_dir_all(&fx.dir).ok();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn revoking_an_old_credential_revokes_the_key_handed_over_for_it() {
-    let fx = fixture("pairing-upgrade-revoke");
-    let old_id = "6a1d1c8e-0000-4000-8000-000000000002";
-    std::fs::create_dir_all(fx.dir.join("machine")).unwrap();
-    std::fs::write(
-        fx.dir.join("machine/clients.json"),
-        serde_json::to_vec_pretty(&json!({"clients": [{
-            "id": old_id, "name": "Booth laptop", "tokenSha256": OLD_SHA256,
-            "createdAt": "2026-10-19T09:30:45Z",
-        }]}))
-        .unwrap(),
-    )
-    .unwrap();
-    // The server machine itself revokes (localhost trusted): `auth` tells a key that still
-    // holds ("paired") from one that doesn't (the request is then the machine's, "local").
-    let server = start_with_site(&fx, true, SiteConfig::loopback()).await;
-    let addr = server.addr;
-
-    // The client swaps its credential for a key, but hasn't used the key yet.
-    let r = with_key(addr, "POST", "/api/v1/pair/upgrade", OLD, None).await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
-    let key = r.json()["token"].as_str().unwrap().to_string();
-    assert_eq!(
-        server.shared.auth.legacy_clients().len(),
-        1,
-        "listed until the key is used"
-    );
-
-    // The operator revokes the client as listed: the key handed over for it goes too.
-    let r = http(
-        addr,
-        "DELETE",
-        &format!("/api/v1/clients/{old_id}"),
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(r.status, 204, "{}", String::from_utf8_lossy(&r.body));
-    assert_eq!(
-        with_key(addr, "GET", "/api/v1/server", OLD, None)
-            .await
-            .json()["auth"],
-        "local",
-        "the old credential is gone"
-    );
-    assert_eq!(
-        with_key(addr, "GET", "/api/v1/server", &key, None)
-            .await
-            .json()["auth"],
-        "local",
-        "the key handed over for the revoked client still works"
     );
     server.shutdown().await.unwrap();
     std::fs::remove_dir_all(&fx.dir).ok();
@@ -512,7 +401,14 @@ async fn a_request_to_another_host_name_is_not_the_server_machine() {
         let info = r.json();
         assert_eq!(info["auth"], "unpaired", "{host}");
         assert!(info.get("pairingCode").is_none(), "{info}");
-        let r = http(addr, "GET", "/api/v1/pairing/code", &[("Host", host)], None).await;
+        let r = http(
+            addr,
+            "GET",
+            "/api/v1/site/pairing-code",
+            &[("Host", host)],
+            None,
+        )
+        .await;
         assert_eq!(r.status, 401, "{host}");
     }
 

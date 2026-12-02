@@ -2,7 +2,7 @@
 # the WebKitGTK system libraries to build (see ../README.md, "Desktop app (Tauri)").
 [package]
 name = "oriel"
-version = "0.4.3"
+version = "0.5.0"
 description = "Operator control app (desktop shell)"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -30,6 +30,14 @@ protocol = { path = "../../../crates/protocol", features = ["discover"] }
 model = { path = "../../../crates/model" }
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = "2"
+# Import ▸ ProPresenter Library…: the folder picker and Save report… (Rust side only).
+tauri-plugin-dialog = "2"
+# Import ▸ ProPresenter Library…: the library read here (pro-import), sent to a Codex as a
+# Vesper package (vesper-package: the format; vesper-client: media/have and the upload).
+pro-import = { path = "../../../crates/pro-import" }
+vesper-package = { path = "../../../crates/vesper-package" }
+vesper-client = { path = "../../../crates/vesper-client" }
+uuid = { version = "1", features = ["v4", "v5"] }
 
 [profile.release]
 codegen-units = 1

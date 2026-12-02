@@ -19,7 +19,8 @@
 #      network calls of its own in the test): the service starts by itself (no GPU in the container:
 #      Mesa's software renderer), answers on :5555 and serves the control UI, hosting the IDN
 #      Node (`idnNode.mode` hosted, its socket in /run/idn-node); the Launcher
-#      runs and knows the installed version (dpkg's); a display box (vesper-display enabled)
+#      runs, serves its window (launcher.html from /usr/share/vesper-launcher/ui) and knows the
+#      installed version (dpkg's); a display box (vesper-display enabled)
 #      keeps its unit usable across apt remove + install, and the Launcher runs again; then
 #      purge keeps /var/lib/vesper.
 #      The Launcher has no IDN Node product (the vesper-idn-node package is retired), and its
@@ -409,6 +410,12 @@ podman exec "$name" bash -euc '
   # The IDN Node package is retired: the Launcher has no product for it.
   if echo "$status" | grep -q "\"product\":\"vesper-idn-node\""; then echo "the Launcher lists an IDN Node product"; exit 1; fi
   echo "-- the Launcher has no IDN Node product"
+  # Its window: the package'"'"'s launcher.html (not the "isn'"'"'t installed" page) and its script.
+  page="$(curl -fsS http://127.0.0.1:5556/)"
+  echo "$page" | grep -q "assets/launcher-" || fail "the Launcher serves no window: $(echo "$page" | head -c 300)"
+  js="$(echo "$page" | grep -o "assets/launcher-[^\"]*\.js" | head -n1)"
+  curl -fsS -o /dev/null "http://127.0.0.1:5556/$js" || fail "the Launcher window'"'"'s script $js isn'"'"'t served"
+  echo "-- the Launcher'"'"'s window: $(echo "$page" | grep -o "<title>[^<]*</title>"), $js"
   diag="$(curl -fsS --max-time 90 http://127.0.0.1:5556/launcher/v1/diagnostics)"
   echo "-- diagnostics: IDN checks ran: $(echo "$diag" | grep -o "\"ran\":[a-z]*"); $(echo "$diag" | grep -o "\"headline\":\"[^\"]*\"")"
   echo "$diag" | grep -q "\"ran\":true"

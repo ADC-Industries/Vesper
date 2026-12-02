@@ -1053,19 +1053,18 @@ impl Writer {
         })
     }
 
-    /// Adds documents to a collection (a package's import, [`super::package`]), in the
-    /// order given (parents first): one it lacks is created with its ID (validated as a
-    /// trash restore is: one that can't be is skipped with why), one it has with the same
-    /// content is left alone, one with other content is replaced when `replace` (else
-    /// kept). Content documents go in one write, then timers, messages, props and stage
-    /// layouts in a second; each logged and announced as any edit.
+    /// Writes documents into a collection (a package's import, [`super::package`], after the
+    /// collision model chose them, [`super::collision`]), in the order given (parents
+    /// first): one it lacks is created with its ID (validated as a trash restore is: one that
+    /// can't be is skipped with why), one it has with the same content is left alone, one
+    /// with other content is replaced. Content documents go in one write, then timers,
+    /// messages, props and stage layouts in a second; each logged and announced as any edit.
     pub async fn merge(
         &self,
         sh: &Arc<Shared>,
         show: &dyn Show,
         collection: CollectionId,
         docs: Vec<(DocumentKind, Value)>,
-        replace: bool,
         by: ChangeBy,
     ) -> Result<protocol::PackageImported, ConfigError> {
         let _w = self.hold().await?;
@@ -1173,10 +1172,6 @@ impl Writer {
                 out.same += 1;
                 continue;
             }
-            if !replace {
-                out.kept += 1;
-                continue;
-            }
             cur = cur.with_change(&c);
             merge_change(&mut change, c);
             writes.push(w);
@@ -1219,14 +1214,13 @@ impl Writer {
                     continue;
                 }
                 let r = match kind {
-                    DocumentKind::Timer => merge_list(&mut timers, v, replace),
-                    DocumentKind::Prop => merge_list(&mut props, v, replace),
-                    DocumentKind::Message => merge_list(&mut messages, v, replace),
-                    _ => merge_list(&mut layouts, v, replace),
+                    DocumentKind::Timer => merge_list(&mut timers, v),
+                    DocumentKind::Prop => merge_list(&mut props, v),
+                    DocumentKind::Message => merge_list(&mut messages, v),
+                    _ => merge_list(&mut layouts, v),
                 };
                 match r {
                     Ok((Merged::Same, _)) => out.same += 1,
-                    Ok((Merged::Kept, _)) => out.kept += 1,
                     Ok((m, Some((w, ev)))) => {
                         if m == Merged::Added {
                             out.added += 1;
@@ -2338,15 +2332,13 @@ enum Merged {
     Added,
     Replaced,
     Same,
-    Kept,
 }
 
-/// One show document merged into its list.
+/// One show document merged into its list (added, or replacing the one with its ID).
 #[allow(clippy::type_complexity)]
 fn merge_list<T>(
     list: &mut Vec<T>,
     v: Value,
-    replace: bool,
 ) -> Result<(Merged, Option<(DocWrite, ChangeEvent)>), (String, String)>
 where
     T: Document + Clone + serde::Serialize + serde::de::DeserializeOwned,
@@ -2361,7 +2353,6 @@ where
     let pos = list.iter().position(|d| d.id() == doc.id());
     let m = match pos {
         Some(i) if revision(&list[i]) == rev => return Ok((Merged::Same, None)),
-        Some(_) if !replace => return Ok((Merged::Kept, None)),
         Some(_) => Merged::Replaced,
         None => Merged::Added,
     };

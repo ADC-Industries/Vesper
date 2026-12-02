@@ -4,9 +4,11 @@
   // problem in words, and the export files.
   import type { UpdateExportSettings } from "$protocol";
   import { Button, Switch } from "../../ui";
-  import { sitePage } from "../../state/site.svelte";
+  import { useSite } from "../../site/host";
   import { formatBytes } from "../library/logic";
   import { formatWhen, passphraseProblem } from "./logic";
+
+  const { page: sitePage } = useSite();
 
   let st = $derived(sitePage.exportStatus);
   let folder = $state<string | null>(null);

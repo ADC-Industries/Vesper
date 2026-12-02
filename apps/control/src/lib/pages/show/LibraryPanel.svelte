@@ -22,6 +22,7 @@
   import { libraryState } from "../../state/library.svelte";
   import { siteState } from "../../state/site.svelte";
   import { shell } from "../../state/shell.svelte";
+  import { sendTo } from "../../state/sendTo.svelte";
   import { showView } from "../../state/show.svelte";
   import { useLive } from "../../live";
   import { cssColor } from "../../model";
@@ -255,7 +256,7 @@
     if (!folder) void session.selectPlaylist(n.id);
     openMenu(e, [
       item("rename", "Rename", () => rename("playlist", n.id)),
-      ...(folder ? [] : [item("duplicate", "Duplicate", () => void session.duplicatePlaylist(n.id))]),
+      ...(folder ? [] : [item("duplicate", "Duplicate", () => void session.duplicatePlaylist(n.id)), item("send-to", "Send to…", () => sendTo.open(n.id, n.name))]),
       item("delete", "Delete…", () => void session.deletePlaylist(n.id, n.name, folder)),
       sep,
       item("new-playlist", "New Playlist", () => void session.newPlaylist(false, folder ? n.id : null)),

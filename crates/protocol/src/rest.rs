@@ -33,15 +33,6 @@ pub struct ServerInfo {
     pub capabilities: Vec<String>,
     /// How this request was authenticated.
     pub auth: AuthStatus,
-    /// The current pairing code: only for requests from the server machine itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub pairing_code: Option<String>,
-    /// `true` when this request came with a credential from before site API keys: swap it
-    /// once with `POST /api/v1/pair/upgrade` (no one pairs again). Absent otherwise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub upgrade_credential: Option<bool>,
     /// The id of the site this server runs (16 hex digits of its CA fingerprint; what site
     /// search announces anyway), while its Site Manager runs: a client holding keys of several
     /// sites picks the one whose `site` it is. Absent: no site running here.
@@ -62,12 +53,13 @@ pub enum AuthStatus {
     Unpaired,
 }
 
-/// `POST /api/v1/pair` request.
+/// `POST /api/v1/pair` request (README, "Site access and pairing").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PairRequest {
-    /// The 6-digit code shown by the server. Without it, the pairing waits for a site admin
-    /// to approve it (`202 PairPending`).
+    /// A pairing code: the server's rolling code, or a one-time code an admin minted
+    /// (`SitePairingCode`); the PC gets the role it gives. Without it, the pairing waits for
+    /// a site admin to approve it (`202 PairPending`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub code: Option<String>,
@@ -81,10 +73,16 @@ pub struct PairRequest {
     /// key made is that machine's **Launcher key** (audience `app:vesper-launcher`), not a
     /// client's: it only reports as that machine and picks up its actions on the update
     /// channel (`PUT /api/v1/updates/launchers/{machineId}`) and downloads packages; every
-    /// other route refuses it. Paired at the site's server only.
+    /// other route refuses it. Paired at the site's server only. The PC's row in the site
+    /// has this id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub launcher: Option<String>,
+    /// With `launcher`: make the PC's Oriel key too (`PairResponse.oriel`), which the Launcher
+    /// holds until Oriel is installed. Absent: yes; a display box sends `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub oriel: Option<bool>,
 }
 
 /// `202` answer to `POST /api/v1/pair` (and `GET /api/v1/pair/{pairingId}` while it waits):
@@ -114,17 +112,7 @@ pub struct PairPending {
     pub check_code: Option<String>,
 }
 
-/// `POST /api/v1/pair/upgrade` body (optional).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct UpgradeCredential {
-    /// The client is a web browser: its key lives a year, not ten.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub browser: Option<bool>,
-}
-
-/// `POST /api/v1/pair` (and `POST /api/v1/pair/upgrade`) response.
+/// `POST /api/v1/pair` (and `GET /api/v1/pair/{pairingId}`) response.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PairResponse {
@@ -133,33 +121,20 @@ pub struct PairResponse {
     pub token: String,
     /// The key's id (`DELETE /api/v1/site/api-keys/{id}` revokes it).
     pub client_id: String,
-}
-
-/// `GET /api/v1/pairing/code` (server machine only).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct PairingCode {
-    /// 6 digits.
-    pub code: String,
-    /// Seconds until it rotates (it also rotates after a successful pairing).
-    pub expires_in_seconds: u64,
-}
-
-/// A client still on a pairing credential from before site API keys (`GET /api/v1/clients`,
-/// server machine only). It swaps it for a key the next time it connects.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ClientInfo {
-    /// Client ID.
-    pub id: String,
-    /// Name given when pairing.
-    pub name: String,
-    /// When it paired (RFC 3339).
-    pub created_at: String,
-    /// Last authenticated request (RFC 3339, minute precision).
+    /// The PC's row in the site (`SitePc.id`). Absent through a relay (the row is made at the
+    /// site's server).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub last_seen: Option<String>,
+    pub pc_id: Option<String>,
+    /// The PC's role. Absent through a relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub role: Option<crate::PcRole>,
+    /// A Launcher's pairing: the PC's Oriel key, for the Launcher to hold and hand over to
+    /// Oriel on the PC (absent with `oriel: false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub oriel: Option<crate::PairedKey>,
 }
 
 /// `GET /api/v1/state`: the current state, for scripts that do not keep a WebSocket open.

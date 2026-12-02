@@ -1,14 +1,19 @@
 //! The site's REST routes (`/api/v1/site/...`). Every route needs a paired client or the
 //! server machine, like the rest of the API; changes, the audit and logs also need a site role,
-//! which the site's access level decides ([`super::Actor`]).
+//! which the site's access setup decides ([`super::Actor`]; README, "Site access and
+//! pairing").
 //!
 //! | Route | |
 //! |---|---|
 //! | `GET /site` | `SiteStatus` (running, join mode, ports, who you are) |
 //! | `PUT /site/name` | `SiteName {name}` → `SiteName`: the site's name (admins; the server machine during first-run setup: [`super::naming`]; a body of at most 4 KiB, else `413`) |
-//! | `GET/PUT /site/settings` | `SiteSettings` `{enabled, joinMode, access, pin?}` (admins; `If-Match`) |
-//! | `GET/POST/DELETE /site/session` | `SiteSession`; sign in `{user, password}` (`users`); sign out and lock |
-//! | `POST/DELETE /site/unlock` | unlock with the admin PIN `{pin}` (`pin`); lock again |
+//! | `GET/PUT /site/settings` | `SiteSettings` `{enabled, joinMode, access}` (admins; `If-Match`) |
+//! | `GET/POST/DELETE /site/session` | `SiteSession`; sign a session in `{user, password}` (`users`); end the session |
+//! | `POST/DELETE /site/unlock` | unlock a session with the admin password `{password}` (`operatorPcs`); lock again |
+//! | `PUT /site/admin-password` | `SetAdminPassword {current?, password}` (admins with `current`; the server machine without: the reset) |
+//! | `POST /site/setup`, `POST /site/setup/take-over` | `FinishSetup {access, adminPassword?}`: the site is set up; take the setup over |
+//! | `GET /site/pcs`, `PUT/DELETE /site/pcs/{id}`, `DELETE /site/pcs/me` | `SitePc[]`; rename or a new role; Remove (every key revoked); the caller's own Oriel-only row |
+//! | `GET/POST /site/pairing-codes`, `DELETE /site/pairing-codes/{id}` | minted pairing codes with a role (admins) |
 //! | `GET /site/join-requests` | `JoinRequestInfo[]` |
 //! | `POST /site/join-requests/{id}/approve`, `…/deny` | `204` |
 //! | `POST/DELETE /site/pairing` | open `{seconds?}` / close the approval window |
@@ -23,7 +28,7 @@
 //! | `PUT /site/password` | `{password}`: the site password (admins) |
 //! | `POST /site/tokens`, `DELETE /site/tokens/{user}` | `IssuedToken`; withdraw a user's or a client's (`vesper:<client id>`) tokens |
 //! | `GET /site/pairings` | `PairingRequest[]`: clients waiting for approval (here, and relayed) |
-//! | `POST /site/pairings/{id}/approve`, `…/deny` | `204` (admins; deny takes `{reason?}`) |
+//! | `POST /site/pairings/{id}/approve`, `…/deny` | `204` (admins; approve takes `{role?}`, deny `{reason?}`) |
 //! | `GET /site/api-keys` | `SiteApiKey[]`: the site's named keys |
 //! | `DELETE /site/api-keys/{id}` | revoke a named site key (a paired client's): it stops on every machine (admins) |
 //! | `GET /site/membership` | `SiteMembership`: this server in another server's site |
@@ -66,6 +71,20 @@ where
         .route("/site/settings", get(settings).put(put_settings))
         .route("/site/session", get(session).post(sign_in).delete(sign_out))
         .route("/site/unlock", post(unlock).delete(lock_again))
+        .route(
+            "/site/admin-password",
+            axum::routing::put(set_admin_password),
+        )
+        .route("/site/setup", post(finish_setup))
+        .route("/site/setup/take-over", post(take_over_setup))
+        .route("/site/pcs", get(pcs))
+        .route("/site/pcs/me", delete(remove_own_pc))
+        .route(
+            "/site/pcs/{id}",
+            axum::routing::put(put_pc).delete(remove_pc),
+        )
+        .route("/site/pairing-codes", get(minted_codes).post(mint_code))
+        .route("/site/pairing-codes/{id}", delete(cancel_minted))
         .route("/site/join-requests", get(join_requests))
         .route("/site/join-requests/{id}/approve", post(approve))
         .route("/site/join-requests/{id}/deny", post(deny))
@@ -249,9 +268,107 @@ async fn unlock(
     (State(app), axum::Extension(access), axum::Extension(peer)): Who,
     body: Bytes,
 ) -> ApiResult<protocol::SiteSession> {
-    let req: protocol::SiteUnlock = parse_body(&body)?;
+    let req: protocol::AdminUnlock = parse_body(&body)?;
     let a = actor(&app, access, peer);
-    ok(blocking(&app, move |s| s.unlock(&a, &req.pin)).await??)
+    ok(blocking(&app, move |s| s.unlock(&a, &req.password)).await??)
+}
+
+async fn set_admin_password(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    machine: Option<axum::Extension<crate::auth::MachineRequest>>,
+    body: Bytes,
+) -> Result<StatusCode, Error> {
+    let req: protocol::SetAdminPassword = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    let machine = machine.is_some();
+    no_content(
+        blocking(&app, move |s| {
+            s.set_admin_password(&a, machine, req.current.as_deref(), &req.password)
+        })
+        .await?,
+    )
+}
+
+async fn finish_setup(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<protocol::SiteStatus> {
+    let req: protocol::FinishSetup = parse_body(&body)?;
+    let a = actor(&app, access.clone(), peer);
+    blocking(&app, move |s| s.finish_setup(&a, req)).await??;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.status(&a)).await?)
+}
+
+async fn take_over_setup(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+) -> ApiResult<protocol::SiteStatus> {
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.take_over_setup(&a).map(|_| s.status(&a))).await??)
+}
+
+// ---- PCs and pairing codes --------------------------------------------------------------------
+
+async fn pcs(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+) -> ApiResult<Vec<protocol::SitePc>> {
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.pcs(&a)).await?)
+}
+
+async fn put_pc(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<protocol::SitePc> {
+    let req: protocol::PutPc = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.put_pc(&a, &id, req)).await??)
+}
+
+async fn remove_pc(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Error> {
+    let a = actor(&app, access, peer);
+    no_content(blocking(&app, move |s| s.remove_pc(&a, &id)).await?)
+}
+
+async fn remove_own_pc(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+) -> Result<StatusCode, Error> {
+    let a = actor(&app, access, peer);
+    no_content(blocking(&app, move |s| s.remove_own_pc(&a)).await?)
+}
+
+async fn minted_codes(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+) -> ApiResult<Vec<protocol::SitePairingCode>> {
+    let a = actor(&app, access, peer);
+    blocking(&app, move |s| {
+        s.require(&a, idn_site_manager::users::Role::Admin)
+    })
+    .await??;
+    ok(blocking(&app, |s| s.minted_codes()).await?)
+}
+
+async fn mint_code(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> Result<Response, Error> {
+    let req: protocol::MintPairingCode = optional_body(&body)?;
+    let a = actor(&app, access, peer);
+    let c = blocking(&app, move |s| s.mint_code(&a, req.role)).await??;
+    Ok((StatusCode::CREATED, axum::Json(c)).into_response())
+}
+
+async fn cancel_minted(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Error> {
+    let id = parse_u64(&id, "pairing code")?;
+    let a = actor(&app, access, peer);
+    no_content(blocking(&app, move |s| s.cancel_minted(&a, id)).await?)
 }
 
 async fn lock_again(
@@ -526,9 +643,11 @@ async fn pairings(State(app): State<AppState>) -> ApiResult<Vec<protocol::Pairin
 async fn approve_pairing(
     (State(app), axum::Extension(access), axum::Extension(peer)): Who,
     Path(id): Path<String>,
+    body: Bytes,
 ) -> Result<StatusCode, Error> {
+    let req: protocol::ApprovePairing = optional_body(&body)?;
     let a = actor(&app, access, peer);
-    no_content(blocking(&app, move |s| s.approve_pairing(&a, &id)).await?)
+    no_content(blocking(&app, move |s| s.approve_pairing(&a, &id, req.role)).await?)
 }
 
 async fn deny_pairing(

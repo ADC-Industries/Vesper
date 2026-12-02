@@ -16,7 +16,7 @@
 //! | `GET /codex/trash`, `DELETE /codex/trash` | `TrashItem[]`, newest first; purge (admins) → `TrashPurged` |
 //! | `POST /codex/trash/{id}/restore` | `TrashRestored`: back with their IDs (a content edit: any paired client) |
 //! | `GET`, `PUT /codex/history/settings`, `GET /codex/history/{kind}/{id}[/{version}]`, `POST …/{version}/restore` | per-document version history ([`history`]) |
-//! | `GET`, `PUT /codex/package-settings`, `POST /codex/packages`, `GET …/packages/{id}/file`, `POST /codex/package-imports`, `GET`, `DELETE …/package-imports/{id}`, `POST …/{id}/apply` | Vesper packages: a collection or a playlist with its media in one file ([`package`]) |
+//! | `GET`, `PUT /codex/package-settings`, `POST /codex/packages`, `GET …/packages/{id}/file`, `POST /codex/package-imports`, `GET`, `DELETE …/package-imports/{id}`, `POST …/{id}/apply`, `GET /codex/import-sources` | Vesper packages: a collection or a playlist with its media in one file ([`package`]) |
 //! | `GET/POST /codex/uploads` | `UploadInfo[]`; start one (`CreateUpload`) → `201 UploadInfo` |
 //! | `GET/PUT/DELETE /codex/uploads/{id}` | where it stands; a chunk (`Content-Range`, no body limit; `409 {offset}`); cancel → `204` |
 //! | `POST /codex/uploads/{id}/finish` | `FinishUpload {sha256?}` → `201 UploadFinished` |

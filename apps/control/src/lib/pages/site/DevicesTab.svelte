@@ -11,25 +11,29 @@
   // name its products (the services its Node reports) and its details as its Node reports them
   // (`SiteDevice.machine`: system, CPU, GPUs, memory, uptime; in the same words as "This
   // Vesper"). A device whose Node doesn't report them (an older Node, no Node) shows none.
-  import type { DeviceService, LogSnapshot, SiteDevice } from "$protocol";
+  // Reusable (Oriel's Site page, the web admin panel's Machines online): "This Vesper" and
+  // Mosaic's boxes come as props.
+  import type { DeviceService, SiteDevice } from "$protocol";
   import { Button, StatusDot } from "../../ui";
-  import { sitePage } from "../../state/site.svelte";
-  import { shell } from "../../state/shell.svelte";
-  import { errorText } from "../../state/errors";
+  import { useSite } from "../../site/host";
   import { HEALTH, canRestartService, deviceKindLine, deviceName, deviceSummary, healthText, relayToggle, serviceState } from "./logic";
-  import { serverDetails } from "../../state/details.svelte";
-  import { detailsLines, machineLines } from "../../shell/details";
-  import { siteState } from "../../state/site.svelte";
-  import { mosaicPage } from "../../state/mosaic.svelte";
+  import type { MosaicBox, MosaicChannel } from "$protocol";
+  import { machineLines } from "../../shell/details";
   import { boxSummary, updatesNote } from "./mosaic";
+  import DeviceLogs from "./DeviceLogs.svelte";
 
-  $effect(() => serverDetails.use());
-  // Mosaic display status (G9): a display box's screens, read once as the tab opens.
-  $effect(() => {
-    if (siteState.has("mosaic")) void mosaicPage.load();
-  });
-  const mosaicBox = (d: SiteDevice) => mosaicPage.state?.boxes.find((b) => b.machine === d.fingerprint);
-  let here = $derived(serverDetails.details ? detailsLines(serverDetails.details) : null);
+  const { page: sitePage } = useSite();
+
+  let {
+    here = null,
+    mosaic = null,
+  }: {
+    /** "This Vesper" in lines (`detailsLines` of `GET /server/details`), null: not shown. */
+    here?: string[] | null;
+    /** Mosaic's display boxes and channels (Oriel's), for a display box's screens. */
+    mosaic?: { boxes: MosaicBox[]; channels: MosaicChannel[] } | null;
+  } = $props();
+  const mosaicBox = (d: SiteDevice) => mosaic?.boxes.find((b) => b.machine === d.fingerprint);
   const facts = (d: SiteDevice): string[] =>
     d.machine && !d.builtIn ? machineLines(d.machine, { online: d.health !== "offline" && d.health !== "removed", nodeStartedAt: d.nodeStartedAt }) : [];
   const products = (d: SiteDevice): string => (d.services ?? []).map((s) => s.name).filter((n) => n).join(", ");
@@ -38,9 +42,6 @@
   let logsOpen = $state<string | null>(null);
   let removeAsk = $state<string | null>(null);
   let restartOpen = $state<string | null>(null);
-  let logs = $state.raw<LogSnapshot[] | null>(null);
-  let logText = $state<{ name: string; text: string } | null>(null);
-  let logProblem = $state<string | null>(null);
 
   let list = $derived(sitePage.devices.filter((d) => d.health !== "removed"));
   let removed = $derived(sitePage.devices.filter((d) => d.health === "removed"));
@@ -63,7 +64,7 @@
       return;
     }
     // No services reported: ask for the service's id.
-    const service = await shell.askText(`Restart a service on ${d.name}`, "", "Restart", "Service");
+    const service = await sitePage.askText(`Restart a service on ${d.name}`, "", "Restart", "Service");
     if (!service) return;
     await sitePage.act(`Restarting ${d.name}`, (s) => s.restart(d.fingerprint, { service }), sitePage.loadDevices);
   }
@@ -71,35 +72,10 @@
     const ok = await sitePage.act(`Restarting ${s.name} on ${d.name}`, (c) => c.restart(d.fingerprint, { service: s.id }), sitePage.loadDevices);
     if (ok) restartOpen = null;
   }
-  async function toggleLogs(d: SiteDevice) {
+  function toggleLogs(d: SiteDevice) {
     removeAsk = null;
     restartOpen = null;
-    logText = null;
-    logProblem = null;
-    if (logsOpen === d.fingerprint) {
-      logsOpen = null;
-      return;
-    }
-    logsOpen = d.fingerprint;
-    logs = null;
-    try {
-      logs = (await sitePage.client()?.logs(d.fingerprint)) ?? [];
-    } catch (e) {
-      logProblem = errorText(e);
-    }
-  }
-  async function newSnapshot(d: SiteDevice) {
-    if (await sitePage.act(`Fetching logs from ${d.name}`, (s) => s.takeLogs(d.fingerprint))) {
-      logs = (await sitePage.client()?.logs(d.fingerprint).catch(() => logs)) ?? logs;
-    }
-  }
-  async function openFile(d: SiteDevice, snapshot: string, file: string) {
-    try {
-      const text = (await sitePage.client()?.logFile(d.fingerprint, snapshot, file, sitePage.auth())) ?? "";
-      logText = { name: `${snapshot} / ${file}`, text };
-    } catch (e) {
-      logProblem = errorText(e);
-    }
+    logsOpen = logsOpen === d.fingerprint ? null : d.fingerprint;
   }
   async function remove(d: SiteDevice) {
     removeAsk = null;
@@ -153,7 +129,7 @@
                   >{/if}</span
               >
               {#if !d.builtIn && products(d)}<span class="st-meta">Runs {products(d)}</span>{/if}
-              {#if mosaicBox(d)}{@const mb = mosaicBox(d)!}<span class="st-meta" class:mwarn={!mb.reachable} data-testid="device-mosaic">{boxSummary(mb, mosaicPage.state?.channels ?? [])}</span>{/if}
+              {#if mosaicBox(d)}{@const mb = mosaicBox(d)!}<span class="st-meta" class:mwarn={!mb.reachable} data-testid="device-mosaic">{boxSummary(mb, mosaic?.channels ?? [])}</span>{/if}
               {#if f.length}
                 <span class="st-meta facts" data-testid="device-machine" title={f.join("\n")}>
                   {#each f as x, i (i)}<span class="fact">{x}{i < f.length - 1 ? " ·" : ""}</span>{" "}{/each}
@@ -202,30 +178,7 @@
         {#if logsOpen === d.fingerprint}
           <tr>
             <td colspan="4" class="logs">
-              <div class="st-row">
-                <span class="st-strong">Logs of {d.name}</span>
-                <span class="st-grow"></span>
-                <Button size="sm" onclick={() => newSnapshot(d)}>Fetch new logs</Button>
-              </div>
-              {#if logProblem}<p class="st-problem">{logProblem}</p>{/if}
-              {#if logs === null && !logProblem}
-                <p class="st-empty">Reading…</p>
-              {:else if logs && !logs.length}
-                <p class="st-empty">No log snapshots yet: fetch new logs.</p>
-              {:else if logs}
-                <div class="snaps">
-                  {#each logs as s (s.snapshot)}
-                    <span class="st-meta">{s.snapshot}</span>
-                    {#each s.files as f (f.name)}
-                      <button type="button" class="file" onclick={() => openFile(d, s.snapshot, f.name)}>{f.name} <span class="st-meta">{Math.ceil(f.size / 1000)} KB</span></button>
-                    {/each}
-                  {/each}
-                </div>
-              {/if}
-              {#if logText}
-                <span class="st-meta">{logText.name}</span>
-                <pre>{logText.text}</pre>
-              {/if}
+              <DeviceLogs device={d} />
             </td>
           </tr>
         {/if}
@@ -316,13 +269,6 @@
   .services li :global(.ui-status) {
     min-width: 170px;
   }
-  .snaps {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 10px;
-    margin: 8px 0;
-  }
   /* The relay toggle: a small link in the kind line (the actions stay one row at 1366). */
   .relay {
     margin-left: 8px;
@@ -335,26 +281,6 @@
   }
   .relay:hover {
     text-decoration: underline;
-  }
-  .file {
-    padding: 3px 8px;
-    border-radius: var(--r-sm);
-    border: 1px solid var(--line-strong);
-    background: var(--surface-raised);
-    color: var(--accent-link);
-    cursor: pointer;
-  }
-  pre {
-    margin: 4px 0 0;
-    max-height: 260px;
-    overflow: auto;
-    padding: 10px;
-    border-radius: var(--r);
-    background: var(--surface-well);
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--text-2);
-    user-select: text;
   }
   .here {
     display: flex;

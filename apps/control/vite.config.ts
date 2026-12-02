@@ -8,6 +8,8 @@ if (!process.env.VESPER_SERVER && process.env.STAGE_SERVER) {
   console.warn("STAGE_SERVER is deprecated and will be removed in the next release; use VESPER_SERVER");
 }
 const server = process.env.VESPER_SERVER ?? process.env.STAGE_SERVER ?? "http://127.0.0.1:5555";
+/** The build's pages: Oriel, the web admin panel and the Vesper Launcher's window. */
+const PAGES: Record<string, string> = { main: "./index.html", admin: "./admin.html", launcher: "./launcher.html" };
 const bindings = fileURLToPath(new URL("../../crates/protocol/bindings", import.meta.url));
 
 export default defineConfig({
@@ -35,6 +37,16 @@ export default defineConfig({
     outDir: "dist",
     target: "es2022",
     chunkSizeWarningLimit: 800,
+    // One build, several pages (each its own entry; shared code lands in shared chunks):
+    // Oriel (`index.html`), the web admin panel (`admin.html`, served at /admin) and the Vesper
+    // Launcher's window (`launcher.html`, served by the Launcher itself). A server page is added
+    // here, and its prefix in the server's `UI_PAGES` (crates/vesper-server/src/api/mod.rs).
+    // The manifest (`.vite/manifest.json`) lets packaging ship one page's files alone
+    // (scripts/page-files.mjs: the Launcher's).
+    manifest: true,
+    rolldownOptions: {
+      input: Object.fromEntries(Object.entries(PAGES).map(([name, file]) => [name, fileURLToPath(new URL(file, import.meta.url))])),
+    },
   },
   test: {
     include: ["src/**/*.test.ts"],

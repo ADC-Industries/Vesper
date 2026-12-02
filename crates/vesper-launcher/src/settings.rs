@@ -369,12 +369,12 @@ impl Launcher {
     }
 
     /// A pairing code for the next PC to join this site with ("Setting up another
-    /// computer?"): the Vesper server's on this PC (`GET /api/v1/pairing/code`). The server
+    /// computer?"): the Vesper server's on this PC (`GET /api/v1/site/pairing-code`). The server
     /// answers that route only to its own machine (a request from loopback is trusted as the
     /// server machine, as the Launcher's own join with that code); the Launcher's API, in turn,
     /// answers only programs on this PC.
-    pub async fn next_pc_code(&self) -> Result<protocol::PairingCode, LauncherError> {
-        self.ask_local_server("GET", "/api/v1/pairing/code", "pairing code")
+    pub async fn next_pc_code(&self) -> Result<protocol::SitePairingCode, LauncherError> {
+        self.ask_local_server("GET", "/site/pairing-code", "pairing code")
             .await
     }
 
@@ -386,7 +386,7 @@ impl Launcher {
     /// `--no-trust-localhost`; then it refuses (`401`), and the code is made in Oriel › Site
     /// (New code) instead. The Launcher's API answers only programs on this PC.
     pub async fn next_server_code(&self) -> Result<protocol::JoinCodeInfo, LauncherError> {
-        self.ask_local_server("POST", "/api/v1/site/join-code", "site join code")
+        self.ask_local_server("POST", "/site/join-code", "site join code")
             .await
     }
 
@@ -399,35 +399,21 @@ impl Launcher {
     ) -> Result<T, LauncherError> {
         let base = self.local_server().map_err(LauncherError::Invalid)?;
         tokio::task::spawn_blocking(move || {
-            let (headers, body): (&[(&str, &str)], _) = if method == "GET" {
-                (&[], None)
-            } else {
-                (&[("Content-Type", "application/json")], Some(&b"{}"[..]))
-            };
-            let r = crate::http::request(
-                method,
-                &format!("{base}{path}"),
-                headers,
-                body,
-                Duration::from_secs(10),
-            )
-            .map_err(|e| {
-                LauncherError::Invalid(format!("the server on this PC doesn't answer: {e}"))
-            })?;
-            if !(200..300).contains(&r.status) {
-                let msg = serde_json::from_slice::<serde_json::Value>(&r.body)
-                    .ok()
-                    .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-                    .unwrap_or_else(|| String::from_utf8_lossy(&r.body).trim().to_string());
-                return Err(LauncherError::Invalid(format!(
-                    "the server on this PC gave no {what} ({}): {msg}",
-                    r.status
-                )));
-            }
-            serde_json::from_slice(&r.body).map_err(|e| {
-                LauncherError::Invalid(format!(
-                    "the server on this PC answered something unexpected: {e}"
-                ))
+            let local = vesper_client::Client::new(base);
+            let empty = serde_json::json!({});
+            let body = (method != "GET").then_some(&empty);
+            local.json(method, path, body).map_err(|e| match e {
+                vesper_client::ClientError::Unreachable(m) => {
+                    LauncherError::Invalid(format!("the server on this PC doesn't answer: {m}"))
+                }
+                vesper_client::ClientError::Api {
+                    status, message, ..
+                } => LauncherError::Invalid(format!(
+                    "the server on this PC gave no {what} ({status}): {message}"
+                )),
+                vesper_client::ClientError::Unexpected(m) => LauncherError::Invalid(format!(
+                    "the server on this PC answered something unexpected: {m}"
+                )),
             })
         })
         .await

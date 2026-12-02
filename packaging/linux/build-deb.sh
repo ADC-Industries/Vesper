@@ -90,7 +90,7 @@ if [[ -z $only ]]; then
   for f in "$bin" "$launcher" "$tray"; do
     [[ -x "$f" ]] || { echo "missing $f (build first)" >&2; exit 1; }
   done
-  [[ -f "$ui/index.html" ]] || { echo "missing $ui (npm run build in apps/control)" >&2; exit 1; }
+  [[ -f "$ui/index.html" && -f "$ui/launcher.html" ]] || { echo "missing $ui (npm run build in apps/control)" >&2; exit 1; }
   compgen -G "$scripture/*.vbible" > /dev/null \
     || { echo "no Bible translations in $scripture (scripts/fetch-scripture.sh)" >&2; exit 1; }
 fi
@@ -246,6 +246,14 @@ install -d "$pkg/etc/vesper/launcher.d"
 # still knows an installed vesper-idn-node package until the migration removes it.)
 install -D -m 0644 "$root/COPYRIGHT" "$pkg/usr/share/doc/vesper-launcher/copyright"
 install -m 0644 "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$pkg/usr/share/doc/vesper-launcher/"
+# The Launcher's window (its local API serves it at / and /tray): Oriel's web build's
+# launcher.html and the files that page needs (from the build's manifest), nothing else.
+launcher_ui="$pkg/usr/share/vesper-launcher/ui"
+while read -r f; do
+  install -D -m 0644 "$ui/$f" "$launcher_ui/$f"
+done < <(node "$root/apps/control/scripts/page-files.mjs" "$ui" launcher.html)
+[[ -f "$launcher_ui/launcher.html" ]] && compgen -G "$launcher_ui/assets/*.js" > /dev/null \
+  || { echo "the Launcher's window is missing from its package" >&2; exit 1; }
 # The tray icon and window (desktops; its own vesper-launcher-tray package until 0.2.0).
 install -D -m 0755 "$tray" "$pkg/usr/bin/vesper-launcher-tray"
 strip --strip-unneeded "$pkg/usr/bin/vesper-launcher-tray"

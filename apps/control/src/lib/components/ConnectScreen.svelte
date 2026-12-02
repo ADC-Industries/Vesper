@@ -49,7 +49,7 @@
           return { id: s.id, name: s.name, baseUrl: s.baseUrl, version: s.version, site: s.site ?? null, siteId };
         }),
       );
-      groups = groupServers(local, listed, creds.lastServer(), creds);
+      groups = groupServers(local, listed, creds.lastServer(), creds, session.link.launcherSite);
     } finally {
       scanning = false;
     }
@@ -61,10 +61,20 @@
     if (s.site) parts.push(s.site);
     if (s.version) parts.push(`v${s.version}`);
     if (s.remembered) parts.push("last used");
+    if (s.fromLauncher) parts.push("linked by this PC's Launcher");
     return parts.join(" · ");
   }
 
   onMount(() => void scan());
+  // The PC's Launcher handed Oriel the key for its site (at start): list that site as Linked.
+  let launcherSite = $derived(session.link.launcherSite);
+  let listedLauncher: unknown = null;
+  $effect(() => {
+    if (launcherSite && launcherSite !== listedLauncher) {
+      listedLauncher = launcherSite;
+      void scan();
+    }
+  });
 
   function submitAddress(e: SubmitEvent) {
     e.preventDefault();

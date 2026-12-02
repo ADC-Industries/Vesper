@@ -14,8 +14,9 @@
 //! leaves ([`Site::leave`]), when it runs its own site again. A server whose own site has other
 //! machines can't join another. (`vesper --no-site-manager` keeps it off, for tests.)
 //!
-//! - **Paired clients' keys:** pairing makes a named site API key per client with the Site
-//!   Manager ([`Site::create_client_key`]: `app:vesper`, scope `control`); every server checks
+//! - **Paired PCs' keys:** pairing makes named site API keys per PC with the Site Manager
+//!   (its Oriel key: `app:vesper`, scope `control`; its Launcher's: [`launchers`]), and records
+//!   the PC's row ([`pcs`]); every server checks
 //!   keys locally ([`Site::verify`]): the site's server with `Handle::verify_token`, the
 //!   others with `TokenCheck::from_enrollment`, which also reports each key's use to the site.
 //!   Pairing at a machine of the site that isn't its server is relayed to the site's server:
@@ -30,26 +31,28 @@
 //!
 //! - **Files** (all under `<data>/machine/`, part of a backup): `site-manager/` is the Site
 //!   Manager's folder (the site CA key, devices, users, its audit, join codes); `site.json` holds
-//!   this server's own part (designated or not, the access level, the client sign-ins, when
-//!   each device was last seen); `site-audit.jsonl` what this server decides itself (sign-ins,
-//!   unlocks, the access level, requests refused before they reach the Site Manager).
+//!   this server's own part (designated or not, the access setup, the admin password's hash,
+//!   the set-up flag, the PCs and their keys, when each device was last seen);
+//!   `site-audit.jsonl` what this server decides itself (sign-ins, unlocks, the access setup,
+//!   PCs, requests refused before they reach the Site Manager).
 //! - **Ports** (IDN's port map): discovery 5959, the Site Manager's HTTPS API 29202 (and IDN
 //!   Voice on the next port). [`SiteConfig`] overrides them.
-//! - **Who acts:** see [`Actor`], decided by the site's access level ([`SiteAccess`]: `open`,
-//!   `pin`, `users`). Changes run as that user through the Site Manager, which checks their
-//!   role (IDN's rules: joins, devices, users and settings are the admins'; operators may
-//!   identify and fetch logs) and writes its audit with the client and its address
-//!   ([`host::Caller`]).
-//! - **The admin PIN** (`pin`): stored as an Argon2id hash in `site.json`; an unlock is kept in
-//!   memory per paired client and ends after [`SiteConfig::unlock_idle`] without an admin
-//!   action, on demand, or with a restart. Wrong PINs: [`PIN_TRIES`] in a row lock the client
-//!   out for [`SiteConfig::pin_lockout`], doubling each time (at most [`PIN_LOCKOUT_MAX`]).
+//! - **Who acts:** see [`Actor`], decided by the site's access setup ([`AccessSetup`]: `open`,
+//!   `operatorPcs`, `users`) from the PC's role ([`pcs`]), the session's unlock or sign-in
+//!   ([`access`]). Changes run as a user through the Site Manager, which checks their role
+//!   (IDN's rules: joins, devices, users and settings are the admins'; operators may identify
+//!   and fetch logs) and writes its audit with the client and its address ([`host::Caller`]).
+//! - **The admin password** (`operatorPcs`): stored as an Argon2id hash in `site.json`; an
+//!   unlock is a session (one Oriel window, `X-Vesper-Session`) kept in memory, ending after
+//!   [`SiteConfig::unlock_idle`] without an admin action, on demand, or with a restart. Wrong
+//!   passwords: [`PASSWORD_TRIES`] in a row lock the PC out for
+//!   [`SiteConfig::password_lockout`], doubling each time (at most [`PASSWORD_LOCKOUT_MAX`]).
 //! - **Events:** a thread per running Site Manager waits for its typed events
 //!   (`Handle::events_wait`) and sends them as `siteEvent` and `siteChanged` ([`events`]).
 //! - **Health:** the device list is `Handle::device_health` with the removed machines.
 //! - **Tokens** for the IDN engines are issued through the host handle for the user a client
-//!   acts as: its site user with `users`, else a name of its own (`vesper:<client id>`), so
-//!   one client's tokens can be withdrawn alone ([`Actor::token_user`]). The scope a role may
+//!   acts as: its site user with `users`, else a name of the PC's own (`vesper:<pc id>`), so
+//!   one PC's tokens can be withdrawn alone ([`Actor::token_user`]). The scope a role may
 //!   have is decided here ([`scope_role`]).
 //!
 //! Every method that touches the Site Manager blocks: call them from `spawn_blocking`.
@@ -67,11 +70,12 @@ mod membership;
 mod naming;
 pub use naming::clean_site_name;
 pub mod pairing;
+mod pcs;
 mod relays;
 pub use relays::is_vesper_box;
 mod users;
 
-use crate::auth::{Access, Client, Credential};
+use crate::auth::{Access, Client};
 use events::{rfc3339, unix_now};
 use idn_open_protocol::trust::token::Scope;
 use idn_open_protocol::trust::{
@@ -83,9 +87,10 @@ use idn_site_manager::host;
 use idn_site_manager::typed::{SiteCommand, TokenAud};
 use idn_site_manager::users::{self as idn_users, Role, Users};
 use protocol::{
-    ApiError, DeviceHealth, DeviceProblem, ErrorCode, JoinCodeInfo, JoinMode, JoinRequestInfo,
-    MembershipState, ServerMessage, SiteAccess, SiteAuditEntry, SiteAuditSource, SiteDevice,
-    SiteEvent, SiteMembership, SitePart, SiteRole, SiteSession, SiteSettings, SiteStatus, SiteUser,
+    AccessSetup, ApiError, DeviceHealth, DeviceProblem, ErrorCode, JoinCodeInfo, JoinMode,
+    JoinRequestInfo, MembershipState, PcRole, ServerMessage, SessionPc, SiteAuditEntry,
+    SiteAuditSource, SiteDevice, SiteEvent, SiteMembership, SitePart, SiteRole, SiteSession,
+    SiteSettings, SiteStatus, SiteUser,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -118,13 +123,17 @@ pub struct SiteConfig {
     /// How long the event thread waits for an event before it looks whether to stop (a
     /// stop takes at most this long).
     pub event_wait: Duration,
-    /// How often the approval window, the join mode and the PIN unlocks are looked at (for
-    /// `siteChanged`).
+    /// How often the approval window, the join mode, the sessions and the minted codes are
+    /// looked at (for `siteChanged`).
     pub tick: Duration,
-    /// A PIN unlock ends after this long without an admin action.
+    /// A session ends after this long idle: an unlock without an admin action, a sign-in
+    /// without a request.
     pub unlock_idle: Duration,
-    /// The first lockout after [`PIN_TRIES`] wrong PINs in a row (each next one doubles).
-    pub pin_lockout: Duration,
+    /// The first lockout after [`PASSWORD_TRIES`] wrong admin passwords in a row (each next
+    /// one doubles).
+    pub password_lockout: Duration,
+    /// How long a minted pairing code lasts.
+    pub minted_code_life: Duration,
     /// How long a client's pairing waits for its answer, and an answer for its client
     /// ([`pairing::PAIRING_LIFE`]).
     pub pairing_life: Duration,
@@ -161,8 +170,9 @@ impl Default for SiteConfig {
             open_new_site: Some(Duration::from_secs(600)),
             event_wait: Duration::from_millis(250),
             tick: Duration::from_millis(500),
-            unlock_idle: Duration::from_secs(30 * 60),
-            pin_lockout: Duration::from_secs(60),
+            unlock_idle: Duration::from_secs(protocol::UNLOCK_IDLE_SECONDS),
+            password_lockout: Duration::from_secs(60),
+            minted_code_life: Duration::from_secs(protocol::PAIRING_CODE_SECONDS),
             pairing_life: pairing::PAIRING_LIFE,
             relayed_code_wait: Duration::from_secs(3),
             unused_key_life: pairing::UNUSED_KEY_LIFE,
@@ -213,37 +223,36 @@ struct Stored {
     /// The join mode, as last read (shown while the module is off).
     #[serde(default)]
     join_mode: JoinMode,
-    /// Who may do admin actions.
-    #[serde(default)]
-    access: SiteAccess,
-    /// The admin PIN's Argon2id hash (PHC string), with `access: pin`.
+    /// Who may do admin actions (`accessSetup`: the old `access` levels aren't read).
+    #[serde(default, rename = "accessSetup")]
+    access: AccessSetup,
+    /// The admin password's Argon2id hash (PHC string).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pin_hash: Option<String>,
-    /// Paired client id → the site user it signed in as (`access: users`).
+    admin_password_hash: Option<String>,
+    /// The site was set up (the setup wizard finished, `POST /api/v1/site/setup`).
     #[serde(default)]
-    sessions: BTreeMap<String, String>,
+    set_up: bool,
+    /// Not set up yet: who holds the setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    setup_holder: Option<pcs::Holder>,
+    /// The site's PCs ([`pcs`]) by id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pcs: BTreeMap<String, pcs::Pc>,
     /// Device fingerprint → when it was last seen connected (Unix seconds).
     #[serde(default)]
     last_seen: BTreeMap<String, u64>,
     /// This server joining, or in, another server's site: that site's discovery address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     member: Option<String>,
-    /// The ids of the keys this server made for Oriel pairings (as the site's server),
-    /// until they are revoked: revoked when still unused after a day.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pairing_keys: BTreeSet<String>,
     /// Started from a damaged file (its access unknown): until the access is set again, a
-    /// paired client that hasn't signed in only reads, even with no admin user (fails closed:
-    /// a site on `pin` normally has no users at all).
+    /// PC nobody signed in on only reads, even with no admin user (fails closed: a site on
+    /// `operatorPcs` normally has no users at all).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     damaged: bool,
     /// The machines whose pairing relay mark was decided on ([`relays`]): marked by this
     /// server (a Vesper box), or set by an admin. Never marked again by the start's pass.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     relay_decided: BTreeSet<String>,
-    /// Launcher keys (their ids) → the machine each is bound to ([`launchers`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    launcher_keys: BTreeMap<String, String>,
     /// The site's name ([`naming`]; `None`: never set, the server's name is shown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     site_name: Option<String>,
@@ -255,8 +264,9 @@ fn yes() -> bool {
 
 impl Stored {
     /// What a damaged `site.json` (moved aside, kept for a look) is started with: the defaults,
-    /// but access `users` and `damaged`, never more open than it was: paired clients only read
-    /// (sign in as a site user if there is one) until the server machine sets the access again.
+    /// but access `users`, set up (the rolling code never gives admin) and `damaged`, never
+    /// more open than it was: PCs only read (sign in as a site user if there is one) until an
+    /// admin sets the access again.
     fn after_damage(file: &Path, e: &serde_json::Error) -> Stored {
         let aside = vesper_core::fs::keep_aside(file)
             .map(|p| p.display().to_string())
@@ -264,12 +274,13 @@ impl Stored {
         tracing::error!(
             file = %file.display(),
             kept = %aside,
-            "the site settings are damaged ({e}): this server starts with access \"users\", no sign-ins and no PIN, and paired clients only read; set the access again on the server machine"
+            "the site settings are damaged ({e}): this server starts with access \"users\", no PCs and no admin password, and every client pairs again and only reads; set the access again on the server machine"
         );
         Stored {
             // A Site Manager that ran before keeps its own join mode.
             initialized: file.with_file_name("site-manager").is_dir(),
-            access: SiteAccess::Users,
+            access: AccessSetup::Users,
+            set_up: true,
             damaged: true,
             ..Stored::default()
         }
@@ -282,46 +293,59 @@ impl Default for Stored {
             enabled: true,
             initialized: false,
             join_mode: JoinMode::default(),
-            access: SiteAccess::default(),
-            pin_hash: None,
-            sessions: BTreeMap::new(),
+            access: AccessSetup::default(),
+            admin_password_hash: None,
+            set_up: false,
+            setup_holder: None,
+            pcs: BTreeMap::new(),
             last_seen: BTreeMap::new(),
             member: None,
-            pairing_keys: BTreeSet::new(),
             damaged: false,
             relay_decided: BTreeSet::new(),
-            launcher_keys: BTreeMap::new(),
             site_name: None,
         }
     }
 }
 
-/// Who makes a request, on the site.
+/// Who makes a request, on the site (README, "Site access and pairing").
 ///
-/// - The server machine itself (a trusted local request) acts as `admin`, whatever the access
-///   level.
-/// - `open`: a paired client acts as `admin`.
-/// - `pin`: a paired client acts as `admin` while unlocked with the PIN; locked, it reads (a
-///   viewer role without a user: the audit and logs, no changes, no tokens).
-/// - `users`: a paired client acts as the site user it signed in as (`POST
-///   /api/v1/site/session`), while that user exists. Should the site have no admin user (one
-///   removed on another tool), a client that hasn't signed in acts as `admin`, so the site
-///   can't be locked out; otherwise it may only read until it signs in. After a damaged
-///   `site.json` (its access unknown), it only reads until the access is set again.
+/// - The server machine itself (a trusted local request) acts as `admin`, whatever the setup.
+/// - `open`: a paired PC acts as `admin`.
+/// - `operatorPcs`: a PC acts with its own role ([`PcRole`]); a session unlocked with the admin
+///   password acts as `admin` until it locks.
+/// - `users`: a PC acts as a viewer until someone signs in in the session; then the user's
+///   own role (the PC's role doesn't apply in `users`). Should the site have no admin user
+///   (one removed on another tool), a PC nobody signed in on acts as `admin`, so the site
+///   can't be locked out. After a damaged `site.json` (its access unknown), it only reads
+///   until the access is set again.
+///
+/// At a server of the site that isn't the site's server, keys aren't bound to PCs there (the
+/// site's server keeps the PCs): a key acts as `admin` (`open`), `operator` (`operatorPcs`)
+/// or a viewer (`users`); the site's changes are made at the site's server.
 #[derive(Clone, Debug)]
 pub struct Actor {
-    /// The site's access level.
-    pub access: SiteAccess,
-    /// The site user (`admin`: the built-in administrator).
+    /// The site's access setup.
+    pub access: AccessSetup,
+    /// The user it acts as: the signed-in user, else `admin` (the built-in administrator)
+    /// when its role is `admin`.
     pub user: Option<String>,
-    /// Their role.
+    /// Its effective role.
     pub role: Option<Role>,
-    /// Signed in as `user` (`users`).
+    /// The signed-in user's own role.
+    pub user_role: Option<Role>,
+    /// Its session is signed in as `user` (`users`).
     pub signed_in: bool,
-    /// Unlocked with the PIN (`pin`), and for how much longer without an admin action.
+    /// Its session is unlocked with the admin password (`operatorPcs`), and for how much longer
+    /// without an admin action.
     pub unlocked: Option<Duration>,
-    /// The paired client's id.
+    /// The paired client's key id.
     pub client_id: Option<String>,
+    /// The PC the key belongs to.
+    pub pc: Option<SessionPc>,
+    /// Its session's token (`X-Vesper-Session`), when it names a live session of the PC.
+    pub session: Option<String>,
+    /// A trusted local request (the server machine itself).
+    pub local: bool,
     /// The client, for the audit (its name, or `server machine`).
     pub client: String,
     /// Its address.
@@ -346,8 +370,7 @@ struct Member {
 
 /// The client named in the audit for the server machine itself.
 pub const SERVER_MACHINE: &str = "server machine";
-/// Tokens issued to a paired client that doesn't act as a site user are this followed by its
-/// id.
+/// Tokens issued to a PC that doesn't act as a site user are this followed by its id.
 pub const CLIENT_TOKEN_PREFIX: &str = "vesper:";
 
 impl Actor {
@@ -360,16 +383,17 @@ impl Actor {
     }
 
     /// The user engine tokens are issued to and withdrawn from for this client: the site user
-    /// it signed in as (`users`); for another paired client a name of its own,
-    /// `vesper:<client id>`, so its tokens can be withdrawn without anyone else's; the
-    /// server machine itself: `admin`.
+    /// its session signed in as (`users`); for a PC a name of its own, `vesper:<pc id>`
+    /// (`vesper:<key id>` for a key without a PC here), so its tokens can be withdrawn without
+    /// anyone else's; the server machine itself: `admin`.
     pub fn token_user(&self) -> Option<String> {
         if self.signed_in {
             return self.user.clone();
         }
-        match &self.client_id {
-            Some(id) => Some(format!("{CLIENT_TOKEN_PREFIX}{id}")),
-            None => self.user.clone(),
+        match (&self.pc, &self.client_id) {
+            (Some(pc), _) => Some(format!("{CLIENT_TOKEN_PREFIX}{}", pc.id)),
+            (None, Some(id)) => Some(format!("{CLIENT_TOKEN_PREFIX}{id}")),
+            (None, None) => self.user.clone(),
         }
     }
 
@@ -379,9 +403,12 @@ impl Actor {
             access: self.access,
             user: self.user.clone(),
             role: self.role.map(site_role),
+            user_role: self.user_role.map(site_role),
+            pc: self.pc.clone(),
             signed_in: self.signed_in,
             unlocked: self.unlocked.is_some(),
             unlock_seconds_left: self.unlocked.map(|d| d.as_secs_f64().ceil() as u64),
+            session: None,
         }
     }
 }
@@ -429,9 +456,25 @@ pub fn scope_role(scope: &str) -> Option<Role> {
     }
 }
 
-/// An admin PIN this API accepts: 4–8 digits.
-pub fn valid_pin(pin: &str) -> bool {
-    (4..=8).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())
+/// The PC role as IDN's.
+pub fn pc_role(r: PcRole) -> Role {
+    idn_role(r.site_role())
+}
+
+/// An admin password this API accepts: [`protocol::ADMIN_PASSWORD_MIN_CHARS`] characters or
+/// more (at most 256), no control characters.
+pub fn valid_admin_password(p: &str) -> Result<(), ApiError> {
+    let n = p.chars().count();
+    if !(protocol::ADMIN_PASSWORD_MIN_CHARS..=256).contains(&n) || p.chars().any(char::is_control) {
+        return Err(api_err(
+            ErrorCode::BadRequest,
+            format!(
+                "the admin password is {} to 256 characters, without control characters",
+                protocol::ADMIN_PASSWORD_MIN_CHARS
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// An Argon2id hash of `secret` (PHC string).
@@ -493,10 +536,12 @@ fn not_running() -> ApiError {
 const RECENT_EVENTS: usize = 200;
 /// Sign-in attempts allowed per address per minute.
 const SIGN_INS_PER_MINUTE: usize = 5;
-/// Wrong PINs in a row before a client is locked out.
-pub const PIN_TRIES: u32 = 5;
-/// The longest PIN lockout.
-pub const PIN_LOCKOUT_MAX: Duration = Duration::from_secs(15 * 60);
+/// Wrong admin passwords in a row before a PC is locked out.
+pub const PASSWORD_TRIES: u32 = 5;
+/// The longest admin password lockout.
+pub const PASSWORD_LOCKOUT_MAX: Duration = Duration::from_secs(15 * 60);
+/// At most this many sessions live at once (the oldest idle one goes first).
+const SESSIONS_MAX: usize = 1024;
 /// A device asked to restart that isn't back after this long is shown as it is.
 const RESTART_GRACE: Duration = Duration::from_secs(120);
 /// The audit file is trimmed to the newest [`AUDIT_KEEP`] lines past this many.
@@ -535,10 +580,14 @@ struct State {
     /// id, and when the server takes it back if still unused ([`Site::admit_own_node`]).
     own_code: Option<(u64, Instant)>,
     recent: VecDeque<SiteEvent>,
-    /// Paired clients unlocked with the PIN → their last admin action (or the unlock).
-    unlocks: HashMap<String, Instant>,
-    /// Wrong PINs per paired client.
-    pin_tries: HashMap<String, PinTries>,
+    /// The sessions ([`access`]) by their token.
+    sessions: HashMap<String, Session>,
+    /// Wrong admin passwords per PC (or key).
+    password_tries: HashMap<String, Tries>,
+    /// Minted pairing codes waiting ([`pcs`]), by id.
+    minted: BTreeMap<u64, pcs::Minted>,
+    /// The last minted code's id.
+    minted_next: u64,
     /// The membership's state as last told (`siteChanged` `membership`).
     membership_seen: MembershipState,
     /// When the unused pairing keys were last looked for.
@@ -548,9 +597,21 @@ struct State {
     start_failed: Option<Instant>,
 }
 
-/// A client's wrong PINs.
+/// A session: one Oriel window or browser tab of a PC, unlocked or signed in.
+#[derive(Clone, Debug)]
+struct Session {
+    /// The PC it is on.
+    pc: String,
+    /// Signed in as this user (`users`); `None`: unlocked with the admin password.
+    user: Option<String>,
+    /// Its last activity: for an unlock its last admin action, for a sign-in its last
+    /// request.
+    last: Instant,
+}
+
+/// A PC's wrong admin passwords.
 #[derive(Default)]
-struct PinTries {
+struct Tries {
     /// In a row, since the last lockout.
     wrong: u32,
     /// Lockouts so far (each doubles the next).
@@ -575,8 +636,9 @@ pub struct Site {
     pump: Mutex<Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>>,
     audit_lock: Mutex<()>,
     sign_ins: Mutex<crate::auth::PerIp>,
-    /// Serializes PIN checks, so PINs sent at once are counted before the next is tried.
-    pin_check: Mutex<()>,
+    /// Serializes admin password checks, so passwords sent at once are counted before the
+    /// next is tried.
+    password_check: Mutex<()>,
     /// This server's name (its enrollment's name in another site: `<name> (Vesper)`).
     name: String,
     /// `<data>/machine/site-member/`: this server's identity as a machine of another site.
@@ -635,7 +697,7 @@ impl Site {
                 Ok(s) => s,
                 // Damaged (a power cut, a disk fault): the server still starts. The site
                 // itself is the Site Manager's (its own folder); what is lost here is this
-                // server's part: sign-ins, the PIN, a membership of another site.
+                // server's part: the PCs, the admin password, a membership of another site.
                 Err(e) => {
                     let s = Stored::after_damage(&file, &e);
                     // Saved now: with no file at the next start, it would start open.
@@ -682,8 +744,10 @@ impl Site {
                 own_node_problem: None,
                 own_code: None,
                 recent: VecDeque::new(),
-                unlocks: HashMap::new(),
-                pin_tries: HashMap::new(),
+                sessions: HashMap::new(),
+                password_tries: HashMap::new(),
+                minted: BTreeMap::new(),
+                minted_next: 0,
                 membership_seen: MembershipState::None,
                 key_sweep: None,
                 start_failed: None,
@@ -692,7 +756,7 @@ impl Site {
             pump: Mutex::new(None),
             audit_lock: Mutex::new(()),
             sign_ins: Mutex::new(crate::auth::PerIp::default()),
-            pin_check: Mutex::new(()),
+            password_check: Mutex::new(()),
             name: name.to_string(),
             member_dir: machine.join("site-member"),
             member: RwLock::new(None),
@@ -789,12 +853,12 @@ fn has_admin_user(users: &Users) -> bool {
     users.list().iter().any(|(_, r)| *r == Role::Admin)
 }
 
-/// `429` for a client locked out of PIN tries for `left`.
+/// `429` for a PC locked out of admin password tries for `left`.
 fn locked_out(left: Duration) -> ApiError {
     api_err(
         ErrorCode::RateLimited,
         format!(
-            "too many wrong PINs; try again in {} s",
+            "too many wrong admin passwords; try again in {} s",
             left.as_secs_f64().ceil().max(1.0) as u64
         ),
     )
@@ -859,20 +923,21 @@ mod tests {
             std::env::temp_dir().join(format!("vesper-site-damaged-{}", uuid::Uuid::new_v4()));
         let machine = data.join("machine");
         std::fs::create_dir_all(&machine).unwrap();
-        // As a power cut right after a save leaves them: zeros.
+        // As a power cut right after a save leaves it: zeros.
         std::fs::write(machine.join("site.json"), [0u8; 64]).unwrap();
-        std::fs::write(machine.join("clients.json"), [0u8; 16]).unwrap();
         let (tx, _) = broadcast::channel(4);
         let site = Site::load(&data, "Booth", SiteConfig::off(), tx).expect("starts");
         let s = site.settings();
-        assert_eq!(s.access, SiteAccess::Users, "never more open than it was");
+        assert_eq!(s.access, AccessSetup::Users, "never more open than it was");
         assert!(s.enabled);
+        // Set up: the rolling code never gives admin after a damaged file.
+        assert_eq!(site.rolling_role(), PcRole::Operator);
         // A paired client only reads, though the site has no admin user (D05-3), and a restart
         // keeps it so.
         let client = Access::Paired(auth::Client {
             id: "k1".into(),
             name: "Tablet".into(),
-            credential: auth::Credential::Key,
+            session: None,
         });
         let ip: IpAddr = [192, 0, 2, 7].into();
         assert_eq!(site.actor(&client, ip).role, Some(Role::Viewer));
@@ -880,23 +945,18 @@ mod tests {
         drop(site);
         let (tx, _) = broadcast::channel(4);
         let site = Site::load(&data, "Booth", SiteConfig::off(), tx).expect("starts again");
-        assert_eq!(site.settings().access, SiteAccess::Users);
+        assert_eq!(site.settings().access, AccessSetup::Users);
         assert_eq!(site.actor(&client, ip).role, Some(Role::Viewer));
-        let auth = auth::Auth::load(&data, true).expect("starts");
-        drop(auth);
+        assert_eq!(site.rolling_role(), PcRole::Operator);
         let names: Vec<String> = std::fs::read_dir(&machine)
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
-        for f in ["site.json", "clients.json"] {
-            assert!(
-                names
-                    .iter()
-                    .any(|n| n.starts_with(&format!("{f}.damaged-"))),
-                "{f} kept aside: {names:?}"
-            );
-        }
+        assert!(
+            names.iter().any(|n| n.starts_with("site.json.damaged-")),
+            "site.json kept aside: {names:?}"
+        );
         std::fs::remove_dir_all(&data).ok();
     }
 

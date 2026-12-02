@@ -3,7 +3,7 @@
 // `capture.mjs`, synthetic content only), with a scripted WebSocket (hello, state, results,
 // pong, timer ticks, meters, preview frames) and generated pictures (SVG) for thumbnails.
 //
-//   node test/stub/server.mjs [--port 5599] [--mode local|unpaired|down] [--dist dist]
+//   node test/stub/server.mjs [--port 5599] [--mode local|paired|unpaired|down] [--dist dist]
 //
 // or from a script: `const stub = await startStub({ port, dist, previewJpeg, mode })`, then
 // `stub.setMode("down")`, `stub.push({type: "notice", …})`, `await stub.close()`.
@@ -424,7 +424,7 @@ export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(H
       return apiError(res, 401, "unauthorized", "pair first");
     }
     if (req.method === "OPTIONS") {
-      res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Authorization, Content-Type, If-Match, X-Client-Id", "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE" });
+      res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Authorization, Content-Type, If-Match, X-Client-Id, X-Vesper-Session", "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE" });
       return res.end();
     }
     // The areas' own routes (routes/*.mjs).
@@ -472,7 +472,8 @@ export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(H
     }
     // Reads.
     if (path === "/state") return json(res, 200, { revision: state.revision, state: state.state });
-    if (path === "/server") return json(res, 200, server);
+    // ("paired": a paired PC's view, as a browser elsewhere sees it.)
+    if (path === "/server") return json(res, 200, current === "paired" ? { ...server, auth: "paired" } : server);
     const key = parts.join("__");
     if (fx.has(key)) return json(res, 200, fx.get(key));
     return apiError(res, 404, "notFound", `no route GET ${path} in the stub`);
@@ -481,7 +482,9 @@ export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(H
   function serveStatic(res, urlPath) {
     const rel = normalize(decodeURIComponent(urlPath)).replace(/^([/\\])+/, "");
     let file = join(dist, rel);
-    if (!file.startsWith(dist) || !existsSync(file) || statSync(file).isDirectory()) file = join(dist, "index.html");
+    // As the server (`UI_PAGES`): /admin and its client routes get the admin panel's page.
+    const page = /^\/admin(\/|$)/.test(urlPath) ? "admin.html" : "index.html";
+    if (!file.startsWith(dist) || !existsSync(file) || statSync(file).isDirectory()) file = join(dist, page);
     if (!existsSync(file)) {
       res.writeHead(404, { "Content-Type": "text/plain" });
       return res.end("dist/ not built: run npm run build");

@@ -114,7 +114,7 @@ class MediaPrepState {
     const c = this.collection;
     return c ? this.act((x) => x.useOriginal(c, asset)) : Promise.resolve(false);
   };
-  /** Saves the settings (admins only: on a locked site this asks for the PIN or a sign-in). */
+  /** Saves the settings (admins only: on a locked site this asks to unlock admin or sign in). */
   saveSettings = async (s: MediaPrepSettings): Promise<boolean> => {
     const conn = session.conn;
     const c = this.client();

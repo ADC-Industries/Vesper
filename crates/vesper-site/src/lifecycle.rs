@@ -285,13 +285,14 @@ impl Site {
     }
 
     /// What isn't an event: the approval window opening or closing by itself, the join mode
-    /// changed elsewhere, PIN unlocks idle for too long, restarts not back in time. Called
-    /// every [`SiteConfig::tick`].
+    /// changed elsewhere, sessions idle for too long, minted codes ended, restarts not back in
+    /// time. Called every [`SiteConfig::tick`].
     pub fn tick(&self) {
         if self.closing.load(Ordering::SeqCst) {
             return;
         }
-        self.expire_unlocks();
+        self.expire_sessions();
+        self.expire_minted();
         self.expire_pairings();
         self.follow_membership();
         self.start_again();

@@ -1,5 +1,5 @@
-// The core session (Svelte 5 runes): the connection to the server and pairing, the server's
-// info, the first load (`refreshAll`) and the `documentChanged` refetches of the core's own
+// The core session (Svelte 5 runes): the show state over the connection module's link (connecting,
+// pairing, keys and the server's info: `connection/`), the first load (`refreshAll`) and the `documentChanged` refetches of the core's own
 // documents, the editor and undo, the playlist tree and the open playlist, the open
 // presentation, looks, clear groups, global groups and inline renaming. Show state itself lives
 // in the Connection's store.
@@ -25,25 +25,10 @@ import type {
   Presentation,
   ServerInfo,
 } from "$protocol";
-import { PROTOCOL_VERSION } from "$protocol";
 import { get } from "svelte/store";
-import { DEFAULT_PORT, SERVER_NAME } from "../config";
-import {
-  ApiRequestError,
-  CommandError,
-  Connection,
-  RestClient,
-  awaitPairing,
-  isPending,
-  keyForSite,
-  normaliseBaseUrl,
-  pairingEndedText,
-  settleCredential,
-  siteOf,
-  type WaitControl,
-} from "../server";
-import { isTauri } from "../tauri";
-import { followLink, startAddress } from "../link";
+import { ApiRequestError, CommandError, Connection } from "../server";
+import { ServerLink, windowSessions, type PairingNeeded } from "../connection";
+import { followLink } from "../link";
 import { boxName } from "../server/codexBox";
 import { flattenSlides, type GridSlide } from "../model";
 import { LatestLive } from "../live";
@@ -55,10 +40,6 @@ import type { DocumentChangedMessage } from "../server";
 import { errorText } from "./errors";
 import { changes } from "./events";
 import { creds } from "./prefs";
-import { cleanComputerName, defaultComputerName } from "../computerName";
-
-/** The preference holding the name this computer pairs with. */
-const COMPUTER_NAME_PREF = "computerName";
 import { flatPlaylists, libraryState } from "./library.svelte";
 import { mediaState } from "./media.svelte";
 import { screensState } from "./screens.svelte";
@@ -74,21 +55,7 @@ import { sourcesState } from "./sources.svelte";
 
 export type View = "connect" | "main";
 
-/** The connect screen's line after the site removed this computer (socket closed with 4003). */
-export const REVOKED_TEXT = "This computer was removed from the site. Pair again.";
-
-export interface PairingNeeded {
-  baseUrl: string;
-  server: ServerInfo;
-  /** Waiting for a site admin's approval (no code, or a relayed pairing). */
-  waiting?: boolean;
-  /** Typed at a server of the site that isn't its server, the code was wrong or expired: the
-   *  pairing waits for approval, and the code may be typed again. */
-  codeWrong?: boolean;
-  /** Pairing only for the site key (an Oriel on a show box itself, for the Codex box's
-   *  uploads and collections): afterwards (or on Back) Oriel connects to this address again. */
-  returnTo?: string;
-}
+export { REVOKED_TEXT, type PairingNeeded } from "../connection";
 
 /** What the centre grid shows. */
 export interface OpenPresentation {
@@ -136,15 +103,44 @@ function findPath(nodes: PlaylistTreeNode[], id: string): string[] {
 class Session {
   view = $state<View>("connect");
   conn = $state.raw<Connection | null>(null);
-  server = $state.raw<ServerInfo | null>(null);
-  baseUrl = $state("");
 
-  // Connect screen
-  connecting = $state(false);
-  connectError = $state<string | null>(null);
-  pairing = $state.raw<PairingNeeded | null>(null);
-  /** The site removed this computer (its key was revoked): the connect screen says so. */
-  revoked = $state(false);
+  /** The link to the server (connecting, pairing, keys, who the server is): the connection
+   *  module's, with this session's show state opened and closed around it. */
+  readonly link = new ServerLink({
+    open: (baseUrl, info, token) => this.begin(baseUrl, info, token),
+    close: () => this.disconnect(),
+  });
+
+  get server(): ServerInfo | null {
+    return this.link.server;
+  }
+  set server(v: ServerInfo | null) {
+    this.link.server = v;
+  }
+  get baseUrl(): string {
+    return this.link.baseUrl;
+  }
+  set baseUrl(v: string) {
+    this.link.baseUrl = v;
+  }
+  get connecting(): boolean {
+    return this.link.connecting;
+  }
+  get connectError(): string | null {
+    return this.link.connectError;
+  }
+  set connectError(v: string | null) {
+    this.link.connectError = v;
+  }
+  get pairing(): PairingNeeded | null {
+    return this.link.pairing;
+  }
+  set pairing(v: PairingNeeded | null) {
+    this.link.pairing = v;
+  }
+  get revoked(): boolean {
+    return this.link.revoked;
+  }
 
   // Playlists
   playlistTree = $state.raw<PlaylistTreeNode[]>([]);
@@ -173,10 +169,9 @@ class Session {
   private openSeq = 0;
   private reopenSeq = 0;
 
-  /** Where to connect first: the last server, else this page's own origin (browser build),
-   *  else the server on this PC (`startAddress`). */
+  /** Where to connect first (`ServerLink.defaultAddress`). */
   defaultAddress(): string {
-    return startAddress(creds.lastServer()?.baseUrl ?? null, typeof location !== "undefined" ? location : null, isTauri());
+    return this.link.defaultAddress();
   }
 
   /** Follows a `vesper-oriel:` link (`link.ts`): its page, connecting first if need be. */
@@ -196,62 +191,9 @@ class Session {
     await this.connect(this.defaultAddress(), true);
   }
 
-  /**
-   * Connects to a server (the connect screen). `site`: the site's Codex box and this client's
-   * site key, tried there when this computer has no key saved for it (a site key works on
-   * every server of the site).
-   */
-  async connect(address: string, quiet = false, site?: { serverId: string; token: string | null }): Promise<void> {
-    this.connectError = null;
-    this.pairing = null;
-    let baseUrl: string;
-    try {
-      baseUrl = normaliseBaseUrl(address, DEFAULT_PORT);
-    } catch (e) {
-      this.connectError = errorText(e);
-      return;
-    }
-    this.connecting = true;
-    try {
-      const anon = new RestClient({ baseUrl, token: () => null, timeoutMs: 4000 });
-      const first = await anon.serverInfo();
-      if (first.protocolVersion !== PROTOCOL_VERSION) {
-        throw new Error(
-          `This server speaks protocol version ${first.protocolVersion}; this app needs version ${PROTOCOL_VERSION}. Update the app or the server.`,
-        );
-      }
-      // The key for this server's site (`siteOf`): its own, else one saved at another server of
-      // its site, else the Codex box's key the caller passed.
-      const saved = keyForSite(first.siteId, [
-        creds.token(first.id),
-        first.siteId ? creds.siteToken(first.siteId) : null,
-        site?.token && (first.id === site.serverId || (first.siteId && siteOf(site.token) === first.siteId)) ? site.token : null,
-      ]);
-      const shown = saved ? await new RestClient({ baseUrl, token: () => saved }).serverInfo() : first;
-      if (shown.auth === "unpaired") {
-        // Forget the key that was refused (maybe one saved at another server of the site).
-        if (saved) creds.forgetKey(shown.id, saved);
-        this.pairing = { baseUrl, server: shown };
-        return;
-      }
-      // A key saved at another server of the site (or the Codex box's) works here: save it for
-      // this server too, so siteKey() finds it for uploads, and Forget forgets it.
-      if (saved && shown.auth === "paired" && creds.token(shown.id) !== saved) creds.setToken(shown.id, saved, shown.siteId);
-      // Paired before site keys: swap the old credential for this client's site key, once.
-      const { info, token } = await settleCredential(baseUrl, shown, saved, creds, { browser: !isTauri() });
-      this.begin(baseUrl, info, info.auth === "local" ? null : token);
-    } catch (e) {
-      const host = baseUrl.replace(/^https?:\/\//, "");
-      const msg =
-        e instanceof ApiRequestError && (e.code === "network" || e.code === "timeout")
-          ? `Could not reach a server at ${host}. Check that the server is running and the address is right.`
-          : e instanceof ApiRequestError && e.status === 404
-            ? `${host} answered, but it is not a ${SERVER_NAME} server.`
-            : errorText(e);
-      if (!quiet || !(e instanceof ApiRequestError)) this.connectError = msg;
-    } finally {
-      this.connecting = false;
-    }
+  /** Connects to a server (the connect screen; `ServerLink.connect`). */
+  connect(address: string, quiet = false, site?: { serverId: string; token: string | null }): Promise<void> {
+    return this.link.connect(address, quiet, site);
   }
 
   /**
@@ -301,100 +243,28 @@ class Session {
     return box ? creds.token(box) : null;
   }
 
-  /** The pairing waiting for approval, if any (cancelled when the user goes back). */
-  private pairingWait: WaitControl | null = null;
-  /** Its id at the server, to take it back when the user goes back or types the code again. */
-  private pendingPairing: { rest: RestClient; id: string } | null = null;
-
-  /** Takes the waiting pairing back at the server (best effort: a failure is ignored; it
-   *  ends unanswered there anyway). */
-  private withdrawPairing() {
-    const p = this.pendingPairing;
-    this.pendingPairing = null;
-    if (p) void p.rest.withdrawPairing(p.id).catch(() => {});
-  }
-
-  /** The name this computer pairs with (the operator's, else the platform and browser). */
+  /** The name this computer pairs with. */
   computerName(): string {
-    return cleanComputerName(creds.pref(COMPUTER_NAME_PREF) ?? "") || defaultComputerName(globalThis.navigator?.userAgent ?? "", isTauri());
+    return this.link.computerName();
   }
 
   /** Remembers the name this computer pairs with (empty: the default again). */
   setComputerName(name: string): void {
-    creds.setPref(COMPUTER_NAME_PREF, cleanComputerName(name));
+    this.link.setComputerName(name);
   }
 
   /** Pairs with the code shown on the server, or (`null`) asks a site admin's approval. */
-  async pair(code: string | null): Promise<void> {
-    const p = this.pairing;
-    if (!p) return;
-    this.connectError = null;
-    this.connecting = true;
-    if (this.pairingWait) this.pairingWait.cancelled = true;
-    const ctl: WaitControl = { cancelled: false };
-    this.pairingWait = ctl;
-    try {
-      const rest = new RestClient({ baseUrl: p.baseUrl, token: () => null });
-      const first = await rest.pair(code?.trim() || null, this.computerName(), !isTauri());
-      let res = first;
-      if (isPending(first)) {
-        this.pendingPairing = { rest, id: first.pairingId };
-        this.pairing = { ...p, waiting: true, codeWrong: !!first.codeWrong };
-        this.connecting = false;
-        const got = await awaitPairing(rest, first, ctl);
-        if (!got || ctl.cancelled) return;
-        if (this.pendingPairing?.id === first.pairingId) this.pendingPairing = null;
-        res = got;
-      }
-      if (isPending(res)) return;
-      // The key is made: keep it even if the operator went back meanwhile (the next connect
-      // to this server uses it), but go on to the server only if they are still here.
-      creds.setToken(p.server.id, res.token, p.server.siteId);
-      if (ctl.cancelled) return;
-      if (p.returnTo) {
-        // Paired for the key only: back to the box Oriel came from.
-        this.pairing = null;
-        await this.connect(p.returnTo);
-        return;
-      }
-      const info = await new RestClient({ baseUrl: p.baseUrl, token: () => res.token }).serverInfo();
-      if (ctl.cancelled) return;
-      this.pairing = null;
-      this.begin(p.baseUrl, info, res.token);
-    } catch (e) {
-      if (ctl.cancelled) return;
-      // (Answered: refused, or ended unanswered: nothing to take back.)
-      if (this.pairingWait === ctl) this.pendingPairing = null;
-      if (this.pairing?.waiting) this.pairing = { ...this.pairing, waiting: false, codeWrong: false };
-      this.connectError =
-        e instanceof ApiRequestError && e.code === "unauthorized"
-          ? "That code is not right. Check the code shown on the server and try again."
-          : (pairingEndedText(e) ?? errorText(e));
-    } finally {
-      if (this.pairingWait === ctl) this.pairingWait = null;
-      this.connecting = false;
-    }
+  pair(code: string | null): Promise<void> {
+    return this.link.pair(code);
   }
 
   /** Stops waiting for approval and goes back to typing the code (after a wrong one). */
   retryCode() {
-    if (this.pairingWait) this.pairingWait.cancelled = true;
-    this.pairingWait = null;
-    this.withdrawPairing();
-    if (this.pairing) this.pairing = { ...this.pairing, waiting: false, codeWrong: false };
-    this.connectError = null;
+    this.link.retryCode();
   }
 
   cancelPairing() {
-    const back = this.pairing?.returnTo;
-    this.revoked = false;
-    if (this.pairingWait) this.pairingWait.cancelled = true;
-    this.pairingWait = null;
-    this.withdrawPairing();
-    this.pairing = null;
-    this.connectError = null;
-    // Pairing only for the key: back to the box Oriel came from.
-    if (back) void this.connect(back);
+    this.link.cancelPairing();
   }
 
   disconnect() {
@@ -412,20 +282,14 @@ class Session {
 
   /** Forget this server's token and go back to the connect screen. */
   forgetServer() {
-    // (The key this connection used is saved for this server at connect, even one saved at
-    // another server of the site: forgetting it here forgets it for the site too.)
-    if (this.server) creds.setToken(this.server.id, null);
-    creds.setLastServer(null);
-    this.disconnect();
+    this.link.forgetServer();
   }
 
+  /** Opens the connection (the link reached a server with a working key). */
   private begin(baseUrl: string, info: ServerInfo, token: string | null) {
     this.disconnect();
-    this.revoked = false;
-    this.baseUrl = baseUrl;
-    this.server = info;
-    creds.setLastServer({ id: info.id, name: info.name, baseUrl });
-    const conn = new Connection({ baseUrl, token });
+    // This window's site session at this server (an unlock or a sign-in), sent with the key.
+    const conn = new Connection({ baseUrl, token, session: () => windowSessions.get(info.id) });
     this.conn = conn;
     const editor = new Editor(conn.rest);
     this.editor = editor;
@@ -453,7 +317,7 @@ class Session {
       sourcesState.attach(),
       conn.status.subscribe((s) => {
         // The site removed this computer (its key revoked; the socket closed with 4003).
-        if (s.phase === "revoked") queueMicrotask(() => this.keyRevoked(conn));
+        if (s.phase === "revoked") queueMicrotask(() => this.conn === conn && void this.link.keyRevoked());
         // A token revoked while we were offline: the socket can never come back.
         if (s.phase === "reconnecting" && s.attempt > 0 && s.attempt % 4 === 0) void this.checkAuth();
       }),
@@ -464,28 +328,12 @@ class Session {
     void this.refreshAll(false);
   }
 
-  /** The key was revoked: forget it and go back to the connect screen to pair again. */
-  private keyRevoked(conn: Connection) {
-    if (this.conn !== conn) return;
-    const server = this.server;
-    const baseUrl = this.baseUrl;
-    if (server) creds.setToken(server.id, null);
-    this.disconnect();
-    if (server) this.pairing = { baseUrl, server: { ...server, auth: "unpaired" } };
-    this.revoked = true;
-  }
-
   private async checkAuth() {
     const conn = this.conn;
     if (!conn) return;
     try {
       const info = await conn.rest.serverInfo();
-      if (info.auth === "unpaired" && this.conn === conn) {
-        const baseUrl = this.baseUrl;
-        this.disconnect();
-        this.pairing = { baseUrl, server: info };
-        this.connectError = "This computer is no longer paired with the server. Enter the code shown on the server.";
-      }
+      if (info.auth === "unpaired" && this.conn === conn) await this.link.unpaired(info);
     } catch {
       /* still offline */
     }

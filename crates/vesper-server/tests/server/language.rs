@@ -115,10 +115,13 @@ async fn second_language_is_drawn_as_each_screen_look_says() {
     // "Plain": side by side on the audience screen, primary only on the key screen.
     ws.ok(json!({"type": "setLook", "look": plain.id.0.to_string()}))
         .await;
+    // (Clearly in their halves: the stacked frame from before the look's change has both
+    // texts centred, so "either side of the middle" can match it by a pixel or two while the
+    // new frame isn't drawn yet, as under a loaded machine.)
     let img = wait_frame(&server, 0, "side by side", |img| {
         let (gx, _, gn) = centre(img, GOLD);
         let (wx, _, wn) = centre(img, WHITE);
-        gn > 150 && wn > 150 && gx > W as f64 / 2.0 && wx < W as f64 / 2.0
+        gn > 150 && wn > 150 && gx > W as f64 * 0.6 && wx < W as f64 * 0.4
     })
     .await;
     let (_, wy, _) = centre(&img, WHITE);

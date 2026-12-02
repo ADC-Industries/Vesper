@@ -16,11 +16,20 @@ async fn call(
     if_match: Option<&str>,
     body: Option<Value>,
 ) -> Resp {
-    let bearer = auth.map(|t| format!("Bearer {t}"));
+    // `key#session`: a session's token in its header too.
+    let (key, session) = match auth.map(|a| a.split_once('#')) {
+        Some(Some((k, s))) => (Some(k), Some(s)),
+        Some(None) => (auth, None),
+        None => (None, None),
+    };
+    let bearer = key.map(|t| format!("Bearer {t}"));
     let quoted = if_match.map(|r| format!("\"{r}\""));
     let mut headers: Vec<(&str, &str)> = Vec::new();
     if let Some(b) = bearer.as_deref() {
         headers.push(("Authorization", b));
+    }
+    if let Some(s) = session {
+        headers.push(("X-Vesper-Session", s));
     }
     if let Some(m) = quoted.as_deref() {
         headers.push(("If-Match", m));
@@ -867,11 +876,8 @@ async fn pair(server: &vesper_server::RunningServer, name: &str) -> String {
     ok(&r, 200, "pair")["token"].as_str().unwrap().to_string()
 }
 
-async fn set_access(addr: SocketAddr, auth: &str, access: &str, pin: Option<&str>) {
-    let mut body = json!({"enabled": true, "joinMode": "code_or_approval", "access": access});
-    if let Some(p) = pin {
-        body["pin"] = json!(p);
-    }
+async fn set_access(addr: SocketAddr, auth: &str, access: &str) {
+    let body = json!({"enabled": true, "joinMode": "code_or_approval", "access": access});
     let r = call(
         addr,
         "PUT",
@@ -916,8 +922,8 @@ async fn collection_administration_follows_the_site_access_level() {
     let open = ok(&create(addr, b, "Open").await, 201, "open: create");
     let oid = open["collection"]["id"].as_str().unwrap().to_string();
 
-    // "pin": locked clients read, but only an unlocked one administers.
-    set_access(addr, a, "pin", Some("2468")).await;
+    // "operatorPcs": operator PCs read, but only an unlocked session administers.
+    crate::site::operator_pcs(addr, Some(a)).await;
     let r = create(addr, b, "Locked").await;
     let e = ok(&r, 403, "pin, locked: create");
     assert!(
@@ -983,32 +989,20 @@ async fn collection_administration_follows_the_site_access_level() {
         201,
         "pin, locked: content edit",
     );
+    let bu = crate::site::unlocked(addr, b).await;
     ok(
-        &call(
-            addr,
-            "POST",
-            "/api/v1/site/unlock",
-            Some(b),
-            None,
-            Some(json!({"pin": "2468"})),
-        )
-        .await,
-        200,
-        "unlock",
-    );
-    ok(
-        &create(addr, b, "Unlocked").await,
+        &create(addr, &bu, "Unlocked").await,
         201,
         "pin, unlocked: create",
     );
     ok(
-        &call(addr, "DELETE", "/api/v1/codex/trash", Some(b), None, None).await,
+        &call(addr, "DELETE", "/api/v1/codex/trash", Some(&bu), None, None).await,
         200,
         "pin, unlocked: purge the trash",
     );
 
-    // "users": a signed-in admin only; a viewer reads.
-    set_access(addr, b, "open", None).await;
+    // "users": a signed-in admin only; a PC nobody signed in on reads.
+    set_access(addr, &bu, "open").await;
     for (name, role) in [("root", "admin"), ("vic", "viewer")] {
         let r = call(
             addr,
@@ -1021,26 +1015,28 @@ async fn collection_administration_follows_the_site_access_level() {
         .await;
         ok(&r, 200, "add user");
     }
-    set_access(addr, a, "users", None).await;
-    for (token, user) in [(a, "root"), (b, "vic")] {
-        let r = call(
-            addr,
-            "POST",
-            "/api/v1/site/session",
-            Some(token),
-            None,
-            Some(json!({"user": user, "password": format!("{user}-password")})),
-        )
-        .await;
-        ok(&r, 200, "sign in");
-    }
+    set_access(addr, a, "users").await;
+    let r = call(
+        addr,
+        "POST",
+        "/api/v1/site/session",
+        Some(a),
+        None,
+        Some(json!({"user": "root", "password": "root-password"})),
+    )
+    .await;
+    let ar = format!(
+        "{a}#{}",
+        ok(&r, 200, "sign in")["session"].as_str().unwrap()
+    );
+    let a = ar.as_str();
     let e = ok(
         &create(addr, b, "Viewer").await,
         403,
         "users, viewer: create",
     );
     assert!(
-        e["error"]["message"].as_str().unwrap().contains("viewer"),
+        e["error"]["message"].as_str().unwrap().contains("sign in"),
         "{e}"
     );
     ok(
@@ -1124,7 +1120,7 @@ async fn collection_administration_follows_the_site_access_level() {
         entries
             .iter()
             .filter(|e| e["ok"] == false)
-            .any(|e| e["detail"]["name"] == "Viewer" && e["user"] == "vic"),
+            .any(|e| e["detail"]["name"] == "Viewer" && e["client"] == "Oriel – Tablet"),
         "{entries:?}"
     );
     assert!(
@@ -1152,7 +1148,7 @@ async fn collection_administration_follows_the_site_access_level() {
     ] {
         let o = outcomes(action);
         assert!(o.contains(&(true, "root".into())), "{action}: {o:?}");
-        assert!(o.contains(&(false, "vic".into())), "{action}: {o:?}");
+        assert!(o.contains(&(false, String::new())), "{action}: {o:?}");
     }
     let _ = std::fs::remove_dir_all(&fx.dir);
 }

@@ -64,6 +64,7 @@ Launcher-only machines install alone:
 | `vesper-launcher` | `/usr/bin/vesper-launcher`, `/usr/lib/systemd/system/vesper-launcher.service` | the Launcher, enabled on install, started on every install and upgrade |
 | | `/etc/vesper/launcher.json` | its configuration (itself as a product, for its self-update); a conffile; more products in `/etc/vesper/launcher.d/*.json` |
 | | `/var/lib/vesper-launcher/` | its state: kept packages, its manifest, the site's Launcher key, `roles.json` |
+| | `/usr/share/vesper-launcher/ui/` | the Launcher's window (`launcher.html` and its `assets/`: Oriel's web build's Launcher page), served by its local API ([below](#vesper-launcher)) |
 | | `/usr/bin/vesper-launcher-tray`, `/usr/share/applications/vesper-launcher-tray.desktop` | the tray icon and window (desktops), from the menu |
 | | `/etc/xdg/autostart/vesper-launcher-tray.desktop` | the tray at every log-in in a desktop session (`--autostart`: the icon only; a conffile) |
 
@@ -570,17 +571,32 @@ and started, and joined to the site with a code the site's server makes for it (
 doctor library, in the Launcher's own process; no IDN program needed) and explains them, with the Launcher's status and "Copy report" (keys and tokens redacted);
 `curl -s http://127.0.0.1:5556/launcher/v1/diagnostics` on a headless box.
 
+**The Launcher's window** is a page of Oriel's web build (`apps/control/launcher.html`,
+`src/launcher/`: its third entry, after Oriel and `/admin`), not part of the Launcher's binary: a
+plain `cargo build` or `cargo test` needs no npm. The Launcher's local API serves it at `/` (the
+window) and `/tray` (the tray's flyout, the same page) from its UI folder: `launcher.html` and
+`assets/` (`GET /assets/…`, nothing outside the folder). The packages install only that page's
+files, listed from the build's manifest by `apps/control/scripts/page-files.mjs`: the .deb in
+`/usr/share/vesper-launcher/ui/`, the Windows installer in `ui\` next to `vesper-launcher.exe`
+(replaced as a whole on upgrade). Without them (a broken install, a development build) `/` is a
+short page saying the window isn't installed and to reinstall the Launcher. For development:
+`npm run build` in `apps/control`, then `vesper-launcher --ui-dir apps/control/dist` (or
+`VESPER_LAUNCHER_UI_DIR`, or `"uiDir"` in the configuration). The page runs only its own
+scripts (CSP `script-src 'self'`) and is never framed.
+
 **Tray app** (`apps/launcher-tray`, Tauri, excluded from the workspace like Oriel's shell): a
 tray icon in the Launcher's status colour, "Open", "Diagnostics" and "Quit", and a window showing
 the Launcher's own page (`http://127.0.0.1:5556/`). Linux: `/usr/bin/vesper-launcher-tray` in the
 `vesper-launcher` package (its libraries, WebKitGTK 4.1 and `libayatana-appindicator3-1`, recommended),
 started at every log-in by `/etc/xdg/autostart`. Build it with
-`cargo build --release` in `apps/launcher-tray/src-tauri` (build-deb.sh does). Screenshots: `node
-apps/launcher-tray/shots.mjs <folder>` after `cargo build -p vesper-launcher`.
+`cargo build --release` in `apps/launcher-tray/src-tauri` (build-deb.sh does). Screenshots of the
+window and the flyout: `node apps/launcher-tray/shots.mjs <folder>` after `npm run build` in
+`apps/control` (it serves the built page with a stand-in for the Launcher's API).
 
 **Windows** (`packaging/windows/build-launcher.sh`, cross-built like the server):
-`vesper-launcher-<version>-setup.exe` (NSIS, administrator) installs `vesper-launcher.exe`, the
-tray `vesper-launcher-tray.exe` (with `WebView2Loader.dll`) and `launcher-task.ps1` into
+`vesper-launcher-<version>-setup.exe` (NSIS, administrator) installs `vesper-launcher.exe`, its
+window (`ui\`), the tray `vesper-launcher-tray.exe` (with `WebView2Loader.dll`) and
+`launcher-task.ps1` into
 `C:\Program Files\Vesper Launcher` (no IDN programs since 0.2.0); registers the
 scheduled task **"Vesper Launcher"** (SYSTEM, at startup, started again every minute, `--config
 %ProgramData%\Vesper Launcher\launcher.json`); writes that configuration if missing (the Launcher

@@ -276,8 +276,8 @@ without fonts draws the pill and dot without the words.
 
 **Identity and joining.** The box's embedded Node is the machine's IDN site device (hosted with
 `Config::hosted` in the program's state folder), joined with a join code the site's server
-makes for this machine (`POST /updates/launchers/{machine}/join-code`, named `idn-join`
-before 0.2.0 and kept under that path for one release, which the Launcher asks for, handed to the
+makes for this machine (`POST /updates/launchers/{machine}/join-code`, which the Launcher asks
+for; the old `idn-join` path is gone), handed to the
 program locally: `vesper-mosaic-display join CODE [--site HOST]`, which joins the hosted
 Node by the API `idn_node::host` documents since Beta26). It then appears in the site's devices (Site ▸ Devices, its
 health and removal as for any device), gets the site's encryption for receiving, and its **site

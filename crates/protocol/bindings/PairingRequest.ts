@@ -40,6 +40,10 @@ askedAt: string,
  */
 launcher?: string, 
 /**
+ * A Vesper Launcher asking for the PC's Oriel key too (`PairRequest.oriel`).
+ */
+oriel?: boolean, 
+/**
  * A Vesper Launcher's request: the check code made for it (6 digits, `PairPending.checkCode`),
  * which that machine shows while it waits. Approve only when the two match.
  */

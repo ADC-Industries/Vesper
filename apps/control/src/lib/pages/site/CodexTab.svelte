@@ -3,37 +3,42 @@
   // view), storage, and "Protect the Codex": a manual export, nightly exports and importing an
   // export. The canvas's per-library "Back up now" and "Last backup" are this one export
   // (plan question 11). On a show box these go to the Codex box over the side connection.
+  // Reusable (Oriel's Site page, the web admin panel): the Library's parts come as props.
+  import type { Snippet } from "svelte";
   import { Button, StatusDot } from "../../ui";
-  import { session } from "../../state/session.svelte";
-  import { shell } from "../../state/shell.svelte";
-  import { siteState, sitePage } from "../../state/site.svelte";
-  import { libraryPage } from "../../state/library.svelte";
+  import { useSite } from "../../site/host";
   import { formatBytes } from "../library/logic";
   import { boxName } from "../../server/codexBox";
   import { formatWhen } from "./logic";
   import ExportCard from "./ExportCard.svelte";
   import NightlyCard from "./NightlyCard.svelte";
   import ImportCard from "./ImportCard.svelte";
-  import CodexBoxes from "./CodexBoxes.svelte";
 
-  let codex = $derived(siteState.codex);
+  const { page: sitePage } = useSite();
+
+  let codex = $derived(sitePage.codex);
   let host = $derived(codex?.role === "host");
   let st = $derived(sitePage.storage);
-  let canExport = $derived(siteState.has("codexExport"));
+  let canExport = $derived(sitePage.has("codexExport"));
   let elsewhere = $derived(sitePage.elsewhere("export") && !sitePage.managedOn);
-  let boxLabel = $derived(host ? (session.server?.name ?? "this server") : boxName(sitePage.managedOn ?? null, codex?.sync?.name));
+  let boxLabel = $derived(host ? (sitePage.serverName ?? "this server") : boxName(sitePage.managedOn ?? null, codex?.sync?.name));
 
-  function manage() {
-    libraryPage.go({ kind: "collections" });
-    shell.go("library");
-  }
+  let {
+    onmanage,
+    boxes,
+  }: {
+    /** "Manage collections…" (Oriel: the Library's all-collections view); absent: not offered. */
+    onmanage?: () => void;
+    /** The boxes the Codex's collections are on (Oriel's, from its library state). */
+    boxes?: Snippet;
+  } = $props();
 </script>
 
 <div class="st-head">
   <h1>Codex</h1>
   <span class="sub">{codex ? `${codex.collections} collection${codex.collections === 1 ? "" : "s"} · ${codex.documents} documents` : ""}</span>
   <span class="st-grow"></span>
-  <Button size="sm" onclick={manage}>Manage collections…</Button>
+  {#if onmanage}<Button size="sm" onclick={onmanage}>Manage collections…</Button>{/if}
 </div>
 
 <div class="box" data-testid="codex-box">
@@ -53,7 +58,7 @@
 </div>
 {#if codex?.sync?.problem}<p class="st-problem">{codex.sync.problem}</p>{/if}
 <p class="st-note">This site has one Codex, and every collection lives on it. Other buildings reach it over the site VPN.</p>
-{#if host}<CodexBoxes />{/if}
+{#if host && boxes}{@render boxes()}{/if}
 
 <h2 class="st-section">Protect the Codex</h2>
 {#if !canExport}

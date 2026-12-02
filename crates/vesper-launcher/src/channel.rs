@@ -5,7 +5,7 @@
 use crate::config::ChannelConfig;
 use crate::launcher::{Launcher, LauncherError};
 use crate::package::same_version;
-use protocol::{LauncherAction, LauncherActions, LauncherReport, UpdateOutcome, UpdatePackage};
+use protocol::{LauncherAction, LauncherReport, UpdateOutcome, UpdatePackage};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,126 +13,63 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// A download may take a while on a slow LAN (per read, not in total).
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// A client of the site's channel.
+/// A client of the site's channel (`vesper-client`'s REST client with this machine's
+/// Launcher key).
 #[derive(Clone)]
 pub struct Channel {
     /// The site's server.
     pub url: String,
-    token: Option<String>,
+    client: vesper_client::Client,
 }
 
 impl Channel {
     /// For a configured channel.
     pub fn new(c: &ChannelConfig) -> Self {
+        let mut client = vesper_client::Client::new(&c.url).with_timeout(TIMEOUT);
+        if let Some(t) = &c.token {
+            client = client.with_key(t);
+        }
         Channel {
-            url: c.url.trim_end_matches('/').to_string(),
-            token: c.token.clone(),
+            url: client.base_url().to_string(),
+            client,
         }
     }
 
-    fn auth(&self) -> Option<String> {
-        self.token.as_ref().map(|t| format!("Bearer {t}"))
-    }
-
-    fn call(&self, method: &str, path: &str, body: Option<&[u8]>) -> anyhow::Result<Vec<u8>> {
-        let (status, body) = self.call_status(method, path, body)?;
-        anyhow::ensure!(
-            (200..300).contains(&status),
-            "the site's server answered {status} to {method} {path}: {}",
-            String::from_utf8_lossy(&body).trim()
-        );
-        Ok(body)
-    }
-
-    /// [`Channel::call`]'s answer as it came: its status and body.
-    fn call_status(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&[u8]>,
-    ) -> anyhow::Result<(u16, Vec<u8>)> {
-        let auth = self.auth();
-        let mut headers = vec![("Content-Type", "application/json")];
-        if let Some(a) = &auth {
-            headers.push(("Authorization", a));
-        }
-        let r = crate::http::request(
-            method,
-            &format!("{}/api/v1{path}", self.url),
-            &headers,
-            body,
-            TIMEOUT,
-        )?;
-        Ok((r.status, r.body))
+    /// Its REST client.
+    pub fn client(&self) -> &vesper_client::Client {
+        &self.client
     }
 
     /// Reports; the actions queued for this machine.
     pub fn report(&self, r: &LauncherReport) -> anyhow::Result<Vec<LauncherAction>> {
-        let body = serde_json::to_vec(r)?;
-        let b = self.call(
-            "PUT",
-            &format!("/updates/launchers/{}", r.machine_id),
-            Some(&body),
-        )?;
-        Ok(serde_json::from_slice::<LauncherActions>(&b)?.actions)
+        Ok(self.client.report(r)?)
     }
 
     /// A join code for this machine's display box (its IDN Node), made by the site's server
-    /// (`POST /updates/launchers/{machine}/join-code`, with this machine's Launcher key; a
-    /// server of an earlier release, which doesn't know that path, is asked at its name from
-    /// before, `…/idn-join`).
-    ///
-    /// An earlier server refuses the new path before routing it: it lets a Launcher key reach
-    /// only the routes it knows, so the answer is 401 (not paired), not 404 or 405 (R9 X1-2).
-    /// So 401, 404 and 405 here are each asked once more at the old name, never in a loop; a
-    /// key the server really refuses fails there too, with both answers in the error.
+    /// (`POST /updates/launchers/{machine}/join-code`, with this machine's Launcher key).
     pub fn join_code(&self, machine: &str) -> anyhow::Result<protocol::LauncherJoinCode> {
-        let path = format!("/updates/launchers/{machine}/join-code");
-        let b = match self.call_status("POST", &path, Some(b"{}"))? {
-            (s, b) if (200..300).contains(&s) => b,
-            (first @ (401 | 404 | 405), first_body) => {
-                let old = format!("/updates/launchers/{machine}/idn-join");
-                match self.call_status("POST", &old, Some(b"{}"))? {
-                    (s, b) if (200..300).contains(&s) => b,
-                    (s, b) => anyhow::bail!(
-                        "the site's server answered {first} to POST {path} ({}) and {s} to POST {old} ({}){}",
-                        String::from_utf8_lossy(&first_body).trim(),
-                        String::from_utf8_lossy(&b).trim(),
-                        if first == 401 && s == 401 {
-                            ": it doesn't accept this machine's Launcher key (join the site again from the Launcher)"
-                        } else {
-                            ""
-                        }
-                    ),
-                }
-            }
-            (s, b) => anyhow::bail!(
-                "the site's server answered {s} to POST {path}: {}",
-                String::from_utf8_lossy(&b).trim()
+        self.client.join_code(machine).map_err(|e| match e.status() {
+            Some(401) => anyhow::anyhow!(
+                "{e} (POST /updates/launchers/{machine}/join-code): it doesn't accept this machine's Launcher key (join the site again from the Launcher)"
             ),
-        };
-        Ok(serde_json::from_slice(&b)?)
+            _ => anyhow::anyhow!("{e} (POST /updates/launchers/{machine}/join-code)"),
+        })
     }
 
     /// The id of the site the server runs (`GET /api/v1/server`'s `siteId`); `None` when it
-    /// runs none, is of an earlier release or doesn't answer.
+    /// runs none or doesn't answer.
     pub fn site_id(&self) -> Option<String> {
-        let b = self.call("GET", "/server", None).ok()?;
-        let v: serde_json::Value = serde_json::from_slice(&b).ok()?;
-        v.get("siteId")?
-            .as_str()
-            .map(str::trim)
+        self.client
+            .server()
+            .ok()?
+            .site_id
+            .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
     }
 
     /// The channel's packages.
     pub fn packages(&self) -> anyhow::Result<Vec<UpdatePackage>> {
-        Ok(serde_json::from_slice(&self.call(
-            "GET",
-            "/updates/packages",
-            None,
-        )?)?)
+        Ok(self.client.packages()?)
     }
 
     /// Downloads a package and its signature into the Launcher's store (verified there). The
@@ -140,30 +77,23 @@ impl Channel {
     /// dropped, cancelled), and the next try carries on from there; its progress is reported
     /// ([`Launcher::download_progress`]).
     pub fn fetch(&self, l: &Launcher, p: &UpdatePackage) -> Result<(), LauncherError> {
-        let io = |e: anyhow::Error| LauncherError::Io(format!("download failed: {e}"));
         let sig = self
-            .call(
-                "GET",
-                &format!("/updates/packages/{}/signature", p.id),
-                None,
-            )
-            .map_err(io)?;
-        let sig = String::from_utf8(sig).map_err(|e| LauncherError::Io(e.to_string()))?;
+            .client
+            .package_signature(&p.id)
+            .map_err(|e| LauncherError::Io(format!("download failed: {e}")))?;
         let part = partial_path(l, &format!("site-{}-{}", p.product, p.version));
         if let Some(d) = part.parent() {
             std::fs::create_dir_all(d).map_err(|e| LauncherError::Io(e.to_string()))?;
         }
-        let auth = self.auth();
-        let headers: Vec<(&str, &str)> =
-            auth.iter().map(|a| ("Authorization", a.as_str())).collect();
-        crate::http::download_resume(
-            &format!("{}/api/v1/updates/packages/{}/file", self.url, p.id),
-            &headers,
-            &part,
-            DOWNLOAD_TIMEOUT,
-            &mut |n, t| l.download_progress(&p.product, n, t.or(Some(p.size))),
-        )
-        .map_err(io)?;
+        self.client
+            .clone()
+            .with_timeout(DOWNLOAD_TIMEOUT)
+            .download_resume(
+                &format!("/updates/packages/{}/file", p.id),
+                &part,
+                &mut |n, t| l.download_progress(&p.product, n, t.or(Some(p.size))),
+            )
+            .map_err(|e| LauncherError::Io(format!("download failed: {e}")))?;
         let r = l.add_package(&part, &p.file_name, &sig).map(|_| ());
         // Stored (or refused: the next try starts over).
         let _ = std::fs::remove_file(&part);
@@ -422,10 +352,19 @@ async fn keep_package(l: &Arc<Launcher>, product: &str, version: &str) {
 
 /// One report to the channel `c`, then its package list, each on its own: a report the
 /// server refuses (one of an earlier release that doesn't know a value in it) is noted as the
-/// report's problem, and the channel's newer versions are still offered. The actions queued
-/// for this machine, or why the report failed.
+/// report's problem, and the channel's newer versions are still offered. A Launcher key the
+/// server refuses (`401`: the PC was removed) forgets the Oriel key held
+/// ([`Launcher::launcher_key_refused`]). The actions queued for this machine, or why the report
+/// failed.
 pub fn report_once(c: &Channel, l: &Launcher) -> anyhow::Result<Vec<LauncherAction>> {
     let r = c.report(&l.report());
+    // The key refused: the PC was removed from the site (or the site reset).
+    if let Err(e) = &r
+        && e.downcast_ref::<vesper_client::ClientError>()
+            .is_some_and(|e| e.is_unauthorized())
+    {
+        l.launcher_key_refused();
+    }
     let newer = c.packages().ok().map(|p| l.newer(&p));
     let found = newer.is_some();
     l.reported(r.as_ref().err().map(|e| e.to_string()), newer);

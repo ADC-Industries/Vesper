@@ -1,7 +1,8 @@
 // Screenshots of the Vesper Launcher's screens for design reviews: the setup (every step and
-// state), the window, and the tray icon's flyout. The pages are the service's own
-// (crates/vesper-launcher/ui/), served with a stand-in for the Launcher's local API (synthetic
-// data only), so no service, build or network is needed.
+// state), the window, and the tray icon's flyout. The page is Oriel's web build's Launcher
+// entry (apps/control/dist/launcher.html: `npm run build` there first), served as the Launcher
+// serves it, with a stand-in for the Launcher's local API (synthetic data only), so no service
+// or network is needed.
 //
 //   node apps/launcher-tray/shots.mjs [<output folder>]
 //
@@ -15,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "../control/node_modules/playwright-core/index.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const UI = join(ROOT, "crates/vesper-launcher/ui");
+const UI = join(ROOT, "apps/control/dist");
 const OUT = resolve(process.argv[2] ?? join(tmpdir(), "launcher-shots"));
 const CHROMIUM =
   process.env.ORIEL_CHROMIUM ??
@@ -130,9 +131,12 @@ async function api(route) {
   const u = new URL(req.url());
   const path = u.pathname;
   const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
-  if (path === "/") return route.fulfill({ contentType: "text/html", body: readFileSync(join(UI, "index.html")) });
-  if (path === "/tray") return route.fulfill({ contentType: "text/html", body: readFileSync(join(UI, "tray.html")) });
-  if (path === "/logic.js") return route.fulfill({ contentType: "text/javascript", body: readFileSync(join(UI, "logic.js")) });
+  // As the Launcher serves its window: launcher.html at / and /tray, the build's assets/.
+  if (path === "/" || path === "/tray") return route.fulfill({ contentType: "text/html", body: readFileSync(join(UI, "launcher.html")) });
+  if (path.startsWith("/assets/")) {
+    const types = { js: "text/javascript", css: "text/css", woff2: "font/woff2", svg: "image/svg+xml" };
+    return route.fulfill({ contentType: types[path.split(".").pop()] ?? "application/octet-stream", body: readFileSync(join(UI, path)) });
+  }
   if (path.startsWith("/tray/do/")) return route.fulfill({ status: 204 });
   if (S.dead) return route.abort();
   const p = path.replace("/launcher/v1", "");
@@ -166,6 +170,7 @@ async function api(route) {
     S.lastCheck = { at: "2026-11-29T10:42:00Z", source: "site", found: S.available, n: 1 };
     return json(S.lastCheck);
   }
+  if (p === "/admin-password/reset" && m === "POST") { S.reset = req.postDataJSON().password; return route.fulfill({ status: 204 }); }
   if (p === "/pairing-code") return json({ code: "482913", expiresInSeconds: 597 });
   if (p === "/site-join-code" && m === "POST") {
     if (S.siteCodeRefused) return json({ error: { code: "conflict", message: "the server on this PC gave no site join code (401): this request needs a key" } }, 409);
@@ -253,15 +258,16 @@ try {
   await page.waitForSelector(".big-ok");
   await sleep(500);
   await shot("19-done-new-site-next-pc");
-  // The next PC is another server: a site join code, asked for (collapsed until then).
-  await click('[data-act="next-server"]');
-  await page.waitForSelector("#next-server .midcode");
-  await shot("19b-done-next-pc-server-code");
+  // The next PC is another server: a site join code, asked for (collapsed until then); the
+  // server here refusing it first, then a code ("Try again").
   S.siteCodeRefused = true;
-  await page.evaluate("loadNextServer()"); // as when its code ran out and "New code" is pressed
+  await click('[data-act="next-server"]');
   await page.waitForSelector('#next-server [data-act="next-server-new"]');
   await shot("19c-done-next-pc-server-refused");
   S.siteCodeRefused = false;
+  await click('[data-act="next-server-new"]');
+  await page.waitForSelector("#next-server .midcode");
+  await shot("19b-done-next-pc-server-code");
 
   // ---- An operator station: install, then join ----
   await open();
@@ -416,6 +422,29 @@ try {
   await sleep(200);
   await shot("26d-window-this-pc-idn-sites");
   S.idnSites = null;
+  // The admin password's reset (this PC runs the server): asked twice; refused, then reset.
+  await page.locator('[data-testid="admin-password"]').scrollIntoViewIfNeeded();
+  await page.fill("#resetPw", "correct horse battery");
+  await page.fill("#resetPw2", "correct horse");
+  await click('[data-act="reset-admin-password"]');
+  await sleep(200);
+  await shot("26e-window-this-pc-reset-mismatch");
+  await page.fill("#resetPw2", "correct horse battery");
+  await click('[data-act="reset-admin-password"]');
+  await page.waitForSelector('[data-testid="admin-password"] .c-ok');
+  if (S.reset !== "correct horse battery") console.error("unexpected reset:", S.reset);
+  await shot("26f-window-this-pc-reset-done");
+  // Large screens.
+  for (const [w, h] of [[1366, 768], [1920, 1080]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await click('[data-act="tab"][data-v="products"]');
+    await sleep(400);
+    await shot(`50-window-products-${w}`);
+    await click('[data-act="tab"][data-v="pc"]');
+    await sleep(400);
+    await shot(`51-window-this-pc-${w}`);
+  }
+  await page.setViewportSize({ width: 800, height: 600 });
   await click('[data-act="leave-ask"]');
   await shot("27-window-leave-dialog");
   await page.keyboard.press("Escape");

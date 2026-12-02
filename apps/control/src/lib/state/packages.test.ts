@@ -25,6 +25,7 @@ let uploads: { resolve: (r: Response) => void }[];
 let request: (method: string, path: string) => Promise<unknown>;
 const rest = {
   url: (p: string) => `http://box${p}`,
+  sessionHeader: () => ({}),
   get: vi.fn(async (p: string) => (p === "/codex/collections" ? [] : null)),
   request: vi.fn((method: string, path: string) => {
     sent.push(`${method} ${path}`);
@@ -90,7 +91,7 @@ describe("package dialog", () => {
     expect(packages.preview).toBeNull();
   });
 
-  it("asks for the PIN on a 403 and runs it again (R8 H08-2)", async () => {
+  it("asks to unlock admin on a 403 and runs it again (R8 H08-2)", async () => {
     const unlock = vi.spyOn(sitePage, "unlockFor").mockResolvedValue(true);
     let n = 0;
     request = async (_m, path) => {
@@ -104,8 +105,8 @@ describe("package dialog", () => {
     expect(packages.problem).toBeNull();
   });
 
-  it("asks for the PIN before sending a file on a locked site, and sends nothing when cancelled", async () => {
-    sitePage.status = { you: { role: null, access: "pin" } } as never;
+  it("asks to unlock admin before sending a file on a locked site, and sends nothing when cancelled", async () => {
+    sitePage.status = { you: { role: null, access: "operatorPcs" } } as never;
     const unlock = vi.spyOn(sitePage, "unlockFor").mockResolvedValue(false);
     packages.openImport();
     await packages.choose(file("a.vespercollection"));

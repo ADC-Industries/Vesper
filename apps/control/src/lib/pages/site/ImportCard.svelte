@@ -5,12 +5,13 @@
   // identity was staged.
   import type { ImportPreview, ImportResult, ImportUpload } from "$protocol";
   import { Button, Chip } from "../../ui";
-  import { sitePage } from "../../state/site.svelte";
-  import { session } from "../../state/session.svelte";
+  import { useSite } from "../../site/host";
   import { ApiRequestError } from "../../server/rest";
   import { errorText } from "../../state/errors";
   import { formatBytes } from "../library/logic";
   import { CHOICE_LABEL, COMPARISON, defaultChoices, formatWhen, importNote, importOptions, importRequest, type ImportChoice } from "./logic";
+
+  const { page: sitePage } = useSite();
 
   let { siteOption }: { siteOption: boolean } = $props();
 
@@ -64,7 +65,7 @@
     upload = null;
     preview = null;
     pass = "";
-    session.conn?.pushNotice("info", `Imported: ${r.added.length} added, ${r.replaced.length} replaced.`, "site:import");
+    sitePage.notice("info", `Imported: ${r.added.length} added, ${r.replaced.length} replaced.`, "site:import");
     void sitePage.loadBackups();
   }
   async function reset() {

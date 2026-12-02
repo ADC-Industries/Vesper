@@ -7,6 +7,7 @@
 //! ```
 
 use crate::common::*;
+use crate::site::ok;
 use base64::Engine;
 use serde_json::{Value, json};
 use vesper_launcher::channel::Channel;
@@ -364,16 +365,9 @@ async fn only_an_admin_or_the_server_machine_reports_as_a_launcher() {
     let r = http(addr, "PUT", &path, &auth, Some(body(1))).await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
 
-    // Access `pin`: a locked client is no admin. Its report would take the queued rollback.
-    let r = http(
-        addr,
-        "PUT",
-        "/api/v1/site/settings",
-        &[],
-        Some(json!({"enabled": true, "joinMode": "code_or_approval", "access": "pin", "pin": "2468"})),
-    )
-    .await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    // Access `operatorPcs`: a locked operator PC is no admin. Its report would take the queued
+    // rollback.
+    crate::site::operator_pcs(addr, None).await;
     let r = http(
         addr,
         "POST",
@@ -463,15 +457,7 @@ async fn the_launcher_on_the_sites_server_gets_a_site_join_code_for_the_next_ser
     let fx = fixture("updates-launcher-site-code");
     let server = start_with_site(&fx, true, vesper_server::site::SiteConfig::loopback()).await;
     let addr = server.addr;
-    let r = http(
-        addr,
-        "PUT",
-        "/api/v1/site/settings",
-        &[],
-        Some(json!({"enabled": true, "joinMode": "code_or_approval", "access": "pin", "pin": "2468"})),
-    )
-    .await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    crate::site::operator_pcs(addr, None).await;
     let l = launcher_at(
         &fx,
         "launcher-here",
@@ -550,21 +536,16 @@ async fn a_launcher_joins_the_site_and_reports_only_as_its_own_machine() {
     let server = start_with_site(&fx, true, vesper_server::site::SiteConfig::loopback()).await;
     let addr = server.addr;
     let url = format!("http://{addr}");
-    // Access `pin`: no paired client is an admin.
-    let r = http(
-        addr,
-        "PUT",
-        "/api/v1/site/settings",
-        &[],
-        Some(json!({"enabled": true, "joinMode": "code_or_approval", "access": "pin", "pin": "2468"})),
-    )
-    .await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    // Access `operatorPcs`: no paired PC is an admin.
+    crate::site::operator_pcs(addr, None).await;
 
     // Chapel Box joins with the server's code: its key at once.
     let a = launcher(&fx, "launcher-a", "Chapel Box");
     assert!(a.setup_view().first_run);
-    let s = a.join(&url, Some(server.pairing_code())).await.unwrap();
+    let s = a
+        .join(&url, Some(server.pairing_code()), None)
+        .await
+        .unwrap();
     assert_eq!(serde_json::to_value(&s).unwrap()["state"], json!("joined"));
     let key_a = a.site().unwrap();
     assert_eq!(key_a.server, url);
@@ -581,7 +562,7 @@ async fn a_launcher_joins_the_site_and_reports_only_as_its_own_machine() {
 
     // Lobby Box asks without a code: it waits for an admin's approval, listed as a Launcher.
     let b = launcher(&fx, "launcher-b", "Lobby Box");
-    let s = b.join(&url, None).await.unwrap();
+    let s = b.join(&url, None, None).await.unwrap();
     let s = serde_json::to_value(&s).unwrap();
     assert_eq!(s["state"], json!("waiting"));
     let pairings = get_json(addr, "/api/v1/site/pairings").await;
@@ -763,7 +744,9 @@ async fn a_launcher_joins_the_site_and_reports_only_as_its_own_machine() {
     // Lobby Box joins again (the wizard run again): a new key, the one before revoked.
     b.leave().unwrap();
     assert!(b.site().is_none());
-    b.join(&url, Some(server.pairing_code())).await.unwrap();
+    b.join(&url, Some(server.pairing_code()), None)
+        .await
+        .unwrap();
     let key_b2 = b.site().unwrap();
     assert_ne!(key_b2.key_id, key_b.key_id);
     assert!(report_joined(&b).await.unwrap().is_empty());
@@ -783,28 +766,62 @@ async fn a_launcher_joins_the_site_and_reports_only_as_its_own_machine() {
     server.shutdown().await.unwrap();
 }
 
+/// K2: a Launcher's pairing brings the PC's Oriel key, which the Launcher holds for Oriel with
+/// the site's server and site, and has re-issued with its own Launcher key: the PC's row then
+/// holds the new key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launcher_holds_its_pcs_oriel_key_and_has_it_reissued() {
+    let fx = fixture("updates-launcher-oriel-key");
+    let server = start_with_site(&fx, true, vesper_server::site::SiteConfig::loopback()).await;
+    let addr = server.addr;
+    let url = format!("http://{addr}");
+    let a = launcher(&fx, "launcher-a", "Booth PC");
+    a.join(&url, Some(server.pairing_code()), None)
+        .await
+        .unwrap();
+    let h = a.oriel_handoff().expect("the PC's Oriel key");
+    let info = get_json(addr, "/api/v1/server").await;
+    assert_eq!(h.server_id, info["id"].as_str().unwrap());
+    assert_eq!(Some(h.site_id.as_str()), info["siteId"].as_str());
+    assert_eq!(h.base_url, url);
+    assert_eq!(h.pc_id, a.machine_id());
+    assert!(h.key.token.starts_with("idn1."), "{h:?}");
+    let row = |pcs: &Value| {
+        pcs.as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == a.machine_id())
+            .cloned()
+            .unwrap_or_else(|| panic!("the PC's row: {pcs}"))
+    };
+    let pc = row(&get_json(addr, "/api/v1/site/pcs").await);
+    assert_eq!(pc["oriel"]["keyId"], h.key.key_id.as_str(), "{pc}");
+    assert_eq!(pc["orielState"], "notInstalled", "{pc}");
+    let again = a.reissue_oriel_key().await.unwrap();
+    assert_ne!(again.key.key_id, h.key.key_id);
+    let pc = row(&get_json(addr, "/api/v1/site/pcs").await);
+    assert_eq!(pc["oriel"]["keyId"], again.key.key_id.as_str(), "{pc}");
+    assert_eq!(a.oriel_handoff().unwrap(), again);
+}
+
 /// Round 3: a display box's Launcher gets a join code from the site's server with its own
 /// Launcher key (for `vesper-mosaic-display join CODE`), so nobody types a second code. Only for its own
 /// machine; nobody else's key gets one here. Asking again takes the machine's waiting code back.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_launcher_gets_a_join_code_for_its_own_machine_only() {
-    let fx = fixture("updates-launcher-idn-join");
+    let fx = fixture("updates-launcher-join-code");
     let server = start_with_site(&fx, true, vesper_server::site::SiteConfig::loopback()).await;
     let addr = server.addr;
     let url = format!("http://{addr}");
-    let r = http(
-        addr,
-        "PUT",
-        "/api/v1/site/settings",
-        &[],
-        Some(json!({"enabled": true, "joinMode": "code_or_approval", "access": "pin", "pin": "2468"})),
-    )
-    .await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    crate::site::operator_pcs(addr, None).await;
     let a = launcher(&fx, "launcher-a", "Lobby Box");
-    a.join(&url, Some(server.pairing_code())).await.unwrap();
+    a.join(&url, Some(server.pairing_code()), None)
+        .await
+        .unwrap();
     let b = launcher(&fx, "launcher-b", "Chapel Box");
-    b.join(&url, Some(server.pairing_code())).await.unwrap();
+    b.join(&url, Some(server.pairing_code()), None)
+        .await
+        .unwrap();
     let waiting = |v: &Value| v.as_array().unwrap().len();
     let before = waiting(&get_json(addr, "/api/v1/site/join-codes").await);
 
@@ -836,7 +853,7 @@ async fn a_launcher_gets_a_join_code_for_its_own_machine_only() {
     // Chapel Box's key can't ask for Lobby Box; no key (the server machine) or a client's key
     // gets none either.
     let bearer_b = format!("Bearer {}", b.site().unwrap().token);
-    for name in ["join-code", "idn-join"] {
+    for name in ["join-code", "oriel-key"] {
         let path = format!("/api/v1/updates/launchers/{}/{name}", a.machine_id());
         let r = http(
             addr,
@@ -850,8 +867,7 @@ async fn a_launcher_gets_a_join_code_for_its_own_machine_only() {
         let r = http(addr, "POST", &path, &[], Some(json!({}))).await;
         assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
     }
-    // The path's name before 0.2.0 still answers a Launcher of an earlier release (one
-    // release), replacing the waiting code too.
+    // The path's name before 0.2.0 is gone.
     let bearer_a = format!("Bearer {}", a.site().unwrap().token);
     let r = http(
         addr,
@@ -861,12 +877,68 @@ async fn a_launcher_gets_a_join_code_for_its_own_machine_only() {
         Some(json!({})),
     )
     .await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
-    let old: Value = serde_json::from_slice(&r.body).unwrap();
-    assert_eq!(old["code"].as_str().unwrap().len(), 6, "{old}");
+    assert_eq!(r.status, 401, "{}", String::from_utf8_lossy(&r.body));
+
+    // The PC's Oriel key, re-issued with the Launcher key: the one before stops.
+    let path = format!("/api/v1/updates/launchers/{}/oriel-key", a.machine_id());
+    let reissue = || async {
+        http(
+            addr,
+            "POST",
+            &path,
+            &[("Authorization", bearer_a.as_str())],
+            Some(json!({})),
+        )
+        .await
+    };
+    let first = ok(&reissue().await, 201, "an Oriel key");
+    let first_key = first["token"].as_str().unwrap().to_string();
+    let with = |k: &str| format!("Bearer {k}");
+    let state = |k: String| async move {
+        http(
+            addr,
+            "GET",
+            "/api/v1/state",
+            &[("Authorization", with(&k).as_str())],
+            None,
+        )
+        .await
+        .status
+    };
+    assert_eq!(state(first_key.clone()).await, 200, "Oriel's key works");
+    let second = ok(&reissue().await, 201, "re-issued");
+    assert_ne!(second["keyId"], first["keyId"]);
+    // (This server trusts its machine: a revoked key would read as the machine here.)
+    let keys = get_json(addr, "/api/v1/site/api-keys").await;
+    let revoked = |id: &Value| {
+        keys.as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["id"] == *id)
+            .map(|k| k["revoked"].clone())
+    };
     assert_eq!(
-        waiting(&get_json(addr, "/api/v1/site/join-codes").await),
-        before + 1
+        revoked(&first["keyId"]),
+        Some(json!(true)),
+        "the one before is revoked"
+    );
+    assert_eq!(revoked(&second["keyId"]), Some(json!(false)));
+    assert_eq!(
+        state(second["token"].as_str().unwrap().to_string()).await,
+        200
+    );
+    let pcs = get_json(addr, "/api/v1/site/pcs").await;
+    let row = pcs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == a.machine_id())
+        .unwrap()
+        .clone();
+    assert_eq!(row["oriel"]["keyId"], second["keyId"], "{row}");
+    assert_eq!(
+        row["launcher"]["keyId"].as_str(),
+        Some(a.site().unwrap().key_id.as_str())
     );
     server.shutdown().await.unwrap();
 }

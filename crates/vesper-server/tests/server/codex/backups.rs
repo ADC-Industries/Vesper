@@ -59,12 +59,8 @@ async fn call(
     auth: Option<&str>,
     body: Option<Value>,
 ) -> Resp {
-    let bearer = auth.map(|t| format!("Bearer {t}"));
-    let headers: Vec<(&str, &str)> = bearer
-        .as_deref()
-        .map(|b| vec![("Authorization", b)])
-        .unwrap_or_default();
-    http(addr, method, path, &headers, body).await
+    // `key#session` too.
+    crate::site::call(addr, method, path, auth, body).await
 }
 
 fn ok(r: &Resp, status: u16, what: &str) -> Value {
@@ -649,18 +645,10 @@ async fn oriel_preferences_and_access() {
     .await;
     assert_eq!(r.status, 409);
 
-    // Access `pin`: a locked client reads the lists (and another computer's Oriel
-    // preferences), not a box's contents, and can't restore or take snapshots; unlocked it
-    // can.
-    let r = call(
-        addr,
-        "PUT",
-        "/api/v1/site/settings",
-        None,
-        Some(json!({"enabled": true, "joinMode": "code_or_approval", "access": "pin", "pin": "2468"})),
-    )
-    .await;
-    ok(&r, 200, "pin");
+    // Access `operatorPcs`: a locked operator PC reads the lists (and another computer's
+    // Oriel preferences), not a box's contents, and can't restore or take snapshots; unlocked
+    // it can.
+    crate::site::operator_pcs(addr, None).await;
     let snaps = format!("/api/v1/codex/backups/{set}/snapshots");
     ok(
         &call(addr, "GET", &snaps, Some(&b), None).await,
@@ -755,18 +743,7 @@ async fn oriel_preferences_and_access() {
     assert_eq!(c["items"][0]["item"]["key"], "preferences");
     assert_eq!(c["items"][0]["item"]["kind"], "orielPreferences");
     assert_eq!(c["items"][0]["content"], v2["preferences"]);
-    ok(
-        &call(
-            addr,
-            "POST",
-            "/api/v1/site/unlock",
-            Some(&b),
-            Some(json!({"pin": "2468"})),
-        )
-        .await,
-        200,
-        "unlock",
-    );
+    let b = crate::site::unlocked(addr, &b).await;
     ok(
         &call(
             addr,

@@ -27,6 +27,8 @@ export interface Notice {
 export interface ConnectionOptions {
   baseUrl: string;
   token: string | null;
+  /** This window's site session token at this server (`X-Vesper-Session`), when it has one. */
+  session?: () => string | null;
   createSocket?: (url: string) => SocketLike;
   fetch?: typeof fetch;
   /** Heartbeat period while the socket is quiet (ms); 0 disables it. */
@@ -103,7 +105,7 @@ export class Connection {
 
   constructor(opts: ConnectionOptions) {
     const token = opts.token;
-    this.rest = new RestClient({ baseUrl: opts.baseUrl, token: () => token, fetch: opts.fetch });
+    this.rest = new RestClient({ baseUrl: opts.baseUrl, token: () => token, session: opts.session, fetch: opts.fetch });
     this.show = createShowStore();
     this.previews = new PreviewDecoder();
     this.status = { subscribe: this.statusW.subscribe };

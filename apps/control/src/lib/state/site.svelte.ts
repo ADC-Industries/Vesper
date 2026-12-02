@@ -2,48 +2,30 @@
 // the site's Codex (`GET /codex`: role, active collection, sync), refetched on `codexChanged`.
 // The connection pill shows it.
 //
-// `sitePage` is the Site page's state (round 11): the site's status, devices, join requests,
-// Oriel pairings, the site code, events, keys, users, audit and membership (refetched on
-// `siteChanged`), and the Codex's protection: settings backups and restores, nightly exports and
-// imports (refetched on `codexChanged`). On a show box the Codex's routes answer
-// `409 codexElsewhere`: they go through a side connection to the Codex box (plan 2.5). Admin
-// actions refused with 403 ask for the site's PIN (or a sign-in) and run again.
+// `sitePage` is the Site page's state (site/sitePage.svelte.ts, shared with the web admin
+// panel) over Oriel's main connection (`orielSiteHost`).
 
-import type {
-  BackupSetSummary,
-  CodexBox,
-  CodexExportStatus,
-  CodexStatus,
-  CodexStorage,
-  JoinCodeInfo,
-  JoinRequestInfo,
-  PairingRequest,
-  QueuedRestore,
-  ScheduledExport,
-  SiteApiKey,
-  SiteAuditEntry,
-  SiteDevice,
-  SiteEvent,
-  SiteMembership,
-  SiteStatus,
-  SiteUser,
-} from "$protocol";
 import { changes } from "./events";
 import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";
 import { creds } from "./prefs";
 import { errorText } from "./errors";
-import { ApiRequestError, type RestClient } from "../server/rest";
-import { SiteClient } from "../server/site";
-import { CodexBackupsClient } from "../server/codexBackups";
-import { CodexClient } from "../server/codex";
-import { CodexBoxError, CodexBoxLink, boxName } from "../server/codexBox";
-import { RECENT_EVENTS, withSiteEvent, type SiteTab } from "../pages/site/logic";
+import { boxName } from "../server/codexBox";
+import { SitePageState } from "../site/sitePage.svelte";
+import type { SiteHost } from "../site/host";
+import { setupView } from "../site/setup.svelte";
 import { PREFS_SCHEMA, PrefsWatcher, collectPrefs, mergePrefs, prefsFromBackup, type Prefs } from "../pages/settings/prefsBackup";
-import type { OrielPreferencesBackup } from "$protocol";
+import type { CodexStatus, OrielPreferencesBackup } from "$protocol";
 
 class SiteState {
   codex = $state.raw<CodexStatus | null>(null);
+  /** The setup wizard was left for later ("Finish later") on this connection. */
+  setupLater = $state(false);
+
+  /** The setup wizard shows: the site isn't set up and this window holds its setup. */
+  get wizardOpen(): boolean {
+    return !this.setupLater && setupView(sitePage.status?.setup) === "wizard";
+  }
 
   /** True when the server announces `cap` in `GET /server`'s capabilities. */
   has(cap: string): boolean {
@@ -70,6 +52,9 @@ class SiteState {
     this.codex = null;
     void this.loadCodex();
     sitePage.reset();
+    this.setupLater = false;
+    // The site's status, for the setup wizard (shown while this PC holds a new site's setup).
+    if (this.has("site")) void sitePage.loadStatus();
     const offCodex = changes.on("codexChanged", (e) => {
       if (e.parts.includes("status") || e.parts.includes("collections")) void this.loadCodex();
       sitePage.codexChanged(e.parts);
@@ -77,7 +62,12 @@ class SiteState {
     const offSite = changes.on("siteChanged", (e) => sitePage.siteChanged(e.parts));
     const offEvent = changes.on("siteEvent", (e) => sitePage.siteEvent(e.event));
     // Events sent while the socket was down are missed: read "Recently" again after a reconnect.
-    const offSynced = session.conn?.onSynced((reconnect) => reconnect && sitePage.reconnected());
+    const offSynced = session.conn?.onSynced((reconnect) => {
+      if (!reconnect) return;
+      sitePage.reconnected();
+      // (The setup may have changed meanwhile: the wizard.)
+      if (this.has("site")) void sitePage.loadStatus();
+    });
     const offPrefs = orielPrefs.start();
     return () => {
       offCodex();
@@ -91,365 +81,44 @@ class SiteState {
 
 export const siteState = new SiteState();
 
-/** A question the Site page asks in its own dialog (the PIN, or a sign-in). */
-export interface SiteAsk {
-  kind: "unlock" | "signIn";
-  error: string | null;
-}
-export interface SiteAnswer {
-  pin?: string;
-  user?: string;
-  password?: string;
-}
+export type { SiteAnswer, SiteAsk } from "../site/sitePage.svelte";
 
-class SitePageState {
-  tab = $state<SiteTab>("devices");
-  status = $state.raw<SiteStatus | null>(null);
-  devices = $state.raw<SiteDevice[]>([]);
-  joinRequests = $state.raw<JoinRequestInfo[]>([]);
-  pairings = $state.raw<PairingRequest[]>([]);
-  joinCode = $state.raw<JoinCodeInfo | null>(null);
-  /** When `joinCode` was read (its `expiresInSeconds` counts from then). */
-  joinCodeAt = $state(0);
-  events = $state.raw<SiteEvent[]>([]);
-  apiKeys = $state.raw<SiteApiKey[]>([]);
-  users = $state.raw<SiteUser[]>([]);
-  audit = $state.raw<SiteAuditEntry[]>([]);
-  membership = $state.raw<SiteMembership | null>(null);
-  backups = $state.raw<BackupSetSummary[]>([]);
-  restores = $state.raw<QueuedRestore[]>([]);
-  exportStatus = $state.raw<CodexExportStatus | null>(null);
-  scheduled = $state.raw<ScheduledExport[]>([]);
-  storage = $state.raw<CodexStorage | null>(null);
-  /** Why a list couldn't be read (by list), shown in its place. */
-  problems = $state<Record<string, string>>({});
-  /** The Codex box the Codex's routes go to (a show box's side connection), or null. */
-  managedOn = $state.raw<CodexBox | null>(null);
-  /** The PIN or sign-in question, while open. */
-  ask = $state.raw<SiteAsk | null>(null);
-  private answer: ((v: SiteAnswer | null) => void) | null = null;
-  private link: CodexBoxLink | null = null;
-  private linkFor: unknown = null;
-  private shown = false;
+/** The Site pages' host in Oriel: the main connection, its notices and the shell's dialogs.
+ *  On a show box the Codex box's questions offer to pair with it or connect Oriel to it. */
+export const orielSiteHost: SiteHost = {
+  rest: () => session.conn?.rest ?? null,
+  serverId: () => session.server?.id ?? null,
+  serverName: () => session.server?.name ?? null,
+  has: (cap) => siteState.has(cap),
+  codex: () => siteState.codex,
+  siteKey: (serverId) => session.siteKey(serverId),
+  clientId: () => session.editor?.clientId ?? null,
+  notice: (level, text, key) => session.conn?.pushNotice(level, text, key ?? null),
+  confirm: (title, message, confirm, danger) => shell.confirm(title, message, confirm, danger),
+  askText: (title, value, confirm, label) => shell.askText(title, value, confirm, label),
+  codexBoxPrompts: () => ({
+    ask: (box) => shell.confirm("Codex box", `Backups and exports are kept on ${boxName(box, siteState.codex?.sync?.name)}. Use it for this?`, `Use ${boxName(box, siteState.codex?.sync?.name)}`, false),
+    unpaired: async (box) => {
+      const name = boxName(box, siteState.codex?.sync?.name);
+      const go = await shell.confirm(
+        "Codex box",
+        `Backups and exports are kept on ${name}, and this computer isn't paired with it (Oriel reaches this box as the box itself). Pair it with ${name} now? Oriel comes back to this box afterwards.`,
+        `Pair with ${name}`,
+        false,
+      );
+      if (go) await session.pairWithCodexBox(box);
+    },
+    unreachable: async (box) => {
+      const where = box.addresses.length ? box.addresses.map((a) => a.replace(/^https?:\/\//, "")).join(", ") : "no address known yet";
+      const go = await shell.confirm("Codex box unreachable", `${boxName(box, siteState.codex?.sync?.name)} didn't answer (${where}). Connect Oriel to it instead? The show on this box keeps playing.`, "Connect to it", false);
+      if (!go) return;
+      const address = await shell.askText(`Connect to ${boxName(box, siteState.codex?.sync?.name)}`, box.addresses[0] ?? "", "Connect", "Address");
+      if (address) await session.connectFromMain(address, { codexBox: box.serverId });
+    },
+  }),
+};
 
-  /** The site client of the main connection. */
-  client(): SiteClient | null {
-    const c = session.conn;
-    return c ? new SiteClient(c.rest) : null;
-  }
-
-  /** The site key and client ID, for requests that aren't JSON. */
-  auth() {
-    return { token: () => session.siteKey(this.managedOn?.serverId), clientId: session.editor?.clientId ?? null };
-  }
-
-  reset() {
-    this.status = null;
-    this.devices = [];
-    this.joinRequests = [];
-    this.pairings = [];
-    this.joinCode = null;
-    this.events = [];
-    this.apiKeys = [];
-    this.users = [];
-    this.audit = [];
-    this.membership = null;
-    this.backups = [];
-    this.restores = [];
-    this.exportStatus = null;
-    this.scheduled = [];
-    this.storage = null;
-    this.problems = {};
-    this.link?.reset();
-    this.link = null;
-    this.managedOn = null;
-    if (this.shown) void this.loadAll();
-  }
-
-  /** The page opened: load everything it shows. */
-  open() {
-    this.shown = true;
-    void this.loadAll();
-  }
-  close() {
-    this.shown = false;
-  }
-
-  async loadAll() {
-    await Promise.all([
-      this.loadStatus(),
-      this.loadDevices(),
-      this.loadJoin(),
-      this.loadJoinCode(),
-      this.loadEvents(),
-      this.loadSecurity(),
-      this.loadBackups(),
-      this.loadExport(),
-      this.loadStorage(),
-    ]);
-  }
-
-  /** Reads one list; a failure is kept (shown in its place), never thrown. */
-  private async read<T>(key: string, p: Promise<T> | undefined, set: (v: T) => void): Promise<void> {
-    if (!p) return;
-    const conn = session.conn;
-    try {
-      const v = await p;
-      if (session.conn !== conn) return;
-      set(v);
-      if (this.problems[key]) {
-        const next = { ...this.problems };
-        delete next[key];
-        this.problems = next;
-      }
-    } catch (e) {
-      if (session.conn !== conn) return;
-      this.problems = { ...this.problems, [key]: errorText(e) };
-    }
-  }
-
-  loadStatus = () =>
-    this.read("status", this.client()?.status(), (v) => {
-      this.status = v;
-      this.membership = v.membership;
-    });
-  loadDevices = () => this.read("devices", this.client()?.devices(), (v) => (this.devices = v));
-  loadJoin = () =>
-    Promise.all([
-      this.read("joinRequests", this.client()?.joinRequests(), (v) => (this.joinRequests = v)),
-      this.read("pairings", this.client()?.pairings(), (v) => (this.pairings = v)),
-    ]);
-  async loadJoinCode() {
-    const s = this.client();
-    if (!s) return;
-    try {
-      const c = await s.joinCode();
-      this.joinCode = c;
-      this.joinCodeAt = Date.now();
-    } catch (e) {
-      if (e instanceof ApiRequestError && e.status === 404) this.joinCode = null;
-    }
-  }
-  loadEvents = () => this.read("events", this.client()?.events(RECENT_EVENTS), (v) => (this.events = v));
-  loadSecurity = () =>
-    Promise.all([
-      this.read("apiKeys", this.client()?.apiKeys(), (v) => (this.apiKeys = v)),
-      this.read("users", this.client()?.users(), (v) => (this.users = v)),
-      this.read("audit", this.client()?.audit(100), (v) => (this.audit = v)),
-    ]);
-  loadBackups = () =>
-    Promise.all([
-      this.read("backups", this.codexBoxQuiet((c) => c.sets()), (v) => (this.backups = v)),
-      this.read("restores", this.codexBoxQuiet((c) => c.restores()), (v) => (this.restores = v)),
-    ]);
-  loadExport = () =>
-    Promise.all([
-      this.read("export", this.codexBoxQuiet((c) => c.exportStatus()), (v) => (this.exportStatus = v)),
-      this.read("scheduled", this.codexBoxQuiet((c) => c.scheduled()), (v) => (this.scheduled = v)),
-    ]);
-  loadStorage = () => this.read("storage", session.conn ? new CodexClient(session.conn.rest).storage() : undefined, (v) => (this.storage = v));
-
-  siteChanged(parts: string[]) {
-    if (!this.shown) return;
-    if (parts.includes("status") || parts.includes("membership") || parts.includes("session")) void this.loadStatus();
-    if (parts.includes("devices")) void this.loadDevices();
-    if (parts.includes("joinRequests") || parts.includes("pairings")) void this.loadJoin();
-    if (parts.includes("joinCodes")) void this.loadJoinCode();
-    if (parts.includes("apiKeys") || parts.includes("users")) void this.loadSecurity();
-  }
-
-  /** A `siteEvent`: "Recently" gets it at once (no refetch). */
-  siteEvent(e: SiteEvent) {
-    if (this.shown) this.events = withSiteEvent(this.events, e);
-  }
-
-  /** The socket came back: what happened meanwhile wasn't sent, so read the lists again. */
-  reconnected() {
-    if (this.shown) void this.loadAll();
-  }
-
-  codexChanged(parts: string[]) {
-    if (!this.shown) return;
-    if (parts.includes("backups") || parts.includes("restores")) void this.loadBackups();
-    if (parts.includes("collections") || parts.includes("status")) void this.loadStorage();
-    if (parts.includes("exports")) void this.loadExport();
-  }
-
-  // ------------------------------------------------------------ the side connection
-
-  private sideLink(): CodexBoxLink {
-    if (this.link && this.linkFor === session.conn) return this.link;
-    this.link?.reset();
-    const link = new CodexBoxLink({
-      token: (box) => session.siteKey(box?.serverId),
-      clientId: () => session.editor?.clientId ?? null,
-      prompts: {
-        ask: (box) => shell.confirm("Codex box", `Backups and exports are kept on ${boxName(box, siteState.codex?.sync?.name)}. Use it for this?`, `Use ${boxName(box, siteState.codex?.sync?.name)}`, false),
-        unpaired: async (box) => {
-          const name = boxName(box, siteState.codex?.sync?.name);
-          const go = await shell.confirm(
-            "Codex box",
-            `Backups and exports are kept on ${name}, and this computer isn't paired with it (Oriel reaches this box as the box itself). Pair it with ${name} now? Oriel comes back to this box afterwards.`,
-            `Pair with ${name}`,
-            false,
-          );
-          if (go) await session.pairWithCodexBox(box);
-        },
-        unreachable: async (box) => {
-          const where = box.addresses.length ? box.addresses.map((a) => a.replace(/^https?:\/\//, "")).join(", ") : "no address known yet";
-          const go = await shell.confirm("Codex box unreachable", `${boxName(box, siteState.codex?.sync?.name)} didn't answer (${where}). Connect Oriel to it instead? The show on this box keeps playing.`, "Connect to it", false);
-          if (!go) return;
-          const address = await shell.askText(`Connect to ${boxName(box, siteState.codex?.sync?.name)}`, box.addresses[0] ?? "", "Connect", "Address");
-          if (address) await session.connectFromMain(address, { codexBox: box.serverId });
-        },
-      },
-    });
-    link.subscribe((b) => (this.managedOn = b));
-    this.link = link;
-    this.linkFor = session.conn;
-    return link;
-  }
-
-  /** Runs a Codex protection request here, or on the Codex box (a show box asks first). */
-  codexBox<T>(fn: (c: CodexBackupsClient, rest: RestClient) => Promise<T>): Promise<T> {
-    const conn = session.conn;
-    if (!conn) return Promise.reject(new Error("Not connected"));
-    return this.sideLink().run(conn.rest, (rest) => fn(new CodexBackupsClient(rest), rest));
-  }
-
-  /** Without asking: on a show box only once the operator agreed to use the Codex box. */
-  codexBoxQuiet<T>(fn: (c: CodexBackupsClient) => Promise<T>): Promise<T> | undefined {
-    const conn = session.conn;
-    if (!conn) return undefined;
-    if (this.link && this.linkFor === conn && this.managedOn) return this.link.run(conn.rest, (rest) => fn(new CodexBackupsClient(rest)));
-    return fn(new CodexBackupsClient(conn.rest)).catch((e) => {
-      if (e instanceof ApiRequestError && e.code === "codexElsewhere") throw new Error(`Kept on ${boxName(e.codex, siteState.codex?.sync?.name)}`);
-      throw e;
-    });
-  }
-
-  /** True when a list failed because it is kept on the Codex box (a show box). */
-  elsewhere(key: string): boolean {
-    return (this.problems[key] ?? "").startsWith("Kept on ");
-  }
-
-  /** The operator asked to use the Codex box for this page (a show box). */
-  async useCodexBox() {
-    try {
-      await this.codexBox((c) => c.sets());
-      await Promise.all([this.loadBackups(), this.loadExport()]);
-    } catch (e) {
-      if (!(e instanceof CodexBoxError && e.reason === "declined")) this.fail(e, "Reaching the Codex box");
-    }
-  }
-
-  // ------------------------------------------------------------ admin actions
-
-  /**
-   * Runs an admin action; on 403 asks for the site's PIN (access `pin`) or a sign-in
-   * (`users`) and runs it again. Failures become one notice. Returns the result, or
-   * `undefined` when it didn't happen.
-   */
-  async admin<T>(what: string, fn: () => Promise<T>): Promise<T | undefined> {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        return await fn();
-      } catch (e) {
-        if (e instanceof ApiRequestError && e.status === 403 && attempt < 2 && (await this.unlockFor(e))) continue;
-        if (e instanceof CodexBoxError && e.reason === "declined") return undefined;
-        this.fail(e, what);
-        return undefined;
-      }
-    }
-    return undefined;
-  }
-
-  /** After a 403: asks for the PIN or a sign-in, as the site's access level needs. */
-  async unlockFor(e?: ApiRequestError): Promise<boolean> {
-    const site = this.client();
-    if (!site) return false;
-    let access = this.status?.you.access;
-    try {
-      access = (await site.session()).access;
-    } catch {
-      /* keep what we knew */
-    }
-    if (access !== "pin" && access !== "users") {
-      if (e) session.conn?.pushNotice("warning", e.message, "site:forbidden");
-      return false;
-    }
-    let error: string | null = null;
-    for (;;) {
-      const a = await this.question({ kind: access === "pin" ? "unlock" : "signIn", error });
-      if (!a) return false;
-      try {
-        if (access === "pin") await site.unlock(a.pin ?? "");
-        else await site.signIn({ user: a.user ?? "", password: a.password ?? "" });
-        void this.loadStatus();
-        return true;
-      } catch (err) {
-        error = err instanceof ApiRequestError && err.status === 401 ? (access === "pin" ? "Wrong PIN" : "Wrong user name or password") : errorText(err);
-      }
-    }
-  }
-
-  private question(q: SiteAsk): Promise<SiteAnswer | null> {
-    this.answer?.(null);
-    this.ask = q;
-    return new Promise((resolve) => (this.answer = resolve));
-  }
-
-  /** The PIN / sign-in dialog's answer (null: cancelled). */
-  reply(v: SiteAnswer | null) {
-    const r = this.answer;
-    this.answer = null;
-    this.ask = null;
-    r?.(v);
-  }
-
-  async lock() {
-    const s = this.client();
-    if (!s) return;
-    try {
-      if (this.status?.you.access === "users") await s.signOut();
-      else await s.lock();
-    } catch (e) {
-      this.fail(e, "Locking");
-    }
-    void this.loadStatus();
-  }
-
-  fail(e: unknown, what: string) {
-    const forbidden = e instanceof ApiRequestError && e.status === 403;
-    const msg = e instanceof CodexBoxError ? `${what} isn't possible here: ${e.message}.` : forbidden ? `${what} is for the site's admins: ${errorText(e)}` : `${what} failed: ${errorText(e)}`;
-    session.conn?.pushNotice(forbidden ? "warning" : "error", msg, `site:${what}`);
-  }
-
-  /** Runs a site admin action and refetches what it changed. */
-  async act(what: string, fn: (s: SiteClient) => Promise<unknown>, after: () => Promise<unknown> = () => Promise.resolve()): Promise<boolean> {
-    const s = this.client();
-    if (!s) return false;
-    const ok = (await this.admin(what, async () => {
-      await fn(s);
-      return true;
-    })) === true;
-    await after();
-    return ok;
-  }
-
-  async newCode() {
-    const s = this.client();
-    if (!s) return;
-    const c = await this.admin("Making a site code", () => s.newJoinCode());
-    if (c) {
-      this.joinCode = c;
-      this.joinCodeAt = Date.now();
-      void this.loadEvents();
-    }
-  }
-}
-
-export const sitePage = new SitePageState();
+export const sitePage = new SitePageState(orielSiteHost);
 
 /**
  * Oriel's preferences backup (plan 4.10): saved to the Codex (`PUT /codex/backups/oriel`) a

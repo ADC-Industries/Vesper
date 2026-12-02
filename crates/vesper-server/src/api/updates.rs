@@ -9,7 +9,8 @@
 //! | `PUT  /updates/launchers/{machineId}` | a Launcher's `LauncherReport` (its machine's Launcher key, the server machine, or an admin's key: see [`report`]) → `LauncherActions` queued for it |
 //! | `GET  /updates/launchers` | `LauncherEntry[]`: every Launcher's last report, online, pending actions, newer versions in the channel |
 //! | `POST /updates/launchers/{machineId}/actions` | a `LauncherAction` (admins) → `202 LauncherEntry` |
-//! | `POST /updates/launchers/{machineId}/join-code` | (that machine's Launcher key only) → `LauncherJoinCode`: a join code for its display box (Vesper Mosaic Display's embedded IDN Node, or an earlier release's IDN Node) ([`join_code`]); `…/idn-join`, its name before 0.2.0, is kept for one release |
+//! | `POST /updates/launchers/{machineId}/join-code` | (that machine's Launcher key only) → `LauncherJoinCode`: a join code for its display box (Vesper Mosaic Display's embedded IDN Node, or an earlier release's IDN Node) ([`join_code`]) |
+//! | `POST /updates/launchers/{machineId}/oriel-key` | (that machine's Launcher key only) → `201 PairedKey`: the PC's Oriel key, made or re-issued (the one before revoked) ([`oriel_key`]) |
 //! | `GET  /updates/github` | `GithubReleases`: checking Vesper's releases on GitHub (settings, last check, errors, what it brought in) |
 //! | `PUT  /updates/github` | `GithubSettings` (admins) → `GithubReleases`; checks at once when on |
 //! | `POST /updates/github/check` | (admins) → `202 GithubReleases`: checks now; `409` when off |
@@ -42,7 +43,7 @@ pub(super) fn launcher_route(method: &Method, path: &str) -> bool {
         (&Method::GET, ["packages"]) => true,
         (&Method::GET, ["packages", _, "file" | "signature"]) => true,
         (&Method::PUT, ["launchers", m]) => !m.is_empty(),
-        (&Method::POST, ["launchers", m, "join-code" | "idn-join"]) => !m.is_empty(),
+        (&Method::POST, ["launchers", m, "join-code" | "oriel-key"]) => !m.is_empty(),
         _ => false,
     }
 }
@@ -63,8 +64,7 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/updates/launchers/{machine}/actions", post(queue))
         .route("/updates/launchers/{machine}/join-code", post(join_code))
-        // (Its name before 0.2.0: kept for one release, for Launchers of earlier releases.)
-        .route("/updates/launchers/{machine}/idn-join", post(join_code))
+        .route("/updates/launchers/{machine}/oriel-key", post(oriel_key))
         .route("/updates/github", get(github).put(set_github))
         .route("/updates/github/check", post(check_github))
         .route("/updates/catalogue", get(catalogue))
@@ -421,6 +421,42 @@ async fn join_code(
         .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
         .map_err(Error)?;
     ok(code)
+}
+
+/// `POST /api/v1/updates/launchers/{machineId}/oriel-key`: the PC's Oriel key, made or
+/// re-issued with the machine's own Launcher key (the Launcher holds it until Oriel is
+/// installed, and hands it over on the PC).
+async fn oriel_key(
+    State(app): State<AppState>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    launcher: LauncherCaller,
+    Path(machine): Path<String>,
+) -> Result<Response, Error> {
+    let Some(axum::Extension(k)) = launcher else {
+        return Err(err(
+            ErrorCode::Forbidden,
+            "only a machine's own Vesper Launcher asks for its PC's Oriel key",
+        ));
+    };
+    if k.machine_id != machine {
+        tracing::warn!(key = %k.key_id, bound = %k.machine_id, %machine, "a Launcher key asked for another machine's Oriel key: refused");
+        return Err(err(
+            ErrorCode::Forbidden,
+            "this Launcher key belongs to another machine",
+        ));
+    }
+    let site = app.shared.site.clone();
+    let key = tokio::task::spawn_blocking(move || {
+        let client = site
+            .pc_name(&k.machine_id)
+            .map(|n| format!("{}{n}", crate::site::launchers::LAUNCHER_KEY_PREFIX))
+            .unwrap_or_else(|| format!("machine {}", k.machine_id));
+        site.reissue_oriel_key(&k, &client, peer.ip())
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+    .map_err(Error)?;
+    Ok((StatusCode::CREATED, axum::Json(key)).into_response())
 }
 
 async fn launchers(State(app): State<AppState>) -> ApiResult<Vec<protocol::LauncherEntry>> {

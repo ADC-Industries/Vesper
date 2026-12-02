@@ -333,6 +333,17 @@ calls to `http://<server>:5555` are cross-origin; the server answers them with C
 `http://<server>:5555/` when started from the repository root (or with `--ui-dir <dist>`), so
 any browser on the LAN can open the control app without installing anything.
 
+**The web admin panel** (`admin.html`, `src/admin/`) is a second page of the same Vite build
+(`PAGES` in `vite.config.ts`), served at `http://<server>:5555/admin` (and `/admin/<page>`): the
+site's administration (Setup, Security, PCs, Pairing codes, Users, Codex, Updates) and the
+server's maintenance and status (Server machine, Storage, GPU & network, Machines online, Logs),
+none of the show. It reuses the Site tabs: they read their state from Svelte's context
+(`provideSite` / `useSite` in `src/lib/site/host.ts`), over Oriel's main connection or the
+panel's own (`src/admin/admin.svelte.ts`). A browser on the server machine is the site's admin
+without pairing; any other pairs like Oriel does. The setup wizard (`SetupWizard.svelte`) is
+shared: Oriel shows it on connecting to a site whose setup it holds, the panel as its Setup
+page.
+
 ## Behaviour notes
 
 - Show state is never edited locally: every change is a command, and the UI follows the

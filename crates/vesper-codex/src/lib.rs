@@ -104,6 +104,7 @@ pub mod adopt;
 pub mod backups;
 pub mod blobs;
 pub mod collection_trash;
+pub mod collision;
 pub mod data;
 pub mod disk;
 pub mod export;

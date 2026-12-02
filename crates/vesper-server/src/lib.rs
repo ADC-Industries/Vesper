@@ -214,6 +214,9 @@ pub struct ServerConfig {
     /// What makes the IDN doctor report of `GET /api/v1/diagnostics/idn` (`None`: IDN's checks
     /// on this machine, [`idn_doctor::run_checks`]; tests pass a synthetic report).
     pub idn_doctor: Option<idn_doctor::DoctorRun>,
+    /// The Vesper Launcher's local API on this machine (`http://127.0.0.1:5556`), which
+    /// `/api/v1/server-machine` passes admins' requests on to (tests: a fake Launcher).
+    pub launcher_api: String,
 }
 
 impl ServerConfig {
@@ -242,6 +245,7 @@ impl ServerConfig {
             translation: translate::TranslateOptions::default(),
             captions: captions::CaptionsOptions::default(),
             idn_doctor: None,
+            launcher_api: format!("http://{}", vesper_launcher::config::DEFAULT_LISTEN),
         }
     }
 }
@@ -422,6 +426,8 @@ pub struct Shared {
     pub translate: translate::Translation,
     /// IDN's network checks on this machine (see [`idn_doctor`]).
     pub idn_doctor: idn_doctor::IdnDoctor,
+    /// The machine's Vesper Launcher's local API ([`ServerConfig::launcher_api`]).
+    pub launcher_api: String,
 }
 
 impl Shared {
@@ -437,14 +443,14 @@ impl Shared {
         self.auth.classify(&self.site, ip, token)
     }
 
-    /// The pairing code this server shows (in its log, `GET /api/v1/pairing/code`,
-    /// `ServerInfo`): its own, or at a machine of another server's site (a relay) the one the
-    /// site's Site Manager gave it (`None` until it has).
-    pub fn pairing_code(&self) -> Option<protocol::PairingCode> {
+    /// The rolling pairing code this server shows (in its log, `GET
+    /// /api/v1/site/pairing-code`): its own, with the role it gives, or at a machine of another
+    /// server's site (a relay) the one the site's Site Manager gave it (`None` until it has).
+    pub fn pairing_code(&self) -> Option<protocol::SitePairingCode> {
         if self.site.relays_pairings() {
             self.site.relay_code()
         } else {
-            Some(self.auth.pairing_code())
+            Some(self.auth.pairing_code(self.site.rolling_role()))
         }
     }
 
@@ -1202,6 +1208,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         gateways: gateways::Gateways::load(&config.data_dir),
         ccli: ccli::CcliLog::new(&config.data_dir),
         translate: translate::Translation::new(&data.root, &config.translation),
+        launcher_api: config.launcher_api.clone(),
         idn_doctor: idn_doctor::IdnDoctor::new(
             config.idn_doctor.clone(),
             {
@@ -1431,6 +1438,14 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         .auth
         .set_local_code_shown(!shared.site.relays_pairings());
     shared.auth.log_pairing_code();
+    // Each new rolling code is told (`siteChanged pairingCodes`): the screens showing it
+    // refetch.
+    let site = std::sync::Arc::downgrade(&shared.site);
+    shared.auth.set_on_change(move || {
+        if let Some(s) = site.upgrade() {
+            s.changed([protocol::SitePart::PairingCodes]);
+        }
+    });
     let sh = shared.clone();
     let mut stop_site = stx.subscribe();
     tokio::spawn(async move {
@@ -1560,7 +1575,11 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     let mut stop = stx.subscribe();
     tokio::spawn(async move {
         loop {
-            let left = sh.auth.pairing_code().expires_in_seconds.max(1);
+            let left = sh
+                .auth
+                .pairing_code(protocol::PcRole::Operator)
+                .expires_in_seconds
+                .max(1);
             tokio::select! {
                 _ = tokio::time::sleep(std::time::Duration::from_secs(left)) => {
                     sh.auth.rotate_if_expired();

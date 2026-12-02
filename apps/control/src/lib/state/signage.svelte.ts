@@ -2,7 +2,7 @@
 // and the override (`GET /signage`), read while the tab is shown: again on `siteChanged`
 // (`signage`) and every few seconds (now/next, the thumbnails). Also the library's presentations
 // and media for the playlist editor's pickers. Changes go through `sitePage.admin`, so a 403 asks
-// for the PIN or a sign-in. The channels' sources also label Mosaic's source picker.
+// to unlock admin or sign in. The channels' sources also label Mosaic's source picker.
 
 import type { MediaBinNode, PresentationSummary, PutSignageChannel, SignageFeed, SignageOverride, SignagePlaylist, SignageSettings, SignageState } from "$protocol";
 import { changes } from "./events";

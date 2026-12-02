@@ -1,11 +1,13 @@
 <script lang="ts">
   // Site ▸ Join requests: how machines join (the join mode, the setup window, the site code in
-  // the toolbar), machines asking to join (compare the code, name, Approve / Deny), Oriel
-  // computers waiting for approval (Approve, Deny with a reason) and "Recently".
-  import type { JoinMode, JoinRequestInfo, PairingRequest } from "$protocol";
+  // the toolbar), machines asking to join (compare the code, name, Approve / Deny) and
+  // "Recently". PCs waiting to pair (Oriel, a Vesper Launcher) are on Site ▸ PCs.
+  import type { JoinMode, JoinRequestInfo } from "$protocol";
   import { Button } from "../../ui";
-  import { sitePage } from "../../state/site.svelte";
+  import { useSite } from "../../site/host";
   import { JOIN_MODES, ago, eventLine, isJoinEvent, spacedCode } from "./logic";
+
+  const { page: sitePage } = useSite();
 
   let names = $state<Record<number, string>>({});
   let status = $derived(sitePage.status);
@@ -29,17 +31,6 @@
   }
   async function deny(r: JoinRequestInfo) {
     await sitePage.act(`Refusing ${r.name}`, (s) => s.denyJoin(r.id), refresh);
-  }
-  async function approvePairing(p: PairingRequest) {
-    await sitePage.act(`Approving ${p.client}`, (s) => s.approvePairing(p.id), refresh);
-  }
-  let denying = $state<string | null>(null);
-  let reason = $state("");
-  async function denyPairing(p: PairingRequest) {
-    const r = reason.trim();
-    denying = null;
-    reason = "";
-    await sitePage.act(`Refusing ${p.client}`, (s) => s.denyPairing(p.id, r ? { reason: r } : {}), refresh);
   }
 </script>
 
@@ -90,33 +81,9 @@
   </div>
 {/each}
 
-<h2 class="st-section">Oriel computers and Launchers waiting for approval</h2>
-{#if sitePage.problems.pairings}<p class="st-problem">Couldn't read them: {sitePage.problems.pairings}</p>{/if}
-{#each sitePage.pairings as p (p.id)}
-  <div class="request" data-testid="pairing-request">
-    <div class="who st-two">
-      <span class="st-strong">{p.client}</span>
-      <span class="st-meta">{p.launcher ? "Vesper Launcher: reports and updates for this machine only" : "Oriel"} · asked at {p.via}{p.relayed ? " (relayed)" : ""}{p.address ? ` · ${p.address}` : ""} · {ago(p.askedAt)}</span>
-    </div>
-    {#if p.checkCode}
-      <div class="code">
-        <span class="lbl">CHECK CODE</span>
-        <span class="digits" aria-label={`Check code ${p.checkCode.split("").join(" ")}`}>{spacedCode(p.checkCode)}</span>
-        <span class="st-meta">Approve only if that PC shows the same code</span>
-      </div>
-    {/if}
-    {#if denying === p.id}
-      <label class="name">Reason<input type="text" bind:value={reason} placeholder="Told to that computer (optional)" onkeydown={(e) => e.key === "Enter" && denyPairing(p)} /></label>
-      <Button size="sm" onclick={() => (denying = null)}>Cancel</Button>
-      <Button size="sm" variant="danger" onclick={() => denyPairing(p)}>Deny</Button>
-    {:else}
-      <Button size="sm" onclick={() => ((denying = p.id), (reason = ""))}>Deny…</Button>
-      <Button size="sm" variant="primary" onclick={() => approvePairing(p)}>Approve</Button>
-    {/if}
-  </div>
-{:else}
-  <p class="st-empty">No Oriel computers are waiting.</p>
-{/each}
+{#if sitePage.pairings.length}
+  <p class="st-note">{sitePage.pairings.length === 1 ? "A PC is" : `${sitePage.pairings.length} PCs are`} waiting to pair: see <button type="button" class="link" onclick={() => (sitePage.tab = "pcs")}>PCs</button>.</p>
+{/if}
 {#if !sitePage.joinRequests.length}<p class="st-empty">No devices are waiting to join.</p>{/if}
 
 {#if recent.length}
@@ -201,5 +168,14 @@
   }
   .recent .warn {
     color: var(--live);
+  }
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    text-decoration: underline;
+    cursor: pointer;
+    font: inherit;
   }
 </style>

@@ -3,9 +3,10 @@
   // the note that media files aren't in it, "Include the site's identity" (off by default, only
   // on the site's server), then the download.
   import { Button } from "../../ui";
-  import { sitePage } from "../../state/site.svelte";
-  import { session } from "../../state/session.svelte";
+  import { useSite } from "../../site/host";
   import { MIN_PASSPHRASE, passphraseProblem } from "./logic";
+
+  const { page: sitePage } = useSite();
 
   let { siteOption }: { siteOption: boolean } = $props();
 
@@ -35,7 +36,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
     pass = again = "";
     done = file.fileName;
-    session.conn?.pushNotice("info", `Saved ${file.fileName}. Keep the passphrase somewhere safe: without it the export can't be opened.`, "site:export");
+    sitePage.notice("info", `Saved ${file.fileName}. Keep the passphrase somewhere safe: without it the export can't be opened.`, "site:export");
   }
 </script>
 
