@@ -275,12 +275,14 @@
 
 <div class="slides" bind:clientWidth={width} {@attach editTarget(slidesTarget)}>
   <header>
-    <span class="pname" title={pres?.name}>{isProp ? `${session.open?.stageLayout ? "Stage Layout" : session.open?.theme ? "Theme" : "Prop"}: ${pres?.name ?? ""}` : (pres?.name ?? "")}</span>
+    <!-- A theme, stage theme or prop shows no name here: the top bar names it and the group
+         header below does too (the panel is too narrow for it beside + and Done). -->
+    <span class="pname" title={pres?.name}>{isProp ? "" : (pres?.name ?? "")}</span>
     {#if isTheme}
       <button class="add" onclick={addMenu} disabled={!pres} title="New template slide" aria-label="New template slide" data-testid="theme-add-slide"><Plus size={20} /></button>
     {/if}
     {#if isProp}
-      <button class="done" onclick={() => session.closeProp()} title={session.open?.stageLayout ? "Stop editing the stage layout" : session.open?.theme ? "Stop editing the theme" : "Stop editing the prop"} data-testid="prop-done">Done</button>
+      <button class="done" onclick={() => session.closeProp()} title={session.open?.stageLayout ? "Stop editing the stage theme" : session.open?.theme ? "Stop editing the theme" : "Stop editing the prop"} data-testid="prop-done">Done</button>
     {:else}
       <button class="add" onclick={addSlide} disabled={!pres} title="New slide" aria-label="New slide"><Plus size={20} /></button>
     {/if}

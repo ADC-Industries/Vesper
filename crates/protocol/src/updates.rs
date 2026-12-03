@@ -274,6 +274,68 @@ pub struct LauncherJoinCode {
     pub expires_in_seconds: u64,
 }
 
+/// The site a Launcher's machine is in, as the Launcher holds it (`GET /launcher/v1/site` on
+/// the Launcher's local API; `vesper-launcher site info`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherSiteInfo {
+    /// The site's id.
+    pub site_id: String,
+    /// The site's name, as it was known when joining (else the server's name).
+    pub site_name: String,
+    /// The site's server: its name.
+    pub server_name: String,
+    /// Its id (`ServerInfo.id`).
+    pub server_id: String,
+    /// Its address as a URL (`http://host:port`).
+    pub server: String,
+    /// Its address as `host:port`.
+    pub address: String,
+    /// This PC's row in the site (a Launcher's is its machine ID).
+    pub pc_id: String,
+    /// This PC's role in the site, as paired (absent: not told).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub role: Option<crate::PcRole>,
+    /// The id of this machine's Launcher key in the site (Site ▸ API keys).
+    pub launcher_key: String,
+    /// The id of the PC's Oriel key the Launcher holds for Oriel (absent: none held, a
+    /// display box or handed over and forgotten).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub oriel_key: Option<String>,
+    /// When the machine joined (RFC 3339).
+    pub joined_at: String,
+    /// When the Launcher last reached the site's server (its last report that got through, or
+    /// the join; RFC 3339). Absent: not since the Launcher service started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_reached: Option<String>,
+}
+
+/// What leaving the site did (`POST /launcher/v1/leave` on the Launcher's local API;
+/// `vesper-launcher leave`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherLeft {
+    /// The site left (absent: the machine wasn't in one; a join waiting for approval is taken
+    /// back all the same).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site_name: Option<String>,
+    /// The site's server was told: the PC's row is gone there, its keys revoked
+    /// (`DELETE /api/v1/updates/launchers/{machineId}`).
+    pub server_told: bool,
+    /// Why it wasn't, for people (an admin then removes the PC in Oriel ▸ Site ▸ PCs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
+    /// What was stopped because it needs a site (product names: Vesper Mosaic Display on a
+    /// display box); joining a site again sets it up again.
+    #[serde(default)]
+    pub stopped: Vec<String>,
+}
+
 /// A newer version in the channel for one of a machine's products.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

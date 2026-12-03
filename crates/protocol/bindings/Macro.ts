@@ -28,10 +28,20 @@ sortKey?: string,
  */
 color?: Color, 
 /**
+ * Icon name (UI; `None` = the default).
+ */
+icon?: string, 
+/**
+ * The macro collections it is in, by name (a macro can be in several). Like a media bin's
+ * folder, a collection is not a document of its own: it exists while a macro is in it,
+ * and lists its macros in their macro list order.
+ */
+collections?: Array<string>, 
+/**
  * Actions, run in order.
  */
 actions?: Array<SlideAction>, 
 /**
- * Run when the server starts.
+ * Run when the server starts (once its show is up).
  */
 runOnStartup?: boolean, };

@@ -8,6 +8,7 @@ import type {
   SongSelectParse,
   SongSelectParsed,
   RemoteCompatStatus,
+  StartupMacros,
   UpdateRemoteCompat,
   ServerDetails,
   CreateGlobalGroup,
@@ -31,7 +32,8 @@ import type {
   CaptionModel,
   CaptionsConfig,
   PushCaption,
-  ClearGroup,
+  ClearGroupEntry,
+  MacroEntry,
   Command,
   CreateLibrary,
   CreatePlaylistNode,
@@ -57,6 +59,9 @@ import type {
   LibrarySummary,
   Look,
   LookEntry,
+  LookImport,
+  LookImportPreview,
+  LooksImported,
   Mask,
   MaskDeleted,
   MaskEntry,
@@ -98,6 +103,8 @@ import type {
 export type TimerDoc = Omit<TimerEntry, "revision">;
 export type MessageDoc = Omit<MessageEntry, "revision">;
 export type PropDoc = Omit<PropEntry, "revision">;
+export type ClearGroupDoc = Omit<ClearGroupEntry, "revision">;
+export type MacroDoc = Omit<MacroEntry, "revision">;
 export type StageLayoutDoc = Omit<StageLayoutEntry, "revision">;
 
 /** A document without the entry's `revision` field (PUT bodies). */
@@ -349,8 +356,22 @@ export class RestClient {
   duplicateMask = (id: string, name?: string) => this.request<MaskEntry>("POST", `/masks/${id}/duplicate`, name ? { name } : {});
   deleteMask = (id: string, revision: string | null, detach = false) =>
     this.request<MaskDeleted>("DELETE", `/masks/${id}`, undefined, detach ? { detach: "true" } : undefined, { ifMatch: revision });
+  /** Another program's looks and masks compared with this server's (Import ▸ ProPresenter
+   *  Library…), then written with the collision choices. */
+  previewLookImport = (body: LookImport) => this.request<LookImportPreview>("POST", "/looks/import", body);
+  applyLookImport = (body: LookImport) => this.request<LooksImported>("POST", "/looks/import/apply", body, undefined, { timeoutMs: 60_000 });
   screens = () => this.get<Screen[]>("/screens");
-  clearGroups = () => this.get<ClearGroup[]>("/clear-groups");
+  // Clear groups (documents with revisions; edits send If-Match).
+  macros = () => this.get<MacroEntry[]>("/macros");
+  createMacro = (doc: Partial<MacroDoc>) => this.request<MacroEntry>("POST", "/macros", doc);
+  updateMacro = (doc: MacroDoc, revision: string | null) => this.request<MacroEntry>("PUT", `/macros/${doc.id}`, withoutRevision(doc), undefined, { ifMatch: revision });
+  deleteMacro = (id: string, revision: string | null) => this.request<void>("DELETE", `/macros/${id}`, undefined, undefined, { ifMatch: revision });
+  clearGroups = () => this.get<ClearGroupEntry[]>("/clear-groups");
+  createClearGroup = (doc: Partial<ClearGroupDoc>) => this.request<ClearGroupEntry>("POST", "/clear-groups", doc);
+  updateClearGroup = (doc: ClearGroupDoc, revision: string | null) =>
+    this.request<ClearGroupEntry>("PUT", `/clear-groups/${doc.id}`, withoutRevision(doc), undefined, { ifMatch: revision });
+  deleteClearGroup = (id: string, revision: string | null) =>
+    this.request<void>("DELETE", `/clear-groups/${id}`, undefined, undefined, { ifMatch: revision });
 
   // Screen configuration (documents with revisions; edits send If-Match).
   screenEntries = () => this.get<ScreenEntry[]>("/screens");
@@ -403,6 +424,9 @@ export class RestClient {
   // Control surfaces: the Remote API compatibility layer (capability `remoteCompat`).
   remoteCompat = () => this.get<RemoteCompatStatus>("/remote-compat");
   saveRemoteCompat = (change: UpdateRemoteCompat) => this.request<RemoteCompatStatus>("PUT", "/remote-compat", change);
+  // Whether this server runs the startup macros when it starts (its own setting; PUT: admins).
+  startupMacros = () => this.get<StartupMacros>("/startup-macros");
+  saveStartupMacros = (s: StartupMacros) => this.request<StartupMacros>("PUT", "/startup-macros", s);
   mediaBins = () => this.get<MediaBinNode[]>("/media-bins");
   mediaBin = (id: string) => this.get<MediaBinDetail>(`/media-bins/${id}`);
   prefetchThumbnails = (id: string, w: number) =>

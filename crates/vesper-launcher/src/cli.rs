@@ -5,6 +5,11 @@
 //! - `vesper-launcher site create`: a headless server's new site: names it on the Vesper server
 //!   on this machine and prints the pairing code for the first PC with the role it gives
 //!   ([`create_site`]);
+//! - `vesper-launcher leave`: leaves the site, through the running service ([`leave`]);
+//! - `vesper-launcher status`: the site, the machine's role and each product's state and
+//!   version ([`status`]);
+//! - `vesper-launcher site info`: the site this machine is in, and with `--all` the other
+//!   sites on the network ([`site_info`]);
 //! - `vesper-launcher admin-password reset`: a new admin password for the site, set on the
 //!   Vesper server on this machine (the reset only the server machine may do), read from
 //!   standard input, never echoed ([`admin_password_reset`]).
@@ -12,6 +17,9 @@
 //! ```text
 //! vesper-launcher join 482913 --server main-server.local --role display
 //! vesper-launcher join                      # the only server found on the network; waits for an admin
+//! vesper-launcher leave                     # asks first on a terminal; --yes in a script
+//! vesper-launcher status --json
+//! vesper-launcher site info --all
 //! vesper-launcher site create               # asks for the site's name (a terminal)
 //! vesper-launcher site create --name "Example Church" --json
 //! vesper-launcher admin-password reset      # asks twice (a terminal); else one line on stdin
@@ -43,26 +51,474 @@ fn call(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> anyhow::Result<serde_json::Value> {
+    call_for(api, method, path, body, Duration::from_secs(30))
+}
+
+/// [`call`] that may take up to `timeout`.
+fn call_for(
+    api: &str,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+    timeout: Duration,
+) -> anyhow::Result<serde_json::Value> {
+    match ask(api, method, path, body, timeout)? {
+        (s, v) if (200..300).contains(&s) => Ok(v),
+        (_, v) => anyhow::bail!("{}", problem_of(&v)),
+    }
+}
+
+/// `method path` to the Launcher service's local API: its status and JSON answer (an error
+/// only when the service doesn't answer).
+fn ask(
+    api: &str,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+    timeout: Duration,
+) -> anyhow::Result<(u16, serde_json::Value)> {
     let body = body.map(|b| b.to_string());
     let r = crate::http::request(
         method,
         &format!("http://{api}/launcher/v1{path}"),
         &[("Content-Type", "application/json")],
         body.as_deref().map(str::as_bytes),
-        Duration::from_secs(30),
+        timeout,
     )
     .map_err(|e| {
         anyhow::anyhow!("the Vesper Launcher service doesn't answer at {api} ({e}): is it running? (systemctl status vesper-launcher)")
     })?;
-    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
-    if !(200..300).contains(&r.status) {
-        let m = v["error"]["message"]
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| String::from_utf8_lossy(&r.body).trim().to_string());
-        anyhow::bail!("{m}");
+    let v = serde_json::from_slice(&r.body).unwrap_or_else(
+        |_| serde_json::json!({"error": {"message": String::from_utf8_lossy(&r.body).trim()}}),
+    );
+    Ok((r.status, v))
+}
+
+/// An error answer's message.
+fn problem_of(v: &serde_json::Value) -> String {
+    v["error"]["message"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| v.to_string())
+}
+
+/// The site this machine is in, as the service holds it (`GET /launcher/v1/site`); `None`
+/// when it isn't in one.
+fn this_site(api: &str) -> anyhow::Result<Option<protocol::LauncherSiteInfo>> {
+    match ask(api, "GET", "/site", None, Duration::from_secs(30))? {
+        (404, _) => Ok(None),
+        (s, v) if (200..300).contains(&s) => Ok(Some(serde_json::from_value(v)?)),
+        (_, v) => anyhow::bail!("{}", problem_of(&v)),
     }
-    Ok(v)
+}
+
+/// A PC's role in the site, for people.
+fn pc_role_name(r: Option<protocol::PcRole>) -> &'static str {
+    match r {
+        Some(protocol::PcRole::Admin) => "Admin",
+        Some(protocol::PcRole::Operator) => "Operator",
+        None => "not told",
+    }
+}
+
+/// What `leave` is asked.
+#[derive(Clone, Debug, Default)]
+pub struct LeaveArgs {
+    /// The Launcher service's local API (`127.0.0.1:5556`).
+    pub api: String,
+    /// Don't ask first (a script).
+    pub yes: bool,
+}
+
+/// How long leaving may take: a display box's role run under way finishes its step first.
+const LEAVE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// `vesper-launcher leave`: leaves the site through the running service
+/// (`POST /launcher/v1/leave`): the site's server is told (the PC's row and its keys go), the
+/// machine's keys are forgotten (the Launcher's and the Oriel key it holds) and what needs a
+/// site stops. On a terminal (`interactive`) it asks first unless `yes`; a script gives
+/// `--yes`. Not in a site: a join waiting for approval is taken back, else nothing happens.
+pub fn leave(
+    a: &LeaveArgs,
+    input: &mut dyn BufRead,
+    interactive: bool,
+    out: &mut dyn Write,
+) -> anyhow::Result<()> {
+    let Some(site) = this_site(&a.api)? else {
+        let setup = call(&a.api, "GET", "/setup", None)?;
+        if setup["join"]["state"] == "waiting" {
+            call(&a.api, "DELETE", "/setup/join", None)?;
+            writeln!(
+                out,
+                "This machine isn't in a site: its join waiting for approval at {} was taken back.",
+                setup["join"]["serverName"].as_str().unwrap_or_default()
+            )?;
+        } else {
+            writeln!(out, "This machine isn't in a site: nothing to leave.")?;
+        }
+        return Ok(());
+    };
+    if !a.yes {
+        anyhow::ensure!(
+            interactive,
+            "leaving the site \"{}\" from a script: give --yes",
+            site.site_name
+        );
+        write!(
+            out,
+            "Leave the site \"{}\" (server {} at {})? This machine forgets its keys (the Launcher's and the Oriel key it holds), the site's server removes this PC, and what needs a site stops. [y/N] ",
+            site.site_name, site.server_name, site.address
+        )?;
+        out.flush()?;
+        let answer = read_line(input)?.unwrap_or_default();
+        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+            writeln!(out, "Not left.")?;
+            return Ok(());
+        }
+    }
+    let v = call_for(
+        &a.api,
+        "POST",
+        "/leave",
+        Some(serde_json::json!({})),
+        LEAVE_TIMEOUT,
+    )?;
+    let left: protocol::LauncherLeft = serde_json::from_value(v)?;
+    writeln!(
+        out,
+        "Left the site \"{}\": this machine's keys are forgotten.",
+        left.site_name.as_deref().unwrap_or(&site.site_name)
+    )?;
+    if left.server_told {
+        writeln!(
+            out,
+            "The site's server removed this PC (its keys are revoked there)."
+        )?;
+    }
+    if !left.stopped.is_empty() {
+        writeln!(
+            out,
+            "Stopped, as it needs a site: {} (joining a site again sets it up again).",
+            left.stopped.join(", ")
+        )?;
+    }
+    if let Some(p) = &left.problem {
+        writeln!(out, "Note: {p}.")?;
+    }
+    Ok(())
+}
+
+/// What `status` is asked.
+#[derive(Clone, Debug, Default)]
+pub struct StatusArgs {
+    /// The Launcher service's local API (`127.0.0.1:5556`).
+    pub api: String,
+    /// Only JSON ([`StatusJson`]), for a script.
+    pub json: bool,
+}
+
+/// `vesper-launcher status --json`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusJson {
+    /// The site this machine is in (`null`: none).
+    pub site: Option<protocol::LauncherSiteInfo>,
+    /// Joining: `joined`, `waiting` (for an admin's approval) or `notJoined`.
+    pub join: String,
+    /// What this PC does (`both`, `operator`, `server`, `display`; `null`: not chosen).
+    pub role: Option<String>,
+    /// Its name.
+    pub role_name: Option<String>,
+    /// The Launcher's version.
+    pub launcher_version: String,
+    /// Each product the Launcher manages.
+    pub products: Vec<ProductStatus>,
+}
+
+/// A product in [`StatusJson`].
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductStatus {
+    /// Its ID (`vesper`, `vesper-oriel`, …).
+    pub product: String,
+    /// Its name.
+    pub name: String,
+    /// Installed on this machine.
+    pub installed: bool,
+    /// The installed version.
+    pub version: Option<String>,
+    /// What it is doing (`running`, `stopped`, `installed`, …: `LauncherProduct.state`).
+    pub state: protocol::ProductState,
+}
+
+/// A product's state, for people.
+fn state_words(p: &ProductStatus) -> &'static str {
+    use protocol::ProductState as S;
+    if !p.installed {
+        return "not installed";
+    }
+    match p.state {
+        S::Running => "running",
+        S::Stopped => "stopped",
+        S::Starting => "starting",
+        S::Updating => "updating",
+        S::RollingBack => "rolling back",
+        S::Failed => "failed",
+        S::Installed => "installed",
+        S::Unknown => "unknown",
+    }
+}
+
+/// `vesper-launcher status`: the site this machine is in (or none), its role, and each
+/// product's state and version, from the running service (`GET /launcher/v1/overview`,
+/// `GET /launcher/v1/site`).
+pub fn status(a: &StatusArgs, out: &mut dyn Write) -> anyhow::Result<StatusJson> {
+    let ov = call(&a.api, "GET", "/overview", None)?;
+    let site = this_site(&a.api)?;
+    let report: protocol::LauncherReport = serde_json::from_value(ov["status"].clone())?;
+    let setup = &ov["setup"];
+    let role = setup["role"].as_str().map(str::to_string);
+    let role_name = role.as_deref().map(|r| {
+        crate::machine::ROLES
+            .iter()
+            .find(|d| d.id == r)
+            .map_or_else(|| r.to_string(), |d| d.name.to_string())
+    });
+    let s = StatusJson {
+        site,
+        join: setup["join"]["state"]
+            .as_str()
+            .unwrap_or("notJoined")
+            .to_string(),
+        role,
+        role_name,
+        launcher_version: report.launcher_version.clone(),
+        products: report
+            .products
+            .iter()
+            .map(|p| ProductStatus {
+                product: p.product.clone(),
+                name: p.name.clone(),
+                // (A product installed outside the Launcher whose version isn't known yet
+                // still runs.)
+                installed: p.version.is_some()
+                    || matches!(
+                        p.state,
+                        protocol::ProductState::Running | protocol::ProductState::Installed
+                    ),
+                version: p.version.clone(),
+                state: p.state,
+            })
+            .collect(),
+    };
+    if a.json {
+        writeln!(out, "{}", serde_json::to_string(&s)?)?;
+        return Ok(s);
+    }
+    let site_line = match (&s.site, s.join.as_str()) {
+        (Some(i), _) => format!(
+            "{} (server {} at {}), this PC as {}",
+            i.site_name,
+            i.server_name,
+            i.address,
+            pc_role_name(i.role)
+        ),
+        (None, "waiting") => format!(
+            "none yet: waiting for an admin's approval at {}",
+            setup["join"]["serverName"].as_str().unwrap_or_default()
+        ),
+        (None, _) => "none (join one with: vesper-launcher join)".to_string(),
+    };
+    writeln!(out, "Site:      {site_line}")?;
+    let services: Vec<&str> = setup["roles"]
+        .as_array()
+        .map(|r| r.iter().filter_map(|x| x.as_str()).collect())
+        .unwrap_or_default();
+    let role_line = match (&s.role_name, services.is_empty()) {
+        (Some(n), _) => n.clone(),
+        (None, false) => services.join(", "),
+        (None, true) => "none chosen".to_string(),
+    };
+    writeln!(out, "Role:      {role_line}")?;
+    writeln!(out, "Launcher:  {}", s.launcher_version)?;
+    if s.products.is_empty() {
+        writeln!(out, "Products:  none")?;
+        return Ok(s);
+    }
+    writeln!(out, "Products:")?;
+    let width = s
+        .products
+        .iter()
+        .map(|p| p.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    for p in &s.products {
+        writeln!(
+            out,
+            "  {:<width$}  {:<12}  {}",
+            p.name,
+            p.version.as_deref().unwrap_or("-"),
+            state_words(p)
+        )?;
+    }
+    Ok(s)
+}
+
+/// What `site info` is asked.
+#[derive(Clone, Debug, Default)]
+pub struct SiteInfoArgs {
+    /// The Launcher service's local API (`127.0.0.1:5556`).
+    pub api: String,
+    /// Also every other site seen on the network.
+    pub all: bool,
+    /// Only JSON ([`SiteInfoJson`]), for a script.
+    pub json: bool,
+}
+
+/// `vesper-launcher site info --json`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteInfoJson {
+    /// The site this machine is in (`null`: none).
+    pub site: Option<protocol::LauncherSiteInfo>,
+    /// With `--all`: every other site seen on the network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Vec<OtherSite>>,
+    /// With `--all`: why the network couldn't be looked at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// Another site seen on the network (mDNS), in [`SiteInfoJson`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherSite {
+    /// The site's name.
+    pub name: String,
+    /// Its server's name.
+    pub server: String,
+    /// Its server's address, `host:port`.
+    pub address: String,
+}
+
+/// The sites in `GET /launcher/v1/sites`' answer other than this machine's site (`own`: the
+/// ID of the server it joined through, and the site's name): the servers that run a site of
+/// their own (a server in another server's site, this one's included, advertises none). The
+/// mDNS record carries no site ID. Joined through the site's server (it advertises the site),
+/// this site is left out by that server's ID, and another site of the same name is listed.
+/// Joined through a member server (it advertises no site, or isn't seen), the site's real
+/// server has another ID: this site is then left out by its name.
+fn other_sites(found: &serde_json::Value, own: Option<(&str, &str)>) -> Vec<OtherSite> {
+    let list = found.as_array().map(Vec::as_slice).unwrap_or_default();
+    let through_site_server = own.is_some_and(|(id, _)| {
+        list.iter()
+            .any(|s| s["id"].as_str() == Some(id) && s["site"].is_string())
+    });
+    let mut v: Vec<OtherSite> = list
+        .iter()
+        .filter(|s| {
+            own.is_none_or(|(id, name)| {
+                s["id"].as_str() != Some(id)
+                    && (through_site_server || s["site"].as_str() != Some(name))
+            })
+        })
+        .filter_map(|s| {
+            let url = s["url"].as_str()?;
+            Some(OtherSite {
+                name: s["site"].as_str()?.to_string(),
+                server: s["name"].as_str().unwrap_or_default().to_string(),
+                address: crate::roles::url_host_port(url).to_string(),
+            })
+        })
+        .collect();
+    v.sort_by(|a, b| (&a.name, &a.server).cmp(&(&b.name, &b.server)));
+    v
+}
+
+/// `vesper-launcher site info`: the site this machine is in (its name, the site's server and
+/// its address, this PC's id and role, the keys held, when it joined and last reached the
+/// server), from the running service (`GET /launcher/v1/site`); with `all`, every other site
+/// seen on the network too (`GET /launcher/v1/sites`).
+pub fn site_info(a: &SiteInfoArgs, out: &mut dyn Write) -> anyhow::Result<SiteInfoJson> {
+    let site = this_site(&a.api)?;
+    let mut info = SiteInfoJson {
+        site,
+        others: None,
+        problem: None,
+    };
+    if a.all {
+        match call(&a.api, "GET", "/sites", None) {
+            Ok(found) => {
+                let own = info
+                    .site
+                    .as_ref()
+                    .map(|s| (s.server_id.as_str(), s.site_name.as_str()));
+                info.others = Some(other_sites(&found, own));
+            }
+            Err(e) => info.problem = Some(format!("can't look for sites on the network: {e}")),
+        }
+    }
+    if a.json {
+        writeln!(out, "{}", serde_json::to_string(&info)?)?;
+        return Ok(info);
+    }
+    match &info.site {
+        Some(s) => {
+            writeln!(out, "Site:          {}", s.site_name)?;
+            writeln!(out, "Server:        {}", s.server_name)?;
+            writeln!(out, "Address:       {}", s.address)?;
+            writeln!(
+                out,
+                "This PC:       {}, role {}",
+                s.pc_id,
+                pc_role_name(s.role)
+            )?;
+            let mut keys = vec![format!("Launcher ({})", s.launcher_key)];
+            if let Some(k) = &s.oriel_key {
+                keys.push(format!("Oriel ({k})"));
+            }
+            writeln!(out, "Keys held:     {}", keys.join(", "))?;
+            writeln!(out, "Joined:        {}", s.joined_at)?;
+            writeln!(
+                out,
+                "Last reached:  {}",
+                s.last_reached
+                    .as_deref()
+                    .unwrap_or("not since the Launcher service started")
+            )?;
+        }
+        None => writeln!(
+            out,
+            "This machine isn't in a site (join one with: vesper-launcher join)."
+        )?,
+    }
+    if a.all {
+        writeln!(out)?;
+        match (&info.others, &info.problem) {
+            (Some(o), _) if o.is_empty() => {
+                writeln!(out, "Other sites on the network: none found.")?
+            }
+            (Some(o), _) => {
+                writeln!(out, "Other sites on the network:")?;
+                let w = o.iter().map(|s| s.name.chars().count()).max().unwrap_or(0);
+                let ws = o
+                    .iter()
+                    .map(|s| s.server.chars().count())
+                    .max()
+                    .unwrap_or(0);
+                for s in o {
+                    writeln!(
+                        out,
+                        "  {:<w$}  server {:<ws$}  {}",
+                        s.name, s.server, s.address
+                    )?;
+                }
+            }
+            (None, Some(p)) => writeln!(out, "Other sites on the network: {p}")?,
+            (None, None) => {}
+        }
+    }
+    Ok(info)
 }
 
 /// The site's server to join: the one given, else the only Vesper server on the network.
@@ -112,9 +568,8 @@ pub fn join(a: &JoinArgs, out: &mut dyn Write) -> anyhow::Result<()> {
     if state["join"]["state"] == "joined" {
         writeln!(
             out,
-            "This machine is in the site already ({}). To join another, leave it first: curl -X DELETE -H 'Content-Type: application/json' http://{}/launcher/v1/setup/join",
+            "This machine is in the site already ({}). To join another, leave it first: vesper-launcher leave",
             state["join"]["serverName"].as_str().unwrap_or_default(),
-            a.api
         )?;
         call(
             &a.api,
@@ -174,15 +629,13 @@ pub fn join(a: &JoinArgs, out: &mut dyn Write) -> anyhow::Result<()> {
                 if !a.wait {
                     writeln!(
                         out,
-                        "(Not waiting: see where it stands with curl http://{}/launcher/v1/setup)",
-                        a.api
+                        "(Not waiting: see where it stands with: vesper-launcher status)"
                     )?;
                     return Ok(());
                 }
                 anyhow::ensure!(
                     Instant::now() < deadline,
-                    "no answer from the site yet; it is still waiting (cancel with curl -X DELETE -H 'Content-Type: application/json' http://{}/launcher/v1/setup/join)",
-                    a.api
+                    "no answer from the site yet; it is still waiting (cancel with: vesper-launcher leave)"
                 );
                 std::thread::sleep(Duration::from_secs(2));
                 v = call(&a.api, "GET", "/setup", None)?;
@@ -596,6 +1049,76 @@ mod tests {
         );
         assert_eq!(reach("http://127.0.0.1:8080/", "x").1, 8080);
         assert_eq!(reach("http://localhost", "x").1, protocol::DEFAULT_PORT);
+    }
+
+    #[test]
+    fn other_sites_leave_out_this_ones_and_servers_without_a_site() {
+        let found = serde_json::json!([
+            {"id": "srv-1", "name": "Main Server", "site": "Example Church", "url": "http://192.0.2.10:5555"},
+            // Another site that happens to have this one's name: listed.
+            {"id": "srv-5", "name": "Second Server", "site": "Example Church", "url": "http://192.0.2.11:5555"},
+            {"id": "srv-2", "name": "Chapel Server", "site": "Chapel Site", "url": "http://192.0.2.30:5555"},
+            {"id": "srv-3", "name": "Show Box", "site": null, "url": "http://192.0.2.31:5555"},
+            {"id": "srv-4", "name": "Annex", "site": "Annex Site", "url": "http://[2001:db8::4]:8080"},
+        ]);
+        let others = other_sites(&found, Some(("srv-1", "Example Church")));
+        assert_eq!(
+            others,
+            [
+                OtherSite {
+                    name: "Annex Site".into(),
+                    server: "Annex".into(),
+                    address: "[2001:db8::4]:8080".into()
+                },
+                OtherSite {
+                    name: "Chapel Site".into(),
+                    server: "Chapel Server".into(),
+                    address: "192.0.2.30:5555".into()
+                },
+                OtherSite {
+                    name: "Example Church".into(),
+                    server: "Second Server".into(),
+                    address: "192.0.2.11:5555".into()
+                },
+            ]
+        );
+        assert_eq!(
+            other_sites(&found, None).len(),
+            4,
+            "not in a site: every site"
+        );
+        assert!(other_sites(&serde_json::json!({}), None).is_empty());
+
+        // Review 4: joined through a member server (srv-3 advertises no site): the site's
+        // own server (srv-1, another ID) isn't listed as another site.
+        let names = |o: Vec<OtherSite>| o.into_iter().map(|s| s.server).collect::<Vec<_>>();
+        assert_eq!(
+            names(other_sites(&found, Some(("srv-3", "Example Church")))),
+            ["Annex", "Chapel Server"]
+        );
+        // The member isn't seen at all: the same.
+        assert_eq!(
+            names(other_sites(&found, Some(("srv-9", "Example Church")))),
+            ["Annex", "Chapel Server"]
+        );
+    }
+
+    #[test]
+    fn product_states_read_as_words() {
+        let p = |version: Option<&str>, state| ProductStatus {
+            product: "vesper".into(),
+            name: "Vesper".into(),
+            installed: version.is_some(),
+            version: version.map(str::to_string),
+            state,
+        };
+        use protocol::ProductState as S;
+        assert_eq!(state_words(&p(Some("0.5.0"), S::Running)), "running");
+        assert_eq!(
+            state_words(&p(Some("0.5.0"), S::RollingBack)),
+            "rolling back"
+        );
+        assert_eq!(state_words(&p(None, S::Stopped)), "not installed");
     }
 
     #[test]

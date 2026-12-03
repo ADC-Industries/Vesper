@@ -1,9 +1,25 @@
 // The Bible page's logic (plan 4.5, docs/SCRIPTURE-PLAN.md), plain TypeScript, unit tested:
 // verse keys and selection (click toggles, shift-click selects a range), the reference string a
 // selection makes ("Psalm 23:1–4, 6", the server's label format), the slide-split choice, the
-// recent references list and the preview URL's parameters.
+// recent references list, the preview URL's parameters, and how online (YouVersion) translations
+// and the provider's status read.
 
-import type { ReferencePlacement, ScriptureBook, ScriptureSlideRequest, ScriptureVerse } from "$protocol";
+import type { ReferencePlacement, ScriptureBook, ScriptureSlideRequest, ScriptureTranslation, ScriptureVerse, YouVersionStatus } from "$protocol";
+
+/** A translation in a picker: "KJV — King James Version", online ones marked. */
+export function translationLabel(t: Pick<ScriptureTranslation, "abbreviation" | "name" | "origin">): string {
+  return `${t.abbreviation} — ${t.name}${t.origin === "online" ? " · online" : ""}`;
+}
+
+/** Settings ▸ Bible's YouVersion status line: which key, how many Bibles. */
+export function youVersionLine(st: YouVersionStatus | null): string {
+  if (!st) return "Reading YouVersion's status…";
+  if (st.key === "none") return "Not configured in this build. Add the church's own YouVersion app key to use online Bibles.";
+  const key = st.key === "church" ? "The church's own YouVersion key" : "Vesper's built-in YouVersion key";
+  const n = st.bibles.length;
+  const bibles = n ? `${n} ${n === 1 ? "Bible" : "Bibles"} available` : st.lastError ? "no Bibles available" : "no Bibles listed yet";
+  return `${key} · ${bibles}`;
+}
 
 /** A verse's key in a selection: `"<chapter>:<verse>"`. */
 export type VerseKey = string;

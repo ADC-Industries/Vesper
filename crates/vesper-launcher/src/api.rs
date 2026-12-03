@@ -29,7 +29,9 @@
 //! | `POST /launcher/v1/site-join-code` | `JoinCodeInfo` `{id, code: "482 913", expiresInSeconds, …}` (`201`): a site join code for the next PC when it is another server, made by the Vesper server on this PC (`POST /api/v1/site/join-code`, as the server machine: loopback is the site's administrator there unless the server runs with `--no-trust-localhost`); earlier codes made there are taken back. `409` without a server here, or when the server refuses |
 //! | `POST /launcher/v1/setup/join` | `{server, code?, siteName?}`: join the site (its code, or an admin's approval; `siteName`: the site search's name for it, kept for Oriel's hand-over) → `SetupView`; `{onTv: true}`: a display box finishes on the TV (not joined here) |
 //! | `GET  /launcher/v1/setup/servers` | the Vesper servers on the network (mDNS, 1.5 s): as `sites` |
-//! | `DELETE /launcher/v1/setup/join` | take a waiting join back, or leave the site here (forget its keys, the Oriel key held too) → `SetupView` |
+//! | `DELETE /launcher/v1/setup/join` | take a waiting join back, or leave the site (as `POST /launcher/v1/leave`) → `SetupView` |
+//! | `GET  /launcher/v1/site` | `LauncherSiteInfo` `{siteId, siteName, serverName, serverId, server, address, pcId, role?, launcherKey, orielKey?, joinedAt, lastReached?}`: the site this machine is in, as the Launcher holds it (key ids only, never the keys); `404 notFound` when it isn't in one |
+//! | `POST /launcher/v1/leave` | `{}` → `LauncherLeft` `{siteName?, serverTold, problem?, stopped}`: leave the site (`vesper-launcher leave`): the site's server is told with the Launcher key (`DELETE /api/v1/updates/launchers/{machineId}`: the PC's row and its keys go there), the keys are forgotten here (`site.json`: the Launcher key and the Oriel key held), and what needs a site stops (the display box role's Vesper Mosaic Display, set up again once the machine joins a site); a waiting join is taken back. Not told (the server unreachable), it still leaves here: `problem` says so |
 //! | `GET  /launcher/v1/oriel-key` | `OrielKeyHandoff` `{siteId, siteName, serverId, baseUrl, pcId, key: {token, keyId}}`: the PC's Oriel key the Launcher holds, for Oriel on this PC; `404 notFound` when this PC isn't in a site or holds none (a display box) |
 //! | `POST /launcher/v1/oriel-key/reissue` | `{}` → `OrielKeyHandoff`: a new Oriel key from the site's server (the one before is revoked), stored and handed over; `404` as above, `409 conflict` refused (the PC was removed: join again), `503 unavailable` the site's server can't be reached or can't make one now |
 //! | `POST /launcher/v1/products/{product}/start`, `…/stop` | Launch, Stop (body `{}`) → `204` |
@@ -39,6 +41,7 @@
 //! | `GET  /launcher/v1/catalogue` | `Catalogue`: the products this machine can add, from the site's channel and GitHub |
 //! | `POST /launcher/v1/packages?file=NAME` | a package as the body, its `.minisig` base64 in `X-Vesper-Signature` → stored after verification: `{product, version, platform, keyId}` (a product this machine doesn't manage yet is managed from then on, as "Add app" does, so the setup can install it "from a file") |
 //! | `GET  /launcher/v1/products/{product}/logs?lines=200` | its log, as text |
+//! | `GET  /launcher/v1/log?maxBytes=` | `LogTail` (JSON): the end of the Launcher's own log, 256 KiB (at most 4 MiB): its `--log-file`, else on Linux the journal of `vesper-launcher.service` ([`crate::own_log`]) |
 //! | `GET  /launcher/v1/diagnostics` | `Diagnostics`: IDN's network checks (its doctor library: groups, problems first, each with its explanation and fix; `doctor` is a `protocol::IdnDoctorReport`), the Launcher's status, a report to copy (keys and tokens redacted) |
 //! | `GET  /launcher/v1/version` | `{version}`: the Launcher's own health check (its self-update) |
 //! | `GET  /launcher/v1/machine` | `MachineView`: what this PC does (the role the first setup chose, products with their state, site, source), the roles offered, the run under way |
@@ -47,7 +50,7 @@
 //! | `GET  /launcher/v1/machine/run` | `RunView`: each product's install or removal (phase, bytes, percent, plain words, details), the steps |
 //! | `POST /launcher/v1/machine/run/retry`, `…/cancel` | carry on now (from where the downloads stopped) / stop (what was downloaded is kept) → `RunView` |
 //! | `POST /launcher/v1/admin-password/reset` | `{password}` → `204`: a new admin password for the site, set on the Vesper server on this PC (`PUT /api/v1/site/admin-password` without the current one, as its own machine; the same as `vesper-launcher admin-password reset`). `400 badRequest` too short (fewer than 8 characters) or refused by the server, `409 conflict` no Vesper server installed here or it doesn't take the reset from here, `503 unavailable` the server on this PC doesn't answer. A browser's request only from the Launcher's own page |
-//! | `GET  /launcher/v1/sites` | the sites found on the network (their servers, mDNS): `[{name, site, url, host, version, here}]` (`site`: the site's name, `null` from an older server or one in another server's site; `here`: it is the server on this PC) |
+//! | `GET  /launcher/v1/sites` | the sites found on the network (their servers, mDNS): `[{id, name, site, url, host, version, here}]` (`id`: the server's; `site`: the site's name, `null` from an older server or one in another server's site; `here`: it is the server on this PC) |
 //!
 //! The Oriel key routes answer programs only (Oriel's native side): a request a browser makes
 //! (`Origin`, `Referer` or `Sec-Fetch-*`), even from the Launcher's own page, is refused. The
@@ -95,6 +98,8 @@ pub fn router(l: Arc<Launcher>) -> Router {
         .route("/launcher/v1/setup", get(setup).put(set_setup))
         .route("/launcher/v1/setup/join", post(join).delete(leave))
         .route("/launcher/v1/setup/servers", get(servers))
+        .route("/launcher/v1/site", get(site_info))
+        .route("/launcher/v1/leave", post(leave_site))
         .route("/launcher/v1/settings", get(settings).put(set_settings))
         .route("/launcher/v1/check", post(check))
         .route("/launcher/v1/pairing-code", get(pairing_code))
@@ -123,6 +128,7 @@ pub fn router(l: Arc<Launcher>) -> Router {
         )
         .route("/launcher/v1/products/{product}/logs", get(logs))
         .route("/launcher/v1/diagnostics", get(diagnostics))
+        .merge(crate::own_log::routes())
         .route(
             "/launcher/v1/version",
             get(|| async { axum::Json(json!({"version": crate::VERSION})) }),
@@ -486,21 +492,34 @@ fn sites_json(
             let url = s.base_url()?;
             let host = crate::roles::url_host(&url);
             let is_here = here.is_some_and(|id| id == s.id);
-            Some(json!({"name": s.name, "site": s.site, "url": url, "host": host, "version": s.version, "here": is_here}))
+            Some(json!({"id": s.id, "name": s.name, "site": s.site, "url": url, "host": host, "version": s.version, "here": is_here}))
         })
         .collect()
 }
 
+/// `DELETE /launcher/v1/setup/join`: a waiting join taken back, or the site left
+/// ([`Launcher::leave_site`]); the setup as it is then.
 async fn leave(State(l): State<Arc<Launcher>>) -> Response {
     let l2 = l.clone();
-    match tokio::task::spawn_blocking(move || l2.leave()).await {
-        Ok(Ok(())) => axum::Json(l.setup_view()).into_response(),
-        Ok(Err(e)) => launcher_error(e),
-        Err(e) => error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            &e.to_string(),
-        ),
+    match detached(async move { l2.leave_site().await }).await {
+        Ok(_) => axum::Json(l.setup_view()).into_response(),
+        Err(e) => launcher_error(e),
+    }
+}
+
+/// `POST /launcher/v1/leave`: the site left ([`Launcher::leave_site`]); what it did.
+async fn leave_site(State(l): State<Arc<Launcher>>) -> Response {
+    match detached(async move { l.leave_site().await }).await {
+        Ok(left) => axum::Json(left).into_response(),
+        Err(e) => launcher_error(e),
+    }
+}
+
+/// `GET /launcher/v1/site`: the site this machine is in.
+async fn site_info(State(l): State<Arc<Launcher>>) -> Response {
+    match l.site_info() {
+        Some(i) => axum::Json(i).into_response(),
+        None => error(StatusCode::NOT_FOUND, "notFound", "this PC isn't in a site"),
     }
 }
 

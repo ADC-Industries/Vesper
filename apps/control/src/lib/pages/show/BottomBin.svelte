@@ -1,24 +1,24 @@
 <script lang="ts">
-  // The Show page's bottom bin (under the slides): tabs Media / Audio / Props / Macros / Video
-  // Inputs (live network sources, G7), the bin playlists on the left and the picked one's items
-  // on the right. Hide folds it to a one-line bar (View ▸ Media Bin,
+  // The Show page's bottom bin (under the slides): tabs Media / Audio / Props / Macros (MacrosPanel) / Clear
+  // Groups (their editor, ClearGroupsPanel) / Video Inputs (live network sources, G7), the bin
+  // playlists on the left and the picked one's items on the right. Hide folds it to a one-line bar (View ▸ Media Bin,
   // Ctrl+M).
   import Plus from "lucide-svelte/icons/plus";
   import Layers from "lucide-svelte/icons/layers";
-  import SquareM from "lucide-svelte/icons/square-m";
   import PanelBottomClose from "lucide-svelte/icons/panel-bottom-close";
   import type { Connection } from "../../server";
   import { mediaState } from "../../state/media.svelte";
   import { showDocsState } from "../../state/showDocs.svelte";
   import { showView, type BinTab } from "../../state/show.svelte";
   import Tabs from "../../ui/Tabs.svelte";
-  import EmptyState from "../../ui/EmptyState.svelte";
   import MediaTree from "./MediaTree.svelte";
   import MediaBinPanel from "./MediaBinPanel.svelte";
   import AudioSources from "./AudioSources.svelte";
   import AudioPanel from "./AudioPanel.svelte";
   import PropsPanel from "./PropsPanel.svelte";
   import VideoInputsPanel from "./VideoInputsPanel.svelte";
+  import ClearGroupsPanel from "./ClearGroupsPanel.svelte";
+  import MacrosPanel from "./MacrosPanel.svelte";
 
   let { conn }: { conn: Connection } = $props();
 
@@ -27,6 +27,7 @@
     { value: "audio", label: "Audio" },
     { value: "props", label: "Props" },
     { value: "macros", label: "Macros" },
+    { value: "clearGroups", label: "Clear Groups" },
     { value: "inputs", label: "Video Inputs", title: "Cameras and other network video sources (IDN Open Protocol, compatible with NDI®)" },
   ];
 
@@ -34,7 +35,8 @@
     media: "Click to send to the Media layer · drag onto a slide to add a media cue",
     audio: "Click a track to play it on the Audio layer",
     props: "Click a prop to toggle it on the Props layer",
-    macros: "",
+    macros: "Click a macro to run it · right-click for its menu · Alt+A adds an action",
+    clearGroups: "Select a group to edit it · the status panel runs them",
     inputs: "Click a source to put it on the Video Input layer",
   };
 
@@ -51,7 +53,7 @@
     </button>
   </div>
   <div class="body" role="tabpanel" id="bin-panel-{tab}" aria-labelledby="bin-tab-{tab}">
-    {#if tab !== "macros" && tab !== "inputs"}
+    {#if tab !== "macros" && tab !== "inputs" && tab !== "clearGroups"}
       <nav class="lists" aria-label={tab === "media" ? "Media bins" : tab === "audio" ? "Audio sources" : "Prop lists"}>
         <div class="lhead">
           <span class="section-title">Playlists</span>
@@ -85,10 +87,10 @@
         <PropsPanel {conn} />
       {:else if tab === "inputs"}
         <VideoInputsPanel {conn} />
+      {:else if tab === "clearGroups"}
+        <ClearGroupsPanel {conn} />
       {:else}
-        <EmptyState icon={SquareM} title="Macros">
-          Macros (one button for a look, props, media and clears together) arrive in a later version.
-        </EmptyState>
+        <MacrosPanel {conn} />
       {/if}
     </div>
   </div>

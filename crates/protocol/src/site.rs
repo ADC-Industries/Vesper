@@ -66,6 +66,48 @@ pub fn site_discovery_address(typed: &str) -> Result<String, String> {
     Ok(format!("{s}:{SITE_DISCOVERY_PORT}"))
 }
 
+/// The message of the `409` a server in another server's site answers a PC leaving through
+/// it (`DELETE /api/v1/updates/launchers/{machineId}`): it names the site's server, `server`
+/// being its discovery address as the membership keeps it (`host:5959`, `[v6]:5959`,
+/// [`site_discovery_address`]). The Launcher reads it back with [`leave_elsewhere_host`].
+pub fn leave_elsewhere_message(server: &str) -> String {
+    format!(
+        "this server isn't the site's server: leave through the site's server (the machine at \
+         {server}), or an admin removes this PC in Site ▸ PCs there"
+    )
+}
+
+/// The host of the site's server a [`leave_elsewhere_message`] names: without its port, IPv6
+/// without brackets (`192.0.2.10:5959` → `192.0.2.10`, `[2001:db8::1]:5959` →
+/// `2001:db8::1`). `None` when the message names none, or something that isn't a host.
+pub fn leave_elsewhere_host(message: &str) -> Option<String> {
+    let rest = message.split_once("(the machine at ")?.1;
+    let named = rest.split_once(')')?.0.trim();
+    let host = if let Some(v6) = named.strip_prefix('[') {
+        let (h, after) = v6.split_once(']')?;
+        if !(after.is_empty() || after.strip_prefix(':')?.parse::<u16>().is_ok()) {
+            return None;
+        }
+        h
+    } else if named.matches(':').count() > 1 {
+        named // IPv6 without brackets: no port
+    } else {
+        match named.split_once(':') {
+            Some((h, p)) => {
+                p.parse::<u16>().ok()?;
+                h
+            }
+            None => named,
+        }
+    };
+    let bad = host.is_empty()
+        || host
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '/' | '@' | '[' | ']' | '?' | '#' | '\\'))
+        || (host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err());
+    (!bad).then(|| host.to_string())
+}
+
 /// How machines join the site (the site option `join.mode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -1162,6 +1204,32 @@ pub struct SiteApiKey {
 
 #[cfg(test)]
 mod tests {
+
+    /// Review 4: the leave `409` names the membership's discovery address (with its port);
+    /// the host is read from the very text the server sends.
+    #[test]
+    fn the_leave_409_names_the_sites_server_host() {
+        for (typed, want) in [
+            ("192.0.2.10", "192.0.2.10"),
+            ("site-server.local", "site-server.local"),
+            ("2001:db8::1", "2001:db8::1"),
+            ("[2001:db8::1]", "2001:db8::1"),
+        ] {
+            let m = leave_elsewhere_message(&site_discovery_address(typed).unwrap());
+            assert_eq!(leave_elsewhere_host(&m).as_deref(), Some(want), "{m}");
+        }
+        for m in [
+            "this server runs no site now",
+            "(the machine at )",
+            "(the machine at a b)",
+            "(the machine at u@h:1)",
+            "(the machine at [::1)",
+            "(the machine at h:port)",
+        ] {
+            assert_eq!(leave_elsewhere_host(m), None, "{m}");
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -55,69 +55,6 @@ fn stored_passphrase(paths: &Paths) -> Option<String> {
         .filter(|p| !p.is_empty())
 }
 
-/// Writes a file only this server's user may read (0600 on Unix; on Windows also SYSTEM and
-/// the Administrators), atomically.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let dir = path.parent().expect("a folder");
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(
-        ".codex-export-passphrase.{}.tmp",
-        uuid::Uuid::new_v4()
-    ));
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        o.mode(0o600);
-    }
-    let r = (|| {
-        let mut f = o.open(&tmp)?;
-        // Windows: the data folder lets every local user read; this file gets its own
-        // protected ACL before the secret goes in.
-        #[cfg(windows)]
-        protect(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    r
-}
-
-/// Windows: gives `path` a protected ACL (nothing inherited from the data folder, where every
-/// local user may read): full control for SYSTEM, the Administrators and the file's owner
-/// (the account the server runs as, which made it), no one else.
-#[cfg(windows)]
-fn protect(path: &Path) -> std::io::Result<()> {
-    use std::os::windows::process::CommandExt as _;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new("icacls")
-        .arg(path)
-        .args([
-            "/inheritance:r",
-            "/grant:r",
-            "*S-1-5-18:F",
-            "*S-1-5-32-544:F",
-            "*S-1-3-4:F",
-            "/Q",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!(
-            "icacls couldn't make the file private: {}",
-            String::from_utf8_lossy(&out.stdout).trim()
-        )))
-    }
-}
-
 /// `HH:MM`, 24 h.
 fn parse_time(t: &str) -> Option<NaiveTime> {
     let (h, m) = t.split_once(':')?;
@@ -270,6 +207,7 @@ impl Exports {
         body: UpdateExportSettings,
     ) -> Result<CodexExportStatus, ApiError> {
         super::host(sh)?;
+        let _config = self.config.lock().await;
         let paths = Paths::new(&sh.data().root);
         let mut s = settings(&paths);
         if let Some(e) = body.enabled {
@@ -325,7 +263,12 @@ impl Exports {
             .map_err(join_err)?
             .map_err(|e| api(ErrorCode::Internal, format!("saving failed: {e:#}")))?;
         // (Perhaps another folder: tried again at the next tick.)
-        crate::lock(&self.state).failed_at = None;
+        {
+            let mut st = crate::lock(&self.state);
+            st.failed_at = None;
+            st.changes += 1;
+        }
+        drop(_config);
         changed(sh);
         self.status(sh).await
     }
@@ -340,9 +283,10 @@ impl Exports {
         if let Some(p) = &passphrase {
             super::check_passphrase(p, "passphrase")?;
         }
+        let _config = self.config.lock().await;
         let path = Paths::new(&sh.data().root).passphrase();
         tokio::task::spawn_blocking(move || match passphrase {
-            Some(p) => write_private(&path, p.as_bytes()),
+            Some(p) => vesper_core::fs::write_atomic_private(&path, p.as_bytes()),
             None => match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
@@ -355,7 +299,9 @@ impl Exports {
             let mut st = crate::lock(&self.state);
             st.last_error = None;
             st.failed_at = None;
+            st.changes += 1;
         }
+        drop(_config);
         changed(sh);
         self.status(sh).await
     }
@@ -383,11 +329,18 @@ impl Exports {
             return;
         }
         let paths = Paths::new(&sh.data().root);
-        let s = settings(&paths);
+        // The settings, the passphrase and the change count as one (a change in between would
+        // otherwise clear the failure of a try that already used it: tried again at once).
+        let (s, passphrase, changes) = {
+            let _config = self.config.lock().await;
+            let s = settings(&paths);
+            let p = stored_passphrase(&paths);
+            (s, p, crate::lock(&self.state).changes)
+        };
         if !s.enabled {
             return;
         }
-        let Some(passphrase) = stored_passphrase(&paths) else {
+        let Some(passphrase) = passphrase else {
             return;
         };
         let dir = folder(&paths, &s);
@@ -464,8 +417,11 @@ impl Exports {
                     e.message
                 );
                 let mut st = crate::lock(&self.state);
-                st.last_error = Some(e.message);
-                st.failed_at = Some(std::time::Instant::now());
+                // Newer settings or a new passphrase meanwhile: they are tried at the next tick.
+                if st.changes == changes {
+                    st.last_error = Some(e.message);
+                    st.failed_at = Some(std::time::Instant::now());
+                }
             }
         }
         changed(sh);

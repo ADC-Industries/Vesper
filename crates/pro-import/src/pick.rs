@@ -4,10 +4,17 @@
 //!
 //! - [`catalog`]: the bundle's documents by section (libraries and their presentations,
 //!   playlists, themes, media bins, audio playlists, and each kind of configuration), the
-//!   sections a collection can't take yet marked so;
+//!   sections a collection can't take marked so, and the ones that go to a Vesper server
+//!   instead (looks and masks: each server has its own);
 //! - [`closure`]: the picked documents and everything they refer to (a presentation's library,
-//!   themes, groups and media; a playlist's presentations and folders), in the order an import
-//!   adds them;
+//!   themes, groups and media; a playlist's presentations and folders; a macro's props,
+//!   messages, timers and clear groups; the themes and media of the picked looks and masks), in
+//!   the order an import adds them;
+//! - [`screens`], [`look_uses`]: the program's screens and which ones each look restyles or
+//!   sets the stage theme of (the import matches them to a server's audience and stage
+//!   screens);
+//! - [`server_documents`]: the picked looks (on the matched screens) and masks (with the ones
+//!   those looks use), for that server;
 //! - [`local_file`]: where a media asset's file is on this computer.
 //!
 //! Nothing here reads or writes the library: it works on the [`ImportBundle`].
@@ -16,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use model::{
-    AssetLocation, BinBrowser, Document, DocumentKind, MediaAsset, PlaylistNodeKind,
+    AssetLocation, BinBrowser, Document, DocumentKind, Look, Mask, MediaAsset, PlaylistNodeKind,
     PlaylistPurpose,
 };
 use serde::Serialize;
@@ -37,6 +44,8 @@ pub const PACKAGE_KINDS: &[DocumentKind] = &[
     DocumentKind::Message,
     DocumentKind::Prop,
     DocumentKind::StageLayout,
+    DocumentKind::ClearGroup,
+    DocumentKind::Macro,
 ];
 
 /// One document to pick.
@@ -58,6 +67,9 @@ pub struct PickItem {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PickSection {
+    /// Its documents go to a Vesper server the user picks, not the collection (looks, masks).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub server: bool,
     /// `libraries`, `playlists`, `themes`, `mediaBins`, `audioPlaylists`, or a configuration
     /// kind (`groups`, `timers`, `stageLayouts`, `props`, `messages`, `macros`,
     /// `clearGroups`, `looks`, `screens`, `masks`, `videoInputs`, `audioInputs`).
@@ -97,8 +109,17 @@ fn section(key: &str, label: &str, config: bool, mut items: Vec<PickItem>) -> Pi
         key: key.into(),
         label: label.into(),
         config,
+        server: false,
         unavailable: None,
         items,
+    }
+}
+
+/// Goes to a Vesper server (looks, masks).
+fn per_server(key: &str, label: &str, items: Vec<PickItem>) -> PickSection {
+    PickSection {
+        server: true,
+        ..section(key, label, true, items)
     }
 }
 
@@ -142,6 +163,7 @@ pub fn catalog(b: &ImportBundle) -> Vec<PickSection> {
         key: "libraries".into(),
         label: "Libraries".into(),
         config: false,
+        server: false,
         unavailable: None,
         items,
     });
@@ -242,40 +264,37 @@ pub fn catalog(b: &ImportBundle) -> Vec<PickSection> {
         true,
         b.messages.iter().map(|x| item(x, &x.name, None)).collect(),
     ));
-    let not_yet = "Not imported yet: a collection can't take these over the network";
-    let per_box = "Not imported: each Vesper sets these up for its own screens (Screens & Looks)";
-    out.push(unavailable(
+    out.push(section(
         "macros",
         "Macros",
-        not_yet,
+        true,
         b.macros.iter().map(|x| item(x, &x.name, None)).collect(),
     ));
-    out.push(unavailable(
+    out.push(section(
         "clearGroups",
         "Clear groups",
-        not_yet,
+        true,
         b.clear_groups
             .iter()
             .map(|x| item(x, &x.name, None))
             .collect(),
     ));
-    out.push(unavailable(
+    out.push(per_server(
         "looks",
         "Looks",
-        per_box,
         b.looks.iter().map(|x| item(x, &x.name, None)).collect(),
     ));
+    out.push(per_server(
+        "masks",
+        "Masks",
+        b.masks.iter().map(|x| item(x, &x.name, None)).collect(),
+    ));
+    let per_box = "Not imported: each Vesper sets these up for its own screens (Screens & Looks)";
     out.push(unavailable(
         "screens",
         "Screens",
-        per_box,
+        "Not imported: the Looks' screens are matched to the chosen Vesper's own screens",
         b.screens.iter().map(|x| item(x, &x.name, None)).collect(),
-    ));
-    out.push(unavailable(
-        "masks",
-        "Masks",
-        per_box,
-        b.masks.iter().map(|x| item(x, &x.name, None)).collect(),
     ));
     out.push(unavailable(
         "videoInputs",
@@ -363,6 +382,12 @@ fn package_documents(b: &ImportBundle) -> Vec<(DocumentKind, Value)> {
             .iter()
             .map(|d| (DocumentKind::StageLayout, to_value(d))),
     );
+    out.extend(
+        b.clear_groups
+            .iter()
+            .map(|d| (DocumentKind::ClearGroup, to_value(d))),
+    );
+    out.extend(b.macros.iter().map(|d| (DocumentKind::Macro, to_value(d))));
     out
 }
 
@@ -395,8 +420,12 @@ fn is_folder(v: &Value) -> bool {
 
 /// The `picked` documents (by ID) and everything they refer to, followed through the IDs
 /// they hold (a presentation's library, themes, groups, timers and media; a playlist's
-/// presentations and its folders; a theme's or bin's media), in [`PACKAGE_KINDS`] order. A
-/// playlist is never taken because another document names it, only its folders are.
+/// presentations and its folders; a theme's or bin's media; a macro's props, messages, timers,
+/// clear groups and presentations), in [`PACKAGE_KINDS`] order. A playlist is never taken
+/// because another document names it, only its folders are. Picked looks and masks aren't in
+/// a package (they go to a server, [`server_documents`]), but what they use is: a look's
+/// themes and stage themes (stage layouts), a mask's media (and those of the masks the picked
+/// looks use).
 pub fn closure(b: &ImportBundle, picked: &HashSet<uuid::Uuid>) -> Vec<(DocumentKind, Value)> {
     let all = package_documents(b);
     let by_id: HashMap<uuid::Uuid, &(DocumentKind, Value)> =
@@ -408,6 +437,25 @@ pub fn closure(b: &ImportBundle, picked: &HashSet<uuid::Uuid>) -> Vec<(DocumentK
             && taken.insert(*id)
         {
             queue.push(&d.1);
+        }
+    }
+    // What the picked looks and masks use.
+    let (looks, masks) = server_picks(b, picked);
+    let followed: Vec<Value> = looks
+        .iter()
+        .map(to_value)
+        .chain(masks.iter().map(to_value))
+        .collect();
+    for v in &followed {
+        let mut found = HashSet::new();
+        uuids(v, &mut found);
+        for u in found {
+            if let Some(d) = by_id.get(&u)
+                && d.0 != DocumentKind::PlaylistNode
+                && taken.insert(u)
+            {
+                queue.push(&d.1);
+            }
         }
     }
     while let Some(v) = queue.pop() {
@@ -426,6 +474,134 @@ pub fn closure(b: &ImportBundle, picked: &HashSet<uuid::Uuid>) -> Vec<(DocumentK
     all.into_iter()
         .filter(|(_, v)| id_of(v).is_some_and(|id| taken.contains(&id)))
         .collect()
+}
+
+/// One of the program's screens (for matching to a server's).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickScreen {
+    /// ID (as the looks name it).
+    pub id: String,
+    /// Name.
+    pub name: String,
+    /// A stage screen (a look sets its stage theme; it is matched to a stage screen).
+    pub stage: bool,
+}
+
+/// The screens a look restyles (its audience screens) or sets the stage theme of (its stage
+/// screens), and the masks it puts on them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookUse {
+    /// The look's ID.
+    pub look: String,
+    /// The screens it lists ([`PickScreen::id`]), in its order: audience screens, then stage
+    /// screens.
+    pub screens: Vec<String>,
+    /// The masks it uses.
+    pub masks: Vec<String>,
+}
+
+/// The program's screens, in their order.
+pub fn screens(b: &ImportBundle) -> Vec<PickScreen> {
+    let mut v: Vec<&model::Screen> = b.screens.iter().collect();
+    v.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.id.0.cmp(&b.id.0)));
+    v.into_iter()
+        .map(|s| PickScreen {
+            id: s.id.0.to_string(),
+            name: s.name.clone(),
+            stage: !matches!(
+                s.kind,
+                model::ScreenKind::Audience | model::ScreenKind::Unknown
+            ),
+        })
+        .collect()
+}
+
+/// Every look's screens and masks.
+pub fn look_uses(b: &ImportBundle) -> Vec<LookUse> {
+    b.looks
+        .iter()
+        .map(|l| {
+            let mut masks: Vec<String> = Vec::new();
+            for m in l.screens.iter().filter_map(|s| s.mask) {
+                if !masks.contains(&m.0.to_string()) {
+                    masks.push(m.0.to_string());
+                }
+            }
+            LookUse {
+                look: l.id.0.to_string(),
+                screens: l
+                    .screens
+                    .iter()
+                    .map(|s| s.screen)
+                    .chain(l.stage_screens.iter().map(|s| s.screen))
+                    .map(|s| s.0.to_string())
+                    .collect(),
+                masks,
+            }
+        })
+        .collect()
+}
+
+/// The picked looks (as they are) and masks: the picked ones and those the picked looks use.
+fn server_picks(b: &ImportBundle, picked: &HashSet<uuid::Uuid>) -> (Vec<Look>, Vec<Mask>) {
+    let looks: Vec<Look> = b
+        .looks
+        .iter()
+        .filter(|l| picked.contains(&l.id.0))
+        .cloned()
+        .collect();
+    let used: HashSet<uuid::Uuid> = looks
+        .iter()
+        .flat_map(|l| l.screens.iter().filter_map(|s| s.mask.map(|m| m.0)))
+        .collect();
+    let masks = b
+        .masks
+        .iter()
+        .filter(|m| picked.contains(&m.id.0) || used.contains(&m.id.0))
+        .cloned()
+        .collect();
+    (looks, masks)
+}
+
+/// What goes to the server the user picked for the looks: the `picked` looks, each with only
+/// the entries of the screens `matched` maps (the program's screen → the server's, audience
+/// to audience and stage to stage; a screen mapped to `None` or not at all is "not used": its
+/// entry is left out, and so is a second entry for a server screen another one took), the
+/// stage screens' entries naming the stage theme the program showed there, in the bundle's
+/// order; and the picked masks
+/// with the ones those looks still use. IDs stay the program's (a macro's look link keeps
+/// working on that server).
+pub fn server_documents(
+    b: &ImportBundle,
+    picked: &HashSet<uuid::Uuid>,
+    matched: &HashMap<uuid::Uuid, Option<uuid::Uuid>>,
+) -> (Vec<Look>, Vec<Mask>) {
+    let (mut looks, _) = server_picks(b, picked);
+    for l in &mut looks {
+        let mut taken = HashSet::new();
+        let mut to = |from: &mut model::ScreenId| match matched.get(&from.0).copied().flatten() {
+            Some(to) if taken.insert(to) => {
+                *from = model::ScreenId(to);
+                true
+            }
+            _ => false,
+        };
+        l.screens.retain_mut(|sl| to(&mut sl.screen));
+        l.stage_screens.retain_mut(|st| to(&mut st.screen));
+    }
+    let used: HashSet<uuid::Uuid> = looks
+        .iter()
+        .flat_map(|l| l.screens.iter().filter_map(|s| s.mask.map(|m| m.0)))
+        .collect();
+    let masks = b
+        .masks
+        .iter()
+        .filter(|m| picked.contains(&m.id.0) || used.contains(&m.id.0))
+        .cloned()
+        .collect();
+    (looks, masks)
 }
 
 /// The library's name for a new collection: its only library's, else the data folder's.
@@ -597,17 +773,183 @@ mod tests {
             (pl.id.to_string(), Some("Sundays"))
         );
         assert!(c[3].config && !c[0].config);
-        // A macro is listed, not importable.
+        // Macros and clear groups go into the collection; looks and masks to a server;
+        // screens are matched, not imported.
         let mut b2 = b.clone();
         b2.macros.push(model::Macro {
             name: "Walk-in".into(),
             ..model::Macro::default()
         });
-        let m = catalog(&b2)
+        b2.clear_groups.push(model::ClearGroup::clear_all());
+        b2.looks.push(model::Look {
+            name: "Lyrics only".into(),
+            ..model::Look::default()
+        });
+        b2.screens.push(model::Screen::default());
+        let c2 = catalog(&b2);
+        let get = |k: &str| c2.iter().find(|s| s.key == k).unwrap();
+        for k in ["macros", "clearGroups"] {
+            assert!(get(k).unavailable.is_none() && get(k).config && !get(k).server);
+        }
+        assert!(get("looks").server && get("looks").unavailable.is_none());
+        assert!(get("screens").unavailable.is_some());
+    }
+
+    #[test]
+    fn looks_go_to_the_matched_screens_with_their_masks_and_stage_themes_and_pull_their_themes() {
+        let (mut b, ..) = bundle();
+        let theme = b.themes[0].clone();
+        let (front, side, stage) = (
+            model::Screen {
+                name: "Front".into(),
+                sort_key: "a".into(),
+                ..Default::default()
+            },
+            model::Screen {
+                name: "Side".into(),
+                sort_key: "b".into(),
+                ..Default::default()
+            },
+            model::Screen {
+                name: "Stage".into(),
+                sort_key: "c".into(),
+                kind: model::ScreenKind::Stage,
+                ..Default::default()
+            },
+        );
+        let band = model::StageLayout {
+            name: "Band".into(),
+            ..Default::default()
+        };
+        let unused = model::StageLayout {
+            name: "Speaker".into(),
+            ..Default::default()
+        };
+        let logo = model::Mask {
+            name: "Logo".into(),
+            ..Default::default()
+        };
+        let spare = model::Mask {
+            name: "Spare".into(),
+            ..Default::default()
+        };
+        let look = model::Look {
+            name: "Lower third".into(),
+            screens: vec![
+                model::ScreenLook {
+                    screen: front.id,
+                    mask: Some(logo.id),
+                    ..Default::default()
+                },
+                model::ScreenLook {
+                    screen: side.id,
+                    template_override: Some(model::TemplateOverride {
+                        theme: model::Link::named(theme.id, "Plain"),
+                        slide: model::TemplateSlideId::new(),
+                        mapping: Default::default(),
+                        keep_inline_formatting: true,
+                        hide_when_empty: true,
+                    }),
+                    ..Default::default()
+                },
+            ],
+            // ProPresenter's stage screen showed "Band": the look's stage theme there.
+            stage_screens: vec![model::StageScreenLook {
+                screen: stage.id,
+                layout: model::Link::named(band.id, "Band"),
+            }],
+            ..Default::default()
+        };
+        b.screens = vec![stage.clone(), side.clone(), front.clone()];
+        b.masks = vec![logo.clone(), spare.clone()];
+        b.looks = vec![look.clone()];
+        b.stage_layouts = vec![band.clone(), unused.clone()];
+        let s = screens(&b);
+        assert_eq!(
+            s.iter()
+                .map(|x| (x.name.as_str(), x.stage))
+                .collect::<Vec<_>>(),
+            [("Front", false), ("Side", false), ("Stage", true)]
+        );
+        let u = &look_uses(&b)[0];
+        assert_eq!(
+            u.screens,
+            [
+                front.id.to_string(),
+                side.id.to_string(),
+                stage.id.to_string()
+            ]
+        );
+        assert_eq!(u.masks, [logo.id.to_string()]);
+        // Front matched, Side not used: its entry goes; the look's mask comes along.
+        let here = uuid::Uuid::new_v4();
+        let matched = HashMap::from([(front.id.0, Some(here)), (side.id.0, None)]);
+        let picked = HashSet::from([look.id.0]);
+        let (looks, masks) = server_documents(&b, &picked, &matched);
+        assert_eq!(looks.len(), 1);
+        assert_eq!(looks[0].id, look.id);
+        assert_eq!(looks[0].screens.len(), 1);
+        assert_eq!(looks[0].screens[0].screen.0, here);
+        assert_eq!(masks.iter().map(|m| m.id).collect::<Vec<_>>(), [logo.id]);
+        // The stage screen not matched: no stage theme.
+        assert!(looks[0].stage_screens.is_empty());
+        // Matched to the server's stage screen: the stage theme ProPresenter showed there.
+        let monitor = uuid::Uuid::new_v4();
+        let with_stage = HashMap::from([(front.id.0, Some(here)), (stage.id.0, Some(monitor))]);
+        let (looks, _) = server_documents(&b, &picked, &with_stage);
+        assert_eq!(looks[0].stage_screens.len(), 1);
+        assert_eq!(looks[0].stage_screens[0].screen.0, monitor);
+        assert_eq!(
+            looks[0].stage_layout_for(model::ScreenId(monitor)),
+            Some(band.id)
+        );
+        // Two of its screens on one server screen: the first one keeps it.
+        let both = HashMap::from([(front.id.0, Some(here)), (side.id.0, Some(here))]);
+        let (looks, _) = server_documents(&b, &picked, &both);
+        assert!(looks[0].screens[0].mask.is_some() && looks[0].screens.len() == 1);
+        // A picked mask goes too.
+        let (_, masks) = server_documents(&b, &HashSet::from([spare.id.0]), &matched);
+        assert_eq!(masks.iter().map(|m| m.id).collect::<Vec<_>>(), [spare.id]);
+        // The closure takes the look's theme and its stage theme (not the other stage layout).
+        let docs = closure(&b, &picked);
+        let kinds: Vec<DocumentKind> = docs.iter().map(|(k, _)| *k).collect();
+        assert_eq!(kinds, [DocumentKind::Theme, DocumentKind::StageLayout]);
+        assert_eq!(docs[1].1["id"], band.id.to_string());
+    }
+
+    #[test]
+    fn macros_take_what_they_run() {
+        let (mut b, ..) = bundle();
+        let prop = model::Prop {
+            name: "Logo".into(),
+            ..Default::default()
+        };
+        let clear = model::ClearGroup::clear_all();
+        let m: model::Macro = serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::new_v4(), "name": "Walk-in",
+            "actions": [
+                {"id": uuid::Uuid::new_v4(), "kind": {"type": "prop", "prop": {"id": prop.id}}},
+                {"id": uuid::Uuid::new_v4(), "kind": {"type": "clearGroup", "group": {"id": clear.id}}},
+                {"id": uuid::Uuid::new_v4(), "kind": {"type": "look", "look": {"id": uuid::Uuid::new_v4(), "name": "Full"}}}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(m.actions.len(), 3);
+        b.props = vec![prop.clone()];
+        b.clear_groups = vec![clear.clone()];
+        b.macros = vec![m.clone()];
+        let kinds: Vec<DocumentKind> = closure(&b, &HashSet::from([m.id.0]))
             .into_iter()
-            .find(|s| s.key == "macros")
-            .unwrap();
-        assert!(m.unavailable.is_some() && m.config);
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                DocumentKind::Prop,
+                DocumentKind::ClearGroup,
+                DocumentKind::Macro
+            ]
+        );
     }
 
     #[test]

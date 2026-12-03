@@ -10,6 +10,10 @@
 //! Before a `result`, the writer sends any state it has not sent yet, so a client always has
 //! the state a result's `revision` names when it reads the result.
 //!
+//! `?stream=events` (a web admin panel, which has no show state): no `state` messages at all,
+//! and none of the operator's live meters (`audioLevels`, `timerTick`): `hello`, the events
+//! (`siteChanged`, `codexChanged`, notices, …) and the replies only.
+//!
 //! The writer pings every [`AppState::ws_ping`]; a client the reader hears nothing from (not
 //! even a pong) for three of those has gone away (Wi-Fi lost, laptop asleep) and is dropped,
 //! with its previews.
@@ -70,13 +74,14 @@ pub async fn handler(
         .get::<std::net::SocketAddr>()
         .map(|a| a.ip())
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+    let events_only = crate::api::query_param(req.uri().query(), "stream") == Some("events");
     let actor = app.shared.site.actor(&access, peer);
     let who = crate::presence::Who {
         name: actor.client.clone(),
         user: actor.signed_in.then_some(actor.user).flatten(),
         computer: None,
     };
-    ws.on_upgrade(move |socket| connection(app, socket, declared, access, token, who))
+    ws.on_upgrade(move |socket| connection(app, socket, declared, access, token, who, events_only))
 }
 
 /// The paired client's key still holds (not revoked, not expired, its site the same).
@@ -114,6 +119,7 @@ async fn connection(
     access: Access,
     token: Option<String>,
     mut who: crate::presence::Who,
+    events_only: bool,
 ) {
     let (mut sink, mut stream) = socket.split();
     if let Some(v) = declared
@@ -135,7 +141,7 @@ async fn connection(
     tracing::debug!(?access, "WebSocket connected");
     let (out_tx, out_rx) = mpsc::channel::<Out>(64);
     let (prev_tx, prev_rx) = mpsc::channel::<Bytes>(4);
-    let writer = tokio::spawn(writer(app.clone(), sink, out_rx, prev_rx));
+    let writer = tokio::spawn(writer(app.clone(), sink, out_rx, prev_rx, events_only));
     let mut previews: HashMap<ScreenId, JoinHandle<()>> = HashMap::new();
     let mut shutdown = app.shutdown.clone();
     let mut recheck = tokio::time::interval(RECHECK);
@@ -375,6 +381,7 @@ async fn writer(
     mut sink: futures_util::stream::SplitSink<WebSocket, Message>,
     mut out: mpsc::Receiver<Out>,
     mut previews: mpsc::Receiver<Bytes>,
+    events_only: bool,
 ) {
     let mut state = app.show.subscribe();
     let mut events = app.shared.events.subscribe();
@@ -388,13 +395,13 @@ async fn writer(
         },
     };
     let snapshot = state.borrow_and_update().clone();
-    let first = [
-        hello,
-        ServerMessage::State {
+    let mut first = vec![hello];
+    if !events_only {
+        first.push(ServerMessage::State {
             revision: snapshot.revision,
             state: snapshot.state.clone(),
-        },
-    ];
+        });
+    }
     for m in first
         .iter()
         .chain(app.shared.recent_notices().iter().map(|m| m.as_ref()))
@@ -425,7 +432,7 @@ async fn writer(
                 }
                 Some(Out::Msg(m)) => {
                     let m = *m;
-                    if matches!(m, ServerMessage::Result(_)) && state.has_changed().unwrap_or(false) {
+                    if !events_only && matches!(m, ServerMessage::Result(_)) && state.has_changed().unwrap_or(false) {
                         let s = state.borrow_and_update().clone();
                         if sink.send(text(&state_msg(&s))).await.is_err() {
                             break;
@@ -434,7 +441,7 @@ async fn writer(
                     text(&m)
                 }
             },
-            r = state.changed() => {
+            r = state.changed(), if !events_only => {
                 if r.is_err() {
                     break;
                 }
@@ -442,6 +449,11 @@ async fn writer(
                 text(&state_msg(&s))
             }
             e = events.recv() => match e {
+                Ok(m) if events_only
+                    && matches!(*m, ServerMessage::AudioLevels { .. } | ServerMessage::TimerTick { .. }) =>
+                {
+                    continue
+                }
                 Ok(m) => text(&m),
                 Err(broadcast::error::RecvError::Lagged(n)) => text(&ServerMessage::Notice {
                     level: NoticeLevel::Warning,

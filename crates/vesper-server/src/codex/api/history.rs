@@ -1,6 +1,9 @@
 //! Per-document version history (`/api/v1/codex/history/...`, [`crate::codex::history`]):
 //! on the box's active collection (on a show box the list, a version and a restore are
 //! forwarded to the Codex, which keeps the history; the settings answer `409 codexElsewhere`).
+//! Only presentations and playlists have versions: any other kind answers `400`. Themes and
+//! macros keep their last 20 copies for undo only ([`crate::codex::history::COPIES`]), with no
+//! route here.
 //!
 //! | Route | |
 //! |---|---|

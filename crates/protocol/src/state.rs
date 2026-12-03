@@ -23,6 +23,10 @@ pub struct ShowState {
     pub restorable_layers: Vec<Layer>,
     /// The active look (`null` = every layer on every screen).
     pub active_look: Option<LookId>,
+    /// Where slides go (a slide destination action): `all`, or `stageOnly` while the audience
+    /// screens don't draw the slide layer.
+    #[serde(default)]
+    pub slide_destination: model::SlideTarget,
     /// Transitions in progress (as of this revision; progress is not streamed).
     pub transitions: Vec<TransitionState>,
     /// What the transport controls act on when no layer is given: the foreground video when
@@ -33,8 +37,9 @@ pub struct ShowState {
     /// Every timer with its live value (in the timers' sort order). Between states, while a
     /// timer runs, `timerTick` messages carry the values (at most once a second).
     pub timers: Vec<TimerState>,
-    /// Stage layouts chosen by slide actions (`stageLayout`) or `setStageLayout`, per stage
-    /// screen (`screen: null` = every stage screen; a later choice for one screen wins).
+    /// Stage layouts switched to by slide actions (`stageLayout`) or `setStageLayout`, per
+    /// stage screen (`screen: null` = every stage screen; a later choice for one screen wins),
+    /// until the next look change.
     pub stage_layouts: Vec<StageLayoutState>,
     /// What each stage screen shows: its effective layout (see [`StageScreenState`]), in
     /// screen order. Every stage screen document is listed, running or not.
@@ -581,7 +586,8 @@ pub struct MessageLayerState {
     pub visible: bool,
 }
 
-/// A stage layout chosen for the show (by a slide action or `setStageLayout`).
+/// A stage layout switched to (by a slide action or `setStageLayout`) until the next look
+/// change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct StageLayoutState {
@@ -591,10 +597,9 @@ pub struct StageLayoutState {
     pub layout: StageLayoutId,
 }
 
-/// The layout a stage screen shows. It is the most specific of: a choice in
-/// [`ShowState::stage_layouts`] for the screen, one for every stage screen, the screen
-/// document's stored layout (`kind.layout`), the first stage layout, the built-in
-/// "Current / Next" layout (`layout: null`).
+/// The layout a stage screen shows (its theme). It is the most specific of: a switch in
+/// [`ShowState::stage_layouts`] for the screen, one for every stage screen, the live look's
+/// theme for the screen (`Look.stageScreens`), the first stage layout, the built-in "Current / Next" layout (`layout: null`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct StageScreenState {

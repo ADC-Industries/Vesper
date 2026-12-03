@@ -4,6 +4,7 @@ import type { PpProgress, PpScan, PpSent } from "../tauri";
 import { libraryPage } from "./library.svelte";
 import { importProPresenter, NEW_COLLECTION, ppImport, type PpDeps } from "./ppImport.svelte";
 import { creds } from "./prefs";
+import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";
 
 const scan: PpScan = {
@@ -23,6 +24,8 @@ const scan: PpScan = {
     },
     { key: "groups", label: "Groups", config: true, items: [{ kind: "globalGroup", id: "g1", name: "Chorus" }] },
   ],
+  screens: [],
+  lookUses: [],
   report: { counts: {}, missingMedia: [], unsupportedActions: {}, unmappedFeatures: {}, fonts: [], parseFailures: [] },
 };
 
@@ -46,7 +49,7 @@ const rest = {
   }),
 };
 
-let deps: PpDeps & { send: ReturnType<typeof vi.fn> };
+let deps: PpDeps & { send: ReturnType<typeof vi.fn>; serverDocuments: ReturnType<typeof vi.fn> };
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe("Import ▸ ProPresenter Library…", () => {
@@ -69,12 +72,14 @@ describe("Import ▸ ProPresenter Library…", () => {
       defaultFolder: vi.fn(async () => "/home/someone/Documents/ProPresenter"),
       pickFolder: vi.fn(async () => "/elsewhere/ProPresenter"),
       scan: vi.fn(async () => scan),
+      serverDocuments: vi.fn(async () => ({ looks: [], masks: [], uses: 0 })),
       send: vi.fn(async (_s: string, _p: string[], _t: unknown, onProgress: (p: PpProgress) => void): Promise<PpSent> => {
         onProgress({ phase: "upload", done: 5, total: 10 });
         return { preview: preview([]), omitted: 1, missing: [{ name: "Walk-in", reason: "not found on this computer" }] };
       }),
       cancel: vi.fn(async () => {}),
       saveReport: vi.fn(async () => "/home/someone/report.txt"),
+      sleep: vi.fn(async () => {}),
     };
     ppImport.deps = deps;
     vi.spyOn(libraryPage, "onCodexBox").mockImplementation((fn) => fn(rest as never, { token: () => "key-here", clientId: null }));
@@ -181,5 +186,188 @@ describe("Import ▸ ProPresenter Library…", () => {
     await ppImport.read();
     expect(ppImport.step).toBe("source");
     expect(ppImport.problem).toMatch(/doesn't look like/);
+  });
+
+  it("sends the looks to the chosen Vesper first, screens matched, then the package naming their new IDs", async () => {
+    const withLooks: PpScan = {
+      ...scan,
+      sections: [
+        ...scan.sections,
+        { key: "looks", label: "Looks", config: true, server: true, items: [{ kind: "look", id: "k1", name: "Lyrics" }] },
+      ],
+      screens: [
+        { id: "s1", name: "Front", stage: false },
+        { id: "s2", name: "Side", stage: false },
+      ],
+      lookUses: [{ look: "k1", screens: ["s1", "s2"], masks: [] }],
+    };
+    (deps.scan as ReturnType<typeof vi.fn>).mockResolvedValue(withLooks);
+    const look = { id: "k1", name: "Lyrics", schemaVersion: 1 };
+    deps.serverDocuments.mockResolvedValue({ looks: [look], masks: [], uses: 1 });
+    const serverAsked: { method: string; path: string; body?: unknown }[] = [];
+    const serverRest = {
+      screens: vi.fn(async () => [
+        { id: "v1", name: "FRONT", kind: { type: "audience" } },
+        { id: "v2", name: "Back", kind: { type: "audience" } },
+      ]),
+      previewLookImport: vi.fn(async (body: unknown) => {
+        serverAsked.push({ method: "POST", path: "/looks/import", body });
+        return { items: [{ kind: "look", id: "k1", name: "Lyrics", class: "sameName", existing: { id: "x1", name: "lyrics" }, defaultChoice: "keepBoth" }] };
+      }),
+      applyLookImport: vi.fn(async (body: unknown) => {
+        serverAsked.push({ method: "POST", path: "/looks/import/apply", body });
+        return { added: 0, replaced: 1, same: 0, kept: 0, keptBoth: 0, skipped: [], remapped: [{ from: "k1", to: "x1" }] };
+      }),
+    };
+    const before = session.conn;
+    session.conn = { rest: serverRest } as never;
+    try {
+      await ppImport.open();
+      await ppImport.read();
+      await ppImport.pick(ppImport.targets[0]!);
+      // (A first import: the configuration, looks too, ticked.)
+      ppImport.collection = NEW_COLLECTION;
+      await ppImport.toItems();
+      expect(ppImport.picks.has("k1")).toBe(true);
+      expect(ppImport.hasServerPicks).toBe(true);
+      await ppImport.next();
+      expect(ppImport.step).toBe("server");
+      expect(deps.send).not.toHaveBeenCalled();
+      await ppImport.pickServer(ppImport.targets[0]!);
+      expect(ppImport.step).toBe("screens");
+      // Only the exact name (any case) is chosen; the user picks the rest.
+      expect(ppImport.matched).toEqual({ s1: "v1", s2: null });
+      ppImport.match("s2", "v2");
+      await ppImport.previewLooks();
+      expect(deps.serverDocuments).toHaveBeenCalledWith("s1", ["k1"], { s1: "v1", s2: "v2" });
+      expect(serverAsked[0]?.body).toEqual({ looks: [look], masks: [], program: "proPresenter" });
+      // A look of the same name there: asked (kept both by default), not applied yet.
+      expect(ppImport.step).toBe("lookCollisions");
+      const { setSameName } = await import("../server/collisions");
+      ppImport.lookCollisions = setSameName(ppImport.lookCollisions!, ppImport.lookCollisions!.sameName[0]!, "replace");
+      await ppImport.applyLooks();
+      expect(serverAsked[1]?.body).toEqual({ looks: [look], masks: [], program: "proPresenter", decisions: [{ kind: "look", id: "k1", choice: "replace" }] });
+      // Then the package, its macros following the look's ID there.
+      expect(deps.send).toHaveBeenCalled();
+      const call = deps.send.mock.calls[0]!;
+      expect(call[1]).toEqual(["L1", "p1", "g1", "k1"]);
+      expect(call[4]).toEqual({ k1: "x1" });
+      // (Nothing to ask in a new collection: applied straight on.)
+      expect(ppImport.step).toBe("report");
+      expect(ppImport.report?.looks?.find((c) => c.label === "Replaced")?.n).toBe(1);
+    } finally {
+      session.conn = before;
+      (deps.scan as ReturnType<typeof vi.fn>).mockResolvedValue(scan);
+    }
+  });
+
+  it("goes straight to the report when only looks were ticked and they use nothing", async () => {
+    const onlyLooks: PpScan = {
+      ...scan,
+      sections: [{ key: "looks", label: "Looks", config: true, server: true, items: [{ kind: "look", id: "k1", name: "Lyrics" }] }],
+      screens: [],
+      lookUses: [{ look: "k1", screens: [], masks: [] }],
+    };
+    (deps.scan as ReturnType<typeof vi.fn>).mockResolvedValue(onlyLooks);
+    deps.serverDocuments.mockResolvedValue({ looks: [{ id: "k1", name: "Lyrics" }], masks: [], uses: 0 });
+    const serverRest = {
+      screens: vi.fn(async () => []),
+      previewLookImport: vi.fn(async () => ({ items: [{ kind: "look", id: "k1", name: "Lyrics", class: "new" }] })),
+      applyLookImport: vi.fn(async () => ({ added: 1, replaced: 0, same: 0, kept: 0, keptBoth: 0, skipped: [] })),
+    };
+    const before = session.conn;
+    session.conn = { rest: serverRest } as never;
+    try {
+      await ppImport.open();
+      await ppImport.read();
+      await ppImport.pick(ppImport.targets[0]!);
+      ppImport.collection = NEW_COLLECTION;
+      await ppImport.toItems();
+      await ppImport.next();
+      // No screens to match: compared and, nothing to ask, written at once.
+      await ppImport.pickServer(ppImport.targets[0]!);
+      expect(serverRest.applyLookImport).toHaveBeenCalled();
+      expect(deps.send).not.toHaveBeenCalled();
+      expect(ppImport.step).toBe("report");
+      expect(ppImport.report?.looks?.[0]).toEqual({ label: "Added", n: 1 });
+      expect(ppImport.report?.counts).toEqual([]);
+    } finally {
+      session.conn = before;
+      (deps.scan as ReturnType<typeof vi.fn>).mockResolvedValue(scan);
+    }
+  });
+
+  it("matches a stage screen and sets the looks' stage themes and Theme rows once the package brought their stage layouts and themes", async () => {
+    const withStage: PpScan = {
+      ...scan,
+      sections: [...scan.sections, { key: "looks", label: "Looks", config: true, server: true, items: [{ kind: "look", id: "k1", name: "Worship" }] }],
+      screens: [
+        { id: "s1", name: "Front", stage: false },
+        { id: "s9", name: "Band Monitor", stage: true },
+      ],
+      lookUses: [{ look: "k1", screens: ["s1", "s9"], masks: [] }],
+    };
+    (deps.scan as ReturnType<typeof vi.fn>).mockResolvedValue(withStage);
+    const theme = { screen: "v9", layout: { id: "sl-band", name: "Band" } };
+    const row = { theme: { id: "th-lower", name: "Lower Third" }, slide: "ts-1" };
+    deps.serverDocuments.mockResolvedValue({ looks: [{ id: "k1", name: "Worship", screens: [{ screen: "v1", templateOverride: row }], stageScreens: [theme] }], masks: [], uses: 1 });
+    const bodies: unknown[] = [];
+    let layoutAsks = 0;
+    let themeAsks = 0;
+    const serverRest = {
+      screens: vi.fn(async () => [
+        { id: "v1", name: "Front", kind: { type: "audience" } },
+        { id: "v8", name: "front", kind: { type: "stage" } },
+        { id: "v9", name: "band monitor", kind: { type: "stage" } },
+      ]),
+      // Not there before the package; the third ask after it finds it.
+      stageLayouts: vi.fn(async () => (++layoutAsks >= 4 ? [{ id: "sl-band", name: "Band" }] : [])),
+      // The theme likewise (the server would leave the Theme row empty before).
+      themes: vi.fn(async () => (++themeAsks >= 4 ? [{ id: "th-lower", name: "Lower Third", slides: [{ id: "ts-1", name: "Lower", slide: "s-1" }] }] : [])),
+      looks: vi.fn(async () => [{ id: "k1", name: "Worship", revision: "r1", schemaVersion: 1 }]),
+      previewLookImport: vi.fn(async () => ({ items: [{ kind: "look", id: "k1", name: "Worship", class: "new" }] })),
+      applyLookImport: vi.fn(async (body: unknown) => {
+        bodies.push(body);
+        return bodies.length === 1
+          ? { added: 1, replaced: 0, same: 0, kept: 0, keptBoth: 0, skipped: [] }
+          : { added: 0, replaced: 1, same: 0, kept: 0, keptBoth: 0, skipped: [], notes: ["Look “Worship”: made-up note"] };
+      }),
+    };
+    const before = session.conn;
+    session.conn = { rest: serverRest } as never;
+    try {
+      await ppImport.open();
+      await ppImport.read();
+      await ppImport.pick(ppImport.targets[0]!);
+      ppImport.collection = NEW_COLLECTION;
+      await ppImport.toItems();
+      await ppImport.next();
+      await ppImport.pickServer(ppImport.targets[0]!);
+      // The stage screen is offered the server's stage screens only; the same name preselected.
+      expect(ppImport.lookScreens.map((x) => x.id)).toEqual(["s1", "s9"]);
+      expect(ppImport.serverScreens.map((x) => x.id)).toEqual(["v1", "v8", "v9"]);
+      expect(ppImport.matched).toEqual({ s1: "v1", s9: "v9" });
+      await ppImport.previewLooks();
+      expect(deps.serverDocuments).toHaveBeenCalledWith("s1", ["k1"], { s1: "v1", s9: "v9" });
+      // The stage theme's layout and the Theme row's theme aren't there yet: the look goes
+      // without them first.
+      expect(ppImport.later).toEqual({ k1: { stage: [theme], themes: [{ screen: "v1", templateOverride: row }] } });
+      expect(bodies[0]).toEqual({ looks: [{ id: "k1", name: "Worship", screens: [{ screen: "v1" }] }], masks: [], program: "proPresenter" });
+      // The package (with the stage layout), then the stage theme on the stored look.
+      expect(deps.send).toHaveBeenCalled();
+      expect(ppImport.step).toBe("report");
+      expect(deps.sleep).toHaveBeenCalledTimes(2);
+      expect(bodies[1]).toEqual({
+        looks: [{ id: "k1", name: "Worship", schemaVersion: 1, stageScreens: [theme], screens: [{ screen: "v1", templateOverride: row }] }],
+        masks: [],
+        program: "proPresenter",
+        conflicts: "replace",
+      });
+      expect(ppImport.report?.lookNotes).toEqual(["Look “Worship”: made-up note"]);
+      expect(ppImport.report?.looks?.[0]).toEqual({ label: "Added", n: 1 });
+    } finally {
+      session.conn = before;
+      (deps.scan as ReturnType<typeof vi.fn>).mockResolvedValue(scan);
+    }
   });
 });

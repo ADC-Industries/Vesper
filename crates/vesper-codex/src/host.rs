@@ -73,16 +73,30 @@ pub trait Server: Send + Sync + 'static {
     fn forwarded_collection(&self) -> Option<CollectionId>;
     /// Plans adding one content document (a library, presentation, playlist node, theme,
     /// media bin or global group) as it was stored, validated against `content` like a
-    /// create with its ID (restoring it from the trash).
+    /// create with its ID (restoring it from the trash). Its actions are its own stored ones:
+    /// not refused by a check added since (a package's import tidies them first,
+    /// [`Server::check_show_doc`]).
     fn recreate(
         &self,
         content: &CollectionContent,
         kind: DocumentKind,
         doc: Value,
     ) -> Result<ContentPlanned, ConfigError>;
-    /// Checks a timer, message, prop or stage layout from elsewhere (a package's import) as
-    /// its create or update would (names, sizes, durations, tokens).
-    fn check_show_doc(&self, kind: DocumentKind, doc: &Value) -> Result<(), ConfigError>;
+    /// Checks a timer, message, prop, stage layout, clear group, macro or presentation (its
+    /// slides' actions) from elsewhere (a package's import) as its create or update would
+    /// (names, sizes, durations, tokens). A macro's or presentation's actions that are new or
+    /// changed compared with `existing` (the collection's own copy it would replace) and fail
+    /// a check are tidied instead of refusing the document: a delay clamped into 0–3600 s, a
+    /// TCP or UDP address that can't be read as `host:port` cleared, an action to this machine
+    /// (or an HTTP one that can't be read one way, or of an unknown capture operation) left
+    /// out. Returns what was tidied, for the import's report (the caller reports it once the
+    /// document is added or replaced).
+    fn check_show_doc(
+        &self,
+        kind: DocumentKind,
+        doc: &mut Value,
+        existing: Option<&Value>,
+    ) -> Result<Vec<String>, ConfigError>;
     /// A show box's presence report or lock request over the link (on the Codex box).
     fn presence_serve(&self, fingerprint: &str, kind: &str, payload: &[u8]) -> Reply;
     /// The site's presence list pushed by the Codex (on a show box).
@@ -160,8 +174,13 @@ impl<T: Server + ?Sized> Server for Arc<T> {
     ) -> Result<ContentPlanned, ConfigError> {
         (**self).recreate(content, kind, doc)
     }
-    fn check_show_doc(&self, kind: DocumentKind, doc: &Value) -> Result<(), ConfigError> {
-        (**self).check_show_doc(kind, doc)
+    fn check_show_doc(
+        &self,
+        kind: DocumentKind,
+        doc: &mut Value,
+        existing: Option<&Value>,
+    ) -> Result<Vec<String>, ConfigError> {
+        (**self).check_show_doc(kind, doc, existing)
     }
     fn presence_serve(&self, fingerprint: &str, kind: &str, payload: &[u8]) -> Reply {
         (**self).presence_serve(fingerprint, kind, payload)
@@ -221,6 +240,14 @@ pub enum CollectionUpdate {
         messages: Option<Vec<model::Message>>,
         /// Stage layouts.
         stage_layouts: Option<Vec<model::StageLayout>>,
+    },
+    /// New lists of macros or clear groups (what slide actions, macros and the status panel
+    /// run; nothing on screen depends on them).
+    Actions {
+        /// Macros.
+        macros: Option<Vec<model::Macro>>,
+        /// Clear groups.
+        clear_groups: Option<Vec<model::ClearGroup>>,
     },
     /// Another collection becomes active: its content (from the Codex state) replaces the
     /// show's, and the content the show had goes back to the Codex state, in one step.

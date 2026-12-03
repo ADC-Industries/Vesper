@@ -8,8 +8,14 @@
 //! | `GET /scripture/translations/{id}/books` | `ScriptureBook[]` (`404` unknown translation) |
 //! | `GET /scripture/parse?translation=&q=` | `ScriptureParse` |
 //! | `GET /scripture/passage?translation=&ref=` | `ScripturePassage` (`400` bad reference) |
-//! | `GET /scripture/search?translation=&q=&limit=` | `ScriptureSearch` (limit default 50, at most 500) |
+//! | `GET /scripture/search?translation=&q=&limit=` | `ScriptureSearch` (limit default 50, at most 500; an online translation: YouVersion's order, at most 20) |
+//!
+//! Each runs on a blocking thread: an online translation's lookup waits for YouVersion.
+//! YouVersion's failures answer `503 unavailable` (no key, the key refused, a Bible not
+//! licensed to it, offline) or `429 rateLimited`, with the operator-facing reason; never
+//! `401`/`403`, which would mean this server refused the client.
 
+use crate::youversion::OnlineError;
 use crate::{LookupError, Scripture};
 use axum::Router;
 use axum::extract::{FromRef, Path, Query, State};
@@ -45,7 +51,22 @@ pub fn api_error(e: LookupError) -> Error {
         LookupError::UnknownTranslation(_) => err(ErrorCode::NotFound, e.to_string()),
         LookupError::BadReference(_) => err(ErrorCode::BadRequest, e.to_string()),
         LookupError::Unreadable(_) => err(ErrorCode::Internal, e.to_string()),
+        LookupError::Online(ref o) => match o {
+            OnlineError::RateLimited(_) => err(ErrorCode::RateLimited, e.to_string()),
+            OnlineError::NotFound(_) => err(ErrorCode::NotFound, e.to_string()),
+            _ => err(ErrorCode::Unavailable, e.to_string()),
+        },
     }
+}
+
+/// Runs a lookup on a blocking thread.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, LookupError> + Send + 'static,
+) -> Result<T, Error> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+        .map_err(api_error)
 }
 
 /// Query parameters of the routes.
@@ -60,38 +81,34 @@ pub struct Params {
 }
 
 async fn translations(State(s): State<ScriptureState>) -> ApiResult<Vec<ScriptureTranslation>> {
-    ok(s.translations())
+    ok(blocking(move || Ok(s.translations())).await?)
 }
 
 async fn books(
     State(s): State<ScriptureState>,
     Path(id): Path<String>,
 ) -> ApiResult<Vec<ScriptureBook>> {
-    ok(s.get(&id).map_err(api_error)?.books())
+    ok(blocking(move || Ok(s.get(&id)?.books())).await?)
 }
 
 async fn parse(
     State(s): State<ScriptureState>,
     Query(p): Query<Params>,
 ) -> ApiResult<ScriptureParse> {
-    ok(s.get(&p.translation)
-        .map_err(api_error)?
-        .parse_feedback(&p.q))
+    ok(blocking(move || Ok(s.get(&p.translation)?.parse_feedback(&p.q))).await?)
 }
 
 async fn passage(
     State(s): State<ScriptureState>,
     Query(p): Query<Params>,
 ) -> ApiResult<ScripturePassage> {
-    let t = s.get(&p.translation).map_err(api_error)?;
-    ok(t.passage(&p.reference).map_err(api_error)?)
+    ok(blocking(move || s.get(&p.translation)?.passage(&p.reference)).await?)
 }
 
 async fn search(
     State(s): State<ScriptureState>,
     Query(p): Query<Params>,
 ) -> ApiResult<ScriptureSearch> {
-    let t = s.get(&p.translation).map_err(api_error)?;
     let limit = p.limit.unwrap_or(50).clamp(1, 500);
-    ok(t.search(&p.q, limit).map_err(api_error)?)
+    ok(blocking(move || s.get(&p.translation)?.search(&p.q, limit)).await?)
 }

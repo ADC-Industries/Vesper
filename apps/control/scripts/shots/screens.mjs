@@ -3,7 +3,8 @@
 // pattern panel, an output's Alpha Key, Color and Corner Pin tabs, the stage screen sending to an
 // attached display, a new display output on the audience screen, then the Looks tab with the live
 // look, a look's matrix edited (theme picker, unsaved edits, the prompt before another look
-// is picked), the mask picker and the mask
+// is picked), a stage screen's Theme (its picker, a theme picked, the stage theme dialog from
+// "Edit theme…"), the mask picker and the mask
 // editor (a keyhole, an overlay with a new polygon), a look with its transition and mask, a
 // new look and its delete confirmation; a stage screen's mask (the picker, a mask applied, a
 // deleted one refused on Apply); a Fill/Key pair on two displays (the fill's card, "Add the key
@@ -20,6 +21,9 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
   try {
     await settle(400);
     await openPage("Screens");
+    // The page keeps its tab for the session (another page's shots may have left it on Looks).
+    await page.getByRole("radio", { name: "Screens", exact: true }).click();
+    await settle(200);
     await shot("page-screens");
     await step("screens edited", async () => {
       const name = page.getByTestId("screen-name");
@@ -179,6 +183,26 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await page.getByTestId("look-revert").click();
       await settle(200);
     });
+    await step("looks: stage theme", async () => {
+      // A stage screen's theme is a stage layout, set per look; the picker makes ("New theme…")
+      // and edits ("Edit theme…") them too.
+      await page.getByTestId("look-stage-theme").first().click();
+      await page.getByTestId("look-stage-theme-menu").waitFor();
+      await settle(500);
+      await shot("looks-stage-theme-picker");
+      await page.getByTestId("stage-theme-option").filter({ hasText: "Speaker" }).click();
+      await settle(200);
+      await page.mouse.move(5, 300);
+      await shot("looks-stage-theme");
+      await page.getByTestId("look-stage-theme").first().click();
+      await page.getByTestId("stage-theme-edit").click();
+      await page.getByTestId("stage-theme-dialog").waitFor();
+      await settle(600);
+      await shot("stage-theme-dialog");
+      await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
+      await page.getByTestId("look-revert").click();
+      await settle(200);
+    });
     await step("looks: transition", async () => {
       await page.getByTestId("look-item").filter({ hasText: "Announcements" }).click();
       await settle(300);
@@ -193,7 +217,7 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await shot("looks-delete");
       await page.getByTestId("look-delete-ok").click();
       await settle(300);
-      await page.getByRole("radio", { name: "Screens" }).click();
+      await page.getByRole("radio", { name: "Screens", exact: true }).click();
     });
     await step("revert", async () => {
       await page.getByTestId("revert-btn").click();
@@ -261,7 +285,7 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await settle(300);
       await page.getByRole("radio", { name: "Looks" }).click();
       await settle(300);
-      await page.getByRole("radio", { name: "Screens" }).click();
+      await page.getByRole("radio", { name: "Screens", exact: true }).click();
       await settle(400);
       await page.getByTestId("screen-item").first().click();
       await settle(200);
@@ -363,7 +387,7 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       // Back and forth between the tabs: the Screens tab loads the outputs again.
       await page.getByRole("radio", { name: "Looks" }).click();
       await settle(300);
-      await page.getByRole("radio", { name: "Screens" }).click();
+      await page.getByRole("radio", { name: "Screens", exact: true }).click();
       await settle(400);
     });
     await step("window displays: a rehearsal window", async () => {

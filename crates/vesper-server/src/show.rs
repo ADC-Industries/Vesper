@@ -93,12 +93,20 @@
 //! applies its media (as above), then runs its other enabled actions **in list order**: timer
 //! (start / stop / reset / restart / set / adjust), message (show with token values / hide),
 //! prop (show / hide), look, clear layer, clear group, stage layout (recorded in
-//! [`ShowState::stage_layouts`]: the stage screens switch layouts) and macro (its actions in
+//! [`ShowState::stage_layouts`]: the stage screens switch layouts until the next look change) and macro (its actions in
 //! order, nested at most [`MAX_MACRO_DEPTH`] deep; media actions inside macros go to their
-//! layer). Disabled actions are skipped silently; kinds this server cannot run (video input,
-//! trigger, unsupported or unknown imported kinds) and actions whose target is missing are
-//! skipped and counted ([`ShowState::skipped_actions`], shown in the diagnostics). Action
-//! delays are not honoured yet (they run at once).
+//! layer), video input, slide destination ([`ShowState::slide_destination`]: stage only, the
+//! audience screens leave the slide layer out until slides go to every screen again), media
+//! playlist (a media bin's item, with its settings, as a media action), audio playlist (the
+//! playlist plays on the audio layer from the item, as when it is triggered by hand; for
+//! both, the first enabled item when the named one is gone). Capture
+//! (Record / Stream) and communication (a message to another device) reach outside the show:
+//! they are queued in [`ShowState::effects`] and the show actor performs them one after the
+//! other in list order, off the actor; one that fails is announced and the next one still runs
+//! ([`crate::communication`], [`crate::gateways`]). Disabled actions are skipped silently; kinds
+//! this server cannot run (trigger, unsupported or unknown imported kinds) and actions whose
+//! target is missing are skipped and counted ([`ShowState::skipped_actions`], shown in the
+//! diagnostics). Action delays are not honoured yet (they run at once).
 
 use crate::data::ShowData;
 use crate::timers::{Clock, Timers};
@@ -407,7 +415,8 @@ pub struct ShowState {
     /// The last change of each prop (keyed by the prop's UUID): props dissolve independently.
     pub slot_changes: HashMap<uuid::Uuid, LayerChange>,
     /// Stage layouts chosen by actions and `setStageLayout`: (stage screen, `None` = every
-    /// stage screen; layout). See [`crate::stage::layout_id_for`].
+    /// stage screen; layout), temporary switches until the next look change (cleared by
+    /// [`ShowState::set_look`]). See [`crate::stage::layout_id_for`].
     pub stage_layouts: Vec<(Option<ScreenId>, StageLayoutId)>,
     /// The message shown to the performers on stage screens.
     pub stage_message: Option<crate::stage::StageMessage>,
@@ -416,6 +425,11 @@ pub struct ShowState {
     pub captions: crate::captions::Shown,
     /// Actions skipped because they cannot run here (see the module docs).
     pub skipped_actions: u64,
+    /// Where slides go (slide destination actions; every screen at start).
+    pub slide_destination: model::SlideTarget,
+    /// Capture and communication actions run since the show actor last looked: it takes them
+    /// and performs them (see the module docs).
+    pub effects: Vec<ActionKind>,
     /// A look-ahead copy (`cursor`, prefetch): triggering slides runs no actions.
     pub probe: bool,
     /// The last thing cleared off each layer (`restoreLayer`).
@@ -506,7 +520,7 @@ pub fn uses_assets(state: &ShowState, data: &ShowData, assets: &[model::MediaAss
     let stage = data
         .screens
         .iter()
-        .any(|s| matches!(s.kind, ScreenKind::Stage { .. }));
+        .any(|s| matches!(s.kind, ScreenKind::Stage));
     stage && c.stage_layouts.iter().any(|l| mentions(l))
 }
 
@@ -525,7 +539,7 @@ mod doc_ids {
 /// The role a screen's on/off toggle belongs to.
 pub fn screen_role(screen: &Screen) -> ScreenRole {
     match screen.kind {
-        ScreenKind::Stage { .. } => ScreenRole::Stage,
+        ScreenKind::Stage => ScreenRole::Stage,
         _ => ScreenRole::Audience,
     }
 }
@@ -2156,6 +2170,76 @@ impl ShowState {
                     v.transition.as_ref(),
                 )
                 .is_ok(),
+            ActionKind::SlideDestination { target } => {
+                let target = match target {
+                    model::SlideTarget::StageOnly => model::SlideTarget::StageOnly,
+                    _ => model::SlideTarget::All,
+                };
+                if self.slide_destination != target {
+                    self.slide_destination = target;
+                    let t = self.layer_default(data, Layer::Slide).clone();
+                    self.record_change(Layer::Slide, t);
+                }
+                true
+            }
+            ActionKind::MediaPlaylist { bin, item } => {
+                let Some(b) = data.content.media_bins.iter().find(|b| b.id == bin.id) else {
+                    return false;
+                };
+                let items = match &b.kind {
+                    model::MediaBinKind::Manual { items } => items.as_slice(),
+                    model::MediaBinKind::Watched { last_scan, .. } => last_scan.as_slice(),
+                    _ => &[],
+                };
+                // The named item, or the first enabled one when it is gone (or none is named).
+                let found = item
+                    .as_ref()
+                    .and_then(|id| items.iter().find(|i| i.id == *id))
+                    .or_else(|| items.iter().find(|i| i.enabled));
+                let Some(t) = found.map(|i| i.trigger.clone()) else {
+                    return false;
+                };
+                self.run_action(data, &ActionKind::Media(t), false, depth, c)
+            }
+            ActionKind::AudioPlaylist { playlist, item } => {
+                let Ok(items) = playlist_items(data, playlist.id) else {
+                    return false;
+                };
+                let audio = |i: &&PlaylistItem| match &i.kind {
+                    PlaylistItemKind::Media(t) => {
+                        data.content.assets.get(&t.asset).map(|a| a.kind) == Some(MediaKind::Audio)
+                    }
+                    _ => false,
+                };
+                // The named item, or the first enabled one when it is gone (or none is named).
+                let found = item
+                    .as_ref()
+                    .and_then(|id| items.iter().find(|i| i.id == *id).filter(audio))
+                    .or_else(|| items.iter().filter(|i| i.enabled).find(audio));
+                let Some(id) = found.map(|i| i.id) else {
+                    return false;
+                };
+                self.trigger_playlist_item(data, playlist.id, id).is_ok()
+            }
+            ActionKind::Communication {
+                protocol, address, ..
+            } => {
+                // Not filled in yet (no address, `http://`): skipped, no notice.
+                if crate::communication::unfinished(*protocol, address)
+                    || *protocol == model::CommProtocol::Unknown
+                {
+                    return false;
+                }
+                self.effects.push(kind.clone());
+                true
+            }
+            ActionKind::Capture { operation } => {
+                if *operation == model::CaptureOperation::Unknown {
+                    return false;
+                }
+                self.effects.push(kind.clone());
+                true
+            }
             ActionKind::Trigger { .. } | ActionKind::Unsupported { .. } | ActionKind::Unknown => {
                 false
             }
@@ -2187,7 +2271,9 @@ impl ShowState {
         }
     }
 
-    /// Activates a look (`None` = every layer on every screen).
+    /// Activates a look (`None` = every layer on every screen), also when it is live already.
+    /// Stage layouts chosen by actions or `setStageLayout` end: the stage screens show the
+    /// look's themes.
     pub fn set_look(&mut self, data: &ShowData, look: Option<LookId>) -> Result<(), ShowError> {
         if let Some(id) = look
             && !data.looks.iter().any(|l| l.id == id)
@@ -2199,6 +2285,8 @@ impl ShowState {
             .and_then(|l| l.transition.clone())
             .unwrap_or(Transition::CUT);
         self.look = look;
+        // The look decides the stage screens' themes again: temporary switches end.
+        self.stage_layouts.clear();
         self.record_look_change(transition);
         Ok(())
     }
@@ -2619,7 +2707,7 @@ pub fn plan_screen<'a>(
         plan.fingerprint = 2;
         return plan;
     }
-    if matches!(screen.kind, ScreenKind::Stage { .. }) {
+    if matches!(screen.kind, ScreenKind::Stage) {
         plan_stage(data, state, screen, ctx, &mut plan);
         return plan;
     }
@@ -2636,10 +2724,14 @@ pub fn plan_screen<'a>(
         .look
         .and_then(|id| data.looks.iter().find(|l| l.id == id))
         .map(|l| l.for_screen(screen.id));
-    let layers = look
+    let mut layers = look
         .as_ref()
         .map(|l| l.layers)
         .unwrap_or(LayerVisibility::ALL);
+    // Slides go to the stage screens only (a slide destination action).
+    if state.slide_destination == model::SlideTarget::StageOnly {
+        layers.slide = false;
+    }
 
     let planned = |m: &LiveMedia| -> PlannedMedia {
         match (m.kind, m.play, data.content.asset_path(m.asset)) {

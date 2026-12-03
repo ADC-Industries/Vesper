@@ -57,7 +57,7 @@ async fn captions_layer_with_lines_from_another_captioner() {
         sort_key: "c".into(),
         size: model::Size::new(W as f64, H as f64),
         frame_rate: model::FrameRate::FPS30,
-        kind: model::ScreenKind::Stage { layout: None },
+        kind: model::ScreenKind::Stage,
         ..model::Screen::default()
     };
     write_doc(

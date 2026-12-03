@@ -134,7 +134,7 @@
   async function remove() {
     if (!sel) return;
     const t = sel;
-    if (await shell.confirm("Delete Timer", `Delete “${t.name || "Timer"}”? Slides and stage layouts that show it will show nothing.`)) await timersState.remove(t);
+    if (await shell.confirm("Delete Timer", `Delete “${t.name || "Timer"}”? Slides and stage themes that show it will show nothing.`)) await timersState.remove(t);
   }
 
   const blurOnEnter = (e: KeyboardEvent) => {

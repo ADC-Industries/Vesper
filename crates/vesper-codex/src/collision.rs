@@ -14,6 +14,11 @@
 //!   document's ID and replaces it) or `keepExisting` (skipped). A library defaults to
 //!   `keepExisting`: the package's presentations go into the collection's library of that name.
 //!
+//! **Where.** Everything here compares with an [`Existing`]: a collection
+//! ([`CollectionContent`]), or a server's own documents ([`BoxDocuments`]: its looks and masks,
+//! which Import ▸ ProPresenter Library… sends to the server the user picks), with the same
+//! classes and choices.
+//!
 //! **Content.** A playlist or presentation is compared as it would replace the collection's
 //! one (keeping its folder or library and place, [`crate::writer::as_replacement`]). A media
 //! asset is compared without what is the box's own (its location, status, probe, preparation
@@ -70,7 +75,132 @@ pub const SAME_NAME_KINDS: &[DocumentKind] = &[
     DocumentKind::Presentation,
     DocumentKind::PlaylistNode,
     DocumentKind::Theme,
+    DocumentKind::ClearGroup,
+    DocumentKind::Macro,
+    DocumentKind::Look,
+    DocumentKind::Mask,
 ];
+
+/// What an import compares with: a collection, or a server's own documents
+/// ([`BoxDocuments`]).
+pub trait Existing {
+    /// Whether it has `kind` `id`: `Some(true)` with the same content as incoming `v`,
+    /// `Some(false)` with other content, `None` not at all. `asset_sha`: an incoming media
+    /// asset's file's SHA-256, when known.
+    fn compare(
+        &self,
+        kind: DocumentKind,
+        id: uuid::Uuid,
+        v: &Value,
+        asset_sha: Option<&str>,
+    ) -> Option<bool>;
+    /// Its documents of the [`SAME_NAME_KINDS`] (kind, ID, name), playlists only (not
+    /// folders).
+    fn named(&self) -> Vec<(DocumentKind, uuid::Uuid, String)>;
+    /// Every name it has, by kind (a `keepBoth` suffix avoids them).
+    fn taken(&self) -> Vec<(DocumentKind, String)>;
+}
+
+impl Existing for CollectionContent {
+    fn compare(
+        &self,
+        kind: DocumentKind,
+        id: uuid::Uuid,
+        v: &Value,
+        asset_sha: Option<&str>,
+    ) -> Option<bool> {
+        crate::writer::current_revision(self, kind, id)?;
+        Some(same_content(self, kind, id, v, asset_sha))
+    }
+
+    fn named(&self) -> Vec<(DocumentKind, uuid::Uuid, String)> {
+        let mut out = Vec::new();
+        for l in self.libraries.values() {
+            out.push((DocumentKind::Library, l.id.0, l.name.clone()));
+        }
+        for p in self.presentations.iter() {
+            out.push((DocumentKind::Presentation, p.id.0, p.name.clone()));
+        }
+        for p in self.playlists.values() {
+            if matches!(p.kind, model::PlaylistNodeKind::Playlist { .. }) {
+                out.push((DocumentKind::PlaylistNode, p.id.0, p.name.clone()));
+            }
+        }
+        for t in self.themes.values() {
+            out.push((DocumentKind::Theme, t.id.0, t.name.clone()));
+        }
+        for g in self.clear_groups.iter() {
+            out.push((DocumentKind::ClearGroup, g.id.0, g.name.clone()));
+        }
+        for m in self.macros.iter() {
+            out.push((DocumentKind::Macro, m.id.0, m.name.clone()));
+        }
+        out
+    }
+
+    fn taken(&self) -> Vec<(DocumentKind, String)> {
+        let mut out: Vec<(DocumentKind, String)> =
+            self.named().into_iter().map(|(k, _, n)| (k, n)).collect();
+        // (Folders' names too: a kept-both playlist avoids them.)
+        for p in self.playlists.values() {
+            out.push((DocumentKind::PlaylistNode, p.name.clone()));
+        }
+        for x in self.assets.values() {
+            out.push((DocumentKind::MediaAsset, x.name.clone()));
+        }
+        for x in self.global_groups.iter() {
+            out.push((DocumentKind::GlobalGroup, x.name.clone()));
+        }
+        for x in self.media_bins.iter() {
+            out.push((DocumentKind::MediaBin, x.name.clone()));
+        }
+        out
+    }
+}
+
+/// A server's own documents an import compares with: its looks and masks (each server has
+/// its own; Import ▸ ProPresenter Library… sends the program's there).
+#[derive(Clone, Copy, Debug)]
+pub struct BoxDocuments<'a> {
+    /// Its looks.
+    pub looks: &'a [model::Look],
+    /// Its masks.
+    pub masks: &'a [model::Mask],
+}
+
+impl Existing for BoxDocuments<'_> {
+    fn compare(
+        &self,
+        kind: DocumentKind,
+        id: uuid::Uuid,
+        v: &Value,
+        _: Option<&str>,
+    ) -> Option<bool> {
+        let cur = match kind {
+            DocumentKind::Look => serde_json::to_value(self.looks.iter().find(|l| l.id.0 == id)?),
+            DocumentKind::Mask => serde_json::to_value(self.masks.iter().find(|m| m.id.0 == id)?),
+            _ => return None,
+        }
+        .ok()?;
+        Some(import_hash(kind, &cur).is_some() && import_hash(kind, &cur) == import_hash(kind, v))
+    }
+
+    fn named(&self) -> Vec<(DocumentKind, uuid::Uuid, String)> {
+        let looks = self
+            .looks
+            .iter()
+            .map(|l| (DocumentKind::Look, l.id.0, l.name.clone()));
+        let masks = self
+            .masks
+            .iter()
+            .map(|m| (DocumentKind::Mask, m.id.0, m.name.clone()));
+        looks.chain(masks).collect()
+    }
+
+    fn taken(&self) -> Vec<(DocumentKind, String)> {
+        self.named().into_iter().map(|(k, _, n)| (k, n)).collect()
+    }
+}
 
 /// One incoming document, classified.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,38 +317,24 @@ fn same_content(
         == Some(cur.as_str())
 }
 
-/// The collection's documents of a `sameName` kind by name (lowercase), each with its ID and
+/// The target's documents of a `sameName` kind by name (lowercase), each with its ID and
 /// name, leaving out `except` (IDs the package has: those compare by ID). The first by ID
 /// when several share a name.
 fn names(
-    c: &CollectionContent,
+    c: &dyn Existing,
     except: &HashSet<uuid::Uuid>,
 ) -> HashMap<(DocumentKind, String), (uuid::Uuid, String)> {
     let mut out: HashMap<(DocumentKind, String), (uuid::Uuid, String)> = HashMap::new();
-    let mut put = |kind: DocumentKind, id: uuid::Uuid, name: &str| {
+    for (kind, id, name) in c.named() {
         if except.contains(&id) || name.trim().is_empty() {
-            return;
+            continue;
         }
         let e = out
-            .entry((kind, name_key(name)))
-            .or_insert((id, name.to_string()));
+            .entry((kind, name_key(&name)))
+            .or_insert((id, name.clone()));
         if id < e.0 {
-            *e = (id, name.to_string());
+            *e = (id, name);
         }
-    };
-    for l in c.libraries.values() {
-        put(DocumentKind::Library, l.id.0, &l.name);
-    }
-    for p in c.presentations.iter() {
-        put(DocumentKind::Presentation, p.id.0, &p.name);
-    }
-    for p in c.playlists.values() {
-        if matches!(p.kind, model::PlaylistNodeKind::Playlist { .. }) {
-            put(DocumentKind::PlaylistNode, p.id.0, &p.name);
-        }
-    }
-    for t in c.themes.values() {
-        put(DocumentKind::Theme, t.id.0, &t.name);
     }
     out
 }
@@ -226,7 +342,7 @@ fn names(
 /// Every incoming document classified against `c` (`None`: a new collection, everything
 /// `new`). `asset_sha`: each incoming media asset's file's SHA-256, by asset ID.
 pub fn classify(
-    c: Option<&CollectionContent>,
+    c: Option<&dyn Existing>,
     docs: &[(DocumentKind, Value)],
     asset_sha: &HashMap<uuid::Uuid, String>,
 ) -> Vec<Classified> {
@@ -236,17 +352,13 @@ pub fn classify(
         .filter_map(|(kind, v)| {
             let id = id_of(v)?;
             let name = name_of(v);
-            let (class, existing) = match c {
-                None => (PackageItemClass::New, None),
-                Some(c) if crate::writer::current_revision(c, *kind, id).is_some() => {
-                    let sha = asset_sha.get(&id).map(String::as_str);
-                    if same_content(c, *kind, id, v, sha) {
-                        (PackageItemClass::Identical, None)
-                    } else {
-                        (PackageItemClass::Conflict, None)
-                    }
-                }
-                Some(_) => {
+            let compared =
+                c.and_then(|c| c.compare(*kind, id, v, asset_sha.get(&id).map(String::as_str)));
+            let (class, existing) = match (c, compared) {
+                (None, _) => (PackageItemClass::New, None),
+                (Some(_), Some(true)) => (PackageItemClass::Identical, None),
+                (Some(_), Some(false)) => (PackageItemClass::Conflict, None),
+                (Some(_), None) => {
                     let named = SAME_NAME_KINDS.contains(kind)
                         && (*kind != DocumentKind::PlaylistNode || is_playlist(v));
                     match by_name.get(&(*kind, name_key(&name))).filter(|_| named) {
@@ -420,37 +532,16 @@ pub fn resolve(
     docs: Vec<(DocumentKind, Value)>,
     classes: &[Classified],
     decisions: &Decisions,
-    c: Option<&CollectionContent>,
+    c: Option<&dyn Existing>,
     suffix: &str,
 ) -> Resolved {
     let class_of: HashMap<(DocumentKind, uuid::Uuid), &Classified> =
         classes.iter().map(|x| ((x.kind, x.id), x)).collect();
-    // Names taken per kind (the collection's and the package's), for the suffixes.
+    // Names taken per kind (the target's and the package's), for the suffixes.
     let mut taken: HashMap<DocumentKind, HashSet<String>> = HashMap::new();
     if let Some(c) = c {
-        let t = |k: DocumentKind, n: &str, taken: &mut HashMap<DocumentKind, HashSet<String>>| {
-            taken.entry(k).or_default().insert(name_key(n));
-        };
-        for l in c.libraries.values() {
-            t(DocumentKind::Library, &l.name, &mut taken);
-        }
-        for p in c.presentations.iter() {
-            t(DocumentKind::Presentation, &p.name, &mut taken);
-        }
-        for p in c.playlists.values() {
-            t(DocumentKind::PlaylistNode, &p.name, &mut taken);
-        }
-        for x in c.themes.values() {
-            t(DocumentKind::Theme, &x.name, &mut taken);
-        }
-        for x in c.assets.values() {
-            t(DocumentKind::MediaAsset, &x.name, &mut taken);
-        }
-        for x in c.global_groups.iter() {
-            t(DocumentKind::GlobalGroup, &x.name, &mut taken);
-        }
-        for x in c.media_bins.iter() {
-            t(DocumentKind::MediaBin, &x.name, &mut taken);
+        for (k, n) in c.taken() {
+            taken.entry(k).or_default().insert(name_key(&n));
         }
     }
     for (k, v) in &docs {
@@ -599,6 +690,10 @@ fn typed(kind: DocumentKind, v: &Value) -> Option<Value> {
         DocumentKind::Message => r::<model::Message>(v),
         DocumentKind::Prop => r::<model::Prop>(v),
         DocumentKind::StageLayout => r::<model::StageLayout>(v),
+        DocumentKind::ClearGroup => r::<model::ClearGroup>(v),
+        DocumentKind::Macro => r::<model::Macro>(v),
+        DocumentKind::Look => r::<model::Look>(v),
+        DocumentKind::Mask => r::<model::Mask>(v),
         _ => None,
     }
 }
@@ -632,6 +727,8 @@ pub fn current_value(c: &CollectionContent, kind: DocumentKind, id: uuid::Uuid) 
         DocumentKind::Message => c.messages.iter().find(|d| d.id.0 == id).and_then(v),
         DocumentKind::Prop => c.props.iter().find(|d| d.id.0 == id).and_then(v),
         DocumentKind::StageLayout => c.stage_layouts.iter().find(|d| d.id.0 == id).and_then(v),
+        DocumentKind::ClearGroup => c.clear_groups.iter().find(|d| d.id.0 == id).and_then(v),
+        DocumentKind::Macro => c.macros.iter().find(|d| d.id.0 == id).and_then(v),
         _ => None,
     }
 }
@@ -822,7 +919,7 @@ pub fn classify_with(
     asset_sha: &HashMap<uuid::Uuid, String>,
     baselines: Option<&Baselines>,
 ) -> Vec<Classified> {
-    let mut out = classify(c, docs, asset_sha);
+    let mut out = classify(c.map(|c| c as &dyn Existing), docs, asset_sha);
     let (Some(c), Some(b)) = (c, baselines) else {
         return out;
     };
@@ -964,6 +1061,120 @@ mod tests {
         let mut s = HashSet::new();
         crate::package::uuids(v, &mut s);
         s.into_iter().map(|u| u.to_string()).collect()
+    }
+
+    #[test]
+    fn clear_groups_and_macros_compare_by_id_and_name() {
+        let (c, dir) = content(ContentChange::default());
+        let clear = model::ClearGroup::clear_all();
+        let walk_in = model::Macro {
+            name: "Walk-in".into(),
+            ..Default::default()
+        };
+        let c = c.with_actions(Some(vec![walk_in.clone()]), Some(vec![clear.clone()]));
+        // The program's own "Clear All" (another ID) and an edited copy of the macro.
+        let theirs = model::ClearGroup::clear_all();
+        let mut edited = walk_in.clone();
+        edited.run_on_startup = true;
+        let other = model::Macro {
+            name: "Lights".into(),
+            ..Default::default()
+        };
+        let docs = vec![
+            (DocumentKind::ClearGroup, v(&theirs)),
+            (DocumentKind::Macro, v(&edited)),
+            (DocumentKind::Macro, v(&other)),
+        ];
+        let cs = classify(Some(&c), &docs, &HashMap::new());
+        assert_eq!(class(&cs, theirs.id.0), C::SameName);
+        assert_eq!(cs[0].existing.as_ref().unwrap().0, clear.id.0);
+        assert_eq!(class(&cs, walk_in.id.0), C::Conflict);
+        assert_eq!(class(&cs, other.id.0), C::New);
+        // Kept both: suffixed; a re-import's hashes cover both kinds.
+        let r = resolve(
+            docs.clone(),
+            &cs,
+            &Decisions::default(),
+            Some(&c),
+            "(ProPresenter)",
+        );
+        assert_eq!(r.docs[0].1["name"], "Clear All (ProPresenter)");
+        assert!(import_hash(DocumentKind::Macro, &v(&edited)).is_some());
+        assert!(current_value(&c, DocumentKind::ClearGroup, clear.id.0).is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_servers_looks_and_masks_are_a_target_too() {
+        let screen = model::ScreenId::new();
+        let mask = model::Mask {
+            name: "Logo".into(),
+            sort_key: "a".into(),
+            ..Default::default()
+        };
+        let look = model::Look {
+            name: "Lyrics".into(),
+            sort_key: "b".into(),
+            screens: vec![model::ScreenLook {
+                screen,
+                mask: Some(mask.id),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (looks, masks) = (vec![look.clone()], vec![mask.clone()]);
+        let t = BoxDocuments {
+            looks: &looks,
+            masks: &masks,
+        };
+        // The same look in another place: identical; changed: a conflict; another one of the
+        // same name: same name; a new mask: new.
+        let mut moved = look.clone();
+        moved.sort_key = "zz".into();
+        let mut changed = look.clone();
+        changed.transition = Some(model::Transition::dissolve(1.0));
+        let named = model::Mask {
+            name: "logo ".into(),
+            ..Default::default()
+        };
+        let fresh = model::Mask {
+            name: "Corner".into(),
+            ..Default::default()
+        };
+        let cs = classify(
+            Some(&t),
+            &[
+                (DocumentKind::Look, v(&moved)),
+                (DocumentKind::Mask, v(&fresh)),
+            ],
+            &HashMap::new(),
+        );
+        assert_eq!(class(&cs, look.id.0), C::Identical);
+        assert_eq!(class(&cs, fresh.id.0), C::New);
+        let docs = vec![
+            (DocumentKind::Mask, v(&named)),
+            (DocumentKind::Look, v(&changed)),
+        ];
+        let cs = classify(Some(&t), &docs, &HashMap::new());
+        assert_eq!(class(&cs, look.id.0), C::Conflict);
+        assert_eq!(class(&cs, named.id.0), C::SameName);
+        // Same-name replace: the mask takes the server's ID, and the look follows it.
+        let mut changed2 = changed.clone();
+        changed2.screens[0].mask = Some(named.id);
+        let docs = vec![
+            (DocumentKind::Mask, v(&named)),
+            (DocumentKind::Look, v(&changed2)),
+        ];
+        let cs = classify(Some(&t), &docs, &HashMap::new());
+        let d = Decisions {
+            same_name: Some(CollisionChoice::Replace),
+            conflicts: Some(CollisionChoice::Replace),
+            ..Default::default()
+        };
+        let r = resolve(docs, &cs, &d, Some(&t), "(ProPresenter)");
+        assert_eq!(r.remap.get(&named.id.0), Some(&mask.id.0));
+        assert_eq!(r.docs[0].1["id"], mask.id.0.to_string());
+        assert_eq!(r.docs[1].1["screens"][0]["mask"], mask.id.0.to_string());
     }
 
     #[test]

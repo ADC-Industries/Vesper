@@ -1023,10 +1023,10 @@
           <div class="tools">
             {#if !layouts}
             <label class="fld"><span>Arrangement</span>
-              <select value="single" title="Mirror, Grouped and Edge Blend need a newer server: this one sends each screen to its outputs as one picture">
+              <select value="single" title="Mirror, Grid and Edge Blend need a newer server: this one sends each screen to its outputs as one picture">
                 <option value="single">Single</option>
                 <option disabled>Mirror (not available yet)</option>
-                <option disabled>Grouped (not available yet)</option>
+                <option disabled>Grid (not available yet)</option>
                 <option disabled>Edge Blend (not available yet)</option>
               </select>
             </label>

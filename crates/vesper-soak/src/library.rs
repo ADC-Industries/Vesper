@@ -263,7 +263,7 @@ pub fn build(dir: &Path, outputs: u32, (w, h): (u32, u32), tag: &str) -> Result<
     let stage = Screen {
         name: "Stage".into(),
         sort_key: "z".into(),
-        kind: ScreenKind::Stage { layout: None },
+        kind: ScreenKind::Stage,
         size: canvas,
         frame_rate: FrameRate::FPS30,
         ..Screen::default()

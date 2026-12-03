@@ -15,7 +15,7 @@
   import { siteState } from "../../state/site.svelte";
   import { ScriptureClient } from "../../server/scripture";
   import { bible } from "./bibleState.svelte";
-  import { booksOf, previewParams, referenceBookName, SECOND_LAYOUTS, SPLITS, verseKey, type SecondLayout, type Split } from "./bible";
+  import { booksOf, previewParams, referenceBookName, SECOND_LAYOUTS, SPLITS, translationLabel, verseKey, type SecondLayout, type Split } from "./bible";
 
   const PREVIEW_W = 320;
   const TESTAMENTS = [
@@ -66,7 +66,7 @@
   let chapters = $derived(book ? book.chapters.map((_, i) => i + 1) : []);
   let secondOptions = $derived([
     { value: "", label: "None" },
-    ...bible.translations.filter((t) => t.id !== bible.translation).map((t) => ({ value: t.id as string, label: `${t.abbreviation} — ${t.name}` })),
+    ...bible.translations.filter((t) => t.id !== bible.translation).map((t) => ({ value: t.id as string, label: translationLabel(t) })),
   ]);
   let secondTr = $derived(bible.translations.find((t) => t.id === bible.second && t.id !== bible.translation) ?? null);
   let themeOptions = $derived([{ value: "", label: "Plain (no theme)" }, ...bible.themes.map((t) => ({ value: t.id as string, label: t.name }))]);
@@ -108,12 +108,15 @@
         <label class="field">
           <span class="section-label">Translation</span>
           <Select
-            options={bible.translations.map((t) => ({ value: t.id, label: `${t.abbreviation} — ${t.name}` }))}
+            options={bible.translations.map((t) => ({ value: t.id, label: translationLabel(t) }))}
             value={bible.translation}
             onchange={(v) => void bible.setTranslation(v)}
             data-testid="bible-translation"
           />
         </label>
+        {#if tr?.origin === "online"}
+          <p class="online meta" data-testid="bible-online">Online · YouVersion. Needs the server's internet connection.</p>
+        {/if}
         <div class="booklist">
           {#each TESTAMENTS as t (t.id)}
             {@const list = booksOf(bible.books, t.id)}
@@ -194,6 +197,7 @@
                 <span>{v.text}</span>
               </button>
             {/each}
+            {#if tr?.attribution}<p class="meta attribution" data-testid="bible-attribution">{tr.attribution}</p>{/if}
             <p class="meta tip">Click verses to choose them; Shift+click selects a range.</p>
           {:else if bible.loading}
             <p class="meta">Reading…</p>
@@ -283,6 +287,14 @@
     padding: 12px;
     background: var(--surface-panel);
     border-right: 1px solid var(--line);
+  }
+  .online {
+    margin: -4px 0 0;
+    font-size: var(--fs-sm, 12px);
+  }
+  .attribution {
+    margin: 10px 0 0;
+    font-size: var(--fs-sm, 12px);
   }
   .field {
     display: flex;

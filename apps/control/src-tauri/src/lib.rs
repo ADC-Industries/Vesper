@@ -224,6 +224,7 @@ pub fn run() {
             ppimport::pp_default_folder,
             ppimport::pp_pick_folder,
             ppimport::pp_scan,
+            ppimport::pp_server_documents,
             ppimport::pp_send,
             ppimport::pp_cancel,
             ppimport::pp_save_report

@@ -22,7 +22,9 @@
 //! - [`import_messages`] / [`message`]: [`Message`]s (text, tokens, template as a provisional
 //!   [`TemplateRef`] fixed by `workspace::resolve_theme_links`); registers `ctx.lookups.messages`.
 //! - [`import_macros`] / [`macro_doc`]: [`Macro`]s (actions via `slide::slide_actions`, colour,
-//!   `triggerOnStartup`); macro collections → unmapped count; registers `ctx.lookups.macros`.
+//!   `triggerOnStartup`, the image type as an icon name ([`macro_icon`]; a custom image is
+//!   counted, `macro.image`)); macro collections → each member macro's `collections` (names);
+//!   registers `ctx.lookups.macros`.
 //! - [`import_ccli`] / [`ccli_settings`]: CCLI → `ShowSettings.ccli` (licence, enabled, display
 //!   rule, token layout, inline template slide via `slide::slide_from_pb`).
 //! - [`show_settings`]: get-or-create the singleton in `ctx.out.show_settings` (also used by
@@ -705,12 +707,37 @@ pub fn import_macros(ctx: &mut ImportContext, doc: &pp::MacrosDocument, rel_path
         .iter()
         .filter_map(|m| ids::parse_uuid(m.uuid.as_ref()))
         .collect();
+    // Source macro UUID → the collections it is in (names, as written, once each).
+    let mut member_of: std::collections::HashMap<Uuid, Vec<String>> = Default::default();
     for coll in &doc.macro_collections {
-        ctx.count_unmapped("macros.macroCollections");
+        let name: String = coll.name.trim().chars().take(64).collect::<String>();
+        let name = name.trim().to_string();
+        let mut add = |u: Uuid| {
+            if name.is_empty() {
+                return;
+            }
+            let list = member_of.entry(u).or_default();
+            if list.len() < 32 && !list.iter().any(|c| c.eq_ignore_ascii_case(&name)) {
+                list.push(name.clone());
+            }
+        };
+        for item in &coll.items {
+            if let Some(pp::macros_document::macro_collection::item::ItemType::MacroId(u)) =
+                &item.item_type
+                && let Some(u) = ids::parse_uuid(Some(u))
+            {
+                add(u);
+            }
+        }
         for m in &coll.macros {
             match ids::parse_uuid(m.uuid.as_ref()) {
-                Some(u) if !known.insert(u) => {}
-                _ => macros.push(m),
+                Some(u) => {
+                    add(u);
+                    if known.insert(u) {
+                        macros.push(m);
+                    }
+                }
+                None => macros.push(m),
             }
         }
     }
@@ -727,6 +754,9 @@ pub fn import_macros(ctx: &mut ImportContext, doc: &pp::MacrosDocument, rel_path
             seen.insert(mc.id.0);
         }
         let source = ids::parse_uuid(m.uuid.as_ref()).unwrap_or(mc.id.0);
+        if let Some(c) = member_of.get(&source) {
+            mc.collections = c.clone();
+        }
         ctx.lookups.macros.entry(source).or_insert_with(|| NamedId {
             id: mc.id,
             name: mc.name.clone(),
@@ -744,7 +774,8 @@ pub fn macro_doc(
 ) -> Macro {
     let path = ctx.current.path.clone().unwrap_or_default();
     let id = ids::source_or_derived(m.uuid.as_ref(), "macro", &[&path, &index.to_string()]);
-    if m.image_type != 0 || !m.image_data.is_empty() {
+    let icon = macro_icon(m.image_type);
+    if !m.image_data.is_empty() || (icon.is_none() && m.image_type != 0) {
         ctx.count_unmapped("macro.image");
     }
     let actions = slide::slide_actions(ctx, &m.actions, None);
@@ -753,10 +784,25 @@ pub fn macro_doc(
         name: m.name.clone(),
         sort_key,
         color: common::visible_color(m.color.as_ref()),
+        icon,
         actions,
         run_on_startup: m.trigger_on_startup,
         ..Macro::default()
     }
+}
+
+/// A macro's image type as an icon name (`ImageTypeVideoInput` → `"videoInput"`; the default
+/// and a custom image → `None`).
+pub fn macro_icon(image_type: i32) -> Option<String> {
+    use pp::macros_document::r#macro::ImageType;
+    let t = ImageType::try_from(image_type).ok()?;
+    if matches!(t, ImageType::Default | ImageType::Custom) {
+        return None;
+    }
+    let name = t.as_str_name().strip_prefix("ImageType")?;
+    let mut c = name.chars();
+    let first = c.next()?.to_ascii_lowercase();
+    Some(std::iter::once(first).chain(c).collect())
 }
 
 /// `Configuration/CCLI` → `ShowSettings.ccli`.
@@ -1255,7 +1301,59 @@ mod tests {
         assert!(ctx.out.messages.is_empty());
         assert!(ctx.out.props.is_empty());
         assert!(ctx.report.warnings.is_empty());
-        assert_eq!(ctx.report.unmapped_features["macros.macroCollections"], 1);
+        assert!(ctx.report.unmapped_features.is_empty());
+    }
+
+    #[test]
+    fn macro_collections_icons_and_startup() {
+        use pp::macros_document::{
+            Macro as PpMacro, MacroCollection, r#macro::ImageType, macro_collection::Item,
+            macro_collection::item::ItemType,
+        };
+        let mut ctx = ctx("Configuration/Macros");
+        let m = |id: &str, name: &str, image: ImageType| PpMacro {
+            uuid: uuid(id),
+            name: name.into(),
+            image_type: image as i32,
+            trigger_on_startup: name == "Walk-in",
+            ..Default::default()
+        };
+        let item = |id: &str| Item {
+            item_type: Some(ItemType::MacroId(pp::Uuid { string: id.into() })),
+        };
+        let doc = pp::MacrosDocument {
+            macros: vec![
+                m(A, "Walk-in", ImageType::VideoInput),
+                m(B, "Lights", ImageType::Default),
+            ],
+            macro_collections: vec![
+                MacroCollection {
+                    name: " Sunday ".into(),
+                    items: vec![item(A), item(B)],
+                    ..Default::default()
+                },
+                MacroCollection {
+                    name: "Youth".into(),
+                    items: vec![item(A)],
+                    // A macro only a collection holds is imported too.
+                    macros: vec![m(C, "Countdown", ImageType::LetterA)],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        import_macros(&mut ctx, &doc, "Configuration/Macros");
+        let by = |n: &str| ctx.out.macros.iter().find(|x| x.name == n).unwrap().clone();
+        assert_eq!(by("Walk-in").collections, ["Sunday", "Youth"]);
+        assert_eq!(by("Walk-in").icon.as_deref(), Some("videoInput"));
+        assert!(by("Walk-in").run_on_startup);
+        assert_eq!(by("Lights").collections, ["Sunday"]);
+        assert_eq!(by("Lights").icon, None);
+        assert_eq!(by("Countdown").collections, ["Youth"]);
+        assert_eq!(by("Countdown").icon.as_deref(), Some("letterA"));
+        assert_eq!(macro_icon(ImageType::Custom as i32), None);
+        assert_eq!(macro_icon(ImageType::One as i32).as_deref(), Some("one"));
+        assert!(ctx.report.unmapped_features.is_empty());
     }
 
     #[test]

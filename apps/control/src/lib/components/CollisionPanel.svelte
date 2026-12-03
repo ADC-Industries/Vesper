@@ -4,6 +4,7 @@
   // left), then the same-name documents with their choice, then (a re-import) the documents
   // deleted here since the last import, each restored only when ticked. `program`: a
   // re-import's program ("ProPresenter"): its words, and the suffix of a document kept both.
+  // `suffix`: the suffix alone (a server's look import: no re-import, no history).
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import { Button, Select } from "../ui";
   import {
@@ -27,9 +28,15 @@
   } from "../server/collisions";
   import type { CollisionChoice } from "$protocol";
 
-  let { state, mode, onchange, program }: { state: CollisionState; mode: CollisionMode; onchange: (s: CollisionState) => void; program?: string } = $props();
+  let {
+    state,
+    mode,
+    onchange,
+    program,
+    suffix: keepBothSuffix,
+  }: { state: CollisionState; mode: CollisionMode; onchange: (s: CollisionState) => void; program?: string; suffix?: string } = $props();
 
-  const suffix = $derived(program ? `(${program})` : "(imported)");
+  const suffix = $derived(keepBothSuffix ?? (program ? `(${program})` : "(imported)"));
 
   let cur = $derived(currentConflict(state));
   let left = $derived(state.conflicts.length - state.asked);
@@ -62,7 +69,7 @@
           <Button size="sm" variant="ghost" onclick={() => onchange(chooseRest(state, "keepExisting"))}>Skip all</Button>
         </div>
       {/if}
-      <p class="note">Replace: the version here goes to its history. Keep both: the incoming one is added with “{suffix}” after its name.</p>
+      <p class="note">{#if keepBothSuffix}Replace: the incoming one takes the place of the one here.{:else}Replace: the version here goes to its history.{/if} Keep both: the incoming one is added with “{suffix}” after its name.</p>
     </div>
   {:else}
     <p class="note" data-testid="collision-answered">

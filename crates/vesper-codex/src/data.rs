@@ -144,7 +144,7 @@ pub struct CollectionContent {
     pub props: Arc<Vec<Prop>>,
     /// Messages sorted by sort key.
     pub messages: Arc<Vec<Message>>,
-    /// Macros sorted by sort key (run by macro actions; not editable through the API yet).
+    /// Macros sorted by sort key (run by macro actions; written by package imports).
     pub macros: Arc<Vec<Macro>>,
     /// Stage layouts sorted by sort key (chosen by stage layout actions and stage screens).
     pub stage_layouts: Arc<Vec<StageLayout>>,
@@ -885,6 +885,20 @@ impl ShowData {
             stage_layouts,
         )))
     }
+
+    /// A copy with new lists of macros or clear groups, see
+    /// [`CollectionContent::with_actions`]. Nothing drawn depends on them: `content_generation`
+    /// stays.
+    pub fn with_actions(
+        &self,
+        macros: Option<Vec<Macro>>,
+        clear_groups: Option<Vec<ClearGroup>>,
+    ) -> ShowData {
+        ShowData {
+            content: Arc::new(self.content.with_actions(macros, clear_groups)),
+            ..self.clone()
+        }
+    }
 }
 
 impl CollectionContent {
@@ -1050,6 +1064,37 @@ impl CollectionContent {
             let l = sorted(l, |x| x.sort_key.clone());
             rehash(&mut d.hashes, &l);
             d.stage_layouts = Arc::new(l);
+        }
+        d
+    }
+
+    /// A copy with a new list of macros or clear groups (edited through the API or imported,
+    /// sorted here).
+    pub fn with_actions(
+        &self,
+        macros: Option<Vec<Macro>>,
+        clear_groups: Option<Vec<ClearGroup>>,
+    ) -> CollectionContent {
+        fn sorted<T: Document>(mut list: Vec<T>, key: impl Fn(&T) -> String) -> Vec<T> {
+            list.sort_by(|a, b| key(a).cmp(&key(b)).then(a.id().cmp(&b.id())));
+            list
+        }
+        fn rehash<T: Document + Serialize>(hashes: &mut DocHashes, list: &[T]) {
+            hashes.retain(|k, _| k.0 != T::KIND);
+            for d in list {
+                hashes.insert((T::KIND, d.id()), doc_hash(d));
+            }
+        }
+        let mut d = self.clone();
+        if let Some(m) = macros {
+            let m = sorted(m, |x| x.sort_key.clone());
+            rehash(&mut d.hashes, &m);
+            d.macros = Arc::new(m);
+        }
+        if let Some(g) = clear_groups {
+            let g = sorted(g, |x| x.sort_key.clone());
+            rehash(&mut d.hashes, &g);
+            d.clear_groups = Arc::new(g);
         }
         d
     }

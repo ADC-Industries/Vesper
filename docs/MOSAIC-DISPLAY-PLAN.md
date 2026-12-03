@@ -11,7 +11,7 @@ Mosaic once migrated (the Launcher moves them, [below](#7-launcher-the-display-b
 **Owner's decisions (2026-11-28, later): no separate IDN Node, the Node embedded.** There is
 no separate IDN Node installer or package on any machine (the `vesper-idn-node` package and its
 `idn-node-v…` releases go). Instead the Node's core runs **inside** Vesper's own programs through
-IDN's supported hosting API (`idn_node::host`, since IDN v0.3.8-Beta25; Beta28 now): the Vesper server and
+IDN's supported hosting API (`idn_node::host`, since IDN v0.3.8-Beta25; v0.3.10-Beta30 now): the Vesper server and
 Vesper Mosaic Display each host the machine's Node. That keeps what the Node gives (PTP site
 time, routers, shared-memory transfer between programs on one machine, one machine identity)
 without a second install ([§6a](#6a-vesper-and-the-embedded-idn-node)).
@@ -295,7 +295,8 @@ one other remembered site it finds when its own is out of reach for 2 minutes (I
 move mid-service). A server that is only the client of a Node another program runs (one
 installed by hand) holds that Node's auto-switch back while it is connected (Beta28:
 `Node::hold_site("presentation server")` right after connecting and again after a reconnect,
-`release_site` at a clean stop; the Node lets go itself when the connection ends; switching by
+`release_site` at a clean stop; since v0.3.9-Beta29 IDN's client also sends the hold again
+itself when it reconnects; the Node lets go itself when the connection ends; switching by
 hand still works; the Node's panel and `idn-node sites` list the hold). Only a hold the Node
 refuses is logged, naming the Node's setting `sites.auto_switch` (its panel). Such a server
 reads that Node's remembered sites and notices over its own connection (`Node::sites`,
@@ -430,7 +431,7 @@ automatic rollback on a failed health check.
 
 No machine installs the IDN Node as a separate program. The Vesper server and Vesper Mosaic
 Display host it in their own process through IDN's supported API (`idn_node::host`, IDN
-v0.3.8-Beta25, Beta28 now; IDN's guide "Embedding the Node in a product"), each giving its
+v0.3.8-Beta25, v0.3.10-Beta30 now; IDN's guide "Embedding the Node in a product"), each giving its
 product's name (`Config::product`) so the Site Manager shows the Node as managed by Vesper or
 Vesper Mosaic Display.
 

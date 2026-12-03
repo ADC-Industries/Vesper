@@ -1315,6 +1315,9 @@ fn fake_site_full(
                         format!(r#"{{"token":"oriel-{n}","keyId":"oriel-key-{n}"}}"#),
                     )
                 }
+                ("DELETE", p) if p.starts_with("/api/v1/updates/launchers/") && authed => {
+                    ("204 No Content", String::new())
+                }
                 ("PUT", _) if !authed => (
                     "401 Unauthorized",
                     r#"{"error":{"code":"unauthorized","message":"this key was revoked"}}"#
@@ -5155,4 +5158,467 @@ async fn no_admin_password_reset_without_a_server_here() {
     assert_eq!(s, 409, "{answer}");
     assert!(answer.contains("isn't installed"), "{answer}");
     fx.launcher.shutdown().await;
+}
+
+/// Runs a command line function of `vesper_launcher::cli` off the async threads: its result
+/// and what it printed.
+async fn cli<T: Send + 'static>(
+    f: impl FnOnce(&mut Vec<u8>) -> anyhow::Result<T> + Send + 'static,
+) -> (anyhow::Result<T>, String) {
+    tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let r = f(&mut out);
+        (r, String::from_utf8(out).unwrap())
+    })
+    .await
+    .unwrap()
+}
+
+/// The fake product's line in `vesper-launcher status`, as words.
+fn product_line(out: &str) -> Vec<&str> {
+    out.lines()
+        .find(|l| l.starts_with("  Fake product"))
+        .map(|l| l.split_whitespace().collect())
+        .unwrap_or_default()
+}
+
+/// `vesper-launcher status`, `site info` and `leave` (owner's go, 2026-12-02), through the
+/// running service's local API: no site, then joined (the site, the server's address, this
+/// PC's id and role, the keys held by id, when it joined and last reached the server; each
+/// product's state and version), `--json` for scripts; leaving asks first on a terminal (a
+/// script gives `--yes`), tells the site's server with the Launcher key and forgets the keys.
+/// A site's server that can't be reached: left here all the same, and the output says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_command_line_shows_the_site_and_status_and_leaves_it() {
+    let fx = fixture();
+    let l = fx.launcher.clone();
+    let (api, _) = serve_api(&l);
+    let api = api.to_string();
+    let status = |json: bool| {
+        let a = vesper_launcher::cli::StatusArgs {
+            api: api.clone(),
+            json,
+        };
+        cli(move |out| vesper_launcher::cli::status(&a, out))
+    };
+    let info = |json: bool| {
+        let a = vesper_launcher::cli::SiteInfoArgs {
+            api: api.clone(),
+            all: false,
+            json,
+        };
+        cli(move |out| vesper_launcher::cli::site_info(&a, out))
+    };
+    let leave = |yes: bool, input: &'static str, tty: bool| {
+        let a = vesper_launcher::cli::LeaveArgs {
+            api: api.clone(),
+            yes,
+        };
+        cli(move |out| {
+            vesper_launcher::cli::leave(
+                &a,
+                &mut std::io::Cursor::new(input.as_bytes().to_vec()),
+                tty,
+                out,
+            )
+        })
+    };
+
+    // Not in a site.
+    let (r, out) = status(false).await;
+    r.unwrap();
+    assert!(
+        out.contains("Site:      none (join one with: vesper-launcher join)"),
+        "{out}"
+    );
+    assert!(out.contains("Role:      Server"), "{out}");
+    assert!(
+        out.contains(&format!("Launcher:  {}", vesper_launcher::VERSION)),
+        "{out}"
+    );
+    assert_eq!(
+        product_line(&out),
+        ["Fake", "product", "-", "not", "installed"],
+        "{out}"
+    );
+    let (r, out) = status(true).await;
+    r.unwrap();
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(v["site"], serde_json::Value::Null, "{v}");
+    assert_eq!(v["join"], "notJoined");
+    assert_eq!(v["products"][0]["product"], "fake", "{v}");
+    assert_eq!(v["products"][0]["name"], "Fake product", "{v}");
+    assert_eq!(v["products"][0]["installed"], false, "{v}");
+    assert_eq!(v["products"][0]["version"], serde_json::Value::Null, "{v}");
+    let (r, out) = info(false).await;
+    assert!(r.unwrap().site.is_none());
+    assert!(out.contains("This machine isn't in a site"), "{out}");
+    let (_, out) = info(true).await;
+    assert_eq!(out.trim(), r#"{"site":null}"#);
+    let (r, out) = leave(true, "", false).await;
+    r.unwrap();
+    assert!(out.contains("nothing to leave"), "{out}");
+
+    // Joined, with an installed product.
+    fx.add("1.0.0", true);
+    let o = fx.launcher.update("fake", "1.0.0").await.unwrap();
+    assert_eq!(o.result, UpdateResult::Installed, "{o:?}");
+    let (site, asked) = fake_site();
+    l.join(
+        &site.to_string(),
+        Some("123456".into()),
+        Some("Example Church".into()),
+    )
+    .await
+    .unwrap();
+    let (r, out) = info(false).await;
+    let got = r.unwrap().site.unwrap();
+    assert_eq!(got.address, site.to_string());
+    for line in [
+        "Site:          Example Church".to_string(),
+        "Server:        Main Server".to_string(),
+        format!("Address:       {site}"),
+        format!("This PC:       {}, role Admin", l.machine_id()),
+        "Keys held:     Launcher (key-1), Oriel (oriel-key-1)".to_string(),
+        format!("Joined:        {}", got.joined_at),
+        format!("Last reached:  {}", got.joined_at),
+    ] {
+        assert!(out.contains(&line), "{line:?} in:\n{out}");
+    }
+    assert!(
+        !out.contains("tok-1") && !out.contains("oriel-1 "),
+        "never the keys: {out}"
+    );
+    let (_, out) = info(true).await;
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(
+        v["site"],
+        serde_json::json!({
+            "siteId": "0123456789abcdef", "siteName": "Example Church",
+            "serverName": "Main Server", "serverId": "srv-1",
+            "server": format!("http://{site}"), "address": site.to_string(),
+            "pcId": l.machine_id(), "role": "admin",
+            "launcherKey": "key-1", "orielKey": "oriel-key-1",
+            "joinedAt": got.joined_at, "lastReached": got.joined_at,
+        })
+    );
+    assert!(v.get("others").is_none(), "{v}");
+    let (r, out) = status(false).await;
+    r.unwrap();
+    assert!(
+        out.contains(&format!(
+            "Site:      Example Church (server Main Server at {site}), this PC as Admin"
+        )),
+        "{out}"
+    );
+    assert_eq!(
+        product_line(&out),
+        ["Fake", "product", "1.0.0", "running"],
+        "{out}"
+    );
+    let (_, out) = status(true).await;
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(v["join"], "joined");
+    assert_eq!(v["site"]["siteName"], "Example Church");
+    assert_eq!(v["products"][0]["version"], "1.0.0");
+    assert_eq!(v["products"][0]["state"], "running");
+    assert_eq!(v["products"][0]["installed"], true);
+
+    // Leaving: a script without --yes is told to give it; on a terminal "no" keeps the site.
+    let (r, _) = leave(false, "", false).await;
+    assert!(r.unwrap_err().to_string().contains("--yes"));
+    let (r, out) = leave(false, "n\n", true).await;
+    r.unwrap();
+    assert!(out.contains("Leave the site \"Example Church\""), "{out}");
+    assert!(out.contains("Not left."), "{out}");
+    assert!(l.site().is_some());
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.starts_with("DELETE"))
+    );
+    // "yes": the site's server is told with the Launcher key; the keys are forgotten.
+    let (r, out) = leave(false, "yes\n", true).await;
+    r.unwrap();
+    assert!(
+        out.contains("Left the site \"Example Church\": this machine's keys are forgotten."),
+        "{out}"
+    );
+    assert!(out.contains("The site's server removed this PC"), "{out}");
+    assert!(!out.contains("Note:"), "{out}");
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == &format!("DELETE /api/v1/updates/launchers/{}", l.machine_id()))
+    );
+    assert!(l.site().is_none());
+    assert!(!fx.root.join("state/site.json").exists());
+    let (r, _) = info(false).await;
+    assert!(r.unwrap().site.is_none());
+
+    // The site's server can't be reached: left here, and said so.
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("booth");
+    joined_state(&state, "http://127.0.0.1:9", "tok-1");
+    let cfg: Config = serde_json::from_value(serde_json::json!({
+        "stateDir": state, "keyDir": null, "machineName": "booth",
+        "github": {"enabled": false}, "products": [],
+    }))
+    .unwrap();
+    let booth = Launcher::open(cfg).unwrap();
+    let (api2, _) = serve_api(&booth);
+    let a = vesper_launcher::cli::LeaveArgs {
+        api: api2.to_string(),
+        yes: true,
+    };
+    let (r, out) = cli(move |out| {
+        vesper_launcher::cli::leave(&a, &mut std::io::Cursor::new(Vec::new()), false, out)
+    })
+    .await;
+    r.unwrap();
+    assert!(out.contains("Left the site \"Example Church\""), "{out}");
+    assert!(!out.contains("removed this PC"), "{out}");
+    assert!(
+        out.contains("Note: the site's server wasn't told") && out.contains("Site ▸ PCs"),
+        "{out}"
+    );
+    assert!(booth.site().is_none());
+    assert!(!state.join("site.json").exists());
+    fx.launcher.shutdown().await;
+}
+
+/// `vesper-launcher leave` on a display box: Vesper Mosaic Display, which needs a site, is
+/// stopped (and stays installed); the role waits while the machine is in no site, and is set
+/// up again once it joins one.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_stops_the_display_box_until_the_machine_joins_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (bin, state) = (root.join("bin"), root.join("state"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    let calls = root.join("calls");
+    let c = calls.display();
+    script(
+        &bin.join("systemctl"),
+        &format!("#!/bin/sh\necho \"systemctl $*\" >> '{c}'\nexit 0\n"),
+    );
+    script(
+        &bin.join("dpkg-query"),
+        "#!/bin/sh\nprintf 'installed\\t0.1.0-1'\n",
+    );
+    // The box refuses the site's code: the run after joining stops there, quickly.
+    script(
+        &bin.join("vesper-mosaic-display"),
+        "#!/bin/sh\necho 'vesper-mosaic-display: the IDN Node refused the code: the site says no' >&2\nexit 1\n",
+    );
+    std::fs::write(
+        state.join("setup.json"),
+        r#"{"roles":["display"],"done":true}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        state.join("roles.json"),
+        r#"{"applied":["display"],"mosaic":true}"#,
+    )
+    .unwrap();
+    let (site, asked) = fake_site();
+    let cfg: Config = serde_json::from_value(serde_json::json!({
+        "stateDir": state, "keyDir": null, "machineName": "Lobby TV",
+        "github": {"enabled": false}, "products": [],
+        "dpkg": {"query": bin.join("dpkg-query")},
+        "system": {
+            "systemctl": bin.join("systemctl"),
+            "systemdDir": root.join("systemd"),
+            "mosaicDisplay": bin.join("vesper-mosaic-display"),
+            "mosaicDisplayState": root.join("box"),
+            "mosaicDisplayAddr": "127.0.0.1:9",
+            "mosaicJoinWaitSecs": 1,
+        },
+    }))
+    .unwrap();
+    let l = Launcher::open(cfg).unwrap();
+    l.join(&site.to_string(), Some("123456".into()), None)
+        .await
+        .unwrap();
+    assert!(l.site().unwrap().oriel.is_none(), "a display box");
+    let (api, _) = serve_api(&l);
+
+    let (s, v) = api_json(api, "POST", "/launcher/v1/leave", "{}").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v,
+        serde_json::json!({"siteName": "Main Server", "serverTold": true,
+            "stopped": ["Vesper Mosaic Display"]})
+    );
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.starts_with("DELETE "))
+    );
+    let got = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        got.lines().collect::<Vec<_>>(),
+        ["systemctl disable --now vesper-mosaic-display.service"],
+        "{got}"
+    );
+    assert!(l.roles_view().applied.is_empty());
+    // In no site: the role waits (nothing started again).
+    l.act_on_roles().await;
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), got);
+    // Kept over a restart.
+    let again = Launcher::open(l.config().clone()).unwrap();
+    again.act_on_roles().await;
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), got);
+    drop(again);
+
+    // Joined again: the role is set up again (the box's service started, its join tried).
+    l.join(&site.to_string(), Some("123456".into()), None)
+        .await
+        .unwrap();
+    l.act_on_roles().await;
+    let after = std::fs::read_to_string(&calls).unwrap();
+    assert!(
+        after.contains("systemctl enable --now vesper-mosaic-display.service"),
+        "{after}"
+    );
+    let v = serde_json::to_value(l.setup_view()).unwrap();
+    assert_eq!(
+        v["roleStatus"]["run"]["target"],
+        serde_json::json!(["display"]),
+        "{v}"
+    );
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.ends_with("/join-code")),
+        "the box's join was tried with a code from the site"
+    );
+}
+
+/// A server at `addr` answering every request with `status` and `body`; the requests it got
+/// (`METHOD PATH`).
+fn answering(
+    l: std::net::TcpListener,
+    status: &'static str,
+    body: &'static str,
+) -> Arc<std::sync::Mutex<Vec<String>>> {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let asked2 = asked.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let mut w = head.split_whitespace();
+            asked2.lock().unwrap().push(format!(
+                "{} {}",
+                w.next().unwrap_or(""),
+                w.next().unwrap_or("")
+            ));
+            let _ = write!(
+                s,
+                "HTTP/1.0 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    asked
+}
+
+/// The `409` body a member server answers a leave: the very message the server makes
+/// (`protocol::leave_elsewhere_message`), naming the site's server at 127.0.0.1 by its
+/// discovery address, as the membership keeps it (with port 5959).
+fn not_here_409() -> &'static str {
+    let server = protocol::site_discovery_address("127.0.0.1").unwrap();
+    let body = serde_json::json!({"error": {"code": "conflict",
+        "message": protocol::leave_elsewhere_message(&server)}});
+    Box::leak(body.to_string().into_boxed_str())
+}
+
+/// `vesper-launcher leave` through a server that is in another server's site (it answers
+/// `409` naming the site's server): the leave goes to the site's server with the same key; the
+/// keys are forgotten only once it took the PC out (or it is gone there already). The site's
+/// server unreachable: not left, the keys kept, an error that says what to do.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_through_a_server_of_the_site_goes_to_the_sites_server() {
+    let not_here = not_here_409();
+    let dir = tempfile::tempdir().unwrap();
+    // The site's server and the member server on the same port, on two loopback addresses.
+    let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = site.local_addr().unwrap().port();
+    let member = std::net::TcpListener::bind(("127.0.0.2", port)).unwrap();
+    let at_member = answering(member, "409 Conflict", not_here);
+    let open = |name: &str| {
+        let state = dir.path().join(name);
+        joined_state(&state, &format!("http://127.0.0.2:{port}"), "tok-1");
+        let cfg: Config = serde_json::from_value(serde_json::json!({
+            "stateDir": state, "keyDir": null, "machineName": name,
+            "github": {"enabled": false}, "products": [],
+        }))
+        .unwrap();
+        Launcher::open(cfg).unwrap()
+    };
+
+    // The site's server can't be reached: not left.
+    drop(site);
+    let a = open("booth");
+    let e = a.leave_site().await.unwrap_err().to_string();
+    assert!(
+        e.contains("not left") && e.contains("keeps its keys"),
+        "{e}"
+    );
+    assert!(e.contains(&format!("127.0.0.1:{port}")), "{e}");
+    assert!(a.site().is_some(), "the keys are kept");
+    assert_eq!(at_member.lock().unwrap().len(), 1);
+
+    // It takes the PC out: left, told, the keys forgotten.
+    let site = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let at_site = answering(site, "204 No Content", "");
+    let left = a.leave_site().await.unwrap();
+    assert!(left.server_told && left.problem.is_none(), "{left:?}");
+    assert!(a.site().is_none());
+    let path = format!("DELETE /api/v1/updates/launchers/{}", a.machine_id());
+    assert_eq!(*at_site.lock().unwrap(), std::slice::from_ref(&path));
+    assert_eq!(at_member.lock().unwrap().last(), Some(&path));
+}
+
+/// [`leaving_through_a_server_of_the_site_goes_to_the_sites_server`]: the site's server says
+/// the PC is gone already (`404`): left all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_when_the_sites_server_has_no_row_for_the_pc_any_more() {
+    let not_here = not_here_409();
+    let dir = tempfile::tempdir().unwrap();
+    let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = site.local_addr().unwrap().port();
+    answering(
+        std::net::TcpListener::bind(("127.0.0.2", port)).unwrap(),
+        "409 Conflict",
+        not_here,
+    );
+    answering(
+        site,
+        "404 Not Found",
+        r#"{"error":{"code":"notFound","message":"no such PC"}}"#,
+    );
+    let state = dir.path().join("booth");
+    joined_state(&state, &format!("http://127.0.0.2:{port}"), "tok-1");
+    let cfg: Config = serde_json::from_value(serde_json::json!({
+        "stateDir": state, "keyDir": null, "machineName": "booth",
+        "github": {"enabled": false}, "products": [],
+    }))
+    .unwrap();
+    let a = Launcher::open(cfg).unwrap();
+    let left = a.leave_site().await.unwrap();
+    assert!(left.server_told, "{left:?}");
+    assert!(a.site().is_none());
 }

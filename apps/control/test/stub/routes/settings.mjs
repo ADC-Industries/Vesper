@@ -3,6 +3,8 @@
 // state; a PUT changes it in memory (port 80 answers "can't be opened", to see the problem).
 // Settings ▸ CCLI: `GET` / `PUT /settings/ccli`, starting with no licence number, the line on
 // (first slide) and imported songs carrying 7654321 (made up), so the offer shows.
+// Settings ▸ General ▸ This server: `GET` / `PUT /startup-macros`, off at first (the server's
+// default), a PUT changes it in memory.
 
 export default function settingsRoutes({ json }) {
   let status = { enabled: true, port: 50001, listening: true, listeningPort: 50001 };
@@ -11,8 +13,9 @@ export default function settingsRoutes({ json }) {
     if (s.port < 1024) return { enabled: true, port: s.port, listening: false, problem: `port ${s.port} can't be opened: Permission denied (os error 13)` };
     return { enabled: true, port: s.port, listening: true, listeningPort: s.port };
   };
+  let startup = { runHere: false };
   let ccli = { settings: { enabled: true, showOn: "firstSlide" }, importedLicense: "7654321" };
-  const body = (req, then) => {
+  const readJson = (req, then) => {
     let b = "";
     req.on("data", (d) => (b += d));
     req.on("end", () => {
@@ -26,13 +29,25 @@ export default function settingsRoutes({ json }) {
     });
   };
   return (req, res, { path }) => {
+    if (path === "/startup-macros") {
+      if (req.method === "GET") {
+        json(res, 200, startup);
+        return true;
+      }
+      if (req.method !== "PUT") return false;
+      readJson(req, (v) => {
+        startup = { runHere: !!v.runHere };
+        json(res, 200, startup);
+      });
+      return true;
+    }
     if (path === "/settings/ccli") {
       if (req.method === "GET") {
         json(res, 200, ccli);
         return true;
       }
       if (req.method !== "PUT") return false;
-      body(req, (v) => {
+      readJson(req, (v) => {
         const n = typeof v.licenseNumber === "string" ? v.licenseNumber.trim() : "";
         ccli = { ...ccli, settings: { ...(n ? { licenseNumber: n } : {}), enabled: !!v.enabled, showOn: v.showOn ?? "firstSlide" } };
         json(res, 200, ccli);

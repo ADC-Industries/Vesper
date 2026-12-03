@@ -10,7 +10,8 @@
 // mode, dialogs), show (the Show page's view), library, screens and site.
 
 import type {
-  ClearGroup,
+  ClearGroupEntry,
+  MacroEntry,
   CodexBox,
   Color,
   Command,
@@ -153,7 +154,9 @@ class Session {
 
   // Right column
   looks = $state.raw<Look[]>([]);
-  clearGroups = $state.raw<ClearGroup[]>([]);
+  clearGroups = $state.raw<ClearGroupEntry[]>([]);
+  /** The active collection's macros (the bottom bin's Macros tab; macro actions name them). */
+  macros = $state.raw<MacroEntry[]>([]);
   /** What was open before a prop was opened for editing (restored when editing ends). */
   private propBefore: OpenPresentation | null = null;
 
@@ -354,9 +357,11 @@ class Session {
       r.serverInfo(),
       r.mediaBins(),
       r.globalGroups(),
+      r.macros(),
     ]);
     if (this.conn !== conn) return;
-    const [libs, pls, looks, cgs, screens, info, bins, groups] = results;
+    const [libs, pls, looks, cgs, screens, info, bins, groups, macros] = results;
+    if (macros.status === "fulfilled") this.macros = macros.value;
     if (groups.status === "fulfilled") this.globalGroups = groups.value;
     if (bins.status === "fulfilled") mediaState.setBins(bins.value);
     if (libs.status === "fulfilled") {
@@ -497,6 +502,11 @@ class Session {
       case "clearGroup": {
         const cgs = await fresh(conn.rest.clearGroups());
         if (cgs) this.clearGroups = cgs;
+        break;
+      }
+      case "macro": {
+        const ms = await fresh(conn.rest.macros());
+        if (ms) this.macros = ms;
         break;
       }
       case "screen": {

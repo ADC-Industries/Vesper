@@ -557,6 +557,11 @@ protocol README's "Version history" and "Vesper packages"):**
   admins). Listed, read and restored as a new change (the replaced version kept first: the
   undo; a presentation keeps its library, a playlist its folder). Show boxes forward them.
   Oriel: the editor's Presentation inspector ▸ Version History….
+- **Themes and macros** keep their last 20 replaced copies the same way (2026-12-03; every
+  replace, one the same as a copy kept moving that copy up to now, none older than 90 days, fixed rather than the settings), for undo only: an action a
+  copy holds comes back as it was (an undo of a theme template slide's delete, of a macro
+  edit), after a restart too. No versions REST (`400`) and no history UI for them (the owner's
+  call: undo, not versions).
 - **Vesper packages** (a zip, format version 1, every entry with its SHA-256 in
   `vesper-package.json`): a whole collection with its media (`.vespercollection`, Oriel's
   Export ▸ Back Up Codex… and Import ▸ Codex Export File…) or a playlist with everything its

@@ -46,6 +46,7 @@ pub mod install;
 pub mod launcher;
 pub mod machine;
 pub mod mosaic_display;
+pub mod own_log;
 pub mod products;
 pub mod roles;
 pub mod selfupdate;

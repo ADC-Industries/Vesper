@@ -3,28 +3,64 @@
 // there), read on this computer; the Codex (a card for the Vesper Oriel is connected to and
 // one per other Vesper it holds a key for, as Send to's) and its collection (or a new one,
 // named after the library); the items by section, ticked by default (the configuration only
-// on the first import into that collection); then the package made here with the media the
-// items use (the files the Codex has already left out), sent, previewed there, each conflict
-// asked (Skip all, Replace all), applied; the report with Save report…. Progress and Cancel
-// throughout.
+// on the first import into that collection); with looks or masks ticked, the Vesper they go to
+// (looks are per server) and its screens matched to the library's (audience to audience, stage
+// to stage; preselected only on the same name; the user confirms), the looks previewed there,
+// each conflict asked, applied; then the package made here with the media the items use (the
+// files the Codex has already left out; macros naming a look follow its ID on that server; the
+// stage layouts the looks name as stage themes), sent, previewed there, each conflict asked
+// (Skip all, Replace all), applied; then the looks' stage themes and Theme rows whose stage
+// layouts and themes only that package brought are set on the stored looks (a second look
+// import, once the server's collection has them); the report with Save report…. Progress and
+// Cancel throughout.
+//
+// The order: the looks go first so the package's macros can name them by their IDs on that
+// server; a look's stage theme needs its stage layout, and a Theme row its theme, in the
+// server's collection, so those the server hasn't yet wait for the package (`later`).
 
-import type { CollectionSummary, ImportSources, PackageImported, PackagePreview, ServerInfo } from "$protocol";
+import type { CollectionSummary, ImportSources, Look, LookImport, LookImportPreview, LooksImported, PackageImported, PackagePreview, Screen, ServerInfo } from "$protocol";
 import { groupServers, type ListedServer } from "../connectList";
 import { applyChoices, collisionState, settled, type CollisionState } from "../server/collisions";
 import { PackagesClient } from "../server/packages";
 import {
+  audienceScreens,
+  collectionCount,
   defaultPicks,
   importedBefore,
   importReport,
+  initialMatch,
+  laterArrived,
+  laterLooks,
   pickedIds,
   PROGRAM,
+  remapOf,
   reportFileName,
   reportText,
+  serverIds,
+  splitLater,
+  stageScreens,
+  usedScreens,
   type ImportReportView,
+  type LaterParts,
+  type LookRefs,
 } from "../server/ppImport";
 import { RestClient } from "../server/rest";
 import { readRemembered, REMEMBERED_PREF, sendTargets, type SendTarget } from "../server/sendTo";
-import { discoverServers, ppCancel, ppDefaultFolder, ppPickFolder, ppSaveReport, ppScan, ppSend, type PpProgress, type PpScan, type PpTarget } from "../tauri";
+import {
+  discoverServers,
+  ppCancel,
+  ppDefaultFolder,
+  ppPickFolder,
+  ppSaveReport,
+  ppScan,
+  ppSend,
+  ppServerDocuments,
+  type PpProgress,
+  type PpScan,
+  type PpScreen,
+  type PpServerDocs,
+  type PpTarget,
+} from "../tauri";
 import { errorText } from "./errors";
 import { libraryPage } from "./library.svelte";
 import { creds } from "./prefs";
@@ -32,8 +68,21 @@ import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";
 import { siteState } from "./site.svelte";
 
-/** The dialog's steps. */
-export type PpStep = "source" | "reading" | "target" | "collection" | "items" | "sending" | "collisions" | "applying" | "report";
+/** The dialog's steps (`server` … `lookApplying`: the looks and masks, when ticked). */
+export type PpStep =
+  | "source"
+  | "reading"
+  | "target"
+  | "collection"
+  | "items"
+  | "server"
+  | "screens"
+  | "lookCollisions"
+  | "lookApplying"
+  | "sending"
+  | "collisions"
+  | "applying"
+  | "report";
 
 /** The value of "New collection…" among the collections. */
 export const NEW_COLLECTION = "";
@@ -58,18 +107,29 @@ export interface PpDeps {
   defaultFolder: () => Promise<string | null>;
   pickFolder: (start: string | null) => Promise<string | null>;
   scan: typeof ppScan;
+  serverDocuments: typeof ppServerDocuments;
   send: typeof ppSend;
   cancel: () => Promise<void>;
   saveReport: (text: string, name: string) => Promise<string | null>;
+  /** Waits between asks whether the server's collection has the stage layouts and themes yet. */
+  sleep: (ms: number) => Promise<void>;
 }
+
+/** How often, and how many times, the server is asked for the stage layouts and themes the
+ *  package brought before the looks' parts that waited are set anyway (a missing one is then
+ *  noted). */
+export const STAGE_POLL_MS = 500;
+export const STAGE_POLL_TRIES = 20;
 
 const shellDeps: PpDeps = {
   defaultFolder: ppDefaultFolder,
   pickFolder: ppPickFolder,
   scan: ppScan,
+  serverDocuments: ppServerDocuments,
   send: ppSend,
   cancel: ppCancel,
   saveReport: ppSaveReport,
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 };
 
 async function probe(baseUrl: string): Promise<ServerInfo | null> {
@@ -107,6 +167,23 @@ class PpImport {
   result = $state.raw<PackageImported | null>(null);
   report = $state.raw<ImportReportView | null>(null);
   saved = $state<string | null>(null);
+  /** The Vesper the looks and masks go to. */
+  lookServer = $state.raw<PpCodexTarget | null>(null);
+  /** Its audience and stage screens. */
+  serverScreens = $state.raw<Screen[]>([]);
+  /** The library's screens the ticked looks use (audience, then stage). */
+  lookScreens = $state.raw<PpScreen[]>([]);
+  /** Each of those → a server screen's ID, or null (not used). */
+  matched = $state.raw<Record<string, string | null>>({});
+  lookDocs = $state.raw<PpServerDocs | null>(null);
+  lookPreview = $state.raw<LookImportPreview | null>(null);
+  lookCollisions = $state.raw<CollisionState | null>(null);
+  lookResult = $state.raw<LooksImported | null>(null);
+  /** The looks' stage themes and Theme rows set after the package (by look ID): their stage
+   *  layouts and themes weren't on the server yet. */
+  later = $state.raw<Record<string, LaterParts>>({});
+  /** Setting those now. */
+  settingLater = $state(false);
   problem = $state<string | null>(null);
   busy = $state(false);
   deps: PpDeps = shellDeps;
@@ -156,6 +233,16 @@ class PpImport {
     this.result = null;
     this.report = null;
     this.saved = null;
+    this.lookServer = null;
+    this.serverScreens = [];
+    this.lookScreens = [];
+    this.matched = {};
+    this.lookDocs = null;
+    this.lookPreview = null;
+    this.lookCollisions = null;
+    this.lookResult = null;
+    this.later = {};
+    this.settingLater = false;
     this.problem = null;
     this.busy = false;
   }
@@ -292,6 +379,149 @@ class PpImport {
     this.problem = null;
   }
 
+  /** `fn` with a REST client of server `t` itself (its looks: this Vesper's own connection,
+   *  or another one with Oriel's key there). */
+  private withServer<T>(t: PpCodexTarget, fn: (rest: RestClient) => Promise<T>): Promise<T> {
+    if (t.here) {
+      const rest = session.conn?.rest;
+      return rest ? fn(rest) : Promise.reject(new Error("Oriel isn't connected to a Vesper."));
+    }
+    if (!t.baseUrl) return Promise.reject(new Error(`${t.name} announced no address.`));
+    const key = keyFor(t);
+    if (!key) return Promise.reject(new Error(`Oriel holds no key for ${t.name}: pair with it first (File ▸ Send to… ▸ Another Vesper…).`));
+    return fn(new RestClient({ baseUrl: t.baseUrl, token: () => key, timeoutMs: 60_000 }));
+  }
+
+  /** Looks or masks are ticked (they go to a Vesper first). */
+  get hasServerPicks(): boolean {
+    return !!this.scanned && serverIds(this.picks, this.scanned.sections).length > 0;
+  }
+
+  /** Import (the items step): the looks' Vesper first when looks or masks are ticked, else
+   *  straight to the package. */
+  async next() {
+    const s = this.scanned;
+    if (!s || this.busy) return;
+    if (!pickedIds(this.picks, s.sections).length) {
+      this.problem = "Tick what to import first.";
+      return;
+    }
+    this.problem = null;
+    if (this.hasServerPicks) {
+      this.step = "server";
+      return;
+    }
+    await this.send();
+  }
+
+  backToItems() {
+    this.step = "items";
+    this.problem = null;
+  }
+
+  /** The looks' Vesper chosen: its screens, matched to the library's the ticked looks use. */
+  async pickServer(t: PpCodexTarget) {
+    const s = this.scanned;
+    if (!s || this.busy) return;
+    const gen = this.gen;
+    this.problem = null;
+    this.busy = true;
+    try {
+      const screens = await this.withServer(t, (rest) => rest.screens());
+      if (gen !== this.gen) return;
+      this.lookServer = t;
+      this.serverScreens = [...audienceScreens(screens), ...stageScreens(screens)];
+      this.lookScreens = usedScreens(s, this.picks);
+      this.matched = initialMatch(this.lookScreens, screens);
+      if (this.lookScreens.length) this.step = "screens";
+      else await this.previewLooks(true);
+    } catch (e) {
+      if (gen === this.gen) this.problem = errorText(e);
+    } finally {
+      if (gen === this.gen) this.busy = false;
+    }
+  }
+
+  backToServer() {
+    this.step = "server";
+    this.problem = null;
+  }
+
+  /** One of the library's screens matched to a server screen (null: not used). */
+  match(screen: string, to: string | null) {
+    this.matched = { ...this.matched, [screen]: to };
+  }
+
+  /** The looks and masks for the server, compared there; each conflict asked (or straight on). */
+  async previewLooks(held = false) {
+    const s = this.scanned;
+    const t = this.lookServer;
+    if (!s || !t || (this.busy && !held)) return;
+    const gen = this.gen;
+    this.problem = null;
+    this.busy = true;
+    try {
+      const all = await this.deps.serverDocuments(s.scan, serverIds(this.picks, s.sections), this.matched);
+      // Stage themes and Theme rows naming what the server hasn't yet wait for the package.
+      const staged = all.looks.some((l) => !!l.stageScreens?.length);
+      const themed = all.looks.some((l) => l.screens?.some((s) => !!s.templateOverride));
+      const have = await this.withServer(t, (rest) => lookRefs(rest, staged, themed));
+      const split = splitLater(all.looks, have);
+      const docs = { ...all, looks: split.looks };
+      const body: LookImport = { looks: docs.looks, masks: docs.masks, program: "proPresenter" };
+      const preview = await this.withServer(t, (rest) => rest.previewLookImport(body));
+      if (gen !== this.gen) return;
+      this.lookDocs = docs;
+      this.later = split.later;
+      this.lookPreview = preview;
+      this.lookCollisions = collisionState(preview.items);
+      this.step = "lookCollisions";
+      if (settled(this.lookCollisions) && !this.lookCollisions.sameName.length) await this.applyLooks(true);
+    } catch (e) {
+      if (gen === this.gen) this.problem = errorText(e);
+    } finally {
+      if (gen === this.gen && !held) this.busy = false;
+    }
+  }
+
+  /** Every look conflict answered. */
+  get looksReady(): boolean {
+    return !!this.lookCollisions && settled(this.lookCollisions);
+  }
+
+  /** The looks written on their Vesper; then the package (when anything goes into the
+   *  collection: the items ticked there, or what the looks use), else the report. */
+  async applyLooks(held = false) {
+    const t = this.lookServer;
+    const docs = this.lookDocs;
+    const s = this.scanned;
+    if (!t || !docs || !s || !this.lookCollisions || !this.looksReady || (this.busy && !held)) return;
+    const gen = this.gen;
+    this.busy = true;
+    this.step = "lookApplying";
+    this.problem = null;
+    try {
+      const body: LookImport = { looks: docs.looks, masks: docs.masks, program: "proPresenter", ...applyChoices(this.lookCollisions) };
+      const r = await this.withServer(t, (rest) => rest.applyLookImport(body));
+      if (gen !== this.gen) return;
+      this.lookResult = r;
+      if (collectionCount(this.picks, s.sections) > 0 || docs.uses > 0) {
+        this.busy = false;
+        await this.send();
+      } else {
+        this.report = importReport(null, [], s.report, r);
+        this.step = "report";
+      }
+    } catch (e) {
+      if (gen === this.gen) {
+        this.step = "lookCollisions";
+        this.problem = errorText(e);
+      }
+    } finally {
+      if (gen === this.gen) this.busy = false;
+    }
+  }
+
   /** The collection's name (the report's). */
   get collectionName(): string {
     if (this.collection === NEW_COLLECTION) return this.newName.trim() || this.scanned?.name || "a new collection";
@@ -344,10 +574,17 @@ class PpImport {
     this.progress = null;
     this.step = "sending";
     try {
+      const remap = remapOf(this.lookResult);
       const sent = await this.withCodex(t, (_rest, target) =>
-        this.deps.send(s.scan, picked, target, (p) => {
-          if (gen === this.gen) this.progress = p;
-        }),
+        this.deps.send(
+          s.scan,
+          picked,
+          target,
+          (p) => {
+            if (gen === this.gen) this.progress = p;
+          },
+          remap,
+        ),
       );
       if (gen !== this.gen) return;
       // Compared with the collection chosen (the upload compared with none).
@@ -365,9 +602,10 @@ class PpImport {
       if (settled(this.collisions) && !this.collisions.sameName.length && !this.collisions.deleted.length) await this.apply();
     } catch (e) {
       if (gen !== this.gen) return;
+      // (The looks are on their Vesper already: the package can be sent again from here.)
       this.step = "items";
       const msg = errorText(e);
-      if (msg !== "cancelled") this.problem = msg;
+      if (msg !== "cancelled") this.problem = this.lookResult ? `${msg} (the looks are on ${this.lookServer?.name ?? "their Vesper"} already)` : msg;
     } finally {
       if (gen === this.gen) {
         this.busy = false;
@@ -401,7 +639,9 @@ class PpImport {
       const r = await this.withCodex(t, (rest) => new PackagesClient(rest).apply(p.id, { ...into, ...choices }));
       if (gen !== this.gen) return;
       this.result = r;
-      this.report = importReport(r, this.missing, this.scanned?.report ?? null);
+      await this.setLater(gen);
+      if (gen !== this.gen) return;
+      this.report = importReport(r, this.missing, this.scanned?.report ?? null, this.lookResult);
       this.step = "report";
     } catch (e) {
       if (gen === this.gen) {
@@ -410,6 +650,50 @@ class PpImport {
       }
     } finally {
       if (gen === this.gen) this.busy = false;
+    }
+  }
+
+  /** After the package: the looks' stage themes and Theme rows that waited for it, set on the
+   *  stored looks (a second look import, each look as the server keeps it with those parts,
+   *  replacing it) once the server's collection has their stage layouts and themes (asked a
+   *  few times; then set anyway, a missing one noted). What it changed goes into the looks'
+   *  notes. */
+  private async setLater(gen: number) {
+    const later = this.later;
+    const t = this.lookServer;
+    const preview = this.lookPreview;
+    const collisions = this.lookCollisions;
+    const r = this.lookResult;
+    if (!t || !preview || !collisions || !r || !Object.keys(later).length) return;
+    this.settingLater = true;
+    const notes = [...(r.notes ?? [])];
+    try {
+      await this.withServer(t, async (rest) => {
+        let have: LookRefs = { layouts: [], themes: [] };
+        for (let i = 1; ; i++) {
+          const parts = Object.values(later);
+          have = await lookRefs(rest, parts.some((p) => !!p.stage?.length), parts.some((p) => !!p.themes?.length));
+          if (gen !== this.gen) return;
+          if (laterArrived(later, have) || i >= STAGE_POLL_TRIES) break;
+          await this.deps.sleep(STAGE_POLL_MS);
+        }
+        const stored = (await rest.looks()).map((l) => {
+          const { revision: _, ...doc } = l as Look & { revision?: unknown };
+          return doc as Look;
+        });
+        const looks = laterLooks(later, stored, preview, collisions, r, have.themes);
+        if (!looks.length || gen !== this.gen) return;
+        const again = await rest.applyLookImport({ looks, masks: [], program: "proPresenter", conflicts: "replace" });
+        notes.push(...(again.notes ?? []));
+        for (const x of again.skipped) notes.push(`Look “${x.name || x.id}”: its stage themes and Theme rows weren't set: ${x.reason}`);
+      });
+    } catch (e) {
+      notes.push(`The looks' stage themes and Theme rows weren't set: ${errorText(e)}`);
+    } finally {
+      if (gen === this.gen) {
+        this.lookResult = { ...r, notes };
+        this.settingLater = false;
+      }
     }
   }
 
@@ -422,6 +706,7 @@ class PpImport {
       library: this.scanned?.name ?? PROGRAM,
       folder: this.scanned?.folder ?? this.folder,
       target: `${this.target?.name ?? ""} ▸ ${this.collectionName}`,
+      looksTo: this.lookServer?.name,
       at,
     });
     try {
@@ -430,6 +715,13 @@ class PpImport {
       this.problem = errorText(e);
     }
   }
+}
+
+/** What the server's collection has of what the looks name: its stage layouts (when a look
+ *  names one: `staged`) and themes (`themed`). */
+async function lookRefs(rest: RestClient, staged: boolean, themed: boolean): Promise<LookRefs> {
+  const [layouts, themes] = await Promise.all([staged ? rest.stageLayouts() : [], themed ? rest.themes() : []]);
+  return { layouts, themes };
 }
 
 export const ppImport = new PpImport();

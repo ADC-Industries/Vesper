@@ -67,7 +67,27 @@ enum Command {
         #[arg(long, value_name = "ADDRESS", default_value = vesper_launcher::config::DEFAULT_LISTEN)]
         api: String,
     },
-    /// The site of a headless server (the Vesper server on this machine).
+    /// Leaves the site: the site's server removes this PC, this machine forgets its keys (the
+    /// Launcher's and the Oriel key it holds), and what needs a site stops (a display box's
+    /// Vesper Mosaic Display). Asks first on a terminal.
+    Leave {
+        /// Don't ask first (for scripts).
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// The Launcher service's local API.
+        #[arg(long, value_name = "ADDRESS", default_value = vesper_launcher::config::DEFAULT_LISTEN)]
+        api: String,
+    },
+    /// The site this machine is in (or none), its role, and each product's state and version.
+    Status {
+        /// Print only JSON.
+        #[arg(long)]
+        json: bool,
+        /// The Launcher service's local API.
+        #[arg(long, value_name = "ADDRESS", default_value = vesper_launcher::config::DEFAULT_LISTEN)]
+        api: String,
+    },
+    /// The site: the one this machine is in (info), or a headless server's new one (create).
     Site {
         #[command(subcommand)]
         command: SiteCommand,
@@ -88,6 +108,19 @@ enum Command {
 
 #[derive(Subcommand)]
 enum SiteCommand {
+    /// The site this machine is in: its name, the site's server and address, this PC's id and
+    /// role, the keys it holds, when it joined and last reached the server.
+    Info {
+        /// Also every other site seen on the network.
+        #[arg(long)]
+        all: bool,
+        /// Print only JSON.
+        #[arg(long)]
+        json: bool,
+        /// The Launcher service's local API.
+        #[arg(long, value_name = "ADDRESS", default_value = vesper_launcher::config::DEFAULT_LISTEN)]
+        api: String,
+    },
     /// Makes this server's new site: names it, then prints the pairing code for the first PC
     /// and the role it gives. Asks for the name on a terminal; give --name in a script. Run
     /// again for the current code.
@@ -126,7 +159,8 @@ async fn main() -> anyhow::Result<()> {
         || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     let mut log_problem = None;
     match args.log_file.as_deref().map(|p| (p, open_log(p))) {
-        Some((_, Ok(f))) => {
+        Some((p, Ok(f))) => {
+            vesper_launcher::own_log::set_file(p.to_path_buf());
             tracing_subscriber::fmt()
                 .with_env_filter(filter())
                 .with_ansi(false)
@@ -170,6 +204,36 @@ async fn run(args: Args) -> anyhow::Result<()> {
             };
             return tokio::task::spawn_blocking(move || {
                 vesper_launcher::cli::join(&a, &mut std::io::stdout())
+            })
+            .await?;
+        }
+        Some(Command::Leave { yes, api }) => {
+            let a = vesper_launcher::cli::LeaveArgs { api, yes };
+            return tokio::task::spawn_blocking(move || {
+                use std::io::IsTerminal;
+                let interactive = std::io::stdin().is_terminal();
+                vesper_launcher::cli::leave(
+                    &a,
+                    &mut std::io::stdin().lock(),
+                    interactive,
+                    &mut std::io::stdout(),
+                )
+            })
+            .await?;
+        }
+        Some(Command::Status { json, api }) => {
+            let a = vesper_launcher::cli::StatusArgs { api, json };
+            return tokio::task::spawn_blocking(move || {
+                vesper_launcher::cli::status(&a, &mut std::io::stdout()).map(|_| ())
+            })
+            .await?;
+        }
+        Some(Command::Site {
+            command: SiteCommand::Info { all, json, api },
+        }) => {
+            let a = vesper_launcher::cli::SiteInfoArgs { api, all, json };
+            return tokio::task::spawn_blocking(move || {
+                vesper_launcher::cli::site_info(&a, &mut std::io::stdout()).map(|_| ())
             })
             .await?;
         }

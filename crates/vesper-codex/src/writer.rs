@@ -147,6 +147,10 @@ fn applied(content: &CollectionContent, update: &CollectionUpdate) -> Collection
             messages.clone(),
             stage_layouts.clone(),
         ),
+        CollectionUpdate::Actions {
+            macros,
+            clear_groups,
+        } => content.with_actions(macros.clone(), clear_groups.clone()),
         CollectionUpdate::Switch(_) => content.clone(),
         CollectionUpdate::Mirror(c) => (**c).clone(),
     }
@@ -187,6 +191,79 @@ pub fn busy() -> ApiError {
         ErrorCode::Unavailable,
         "the site's server is busy with a long job (an import or export): nothing was changed, try again in a minute",
     )
+}
+
+/// A collection's earlier stored copies of its documents, for a change being planned
+/// ([`Writer::change`]): a document's kept history versions ([`super::history`]: a
+/// presentation's or playlist's versions, a theme's or macro's last 20 copies, kept for this
+/// only) and its trash entries. Read when asked (the server
+/// asks only when an action a change stores fails a check, to let one the document stored
+/// before come back as it was), one copy at a time: the reader stops at the first copy that
+/// holds the action. The files are read with [`tokio::task::block_in_place`] on the
+/// multi-threaded runtime, so the runtime's other tasks move on meanwhile.
+pub struct StoredCopies<'a> {
+    writer: &'a Writer,
+    sh: &'a Shared,
+    collection: CollectionId,
+}
+
+/// Runs `f`, a blocking file read, telling the runtime first (on its multi-threaded flavour;
+/// elsewhere, as in a test's current-thread runtime, it just runs).
+fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(f)
+        }
+        _ => f(),
+    }
+}
+
+/// The trash entries (IDs) of document `id` of `kind` in `collection`, newest first: the
+/// index is appended to at each delete, so its newest are last.
+fn trash_entries_of<'e>(
+    index: impl DoubleEndedIterator<Item = &'e TrashEntry>,
+    collection: CollectionId,
+    kind: DocumentKind,
+    id: uuid::Uuid,
+) -> Vec<uuid::Uuid> {
+    index
+        .rev()
+        .filter(|e| e.collection == collection && e.kind == kind && e.doc_id == id)
+        .map(|e| e.id)
+        .collect()
+}
+
+impl<'a> StoredCopies<'a> {
+    /// The earlier stored copies of document `id` of `kind` (JSON as stored), newest history
+    /// version first, then its trash entries; each read when the iterator gets to it.
+    pub fn of(&self, kind: DocumentKind, id: uuid::Uuid) -> Box<dyn Iterator<Item = Value> + 'a> {
+        let (writer, sh, collection) = (self.writer, self.sh, self.collection);
+        let dir = super::history::kept(kind)
+            .then(|| super::history::dir(&sh.codex().layout.collection(collection), kind, id));
+        let mut versions: Option<std::vec::IntoIter<PathBuf>> = None;
+        let history = std::iter::from_fn(move || {
+            let dir = dir.as_ref()?;
+            let versions = versions
+                .get_or_insert_with(|| blocking(|| super::history::version_paths(dir)).into_iter());
+            versions.find_map(|p| blocking(|| super::history::document_at(&p)))
+        });
+        let trash = std::iter::once(()).flat_map(move |()| {
+            // The index is read from disk on first use.
+            let entries: Vec<uuid::Uuid> = blocking(|| {
+                trash_entries_of(
+                    writer.trash_index(sh).iter().flatten(),
+                    collection,
+                    kind,
+                    id,
+                )
+            });
+            let trash = writer.trash_dir(sh);
+            entries
+                .into_iter()
+                .filter_map(move |e| blocking(|| trash.get(e).ok()).and_then(|t| t.document))
+        });
+        Box::new(history.chain(trash))
+    }
 }
 
 impl Writer {
@@ -282,12 +359,16 @@ impl Writer {
     /// A change of this box's active collection's documents (a show box's forwarded request:
     /// of the collection it shows), planned by `plan` against the collection's current
     /// documents under the writer's lock: content edits and timers, messages, props and stage
-    /// layouts, planned by the server. `client_id` is echoed in `documentChanged`.
+    /// layouts, planned by the server, which may read documents' earlier stored copies
+    /// ([`StoredCopies`]). `client_id` is echoed in `documentChanged`.
     pub async fn change<R>(
         &self,
         sh: &Arc<Shared>,
         show: &dyn Show,
-        plan: impl FnOnce(&Arc<CollectionContent>) -> Result<(Planned, R), ConfigError>,
+        plan: impl FnOnce(
+            &Arc<CollectionContent>,
+            &StoredCopies<'_>,
+        ) -> Result<(Planned, R), ConfigError>,
         client_id: Option<String>,
         by: ChangeBy,
     ) -> Result<R, ConfigError> {
@@ -295,7 +376,12 @@ impl Writer {
         writable(sh)?;
         let collection = sh.forwarded_collection().unwrap_or(sh.codex().active);
         let content = self.content_of(sh, collection)?;
-        let (planned, result) = plan(&content)?;
+        let copies = StoredCopies {
+            writer: self,
+            sh,
+            collection,
+        };
+        let (planned, result) = plan(&content, &copies)?;
         self.commit(sh, show, collection, &content, planned, client_id, &by)
             .await?;
         Ok(result)
@@ -445,18 +531,24 @@ impl Writer {
         let (note, nb) = (changes.clone(), by.clone());
         let (hist, force) = (self.history_settings(sh), planned.force_history);
         let (stored, noted) = tokio::task::spawn_blocking(move || {
-            // The versions these writes replace, into the history (a failure doesn't stop
-            // the write).
+            // The versions (and theme and macro copies) these writes replace, into the history
+            // (a failure doesn't stop the write).
             let now = SystemTime::now();
             for w in writes.iter().filter(|w| w.doc.is_some()) {
-                if !super::history::KINDS.contains(&w.kind) {
+                if !super::history::kept(w.kind) {
                     continue;
                 }
                 let Ok(old) = std::fs::read(w.path(&root)) else {
                     continue;
                 };
                 let dir = super::history::dir(&col_dir, w.kind, w.id);
-                if let Err(e) = super::history::keep(&dir, &old, &nb, now, &hist, force) {
+                let kept = if super::history::COPY_KINDS.contains(&w.kind) {
+                    super::history::keep_copy(&dir, &old, &nb, now)
+                } else {
+                    let rules = super::history::rules(w.kind, &hist);
+                    super::history::keep(&dir, &old, &nb, now, rules, force)
+                };
+                if let Err(e) = kept {
                     tracing::warn!(id = %w.id, "keeping the version history failed: {e}");
                 }
             }
@@ -1088,6 +1180,8 @@ impl Writer {
             if kind == DocumentKind::MediaAsset {
                 imported_asset(&mut v);
             }
+            // What tidying changed, reported once the document is added or replaced.
+            let mut notes = Vec::new();
             let Some(id) = v
                 .get("id")
                 .and_then(Value::as_str)
@@ -1095,6 +1189,26 @@ impl Writer {
             else {
                 continue;
             };
+            // A presentation's new or changed actions pass the show's checks (a communication
+            // action never to the box itself): one that doesn't is tidied (clamped or left
+            // out) and reported, the presentation imported.
+            if kind == DocumentKind::Presentation {
+                let existing = cur
+                    .presentation(model::PresentationId::from(id))
+                    .and_then(|p| serde_json::to_value(p).ok());
+                match sh.check_show_doc(kind, &mut v, existing.as_ref()) {
+                    Ok(n) => notes = n,
+                    Err(e) => {
+                        out.skipped.push(protocol::PackageSkipped {
+                            kind,
+                            id: id.to_string(),
+                            name: name_of(&v),
+                            reason: e.error.message.clone(),
+                        });
+                        continue;
+                    }
+                }
+            }
             let skip = |out: &mut protocol::PackageImported, reason: String| {
                 out.skipped.push(protocol::PackageSkipped {
                     kind,
@@ -1109,6 +1223,8 @@ impl Writer {
                     | DocumentKind::Message
                     | DocumentKind::Prop
                     | DocumentKind::StageLayout
+                    | DocumentKind::ClearGroup
+                    | DocumentKind::Macro
             ) {
                 show_docs.push((kind, v));
                 continue;
@@ -1148,6 +1264,7 @@ impl Writer {
                         writes.extend(plan.writes);
                         events.extend(plan.events);
                         out.added += 1;
+                        tidied(&mut out, kind, id, &name_of(&v), notes);
                     }
                     Err(e) => skip(&mut out, e.error.message.clone()),
                 }
@@ -1159,6 +1276,7 @@ impl Writer {
                 skip(&mut out, why);
                 continue;
             }
+            let name = name_of(&v);
             let v = as_replacement(&cur, kind, &v);
             let replaced = match replacement(kind, v.clone()) {
                 Ok(r) => r,
@@ -1183,13 +1301,21 @@ impl Writer {
                 ops: None,
             });
             out.replaced += 1;
+            tidied(&mut out, kind, id, &name, notes);
         }
         if !writes.is_empty() {
             let planned = Planned::new(writes, CollectionUpdate::Content(change), events);
             self.commit(sh, show, collection, &content, planned, None, &by)
                 .await?;
         }
-        if !show_docs.is_empty() {
+        // Clear groups and macros after the documents they name.
+        let (show_docs, action_docs): (Vec<_>, Vec<_>) = show_docs
+            .into_iter()
+            .partition(|(k, _)| !matches!(k, DocumentKind::ClearGroup | DocumentKind::Macro));
+        for (docs, actions) in [(show_docs, false), (action_docs, true)] {
+            if docs.is_empty() {
+                continue;
+            }
             let content = self.content_of(sh, collection)?;
             let (mut timers, mut props, mut messages, mut layouts) = (
                 (*content.timers).clone(),
@@ -1197,26 +1323,41 @@ impl Writer {
                 (*content.messages).clone(),
                 (*content.stage_layouts).clone(),
             );
+            let (mut groups, mut macros) =
+                ((*content.clear_groups).clone(), (*content.macros).clone());
             let (mut writes, mut events) = (Vec::new(), Vec::new());
-            for (kind, v) in show_docs {
+            for (kind, mut v) in docs {
                 let name = name_of(&v);
-                if let Err(e) = sh.check_show_doc(kind, &v) {
-                    out.skipped.push(protocol::PackageSkipped {
-                        kind,
-                        id: v
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
-                        name,
-                        reason: e.error.message.clone(),
-                    });
-                    continue;
-                }
+                let doc_id = v
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let existing = match kind {
+                    DocumentKind::Macro => macros
+                        .iter()
+                        .find(|m| m.id.0.to_string() == doc_id)
+                        .and_then(|m| serde_json::to_value(m).ok()),
+                    _ => None,
+                };
+                let notes = match sh.check_show_doc(kind, &mut v, existing.as_ref()) {
+                    Ok(notes) => notes,
+                    Err(e) => {
+                        out.skipped.push(protocol::PackageSkipped {
+                            kind,
+                            id: doc_id,
+                            name,
+                            reason: e.error.message.clone(),
+                        });
+                        continue;
+                    }
+                };
                 let r = match kind {
                     DocumentKind::Timer => merge_list(&mut timers, v),
                     DocumentKind::Prop => merge_list(&mut props, v),
                     DocumentKind::Message => merge_list(&mut messages, v),
+                    DocumentKind::ClearGroup => merge_list(&mut groups, v),
+                    DocumentKind::Macro => merge_list(&mut macros, v),
                     _ => merge_list(&mut layouts, v),
                 };
                 match r {
@@ -1226,6 +1367,10 @@ impl Writer {
                             out.added += 1;
                         } else {
                             out.replaced += 1;
+                        }
+                        // Reported once the document goes in (not when skipped or the same).
+                        if let Ok(id) = doc_id.parse() {
+                            tidied(&mut out, kind, id, &name, notes);
                         }
                         writes.push(w);
                         events.push(ev);
@@ -1240,16 +1385,20 @@ impl Writer {
                 }
             }
             if !writes.is_empty() {
-                let planned = Planned::new(
-                    writes,
+                let update = if actions {
+                    CollectionUpdate::Actions {
+                        macros: Some(macros),
+                        clear_groups: Some(groups),
+                    }
+                } else {
                     CollectionUpdate::ShowDocs {
                         timers: Some(timers),
                         props: Some(props),
                         messages: Some(messages),
                         stage_layouts: Some(layouts),
-                    },
-                    events,
-                );
+                    }
+                };
+                let planned = Planned::new(writes, update, events);
                 self.commit(sh, show, collection, &content, planned, None, &by)
                     .await?;
             }
@@ -2175,6 +2324,8 @@ pub fn current_revision(
         DocumentKind::Message => c.messages.iter().find(|d| d.id.0 == id).map(revision),
         DocumentKind::Prop => c.props.iter().find(|d| d.id.0 == id).map(revision),
         DocumentKind::StageLayout => c.stage_layouts.iter().find(|d| d.id.0 == id).map(revision),
+        DocumentKind::ClearGroup => c.clear_groups.iter().find(|d| d.id.0 == id).map(revision),
+        DocumentKind::Macro => c.macros.iter().find(|d| d.id.0 == id).map(revision),
         _ => None,
     }
 }
@@ -2198,6 +2349,8 @@ pub fn doc_revision(kind: DocumentKind, v: &Value) -> Option<String> {
         DocumentKind::Message => r::<model::Message>(v),
         DocumentKind::Prop => r::<model::Prop>(v),
         DocumentKind::StageLayout => r::<model::StageLayout>(v),
+        DocumentKind::ClearGroup => r::<model::ClearGroup>(v),
+        DocumentKind::Macro => r::<model::Macro>(v),
         _ => None,
     }
 }
@@ -2414,6 +2567,26 @@ where
     Ok(Planned::new(vec![write], make(new), vec![event]))
 }
 
+/// Notes a document imported with some of its actions tidied
+/// ([`crate::Server::check_show_doc`]).
+fn tidied(
+    out: &mut protocol::PackageImported,
+    kind: DocumentKind,
+    id: uuid::Uuid,
+    name: &str,
+    notes: Vec<String>,
+) {
+    if notes.is_empty() {
+        return;
+    }
+    out.tidied.push(protocol::PackageSkipped {
+        kind,
+        id: id.to_string(),
+        name: name.to_string(),
+        reason: notes.join("; "),
+    });
+}
+
 /// The plan of a restore: the documents recreated in order (parents first), each validated
 /// against the content as the ones before it left it.
 fn restore_plan(
@@ -2446,6 +2619,18 @@ fn restore_plan(
         DocumentKind::StageLayout => restore_show_doc(&content.stage_layouts, one()?, |l| {
             show(None, None, None, Some(l))
         }),
+        DocumentKind::ClearGroup => restore_show_doc(&content.clear_groups, one()?, |l| {
+            CollectionUpdate::Actions {
+                macros: None,
+                clear_groups: Some(l),
+            }
+        }),
+        DocumentKind::Macro => {
+            restore_show_doc(&content.macros, one()?, |l| CollectionUpdate::Actions {
+                macros: Some(l),
+                clear_groups: None,
+            })
+        }
         DocumentKind::Library
         | DocumentKind::Presentation
         | DocumentKind::PlaylistNode
@@ -2498,5 +2683,36 @@ mod tests {
             w.hold().await.is_ok(),
             "no deadline: waits as long as it takes"
         );
+    }
+
+    /// Review 8: a document's trash entries are read newest first (the index is appended to).
+    #[test]
+    fn trash_entries_are_read_newest_first() {
+        let (collection, other) = (CollectionId::new(), CollectionId::new());
+        let doc = uuid::Uuid::new_v4();
+        let entry = |c: CollectionId, kind: DocumentKind, d: uuid::Uuid| TrashEntry {
+            schema_version: 1,
+            id: uuid::Uuid::new_v4(),
+            collection: c,
+            kind,
+            doc_id: d,
+            name: String::new(),
+            deleted_at: String::new(),
+            expires_at: String::new(),
+            by: ChangeBy::default(),
+            document: None,
+            subtree: Vec::new(),
+            subtree_count: 0,
+        };
+        let index = [
+            entry(collection, DocumentKind::Macro, doc),
+            entry(other, DocumentKind::Macro, doc),
+            entry(collection, DocumentKind::Macro, doc),
+            entry(collection, DocumentKind::Theme, doc),
+            entry(collection, DocumentKind::Macro, uuid::Uuid::new_v4()),
+            entry(collection, DocumentKind::Macro, doc),
+        ];
+        let got = trash_entries_of(index.iter(), collection, DocumentKind::Macro, doc);
+        assert_eq!(got, [index[5].id, index[2].id, index[0].id]);
     }
 }

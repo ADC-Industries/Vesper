@@ -47,6 +47,8 @@ pub const KINDS: &[DocumentKind] = &[
     DocumentKind::Message,
     DocumentKind::Prop,
     DocumentKind::StageLayout,
+    DocumentKind::ClearGroup,
+    DocumentKind::Macro,
 ];
 
 /// Lowercase hex of `d`.

@@ -3,8 +3,11 @@
 // (`__TAURI_INTERNALS__`): the ProPresenter folder found, a made-up library read (its
 // sections), the package "sent" (the stub's routes/packages.mjs previews it as a re-import).
 // The folder, the Codex cards, the item picker (this collection took an import before: the
-// configuration unticked), the conflicts (changed on both sides) with the documents deleted
-// here, and the report. Made-up names only. Nothing is read from a real library.
+// configuration unticked; the Looks ticked by hand), the Vesper for the looks, its screens
+// matched, audience and stage screens (test/stub/routes/lookImport.mjs compares them), the
+// looks' conflicts, the package's
+// conflicts (changed on both sides) with the documents deleted here, and the report. Made-up
+// names only. Nothing is read from a real library.
 
 const song = (n, name, lib) => ({ kind: "presentation", id: `5e5e5e5e-1111-4222-8333-9444555666${String(n).padStart(2, "0")}`, name, group: lib });
 const item = (kind, n, name, group) => ({ kind, id: `6e6e6e6e-1111-4222-8333-9444555666${String(n).padStart(2, "0")}`, name, ...(group ? { group } : {}) });
@@ -44,8 +47,23 @@ const SCAN = {
     { key: "timers", label: "Timers", config: true, items: [item("timer", 12, "Service Countdown")] },
     { key: "stageLayouts", label: "Stage layouts", config: true, items: [item("stageLayout", 13, "Band"), item("stageLayout", 14, "Speaker")] },
     { key: "messages", label: "Messages", config: true, items: [item("message", 15, "Parking Lot")] },
-    { key: "macros", label: "Macros", config: true, unavailable: "Not imported yet: a collection can't take these over the network", items: [item("macro", 16, "Walk-in"), item("macro", 17, "Service Start")] },
-    { key: "looks", label: "Looks", config: true, unavailable: "Not imported: each Vesper sets these up for its own screens (Screens & Looks)", items: [item("look", 18, "Default"), item("look", 19, "Lyrics Only")] },
+    { key: "macros", label: "Macros", config: true, items: [item("macro", 16, "Walk-in"), item("macro", 17, "Service Start")] },
+    { key: "clearGroups", label: "Clear groups", config: true, items: [item("clearGroup", 20, "Clear All"), item("clearGroup", 21, "Lyrics Off")] },
+    { key: "looks", label: "Looks", config: true, server: true, items: [item("look", 18, "Default"), item("look", 19, "Lyrics Only"), item("look", 22, "Lower Third")] },
+    { key: "masks", label: "Masks", config: true, server: true, items: [item("mask", 23, "Corner Logo")] },
+    { key: "screens", label: "Screens", config: true, unavailable: "Not imported: the Looks' screens are matched to the chosen Vesper's own screens", items: [item("screen", 24, "Main Projector"), item("screen", 25, "Side Screens"), item("screen", 26, "Lower Third Feed"), item("screen", 27, "Stage Monitor"), item("screen", 28, "Pastor Confidence")] },
+  ],
+  screens: [
+    { id: "6e6e6e6e-1111-4222-8333-944455566624", name: "Main Projector", stage: false },
+    { id: "6e6e6e6e-1111-4222-8333-944455566625", name: "Side Screens", stage: false },
+    { id: "6e6e6e6e-1111-4222-8333-944455566626", name: "Lower Third Feed", stage: false },
+    { id: "6e6e6e6e-1111-4222-8333-944455566627", name: "Stage Monitor", stage: true },
+    { id: "6e6e6e6e-1111-4222-8333-944455566628", name: "Pastor Confidence", stage: true },
+  ],
+  lookUses: [
+    { look: "6e6e6e6e-1111-4222-8333-944455566618", screens: ["6e6e6e6e-1111-4222-8333-944455566624", "6e6e6e6e-1111-4222-8333-944455566625", "6e6e6e6e-1111-4222-8333-944455566627", "6e6e6e6e-1111-4222-8333-944455566628"], masks: [] },
+    { look: "6e6e6e6e-1111-4222-8333-944455566619", screens: ["6e6e6e6e-1111-4222-8333-944455566624", "6e6e6e6e-1111-4222-8333-944455566627", "6e6e6e6e-1111-4222-8333-944455566628"], masks: [] },
+    { look: "6e6e6e6e-1111-4222-8333-944455566622", screens: ["6e6e6e6e-1111-4222-8333-944455566626"], masks: ["6e6e6e6e-1111-4222-8333-944455566623"] },
   ],
   report: {
     counts: {},
@@ -57,6 +75,21 @@ const SCAN = {
   },
 };
 
+const SERVER_DOCS = {
+  looks: [
+    {
+      schemaVersion: 2,
+      id: "6e6e6e6e-1111-4222-8333-944455566618",
+      name: "Default",
+      stageScreens: [{ screen: "6703b24e-2f82-47a2-9986-b8043c7fb592", layout: { id: "6e6e6e6e-1111-4222-8333-944455566613", name: "Band" } }],
+    },
+    { schemaVersion: 2, id: "6e6e6e6e-1111-4222-8333-944455566619", name: "Lyrics Only" },
+    { schemaVersion: 2, id: "6e6e6e6e-1111-4222-8333-944455566622", name: "Lower Third" },
+  ],
+  masks: [{ schemaVersion: 2, id: "6e6e6e6e-1111-4222-8333-944455566623", name: "Corner Logo", slide: { id: "6e6e6e6e-1111-4222-8333-944455566699" } }],
+  uses: 2,
+};
+
 const SENT = {
   preview: { id: "5e5e5e5e-1111-4222-8333-944455566677", manifest: { format: "vesper-package", version: 1, kind: "collection", createdAt: "2026-12-01T20:00:00Z", source: { id: "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f", name: "Made-up Church" }, documents: [], media: [] }, mediaBytes: 0, items: [] },
   omitted: 2,
@@ -66,7 +99,7 @@ const SENT = {
 export default async function ({ page, stub, step, shotOf }) {
   const tab = await page.context().newPage();
   await tab.addInitScript(
-    ({ scan, sent }) => {
+    ({ scan, sent, serverDocs }) => {
       window.__TAURI_INTERNALS__ = {
         metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
         transformCallback: () => 0,
@@ -79,12 +112,13 @@ export default async function ({ page, stub, step, shotOf }) {
           if (cmd === "pp_default_folder") return scan.folder;
           if (cmd === "pp_scan") return scan;
           if (cmd === "pp_send") return sent;
+          if (cmd === "pp_server_documents") return serverDocs;
           if (cmd === "pp_cancel") return null;
           throw new Error(`${cmd}: not in the shots`);
         },
       };
     },
-    { scan: SCAN, sent: SENT },
+    { scan: SCAN, sent: SENT, serverDocs: SERVER_DOCS },
   );
   const settle = async (ms) => {
     await tab.waitForLoadState("networkidle").catch(() => {});
@@ -130,6 +164,39 @@ export default async function ({ page, stub, step, shotOf }) {
       await settle(300);
       await shotOf(tab, "pp-import-items-search");
       await dialog().getByRole("textbox", { name: "Search the items" }).fill("");
+    });
+    await step("propresenter import: the looks' Vesper and screens", async () => {
+      // (The configuration isn't ticked after an earlier import: the looks are ticked by hand.)
+      await dialog().getByRole("button", { name: "Expand Looks" }).click();
+      await dialog()
+        .locator("section.sec")
+        .filter({ has: tab.locator("span.label", { hasText: /^Looks$/ }) })
+        .locator("header input[type=checkbox]")
+        .check();
+      await settle(200);
+      await dialog().locator(".sections").evaluate((el) => (el.scrollTop = el.scrollHeight));
+      await settle(300);
+      await shotOf(tab, "pp-import-items-looks");
+      await dialog().getByRole("button", { name: "Next", exact: true }).click();
+      await tab.getByTestId("pp-servers").waitFor({ timeout: 5000 });
+      await settle(300);
+      await shotOf(tab, "pp-import-server");
+      await tab.getByTestId("pp-servers").locator("button.card").first().click();
+      await tab.getByTestId("pp-screens").waitFor({ timeout: 5000 });
+      await settle(300);
+      await shotOf(tab, "pp-import-screens");
+      await dialog().getByRole("combobox", { name: "Screen for Lower Third Feed" }).selectOption({ label: "Main Projector" });
+      await settle(300);
+      await shotOf(tab, "pp-import-screens-twice");
+      await dialog().getByRole("combobox", { name: "Screen for Lower Third Feed" }).selectOption({ label: "Not used" });
+    });
+    await step("propresenter import: the looks' conflicts", async () => {
+      await dialog().getByRole("button", { name: "Next", exact: true }).click();
+      await tab.getByTestId("pp-look-collisions").waitFor({ timeout: 8000 });
+      await settle(300);
+      await shotOf(tab, "pp-import-look-conflicts");
+      await dialog().getByRole("button", { name: "Keep both", exact: true }).click();
+      await settle(200);
     });
     await step("propresenter import: conflicts", async () => {
       await dialog().getByRole("button", { name: "Import", exact: true }).click();

@@ -3,7 +3,7 @@
   // above the characters they sit over; click a character to put a chord over it, a chord to
   // change or remove it. "Show chords on the canvas" draws them on the editor's
   // picture of the slide (audience screens never show chords). The song's key is on the
-  // Presentation tab; stage layouts choose how musicians read them (Stage page).
+  // Presentation tab; stage layouts choose how musicians read them (their theme dialog: Screens & Looks, a look's stage Theme, Edit theme…).
   import type { Element, TextBox } from "$protocol";
   import type { EditState } from "../../edit/editState.svelte";
   import { chordOnLine, paragraphText } from "../../edit/chords";
@@ -91,7 +91,7 @@
       {/each}
     </div>
     <p class="note">
-      {total ? `${total} chord${total === 1 ? "" : "s"}.` : "No chords yet."} Click a letter to put a chord over it; click a chord to change or remove it. Chords show on musicians' stage layouts, never on the audience screens.
+      {total ? `${total} chord${total === 1 ? "" : "s"}.` : "No chords yet."} Click a letter to put a chord over it; click a chord to change or remove it. Chords show on musicians' stage themes, never on the audience screens.
     </p>
   {:else}
     <p class="note">Type the words first, then add chords over them.</p>

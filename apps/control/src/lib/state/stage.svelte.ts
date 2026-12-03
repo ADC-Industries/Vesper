@@ -1,6 +1,6 @@
-// The stage display's state (Svelte 5 runes): stage layouts and the built-in templates new ones
-// start from, the stage message presets, and the stage actions (layouts per screen, stage
-// messages, editing a layout). Loaded with the core session's first lists (`load`) and
+// The stage display's state (Svelte 5 runes): stage layouts (the stage screens' themes) and the
+// built-in templates new ones start from, the stage message presets, and the stage actions
+// (switching a screen's theme until the next look change, stage messages, editing a layout). Loaded with the core session's first lists (`load`) and
 // refetched here on `documentChanged` (`attach`).
 
 import type { PresentationOp, StageLayoutEntry, StageLayoutTemplate } from "$protocol";
@@ -17,10 +17,6 @@ class StageState {
   stageTemplates = $state.raw<StageLayoutTemplate[]>([]);
   /** Stage message presets (Stage tab), remembered per browser. */
   stagePresets = $state<string[]>(parsePresets(creds.pref("stagePresets")));
-  /** The Stage page's selected stage screen (null = the first) and the layout it edits when no
-   * stage screen shows one (null = the selected screen's). */
-  pickedScreen = $state<string | null>(null);
-  pickedLayout = $state<string | null>(null);
 
   /** Called once per connection (session.begin): follows stage layout changes. */
   attach(): () => void {
@@ -59,7 +55,7 @@ class StageState {
       const p = await conn.rest.presentation(id);
       session.showOneSlide(p, true);
     } catch (e) {
-      conn.pushNotice("error", `Could not open the stage layout: ${errorText(e)}`);
+      conn.pushNotice("error", `Could not open the stage theme: ${errorText(e)}`);
     }
   }
 
@@ -72,23 +68,13 @@ class StageState {
       await this.load();
       return e;
     } catch (err) {
-      conn.pushNotice("error", `Could not create the stage layout: ${errorText(err)}`);
+      conn.pushNotice("error", `Could not create the stage theme: ${errorText(err)}`);
       return null;
     }
   }
 
-  /**
-   * "Edit Layouts…": opens the layout the first stage screen shows (else the first layout) in
-   * the Edit view; with no layouts yet, makes one from the built-in "Current / Next" first.
-   */
-  async editStageLayouts() {
-    const shown = session.showState?.stageScreens?.find((s) => s.layout)?.layout;
-    let id = shown ?? this.stageLayoutDocs[0]?.id ?? null;
-    if (!id) id = (await this.createStageLayout("currentNext"))?.id ?? null;
-    if (id) await this.openStageLayout(id);
-  }
-
-  /** Chooses the layout a stage screen shows (`null` = its default). */
+  /** Switches the layout a stage screen shows until the next look change (`null` = drop the
+   * switch: the look's theme). */
   setStageLayout(screen: string, layout: string | null) {
     return session.run({ type: "setStageLayout", screen, layout });
   }

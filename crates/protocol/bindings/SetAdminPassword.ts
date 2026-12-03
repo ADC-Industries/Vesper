@@ -7,7 +7,8 @@
 export type SetAdminPassword = { 
 /**
  * The password now: needed when one is set, except in a trusted local request on the
- * server machine (the reset: the Launcher on that PC, or `vesper admin-password reset`).
+ * server machine (the reset: the Launcher on that PC, or
+ * `vesper-launcher admin-password reset`).
  */
 current?: string, 
 /**

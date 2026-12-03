@@ -399,6 +399,14 @@ pub struct PackageImported {
     pub not_restored: u32,
     /// Documents left out, and why.
     pub skipped: Vec<PackageSkipped>,
+    /// Documents added or replaced with some of their actions changed: a new or changed
+    /// action that fails the server's checks is tidied rather than leaving the document out (a
+    /// delay out of 0–3600 s clamped; a TCP or UDP address that can't be read as `host:port`
+    /// cleared, the action kept; an action to the server's own machine, an HTTP one whose
+    /// address can't be read one way, or a capture action of an operation this version
+    /// doesn't know left out), and what was changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tidied: Vec<PackageSkipped>,
     /// A library of the same name the presentations went into instead of the package's
     /// (a `sameName` library kept).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

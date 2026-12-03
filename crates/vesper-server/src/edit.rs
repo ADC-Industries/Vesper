@@ -1,4 +1,5 @@
-//! Edit operations on presentations, playlists and media bins (pure: no I/O, no shared state).
+//! Edit operations on presentations, playlists and media bins (pure: no I/O, no shared state;
+//! a presentation's earlier stored copies are read only through the caller's `earlier`).
 //!
 //! [`apply_presentation`] applies a batch of [`PresentationOp`]s to a copy of a presentation:
 //! every high-level op is first **expanded** against the current document into primitive ops
@@ -517,7 +518,7 @@ fn check_clear(clear: &[String]) -> R<()> {
 
 /// Applies a batch to `p` (a working copy: on error it may be half-changed, discard it).
 pub fn apply_presentation(p: &mut Presentation, ops: &[Op]) -> Result<Applied<Op>, EditFailure> {
-    apply_presentation_with(p, ops, None)
+    apply_presentation_with(p, ops, None, &crate::showdocs::no_earlier)
 }
 
 /// The collection's themes, for the theme ops and the overrides of linked slides.
@@ -528,16 +529,27 @@ pub type Themes = std::collections::HashMap<ThemeId, Theme>;
 /// changed slide that follows its theme gets its overrides recorded
 /// ([`model::theme_link::refresh_overrides`]), as one more `replaceSlide` each. Without themes
 /// the theme ops are refused (`400`).
+///
+/// Actions a batch stores are checked only when new or changed: one the presentation stores
+/// now, or one of its earlier stored copies from `earlier` (an undo of a delete), as it is
+/// (its ID aside) passes ([`crate::showdocs::Stored`]).
 pub fn apply_presentation_with(
     p: &mut Presentation,
     ops: &[Op],
     themes: Option<&Themes>,
+    earlier: crate::showdocs::Earlier,
 ) -> Result<Applied<Op>, EditFailure> {
     let mut out = Applied {
         applied: Vec::new(),
         inverse: Vec::new(),
     };
     let before = themes.map(|_| p.clone());
+    let stored = crate::showdocs::Stored::of(
+        p.slides().flat_map(|s| s.actions.iter()),
+        model::DocumentKind::Presentation,
+        p.id.0,
+        earlier,
+    );
     let mut inverses: Vec<Vec<Op>> = Vec::new();
     for (i, op) in ops.iter().enumerate() {
         let fail = |f: Fail| EditFailure {
@@ -556,7 +568,7 @@ pub fn apply_presentation_with(
             _ => expand(p, op).map_err(fail)?,
         };
         for prim in prims {
-            let inv = apply_primitive(p, &prim).map_err(fail)?;
+            let inv = apply_primitive(p, &prim, &stored).map_err(fail)?;
             out.applied.push(prim);
             inverses.push(inv);
         }
@@ -578,7 +590,7 @@ pub fn apply_presentation_with(
         }
         for (new, old) in refreshed {
             let op = Op::ReplaceSlide { slide: new };
-            apply_primitive(p, &op).map_err(|f| EditFailure {
+            apply_primitive(p, &op, &stored).map_err(|f| EditFailure {
                 code: f.code,
                 message: f.message,
                 op_index: ops.len().saturating_sub(1) as u32,
@@ -1199,7 +1211,8 @@ fn check_new_ids(p: &Presentation, slides: &[&Slide], sections: &[SectionId]) ->
 }
 
 /// Applies one primitive op; returns the ops that undo it.
-fn apply_primitive(p: &mut Presentation, op: &Op) -> R<Vec<Op>> {
+/// Applies one primitive; the actions it stores pass `stored`'s rule.
+fn apply_primitive(p: &mut Presentation, op: &Op, stored: &crate::showdocs::Stored) -> R<Vec<Op>> {
     Ok(match op {
         Op::SetPresentation {
             name,
@@ -1251,6 +1264,9 @@ fn apply_primitive(p: &mut Presentation, op: &Op) -> R<Vec<Op>> {
             }]
         }
         Op::AddSection { after, section } => {
+            for s in &section.slides {
+                stored.check_slide(s).map_err(bad)?;
+            }
             let slides: Vec<&Slide> = section.slides.iter().collect();
             check_new_ids(p, &slides, &[section.id])?;
             let at = match after {
@@ -1316,6 +1332,7 @@ fn apply_primitive(p: &mut Presentation, op: &Op) -> R<Vec<Op>> {
             let slide = slide
                 .as_ref()
                 .ok_or_else(|| bad("addSlide needs a slide here"))?;
+            stored.check_slide(slide).map_err(bad)?;
             check_new_ids(p, &[slide], &[])?;
             let si = section_index(p, *section)?;
             let k = match after {
@@ -1605,6 +1622,7 @@ fn apply_primitive(p: &mut Presentation, op: &Op) -> R<Vec<Op>> {
             after,
             action,
         } => {
+            stored.check(action).map_err(bad)?;
             let s = slide_mut(p, *slide)?;
             if s.actions.iter().any(|a| a.id == action.id) {
                 return Err(bad(format!("action {} already exists", action.id.0)));
@@ -1657,6 +1675,7 @@ fn apply_primitive(p: &mut Presentation, op: &Op) -> R<Vec<Op>> {
             }]
         }
         Op::SetSlideAction { slide, action } => {
+            stored.check(action).map_err(bad)?;
             let s = slide_mut(p, *slide)?;
             let i = action_index(s, action.id)?;
             let old = std::mem::replace(&mut s.actions[i], action.clone());
@@ -1683,6 +1702,7 @@ fn apply_primitive(p: &mut Presentation, op: &Op) -> R<Vec<Op>> {
             }]
         }
         Op::ReplaceSlide { slide } => {
+            stored.check_slide(slide).map_err(bad)?;
             let (si, k) = slide_pos(p, slide.id)?;
             let old = std::mem::replace(&mut p.sections[si].slides[k], slide.clone());
             vec![Op::ReplaceSlide { slide: old }]

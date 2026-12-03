@@ -2,9 +2,11 @@
 // verses shown (a chapter, or a typed passage), the selection, the reference box's parse
 // feedback and word search, the slide options and their split preview, and the preferences
 // Settings ▸ Bible changes (default translation, verse numbers, slide split) and the recent
-// references, remembered per browser (and in Oriel's preferences backup).
+// references, remembered per browser (and in Oriel's preferences backup). Online translations
+// (YouVersion Platform, `origin: "online"`) work like the others through the server; Settings ▸
+// Bible reads YouVersion's status and sends the church's own key (write-only: never kept here).
 
-import type { ScriptureBook, ScriptureParse, ScriptureSearch, ScriptureSlides, ScriptureTranslation, ScriptureVerse, ThemeSummary } from "$protocol";
+import type { ScriptureBook, ScriptureParse, ScriptureSearch, ScriptureSlides, ScriptureTranslation, ScriptureVerse, ThemeSummary, YouVersionStatus } from "$protocol";
 import { ScriptureClient } from "../../server/scripture";
 import { errorText } from "../../state/errors";
 import { creds } from "../../state/prefs";
@@ -70,6 +72,10 @@ class BibleState {
   busy = $state(false);
   /** False until the first load (the page shows "Reading…"). */
   ready = $state(false);
+  /** YouVersion Platform on the server (Settings ▸ Bible), null until read. */
+  youversion = $state.raw<YouVersionStatus | null>(null);
+  youversionProblem = $state<string | null>(null);
+  youversionBusy = $state(false);
 
   private parseSeq = 0;
   private previewSeq = 0;
@@ -360,6 +366,37 @@ class BibleState {
   }
 
   // ---- Settings ▸ Bible
+
+  /** Reads YouVersion's status (`refresh`: the server lists the key's Bibles again). */
+  async loadYouVersion(refresh = false) {
+    const c = this.client();
+    if (!c) return;
+    try {
+      this.youversion = await c.youversion(refresh);
+      this.youversionProblem = null;
+    } catch (e) {
+      this.youversionProblem = `Could not read YouVersion's status: ${errorText(e)}`;
+    }
+  }
+
+  /** Saves the church's own key (`null`: removes it). The key is sent once and not kept; the
+   * translations are read again (the key decides which Bibles there are). */
+  async saveYouVersionKey(key: string | null): Promise<boolean> {
+    const c = this.client();
+    if (!c) return false;
+    this.youversionBusy = true;
+    try {
+      this.youversion = await c.setYouVersionKey(key?.trim() || null);
+      this.youversionProblem = null;
+      await this.load();
+      return true;
+    } catch (e) {
+      this.youversionProblem = `Could not save the key: ${errorText(e)}`;
+      return false;
+    } finally {
+      this.youversionBusy = false;
+    }
+  }
 
   setDefaultTranslation(id: string) {
     creds.setPref(BIBLE_PREFS.translation, id);

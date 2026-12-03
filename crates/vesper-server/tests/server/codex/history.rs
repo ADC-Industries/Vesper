@@ -534,7 +534,15 @@ async fn pending_changes_reach_the_log_at_the_next_start() {
             .any(|e| e["id"] == t.as_str() && e["change"] == "added"),
         "{log}"
     );
-    assert!(!dir.join("changes.pending.jsonl").exists());
+    // The pending file goes just after the append, so a read of the log can come first.
+    let pending = dir.join("changes.pending.jsonl");
+    for _ in 0..50 {
+        if !pending.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(!pending.exists());
     server.shutdown().await.unwrap();
     std::fs::remove_dir_all(&fx.dir).ok();
 }

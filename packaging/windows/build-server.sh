@@ -66,6 +66,8 @@ if [[ $build == 1 ]]; then
   mkdir -p "$(dirname "$stamp")" && printf '%s' "${ggml_flags[*]}" > "$stamp"
   # The ProPresenter 7 schemas the server's importer is built from (not in the repository).
   "$root/scripts/fetch-propresenter-proto.sh"
+  # YouVersion Platform's app key from this machine's private file, if any (never printed).
+  source "$root/packaging/youversion-key.sh"
   (cd "$root" && cargo build --release --locked --target "$target" -p vesper-server --bin vesper)
   (cd "$root/apps/control" && { [[ -d node_modules ]] || npm ci --prefer-offline; } && npm run build)
   [[ -n "${VESPER_SCRIPTURE_DIR:-}" ]] || "$root/scripts/fetch-scripture.sh"

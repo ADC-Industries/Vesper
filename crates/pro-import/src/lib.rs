@@ -36,7 +36,9 @@
 //!    `lookups.presentations` (needs groups, timers, video inputs).
 //! 6. **Playlists**: `Playlists/Library` (service, needs presentations), `Playlists/Audio`
 //!    (audio playlists), `Playlists/Media` (media bins).
-//! 7. **Finalize**: missing-media report + root binding suggestions (`media::finalize_media`),
+//! 7. **Finalize**: media and audio playlist actions' bins, playlists and items
+//!    (`slide::resolve_action_items`), missing-media
+//!    report + root binding suggestions (`media::finalize_media`),
 //!    font report + substitution table (`fonts::font_report`), counts, sort by ID.
 //!
 //! Every file is converted inside [`ImportContext::guarded`]: a decode error or a converter panic
@@ -63,7 +65,7 @@ pub use bundle::{ImportBundle, WriteSummary};
 pub use context::{ImportContext, ImportOptions};
 pub use report::ImportReport;
 
-use convert::{config, fonts, library, media, playlist, presentation, theme, workspace};
+use convert::{config, fonts, library, media, playlist, presentation, slide, theme, workspace};
 use pb::rv::data as pp;
 
 /// Encoded `FileDescriptorSet` for every vendored ProPresenter schema.
@@ -162,6 +164,7 @@ pub fn import_backup_with(root: &Path, options: ImportOptions) -> ImportBundle {
 
     // 7. Finalize.
     ctx.guarded("Media", media::finalize_media);
+    ctx.guarded("actions", slide::resolve_action_items);
     ctx.guarded("fonts", fonts::font_report);
     ctx.finish()
 }

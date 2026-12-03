@@ -1,6 +1,7 @@
 <script lang="ts">
   // Right-click menu: the menu bar's model and keyboard handling (menu.ts) for one menu at the
   // pointer. Closes on a click outside, Esc, blur or after an item runs.
+  import Check from "lucide-svelte/icons/check";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
   import { clickItem, hoverItem, menuKey, type MenuDef, type MenuItem, type MenuNav } from "../shell/menu";
   import { shell } from "../state/shell.svelte";
@@ -55,6 +56,11 @@
     const r = node.getBoundingClientRect();
     const over = r.bottom - (window.innerHeight - 4);
     if (over > 0) node.style.top = `${-4 - over}px`;
+    // No room on the right (a menu opened at the window's right edge): open to the left.
+    if (r.right > window.innerWidth - 4) {
+      node.style.left = "auto";
+      node.style.right = "100%";
+    }
   }
 
   function onClick(level: number, i: number) {
@@ -67,6 +73,7 @@
 <svelte:window onkeydowncapture={onKey} onpointerdowncapture={onPointerDown} onblur={close} onresize={close} />
 
 {#snippet list(entries: MenuItem[], level: number)}
+  {@const checks = entries.some((e) => e.type === "item" && e.checked !== undefined)}
   <ul class="menu" class:sub={level > 0} role="menu" {@attach (n: HTMLElement) => (level > 0 ? fit(n) : undefined)}>
     {#each entries as it, i (i)}
       {#if it.type === "separator"}
@@ -78,8 +85,10 @@
         {@const subOpen = hot && !!it.submenu && nav.path.length > level + 1}
         <li class="li" role="none">
           <button
-            role="menuitem"
+            role={it.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+            aria-checked={it.checked === undefined ? undefined : it.checked}
             class="mi"
+            class:checks
             class:hot
             class:dis={it.disabled}
             class:danger={it.id.startsWith("delete")}
@@ -91,6 +100,7 @@
             onpointerenter={() => (nav = hoverItem(menus, nav, level, i))}
             onclick={() => onClick(level, i)}
           >
+            {#if checks}<span class="ck">{#if it.checked}<Check size={13} strokeWidth={2.4} />{/if}</span>{/if}
             <span class="lbl">{it.label}</span>
             <span class="sc">{it.shortcut ?? ""}</span>
             <span class="arrow">{#if it.submenu}<ChevronRight size={13} />{/if}</span>
@@ -146,6 +156,15 @@
     text-align: left;
     white-space: nowrap;
     font-size: 13.5px;
+  }
+  .mi.checks {
+    grid-template-columns: 18px 1fr auto 18px;
+    padding-left: 6px;
+  }
+  .ck {
+    display: grid;
+    place-items: center;
+    color: var(--accent-ring);
   }
   .mi.hot {
     background: var(--menu-hover);

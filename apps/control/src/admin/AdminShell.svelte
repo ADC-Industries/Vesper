@@ -23,6 +23,7 @@
   import { visibleNav, type AdminPageId } from "./nav";
   import ServerMachinePage from "./pages/ServerMachinePage.svelte";
   import StatusPage from "./pages/StatusPage.svelte";
+  import OutputsPage from "./pages/OutputsPage.svelte";
   import LogsPage from "./pages/LogsPage.svelte";
 
   let { admin }: { admin: AdminState } = $props();
@@ -109,12 +110,14 @@
         <UpdatesTab />
       {:else if admin.page === "machine"}
         <ServerMachinePage {admin} />
+      {:else if admin.page === "outputs"}
+        <OutputsPage {admin} />
       {:else if admin.page === "status"}
         <StatusPage {admin} />
       {:else if admin.page === "machines"}
         <DevicesTab here={admin.details ? detailsLines(admin.details) : null} />
       {:else if admin.page === "logs"}
-        <LogsPage />
+        <LogsPage {admin} />
       {/if}
     </main>
   </div>

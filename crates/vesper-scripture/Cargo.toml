@@ -3,7 +3,7 @@ name = "vesper-scripture"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Vesper's scripture module: Bible translation files, reference parsing, passages, search, slides from a passage and the /api/v1/scripture routes"
+description = "Vesper's scripture module: Bible translation files, YouVersion Platform online Bibles, reference parsing, passages, search, slides from a passage and the /api/v1/scripture routes"
 
 [dependencies]
 vesper-core = { path = "../vesper-core" }
@@ -14,3 +14,14 @@ serde_json = "1.0.154"
 axum = "0.8.9"
 tracing = "0.1.44"
 unicode-segmentation = "1.13.3"
+tokio = { version = "1.53.3", features = ["rt"] }
+# YouVersion Platform (online Bibles), as vesper-releases.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+
+[features]
+# A fake YouVersion Platform for tests (`fake`), here and in the server's tests.
+fake = []
+
+[dev-dependencies]
+vesper-scripture = { path = ".", features = ["fake"] }

@@ -23,8 +23,9 @@ pub struct ScriptureTranslation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub attribution: Option<String>,
-    /// Where it comes from: `bundled` (installed with the server) or `local` (the data
-    /// folder's `scripture/`).
+    /// Where it comes from: `bundled` (installed with the server), `local` (the data
+    /// folder's `scripture/`) or `online` (YouVersion Platform: fetched over the internet,
+    /// needs the server online; `attribution` is the Bible's copyright notice).
     pub origin: ScriptureOrigin,
     /// Number of books.
     pub books: u32,
@@ -39,6 +40,65 @@ pub enum ScriptureOrigin {
     Bundled,
     /// The data folder's `scripture/` (the church's own files).
     Local,
+    /// An online provider (YouVersion Platform): the Bibles the app key is licensed for,
+    /// passages fetched when asked for (see [`YouVersionStatus`]).
+    Online,
+}
+
+/// `GET /api/v1/scripture/providers/youversion`: the YouVersion Platform provider on this
+/// server. The key itself is never sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct YouVersionStatus {
+    /// Which key the server uses: `builtIn` (compiled into this build), `church` (saved on
+    /// this server, it overrides the built-in one) or `none` (not configured).
+    pub key: YouVersionKeySource,
+    /// This build has a key of its own (whether or not a church key overrides it).
+    pub built_in: bool,
+    /// The Bibles the key is licensed for, as translations (`origin: online`), as last listed;
+    /// empty until listed or when listing failed.
+    pub bibles: Vec<ScriptureTranslation>,
+    /// The Bibles were listed successfully at this time (RFC 3339), if ever since the server
+    /// started or the key changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub listed_at: Option<String>,
+    /// The last failure talking to YouVersion (operator-facing), if the last request failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_error: Option<String>,
+    /// When `lastError` happened (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_error_at: Option<String>,
+    /// Verses fetched this run and kept in memory (a service doesn't fetch them again).
+    pub cached_verses: u32,
+    /// Passages are also kept on disk between runs. Always `false` for now: it waits for
+    /// YouVersion's terms to be confirmed.
+    pub persistent_cache: bool,
+}
+
+/// Which YouVersion key the server uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum YouVersionKeySource {
+    /// The key compiled into this build (the Vesper project's app key).
+    BuiltIn,
+    /// The church's own key, saved on this server.
+    Church,
+    /// No key: YouVersion isn't configured in this build and no church key is saved.
+    None,
+}
+
+/// `PUT /api/v1/scripture/providers/youversion` (admins): saves the church's own app key
+/// (write-only) or removes it (`key` absent, `null` or `""`: the built-in key, if any, again).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct YouVersionKey {
+    /// The app key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub key: Option<String>,
 }
 
 /// `GET /api/v1/scripture/translations/{id}/books`: a book of a translation.

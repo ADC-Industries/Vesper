@@ -187,6 +187,8 @@ class WsPeer {
     if (this.open && !this.socket.destroyed) this.socket.write(b);
   }
   send(obj) {
+    // An events-only socket (`?stream=events`) gets no state and no live meters.
+    if (this.eventsOnly && ["state", "timerTick", "audioLevels"].includes(obj?.type)) return;
     this.raw(wsFrame(0x1, Buffer.from(JSON.stringify(obj))));
   }
   sendBinary(b) {
@@ -512,7 +514,9 @@ export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(H
     const peer = new WsPeer(socket, onText, (p) => peers.delete(p));
     peers.add(peer);
     peer.send(hello);
-    peer.send(state);
+    // `?stream=events` (the admin panel): no show state.
+    if (u.searchParams.get("stream") === "events") peer.eventsOnly = true;
+    else peer.send(state);
   });
 
   await new Promise((r) => httpServer.listen(port, host, r));

@@ -8,7 +8,7 @@ import type { AppActionId } from "./shortcuts";
 export type Mode = "show" | "edit" | "reflow";
 
 /** Full-screen pages besides Show (the header's page buttons, and Settings). */
-export type PageId = "bible" | "library" | "stage" | "timers" | "screens" | "site" | "settings";
+export type PageId = "bible" | "library" | "timers" | "screens" | "site" | "settings";
 
 /** Where the operator is: a mode of the Show page, or another page. One URL hash each. */
 export type Route = Mode | PageId;
@@ -49,7 +49,6 @@ export const PAGES: PageDef[] = [
     missing: "This server has no Codex library (update the server)",
     closeLabel: "Close",
   },
-  { id: "stage", label: "Stage", title: "Stage display", action: "pageStage", closeLabel: "Close" },
   { id: "timers", label: "Timers", title: "Timers", action: "pageTimers", closeLabel: "Close" },
   {
     id: "screens",

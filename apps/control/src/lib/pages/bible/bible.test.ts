@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ScriptureTranslation, YouVersionStatus } from "$protocol";
 import {
   clickVerse,
   parseRecent,
@@ -9,7 +10,9 @@ import {
   selectAll,
   slideRequest,
   parseSecondLayout,
+  translationLabel,
   verseKey,
+  youVersionLine,
 } from "./bible";
 
 const chapter = (c: number, n: number) => Array.from({ length: n }, (_, i) => ({ chapter: c, verse: i + 1 }));
@@ -118,5 +121,21 @@ describe("recent references", () => {
     expect(parseRecent(null)).toEqual([]);
     expect(parseRecent("nope")).toEqual([]);
     expect(parseRecent('[{"translation":"TST","reference":"John 1"},{"x":1},3]')).toEqual([{ translation: "TST", reference: "John 1" }]);
+  });
+});
+
+describe("online translations", () => {
+  it("marks online translations in pickers", () => {
+    expect(translationLabel({ abbreviation: "SYN", name: "Synthetic", origin: "online" })).toBe("SYN — Synthetic · online");
+    expect(translationLabel({ abbreviation: "TST", name: "Test", origin: "bundled" })).toBe("TST — Test");
+  });
+  it("says which YouVersion key is used and how many Bibles it has", () => {
+    const st: YouVersionStatus = { key: "builtIn", builtIn: true, bibles: [], cachedVerses: 0, persistentCache: false };
+    expect(youVersionLine(null)).toMatch(/Reading/);
+    expect(youVersionLine({ ...st, key: "none", builtIn: false })).toMatch(/^Not configured in this build/);
+    expect(youVersionLine(st)).toBe("Vesper's built-in YouVersion key · no Bibles listed yet");
+    expect(youVersionLine({ ...st, lastError: "can't reach YouVersion" })).toBe("Vesper's built-in YouVersion key · no Bibles available");
+    const one: ScriptureTranslation = { id: "yv-1", abbreviation: "SYN", name: "S", language: "en", license: "", origin: "online", books: 2 };
+    expect(youVersionLine({ ...st, key: "church", bibles: [one, { ...one, id: "yv-2" }] })).toBe("The church's own YouVersion key · 2 Bibles available");
   });
 });

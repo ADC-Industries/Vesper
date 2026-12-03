@@ -125,7 +125,9 @@ pages, a dark violet-accented palette and Inter everywhere.
   search, uploads with resume, missing media and relink, storage, the item and collection
   trashes; songs viewed and edited in place.
 - **Slide editor and Reflow** as full pages (typed lyrics, slide breaks, groups, live thumbnails).
-- **Timers, Stage display, Screens & Looks** as full pages.
+- **Timers, Screens & Looks** as full pages. A look's Theme row sets each screen's theme, a
+  stage screen's too (its stage layout, made and edited from that picker); the stage message is
+  on the Show page's Stage tab.
 - **Site page:** devices (health, problems, version; identify, restart, logs, remove), join
   requests and Oriel computers waiting for approval, the site code and join mode, the Codex
   (storage, a manual encrypted export, nightly exports, importing an export), settings backups

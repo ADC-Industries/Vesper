@@ -399,6 +399,44 @@ impl Site {
         r
     }
 
+    /// `DELETE /api/v1/updates/launchers/{machineId}` (that machine's Launcher key): the
+    /// machine leaves the site (`vesper-launcher leave`): its PC row goes as an admin's Remove
+    /// takes it (every key revoked, the Launcher key that asked too), as the site's
+    /// administrator for the Launcher (`client`, `peer`) in the audit. Only on the site's
+    /// server (`409` naming it elsewhere).
+    pub fn launcher_leave(
+        &self,
+        key: &launchers::LauncherKey,
+        client: &str,
+        peer: IpAddr,
+    ) -> Result<(), ApiError> {
+        let mut actor = self.server_actor();
+        actor.client = client.to_string();
+        actor.peer = peer.to_string();
+        // Only the site's server keeps its PCs: a server in another server's site (or one
+        // whose Site Manager is off) can't take the row away, so it says where to leave. The
+        // Launcher reads the host back to leave there (`protocol::leave_elsewhere_host`).
+        let r = match self.handle() {
+            Some(_) => self.drop_pc(&actor, &key.machine_id),
+            None => Err(api_err(
+                ErrorCode::Conflict,
+                match self.member() {
+                    Some(m) => protocol::leave_elsewhere_message(&m.server),
+                    None => "this server runs no site now: an admin removes this PC in Site ▸ \
+                             PCs on the site's server"
+                        .to_string(),
+                },
+            )),
+        };
+        self.audit(
+            &actor,
+            "pc/leave",
+            &json!({"pc": key.machine_id}),
+            r.as_ref().err().map(|e| e.message.as_str()),
+        );
+        r
+    }
+
     /// Takes a PC's row away: its keys revoked (as `actor`, through the Site Manager's admin),
     /// its sessions ended, the setup released.
     fn drop_pc(&self, actor: &Actor, id: &str) -> Result<(), ApiError> {

@@ -1,6 +1,5 @@
 <script lang="ts">
   import Button from "../ui/Button.svelte";
-  import Eraser from "lucide-svelte/icons/eraser";
   import type { ClearGroup } from "$protocol";
   import type { Connection } from "../server";
   import { session } from "../state/session.svelte";
@@ -8,6 +7,8 @@
   import { useLive } from "../live";
   import { cssColor } from "../model";
   import ScreenStats from "../pages/show/ScreenStats.svelte";
+  import ClearGroupIcon from "../components/ClearGroupIcon.svelte";
+  import { showView } from "../state/show.svelte";
 
   /** `connection: false` leaves out the connection line (the connection pill shows its own). */
   let { conn, connection = true }: { conn: Connection; connection?: boolean } = $props();
@@ -64,7 +65,19 @@
 
   {#if session.clearGroups.length}
     <section>
-      <div class="head"><span class="section-title">Clear groups</span></div>
+      <div class="head">
+        <span class="section-title">Clear groups</span>
+        <button
+          type="button"
+          class="edit"
+          onclick={() => {
+            shell.popover = null;
+            showView.setMediaVisible(true);
+            showView.setBinTab("clearGroups");
+            shell.go("show");
+          }}>Edit…</button
+        >
+      </div>
       <div class="groups">
         {#each session.clearGroups as g (g.id)}
           <button
@@ -74,7 +87,7 @@
             onclick={() => session.run({ type: "clearGroup", id: g.id })}
             title={`Run clear group ${g.name ?? ""}`}
           >
-            <Eraser size={13} />{g.name ?? "Clear group"}
+            <ClearGroupIcon name={g.icon} size={13} />{g.name ?? "Clear group"}
           </button>
         {/each}
       </div>
@@ -133,7 +146,18 @@
     color: var(--danger-text);
   }
   .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     margin-bottom: 6px;
+  }
+  .edit {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: var(--accent-text, var(--accent));
+    font-size: 12px;
+    cursor: pointer;
   }
   .groups {
     display: flex;

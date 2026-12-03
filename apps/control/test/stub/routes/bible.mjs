@@ -8,9 +8,14 @@
 // Parallel Bible (batch 16): a third, Spanish-tagged translation `PRU` (invented phrases) can be
 // the `secondTranslation`; each slide then has its `second` text and the preview draws both
 // (side by side, or stacked in pale gold).
+// Online Bibles (stage 5): `yv-9001`, a made-up YouVersion Bible (`origin: "online"`, the same
+// invented text, a copyright line as its attribution), and YouVersion's status on the server
+// (`GET/PUT /scripture/providers/youversion`; a saved key is never echoed).
 
 export const bibleStub = {
   on: false,
+  /** The key YouVersion uses here: "builtIn", "church" or "none". */
+  youversionKey: "builtIn",
   last: null,
   /** `POST /scripture/presentations/{id}/resplit`: set by the library stub (it holds the
    * documents); answers the result, or null for a presentation that isn't a passage. */
@@ -21,6 +26,18 @@ const THEMES = [
   { id: "5eed0000-0000-4000-8000-0000000b0001", name: "Scripture — Lower third", canvasSize: { width: 1920, height: 1080 }, slides: [{ id: "5eed0000-0000-4000-8000-0000000b0011", name: "Scripture" }] },
   { id: "5eed0000-0000-4000-8000-0000000b0002", name: "Scripture — Full screen", canvasSize: { width: 1920, height: 1080 }, slides: [{ id: "5eed0000-0000-4000-8000-0000000b0012", name: "Scripture" }] },
 ];
+
+/** A made-up online Bible (YouVersion Platform), the English text of the fixture. */
+const ONLINE = {
+  id: "yv-9001",
+  abbreviation: "SYN",
+  name: "Synthetic Online Version",
+  language: "en",
+  license: "YouVersion Platform (online)",
+  attribution: "Synthetic Online Version. Invented text for screenshots, not a real Bible.",
+  origin: "online",
+  books: 3,
+};
 
 const ALIASES = {
   GEN: ["gen", "ge", "gn", "genesis"],
@@ -45,7 +62,19 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 
 export default function bibleRoutes({ fx, json, svg, apiError }) {
   const data = fx.get("scripture-text");
-  const translations = [...fx.get("scripture__translations"), PRU];
+  const translations = [...fx.get("scripture__translations"), PRU, ONLINE];
+
+  function youversionStatus() {
+    const key = bibleStub.youversionKey;
+    return {
+      key,
+      builtIn: true,
+      bibles: key === "none" ? [] : key === "church" ? [ONLINE, { ...ONLINE, id: "yv-9003", abbreviation: "PRB", name: "Prueba en Línea", language: "es", attribution: "Texto sintético." }] : [ONLINE],
+      listedAt: "2026-12-02T15:00:00Z",
+      cachedVerses: 42,
+      persistentCache: false,
+    };
+  }
 
   const bookOf = (key) => data.books.find((b) => b.key === key);
   const refName = (b) => (b.key === "PSA" ? "Psalm" : b.name);
@@ -231,6 +260,19 @@ export default function bibleRoutes({ fx, json, svg, apiError }) {
       const r = bibleStub.resplit?.(parts[2]);
       if (r) json(res, 200, r);
       else apiError(res, 400, "badRequest", "not a passage made on the Bible page (it can't be split again)");
+      return true;
+    }
+    if (parts[1] === "providers" && parts[2] === "youversion") {
+      if (req.method === "GET") json(res, 200, youversionStatus());
+      else if (req.method === "PUT") {
+        let raw = "";
+        req.on("data", (d) => (raw += d));
+        req.on("end", () => {
+          const body = raw ? JSON.parse(raw) : {};
+          bibleStub.youversionKey = body.key ? "church" : "builtIn";
+          json(res, 200, youversionStatus());
+        });
+      } else return false;
       return true;
     }
     const tr = translations.find((t) => t.id === (query.get("translation") ?? parts[2]));

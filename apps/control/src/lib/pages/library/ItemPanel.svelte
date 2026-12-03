@@ -120,7 +120,7 @@
       gone = true;
     };
   });
-  const USE_KIND: Record<string, string> = { presentation: "Song", playlistNode: "Playlist", prop: "Prop", macro: "Macro", mediaBin: "Bin", theme: "Theme", stageLayout: "Stage layout", message: "Message", timer: "Timer" };
+  const USE_KIND: Record<string, string> = { presentation: "Song", playlistNode: "Playlist", prop: "Prop", macro: "Macro", mediaBin: "Bin", theme: "Theme", stageLayout: "Stage theme", message: "Message", timer: "Timer" };
 
   let kind = $derived(song || foreign ? "Song" : theme ? "Theme" : prop ? "Prop" : media ? (mediaKind(media.asset) === "video" ? "Video" : "Image") : trashed ? "Deleted" : "");
   let name = $derived(song?.name ?? foreign?.title ?? theme?.name ?? prop?.name ?? (media ? (media.asset.name ?? "").replace(/\.[^.]+$/, "") : null) ?? trashed?.name ?? "");
@@ -147,7 +147,7 @@
               : "",
   );
 
-  const KIND: Record<string, string> = { presentation: "Song", playlistNode: "Playlist or folder", prop: "Prop", timer: "Timer", message: "Message", stageLayout: "Stage layout", library: "Shelf" };
+  const KIND: Record<string, string> = { presentation: "Song", playlistNode: "Playlist or folder", prop: "Prop", timer: "Timer", message: "Message", stageLayout: "Stage theme", library: "Shelf" };
 
   // Presence (G8): the song, theme or prop shown here is open in the Library; someone else
   // holding its edit lock keeps it in View until this client takes over.

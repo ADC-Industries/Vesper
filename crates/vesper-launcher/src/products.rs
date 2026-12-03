@@ -649,6 +649,7 @@ impl Launcher {
     /// Carries on (after a cancel or a failure): the run is tried again now.
     pub fn resume_run(&self) {
         self.cancel.store(false, Ordering::SeqCst);
+        self.chose_again();
         let mut f = lock(&self.roles_file);
         if f.paused {
             f.paused = false;

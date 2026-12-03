@@ -136,8 +136,10 @@ describe("Oriel menu", () => {
   it("shows accelerators from the table, without desktop-only keys in a browser", () => {
     const desk = items(orielMenu(ctx()));
     const web = items(orielMenu(ctx({ desktop: false })));
-    expect(desk.find((i) => i.id === "p-stage")?.shortcut).toBe("Ctrl+T");
-    expect(web.find((i) => i.id === "p-stage")?.shortcut).toBeUndefined();
+    expect(desk.find((i) => i.id === "p-stage")).toBeUndefined();
+    expect(desk.find((i) => i.id === "p-timers")?.shortcut).toBe("Ctrl+Alt+T");
+    expect(desk.find((i) => i.id === "new-pres")?.shortcut).toBe("Ctrl+N");
+    expect(web.find((i) => i.id === "new-pres")?.shortcut).toBeUndefined();
     expect(web.find((i) => i.id === "p-screens")?.shortcut).toBe("Ctrl+Alt+S");
     expect(web.find((i) => i.id === "v-edit")?.shortcut).toBe("Ctrl+E");
   });

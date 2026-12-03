@@ -7,10 +7,21 @@
 //! where each document came from and a later import tells "changed in ProPresenter" from
 //! "edited in Vesper".
 //!
+//! Looks and masks aren't in the package: each server has its own. The webview has the user
+//! pick the server and match the library's screens to its own ([`PpScan::screens`],
+//! [`PpScan::look_uses`]: audience screens to its audience screens, stage screens to its stage
+//! screens), then takes [`pp_server_documents`] (the picked looks on the matched screens, with
+//! their masks and, on the matched stage screens, the stage layout ProPresenter showed there
+//! as their stage theme) to that server's look import (`POST /looks/import`). The themes,
+//! stage layouts and media those looks and masks use go into the package; a look whose ID changed on that
+//! server (kept both, merged) is named by its new ID in the package's macros and slide actions
+//! (`remap` of [`pp_send`]).
+//!
 //! Commands: [`pp_default_folder`], [`pp_pick_folder`], [`pp_scan`] (convert; the bundle is
-//! kept for the send), [`pp_send`] (package: media hashed, the target asked which files it
-//! has (`POST /codex/media/have`), the package written to a temporary file without those, then
-//! uploaded (`POST /codex/package-imports`): the preview), [`pp_cancel`], [`pp_save_report`].
+//! kept for the send), [`pp_server_documents`], [`pp_send`] (package: media hashed, the target
+//! asked which files it has (`POST /codex/media/have`), the package written to a temporary
+//! file without those, then uploaded (`POST /codex/package-imports`): the preview),
+//! [`pp_cancel`], [`pp_save_report`].
 //! Progress goes to the webview through a channel (`PpProgress`). Nothing is written into the
 //! ProPresenter folder.
 
@@ -21,7 +32,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use model::DocumentKind;
-use pro_import::pick::{self, PickSection};
+use pro_import::pick::{self, LookUse, PickScreen, PickSection};
 use pro_import::{ImportBundle, ImportReport};
 use protocol::{
     ImportProgram, PackageKind, PackageManifest, PackageOrigin, PackagePreview, PackageSource,
@@ -66,8 +77,23 @@ pub struct PpScan {
     identity: String,
     /// What it holds, by section.
     sections: Vec<PickSection>,
+    /// Its screens (matched to a server's for the looks).
+    screens: Vec<PickScreen>,
+    /// The screens and masks each look uses.
+    look_uses: Vec<LookUse>,
     /// The conversion's report.
     report: ImportReport,
+}
+
+/// The looks and masks for a server ([`pp_server_documents`]).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PpServerDocs {
+    looks: Vec<model::Look>,
+    masks: Vec<model::Mask>,
+    /// How many of the library's documents they use (themes, media: these go into the
+    /// package even when nothing else is picked).
+    uses: u32,
 }
 
 /// Where to send ([`pp_send`]).
@@ -185,8 +211,65 @@ pub async fn pp_scan(state: tauri::State<'_, PpImport>, folder: String) -> Resul
         name: s.name.clone(),
         identity: s.identity.clone(),
         sections: pick::catalog(&s.bundle),
+        screens: pick::screens(&s.bundle),
+        look_uses: pick::look_uses(&s.bundle),
         report: s.bundle.report.clone(),
     })
+}
+
+fn scan_of(state: &PpImport, scan: &str) -> Result<Arc<Scan>, String> {
+    state
+        .scan
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .filter(|s| s.id == scan)
+        .ok_or_else(|| "The ProPresenter library isn't read any more: choose it again.".into())
+}
+
+/// `matched`: the library's screen ID → the server's (`None`: not used).
+fn server_docs(
+    s: &Scan,
+    picked: &[String],
+    matched: &HashMap<String, Option<String>>,
+) -> PpServerDocs {
+    let picked: HashSet<uuid::Uuid> = picked.iter().filter_map(|p| p.parse().ok()).collect();
+    let matched: HashMap<uuid::Uuid, Option<uuid::Uuid>> = matched
+        .iter()
+        .filter_map(|(k, v)| Some((k.parse().ok()?, v.as_deref().and_then(|v| v.parse().ok()))))
+        .collect();
+    let (looks, masks) = pick::server_documents(&s.bundle, &picked, &matched);
+    let uses = pick::closure(&s.bundle, &picked).len() as u32;
+    PpServerDocs { looks, masks, uses }
+}
+
+/// The picked looks (each on the server screens `matched` maps the library's to; an
+/// unmatched screen's column left out) and masks (the picked ones and those the looks use),
+/// for the server the user chose.
+#[tauri::command]
+pub fn pp_server_documents(
+    state: tauri::State<'_, PpImport>,
+    scan: String,
+    picked: Vec<String>,
+    matched: HashMap<String, Option<String>>,
+) -> Result<PpServerDocs, String> {
+    let s = scan_of(&state, &scan)?;
+    Ok(server_docs(&s, &picked, &matched))
+}
+
+/// The package's documents naming the looks by their IDs on the server they went to (`remap`:
+/// the library's ID → the server's).
+fn remap_ids(v: &mut Value, remap: &HashMap<uuid::Uuid, uuid::Uuid>) {
+    match v {
+        Value::String(s) if s.len() == 36 => {
+            if let Some(to) = s.parse().ok().and_then(|u| remap.get(&u)) {
+                *s = to.to_string();
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| remap_ids(x, remap)),
+        Value::Object(o) => o.values_mut().for_each(|x| remap_ids(x, remap)),
+        _ => {}
+    }
 }
 
 /// "2026-12-01T20:15:00Z".
@@ -354,14 +437,20 @@ impl Drop for TempFile {
 fn send(
     scan: &Scan,
     picked: &HashSet<uuid::Uuid>,
+    remap: &HashMap<uuid::Uuid, uuid::Uuid>,
     target: &PpTarget,
     cancel: &AtomicBool,
     progress: &dyn Fn(PpProgress),
 ) -> Result<PpSent, String> {
     let go = || !cancel.load(Ordering::Relaxed);
-    let docs = pick::closure(&scan.bundle, picked);
+    let mut docs = pick::closure(&scan.bundle, picked);
     if docs.is_empty() {
         return Err("Nothing is chosen.".into());
+    }
+    if !remap.is_empty() {
+        for (_, v) in docs.iter_mut() {
+            remap_ids(v, remap);
+        }
     }
     let media = media_files(&scan.bundle, &docs, &mut |done, total| {
         progress(PpProgress {
@@ -459,28 +548,29 @@ fn send(
 }
 
 /// Packages the picked documents (IDs; with what they use) of scan `scan` and uploads the
-/// package to `target`'s Codex: its preview. Errors are words for people (`cancelled` when
-/// [`pp_cancel`] stopped it).
+/// package to `target`'s Codex: its preview. `remap`: looks whose ID changed on the server
+/// they went to (the library's ID → the server's; the package's macros and slide actions
+/// follow). Errors are words for people (`cancelled` when [`pp_cancel`] stopped it).
 #[tauri::command]
 pub async fn pp_send(
     state: tauri::State<'_, PpImport>,
     scan: String,
     picked: Vec<String>,
+    remap: Option<HashMap<String, String>>,
     target: PpTarget,
     on_progress: tauri::ipc::Channel<PpProgress>,
 ) -> Result<PpSent, String> {
-    let s = state
-        .scan
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .filter(|s| s.id == scan)
-        .ok_or("The ProPresenter library isn't read any more: choose it again.")?;
+    let s = scan_of(&state, &scan)?;
     let picked: HashSet<uuid::Uuid> = picked.iter().filter_map(|p| p.parse().ok()).collect();
+    let remap: HashMap<uuid::Uuid, uuid::Uuid> = remap
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|(k, v)| Some((k.parse().ok()?, v.parse().ok()?)))
+        .collect();
     let cancel = state.cancel.clone();
     cancel.store(false, Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
-        send(&s, &picked, &target, &cancel, &|p| {
+        send(&s, &picked, &remap, &target, &cancel, &|p| {
             let _ = on_progress.send(p);
         })
     })
@@ -613,6 +703,16 @@ mod tests {
         )
         .unwrap();
         assert!(m2.media[0].omitted);
+        // The library's screens and looks (none here); a look's ID that changed on its
+        // server is followed in the package's documents.
+        assert!(pick::screens(&s.bundle).is_empty() && pick::look_uses(&s.bundle).is_empty());
+        let none = server_docs(&s, &[song.id.0.to_string()], &HashMap::new());
+        assert!(none.looks.is_empty() && none.masks.is_empty());
+        // (A song isn't a look: its documents aren't the looks'.)
+        assert_eq!(none.uses, 3);
+        let mut v = serde_json::json!({"a": [asset.id.0.to_string()], "b": "x"});
+        remap_ids(&mut v, &HashMap::from([(asset.id.0, gone.id.0)]));
+        assert_eq!(v["a"][0], gone.id.0.to_string());
         // Cancelled while hashing.
         assert_eq!(
             media_files(&s.bundle, &docs, &mut |_, _| false)
@@ -621,5 +721,78 @@ mod tests {
             Some("cancelled")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_looks_stage_theme_goes_to_the_matched_stage_screen_and_into_the_package() {
+        let front = model::Screen {
+            name: "Front".into(),
+            sort_key: "a".into(),
+            ..Default::default()
+        };
+        let monitor = model::Screen {
+            name: "Band Monitor".into(),
+            sort_key: "b".into(),
+            kind: model::ScreenKind::Stage,
+            ..Default::default()
+        };
+        let band = model::StageLayout {
+            name: "Band".into(),
+            ..Default::default()
+        };
+        let look = model::Look {
+            name: "Worship".into(),
+            screens: vec![model::ScreenLook {
+                screen: front.id,
+                layers: model::LayerVisibility {
+                    media: false,
+                    ..model::LayerVisibility::ALL
+                },
+                ..Default::default()
+            }],
+            stage_screens: vec![model::StageScreenLook {
+                screen: monitor.id,
+                layout: model::Link::named(band.id, "Band"),
+            }],
+            ..Default::default()
+        };
+        let s = Scan {
+            id: "s".into(),
+            root: std::env::temp_dir(),
+            identity: "made-up".into(),
+            name: "Made-up Library".into(),
+            bundle: Arc::new(ImportBundle {
+                screens: vec![front.clone(), monitor.clone()],
+                looks: vec![look.clone()],
+                stage_layouts: vec![band.clone()],
+                ..Default::default()
+            }),
+        };
+        // The stage screen is offered for matching, as a stage screen the look uses.
+        let screens = pick::screens(&s.bundle);
+        assert_eq!(
+            screens
+                .iter()
+                .map(|x| (x.name.as_str(), x.stage))
+                .collect::<Vec<_>>(),
+            [("Front", false), ("Band Monitor", true)]
+        );
+        assert_eq!(pick::look_uses(&s.bundle)[0].screens.len(), 2);
+        let (here, stage_here) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let picked = [look.id.0.to_string()];
+        let matched = HashMap::from([
+            (front.id.0.to_string(), Some(here.to_string())),
+            (monitor.id.0.to_string(), Some(stage_here.to_string())),
+        ]);
+        let docs = server_docs(&s, &picked, &matched);
+        assert_eq!(docs.looks[0].stage_screens[0].screen.0, stage_here);
+        assert_eq!(docs.looks[0].stage_screens[0].layout.id, band.id);
+        // The stage layout goes into the package even with nothing else picked.
+        assert_eq!(docs.uses, 1);
+        // "Not used": no stage theme.
+        let unused = HashMap::from([(monitor.id.0.to_string(), None)]);
+        assert!(server_docs(&s, &picked, &unused).looks[0]
+            .stage_screens
+            .is_empty());
     }
 }

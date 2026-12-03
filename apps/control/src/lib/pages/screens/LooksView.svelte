@@ -1,11 +1,14 @@
 <script lang="ts">
   // The Looks tab of the Screens & Looks page (plan 4.8, docs/LOOKS-MASKS-PLAN.md): the box's
-  // looks and "Every layer"; the selected look's layer matrix per audience screen (rows: mask,
-  // the layers, theme override; a click toggles), its name and transition, edited as a draft
+  // looks and "Every layer"; the selected look's matrix, a column per running screen (rows:
+  // mask, the layers, theme, second language; a click toggles). An audience screen's theme is a
+  // template override; a stage screen's is a stage layout, picked, made ("New theme…") and
+  // edited ("Edit theme…", StageThemeDialog) from its Theme cell; the other rows don't apply to
+  // stage screens (greyed, with why). Its name and transition, edited as a draft
   // and saved with Save (`PUT /looks/{id}`, If-Match); Make Live (`setLook`; double-click a
   // look does the same); new, duplicate, move up / down and delete. The live look is a saved
   // look: saving it changes the screens at once, with the look's transition.
-  import type { LanguageDisplay, Look, LookEntry, MaskEntry, ThemeSummary, Transition } from "$protocol";
+  import type { LanguageDisplay, Look, LookEntry, MaskEntry, StageLayoutEntry, ThemeSummary, Transition } from "$protocol";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import ChevronUp from "lucide-svelte/icons/chevron-up";
   import Copy from "lucide-svelte/icons/copy";
@@ -18,9 +21,12 @@
   import { ApiRequestError } from "../../server/rest";
   import TransitionGrid from "../editor/TransitionGrid.svelte";
   import ChunkError from "../../components/ChunkError.svelte";
+  import StageThemeDialog from "./StageThemeDialog.svelte";
+  import { stageState } from "../../state/stage.svelte";
+  import { BUILT_IN_LAYOUT } from "../stage/stage";
   // The mask editor loads on first use (its own chunk).
   const maskEditorModule = () => import("./MaskEditor.svelte");
-  import { LAYER_ROWS, entryOf, isDirty, languageOf, movedKey, reselect, shows, withLanguage, withLayer, withMask, withStored, withTheme } from "./looks";
+  import { LAYER_ROWS, entryOf, isDirty, languageOf, movedKey, reselect, shows, stageThemeOf, withLanguage, withLayer, withMask, withStageTheme, withStored, withTheme } from "./looks";
   import { LANGUAGE_DISPLAYS } from "../../edit/language";
 
   const live = useLive();
@@ -32,6 +38,14 @@
   let selId = $derived(picked ?? $activeLook ?? "");
   let stored = $derived<Look | null>(session.looks.find((l) => l.id === selId) ?? null);
   let audience = $derived($screens.filter((s) => s.role === "audience"));
+  let stageCols = $derived($screens.filter((s) => s.role === "stage"));
+  /** The matrix's columns: audience screens, then stage screens. */
+  let cols = $derived([...audience, ...stageCols]);
+  const stageScreens = live.stageScreens;
+  /** The stage theme being made or edited (StageThemeDialog). */
+  let stageEdit = $state<string | null>(null);
+  /** The stage Theme picker shows the templates a new theme starts from. */
+  let stageNew = $state(false);
   let isLive = $derived((selId || null) === $activeLook);
 
   /** The selected look as stored, with its revision (loaded on selection and after changes). */
@@ -285,6 +299,41 @@
     return slide ? `${th?.name ?? t.theme.name ?? "Theme"} · ${slide}` : (t.theme.name ?? "Theme");
   }
 
+  /** A stage screen's Theme cell: the look's stage layout, or null (the screen's default). */
+  function stageThemeLabel(screen: string): string | null {
+    const t = stageThemeOf(view, screen);
+    if (!t) return null;
+    return stageState.stageLayoutDocs.find((l) => l.id === t.id)?.name || t.name || "Missing theme";
+  }
+
+  function openStageTheme(screen: string) {
+    stageNew = false;
+    openTheme(screen);
+  }
+
+  function pickStageTheme(screen: string, l: StageLayoutEntry | null) {
+    edit((x) => withStageTheme(x, screen, l ? { id: l.id, ...(l.name ? { name: l.name } : {}) } : null));
+    themeFor = null;
+  }
+
+  /** "Edit theme…": the look's theme for the screen, else what the screen shows now. */
+  function editStageTheme(screen: string) {
+    themeFor = null;
+    const id = stageThemeOf(view, screen)?.id ?? $stageScreens.find((s) => s.screen === screen)?.layout ?? stageState.stageLayoutDocs[0]?.id ?? null;
+    if (id) stageEdit = id;
+  }
+
+  /** "New theme…": a stage layout from a built-in template (or blank), the look's theme for the
+   * screen when the look is being edited, opened for editing. */
+  async function newStageTheme(screen: string, template: string | null) {
+    themeFor = null;
+    stageNew = false;
+    const e = await stageState.createStageLayout(template);
+    if (!e) return;
+    if (editable) edit((x) => withStageTheme(x, screen, { id: e.id, ...(e.name ? { name: e.name } : {}) }));
+    stageEdit = e.id;
+  }
+
   function maskLabel(screen: string): string | null {
     const id = entryOf(view, screen)?.mask;
     if (!id) return null;
@@ -418,13 +467,16 @@
     {/if}
     {#if error}<p class="err" role="alert">{error}</p>{/if}
     {#if isLive && dirty}<p class="note">This look is live: saving changes the screens at once, with its transition.</p>{/if}
-    {#if audience.length}
-      <div class="matrix" style:--cols={audience.length} role="table" aria-label="Layers per screen">
+    {#if cols.length}
+      <div class="matrix" style:--cols={cols.length} role="table" aria-label="Layers per screen">
         <span role="columnheader"></span>
-        {#each audience as s (s.id)}<span class="col" role="columnheader">{s.name}</span>{/each}
+        {#each cols as s (s.id)}<span class="col" class:stagecol={s.role === "stage"} role="columnheader">{s.name}{#if s.role === "stage"}<span class="kind">Stage</span>{/if}</span>{/each}
         <span class="row" role="rowheader">Mask</span>
-        {#each audience as s (s.id)}
+        {#each cols as s (s.id)}
           {@const m = maskLabel(s.id)}
+          {#if s.role === "stage"}
+            <span class="cell na" title="A stage screen's mask is set with the screen, on the Screens tab">—</span>
+          {:else}
           {@const cur = entryOf(view, s.id)?.mask ?? null}
           <span class="cell anchor">
             <button class="pickcell" class:set={!!m} disabled={!editable || busy} aria-expanded={maskFor === s.id} onclick={() => (maskFor = maskFor === s.id ? null : s.id)} title={m ?? "No mask"} data-testid="look-mask">
@@ -447,10 +499,14 @@
               </Popover>
             {/if}
           </span>
+          {/if}
         {/each}
         {#each LAYER_ROWS as r (r.key)}
           <span class="row" role="rowheader">{r.label}{#if r.colour}<span class="ldot" style:border-color={r.colour}></span>{/if}</span>
-          {#each audience as s (s.id)}
+          {#each cols as s (s.id)}
+            {#if s.role === "stage"}
+              <span class="cell na" title="Stage screens show only their theme, never the audience layers">—</span>
+            {:else}
             <span class="cell">
               <input
                 type="checkbox"
@@ -464,19 +520,23 @@
                 data-testid="look-cell"
               />
             </span>
+            {/if}
           {/each}
         {/each}
-        <span class="row" role="rowheader">Theme override<span class="ldot" style:border-color="var(--accent)"></span></span>
-        {#each audience as s (s.id)}
+        <span class="row" role="rowheader">Theme<span class="ldot" style:border-color="var(--accent)"></span></span>
+        {#each cols as s (s.id)}
+          {#if s.role === "stage"}
+            {@render stageTheme(s.id, s.name)}
+          {:else}
           {@const t = themeLabel(s.id)}
           <span class="cell anchor up">
-            <button class="pickcell" class:set={!!t} disabled={!editable || busy} aria-expanded={themeFor === s.id} onclick={() => openTheme(s.id)} title={t ?? "No theme override"} data-testid="look-theme">
+            <button class="pickcell" class:set={!!t} disabled={!editable || busy} aria-expanded={themeFor === s.id} onclick={() => openTheme(s.id)} title={t ?? "No theme"} data-testid="look-theme">
               {t ?? "None"}
             </button>
             {#if themeFor === s.id}
-              <Popover label={`Theme override on ${s.name}`} width={340} onclose={() => (themeFor = null)}>
+              <Popover label={`Theme on ${s.name}`} width={340} onclose={() => (themeFor = null)}>
                 <div class="themes" data-testid="look-theme-menu">
-                  <p class="phead">Theme override · {s.name}</p>
+                  <p class="phead">Theme · {s.name}</p>
                   {#each themes as th (th.id)}
                     <p class="tname">{th.name}</p>
                     <div class="tslides">
@@ -503,17 +563,21 @@
                       onclick={() => {
                         edit((l) => withTheme(l, s.id, null));
                         themeFor = null;
-                      }}>No theme override</Button
+                      }}>No theme</Button
                     >
                   </span>
                 </div>
               </Popover>
             {/if}
           </span>
+          {/if}
         {/each}
         <span class="row" role="rowheader" title="How slides with a second language are shown">Second language</span>
-        {#each audience as s (s.id)}
+        {#each cols as s (s.id)}
           {@const lang = languageOf(view, s.id)}
+          {#if s.role === "stage"}
+            <span class="cell na" title="A stage screen shows slide text as its theme's elements say">—</span>
+          {:else}
           <span class="cell">
             <select
               class="langsel"
@@ -531,10 +595,11 @@
               {#each LANGUAGE_DISPLAYS as d (d.value)}<option value={d.value}>{d.label}</option>{/each}
             </select>
           </span>
+          {/if}
         {/each}
       </div>
     {:else}
-      <p class="note">No audience screen is running.</p>
+      <p class="note">No screen is running.</p>
     {/if}
     <div class="foot">
       <div class="trans">
@@ -545,12 +610,67 @@
           <span class="meta">{view?.transition ? "the look's own" : "a cut"}</span>
         {/if}
       </div>
-      <span class="meta"
-        >Looks only change audience screens; stage screens use stage layouts. <button class="link" onclick={() => (maskEditor = { initial: null })} data-testid="edit-masks">Edit masks…</button></span
-      >
+      <span class="meta"><button class="link" onclick={() => (maskEditor = { initial: null })} data-testid="edit-masks">Edit masks…</button></span>
     </div>
   </main>
 </div>
+
+{#snippet stageTheme(screen: string, name: string)}
+  {@const t = stageThemeLabel(screen)}
+  {@const cur = stageThemeOf(draft, screen)?.id ?? null}
+  <span class="cell anchor up">
+    <button class="pickcell" class:set={!!t} disabled={busy} aria-expanded={themeFor === screen} onclick={() => openStageTheme(screen)} title={t ?? "No theme set: the first stage theme shows"} data-testid="look-stage-theme">
+      {t ?? "Default"}
+    </button>
+    {#if themeFor === screen}
+      <Popover label={`Theme on ${name}`} width={340} onclose={() => (themeFor = null)}>
+        <div class="themes" data-testid="look-stage-theme-menu">
+          <p class="phead">Theme · {name}</p>
+          {#if stageNew}
+            <p class="tname">New theme from</p>
+            <div class="tslides">
+              {#each stageState.stageTemplates as tpl (tpl.id)}
+                <button class="tslide" onclick={() => void newStageTheme(screen, tpl.id)} data-testid="stage-theme-template">
+                  <img src={session.conn?.rest.stageTemplateThumbnailUrl(tpl.id, 160) ?? ""} alt="" loading="lazy" />
+                  <span>{tpl.name}</span>
+                </button>
+              {/each}
+              <button class="tslide blank" onclick={() => void newStageTheme(screen, null)}><span class="blankpic"></span><span>Blank</span></button>
+            </div>
+            <span><Button size="sm" variant="ghost" onclick={() => (stageNew = false)}>Back</Button></span>
+          {:else}
+            {#if !editable}<p class="note">Pick a look to choose its themes.</p>{/if}
+            <div class="tslides">
+              {#each stageState.stageLayoutDocs as l (l.id)}
+                <button class="tslide" class:on={cur === l.id} disabled={!editable} onclick={() => pickStageTheme(screen, l)} data-testid="stage-theme-option">
+                  <img src={session.conn?.rest.stageLayoutThumbnailUrl(l.id, 160, l.revision) ?? ""} alt="" loading="lazy" />
+                  <span>{l.name || "Theme"}</span>
+                </button>
+              {:else}
+                <p class="note">No stage themes yet: the built-in {BUILT_IN_LAYOUT} shows.</p>
+              {/each}
+            </div>
+            <span class="pbtns">
+              <Button size="sm" disabled={!editable || !cur} onclick={() => pickStageTheme(screen, null)} title="No theme set: the first stage theme shows">Default</Button>
+              <span class="grow"></span>
+              <Button size="sm" variant="ghost" onclick={() => (stageNew = true)} data-testid="stage-theme-new">New theme…</Button>
+              <Button size="sm" variant="ghost" disabled={!stageState.stageLayoutDocs.length} onclick={() => editStageTheme(screen)} data-testid="stage-theme-edit">Edit theme…</Button>
+            </span>
+          {/if}
+        </div>
+      </Popover>
+    {/if}
+  </span>
+{/snippet}
+
+{#if stageEdit && session.conn}
+  <StageThemeDialog
+    conn={session.conn}
+    layoutId={stageEdit}
+    onclose={() => (stageEdit = null)}
+    onduplicated={(e) => (stageEdit = e.id)}
+  />
+{/if}
 
 {#if maskEditor}
   {#await maskEditorModule() then M}
@@ -844,6 +964,44 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .tslide:disabled {
+    opacity: 0.6;
+  }
+  .tslide:disabled:hover {
+    background: transparent;
+  }
+  .tslides .note {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .blankpic {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border: 1px dashed var(--line-strong);
+    border-radius: 2px;
+  }
+  .pbtns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .grow {
+    flex: 1;
+  }
+  .cell.na {
+    color: var(--text-meta);
+    opacity: 0.6;
+    cursor: default;
+  }
+  .kind {
+    display: block;
+    color: var(--text-meta);
+    font-size: var(--fs-2xs, 10px);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
   }
   .foot {
     margin-top: auto;

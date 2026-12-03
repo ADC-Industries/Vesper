@@ -7,17 +7,23 @@
 //! - [`reference`]: references ("Jn 3:16-18", "1 Cor 13", "Psalm 23:1–4, 6") and labels.
 //! - [`slides`]: a passage split into slides, and the presentation made of them.
 //! - [`api`]: the read-only `/api/v1/scripture/...` routes (generic over the router state).
+//! - [`youversion`]: YouVersion Platform as an online source (the app key's Bibles).
 //!
 //! Translations are found in the folders given to [`Scripture::load`]: the bundled folder
 //! (read-only, installed with the server) and the data folder's `scripture/` (the church's own
-//! files). A translation's verse text is read on first use.
+//! files). A translation's verse text is read on first use. With [`Scripture::with_youversion`]
+//! the Bibles of YouVersion's app key are translations too (`origin: online`); their lookups
+//! may block on the network, so callers run them on a blocking thread.
 
 pub mod api;
 pub mod books;
+#[cfg(feature = "fake")]
+pub mod fake;
 pub mod format;
 pub mod names;
 pub mod reference;
 pub mod slides;
+pub mod youversion;
 
 use format::{Header, HeaderBook};
 use protocol::{
@@ -25,12 +31,15 @@ use protocol::{
     ScriptureTranslation, ScriptureVerse, VerseRange,
 };
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+use youversion::YouVersion;
 
 /// Every translation this server has.
 #[derive(Default)]
 pub struct Scripture {
-    translations: Vec<Translation>,
+    translations: Vec<Arc<Translation>>,
+    /// YouVersion Platform, when set up.
+    youversion: Option<Arc<YouVersion>>,
 }
 
 /// One translation: its header, and its text once read.
@@ -39,6 +48,8 @@ pub struct Translation {
     origin: ScriptureOrigin,
     path: PathBuf,
     text: OnceLock<Result<Text, String>>,
+    /// An online Bible: its verses come from YouVersion (no `text`).
+    online: Option<(Arc<youversion::Client>, u32)>,
 }
 
 /// A translation's verses, indexed.
@@ -59,6 +70,8 @@ pub enum LookupError {
     BadReference(String),
     /// The translation's file can't be read.
     Unreadable(String),
+    /// An online translation's provider failed.
+    Online(youversion::OnlineError),
 }
 
 impl std::fmt::Display for LookupError {
@@ -66,6 +79,7 @@ impl std::fmt::Display for LookupError {
         match self {
             LookupError::UnknownTranslation(id) => write!(f, "no translation {id:?}"),
             LookupError::BadReference(m) | LookupError::Unreadable(m) => f.write_str(m),
+            LookupError::Online(e) => e.to_string().fmt(f),
         }
     }
 }
@@ -75,7 +89,7 @@ impl Scripture {
     /// later folder's translation replaces an earlier one with the same ID. Folders that don't
     /// exist are skipped; unreadable files are logged and skipped.
     pub fn load(dirs: &[(PathBuf, ScriptureOrigin)]) -> Scripture {
-        let mut out: Vec<Translation> = Vec::new();
+        let mut out: Vec<Arc<Translation>> = Vec::new();
         for (dir, origin) in dirs {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 continue;
@@ -89,7 +103,7 @@ impl Scripture {
                 match Translation::open(&path, *origin) {
                     Ok(t) => {
                         out.retain(|o| !o.header.id.eq_ignore_ascii_case(&t.header.id));
-                        out.push(t);
+                        out.push(Arc::new(t));
                     }
                     Err(e) => tracing::warn!("scripture: skipping {}: {e}", path.display()),
                 }
@@ -104,26 +118,51 @@ impl Scripture {
                     .join(", ")
             );
         }
-        Scripture { translations: out }
+        Scripture {
+            translations: out,
+            youversion: None,
+        }
     }
 
-    /// The translations, bundled first, then by ID.
+    /// The same, with YouVersion Platform's Bibles.
+    pub fn with_youversion(mut self, yv: Arc<YouVersion>) -> Scripture {
+        self.youversion = Some(yv);
+        self
+    }
+
+    /// YouVersion Platform, when set up.
+    pub fn youversion(&self) -> Option<&Arc<YouVersion>> {
+        self.youversion.as_ref()
+    }
+
+    /// The translations, bundled first, then by ID; then YouVersion's (listed over the
+    /// network, cached; none when it isn't configured or can't be reached).
     pub fn translations(&self) -> Vec<ScriptureTranslation> {
-        let mut v: Vec<ScriptureTranslation> =
-            self.translations.iter().map(Translation::info).collect();
+        let mut v: Vec<ScriptureTranslation> = self.translations.iter().map(|t| t.info()).collect();
         v.sort_by(|a, b| {
             (a.origin != ScriptureOrigin::Bundled, &a.id)
                 .cmp(&(b.origin != ScriptureOrigin::Bundled, &b.id))
         });
+        if let Some(yv) = &self.youversion {
+            v.extend(yv.translations());
+        }
         v
     }
 
-    /// A translation by ID (case-insensitive).
-    pub fn get(&self, id: &str) -> Result<&Translation, LookupError> {
-        self.translations
+    /// A translation by ID (case-insensitive); YouVersion's (`yv-…`) read their
+    /// versification on first use.
+    pub fn get(&self, id: &str) -> Result<Arc<Translation>, LookupError> {
+        if let Some(t) = self
+            .translations
             .iter()
             .find(|t| t.header.id.eq_ignore_ascii_case(id))
-            .ok_or_else(|| LookupError::UnknownTranslation(id.to_string()))
+        {
+            return Ok(t.clone());
+        }
+        match &self.youversion {
+            Some(yv) if YouVersion::bible_id(id).is_some() => yv.get(id),
+            _ => Err(LookupError::UnknownTranslation(id.to_string())),
+        }
     }
 }
 
@@ -159,7 +198,23 @@ impl Translation {
             origin,
             path: path.to_path_buf(),
             text: OnceLock::new(),
+            online: None,
         })
+    }
+
+    /// An online Bible (`bible` of the provider `client`), its versification in `header`.
+    pub(crate) fn online(
+        header: Header,
+        client: Arc<youversion::Client>,
+        bible: u32,
+    ) -> Translation {
+        Translation {
+            header: localize(header),
+            origin: ScriptureOrigin::Online,
+            path: PathBuf::new(),
+            text: OnceLock::new(),
+            online: Some((client, bible)),
+        }
     }
 
     /// A translation from a header and its verses (tests, conversions).
@@ -169,6 +224,7 @@ impl Translation {
             origin: ScriptureOrigin::Local,
             path: PathBuf::new(),
             text: OnceLock::new(),
+            online: None,
         };
         let text = Text::index(&t.header, verses)?;
         let _ = t.text.set(Ok(text));
@@ -311,8 +367,41 @@ impl Translation {
 
     /// The verses of a parsed reference (verses this translation lacks are left out).
     pub fn passage_of(&self, r: &Reference) -> Result<ScripturePassage, LookupError> {
-        let text = self.text()?;
         let book = &self.header.books[r.book];
+        if let Some((client, bible)) = &self.online {
+            // One span per chapter: YouVersion's passages don't cross chapters.
+            let mut spans = Vec::new();
+            for range in &r.ranges {
+                for c in range.chapter..=range.end_chapter {
+                    let from = if c == range.chapter { range.verse } else { 1 };
+                    let to = if c == range.end_chapter {
+                        range.end_verse
+                    } else {
+                        u32::MAX
+                    };
+                    spans.push((c, from, to));
+                }
+            }
+            let verses = client
+                .verses(*bible, book, &spans)?
+                .into_iter()
+                .map(|(chapter, verse, text)| ScriptureVerse {
+                    book: book.key.clone(),
+                    chapter,
+                    verse,
+                    text,
+                })
+                .collect();
+            return Ok(ScripturePassage {
+                translation: self.header.id.clone(),
+                book: book.key.clone(),
+                label: reference::label(book, &r.ranges),
+                ranges: r.ranges.clone(),
+                attribution: self.info().attribution,
+                verses,
+            });
+        }
+        let text = self.text()?;
         let mut verses = Vec::new();
         for range in &r.ranges {
             let mut c = range.chapter;
@@ -352,7 +441,47 @@ impl Translation {
 
     /// Verses holding every word of `q` (case-insensitive), in canonical order: at most
     /// `limit`, with the total count.
+    /// An online Bible searches with its provider: the hits in its order (by relevance), at
+    /// most [`youversion::SEARCH_HITS`], `total` the hits found.
     pub fn search(&self, q: &str, limit: usize) -> Result<ScriptureSearch, LookupError> {
+        if let Some((client, bible)) = &self.online {
+            let found = client.search(*bible, q, limit.min(youversion::SEARCH_HITS))?;
+            let total = found.len() as u32;
+            // The hits' text: one request per chapter (its first to last hit).
+            let mut spans: Vec<(String, u32, u32, u32)> = Vec::new();
+            for (key, c, v) in &found {
+                match spans.iter_mut().find(|s| s.0 == *key && s.1 == *c) {
+                    Some(s) => (s.2, s.3) = (s.2.min(*v), s.3.max(*v)),
+                    None => spans.push((key.clone(), *c, *v, *v)),
+                }
+            }
+            let mut texts: Vec<(String, u32, u32, String)> = Vec::new();
+            for (key, c, a, z) in spans {
+                let Some(book) = self.header.books.iter().find(|b| b.key == key) else {
+                    continue;
+                };
+                for (c, v, t) in client.verses(*bible, book, &[(c, a, z)])? {
+                    texts.push((key.clone(), c, v, t));
+                }
+            }
+            let hits = found
+                .into_iter()
+                .filter_map(|(key, c, v)| {
+                    let t = texts.iter().find(|t| t.0 == key && t.1 == c && t.2 == v)?;
+                    Some(ScriptureVerse {
+                        book: key,
+                        chapter: c,
+                        verse: v,
+                        text: t.3.clone(),
+                    })
+                })
+                .collect();
+            return Ok(ScriptureSearch {
+                translation: self.header.id.clone(),
+                hits,
+                total,
+            });
+        }
         let text = self.text()?;
         let words: Vec<String> = fold(q)
             .split(|c: char| !c.is_alphanumeric() && c != '\'')

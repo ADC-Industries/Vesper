@@ -5,7 +5,8 @@
 //
 // Every command of the old menu bar and toolbar is here, on the header or on a page: Search is
 // the Library page (Ctrl+F), Look is the header's Look picker, Status is the connection pill,
-// the stage screens' layouts and Edit Layouts are on the Stage page.
+// the stage screens' themes (and making and editing them) are in each look on the Screens &
+// Looks page, the stage message on the Show page's Stage tab.
 
 import type { MenuDef, MenuItem } from "./menu";
 import { PAGES, type Mode, type Route } from "./pages";
@@ -142,7 +143,6 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
         sep,
         page("bible", "Bible"),
         page("library", "Library"),
-        page("stage", "Stage Display"),
         page("timers", "Timers"),
         page("screens", "Screens & Looks"),
         page("site", "Site Management"),

@@ -1,15 +1,29 @@
 <script lang="ts">
   // Settings ▸ Bible: this computer's Bible defaults (Oriel preferences, also in the preferences
   // backup): the default translation, verse numbers on generated slides and the slide split.
-  // Online providers (API.Bible, ESV) come later, with the church's key kept on the server.
+  // Online Bibles: YouVersion Platform's status on the server (which key, the key's Bibles, the
+  // last error) and the church's own app key, write-only (sent to the server, never shown again).
   import { onMount } from "svelte";
-  import { Segmented, Select, Switch } from "../../ui";
+  import { Button, Segmented, Select, Switch } from "../../ui";
   import { bible } from "./bibleState.svelte";
-  import { SPLITS, type Split } from "./bible";
+  import { SPLITS, translationLabel, youVersionLine, type Split } from "./bible";
+
+  let keyText = $state("");
+  let yv = $derived(bible.youversion);
 
   onMount(() => {
     if (!bible.ready) void bible.load();
+    void bible.loadYouVersion();
   });
+
+  async function saveKey() {
+    if (await bible.saveYouVersionKey(keyText)) keyText = "";
+  }
+  function when(at: string | undefined): string {
+    if (!at) return "";
+    const d = new Date(at);
+    return Number.isNaN(d.getTime()) ? at : d.toLocaleString();
+  }
 </script>
 
 <section class="card" data-testid="bible-settings">
@@ -17,7 +31,7 @@
   <label class="row">
     <span>Default translation</span>
     <Select
-      options={bible.translations.length ? bible.translations.map((t) => ({ value: t.id, label: `${t.abbreviation} — ${t.name}` })) : [{ value: "", label: "No translations" }]}
+      options={bible.translations.length ? bible.translations.map((t) => ({ value: t.id, label: translationLabel(t) })) : [{ value: "", label: "No translations" }]}
       value={bible.translation}
       onchange={(v) => bible.setDefaultTranslation(v)}
       disabled={!bible.translations.length}
@@ -39,7 +53,44 @@
       {/each}
     </dl>
   {/if}
-  <span class="meta">Online translations (API.Bible, ESV) with the church's own key come in a later update.</span>
+</section>
+<section class="card" data-testid="bible-youversion">
+  <h2>Online Bibles · YouVersion</h2>
+  <p class="status" data-testid="youversion-status">{youVersionLine(yv)}</p>
+  {#if yv?.lastError}
+    <p class="err" role="alert">{yv.lastError}{yv.lastErrorAt ? ` (${when(yv.lastErrorAt)})` : ""}</p>
+  {/if}
+  {#if bible.youversionProblem}<p class="err" role="alert">{bible.youversionProblem}</p>{/if}
+  {#if yv?.bibles.length}
+    <ul class="bibles">
+      {#each yv.bibles as b (b.id)}
+        <li>{b.abbreviation} <span class="meta">— {b.name} · {b.language}</span></li>
+      {/each}
+    </ul>
+  {/if}
+  <div class="row">
+    <label class="lbl" for="yv-key">Use our own key</label>
+    <input
+      id="yv-key"
+      type="password"
+      autocomplete="off"
+      spellcheck="false"
+      placeholder={yv?.key === "church" ? "Key saved (type to replace)" : "Paste the church's YouVersion app key"}
+      bind:value={keyText}
+      data-testid="youversion-key"
+    />
+    <Button size="sm" variant="primary" disabled={!keyText.trim() || bible.youversionBusy} onclick={saveKey}>Save</Button>
+    {#if yv?.key === "church"}
+      <Button size="sm" disabled={bible.youversionBusy} onclick={() => void bible.saveYouVersionKey(null)}>Clear</Button>
+    {/if}
+    <Button size="sm" variant="ghost" disabled={bible.youversionBusy} onclick={() => void bible.loadYouVersion(true)}>Check again</Button>
+  </div>
+  <span class="meta">
+    {yv?.builtIn ? "This build has Vesper's own key; a church key replaces it on this server." : "Get a key at platform.youversion.com."}
+    The key is kept on the server and never shown again (admins only). Passages are fetched when used and kept in memory while
+    the server runs{yv?.persistentCache ? " and on disk" : ", not on disk"}; the Bible's copyright line goes on the last slide. Without
+    internet, the built-in translations keep working.
+  </span>
 </section>
 
 <style>
@@ -68,6 +119,28 @@
   }
   .meta {
     color: var(--text-meta);
+  }
+  .status,
+  .err {
+    margin: 0;
+  }
+  .err {
+    color: var(--danger-text);
+  }
+  .lbl {
+    min-width: 140px;
+    color: var(--text-label);
+  }
+  input[type="password"] {
+    flex: 1 1 220px;
+    max-width: 360px;
+  }
+  .bibles {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
   dl {
     display: grid;

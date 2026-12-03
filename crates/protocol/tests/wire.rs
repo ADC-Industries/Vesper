@@ -335,6 +335,7 @@ fn sample_state() -> ShowState {
             audio: None,
         },
         active_look: Some(LookId::new()),
+        slide_destination: model::SlideTarget::StageOnly,
         transitions: vec![TransitionState {
             layer: Layer::Slide,
             kind: TransitionKind::Dissolve,
@@ -1341,6 +1342,16 @@ fn model_defaults_agree_with_typescript() {
     );
     agree("Look", &Look::default());
     agree("ScreenLook", &ScreenLook::default());
+    agree(
+        "Look",
+        &Look {
+            stage_screens: vec![StageScreenLook {
+                screen: ScreenId::new(),
+                layout: Link::to(StageLayoutId::new()),
+            }],
+            ..Look::default()
+        },
+    );
     agree("Screen", &Screen::default());
     agree("OutputBinding", &OutputBinding::default());
     agree("ClearGroup", &ClearGroup::clear_all());

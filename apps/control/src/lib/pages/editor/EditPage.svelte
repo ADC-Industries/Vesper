@@ -13,7 +13,7 @@
 
   let { conn }: { conn: Connection } = $props();
 
-  let kind = $derived(session.open?.stageLayout ? "Stage layout" : session.open?.theme ? "Theme" : session.open?.prop ? "Prop" : "");
+  let kind = $derived(session.open?.stageLayout ? "Stage theme" : session.open?.theme ? "Theme" : session.open?.prop ? "Prop" : "");
   // One editor state per opening (a fresh one once nothing is open).
   let st = $state(new EditState());
   $effect(() => {
@@ -40,7 +40,7 @@
   $effect(() => {
     if (!locked && st.lockedEdits.length) void st.sendLocked();
   });
-  const NOUN: Record<string, string> = { stageLayout: "stage layout", theme: "theme", prop: "prop", presentation: "presentation" };
+  const NOUN: Record<string, string> = { stageLayout: "stage theme", theme: "theme", prop: "prop", presentation: "presentation" };
 </script>
 
 {#if session.open}

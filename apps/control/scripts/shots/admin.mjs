@@ -1,6 +1,7 @@
 // Shots of the web admin panel (`/admin`, see scripts/shots.mjs for `ctx`) on the stub's
 // synthetic site, in a second tab: as the server machine's own browser (trusted local) every
-// page of both groups, a confirmation on the Server machine page; the setup wizard's two steps
+// page of both groups, a confirmation on the Server machine page, the logs (this server's, the
+// Launcher's, a machine's IDN Node snapshot); the setup wizard's two steps
 // and its end; the setup held by another PC (Take over); a browser elsewhere (paired: the
 // server's Uninstall disabled, Security locked at Operator PCs) and one that must pair. Then
 // Oriel's own setup wizard (on connecting) and its Site page while another PC holds the setup.
@@ -29,7 +30,7 @@ export default async function ({ page, w, h, stub, shotOf, shot, settle, step })
       await admin.getByTestId("admin-nav-security").waitFor({ timeout: 8000 });
       await quiet(800);
       await shotOf(admin, "admin-security");
-      for (const id of ["pcs", "codes", "users", "codex", "updates", "machine", "status", "machines", "logs"]) {
+      for (const id of ["pcs", "codes", "users", "codex", "updates", "machine", "outputs", "status", "machines", "logs"]) {
         await nav(id);
         if (id === "updates") await quiet(800);
         await shotOf(admin, `admin-${id}`);
@@ -42,8 +43,15 @@ export default async function ({ page, w, h, stub, shotOf, shot, settle, step })
       await shotOf(admin, "admin-machine-confirm");
       await admin.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
     });
-    await step("admin: logs of a machine", async () => {
+    await step("admin: logs", async () => {
       await nav("logs");
+      await admin.getByTestId("logs-choice").selectOption("launcher");
+      await admin.getByTestId("log-text").waitFor({ timeout: 5000 });
+      await quiet(300);
+      await shotOf(admin, "admin-logs-launcher");
+      const node = await admin.getByTestId("logs-choice").locator("option[value^='node:']").first().getAttribute("value");
+      await admin.getByTestId("logs-choice").selectOption(node);
+      await quiet(400);
       await admin.getByRole("button", { name: /node\.log/ }).first().click();
       await quiet(300);
       await shotOf(admin, "admin-logs-file");

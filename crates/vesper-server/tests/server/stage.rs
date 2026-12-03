@@ -1,8 +1,9 @@
 //! M4.2 on a running server: stage screens render their stage layout (current / next text, a
 //! slide picture, clock and timer) and never the audience layers, re-render at most once a
 //! second for clocks and timers, show the stage message (banner, flash), switch layouts per
-//! screen (stored in the screen document), follow the stage on/off toggle, and the stage
-//! layout REST CRUD with `If-Match`.
+//! screen (temporary switches, not stored), follow the stage on/off toggle, and the stage
+//! layout REST CRUD with `If-Match`. A look sets a stage screen's theme (its stage layout);
+//! switches last until the next look change; the live look's theme is back after a restart.
 
 use crate::common::*;
 use model::{
@@ -40,7 +41,7 @@ fn stage_fixture(fx: &Fixture) -> Stage {
         sort_key: "c".into(),
         size: Size::new(W as f64, H as f64),
         frame_rate: model::FrameRate::FPS30,
-        kind: ScreenKind::Stage { layout: None },
+        kind: ScreenKind::Stage,
         ..Screen::default()
     };
     write_doc(
@@ -300,7 +301,7 @@ async fn stage_screens_render_layouts_messages_and_toggles() {
     })
     .await;
 
-    // ---- layout switching per screen, stored with the screen --------------------------------
+    // ---- layout switching per screen (a temporary switch, not stored) -----------------------
     let r = a
         .command(json!({"type": "setStageLayout", "screen": fx.audience.id, "layout": st.green.id}))
         .await;
@@ -320,7 +321,7 @@ async fn stage_screens_render_layouts_messages_and_toggles() {
     })
     .await;
     let doc = get_json(addr, &format!("/api/v1/screens/{}", st.screen.id.0)).await;
-    assert_eq!(doc["kind"]["layout"], st.green.id.0.to_string());
+    assert!(doc["kind"].get("layout").is_none(), "not stored: {doc}");
     // The audience screen is untouched.
     assert_eq!(count(&latest(&server, 0).unwrap(), 0, H, GREEN, 10), 0);
     // Back to the default (the first layout).
@@ -330,8 +331,6 @@ async fn stage_screens_render_layouts_messages_and_toggles() {
         count(i, 0, H, GREEN, 10) == 0 && count_in(i, 0, W, 0, 110, WHITE, 40) > 300
     })
     .await;
-    let doc = get_json(addr, &format!("/api/v1/screens/{}", st.screen.id.0)).await;
-    assert!(doc["kind"].get("layout").is_none());
 
     // ---- the stage toggle -------------------------------------------------------------------
     a.ok(json!({"type": "setScreensEnabled", "role": "stage", "enabled": false}))
@@ -555,40 +554,66 @@ async fn stage_layout_crud_with_if_match() {
     server.shutdown().await.unwrap();
 }
 
-/// `setStageLayout` that cannot be saved (the screen folder is read-only) fails and changes
-/// nothing: the layout does not show up later with an unrelated command's state.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stage_layout_that_cannot_be_saved_changes_nothing() {
-    use std::os::unix::fs::PermissionsExt;
-    let fx = fixture("stage-save-fails");
+/// A look's theme for a stage screen: shown while the look is live; a `setStageLayout` switch
+/// lasts until the next look change (also making the same look live again); a look without a
+/// theme for the screen shows its default; after a restart the live look, and so its theme, is
+/// back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_look_sets_the_stage_screens_theme() {
+    let fx = fixture("stage-look");
     let st = stage_fixture(&fx);
+    let band = model::Look {
+        name: "Band".into(),
+        sort_key: "c".into(),
+        stage_screens: vec![model::StageScreenLook {
+            screen: st.screen.id,
+            layout: Link::to(st.green.id),
+        }],
+        ..model::Look::default()
+    };
+    write_doc(&fx.dir, "portable", "look", &band.id.0.to_string(), &band);
+    let green_frame = |i: &image::RgbaImage| count(i, 0, H, GREEN, 10) > (W * H) as usize * 9 / 10;
+    let layout_is = |name: &'static str| {
+        move |_: u64, s: &serde_json::Value| s["stageScreens"][0]["layoutName"] == name
+    };
+
     let server = start_server(&fx, true, false).await;
     let mut a = Client::connect(server.addr, "protocolVersion=1").await;
-    let screens = fx.dir.join("portable/screen");
-    let set = |mode| std::fs::set_permissions(&screens, std::fs::Permissions::from_mode(mode));
-    set(0o555).unwrap();
-    let probe = screens.join("probe.json");
-    if std::fs::write(&probe, b"{}").is_ok() {
-        // Permissions don't hold (root): nothing to test.
-        std::fs::remove_file(&probe).ok();
-        set(0o755).unwrap();
-        server.shutdown().await.unwrap();
-        return;
-    }
-    let r = a
-        .command(json!({"type": "setStageLayout", "screen": st.screen.id, "layout": st.green.id}))
+    // The startup look sets no theme for the stage screen: its default (the first layout).
+    assert_eq!(a.state["stageScreens"][0]["layoutName"], "Main");
+    a.ok(json!({"type": "setLook", "look": band.id})).await;
+    a.wait_state("the look's theme", layout_is("Green")).await;
+    wait_frame(&server, STAGE, "green theme", green_frame).await;
+    // The audience screens are not touched by the stage theme.
+    assert_eq!(count(&latest(&server, 0).unwrap(), 0, H, GREEN, 10), 0);
+
+    // A switch (a slide action or `setStageLayout`) until the next look change.
+    a.ok(json!({"type": "setStageLayout", "screen": st.screen.id, "layout": st.main.id}))
         .await;
-    set(0o755).unwrap();
-    assert_eq!(r["ok"], false, "{r}");
-    assert_eq!(a.state["stageLayouts"], json!([]), "{}", a.state);
-    // Any later change publishes the state as it is: still no layout chosen.
-    let before = a.revision;
-    a.ok(json!({"type": "stageMessage", "text": "Wrap up"}))
+    a.wait_state("switched", layout_is("Main")).await;
+    a.ok(json!({"type": "setLook", "look": band.id})).await;
+    a.wait_state("the look's theme again", layout_is("Green"))
         .await;
-    assert!(a.revision > before);
     assert_eq!(a.state["stageLayouts"], json!([]), "{}", a.state);
-    assert_ne!(a.state["stageScreens"][0]["layoutName"], "Green");
+
+    // A look without a theme for the screen: the default.
+    a.ok(json!({"type": "setLook", "look": fx.plain_look.id}))
+        .await;
+    a.wait_state("default", layout_is("Main")).await;
+    a.ok(json!({"type": "setLook", "look": band.id})).await;
+    a.wait_state("Band again", layout_is("Green")).await;
+    // A switch is not remembered across a restart; the live look is.
+    a.ok(json!({"type": "setStageLayout", "screen": st.screen.id, "layout": st.main.id}))
+        .await;
+    a.wait_state("switched before the restart", layout_is("Main"))
+        .await;
+    server.shutdown().await.unwrap();
+
+    let server = start_server(&fx, true, false).await;
+    let a = Client::connect(server.addr, "protocolVersion=1").await;
+    assert_eq!(a.state["activeLook"], band.id.0.to_string());
+    assert_eq!(a.state["stageScreens"][0]["layoutName"], "Green");
+    wait_frame(&server, STAGE, "green theme after a restart", green_frame).await;
     server.shutdown().await.unwrap();
     std::fs::remove_dir_all(&fx.dir).ok();
 }

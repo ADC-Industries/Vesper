@@ -9,7 +9,7 @@
 // - Output folder: the first argument, else ORIEL_SHOTS_DIR, else <tmp>/oriel-shots. The PNGs are
 //   never committed.
 // - Every screen at 1920×1080 and 1366×768: connect (unreachable, pairing, key revoked), the Show
-//   page (header and status bar), the Oriel menu's panes, the Look picker, the connection pill,
+//   page (header and status bar), the Oriel menu's panes, the connection pill,
 //   the "?" list, Edit, Reflow and every page button's page, toasts, the offline and reconnected
 //   banners. Synthetic data only (test/stub/fixtures and the notices below).
 // - Browser console errors and page errors are printed to stderr.
@@ -153,13 +153,7 @@ for (const [w, h] of SIZES) {
   await esc();
   await page.mouse.move(w - 5, h - 5);
 
-  // Look picker, connection pill, "?".
-  await step("Look picker", async () => {
-    await page.locator(".look .pick").click();
-    await settle(page, 200);
-    await shot(page, w, "look-picker");
-  });
-  await esc();
+  // Connection pill, "?".
   await step("connection pill", async () => {
     await page.locator(".conn .pill").click();
     await settle(page, 400);

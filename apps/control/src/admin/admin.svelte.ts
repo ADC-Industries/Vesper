@@ -5,9 +5,13 @@
 // acts with its PC's role, unlocking admin or signing in per window (Security ▸ This window).
 //
 // It is the Site pages' host (site/host.ts): the Site tabs Oriel shows run here on the same
-// state classes. There is no WebSocket: the page shown is read again every few seconds.
+// state classes. Live updates come over the server's events-only WebSocket (`?stream=events`,
+// no show state: admin/events.ts): while it is open the Site pages are read again when their
+// events say so; the status pages (and every page while it is closed) are read again every few
+// seconds.
 
-import type { CodexStatus, OutputEntry, ServerDetails, ServerInfo } from "$protocol";
+import type { CodexStatus, LogTail, MachineDetails, OutputReport, ServerDetails, ServerInfo } from "$protocol";
+import { PROTOCOL_VERSION } from "$protocol";
 import { ServerLink, windowSessions } from "../lib/connection";
 import { RestClient } from "../lib/server/rest";
 import type { NoticeLevel, SiteHost } from "../lib/site/host";
@@ -15,7 +19,12 @@ import { SitePageState } from "../lib/site/sitePage.svelte";
 import { UpdatesState } from "../lib/site/updatesPage.svelte";
 import { setupView } from "../lib/site/setup.svelte";
 import { MachineState, serverMachineSource } from "../lib/site/machine.svelte";
-import { pageFromPath, pathOf, startPage, type AdminPageId } from "./nav";
+import { pageFromPath, pathOf, polled, startPage, type AdminPageId } from "./nav";
+import { AdminEvents } from "./events";
+import { LOG_DOWNLOAD, LOG_SHOWN, logFileName, statusApi, type LogChoice } from "./status";
+import { errorText } from "../lib/state/errors";
+import { saveBlob } from "../lib/server/exports";
+import type { SocketLike } from "../lib/server/socket";
 
 export type AdminPhase = "connecting" | "pair" | "ready" | "unreachable";
 
@@ -42,7 +51,18 @@ export class AdminState implements SiteHost {
   page = $state<AdminPageId>("security");
   codexStatus = $state.raw<CodexStatus | null>(null);
   details = $state.raw<ServerDetails | null>(null);
-  outputs = $state.raw<OutputEntry[] | null>(null);
+  /** The outputs and their live status (`GET /outputs/status`); null until read. */
+  outputs = $state.raw<OutputReport[] | null>(null);
+  outputsProblem = $state<string | null>(null);
+  /** The machine's GPU, network and volumes (`GET /server/machine`, admins). */
+  machineDetails = $state.raw<MachineDetails | null>(null);
+  machineProblem = $state<string | null>(null);
+  /** The log the Logs page shows, and its text (this server's or the Launcher's). */
+  logChoice = $state.raw<LogChoice>({ kind: "server" });
+  log = $state.raw<LogTail | null>(null);
+  logProblem = $state<string | null>(null);
+  /** The events-only WebSocket is open. */
+  eventsLive = $state(false);
   notices = $state<AdminNotice[]>([]);
   prompt = $state.raw<AdminPrompt | null>(null);
   /** The setup wizard was left for later in this window. */
@@ -53,6 +73,9 @@ export class AdminState implements SiteHost {
   readonly updates: UpdatesState;
   /** The server machine (Maintenance ▸ Server machine), through the server's pass-through. */
   readonly machine: MachineState;
+  /** Live updates (the events-only WebSocket). */
+  readonly events: AdminEvents;
+  private eventsOpened = false;
 
   private client = $state.raw<RestClient | null>(null);
   private token: string | null = null;
@@ -64,6 +87,8 @@ export class AdminState implements SiteHost {
     /** The server's origin: the page's own (`location.origin`). */
     readonly origin: string,
     private readonly pollMs = ADMIN_POLL_MS,
+    /** Opens a WebSocket (tests pass a fake). */
+    openSocket: (url: string) => SocketLike = (u) => new WebSocket(u) as unknown as SocketLike,
   ) {
     // (On the server machine itself, the trusted local connection, not a key saved there.)
     this.link = new ServerLink({ open: (b, i, t) => this.opened(b, i, t), close: () => this.closed() }, undefined, { preferLocal: true });
@@ -77,6 +102,19 @@ export class AdminState implements SiteHost {
         notice: (l, t, k) => this.notice(l, t, k),
         guard: async (title, fn) => (await site.admin(title, fn)) ?? null,
       },
+    );
+    this.events = new AdminEvents(
+      {
+        siteChanged: (parts) => site.siteChanged(parts),
+        codexChanged: (parts) => site.codexChanged(parts),
+        live: (on) => {
+          // Back after a drop: what happened meanwhile wasn't sent.
+          if (on && this.eventsOpened) site.reconnected();
+          this.eventsOpened ||= on;
+          this.eventsLive = on;
+        },
+      },
+      openSocket,
     );
   }
 
@@ -106,7 +144,9 @@ export class AdminState implements SiteHost {
     this.site.open();
     void this.afterOpen();
     if (this.timer) clearInterval(this.timer);
-    this.timer = setInterval(() => void this.refresh(), this.pollMs);
+    this.timer = setInterval(() => void this.refresh(true), this.pollMs);
+    this.eventsOpened = false;
+    this.events.start(this.client.wsUrl(PROTOCOL_VERSION));
   }
 
   private async afterOpen() {
@@ -117,6 +157,7 @@ export class AdminState implements SiteHost {
   }
 
   private closed() {
+    this.events.stop();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.client = null;
@@ -128,6 +169,7 @@ export class AdminState implements SiteHost {
 
   /** Stops polling (the page is going away). */
   stop() {
+    this.events.stop();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
@@ -142,9 +184,11 @@ export class AdminState implements SiteHost {
     void this.refresh();
   }
 
-  /** Reads what the page shown needs again (and the status, for the session and the setup). */
-  async refresh(): Promise<void> {
+  /** Reads what the page shown needs again (and the status, for the session and the setup).
+   *  `timer`: the poll's turn, skipped for the pages the open events socket keeps current. */
+  async refresh(timer = false): Promise<void> {
     if (this.phase !== "ready") return;
+    if (timer && !polled(this.page, this.eventsLive)) return;
     const s = this.site;
     const jobs: Promise<unknown>[] = [s.loadStatus()];
     switch (this.page) {
@@ -167,14 +211,17 @@ export class AdminState implements SiteHost {
       case "machine":
         jobs.push(this.machine.load());
         break;
+      case "outputs":
+        jobs.push(this.loadOutputs());
+        break;
       case "status":
-        jobs.push(this.loadDetails(), s.loadStorage(), this.loadOutputs(), this.machine.load());
+        jobs.push(this.loadDetails(), s.loadStorage(), this.loadMachineDetails(), this.machine.load());
         break;
       case "machines":
         jobs.push(s.loadDevices(), this.loadDetails());
         break;
       case "logs":
-        jobs.push(s.loadDevices());
+        jobs.push(s.loadDevices(), this.loadLog());
         break;
       case "updates":
         // (The Updates tab reads its own, every few seconds while it is shown.)
@@ -209,10 +256,61 @@ export class AdminState implements SiteHost {
     const r = this.client;
     if (!r) return;
     try {
-      const o = await r.outputs();
-      if (this.client === r) this.outputs = o;
-    } catch {
-      if (this.client === r) this.outputs = null;
+      const o = await statusApi.outputs(r);
+      if (this.client !== r) return;
+      this.outputs = o;
+      this.outputsProblem = null;
+    } catch (e) {
+      if (this.client === r) this.outputsProblem = errorText(e);
+    }
+  }
+
+  async loadMachineDetails() {
+    const r = this.client;
+    if (!r) return;
+    try {
+      const m = await statusApi.machine(r);
+      if (this.client !== r) return;
+      this.machineDetails = m;
+      this.machineProblem = null;
+    } catch (e) {
+      if (this.client === r) this.machineProblem = errorText(e);
+    }
+  }
+
+  /** Shows another log (this server's, the Launcher's, or a machine's IDN Node snapshots). */
+  chooseLog(c: LogChoice) {
+    this.logChoice = c;
+    this.log = null;
+    this.logProblem = null;
+    void this.loadLog();
+  }
+
+  /** Reads the chosen log's end again (this server's or the Launcher's). */
+  async loadLog() {
+    const r = this.client;
+    const c = this.logChoice;
+    if (!r || c.kind === "node") return;
+    try {
+      const t = c.kind === "server" ? await statusApi.serverLog(r, LOG_SHOWN) : await statusApi.launcherLog(r, LOG_SHOWN);
+      if (this.client !== r || this.logChoice !== c) return;
+      this.log = t;
+      this.logProblem = null;
+    } catch (e) {
+      if (this.client === r && this.logChoice === c) this.logProblem = errorText(e);
+    }
+  }
+
+  /** Saves the chosen log (as much as the server keeps) as a file. */
+  async downloadLog() {
+    const r = this.client;
+    const c = this.logChoice;
+    if (!r || c.kind === "node") return;
+    try {
+      const t = c.kind === "server" ? await statusApi.serverLog(r, LOG_DOWNLOAD) : await statusApi.launcherLog(r, LOG_DOWNLOAD);
+      saveBlob(new Blob([t.text], { type: "text/plain" }), logFileName(c.kind, new Date()));
+    } catch (e) {
+      this.notice("error", `Couldn't download the log: ${errorText(e)}`);
     }
   }
 

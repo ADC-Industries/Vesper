@@ -5,6 +5,7 @@ export function showState(over: Partial<ShowState> = {}): ShowState {
     layers: { videoInput: null, media: null, foreground: null, slide: null, announcements: null, props: [], messages: [], audio: null },
     restorableLayers: [],
     activeLook: null,
+    slideDestination: "all",
     transitions: [],
     transport: null,
     timers: [],

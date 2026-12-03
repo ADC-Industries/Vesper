@@ -942,3 +942,92 @@ async fn a_launcher_gets_a_join_code_for_its_own_machine_only() {
     );
     server.shutdown().await.unwrap();
 }
+
+/// `vesper-launcher leave`: a machine's Launcher takes its own PC out of the site with its
+/// Launcher key (`DELETE /api/v1/updates/launchers/{machineId}`): the row goes with every key
+/// (the Launcher key and the PC's Oriel key revoked), and the Launcher forgets its keys. Only
+/// for its own machine: another machine's Launcher key, no key or a client's key can't.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launcher_leaves_the_site_with_its_own_key() {
+    let fx = fixture("updates-launcher-leave");
+    let server = start_with_site(&fx, true, vesper_server::site::SiteConfig::loopback()).await;
+    let addr = server.addr;
+    let url = format!("http://{addr}");
+    let a = launcher(&fx, "launcher-a", "Booth PC");
+    a.join(&url, Some(server.pairing_code()), None)
+        .await
+        .unwrap();
+    let b = launcher(&fx, "launcher-b", "Chapel Box");
+    b.join(&url, Some(server.pairing_code()), None)
+        .await
+        .unwrap();
+    let (key_a, key_b) = (a.site().unwrap(), b.site().unwrap());
+    let oriel_a = key_a.oriel.clone().expect("the PC's Oriel key");
+    let rows = || async {
+        get_json(addr, "/api/v1/site/pcs")
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["id"].as_str().map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    assert!(rows().await.contains(&a.machine_id().to_string()));
+
+    // Not for another machine, nor without a Launcher key (the server machine) or with a
+    // client's key (the PC's Oriel key).
+    let path = format!("/api/v1/updates/launchers/{}", a.machine_id());
+    let bearer = |k: &str| format!("Bearer {k}");
+    for auth in [
+        Some(bearer(&key_b.token)),
+        None,
+        Some(bearer(&oriel_a.token)),
+    ] {
+        let headers: Vec<(&str, &str)> = auth
+            .as_deref()
+            .map(|h| vec![("Authorization", h)])
+            .unwrap_or_default();
+        let r = http(addr, "DELETE", &path, &headers, None).await;
+        assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
+    }
+    assert!(rows().await.contains(&a.machine_id().to_string()));
+
+    // Its own Launcher: the row and its keys go; the Launcher forgets them.
+    let left = a.leave_site().await.unwrap();
+    assert!(left.server_told, "{left:?}");
+    assert_eq!(left.problem, None);
+    assert!(left.stopped.is_empty(), "{left:?}");
+    assert!(a.site().is_none());
+    assert!(a.site_info().is_none());
+    let now = rows().await;
+    assert!(!now.contains(&a.machine_id().to_string()), "{now:?}");
+    assert!(now.contains(&b.machine_id().to_string()), "{now:?}");
+    assert_eq!(server.shared.site.verify_launcher(&key_a.token), None);
+    let keys = get_json(addr, "/api/v1/site/api-keys").await;
+    let revoked = |id: &str| {
+        keys.as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["id"] == id)
+            .map(|k| k["revoked"].clone())
+    };
+    assert_eq!(revoked(&key_a.key_id), Some(json!(true)), "{keys}");
+    assert_eq!(revoked(&oriel_a.key_id), Some(json!(true)), "{keys}");
+    assert_eq!(revoked(&key_b.key_id), Some(json!(false)), "{keys}");
+    // Once more with the revoked key: nothing to take out (refused).
+    let r = http(
+        addr,
+        "DELETE",
+        &path,
+        &[("Authorization", bearer(&key_a.token).as_str())],
+        None,
+    )
+    .await;
+    assert_ne!(r.status, 204, "{}", String::from_utf8_lossy(&r.body));
+    // Joining again works as a new PC.
+    a.join(&url, Some(server.pairing_code()), None)
+        .await
+        .unwrap();
+    assert!(rows().await.contains(&a.machine_id().to_string()));
+    server.shutdown().await.unwrap();
+}

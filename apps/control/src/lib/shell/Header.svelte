@@ -4,7 +4,6 @@
   // where Settings lives), the Look picker, "?" and the connection pill.
   import BookOpen from "lucide-svelte/icons/book-open";
   import Library from "lucide-svelte/icons/library";
-  import Presentation from "lucide-svelte/icons/presentation";
   import Timer from "lucide-svelte/icons/timer";
   import Monitor from "lucide-svelte/icons/monitor";
   import Network from "lucide-svelte/icons/network";
@@ -14,7 +13,6 @@
   import { isTauri } from "../tauri";
   import { shell } from "../state/shell.svelte";
   import OrielMenu from "./OrielMenu.svelte";
-  import LookPicker from "./LookPicker.svelte";
   import ConnectionPill from "./ConnectionPill.svelte";
   import { HEADER_PAGES, type Mode, type PageId } from "./pages";
   import { shortcutLabel } from "./shortcuts";
@@ -24,7 +22,6 @@
   const ICONS: Record<Exclude<PageId, "settings">, IconComponent> = {
     bible: BookOpen,
     library: Library,
-    stage: Presentation,
     timers: Timer,
     screens: Monitor,
     site: Network,
@@ -64,7 +61,6 @@
     {/each}
   </nav>
   <div class="spacer"></div>
-  <LookPicker />
   <button class="help" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onclick={() => shell.closeDialogs() && (shell.showHelp = !shell.showHelp)}>?</button>
   <ConnectionPill {conn} />
 </header>

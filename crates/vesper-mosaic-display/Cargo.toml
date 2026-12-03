@@ -1,6 +1,6 @@
 [package]
 name = "vesper-mosaic-display"
-version = "0.4.3"
+version = "0.4.4"
 edition.workspace = true
 license.workspace = true
 description = "Vesper Mosaic Display: the program on a Mosaic display box (receives sources, shows them on the box's screens, managed by the site's server)"
@@ -18,7 +18,7 @@ output = { path = "../output" }
 protocol = { path = "../protocol", features = ["idn-doctor"] }
 render = { path = "../render" }
 vesper-idn-host = { path = "../vesper-idn-host" }
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.8-Beta28" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.10-Beta30" }
 
 anyhow = "1.0.104"
 axum = "0.8.9"

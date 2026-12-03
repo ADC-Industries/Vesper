@@ -110,6 +110,11 @@ async fn looks_crud_with_validation_and_conflicts() {
             "screens.0.templateOverride",
         ),
         (
+            json!({"name": "X", "stageScreens": [{"screen": aud,
+                "layout": {"id": uuid::Uuid::new_v4().to_string()}}]}),
+            "stageScreens.0",
+        ),
+        (
             json!({"name": "X", "transition": {"kind": {"type": "dissolve"}, "duration": 60.0}}),
             "transition",
         ),
@@ -126,7 +131,8 @@ async fn looks_crud_with_validation_and_conflicts() {
         assert_eq!(r.status, 400, "{b}: {}", body(&r));
         assert_eq!(r.json()["error"]["field"], field, "{b}");
     }
-    // A stage screen can't be in a look.
+    // A stage screen's entry is its theme (`stageScreens`), not layers; the theme names an
+    // existing stage layout.
     let r = send(
         addr,
         "POST",
@@ -145,6 +151,16 @@ async fn looks_crud_with_validation_and_conflicts() {
     .await;
     assert_eq!(r.status, 400, "{}", body(&r));
     assert!(body(&r).contains("stage screen"), "{}", body(&r));
+    let r = send(
+        addr,
+        "POST",
+        "/api/v1/looks",
+        json!({"name": "S", "stageScreens": [{"screen": stage,
+            "layout": {"id": uuid::Uuid::new_v4().to_string()}}]}),
+    )
+    .await;
+    assert_eq!(r.status, 400, "{}", body(&r));
+    assert_eq!(r.json()["error"]["field"], "stageScreens.0.layout");
 
     // Update: rename, a matrix entry, a transition. An entry that changes nothing is dropped.
     let key = fx.key.id.0.to_string();

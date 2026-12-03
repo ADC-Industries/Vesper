@@ -26,6 +26,7 @@
   import CaptionsSettings from "./CaptionsSettings.svelte";
   import StreamingSettings from "./StreamingSettings.svelte";
   import ControlSurfaces from "./ControlSurfaces.svelte";
+  import StartupMacros from "./StartupMacros.svelte";
   import MediaPrepSettings from "./MediaPrepSettings.svelte";
   import TranslationSettings from "./TranslationSettings.svelte";
   import CcliReport from "../reports/CcliReport.svelte";
@@ -94,6 +95,10 @@
             <dt>This client</dt><dd>{session.server?.auth === "local" ? "On the server machine (trusted)" : "Paired with the site"}</dd>
             <dt>App</dt><dd>{desktop ? "Desktop app" : "Browser"}</dd>
           </dl>
+        </section>
+        <section class="card" data-testid="this-server">
+          <h2>This server</h2>
+          <StartupMacros />
         </section>
         <section class="card">
           <h2>Slides and panels</h2>

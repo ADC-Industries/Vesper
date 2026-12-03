@@ -101,7 +101,32 @@ export interface PpPickSection {
   config: boolean;
   /** Why a collection can't take it (listed, not imported). */
   unavailable?: string;
+  /** Goes to a Vesper server the user picks, not the collection (looks, masks). */
+  server?: boolean;
   items: PpPickItem[];
+}
+
+/** One of the library's screens (`pro_import::pick::PickScreen`). */
+export interface PpScreen {
+  id: string;
+  name: string;
+  /** A stage screen (looks restyle audience screens only). */
+  stage: boolean;
+}
+
+/** The screens a look restyles and the masks it uses (`pro_import::pick::LookUse`). */
+export interface PpLookUse {
+  look: string;
+  screens: string[];
+  masks: string[];
+}
+
+/** The looks and masks for a server (`pp_server_documents`). */
+export interface PpServerDocs {
+  looks: import("$protocol").Look[];
+  masks: import("$protocol").Mask[];
+  /** How many of the library's documents they use (their themes and media go into the package). */
+  uses: number;
 }
 
 /** The conversion's report (`pro_import::ImportReport`, the parts Oriel shows). */
@@ -123,6 +148,10 @@ export interface PpScan {
   /** The library's identity on this computer. */
   identity: string;
   sections: PpPickSection[];
+  /** Its screens, in its order. */
+  screens: PpScreen[];
+  /** Each look's screens and masks. */
+  lookUses: PpLookUse[];
   report: PpReport;
 }
 
@@ -169,12 +198,25 @@ export async function ppScan(folder: string): Promise<PpScan> {
   return invokeShell<PpScan>("pp_scan", { folder });
 }
 
-/** Packages the picked documents of a scan and uploads the package to `target`: its preview. */
-export async function ppSend(scan: string, picked: string[], target: PpTarget, onProgress: (p: PpProgress) => void): Promise<PpSent> {
+/** The picked looks on the matched screens (the library's screen ID → the server's, or null:
+ *  not used) and the masks, for the server the user chose. */
+export async function ppServerDocuments(scan: string, picked: string[], matched: Record<string, string | null>): Promise<PpServerDocs> {
+  return invokeShell<PpServerDocs>("pp_server_documents", { scan, picked, matched });
+}
+
+/** Packages the picked documents of a scan and uploads the package to `target`: its preview.
+ *  `remap`: looks whose ID changed on their server (the package's macros follow). */
+export async function ppSend(
+  scan: string,
+  picked: string[],
+  target: PpTarget,
+  onProgress: (p: PpProgress) => void,
+  remap: Record<string, string> = {},
+): Promise<PpSent> {
   const { Channel, invoke } = await import("@tauri-apps/api/core");
   const ch = new Channel<PpProgress>();
   ch.onmessage = onProgress;
-  return invoke<PpSent>("pp_send", { scan, picked, target, onProgress: ch });
+  return invoke<PpSent>("pp_send", { scan, picked, remap, target, onProgress: ch });
 }
 
 /** Stops a `ppSend` under way. */

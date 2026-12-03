@@ -17,8 +17,8 @@ paired site key (see `crates/protocol/README.md`, "Authentication and pairing").
 - **Macros** become triggerable: `triggerMacro {macro}` runs a macro's enabled actions in order
   (the same runner as a slide's macro action: media actions go to their layer, nested macros at
   most 4 deep, missing targets skipped and counted); `notFound` for an unknown macro.
-  `GET /api/v1/macros` lists the active collection's macros (`Macro[]`, stored form, in their
-  list order). Capability `macros`.
+  `GET /api/v1/macros` lists the active collection's macros (`MacroEntry[]`: stored form with its revision, in their
+  list order); `POST /macros`, `PUT`/`DELETE /macros/{id}` change them (protocol README). Capability `macros`.
 - **Remote API compatibility settings** (machine-local, `machine/remote-compat.json`):
   `RemoteCompatSettings {enabled, port}`, default off, port **50001**.
   `GET /api/v1/remote-compat` → `RemoteCompatStatus {enabled, port, listening, problem?}`;

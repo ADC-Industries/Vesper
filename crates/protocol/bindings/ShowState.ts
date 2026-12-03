@@ -13,6 +13,7 @@ import type { ScreenState } from "./ScreenState";
 import type { ScreensEnabled } from "./ScreensEnabled";
 import type { ShowOptions } from "./ShowOptions";
 import type { SlidePosition } from "./SlidePosition";
+import type { SlideTarget } from "./SlideTarget";
 import type { StageLayoutState } from "./StageLayoutState";
 import type { StageMessageState } from "./StageMessageState";
 import type { StageScreenState } from "./StageScreenState";
@@ -37,6 +38,11 @@ restorableLayers: Array<Layer>,
  */
 activeLook: LookId | null, 
 /**
+ * Where slides go (a slide destination action): `all`, or `stageOnly` while the audience
+ * screens don't draw the slide layer.
+ */
+slideDestination: SlideTarget, 
+/**
  * Transitions in progress (as of this revision; progress is not streamed).
  */
 transitions: Array<TransitionState>, 
@@ -53,8 +59,9 @@ transport: MediaTransport | null,
  */
 timers: Array<TimerState>, 
 /**
- * Stage layouts chosen by slide actions (`stageLayout`) or `setStageLayout`, per stage
- * screen (`screen: null` = every stage screen; a later choice for one screen wins).
+ * Stage layouts switched to by slide actions (`stageLayout`) or `setStageLayout`, per
+ * stage screen (`screen: null` = every stage screen; a later choice for one screen wins),
+ * until the next look change.
  */
 stageLayouts: Array<StageLayoutState>, 
 /**

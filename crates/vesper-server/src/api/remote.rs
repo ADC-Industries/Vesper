@@ -1,24 +1,53 @@
-//! Control surfaces: the macro list (`triggerMacro` runs one) and the Remote API compatibility
-//! layer's setting ([`crate::remote_compat`]).
+//! Control surfaces: the Remote API compatibility layer's setting ([`crate::remote_compat`]);
+//! whether this server runs the startup macros (`/startup-macros`, machine-local). (The macro
+//! list, `GET /macros`, is with the other show documents in `docs`.)
 
 use super::*;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/macros", get(macros))
         .route("/remote-compat", get(remote_compat).put(put_remote_compat))
+        .route(
+            "/startup-macros",
+            get(startup_macros).put(put_startup_macros),
+        )
 }
 
-/// `GET /macros`: the active collection's macros, in their list order.
-async fn macros(State(app): State<AppState>) -> ApiResult<Vec<model::Macro>> {
+/// `GET /startup-macros`: whether this server runs the startup macros when it starts.
+async fn startup_macros(State(app): State<AppState>) -> ApiResult<protocol::StartupMacros> {
+    let root = app.shared.data().root.clone();
     ok(
-        crate::remote_compat::sorted(app.shared.data().content.macros.iter(), |m| {
-            (m.sort_key.clone(), m.name.to_lowercase())
-        })
-        .into_iter()
-        .cloned()
-        .collect(),
+        tokio::task::spawn_blocking(move || crate::actor::load_startup_macros(&root))
+            .await
+            .map_err(|e| err(ErrorCode::Internal, e.to_string()))?,
     )
+}
+
+/// `PUT /startup-macros` (admins, audited): saves the setting; it applies at the next start.
+async fn put_startup_macros(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> ApiResult<protocol::StartupMacros> {
+    let s: protocol::StartupMacros = parse_body(&body)?;
+    const ACTION: &str = "server.startupMacros";
+    let detail = serde_json::json!({"runHere": s.run_here});
+    // This server's own machine is trusted (the Launcher's local API, Oriel on the server).
+    let actor = if access.is_local() {
+        app.shared.site.actor(&access, peer.ip())
+    } else {
+        crate::codex::api::admin(&app, &access, peer, ACTION, &detail).await?
+    };
+    let root = app.shared.data().root.clone();
+    let r = tokio::task::spawn_blocking(move || crate::actor::save_startup_macros(&root, s))
+        .await
+        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+        .map_err(|e| err(ErrorCode::Internal, format!("saving the setting: {e}")));
+    let error = r.as_ref().err().map(|e| e.0.message.clone());
+    crate::codex::api::audit(&app, &actor, ACTION, detail, error).await;
+    r?;
+    ok(s)
 }
 
 /// `GET /remote-compat`: the setting and whether the layer listens.

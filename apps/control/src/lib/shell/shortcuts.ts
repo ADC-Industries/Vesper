@@ -11,7 +11,6 @@ export type AppActionId =
   | "viewReflow"
   | "pageLibrary"
   | "pageBible"
-  | "pageStage"
   | "pageTimers"
   | "pageScreens"
   | "pageSite"
@@ -90,15 +89,6 @@ export const SHORTCUT_TABLE: ShortcutRow[] = [
   { keys: ["Ctrl+S"], action: "Back to Show", note: "there is no Save: every edit is saved", group: "Pages", id: "viewShow", bindings: [ctrl("KeyS")] },
   { keys: ["Ctrl+L"], action: "Library", group: "Pages", id: "pageLibrary", bindings: [ctrl("KeyL")] },
   { keys: ["Ctrl+B"], action: "Bible", group: "Pages", id: "pageBible", bindings: [ctrl("KeyB")] },
-  {
-    keys: ["Ctrl+T"],
-    action: "Stage display",
-    note: "desktop app only (browsers keep Ctrl+T); use the menu in a browser",
-    group: "Pages",
-    id: "pageStage",
-    bindings: [ctrl("KeyT")],
-    desktopOnly: true,
-  },
   { keys: ["Ctrl+Alt+T"], action: "Timers", group: "Pages", id: "pageTimers", bindings: [ctrl("KeyT", { alt: true })] },
   { keys: ["Ctrl+Alt+S"], action: "Screens & Looks", group: "Pages", id: "pageScreens", bindings: [ctrl("KeyS", { alt: true })] },
   { keys: ["Ctrl+Alt+M"], action: "Site management", group: "Pages", id: "pageSite", bindings: [ctrl("KeyM", { alt: true })] },

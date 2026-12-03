@@ -6,8 +6,7 @@ describe("shortcut table", () => {
     expect(shortcutLabel("viewEdit")).toBe("Ctrl+E");
     expect(shortcutLabel("pageScreens")).toBe("Ctrl+Alt+S");
     expect(shortcutLabel("redo")).toBe("Ctrl+Shift+Z");
-    expect(shortcutLabel("pageStage", true)).toBe("Ctrl+T");
-    expect(shortcutLabel("pageStage", false)).toBeUndefined();
+    expect(shortcutLabel("newPresentation", true)).toBe("Ctrl+N");
     expect(shortcutLabel("newPresentation", false)).toBeUndefined();
   });
 

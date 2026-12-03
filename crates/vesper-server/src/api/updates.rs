@@ -10,6 +10,7 @@
 //! | `GET  /updates/launchers` | `LauncherEntry[]`: every Launcher's last report, online, pending actions, newer versions in the channel |
 //! | `POST /updates/launchers/{machineId}/actions` | a `LauncherAction` (admins) → `202 LauncherEntry` |
 //! | `POST /updates/launchers/{machineId}/join-code` | (that machine's Launcher key only) → `LauncherJoinCode`: a join code for its display box (Vesper Mosaic Display's embedded IDN Node, or an earlier release's IDN Node) ([`join_code`]) |
+//! | `DELETE /updates/launchers/{machineId}` | (that machine's Launcher key only) → `204`: the machine leaves the site, its PC row removed with every key ([`leave`]) |
 //! | `POST /updates/launchers/{machineId}/oriel-key` | (that machine's Launcher key only) → `201 PairedKey`: the PC's Oriel key, made or re-issued (the one before revoked) ([`oriel_key`]) |
 //! | `GET  /updates/github` | `GithubReleases`: checking Vesper's releases on GitHub (settings, last check, errors, what it brought in) |
 //! | `PUT  /updates/github` | `GithubSettings` (admins) → `GithubReleases`; checks at once when on |
@@ -42,7 +43,7 @@ pub(super) fn launcher_route(method: &Method, path: &str) -> bool {
     match (method, parts.as_slice()) {
         (&Method::GET, ["packages"]) => true,
         (&Method::GET, ["packages", _, "file" | "signature"]) => true,
-        (&Method::PUT, ["launchers", m]) => !m.is_empty(),
+        (&Method::PUT | &Method::DELETE, ["launchers", m]) => !m.is_empty(),
         (&Method::POST, ["launchers", m, "join-code" | "oriel-key"]) => !m.is_empty(),
         _ => false,
     }
@@ -60,7 +61,9 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/updates/launchers", get(launchers))
         .route(
             "/updates/launchers/{machine}",
-            axum::routing::put(report).layer(axum::extract::DefaultBodyLimit::max(MAX_REPORT)),
+            axum::routing::put(report)
+                .layer(axum::extract::DefaultBodyLimit::max(MAX_REPORT))
+                .delete(leave),
         )
         .route("/updates/launchers/{machine}/actions", post(queue))
         .route("/updates/launchers/{machine}/join-code", post(join_code))
@@ -457,6 +460,42 @@ async fn oriel_key(
     .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
     .map_err(Error)?;
     Ok((StatusCode::CREATED, axum::Json(key)).into_response())
+}
+
+/// `DELETE /updates/launchers/{machineId}` (that machine's Launcher key only): the machine
+/// leaves the site (`vesper-launcher leave`): its PC row goes as an admin's Remove takes it,
+/// every key revoked, the Launcher key that asked too.
+async fn leave(
+    State(app): State<AppState>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    launcher: LauncherCaller,
+    Path(machine): Path<String>,
+) -> Result<StatusCode, Error> {
+    let Some(axum::Extension(k)) = launcher else {
+        return Err(err(
+            ErrorCode::Forbidden,
+            "only a machine's own Vesper Launcher takes it out of the site (admins remove a PC in Site ▸ PCs)",
+        ));
+    };
+    if k.machine_id != machine {
+        tracing::warn!(key = %k.key_id, bound = %k.machine_id, %machine, "a Launcher key asked to take another machine out of the site: refused");
+        return Err(err(
+            ErrorCode::Forbidden,
+            "this Launcher key belongs to another machine",
+        ));
+    }
+    let site = app.shared.site.clone();
+    tokio::task::spawn_blocking(move || {
+        let client = site
+            .pc_name(&k.machine_id)
+            .map(|n| format!("{}{n}", crate::site::launchers::LAUNCHER_KEY_PREFIX))
+            .unwrap_or_else(|| format!("machine {}", k.machine_id));
+        site.launcher_leave(&k, &client, peer.ip())
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+    .map_err(Error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn launchers(State(app): State<AppState>) -> ApiResult<Vec<protocol::LauncherEntry>> {

@@ -1,4 +1,4 @@
-//! Timers, messages and props.
+//! Timers, messages, props, clear groups and macros.
 
 use super::edit::client_header;
 use super::screens::json_body;
@@ -88,6 +88,60 @@ pub(super) fn routes() -> Router<AppState> {
                     },
                 ),
         )
+        .route(
+            "/clear-groups",
+            get(clear_groups_list).post(
+                |State(app): State<AppState>, headers: HeaderMap, body: Bytes| async move {
+                    create_doc(app, headers, body, DocKind::ClearGroup).await
+                },
+            ),
+        )
+        .route(
+            "/clear-groups/{id}",
+            get(clear_group_get)
+                .put(
+                    |State(app): State<AppState>,
+                     Path(id): Path<String>,
+                     headers: HeaderMap,
+                     body: Bytes| async move {
+                        update_doc(app, id, headers, body, DocKind::ClearGroup).await
+                    },
+                )
+                .delete(
+                    |State(app): State<AppState>,
+                     Path(id): Path<String>,
+                     headers: HeaderMap| async move {
+                        delete_doc(app, id, headers, DocKind::ClearGroup).await
+                    },
+                ),
+        )
+        .route(
+            "/macros",
+            get(macros_list).post(
+                |State(app): State<AppState>, headers: HeaderMap, body: Bytes| async move {
+                    create_doc(app, headers, body, DocKind::Macro).await
+                },
+            ),
+        )
+        .route(
+            "/macros/{id}",
+            get(macro_get)
+                .put(
+                    |State(app): State<AppState>,
+                     Path(id): Path<String>,
+                     headers: HeaderMap,
+                     body: Bytes| async move {
+                        update_doc(app, id, headers, body, DocKind::Macro).await
+                    },
+                )
+                .delete(
+                    |State(app): State<AppState>,
+                     Path(id): Path<String>,
+                     headers: HeaderMap| async move {
+                        delete_doc(app, id, headers, DocKind::Macro).await
+                    },
+                ),
+        )
         .route("/props/{id}/document", get(prop_document))
         .route("/props/{id}/edits", post(edit_prop))
         .route("/props/{id}/thumbnail", get(prop_thumbnail))
@@ -105,6 +159,8 @@ fn doc_response(r: DocResult, created: bool) -> Response {
         DocResult::Message(e) => with_etag(status, &e.revision.clone(), e),
         DocResult::Prop(e) => with_etag(status, &e.revision.clone(), e),
         DocResult::StageLayout(e) => with_etag(status, &e.revision.clone(), e),
+        DocResult::ClearGroup(e) => with_etag(status, &e.revision.clone(), e),
+        DocResult::Macro(e) => with_etag(status, &e.revision.clone(), e),
         DocResult::PropEdit(r) => with_etag(StatusCode::OK, &r.revision.clone(), r),
         DocResult::Deleted => StatusCode::NO_CONTENT.into_response(),
     }
@@ -208,6 +264,52 @@ async fn props_list(State(app): State<AppState>) -> ApiResult<Vec<protocol::Prop
         .iter()
         .map(crate::showdocs::prop_entry)
         .collect())
+}
+
+/// `GET /clear-groups`: the active collection's clear groups, in their order, with their
+/// revisions.
+async fn clear_groups_list(
+    State(app): State<AppState>,
+) -> ApiResult<Vec<protocol::ClearGroupEntry>> {
+    ok(app
+        .shared
+        .data()
+        .content
+        .clear_groups
+        .iter()
+        .map(crate::showdocs::clear_group_entry)
+        .collect())
+}
+
+async fn clear_group_get(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, Error> {
+    let id: uuid::Uuid = parse_id(&id, "clear group id")?;
+    let g = crate::showdocs::find(&app.shared.data().content.clear_groups, id)
+        .ok_or_else(|| err(ErrorCode::NotFound, format!("clear group {id} not found")))?;
+    let e = crate::showdocs::clear_group_entry(&g);
+    Ok(with_etag(StatusCode::OK, &e.revision.clone(), e))
+}
+
+/// `GET /macros`: the active collection's macros, in their order (sort key, then name
+/// ignoring case, then ID), with their revisions.
+async fn macros_list(State(app): State<AppState>) -> ApiResult<Vec<protocol::MacroEntry>> {
+    let data = app.shared.data();
+    let mut macros: Vec<&model::Macro> = data.content.macros.iter().collect();
+    crate::showdocs::macro_order(&mut macros);
+    ok(macros
+        .into_iter()
+        .map(crate::showdocs::macro_entry)
+        .collect())
+}
+
+async fn macro_get(State(app): State<AppState>, Path(id): Path<String>) -> Result<Response, Error> {
+    let id: uuid::Uuid = parse_id(&id, "macro id")?;
+    let m = crate::showdocs::find(&app.shared.data().content.macros, id)
+        .ok_or_else(|| err(ErrorCode::NotFound, format!("macro {id} not found")))?;
+    let e = crate::showdocs::macro_entry(&m);
+    Ok(with_etag(StatusCode::OK, &e.revision.clone(), e))
 }
 
 async fn timer_get(State(app): State<AppState>, Path(id): Path<String>) -> Result<Response, Error> {

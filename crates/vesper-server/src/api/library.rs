@@ -43,7 +43,6 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/playlists/{id}/edits", post(edit_playlist))
         .route("/playlists/{id}/duplicate", post(duplicate_playlist))
         .route("/looks", get(looks))
-        .route("/clear-groups", get(clear_groups))
 }
 
 fn summary(d: &ShowData, p: &Presentation) -> PresentationSummary {
@@ -284,8 +283,4 @@ async fn playlist(
 
 async fn looks(State(app): State<AppState>) -> ApiResult<Vec<model::Look>> {
     ok(app.shared.data().looks.clone())
-}
-
-async fn clear_groups(State(app): State<AppState>) -> ApiResult<Vec<model::ClearGroup>> {
-    ok((*app.shared.data().content.clear_groups).clone())
 }

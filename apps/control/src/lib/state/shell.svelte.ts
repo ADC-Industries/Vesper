@@ -31,7 +31,7 @@ export interface PromptRequest {
 export type ExportDialogKind = "pdf" | "images" | "order" | "print";
 
 /** Header popovers (one at a time). */
-export type Popover = "look" | "connection" | null;
+export type Popover = "connection" | null;
 
 class Shell {
   /** The page shown: "show" (with its mode) or a full-screen page. */
@@ -283,7 +283,6 @@ class Shell {
         return;
       case "pageLibrary":
       case "pageBible":
-      case "pageStage":
       case "pageTimers":
       case "pageScreens":
       case "pageSite": {

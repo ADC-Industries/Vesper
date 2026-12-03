@@ -690,3 +690,227 @@ async fn link_keeping_the_look_renders_identically() {
         assert_eq!(r.body != before[i], i < 2, "slide {i}");
     }
 }
+
+/// Review 6: a theme template slide holding an action stored before a check refused it (here
+/// one to this machine, saved by an older version) comes back when its delete is undone, after
+/// a restart too: the theme's copy the delete replaced is kept on disk (a theme's last 20
+/// copies, for undo only), and counts as stored. A new action to this machine is still refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_of_a_template_slide_delete_keeps_its_stored_action() {
+    let fx = fixture("themes-undo-action");
+    let comm = |address: &str| {
+        model::SlideAction::new(model::ActionKind::Communication {
+            protocol: model::CommProtocol::Tcp,
+            address: address.into(),
+            message: "GO".into(),
+            method: model::HttpMethod::Get,
+        })
+    };
+    let own = comm("127.0.0.1:5556");
+    let mut cue = model::Slide::new();
+    cue.actions = vec![own.clone()];
+    let theme = model::Theme {
+        name: "Legacy Theme".into(),
+        slides: vec![
+            model::TemplateSlide {
+                name: "Lyrics".into(),
+                slide: model::Slide::new(),
+                ..Default::default()
+            },
+            model::TemplateSlide {
+                name: "Cue".into(),
+                slide: cue.clone(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let tid = theme.id.0.to_string();
+    write_doc(&fx.dir, "portable", "theme", &tid, &theme);
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    let edits = format!("/api/v1/themes/{tid}/edits");
+
+    let r = post(
+        addr,
+        &edits,
+        json!({"ops": [{"type": "deleteSlide", "slide": cue.id}]}),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let inverse = r.json()["inverse"].clone();
+    server.shutdown().await.unwrap();
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    let r = post(addr, &edits, json!({ "ops": inverse })).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let entry = get_json(addr, &format!("/api/v1/themes/{tid}")).await;
+    assert_eq!(
+        entry["theme"]["slides"][1]["slide"]["actions"],
+        json!([own]),
+        "{entry}"
+    );
+
+    let mut fresh = model::Slide::new();
+    fresh.actions = vec![comm("127.0.0.1:5557")];
+    let r = post(
+        addr,
+        &edits,
+        json!({"ops": [{"type": "addSlide", "section": tid, "slide": fresh}]}),
+    )
+    .await;
+    assert_eq!(r.status, 400, "{}", String::from_utf8_lossy(&r.body));
+    assert!(
+        String::from_utf8_lossy(&r.body).contains("this machine"),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    server.shutdown().await.unwrap();
+}
+
+/// Review 7: the undo steps walking back over later edits don't push out the copy holding a
+/// deleted template slide's stored action (a copy the same as one already kept isn't kept
+/// again), so the delete's undo still brings the action back after a dozen more edits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_past_many_edits_keeps_a_deleted_slides_stored_action() {
+    let fx = fixture("themes-undo-many");
+    let own = model::SlideAction::new(model::ActionKind::Communication {
+        protocol: model::CommProtocol::Tcp,
+        address: "127.0.0.1:5556".into(),
+        message: "GO".into(),
+        method: model::HttpMethod::Get,
+    });
+    let mut cue = model::Slide::new();
+    cue.actions = vec![own.clone()];
+    let theme = model::Theme {
+        name: "Legacy Theme".into(),
+        slides: vec![
+            model::TemplateSlide {
+                name: "Lyrics".into(),
+                slide: model::Slide::new(),
+                ..Default::default()
+            },
+            model::TemplateSlide {
+                name: "Cue".into(),
+                slide: cue.clone(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let tid = theme.id.0.to_string();
+    write_doc(&fx.dir, "portable", "theme", &tid, &theme);
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    let edits = format!("/api/v1/themes/{tid}/edits");
+
+    let mut inverses = Vec::new();
+    let r = post(
+        addr,
+        &edits,
+        json!({"ops": [{"type": "deleteSlide", "slide": cue.id}]}),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    inverses.push(r.json()["inverse"].clone());
+    for i in 0..12 {
+        let r = post(
+            addr,
+            &edits,
+            json!({"ops": [{"type": "addSlide", "section": tid, "slide": model::Slide::new()}]}),
+        )
+        .await;
+        assert_eq!(
+            r.status,
+            200,
+            "edit {i}: {}",
+            String::from_utf8_lossy(&r.body)
+        );
+        inverses.push(r.json()["inverse"].clone());
+    }
+    for (i, inverse) in inverses.into_iter().enumerate().rev() {
+        let r = post(addr, &edits, json!({ "ops": inverse })).await;
+        assert_eq!(
+            r.status,
+            200,
+            "undo {i}: {}",
+            String::from_utf8_lossy(&r.body)
+        );
+    }
+    let entry = get_json(addr, &format!("/api/v1/themes/{tid}")).await;
+    let slides = entry["theme"]["slides"].as_array().unwrap();
+    assert_eq!(slides.len(), 2, "{entry}");
+    assert_eq!(slides[1]["slide"]["actions"], json!([own]), "{entry}");
+    server.shutdown().await.unwrap();
+}
+
+/// Review 8: a replace the same as a copy already kept keeps that copy as of now, so it counts
+/// from that replace. The review's scenario: 15 edits undone back to the start, then the Cue
+/// slide's delete replaces the theme with the same document as the oldest copy; five more
+/// edits (21 replaces' worth of copies) don't push it out, and undoing them and the delete
+/// brings the stored action back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_matching_the_oldest_copy_keeps_it_for_later_undo() {
+    let fx = fixture("themes-undo-restamp");
+    let own = model::SlideAction::new(model::ActionKind::Communication {
+        protocol: model::CommProtocol::Tcp,
+        address: "127.0.0.1:5556".into(),
+        message: "GO".into(),
+        method: model::HttpMethod::Get,
+    });
+    let mut cue = model::Slide::new();
+    cue.actions = vec![own.clone()];
+    let theme = model::Theme {
+        name: "Legacy Theme".into(),
+        slides: vec![
+            model::TemplateSlide {
+                name: "Lyrics".into(),
+                slide: model::Slide::new(),
+                ..Default::default()
+            },
+            model::TemplateSlide {
+                name: "Cue".into(),
+                slide: cue.clone(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let tid = theme.id.0.to_string();
+    write_doc(&fx.dir, "portable", "theme", &tid, &theme);
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    let edits = format!("/api/v1/themes/{tid}/edits");
+    let edit = |ops: serde_json::Value| {
+        let edits = edits.clone();
+        async move {
+            let r = post(addr, &edits, json!({ "ops": ops })).await;
+            assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+            r.json()["inverse"].clone()
+        }
+    };
+    let add = || json!([{"type": "addSlide", "section": tid, "slide": model::Slide::new()}]);
+
+    // 15 edits, undone back to the start.
+    let mut inverses = Vec::new();
+    for _ in 0..15 {
+        inverses.push(edit(add()).await);
+    }
+    for inverse in inverses.drain(..).rev() {
+        edit(inverse).await;
+    }
+    // The delete replaces the start, the same as the oldest copy.
+    let undo_delete = edit(json!([{"type": "deleteSlide", "slide": cue.id}])).await;
+    for _ in 0..5 {
+        inverses.push(edit(add()).await);
+    }
+    for inverse in inverses.drain(..).rev() {
+        edit(inverse).await;
+    }
+    edit(undo_delete).await;
+    let entry = get_json(addr, &format!("/api/v1/themes/{tid}")).await;
+    let slides = entry["theme"]["slides"].as_array().unwrap();
+    assert_eq!(slides.len(), 2, "{entry}");
+    assert_eq!(slides[1]["slide"]["actions"], json!([own]), "{entry}");
+    server.shutdown().await.unwrap();
+}

@@ -23,7 +23,9 @@
 //! | `GET  /api/v1/playlists` | folder / playlist tree |
 //! | `GET  /api/v1/playlists/{id}` | a playlist with its items resolved |
 //! | `GET  /api/v1/playlists/{id}/order-of-service`, `….pdf` | the playlist as an order of service (words, CCLI lines, notes as asked), JSON or PDF ([`crate::exports`]) |
-//! | `GET  /api/v1/looks`, `/clear-groups` | documents |
+//! | `GET  /api/v1/looks` | documents |
+//! | `GET/POST /api/v1/clear-groups`, `GET/PUT/DELETE /api/v1/clear-groups/{id}` | clear groups of the active collection, with revisions (`If-Match`; [`crate::showdocs`]) |
+//! | `POST /api/v1/looks/import`, `…/import/apply` | looks and masks from another program, compared with this server's (the package-import role; [`crate::look_import`]) |
 //! | `POST /api/v1/looks`, `GET/PUT/DELETE /api/v1/looks/{id}`, `…/duplicate` | looks (with revisions; edits use `If-Match`; the live look can't be deleted) |
 //! | `GET/POST /api/v1/masks`, `GET/PUT/DELETE /api/v1/masks/{id}`, `…/duplicate` | masks (same rules; a mask that looks use is deleted only with `?detach=true`) |
 //! | `GET/POST /api/v1/video-inputs`, `GET/PUT/DELETE /api/v1/video-inputs/{id}` | logical video inputs with this box's binding (`source`; revisions, `If-Match`) |
@@ -43,7 +45,7 @@
 //! | `GET/PUT /api/v1/captions/config`, `POST /api/v1/captions/lines`, `GET /api/v1/captions/models` | live captions ([`crate::captions`]) |
 //! | `GET  /api/v1/server/details` | this Vesper's version, OS, CPU, GPU, uptime and products (G9) |
 //! | `GET  /api/v1/server/stats` | health counters: frame pacing per screen, video decoders, process memory, threads, files (soak) |
-//! | `GET  /api/v1/macros` | the active collection's macros (`triggerMacro` runs one) |
+//! | `GET/POST /api/v1/macros`, `GET/PUT/DELETE /api/v1/macros/{id}` | macros of the active collection, with revisions (`If-Match`; [`crate::showdocs`]); `triggerMacro` runs one |
 //! | `GET/PUT /api/v1/remote-compat` | the Remote API compatibility layer: on/off, port, listening ([`crate::remote_compat`]) |
 //! | `GET  /api/v1/presence`, `POST /api/v1/presence/locks`, `DELETE /api/v1/presence/locks/{kind}/{id}` | who has what open, edit locks ([`crate::presence`]) |
 //! | `/api/v1/site/...` | the site: joins, join codes, devices, users, tokens, audit (see [`crate::site::api`]) |
@@ -77,6 +79,7 @@ mod exports;
 mod inputs;
 mod library;
 mod looks;
+mod machine;
 mod media;
 mod mosaic;
 mod presence;
@@ -280,6 +283,7 @@ pub fn router(app: AppState) -> Router {
         .merge(crate::codex::api::routes())
         .merge(updates::routes())
         .merge(server_machine::routes())
+        .merge(machine::routes())
         .merge(mosaic::routes())
         .merge(signage::routes())
         .merge(reports::routes())
@@ -552,6 +556,25 @@ pub(crate) fn forwarded_collection() -> Option<model::CollectionId> {
         .try_with(|c| c.forwarded.as_ref().map(|f| f.collection))
         .ok()
         .flatten()
+}
+
+/// Whether the request is an admin's (the server machine itself always is).
+pub(crate) async fn is_admin(
+    app: &AppState,
+    access: &Access,
+    peer: SocketAddr,
+) -> Result<bool, Error> {
+    if access.is_local() {
+        return Ok(true);
+    }
+    let actor = app.shared.site.actor(access, peer.ip());
+    let site = app.shared.site.clone();
+    tokio::task::spawn_blocking(move || {
+        site.require(&actor, idn_site_manager::users::Role::Admin)
+            .is_ok()
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))
 }
 
 /// The show box's forwarded request being handled, if any (for work it starts in the

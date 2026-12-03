@@ -185,7 +185,7 @@ const KIND_WORD: Partial<Record<DocumentKind, string>> = {
   theme: "theme",
   prop: "prop",
   timer: "timer",
-  stageLayout: "stage layout",
+  stageLayout: "stage theme",
   playlistNode: "playlist",
 };
 

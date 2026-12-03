@@ -3,7 +3,8 @@ import type { ScreenId } from "./ScreenId";
 import type { StageLayoutId } from "./StageLayoutId";
 
 /**
- * A stage layout chosen for the show (by a slide action or `setStageLayout`).
+ * A stage layout switched to (by a slide action or `setStageLayout`) until the next look
+ * change.
  */
 export type StageLayoutState = { 
 /**

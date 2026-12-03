@@ -1,7 +1,7 @@
-// The Stage page's stub routes: while `stageStub.on`, a stage message is up and the stage
-// layouts can be edited in memory (`POST /stage-layouts/{id}/edits`: the element ops the Stage
-// page's checkboxes send; `inverse` is empty, so undo does nothing here). Off by default, so
-// nothing else changes; `scripts/shots/stage.mjs` turns it on. The text is made up.
+// The stage themes' stub routes: while `stageStub.on`, a stage message is up and the stage
+// layouts can be edited in memory (`POST /stage-layouts/{id}/edits`: the element ops the stage
+// theme dialog's checkboxes send; `inverse` is empty, so undo does nothing here). Off by
+// default, so nothing else changes; `scripts/shots/chords.mjs` turns it on. The text is made up.
 
 // Every stub started in this process (a shot may start a second one, e.g. the Library's Codex
 // box): start / stop act on all of them.

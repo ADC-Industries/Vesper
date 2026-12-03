@@ -1848,7 +1848,8 @@ fn media_bin(
     let derived =
         || MediaBinId::from_uuid(ids::derived("mediaBin", &[rel_path, &index.to_string()]));
     let mut info = Some(ctx.document_info());
-    let id = match ids::parse_uuid(p.uuid.as_ref()).map(MediaBinId::from_uuid) {
+    let source = ids::parse_uuid(p.uuid.as_ref());
+    let id = match source.map(MediaBinId::from_uuid) {
         // A copied bin can repeat an earlier bin's UUID: give it its own ID.
         Some(u) if ctx.out.media_bins.iter().any(|b| b.id == u) => {
             if let Some(i) = info.as_mut() {
@@ -1858,6 +1859,18 @@ fn media_bin(
         }
         Some(u) => u,
         None => derived(),
+    };
+    if let Some(u) = source {
+        ctx.lookups.media_bins.entry(u).or_insert(id);
+    }
+    // Where media playlist actions (which name the source's bin and item) find the item.
+    let remember = |ctx: &mut ImportContext, e: &BinEntry, item: MediaBinItemId| {
+        if let (Some(b), Some(i)) = (source, ids::parse_uuid(e.uuid)) {
+            ctx.lookups
+                .media_bin_items
+                .entry((b, i))
+                .or_insert((id, item));
+        }
     };
     if let Some(h) = &p.hot_key
         && common::hotkey(Some(h)).is_some()
@@ -1928,6 +1941,7 @@ fn media_bin(
             for (e, trigger) in triggers {
                 let rel = path_in_folder(ctx, trigger.asset, root, &path);
                 let item_id = MediaBinItemId::for_watched(id, &rel);
+                remember(ctx, e, item_id);
                 if !seen.insert(item_id) {
                     ctx.warn(
                         Category::Other,
@@ -1974,6 +1988,7 @@ fn media_bin(
                     item_id = fallback();
                     seen.insert(item_id);
                 }
+                remember(ctx, e, item_id);
                 items.push(MediaBinItem {
                     id: item_id,
                     name: item_name(ctx, e.name, trigger.asset),
@@ -3481,6 +3496,33 @@ mod tests {
             bins[1].import.as_ref().unwrap().original_id.as_deref(),
             Some(uuid(11).string.as_str())
         );
+        // A media playlist action naming the copy's item (by the shared UUID) plays it.
+        let src = |n| ids::parse_uuid(Some(&uuid(n))).unwrap();
+        let (bin0, bin1) = (bins[0].id, bins[1].id);
+        let MediaBinKind::Manual { items } = &bins[1].kind else {
+            panic!()
+        };
+        let copied = items[0].id;
+        let action = |item| {
+            model::SlideAction::new(model::ActionKind::MediaPlaylist {
+                bin: model::Link::to(MediaBinId::from_uuid(src(11))),
+                item: Some(MediaBinItemId::from_uuid(src(item))),
+            })
+        };
+        ctx.out.macros.push(model::Macro {
+            actions: vec![action(24), action(99)],
+            ..model::Macro::default()
+        });
+        crate::convert::slide::resolve_action_items(&mut ctx);
+        let resolved: Vec<_> = ctx.out.macros[0]
+            .actions
+            .iter()
+            .map(|a| match &a.kind {
+                model::ActionKind::MediaPlaylist { bin, item } => (bin.id, *item),
+                k => panic!("{k:?}"),
+            })
+            .collect();
+        assert_eq!(resolved, [(bin1, Some(copied)), (bin0, None)]);
     }
 
     #[test]
@@ -3600,6 +3642,14 @@ mod tests {
         assert_eq!(
             last_scan[0].id,
             MediaBinItemId::for_watched(nature.id, "Lake.jpg")
+        );
+        // Media playlist actions name the source's item: they find the watched item's ID.
+        assert_eq!(
+            ctx.lookups.media_bin_items.get(&(
+                ids::parse_uuid(Some(&uuid(10))).unwrap(),
+                ids::parse_uuid(Some(&uuid(20))).unwrap()
+            )),
+            Some(&(nature.id, last_scan[0].id))
         );
         assert_eq!(last_scan[0].name, None);
         assert_eq!(last_scan[1].name.as_deref(), Some("Rolling hills"));

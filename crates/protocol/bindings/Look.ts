@@ -2,6 +2,7 @@
 import type { ImportInfo } from "./ImportInfo";
 import type { LookId } from "./LookId";
 import type { ScreenLook } from "./ScreenLook";
+import type { StageScreenLook } from "./StageScreenLook";
 import type { Transition } from "./Transition";
 
 /**
@@ -25,9 +26,15 @@ name?: string,
  */
 sortKey?: string, 
 /**
- * Per-screen settings. Screens not listed draw every layer with no override.
+ * Per-screen settings of audience screens. Screens not listed draw every layer with no
+ * override.
  */
 screens?: Array<ScreenLook>, 
+/**
+ * The theme of stage screens: the stage layout each one listed shows while this look is
+ * live. A stage screen not listed shows the first stage layout (see [`ScreenKind::Stage`]).
+ */
+stageScreens?: Array<StageScreenLook>, 
 /**
  * Transition when this look is made live (`None` = cut).
  */

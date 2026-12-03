@@ -76,7 +76,7 @@
         if (library) await libraryState.selectLibrary(library);
         await session.openPresentation(r.id);
         shell.setMode("edit");
-        conn.pushNotice("info", `Imported “${parsed.presentation.name}”: ${parsed.slides} slides, ${parsed.chordLines} lines with chords${parsed.secondLanguageSlides ? `, ${parsed.secondLanguageSlides} with a second language` : ""}${parsed.capo ? ` (the file says capo ${parsed.capo}: set it on a guitarist's stage layout)` : ""}.${unpairedNote(parsed)}`);
+        conn.pushNotice("info", `Imported “${parsed.presentation.name}”: ${parsed.slides} slides, ${parsed.chordLines} lines with chords${parsed.secondLanguageSlides ? `, ${parsed.secondLanguageSlides} with a second language` : ""}${parsed.capo ? ` (the file says capo ${parsed.capo}: set it on a guitarist's stage theme)` : ""}.${unpairedNote(parsed)}`);
       } else {
         const ok = await session.edit("Add chords", (e) => e.editPresentation(req.presentation, "Add Chords", [{ type: "applyChordPro", text }]));
         if (ok === null) return;

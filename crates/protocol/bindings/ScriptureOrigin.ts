@@ -3,4 +3,4 @@
 /**
  * Where a translation comes from.
  */
-export type ScriptureOrigin = "bundled" | "local";
+export type ScriptureOrigin = "bundled" | "local" | "online";

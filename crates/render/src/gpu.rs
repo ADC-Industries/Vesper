@@ -25,6 +25,12 @@ pub struct AdapterSummary {
     pub device_type: String,
     /// Driver name and version.
     pub driver: String,
+    /// The PCI vendor ID (0 when the backend doesn't say).
+    pub vendor: u32,
+    /// The PCI device ID (0 when the backend doesn't say).
+    pub device: u32,
+    /// The PCI bus address (`0000:03:00.0`; empty when the backend doesn't say).
+    pub pci_bus: String,
     /// True for software rasterizers (lavapipe / llvmpipe / WARP): fine for CI and tests, too
     /// slow for production playout.
     pub is_software: bool,
@@ -398,6 +404,9 @@ impl Gpu {
                 .copied()
                 .collect::<Vec<_>>()
                 .join(" "),
+            vendor: info.vendor,
+            device: info.device,
+            pci_bus: info.device_pci_bus_id.clone(),
             is_software: info.device_type == wgpu::DeviceType::Cpu,
         };
         log::info!("render: using adapter {summary}");

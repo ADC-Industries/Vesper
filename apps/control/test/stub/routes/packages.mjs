@@ -190,6 +190,15 @@ export default function packagesRoutes(ctx) {
             media: 2,
             ...(pp ? { updated: 2, keptHere: 1, notRestored: 1 } : {}),
             skipped: [],
+            // A made-up action the server refused on the way in (review 5: tidied, not skipped).
+            tidied: [
+              {
+                kind: "presentation",
+                id: "7a7b7c7d-1111-4222-8333-944455566677",
+                name: "Walk-in Loop",
+                reason: "an action was left out: 127.0.0.1:5556 is this machine: a communication action sends to another device",
+              },
+            ],
           });
         });
         return true;

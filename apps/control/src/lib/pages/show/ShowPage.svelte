@@ -19,7 +19,7 @@
   let media = $derived(showView.mediaVisible);
   let split = $derived(showView.layout.split);
   let rows = $derived(media ? `minmax(120px, ${split}fr) 1px minmax(110px, ${1 - split}fr)` : "1fr 0 auto");
-  const BIN_NAMES = { media: "Media", audio: "Audio", props: "Props", macros: "Macros", inputs: "Video Inputs" } as const;
+  const BIN_NAMES = { media: "Media", audio: "Audio", props: "Props", macros: "Macros", clearGroups: "Clear Groups", inputs: "Video Inputs" } as const;
 </script>
 
 <div class="show">

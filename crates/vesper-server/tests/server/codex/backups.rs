@@ -391,7 +391,9 @@ async fn snapshot_preview_restore_and_undo() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daily_and_change_snapshots_and_retention() {
     let fx = fixture("codex-backups-auto");
-    let delay = Duration::from_millis(800);
+    // Well above the 300 ms between the two renames below, so that even a loaded machine
+    // (the whole suite in parallel) sees them as one change.
+    let delay = Duration::from_millis(1500);
     let server = start_with(
         &fx,
         backups(
@@ -425,8 +427,10 @@ async fn daily_and_change_snapshots_and_retention() {
     // Two changes in quick succession: one snapshot, a while after the last.
     rename_screen(addr, &audience, "One").await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    rename_screen(addr, &audience, "Two").await;
+    // Before the request: the server's poll can see the new name before the response arrives
+    // here (by any amount on a loaded machine), but never before the request was sent.
     let changed_at = Instant::now();
+    rename_screen(addr, &audience, "Two").await;
     let deadline = Instant::now() + Duration::from_secs(20);
     let list = loop {
         let list = snapshots(addr, &set).await;
@@ -437,10 +441,7 @@ async fn daily_and_change_snapshots_and_retention() {
         assert!(Instant::now() < deadline, "no change snapshot");
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    assert!(
-        changed_at.elapsed() >= delay - Duration::from_millis(150),
-        "taken too early"
-    );
+    assert!(changed_at.elapsed() >= delay, "taken too early");
     assert_eq!(list[0]["reason"], "change");
     let c = get_json(
         addr,
@@ -458,16 +459,20 @@ async fn daily_and_change_snapshots_and_retention() {
         .collect();
     assert!(names.contains(&"Two"), "{names:?}");
     // Nothing more while nothing changes.
-    tokio::time::sleep(delay * 2).await;
+    tokio::time::sleep(delay + Duration::from_millis(500)).await;
     assert_eq!(snapshots(addr, &set).await.len(), 2);
 
     // Retention: the last 3 stay; blobs only they name remain.
+    // A change snapshot may come first when the machine stalls between the rename and the
+    // request (the same items: `200`, that snapshot); either way the newest has the name.
     for n in 0..4 {
         rename_screen(addr, &audience, &format!("Name {n}")).await;
-        ok(
-            &call(addr, "POST", "/api/v1/codex/backups/snapshots", None, None).await,
-            201,
-            "snapshot",
+        let r = call(addr, "POST", "/api/v1/codex/backups/snapshots", None, None).await;
+        assert!(
+            r.status == 201 || r.status == 200,
+            "snapshot: {} {}",
+            r.status,
+            String::from_utf8_lossy(&r.body)
         );
     }
     let list = snapshots(addr, &set).await;

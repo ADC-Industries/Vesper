@@ -73,6 +73,8 @@ fi
 if [[ $build == 1 && -z $only ]]; then
   # The ProPresenter 7 schemas the server's importer is built from (not in the repository).
   "$root/scripts/fetch-propresenter-proto.sh"
+  # YouVersion Platform's app key from this machine's private file, if any (never printed).
+  source "$root/packaging/youversion-key.sh"
   (cd "$root" && cargo build --release --locked -p vesper-server --bin vesper -p vesper-launcher --bin vesper-launcher)
   # (The tray is its own workspace: built into the same target folder, where it is looked for.)
   (cd "$root/apps/launcher-tray/src-tauri" && cargo build --release --locked --target-dir "$target_dir")

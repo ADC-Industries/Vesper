@@ -1060,3 +1060,186 @@ fn a_presentations_language_is_checked_and_stored_in_its_usual_case() {
         assert_eq!(json(&w), json(&p));
     }
 }
+
+/// Review 4: a slide's actions are checked when a whole slide is added or replaced, as
+/// `addSlideAction` checks one; an action that was stored as it is (here one to this machine
+/// saved before the check existed) comes back by undo.
+#[test]
+fn slide_writes_check_actions_and_undo_restores_a_stored_one() {
+    let own = || {
+        model::SlideAction::new(model::ActionKind::Communication {
+            protocol: model::CommProtocol::Tcp,
+            address: "127.0.0.1:5556".into(),
+            message: "GO".into(),
+            method: model::HttpMethod::Get,
+        })
+    };
+    let p = sample();
+    let mut s = p.slides().next().unwrap().clone();
+    s.actions.push(own());
+    let mut w = p.clone();
+    let e = apply_presentation(&mut w, &[Op::ReplaceSlide { slide: s.clone() }]).unwrap_err();
+    assert!(e.message.contains("this machine"), "{}", e.message);
+    let mut added = s.clone();
+    added.id = SlideId::new();
+    let e = apply_presentation(
+        &mut w,
+        &[Op::AddSlide {
+            section: p.sections[0].id,
+            after: None,
+            slide: Some(added),
+        }],
+    )
+    .unwrap_err();
+    assert!(e.message.contains("this machine"), "{}", e.message);
+
+    // Stored before: removed, then the undo brings it back (the presentation's earlier copy
+    // holds it: review 5, no process-wide memory).
+    let mut stored = p.clone();
+    let old = own();
+    stored.sections[0].slides[0].actions.push(old.clone());
+    let slide = stored.sections[0].slides[0].id;
+    let mut w = stored.clone();
+    let a = apply_presentation(
+        &mut w,
+        &[Op::RemoveSlideAction {
+            slide,
+            action: old.id,
+        }],
+    )
+    .unwrap();
+    let e = apply_presentation(&mut w.clone(), &a.inverse).unwrap_err();
+    assert!(
+        e.message.contains("this machine"),
+        "no earlier copy: {}",
+        e.message
+    );
+    let earlier_copy = serde_json::to_value(&stored).unwrap();
+    let earlier = |k: model::DocumentKind, id: uuid::Uuid| {
+        assert_eq!((k, id), (model::DocumentKind::Presentation, stored.id.0));
+        let c: crate::showdocs::Copies = Box::new(std::iter::once(earlier_copy.clone()));
+        c
+    };
+    apply_presentation_with(&mut w, &a.inverse, None, &earlier).expect("the undo applies");
+    assert_eq!(json(&w), json(&stored));
+}
+
+/// Review 6: earlier copies are read one at a time, only as far as the first one holding the
+/// action asked about (each read is a file on the Codex box), and never again.
+#[test]
+fn earlier_copies_are_read_up_to_the_first_holding_the_action() {
+    let own = |port: u16| {
+        model::SlideAction::new(model::ActionKind::Communication {
+            protocol: model::CommProtocol::Tcp,
+            address: format!("127.0.0.1:{port}"),
+            message: "GO".into(),
+            method: model::HttpMethod::Get,
+        })
+    };
+    let (first, second) = (own(5556), own(5557));
+    let p = sample();
+    let copy = |a: &model::SlideAction| {
+        let mut c = p.clone();
+        c.sections[0].slides[0].actions = vec![a.clone()];
+        serde_json::to_value(&c).unwrap()
+    };
+    let copies = [copy(&first), copy(&second), copy(&second)];
+    let reads = std::cell::Cell::new(0);
+    let earlier = |_: model::DocumentKind, _: uuid::Uuid| {
+        let c: crate::showdocs::Copies = Box::new(copies.iter().cloned().inspect(|_| {
+            reads.set(reads.get() + 1);
+        }));
+        c
+    };
+    let stored =
+        crate::showdocs::Stored::of([], model::DocumentKind::Presentation, p.id.0, &earlier);
+    assert_eq!(
+        reads.get(),
+        0,
+        "nothing read before an action fails a check"
+    );
+    stored.check(&first.duplicate()).unwrap();
+    assert_eq!(reads.get(), 1, "stopped at the first copy holding it");
+    stored.check(&first).unwrap();
+    stored.check(&second).unwrap();
+    assert_eq!(reads.get(), 2);
+    assert!(stored.check(&own(5558)).is_err());
+    assert_eq!(reads.get(), 3, "each copy read once");
+    stored.check(&second).unwrap();
+    assert_eq!(reads.get(), 3);
+}
+
+/// Review 5: only new or changed actions are checked. A stored action that fails a later check
+/// (here a delay out of range and an address of this machine) stays through a replaced slide,
+/// a duplicate (new action IDs), a new section holding a copy; a changed one is checked; one
+/// holding new actions (addSection included) is refused.
+#[test]
+fn only_new_or_changed_actions_are_checked() {
+    let mut legacy = model::SlideAction::new(model::ActionKind::Communication {
+        protocol: model::CommProtocol::Tcp,
+        address: "127.0.0.1:5556".into(),
+        message: "GO".into(),
+        method: model::HttpMethod::Get,
+    });
+    legacy.delay = -1.0;
+    let mut p = sample();
+    p.sections[0].slides[0].actions.push(legacy.clone());
+    let first = p.sections[0].slides[0].clone();
+    let mut w = p.clone();
+    // Replaced with a text change, duplicated, copied into a new section: all kept.
+    let mut s = first.clone();
+    s.label = Some(model::SlideLabel {
+        text: "Verse".into(),
+        color: None,
+    });
+    let copy = first.duplicate();
+    let section = model::Section {
+        slides: vec![copy],
+        ..model::Section::new("Again")
+    };
+    apply_presentation(
+        &mut w,
+        &[
+            Op::ReplaceSlide { slide: s },
+            Op::DuplicateSlide { slide: first.id },
+            Op::AddSection {
+                after: None,
+                section,
+            },
+        ],
+    )
+    .expect("stored actions stay");
+    // Changed: checked.
+    let mut changed = legacy.clone();
+    changed.name = Some("Lights".into());
+    let e = apply_presentation(
+        &mut w.clone(),
+        &[Op::SetSlideAction {
+            slide: first.id,
+            action: changed,
+        }],
+    )
+    .unwrap_err();
+    assert!(e.message.contains("delay"), "{}", e.message);
+    // A section with a new action: refused (as addSlide).
+    let mut fresh = first.duplicate();
+    fresh.actions = vec![model::SlideAction::new(model::ActionKind::Communication {
+        protocol: model::CommProtocol::Udp,
+        address: "localhost:7000".into(),
+        message: "x".into(),
+        method: model::HttpMethod::Get,
+    })];
+    let section = model::Section {
+        slides: vec![fresh],
+        ..model::Section::new("New")
+    };
+    let e = apply_presentation(
+        &mut w,
+        &[Op::AddSection {
+            after: None,
+            section,
+        }],
+    )
+    .unwrap_err();
+    assert!(e.message.contains("this machine"), "{}", e.message);
+}

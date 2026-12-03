@@ -1,5 +1,5 @@
-//! Editing timers, messages, props and stage layouts (`/api/v1/timers`, `/messages`, `/props`,
-//! `/stage-layouts`).
+//! Editing timers, messages, props, stage layouts, clear groups and macros (`/api/v1/timers`,
+//! `/messages`, `/props`, `/stage-layouts`, `/clear-groups`, `/macros`).
 //!
 //! The same rules as screens ([`crate::config`]): every change is **planned** against the
 //! current data without side effects, `If-Match` revisions are content hashes, a mismatch is
@@ -25,6 +25,13 @@
 //!   `lyricsClockTimer`, `notes`, `musician`; see [`crate::stage::Template`]) to start from a built-in
 //!   template; otherwise it is blank, 1920 × 1080. Deleting a layout that a screen shows makes
 //!   the screen fall back to its default (see [`crate::stage`]).
+//! - **Clear groups** ("Clear All"): a name, what each clears in order (`targets`), an icon
+//!   name and a tint. A new one without targets clears everything; a group slide actions name
+//!   that is deleted leaves those actions doing nothing.
+//! - **Macros**: a name, a colour, an icon name, the macro collections it is in (names), its
+//!   actions in order ([`check_action`], as slide actions), whether it runs at start. A new one
+//!   has no actions; a macro that actions name and that is deleted leaves those actions doing
+//!   nothing.
 
 use crate::config::{
     ConfigError, body_object, check_name, check_revision, decode, not_found, put, revision,
@@ -34,13 +41,14 @@ use crate::data::CollectionContent;
 use crate::data::ShowData;
 use crate::store::DocWrite;
 use model::{
-    Document, DocumentKind, Message, MessageTokenKind, Presentation, PresentationId, Prop, PropId,
-    Section, SectionId, Size, Slide, StageLayout, StageLayoutId, Timer, TimerKind,
-    sort_key_between,
+    ActionKind, ClearGroup, ClearLayer, Document, DocumentKind, Macro, Message, MessageTokenKind,
+    Presentation, PresentationId, Prop, PropId, Section, SectionId, Size, Slide, StageLayout,
+    StageLayoutId, Timer, TimerKind, sort_key_between,
 };
 use protocol::{
-    ApiError, DocumentChange, EditConflict, ErrorCode, MessageEntry, PresentationEdit,
-    PresentationEditResult, PresentationOp, PropEntry, SlideRef, StageLayoutEntry, TimerEntry,
+    ApiError, ClearGroupEntry, DocumentChange, EditConflict, ErrorCode, MacroEntry, MessageEntry,
+    PresentationEdit, PresentationEditResult, PresentationOp, PropEntry, SlideRef,
+    StageLayoutEntry, TimerEntry,
 };
 use serde_json::Value;
 
@@ -55,6 +63,10 @@ pub enum DocKind {
     Prop,
     /// Stage layouts.
     StageLayout,
+    /// Clear groups.
+    ClearGroup,
+    /// Macros.
+    Macro,
 }
 
 impl DocKind {
@@ -64,6 +76,8 @@ impl DocKind {
             DocKind::Message => "message",
             DocKind::Prop => "prop",
             DocKind::StageLayout => "stage layout",
+            DocKind::ClearGroup => "clear group",
+            DocKind::Macro => "macro",
         }
     }
 
@@ -74,6 +88,8 @@ impl DocKind {
             DocKind::Message => DocumentKind::Message,
             DocKind::Prop => DocumentKind::Prop,
             DocKind::StageLayout => DocumentKind::StageLayout,
+            DocKind::ClearGroup => DocumentKind::ClearGroup,
+            DocKind::Macro => DocumentKind::Macro,
         }
     }
 }
@@ -122,6 +138,10 @@ pub enum DocResult {
     PropEdit(PresentationEditResult),
     /// A created / updated stage layout.
     StageLayout(Box<StageLayoutEntry>),
+    /// A created / updated clear group.
+    ClearGroup(Box<ClearGroupEntry>),
+    /// A created / updated macro.
+    Macro(Box<MacroEntry>),
     /// Deleted.
     Deleted,
 }
@@ -137,6 +157,10 @@ pub struct DocPlan {
     pub messages: Option<Vec<Message>>,
     /// New stage layout list.
     pub stage_layouts: Option<Vec<StageLayout>>,
+    /// New clear group list.
+    pub clear_groups: Option<Vec<ClearGroup>>,
+    /// New macro list.
+    pub macros: Option<Vec<Macro>>,
     /// Writes.
     pub writes: Vec<DocWrite>,
     /// `documentChanged` events: kind, ID, change, new revision.
@@ -184,6 +208,28 @@ pub fn stage_layout_entry(l: &StageLayout) -> StageLayoutEntry {
     StageLayoutEntry {
         revision: revision(l),
         layout: l.clone(),
+    }
+}
+
+/// A clear group with its revision.
+pub fn clear_group_entry(g: &ClearGroup) -> ClearGroupEntry {
+    ClearGroupEntry {
+        revision: revision(g),
+        group: g.clone(),
+    }
+}
+
+/// Macros in their list order (`GET /macros`, startup macros): sort key, then name ignoring
+/// case, then ID.
+pub fn macro_order(macros: &mut [&Macro]) {
+    macros.sort_by_cached_key(|m| (m.sort_key.clone(), m.name.to_lowercase(), m.id.0));
+}
+
+/// A macro with its revision.
+pub fn macro_entry(m: &Macro) -> MacroEntry {
+    MacroEntry {
+        revision: revision(m),
+        r#macro: m.clone(),
     }
 }
 
@@ -278,20 +324,412 @@ fn validate_stage_layout(l: &StageLayout) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Checks a stored timer, message, prop or stage layout (a package's, before its import) as
-/// its create or update does: it must read as its kind and pass that kind's checks.
-pub fn check_document(kind: DocumentKind, v: &Value) -> Result<(), ConfigError> {
+/// Most targets of a clear group.
+pub const MAX_CLEAR_TARGETS: usize = 32;
+
+fn validate_clear_group(g: &ClearGroup) -> Result<(), ConfigError> {
+    check_name(&g.name, "clear group")?;
+    if g.targets.len() > MAX_CLEAR_TARGETS {
+        return Err(bad_field(
+            "targets",
+            format!("a clear group clears at most {MAX_CLEAR_TARGETS} things"),
+        ));
+    }
+    if g.targets.iter().any(|t| t.layer == ClearLayer::Unknown) {
+        return Err(bad_field("targets", "unknown layer"));
+    }
+    for (i, t) in g.targets.iter().enumerate() {
+        if g.targets[..i].contains(t) {
+            return Err(bad_field("targets", "a target is listed twice"));
+        }
+    }
+    if let Some(icon) = &g.icon
+        && (icon.trim().is_empty() || icon.len() > 40)
+    {
+        return Err(bad_field("icon", "an icon name is 1–40 characters"));
+    }
+    if let Some(c) = g.tint
+        && [c.r, c.g, c.b, c.a]
+            .iter()
+            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+    {
+        return Err(bad_field(
+            "tint",
+            "colour components must be between 0 and 1",
+        ));
+    }
+    Ok(())
+}
+
+/// Most actions of a macro.
+pub const MAX_MACRO_ACTIONS: usize = 64;
+/// Most collections a macro is in.
+pub const MAX_MACRO_COLLECTIONS: usize = 32;
+
+fn check_color(c: Option<model::Color>, field: &str) -> Result<(), ConfigError> {
+    if let Some(c) = c
+        && [c.r, c.g, c.b, c.a]
+            .iter()
+            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+    {
+        return Err(bad_field(
+            field,
+            "colour components must be between 0 and 1",
+        ));
+    }
+    Ok(())
+}
+
+/// Earlier stored copies of a document, by kind and ID (JSON, as stored), newest first: the
+/// Codex's kept history versions and trash entries of that document ([`Stored`]). Lazy: a
+/// copy is read only when the iterator gets to it, and only when an action fails a check.
+pub type Earlier<'a> = &'a dyn Fn(DocumentKind, uuid::Uuid) -> Copies<'a>;
+
+/// A document's earlier stored copies, read one by one ([`Earlier`]).
+pub type Copies<'a> = Box<dyn Iterator<Item = Value> + 'a>;
+
+/// No earlier copies (every action that isn't in the document now is new).
+pub fn no_earlier<'a>(_: DocumentKind, _: uuid::Uuid) -> Copies<'a> {
+    Box::new(std::iter::empty())
+}
+
+/// The actions a stored document (JSON) holds: a presentation's slides', a macro's.
+pub fn actions_of(kind: DocumentKind, v: &Value) -> Vec<model::SlideAction> {
+    let read = |list: Option<&Value>| -> Vec<model::SlideAction> {
+        list.and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|a| serde_json::from_value(a.clone()).ok())
+            .collect()
+    };
+    match kind {
+        DocumentKind::Macro => read(v.get("actions")),
+        DocumentKind::Presentation => v
+            .get("sections")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.get("slides").and_then(Value::as_array))
+            .flatten()
+            .flat_map(|s| read(s.get("actions")))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The same action, its ID aside (a duplicated slide's actions get new IDs).
+pub fn same_action(a: &model::SlideAction, b: &model::SlideAction) -> bool {
+    a.enabled == b.enabled
+        && a.name == b.name
+        && a.delay.to_bits() == b.delay.to_bits()
+        && a.kind == b.kind
+        && a.import == b.import
+}
+
+/// What a document being written already stores, for the rule on its actions: **only an
+/// action that is new or changed is checked** ([`check_action`]). An action the document
+/// stores as it is (its ID aside: a duplicated slide's actions get new IDs) is kept, even one
+/// that fails a check added later (an address of this machine, a delay out of range from an
+/// older import): editing, duplicating, theming or moving a slide never refuses what was
+/// already there. "Stored" is the document's own current copy (`now`), or else one of its
+/// earlier stored copies (`earlier`, read once, only when an action fails a check: the Codex's
+/// kept history versions and trash entries of the same document), so a document or slide
+/// recreated as it was (a trash restore, an undo of a delete) comes back. Nothing is shared
+/// between documents: a copy in another document doesn't count. Sending checks every address
+/// again.
+pub struct Stored<'a> {
+    now: Vec<model::SlideAction>,
+    /// Earlier copies' actions not read yet, one copy at a time.
+    earlier: std::cell::RefCell<Box<dyn Iterator<Item = Vec<model::SlideAction>> + 'a>>,
+    /// Earlier copies' actions read so far.
+    read: std::cell::RefCell<Vec<model::SlideAction>>,
+}
+
+impl<'a> Stored<'a> {
+    /// The document stores `now`; `earlier` gives its earlier copies' actions, one copy at a
+    /// time (read only as far as needed: to the first copy holding the action asked about).
+    pub fn new<'b>(
+        now: impl IntoIterator<Item = &'b model::SlideAction>,
+        earlier: impl Iterator<Item = Vec<model::SlideAction>> + 'a,
+    ) -> Self {
+        Stored {
+            now: now.into_iter().cloned().collect(),
+            earlier: std::cell::RefCell::new(Box::new(earlier)),
+            read: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    /// The document `id` of `kind`, storing `now`, with its earlier copies from `earlier`.
+    pub fn of<'b>(
+        now: impl IntoIterator<Item = &'b model::SlideAction>,
+        kind: DocumentKind,
+        id: uuid::Uuid,
+        earlier: Earlier<'a>,
+    ) -> Self {
+        let mut copies: Option<Copies<'a>> = None;
+        Stored::new(
+            now,
+            std::iter::from_fn(move || {
+                let v = copies.get_or_insert_with(|| earlier(kind, id)).next()?;
+                Some(actions_of(kind, &v))
+            }),
+        )
+    }
+
+    /// Nothing stored: every action is checked.
+    pub fn nothing() -> Stored<'static> {
+        Stored::new([], std::iter::empty())
+    }
+
+    fn holds(&self, a: &model::SlideAction) -> bool {
+        if self.now.iter().any(|b| same_action(a, b))
+            || self.read.borrow().iter().any(|b| same_action(a, b))
+        {
+            return true;
+        }
+        let mut earlier = self.earlier.borrow_mut();
+        for copy in earlier.by_ref() {
+            let found = copy.iter().any(|b| same_action(a, b));
+            self.read.borrow_mut().extend(copy);
+            if found {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// [`check_action`] for an action to store, unless it is stored as it is.
+    pub fn check(&self, a: &model::SlideAction) -> Result<(), String> {
+        check_action(a).or_else(|e| if self.holds(a) { Ok(()) } else { Err(e) })
+    }
+
+    /// [`Stored::check`] for every action of a slide.
+    pub fn check_slide(&self, s: &model::Slide) -> Result<(), String> {
+        s.actions.iter().try_for_each(|a| self.check(a))
+    }
+}
+
+/// An action as an import stores it: a delay out of 0–3600 s is clamped; a UDP / TCP
+/// address that can't be read as `host:port` (one an older version saved, a leftover URL) is
+/// cleared, the action and its message kept (it is skipped until an address is filled in); so
+/// is an HTTP address that isn't an `http://` or `https://` URL
+/// ([`crate::communication::check_http_scheme`]); an action that still fails [`check_action`] (an address of this machine, an HTTP address that
+/// can't be read one way, a capture operation this version doesn't know, a message too long)
+/// is left out. `None`: left out. The note says what changed (no address shown beyond
+/// `host:port`, [`crate::communication::shown`]).
+pub fn tidy_action(a: &model::SlideAction) -> (Option<model::SlideAction>, Option<String>) {
+    let Err(_) = check_action(a) else {
+        return (Some(a.clone()), None);
+    };
+    let mut fixed = a.clone();
+    let mut notes = Vec::new();
+    if !fixed.delay.is_finite() || !(0.0..=3600.0).contains(&fixed.delay) {
+        fixed.delay = if fixed.delay.is_finite() {
+            fixed.delay.clamp(0.0, 3600.0)
+        } else {
+            0.0
+        };
+        notes.push(format!(
+            "an action's delay of {} s was set to {} s",
+            a.delay, fixed.delay
+        ));
+    }
+    if let ActionKind::Communication {
+        protocol: protocol @ (model::CommProtocol::Tcp | model::CommProtocol::Udp),
+        address,
+        ..
+    } = &mut fixed.kind
+        && !crate::communication::unfinished(*protocol, address)
+        && let Err(e) = crate::communication::check_socket_form(address)
+    {
+        address.clear();
+        notes.push(format!("an action's address was cleared ({e})"));
+    }
+    if let ActionKind::Communication {
+        protocol: model::CommProtocol::Http,
+        address,
+        ..
+    } = &mut fixed.kind
+        && !address.trim().is_empty()
+        && let Err(e) = crate::communication::check_http_scheme(address)
+    {
+        address.clear();
+        notes.push(format!("an action's address was cleared ({e})"));
+    }
+    match check_action(&fixed) {
+        Ok(()) => (Some(fixed), (!notes.is_empty()).then(|| notes.join("; "))),
+        Err(e) => (None, Some(format!("an action was left out: {e}"))),
+    }
+}
+
+/// Checks an action (a macro's, or a slide's in an edit): its delay, the sizes of what it
+/// sends, a communication action's address (never this machine, read one way only), a capture
+/// action's operation. Its targets may be missing (it is skipped then). Writes check only new
+/// or changed actions ([`Stored`]).
+pub fn check_action(a: &model::SlideAction) -> Result<(), String> {
+    if !a.delay.is_finite() || a.delay < 0.0 || a.delay > 3600.0 {
+        return Err("an action's delay is 0 to 3600 seconds".into());
+    }
+    match &a.kind {
+        ActionKind::Communication {
+            protocol,
+            address,
+            message,
+            ..
+        } => {
+            if address.len() > 2048 {
+                return Err("a communication address is at most 2048 characters".into());
+            }
+            if message.len() > crate::communication::MAX_MESSAGE {
+                return Err(format!(
+                    "a communication message is at most {} bytes",
+                    crate::communication::MAX_MESSAGE
+                ));
+            }
+            crate::communication::check_message(*protocol, message)?;
+            crate::communication::check_address(*protocol, address)?;
+        }
+        ActionKind::Capture {
+            operation: model::CaptureOperation::Unknown,
+        } => return Err("a capture action needs its operation".into()),
+        ActionKind::Capture {
+            operation:
+                model::CaptureOperation::StartStream { target: Some(t) }
+                | model::CaptureOperation::StopStream { target: Some(t) },
+        } if t.is_empty() || t.len() > 128 => {
+            return Err("a stream target ID is 1–128 characters".into());
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_macro(m: &Macro, stored: &Stored) -> Result<(), ConfigError> {
+    check_name(&m.name, "macro")?;
+    if let Some(icon) = &m.icon
+        && (icon.trim().is_empty() || icon.len() > 40)
+    {
+        return Err(bad_field("icon", "an icon name is 1–40 characters"));
+    }
+    check_color(m.color, "color")?;
+    if m.collections.len() > MAX_MACRO_COLLECTIONS {
+        return Err(bad_field(
+            "collections",
+            format!("a macro is in at most {MAX_MACRO_COLLECTIONS} collections"),
+        ));
+    }
+    for (i, c) in m.collections.iter().enumerate() {
+        if c.trim().is_empty() || c.trim() != c || c.chars().count() > 64 {
+            return Err(bad_field(
+                "collections",
+                "a collection name is 1–64 characters, without spaces around it",
+            ));
+        }
+        if m.collections[..i].iter().any(|x| x.eq_ignore_ascii_case(c)) {
+            return Err(bad_field("collections", "a collection is listed twice"));
+        }
+    }
+    if m.actions.len() > MAX_MACRO_ACTIONS {
+        return Err(bad_field(
+            "actions",
+            format!("a macro has at most {MAX_MACRO_ACTIONS} actions"),
+        ));
+    }
+    for (i, a) in m.actions.iter().enumerate() {
+        if m.actions[..i].iter().any(|x| x.id == a.id) {
+            return Err(bad_field("actions", "an action ID is listed twice"));
+        }
+        stored.check(a).map_err(|e| bad_field("actions", e))?;
+    }
+    Ok(())
+}
+
+/// A macro as saved: its name and collection names trimmed.
+fn tidy_macro(m: &mut Macro) {
+    m.name = m.name.trim().to_string();
+    for c in &mut m.collections {
+        *c = c.trim().to_string();
+    }
+}
+
+/// Checks a stored timer, message, prop, stage layout, clear group, macro or presentation
+/// from elsewhere (a package's, before its import) as its create or update does: it must read
+/// as its kind and pass that kind's checks. A macro's or presentation's actions are tidied
+/// first rather than refused ([`tidy_action`]): new or changed ones only, compared with
+/// `existing` (the collection's own copy it replaces, [`Stored`]). Returns what was changed.
+pub fn check_document(
+    kind: DocumentKind,
+    v: &mut Value,
+    existing: Option<&Value>,
+) -> Result<Vec<String>, ConfigError> {
     fn read<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, ConfigError> {
         serde_json::from_value(v.clone())
             .map_err(|e| ApiError::invalid("document", format!("it can't be read: {e}")).into())
+    }
+    let stored = Stored::new(
+        &existing.map(|e| actions_of(kind, e)).unwrap_or_default(),
+        std::iter::empty(),
+    );
+    let mut notes = Vec::new();
+    let mut tidy = |list: Option<&mut Value>| {
+        let Some(list) = list.and_then(Value::as_array_mut) else {
+            return;
+        };
+        list.retain_mut(|a| {
+            let Ok(action) = serde_json::from_value::<model::SlideAction>(a.clone()) else {
+                return true;
+            };
+            if stored.check(&action).is_ok() {
+                return true;
+            }
+            let (fixed, note) = tidy_action(&action);
+            notes.extend(note);
+            match fixed.and_then(|f| serde_json::to_value(f).ok()) {
+                Some(f) => {
+                    *a = f;
+                    true
+                }
+                None => false,
+            }
+        });
+    };
+    match kind {
+        DocumentKind::Macro => tidy(v.get_mut("actions")),
+        DocumentKind::Presentation => {
+            for s in v
+                .get_mut("sections")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                for slide in s
+                    .get_mut("slides")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    tidy(slide.get_mut("actions"));
+                }
+            }
+        }
+        _ => {}
     }
     match kind {
         DocumentKind::Timer => validate_timer(&read(v)?),
         DocumentKind::Message => validate_message(&read(v)?),
         DocumentKind::Prop => validate_prop(&read(v)?),
         DocumentKind::StageLayout => validate_stage_layout(&read(v)?),
+        DocumentKind::ClearGroup => validate_clear_group(&read(v)?),
+        DocumentKind::Macro => validate_macro(&read(v)?, &stored),
+        DocumentKind::Presentation => {
+            let p: Presentation = read(v)?;
+            p.slides()
+                .try_for_each(|s| stored.check_slide(s))
+                .map_err(|e| bad_field("actions", e))
+        }
         other => Err(ApiError::invalid("kind", format!("{other:?} is not a show document")).into()),
-    }
+    }?;
+    Ok(notes)
 }
 
 /// The ID of a create body (given or new); `409` when it exists.
@@ -412,21 +850,26 @@ fn prop_op_allowed(op: &PresentationOp) -> bool {
 }
 
 /// Plans a change of the collection `data` (no side effects). A new blank prop gets
-/// `default_canvas_size` (the show settings').
+/// `default_canvas_size` (the show settings'). `earlier` reads a macro's earlier stored copies
+/// (its trash entries) for the rule on its actions ([`Stored`]).
 pub fn plan(
     data: &CollectionContent,
     default_canvas_size: model::Size,
     op: DocOp,
+    earlier: Earlier,
 ) -> Result<DocPlan, ConfigError> {
     let mut timers = (*data.timers).clone();
     let mut props = (*data.props).clone();
     let mut messages = (*data.messages).clone();
     let mut layouts = (*data.stage_layouts).clone();
+    let mut groups = (*data.clear_groups).clone();
+    let mut macros = (*data.macros).clone();
+    let mut mc_changed = false;
     let mut writes = Vec::new();
     let mut changes = Vec::new();
     let mut ops = None;
     let (mut t_changed, mut p_changed, mut m_changed) = (false, false, false);
-    let mut l_changed = false;
+    let (mut l_changed, mut g_changed) = (false, false);
     let result = match op {
         DocOp::Create(kind, body) => {
             let mut m = body_object(body)?;
@@ -634,6 +1077,66 @@ pub fn plan(
                     l_changed = true;
                     DocResult::StageLayout(Box::new(stage_layout_entry(&l)))
                 }
+                DocKind::ClearGroup => {
+                    let id = new_id(&m, |id| groups.iter().any(|x| x.id.0 == id), "clear group")?;
+                    if !m.contains_key("name") {
+                        m.insert(
+                            "name".into(),
+                            next_name(&groups, |x| &x.name, "Clear group").into(),
+                        );
+                    }
+                    if !m.contains_key("sortKey") {
+                        m.insert(
+                            "sortKey".into(),
+                            last_key(groups.iter().map(|x| x.sort_key.as_str())).into(),
+                        );
+                    }
+                    if !m.contains_key("targets") {
+                        m.insert("targets".into(), serde_json::json!([{"layer": "all"}]));
+                    }
+                    let mut g: ClearGroup = decode(m, id, "clear group")?;
+                    g.name = g.name.trim().to_string();
+                    validate_clear_group(&g)?;
+                    writes.push(put(&g)?);
+                    changes.push((
+                        DocumentKind::ClearGroup,
+                        id,
+                        DocumentChange::Added,
+                        Some(revision(&g)),
+                    ));
+                    groups.push(g.clone());
+                    g_changed = true;
+                    DocResult::ClearGroup(Box::new(clear_group_entry(&g)))
+                }
+                DocKind::Macro => {
+                    let id = new_id(&m, |id| macros.iter().any(|x| x.id.0 == id), "macro")?;
+                    if !m.contains_key("name") {
+                        m.insert(
+                            "name".into(),
+                            next_name(&macros, |x| &x.name, "Macro").into(),
+                        );
+                    }
+                    if !m.contains_key("sortKey") {
+                        m.insert(
+                            "sortKey".into(),
+                            last_key(macros.iter().map(|x| x.sort_key.as_str())).into(),
+                        );
+                    }
+                    let mut x: Macro = decode(m, id, "macro")?;
+                    tidy_macro(&mut x);
+                    // A macro recreated with its ID (an undo of its delete) keeps its actions.
+                    validate_macro(&x, &Stored::of([], DocumentKind::Macro, id, earlier))?;
+                    writes.push(put(&x)?);
+                    changes.push((
+                        DocumentKind::Macro,
+                        id,
+                        DocumentChange::Added,
+                        Some(revision(&x)),
+                    ));
+                    macros.push(x.clone());
+                    mc_changed = true;
+                    DocResult::Macro(Box::new(macro_entry(&x)))
+                }
             }
         }
         DocOp::Update {
@@ -728,6 +1231,55 @@ pub fn plan(
                     }
                     DocResult::StageLayout(Box::new(stage_layout_entry(&l)))
                 }
+                DocKind::ClearGroup => {
+                    let i = groups.iter().position(|t| t.id.0 == id);
+                    check_revision(i.map(|i| &groups[i]), entry_value, &if_match, &what)?;
+                    let i = i.ok_or_else(|| not_found("clear group", id))?;
+                    let mut g: ClearGroup = decode(body_object(body)?, id, "clear group")?;
+                    g.name = g.name.trim().to_string();
+                    if g.sort_key.is_empty() {
+                        g.sort_key = groups[i].sort_key.clone();
+                    }
+                    validate_clear_group(&g)?;
+                    if g != groups[i] {
+                        writes.push(put(&g)?);
+                        changes.push((
+                            DocumentKind::ClearGroup,
+                            id,
+                            DocumentChange::Changed,
+                            Some(revision(&g)),
+                        ));
+                        groups[i] = g.clone();
+                        g_changed = true;
+                    }
+                    DocResult::ClearGroup(Box::new(clear_group_entry(&g)))
+                }
+                DocKind::Macro => {
+                    let i = macros.iter().position(|t| t.id.0 == id);
+                    check_revision(i.map(|i| &macros[i]), entry_value, &if_match, &what)?;
+                    let i = i.ok_or_else(|| not_found("macro", id))?;
+                    let mut x: Macro = decode(body_object(body)?, id, "macro")?;
+                    tidy_macro(&mut x);
+                    if x.sort_key.is_empty() {
+                        x.sort_key = macros[i].sort_key.clone();
+                    }
+                    validate_macro(
+                        &x,
+                        &Stored::of(&macros[i].actions, DocumentKind::Macro, id, earlier),
+                    )?;
+                    if x != macros[i] {
+                        writes.push(put(&x)?);
+                        changes.push((
+                            DocumentKind::Macro,
+                            id,
+                            DocumentChange::Changed,
+                            Some(revision(&x)),
+                        ));
+                        macros[i] = x.clone();
+                        mc_changed = true;
+                    }
+                    DocResult::Macro(Box::new(macro_entry(&x)))
+                }
             }
         }
         DocOp::Delete { kind, id, if_match } => {
@@ -764,6 +1316,22 @@ pub fn plan(
                     writes.push(DocWrite::delete::<StageLayout>(id));
                     layouts.retain(|t| t.id.0 != id);
                     l_changed = true;
+                }
+                DocKind::ClearGroup => {
+                    let cur = groups.iter().find(|t| t.id.0 == id);
+                    check_revision(cur, entry_value, &if_match, &what)?;
+                    cur.ok_or_else(|| not_found("clear group", id))?;
+                    writes.push(DocWrite::delete::<ClearGroup>(id));
+                    groups.retain(|t| t.id.0 != id);
+                    g_changed = true;
+                }
+                DocKind::Macro => {
+                    let cur = macros.iter().find(|t| t.id.0 == id);
+                    check_revision(cur, entry_value, &if_match, &what)?;
+                    cur.ok_or_else(|| not_found("macro", id))?;
+                    writes.push(DocWrite::delete::<Macro>(id));
+                    macros.retain(|t| t.id.0 != id);
+                    mc_changed = true;
                 }
             }
             changes.push((kind.kind(), id, DocumentChange::Removed, None));
@@ -845,6 +1413,8 @@ pub fn plan(
         props: p_changed.then_some(props),
         messages: m_changed.then_some(messages),
         stage_layouts: l_changed.then_some(layouts),
+        clear_groups: g_changed.then_some(groups),
+        macros: mc_changed.then_some(macros),
         writes,
         changes,
         ops,
@@ -864,7 +1434,7 @@ mod tests {
 
     /// [`super::plan`] against a show's active collection and settings.
     fn plan(d: &ShowData, op: DocOp) -> Result<DocPlan, ConfigError> {
-        super::plan(&d.content, d.settings.default_canvas_size, op)
+        super::plan(&d.content, d.settings.default_canvas_size, op, &no_earlier)
     }
 
     fn data() -> ShowData {

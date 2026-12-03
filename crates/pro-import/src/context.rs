@@ -27,8 +27,9 @@ use std::path::{Path, PathBuf};
 
 use model::{
     ArrangementId, AssetScope, AudioInputId, ClearGroupId, GlobalGroupId, ImportInfo, LibraryId,
-    LookId, MacroId, MaskId, MediaAssetId, MediaRootId, MessageId, PresentationId, PropId,
-    ScreenId, StageLayoutId, TemplateSlideId, ThemeId, TimerId, VideoInputId,
+    LookId, MacroId, MaskId, MediaAssetId, MediaBinId, MediaBinItemId, MediaRootId, MessageId,
+    PresentationId, PropId, ScreenId, StageLayoutId, TemplateSlideId, ThemeId, TimerId,
+    VideoInputId,
 };
 use prost_reflect::{DescriptorPool, DynamicMessage};
 use serde_json::Value;
@@ -174,6 +175,12 @@ pub struct Lookups {
     pub media_assets: BTreeMap<MediaAssetId, usize>,
     /// Asset → number of references (use sites) seen, for the missing-media report.
     pub asset_references: BTreeMap<MediaAssetId, usize>,
+    /// Source media bin UUID → the first bin imported with it (a copied bin gets an ID of its
+    /// own). Filled by `media::import_media_bins`.
+    pub media_bins: BTreeMap<Uuid, MediaBinId>,
+    /// (Source bin UUID, source item UUID) → the item's bin and ID (a watched bin's items get
+    /// IDs of their own). Filled by `media::import_media_bins`.
+    pub media_bin_items: BTreeMap<(Uuid, Uuid), (MediaBinId, MediaBinItemId)>,
 
     // ---- slides area (fonts.rs) ------------------------------------------------------------------
     /// Font → number of uses (box default styles and RTF runs).

@@ -29,4 +29,26 @@ describe("ScriptureClient", () => {
       "http://booth:5555/api/v1/scripture/preview?translation=TST&reference=John+3%3A16&slide=0&w=320&token=tok",
     );
   });
+
+  it("reads YouVersion's status and sends the church's key write-only", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const fetchFake = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ key: "church", builtIn: false, bibles: [], cachedVerses: 0, persistentCache: false }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const c = new ScriptureClient(new RestClient({ baseUrl: "http://booth:5555", token: () => "tok", fetch: fetchFake }));
+    await c.youversion();
+    await c.youversion(true);
+    const st = await c.setYouVersionKey("made-up-key");
+    await c.setYouVersionKey(null);
+    expect(calls.map((x) => `${x.init.method ?? "GET"} ${x.url}`)).toEqual([
+      "GET http://booth:5555/api/v1/scripture/providers/youversion",
+      "GET http://booth:5555/api/v1/scripture/providers/youversion?refresh=true",
+      "PUT http://booth:5555/api/v1/scripture/providers/youversion",
+      "PUT http://booth:5555/api/v1/scripture/providers/youversion",
+    ]);
+    expect(JSON.parse(calls[2]!.init.body as string)).toEqual({ key: "made-up-key" });
+    expect(JSON.parse(calls[3]!.init.body as string)).toEqual({});
+    expect(st.key).toBe("church");
+  });
 });

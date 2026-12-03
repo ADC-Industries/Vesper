@@ -29,7 +29,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/audio-device", get(audio_device).put(put_audio_device))
 }
 
-fn config_response(r: ConfigResult, created: bool) -> Response {
+pub(super) fn config_response(r: ConfigResult, created: bool) -> Response {
     let status = if created {
         StatusCode::CREATED
     } else {
@@ -44,6 +44,7 @@ fn config_response(r: ConfigResult, created: bool) -> Response {
         ConfigResult::LookDeleted => StatusCode::NO_CONTENT.into_response(),
         ConfigResult::Mask(e) => with_etag(status, &e.revision.clone(), *e),
         ConfigResult::MaskDeleted(d) => axum::Json(d).into_response(),
+        ConfigResult::LooksImported(r) => axum::Json(r).into_response(),
     }
 }
 

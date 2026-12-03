@@ -261,10 +261,10 @@ pub enum Command {
         #[ts(optional)]
         message: Option<MessageId>,
     },
-    /// Choose the stage layout a stage screen shows (`layout: null` = back to the default:
-    /// the first stage layout, else the built-in "Current / Next"). The choice is stored in
-    /// the screen document (`kind.layout`), so it survives a restart and travels with the
-    /// data folder; it replaces a choice made by a slide action for that screen.
+    /// Switch the stage layout a stage screen shows, until the next look change (`setLook`,
+    /// a look action): then the live look's theme for the screen decides again. Not stored
+    /// (after a restart the live look decides). `layout: null` drops this screen's switch. It
+    /// replaces a switch made by a slide action for that screen.
     SetStageLayout {
         /// The stage screen.
         screen: ScreenId,

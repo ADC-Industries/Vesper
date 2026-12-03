@@ -1,8 +1,10 @@
 <script lang="ts">
   // Import ▸ ProPresenter Library… (desktop; state/ppImport, server/ppImport): ProPresenter's
   // data folder; the Codex (a card each, this Vesper first) and its collection; the items by
-  // section with their ticks, counts and a search; the package's progress with Cancel; each
-  // conflict asked (CollisionPanel); then the report with Save report….
+  // section with their ticks, counts and a search; with looks or masks ticked, the Vesper they
+  // go to (a card each) and its screens matched to the library's, then their conflicts; the
+  // package's progress with Cancel; each conflict asked (CollisionPanel); then the report with
+  // Save report….
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
   import FolderOpen from "lucide-svelte/icons/folder-open";
@@ -14,7 +16,23 @@
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import { Button, Dialog } from "../ui";
   import { classCounts, classCountsText } from "../server/packages";
-  import { countText, filterItems, importable, libraryItems, pickedCount, progressFraction, progressText, PROGRAM, setItem, setSection, tickState } from "../server/ppImport";
+  import {
+    audienceScreens,
+    countText,
+    doubleMatches,
+    filterItems,
+    importable,
+    libraryItems,
+    pickedCount,
+    progressFraction,
+    progressText,
+    PROGRAM,
+    screensFor,
+    setItem,
+    setSection,
+    stageScreens,
+    tickState,
+  } from "../server/ppImport";
   import { hostOf } from "../server/sendTo";
   import { NEW_COLLECTION, ppImport as s } from "../state/ppImport.svelte";
   import type { PpPickItem, PpPickSection } from "../tauri";
@@ -22,6 +40,8 @@
 
   let open = $state<Record<string, boolean>>({ libraries: true });
   let counts = $derived(s.preview ? classCounts(s.preview.items) : null);
+  let lookCounts = $derived(s.lookPreview ? classCounts(s.lookPreview.items) : null);
+  let doubled = $derived(new Set(doubleMatches(s.matched)));
   let sections = $derived(s.scanned?.sections ?? []);
   let picked = $derived(s.scanned ? pickedCount(s.picks, s.scanned.sections) : 0);
   let title = $derived(s.scanned && s.step !== "source" && s.step !== "reading" ? `Import “${s.scanned.name}” from ProPresenter` : "Import a ProPresenter library");
@@ -117,7 +137,7 @@
                 <label class="head">
                   <input type="checkbox" disabled={!!sec.unavailable} checked={all(sec) === "all"} use:check={all(sec)} onchange={(e) => toggleSection(sec, e.currentTarget.checked)} />
                   <span class="label">{sec.label}</span>
-                  {#if sec.config}<span class="tag">Configuration</span>{/if}
+                  {#if sec.server}<span class="tag to">To a Vesper</span>{:else if sec.config}<span class="tag">Configuration</span>{/if}
                 </label>
                 <span class="count">{sec.unavailable ? `${sec.items.length}` : countText(s.picks, sec)}</span>
               </header>
@@ -143,9 +163,62 @@
       </div>
       {#if !importable(sections).length}<p class="note">Nothing in this library can be imported.</p>{/if}
     </div>
+  {:else if s.step === "server"}
+    <div class="col">
+      <p class="summary">Which Vesper gets the looks and masks?</p>
+      <p class="hint"><Info size={14} /> <span>Looks belong to each Vesper: their columns are its own screens. The themes and stage themes they use go into {s.target?.name} ▸ {s.collectionName} with the rest.</span></p>
+      <div class="cards" data-testid="pp-servers">
+        {#each s.targets as t (t.id)}
+          <button type="button" class="card" disabled={!t.online || s.busy} onclick={() => void s.pickServer(t)}>
+            <Server size={20} strokeWidth={1.6} />
+            <span class="name">{t.name}</span>
+            <span class="meta">{t.here ? "Connected" : hostOf(t.baseUrl)}{t.site ? ` · ${t.site}` : ""}</span>
+            <span class="state" class:on={t.online}><span class="dot"></span>{t.online ? "Online" : "Offline"}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  {:else if s.step === "screens"}
+    <div class="col">
+      <p class="summary">Match ProPresenter's screens to <strong>{s.lookServer?.name}</strong>'s</p>
+      <p class="hint"><Info size={14} /> <span>Each look's column for a ProPresenter screen goes to the screen you choose; a stage screen's stage layout becomes each look's stage theme on the stage screen you choose. Only screens with the same name are chosen for you; a screen left “Not used” keeps no column.</span></p>
+      <div class="match" role="table" aria-label="Screens" data-testid="pp-screens">
+        <div class="mrow head" role="row"><span role="columnheader">ProPresenter screen</span><span role="columnheader">{s.lookServer?.name ?? "Vesper"} screen</span></div>
+        {#each s.lookScreens as sc, i (sc.id)}
+          {@const to = s.matched[sc.id] ?? null}
+          {@const options = screensFor(sc, s.serverScreens)}
+          {#if sc.stage && !s.lookScreens[i - 1]?.stage}
+            <div class="mrow group" role="row"><span role="cell">Stage screens</span><span role="cell">Their stage theme on</span></div>
+          {/if}
+          <div class="mrow" role="row">
+            <span class="pp" role="cell">{sc.name || "Untitled screen"}</span>
+            <span role="cell">
+              <select aria-label={`Screen for ${sc.name}`} value={to ?? ""} onchange={(e) => s.match(sc.id, e.currentTarget.value || null)}>
+                <option value="">Not used</option>
+                {#each options as t (t.id)}<option value={t.id}>{t.name || "Untitled screen"}</option>{/each}
+              </select>
+              {#if to && doubled.has(to)}<span class="warn"><TriangleAlert size={12} /> chosen twice: the first one's column is kept</span>{/if}
+            </span>
+          </div>
+        {/each}
+      </div>
+      {#if s.lookScreens.some((x) => !x.stage) && !audienceScreens(s.serverScreens).length}<p class="note"><TriangleAlert size={12} /> {s.lookServer?.name} has no audience screens: the looks come without columns.</p>{/if}
+      {#if s.lookScreens.some((x) => x.stage) && !stageScreens(s.serverScreens).length}<p class="note"><TriangleAlert size={12} /> {s.lookServer?.name} has no stage screens: the looks come without stage themes.</p>{/if}
+    </div>
+  {:else if s.step === "lookCollisions" && s.lookPreview && s.lookCollisions}
+    <div class="col" data-testid="pp-look-collisions">
+      <p class="summary">Looks and masks onto <strong>{s.lookServer?.name}</strong>: {lookCounts ? classCountsText(lookCounts) : ""}.</p>
+      <CollisionPanel state={s.lookCollisions} mode="import" suffix={`(${PROGRAM})`} onchange={(c) => (s.lookCollisions = c)} />
+    </div>
+  {:else if s.step === "lookApplying"}
+    <div class="col" data-testid="pp-progress">
+      <p class="summary">Writing the looks and masks on {s.lookServer?.name}…</p>
+    </div>
   {:else if s.step === "sending" || s.step === "applying"}
     <div class="col" data-testid="pp-progress">
-      {#if s.step === "applying"}
+      {#if s.step === "applying" && s.settingLater}
+        <p class="summary">Setting the looks' Theme rows and stage themes on {s.lookServer?.name}…</p>
+      {:else if s.step === "applying"}
         <p class="summary">Importing into {s.target?.name} ▸ {s.collectionName}…</p>
       {:else}
         <p class="summary">{progressText(s.progress, s.target?.name ?? "the Codex")}</p>
@@ -163,10 +236,18 @@
     </div>
   {:else if s.step === "report" && s.report}
     <div class="col report" data-testid="pp-report">
-      <p class="summary">Imported into <strong>{s.target?.name} ▸ {s.collectionName}</strong>.</p>
-      <dl class="counts">
-        {#each s.report.counts as c (c.label)}<dt>{c.label}</dt><dd>{c.n}</dd>{/each}
-      </dl>
+      {#if s.report.counts.length}
+        <p class="summary">Imported into <strong>{s.target?.name} ▸ {s.collectionName}</strong>.</p>
+        <dl class="counts">
+          {#each s.report.counts as c (c.label)}<dt>{c.label}</dt><dd>{c.n}</dd>{/each}
+        </dl>
+      {/if}
+      {#if s.report.looks}
+        <p class="summary">Looks and masks onto <strong>{s.lookServer?.name}</strong>.</p>
+        <dl class="counts">
+          {#each s.report.looks as c (c.label)}<dt>{c.label}</dt><dd>{c.n}</dd>{/each}
+        </dl>
+      {/if}
       {#snippet group(title: string, lines: string[])}
         {#if lines.length}
           <details>
@@ -176,11 +257,13 @@
           </details>
         {/if}
       {/snippet}
+      {@render group("Changed in the looks on the way in", s.report.lookNotes)}
       {@render group("Media files not found", s.report.missing.map((m) => `${m.name}: ${m.reason}`))}
       {@render group("Fonts substituted", s.report.fonts.map((f) => `${f.family} → ${f.substitute}`))}
       {@render group("Files that couldn't be read", s.report.unreadable.map((f) => `${f.file}: ${f.error}`))}
       {@render group("Features with no Vesper equivalent", s.report.noEquivalent.map((f) => `${f.feature} (${f.n})`))}
       {@render group("Documents not imported", s.report.skipped.map((x) => `${x.name}: ${x.reason}`))}
+      {@render group("Actions changed on the way in", s.report.tidied.map((x) => `${x.name}: ${x.reason}`))}
       {#if s.saved}<p class="note">Saved to {s.saved}.</p>{/if}
     </div>
   {/if}
@@ -199,7 +282,15 @@
       <Button variant="primary" disabled={s.busy} onclick={() => void s.toItems()}>Next</Button>
     {:else if s.step === "items"}
       <Button onclick={() => s.backToCollection()}>Back</Button>
-      <Button variant="primary" disabled={s.busy || picked === 0} onclick={() => void s.send()}>Import</Button>
+      <Button variant="primary" disabled={s.busy || picked === 0} onclick={() => void s.next()}>{s.hasServerPicks ? "Next" : "Import"}</Button>
+    {:else if s.step === "server"}
+      <Button onclick={() => s.backToItems()}>Back</Button>
+    {:else if s.step === "screens"}
+      <Button onclick={() => s.backToServer()}>Back</Button>
+      <Button variant="primary" disabled={s.busy} onclick={() => void s.previewLooks()}>Next</Button>
+    {:else if s.step === "lookCollisions"}
+      <Button onclick={() => s.close()}>Cancel</Button>
+      <Button variant="primary" disabled={s.busy || !s.looksReady} title={s.looksReady ? undefined : "Answer each conflict first"} onclick={() => void s.applyLooks()}>Import</Button>
     {:else if s.step === "sending"}
       <Button onclick={() => s.cancelSend()}>Cancel</Button>
     {:else if s.step === "collisions"}
@@ -405,6 +496,61 @@
   .count {
     font-size: 12px;
     color: var(--text-meta);
+  }
+  .tag.to {
+    color: var(--accent-text, var(--accent));
+    border-color: var(--accent-ring);
+  }
+  .match {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    max-height: min(46vh, 380px);
+    overflow: auto;
+  }
+  .mrow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    gap: 12px;
+    align-items: center;
+    padding: 6px 10px;
+    border-top: 1px solid var(--line);
+    font-size: 13px;
+  }
+  .mrow:first-child {
+    border-top: 0;
+  }
+  .mrow.head {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-meta);
+  }
+  .mrow.group {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-meta);
+    background: var(--surface-panel);
+  }
+  .mrow .pp {
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mrow select {
+    width: 100%;
+    max-width: 280px;
+  }
+  .warn {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    margin-left: 8px;
+    font-size: 11px;
+    color: var(--warn-text, var(--text-meta));
   }
   .why {
     margin: 4px 0 0 22px;

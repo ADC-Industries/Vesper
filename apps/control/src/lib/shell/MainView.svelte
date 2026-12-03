@@ -43,7 +43,6 @@
   // The Bible page loads on first use (its own chunk).
   const biblePage = () => import("../pages/bible/BiblePage.svelte");
   import LibraryPage from "../pages/library/LibraryPage.svelte";
-  import StagePage from "../pages/stage/StagePage.svelte";
   import TimersPage from "../pages/timers/TimersPage.svelte";
   import ScreensPage from "../pages/screens/ScreensPage.svelte";
   // The Site page (administration) loads on first use, like the Bible page.
@@ -127,8 +126,6 @@
       {#await biblePage() then m}<m.default />{:catch e}<ChunkError error={e} what="The Bible page" />{/await}
     {:else if shell.page === "library"}
       <LibraryPage {conn} />
-    {:else if shell.page === "stage"}
-      <StagePage {conn} />
     {:else if shell.page === "timers"}
       <TimersPage {conn} />
     {:else if shell.page === "screens"}

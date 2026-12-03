@@ -221,7 +221,7 @@ impl Engine {
                         "rendering on a software adapter: fine for tests, too slow for playout"
                     );
                 }
-                *lock(&sh.adapter) = Some(adapter.to_string());
+                *lock(&sh.adapter) = Some(adapter);
                 *lock(&sh.fonts) = (
                     renderer.font_families(),
                     renderer.fallback_family().to_string(),
@@ -2304,7 +2304,7 @@ fn mask_picture(
                 .and_then(|id| data.looks.iter().find(|l| l.id == id))?;
             look.for_screen(screen.id).mask?
         }
-        model::ScreenKind::Stage { .. } | model::ScreenKind::Signage { .. } => screen.mask?,
+        model::ScreenKind::Stage | model::ScreenKind::Signage { .. } => screen.mask?,
         model::ScreenKind::Unknown => return None,
     };
     let mask = data.masks.iter().find(|m| m.id == id)?;

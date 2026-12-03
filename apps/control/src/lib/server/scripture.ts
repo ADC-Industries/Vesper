@@ -1,6 +1,7 @@
 // Typed REST client for scripture (crates/protocol/README.md, "Scripture"): translations and
 // their books, reference parsing, passages, word search, the slide split of a passage, a
-// generated slide's picture and creating the presentation. Plain TypeScript over a RestClient;
+// generated slide's picture and creating the presentation; YouVersion Platform's status and the
+// church's own app key (write-only: sent, never read back). Plain TypeScript over a RestClient;
 // errors stay `ApiRequestError`s.
 
 import type {
@@ -14,6 +15,8 @@ import type {
   ScriptureSlideRequest,
   ScriptureSlides,
   ScriptureTranslation,
+  YouVersionKey,
+  YouVersionStatus,
 } from "$protocol";
 import type { RestClient } from "./rest";
 
@@ -37,4 +40,10 @@ export class ScriptureClient {
    * edited (the edits are replaced; without it such a passage answers 409). */
   resplit = (presentation: string, force = false) =>
     this.rest.request<ScriptureResplitResult>("POST", `/scripture/presentations/${enc(presentation)}/resplit`, { force });
+  /** YouVersion Platform on this server (`refresh`: list the key's Bibles again now). */
+  youversion = (refresh = false) =>
+    this.rest.get<YouVersionStatus>("/scripture/providers/youversion", refresh ? { refresh: "true" } : undefined);
+  /** Saves the church's own YouVersion app key (admins), or removes it (`null`). */
+  setYouVersionKey = (key: string | null) =>
+    this.rest.request<YouVersionStatus>("PUT", "/scripture/providers/youversion", (key ? { key } : {}) satisfies YouVersionKey);
 }

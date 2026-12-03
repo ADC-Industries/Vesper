@@ -272,6 +272,12 @@ impl Client {
         )
     }
 
+    /// `DELETE /updates/launchers/{machineId}`: the machine leaves the site (its PC row and
+    /// every key of it go; its Launcher key).
+    pub fn leave_site(&self, machine: &str) -> Result<(), ClientError> {
+        self.act::<()>("DELETE", &format!("/updates/launchers/{machine}"), None)
+    }
+
     /// `POST /updates/launchers/{machineId}/oriel-key`: the PC's Oriel key, made or re-issued
     /// (the one before is revoked; its Launcher key).
     pub fn oriel_key(&self, machine: &str) -> Result<protocol::PairedKey, ClientError> {

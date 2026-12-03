@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { StageScreenState } from "$protocol";
-import { DATA_LINKS, DEFAULT_PRESETS, addPreset, dataLinkLabel, parsePresets, removePreset, stageScreenMenu, timerLink } from "./stage";
+import { DATA_LINKS, DEFAULT_PRESETS, addPreset, dataLinkLabel, parsePresets, removePreset, timerLink } from "./stage";
 import { newDataLinkElement } from "../../edit/elements";
 
 describe("stage message presets", () => {
@@ -57,32 +56,5 @@ describe("data links", () => {
     expect(dataLinkLabel({ type: "ccliText" })).toBe("CCLI Copyright");
     expect(dataLinkLabel({ type: "timer", show: "elapsed" })).toBe("Timer (elapsed)");
     expect(dataLinkLabel({ type: "slideCount", count: "total" })).toBe("Slide Count");
-  });
-});
-
-describe("Stage Screen menu", () => {
-  const s = (id: string, layout: string | null): StageScreenState => ({ screen: id, name: `Screen ${id}`, layout, layoutName: layout ?? "Current / Next" });
-  const layouts = [
-    { id: "a", name: "Current / Next" },
-    { id: "b", name: "Notes" },
-  ];
-
-  it("lists layouts directly for one stage screen", () => {
-    const chosen: [string, string | null][] = [];
-    const items = stageScreenMenu([s("1", "b")], layouts, (sc, l) => chosen.push([sc, l]));
-    expect(items.map((i) => i.type === "item" && i.label)).toEqual(["Current / Next", "Notes"]);
-    expect(items.map((i) => i.type === "item" && i.checked)).toEqual([false, true]);
-    const first = items[0]!;
-    if (first.type === "item") first.run?.();
-    expect(chosen).toEqual([["1", "a"]]);
-  });
-
-  it("nests per screen when there are several, and shows the built-in layout when none exist", () => {
-    const items = stageScreenMenu([s("1", "a"), s("2", null)], layouts, () => {});
-    expect(items).toHaveLength(2);
-    const second = items[1]!;
-    expect(second.type === "item" && second.submenu?.length).toBe(2);
-    const none = stageScreenMenu([s("1", null)], [], () => {});
-    expect(none.map((i) => i.type === "item" && [i.label, i.checked])).toEqual([["Current / Next", true]]);
   });
 });

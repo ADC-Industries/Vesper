@@ -87,7 +87,7 @@ describe("keyboard shortcuts", () => {
     const k = (code: string, desktop: boolean, mods: Partial<KeyboardEvent> = {}) =>
       keyAction(ev("x", body, { ctrlKey: true, code, ...mods } as Partial<KeyboardEvent>), { dialogOpen: false, desktop });
     expect(k("KeyT", false)).toBeNull();
-    expect(k("KeyT", true)).toEqual({ kind: "app", id: "pageStage" });
+    expect(k("KeyT", true)).toBeNull();
     expect(k("Equal", false)).toBeNull();
     expect(k("Equal", true)).toEqual({ kind: "app", id: "thumbLarger" });
     expect(k("Minus", true)).toEqual({ kind: "app", id: "thumbSmaller" });

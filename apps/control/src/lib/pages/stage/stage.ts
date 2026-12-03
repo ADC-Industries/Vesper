@@ -1,9 +1,8 @@
-// Stage display helpers for the Stage tab, the Screens menu and the Edit view's "Data link"
-// insert: stage message presets (stored per browser), the data links an operator can insert,
-// and the Screens ▸ Stage Screen submenu.
+// Stage display helpers for the Stage tab, the Looks view's stage themes and the Edit view's
+// "Data link" insert: stage message presets (stored per browser), the data links an operator
+// can insert, and the built-in layout's name.
 
-import type { DataLink, StageLayoutEntry, StageScreenState } from "$protocol";
-import type { MenuItem } from "../../shell/menu";
+import type { DataLink } from "$protocol";
 
 // ---- stage message presets ------------------------------------------------------------------------
 
@@ -135,30 +134,7 @@ export function dataLinkLabel(link: DataLink): string {
   }
 }
 
-// ---- Screens ▸ Stage Screen ---------------------------------------------------------------------
+// ---- the built-in layout ------------------------------------------------------------------------
 
 /** The built-in layout a stage screen shows when there are no layouts (`layout: null`). */
 export const BUILT_IN_LAYOUT = "Current / Next";
-
-/**
- * The Stage Screen submenu: the layouts per stage screen (one screen: the layouts directly;
- * several: a submenu per screen). `choose(screen, layout)` sets a screen's layout.
- */
-export function stageScreenMenu(
-  screens: readonly StageScreenState[],
-  layouts: readonly Pick<StageLayoutEntry, "id" | "name">[],
-  choose: (screen: string, layout: string | null) => void,
-): MenuItem[] {
-  const layoutItems = (s: StageScreenState): MenuItem[] =>
-    layouts.length
-      ? layouts.map((l) => ({
-          type: "item" as const,
-          id: `stage-${s.screen}-${l.id}`,
-          label: l.name || "Layout",
-          checked: s.layout === l.id,
-          run: () => choose(s.screen, l.id),
-        }))
-      : [{ type: "item" as const, id: `stage-${s.screen}-builtin`, label: BUILT_IN_LAYOUT, checked: true, run: () => choose(s.screen, null) }];
-  if (screens.length === 1) return layoutItems(screens[0]!);
-  return screens.map((s) => ({ type: "item" as const, id: `stage-screen-${s.screen}`, label: s.name || "Stage", detail: s.layoutName, submenu: layoutItems(s) }));
-}

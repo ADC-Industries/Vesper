@@ -17,7 +17,16 @@
 //!   `ACTION_TYPE_MEDIA` → `media::media_action` (media area decides Media vs VideoInput);
 //!   PROP / TIMER / MESSAGE / CLEAR / CLEAR_GROUP / MACRO / AUDIENCE_LOOK / STAGE_LAYOUT /
 //!   PRESENTATION_DOCUMENT → the matching [`ActionKind`] with `common::collection_link` links;
-//!   everything else → `ActionKind::Unsupported { sourceType: "ACTION_TYPE_…", payload }` with the
+//!   SLIDE_DESTINATION → `SlideDestination` (no change: unsupported); MEDIA_BIN_PLAYLIST →
+//!   `MediaPlaylist` and AUDIO_BIN_PLAYLIST → `AudioPlaylist` (the source's bin / playlist and
+//!   item UUIDs; the IDs they were imported with, which a watched bin's items, a copied bin
+//!   and the playlist area derive, are resolved by [`resolve_action_items`] once the bins and
+//!   playlists are in); CAPTURE → `Capture` (stop
+//!   → stop everything; start → start recording, the preset kept in `import.unmapped` and
+//!   warned: Vesper has no capture presets); a plain COMMUNICATION command → `Communication`
+//!   (TCP, the format with its commands' values filled in, no address: the device's address
+//!   isn't in the library, so it is warned and the device kept in `import.unmapped`; MIDI and
+//!   the other device commands stay unsupported); everything else → `ActionKind::Unsupported { sourceType: "ACTION_TYPE_…", payload }` with the
 //!   payload from `ctx.to_json(action)` and `ctx.count_unsupported_action`. A modelled kind whose
 //!   link has no UUID is unsupported too (nothing to point at). Payload details the model has no
 //!   field for (prop auto-clear, timer configuration, document arrangement / destination, stage
@@ -251,7 +260,12 @@ pub fn slide_action(ctx: &mut ImportContext, action: &pp::Action) -> Option<Slid
         id,
         enabled: action.is_enabled,
         name: (!action.name.is_empty()).then(|| action.name.clone()),
-        delay: action.delay_time,
+        // As element build delays: never negative; at most an hour (Vesper's range).
+        delay: if action.delay_time.is_finite() {
+            action.delay_time.clamp(0.0, 3600.0)
+        } else {
+            0.0
+        },
         kind,
         import,
     })
@@ -406,6 +420,85 @@ fn action_kind_with(
                 }
             })
         }
+        D::SlideDestination(d) => {
+            use pp::action::stage_layout_type::SlideTarget as T;
+            match T::try_from(d.slide_target) {
+                Ok(T::StageOnly) => Some(model::SlideTarget::StageOnly),
+                Ok(T::All) => Some(model::SlideTarget::All),
+                _ => None,
+            }
+            .map(|target| ActionKind::SlideDestination { target })
+        }
+        D::PlaylistItem(p) => {
+            use pp::action::ActionType as A;
+            let playlist = ids::parse_uuid(p.playlist_uuid.as_ref());
+            let item = ids::parse_uuid(p.item_uuid.as_ref());
+            let name = (!p.playlist_name.is_empty()).then(|| p.playlist_name.clone());
+            match (A::try_from(action.r#type), playlist) {
+                // The source's UUIDs until `resolve_action_items`.
+                (Ok(A::MediaBinPlaylist), Some(u)) => Some(ActionKind::MediaPlaylist {
+                    bin: Link {
+                        id: model::MediaBinId::from_uuid(u),
+                        name,
+                    },
+                    item: item.map(model::MediaBinItemId::from_uuid),
+                }),
+                (Ok(A::AudioBinPlaylist), Some(u)) => Some(ActionKind::AudioPlaylist {
+                    playlist: Link {
+                        id: model::PlaylistId::from_uuid(u),
+                        name,
+                    },
+                    // The source item's UUID until `resolve_action_items`.
+                    item: item.map(model::PlaylistItemId::from_uuid),
+                }),
+                _ => None,
+            }
+        }
+        D::Capture(c) => {
+            use pp::action::capture_type::CaptureAction as C;
+            match &c.capture_action {
+                Some(C::Stop(_)) => Some(model::CaptureOperation::StopAll),
+                Some(C::Start(st)) => {
+                    let preset = st
+                        .preset_identification
+                        .as_ref()
+                        .map(|p| p.parameter_name.clone())
+                        .unwrap_or_default();
+                    let v = ctx.to_json(st);
+                    ctx.keep_unmapped(import, "action.capturePreset", v);
+                    ctx.warn(
+                        Category::Other,
+                        format!(
+                            "capture action with preset \"{preset}\" became \"start recording\": check it"
+                        ),
+                    );
+                    Some(model::CaptureOperation::StartRecording)
+                }
+                None => None,
+            }
+            .map(|operation| ActionKind::Capture { operation })
+        }
+        D::Communication(c) if c.command_type_data.is_none() => {
+            let device = c
+                .device_identification
+                .as_ref()
+                .map(|d| d.parameter_name.clone())
+                .unwrap_or_default();
+            let v = ctx.to_json(c);
+            ctx.keep_unmapped(import, "action.communication", v);
+            ctx.warn(
+                Category::Other,
+                format!(
+                    "communication action for device \"{device}\" needs the device's address (it isn't in the library)"
+                ),
+            );
+            Some(ActionKind::Communication {
+                protocol: model::CommProtocol::Tcp,
+                address: String::new(),
+                message: communication_message(c),
+                method: model::HttpMethod::Get,
+            })
+        }
         D::Slide(_) => None,
         _ => None,
     };
@@ -415,6 +508,124 @@ fn action_kind_with(
             k
         }
         None => unsupported(ctx, action),
+    }
+}
+
+/// A communication command's text: its format with each command's value put in its
+/// replacement range (from the last range back, so earlier ranges stay put); a range outside
+/// the format leaves it as written.
+fn communication_message(c: &pp::action::CommunicationType) -> String {
+    let mut text: Vec<char> = c.format.chars().collect();
+    let mut cmds: Vec<&pp::action::communication_type::Command> = c
+        .commands
+        .iter()
+        .filter(|x| x.replacement_range.is_some())
+        .collect();
+    cmds.sort_by_key(|x| std::cmp::Reverse(x.replacement_range.as_ref().map_or(0, |r| r.start)));
+    for x in cmds {
+        let Some(r) = x.replacement_range.as_ref() else {
+            continue;
+        };
+        let (Ok(a), Ok(b)) = (usize::try_from(r.start), usize::try_from(r.end)) else {
+            continue;
+        };
+        if a > b || b > text.len() {
+            continue;
+        }
+        text.splice(a..b, x.value.chars());
+    }
+    text.into_iter().collect()
+}
+
+/// Media and audio playlist actions name their bin / playlist and item by the source's UUIDs
+/// until the bins and playlists are imported, which may give them IDs of their own (a watched
+/// bin's items, a copied bin or playlist, the playlist area's item IDs): each becomes the ID it
+/// was imported with (a media bin's item through `lookups.media_bin_items`; an audio
+/// playlist's item by its `import.originalId`, the playlist by its own or original ID). An item
+/// not found in an imported bin or playlist becomes its first item (`None`), warned.
+pub fn resolve_action_items(ctx: &mut ImportContext) {
+    use model::{PlaylistId, PlaylistItemId, PlaylistNodeKind, PlaylistPurpose};
+    use std::collections::HashMap;
+    let mut playlists: HashMap<uuid::Uuid, PlaylistId> = HashMap::new();
+    let mut map: HashMap<(uuid::Uuid, String), (PlaylistId, PlaylistItemId)> = HashMap::new();
+    for n in &ctx.out.playlist_nodes {
+        if let PlaylistNodeKind::Playlist {
+            items,
+            purpose: PlaylistPurpose::Audio,
+        } = &n.kind
+        {
+            let source = n
+                .import
+                .as_ref()
+                .and_then(|x| x.original_id.as_deref())
+                .and_then(|o| uuid::Uuid::parse_str(o).ok())
+                .unwrap_or(n.id.0);
+            playlists.entry(source).or_insert(n.id);
+            for i in items {
+                if let Some(o) = i.import.as_ref().and_then(|x| x.original_id.clone()) {
+                    map.entry((source, o)).or_insert((n.id, i.id));
+                }
+            }
+        }
+    }
+    let bins = ctx.lookups.media_bins.clone();
+    let bin_items = ctx.lookups.media_bin_items.clone();
+    let mut missing = Vec::new();
+    let mut fix = |a: &mut SlideAction| match &mut a.kind {
+        ActionKind::AudioPlaylist { playlist, item } => {
+            let source = playlist.id.0;
+            if let Some(id) = playlists.get(&source) {
+                playlist.id = *id;
+            }
+            if let Some(src) = *item {
+                match map.get(&(source, src.0.to_string())) {
+                    Some((pl, id)) => {
+                        playlist.id = *pl;
+                        *item = Some(*id);
+                    }
+                    None => {
+                        *item = None;
+                        missing.push(playlist.name.clone().unwrap_or_default());
+                    }
+                }
+            }
+        }
+        ActionKind::MediaPlaylist { bin, item } => {
+            let source = bin.id.0;
+            let Some(id) = bins.get(&source) else {
+                return;
+            };
+            bin.id = *id;
+            if let Some(src) = *item {
+                match bin_items.get(&(source, src.0)) {
+                    Some((b, id)) => {
+                        bin.id = *b;
+                        *item = Some(*id);
+                    }
+                    None => {
+                        *item = None;
+                        missing.push(bin.name.clone().unwrap_or_default());
+                    }
+                }
+            }
+        }
+        _ => {}
+    };
+    for m in &mut ctx.out.macros {
+        m.actions.iter_mut().for_each(&mut fix);
+    }
+    for p in &mut ctx.out.presentations {
+        for sec in &mut p.sections {
+            for sl in &mut sec.slides {
+                sl.actions.iter_mut().for_each(&mut fix);
+            }
+        }
+    }
+    for name in missing {
+        ctx.warn(
+            Category::Other,
+            format!("a playlist action's item isn't in \"{name}\": it plays the first item"),
+        );
     }
 }
 
@@ -492,6 +703,10 @@ mod tests {
 
     fn uuid(s: &str) -> Option<pp::Uuid> {
         Some(pp::Uuid { string: s.into() })
+    }
+
+    fn u(s: &str) -> uuid::Uuid {
+        s.parse().unwrap()
     }
 
     fn color(r: f32, g: f32, b: f32, a: f32) -> pp::Color {
@@ -635,6 +850,19 @@ mod tests {
         );
     }
 
+    /// Review 5: a slide action's delay is clamped into Vesper's 0–3600 s on the way in, as
+    /// element build delays are, so the presentation imports whole.
+    #[test]
+    fn action_delays_are_clamped() {
+        for (delay, want) in [(-2.0, 0.0), (7200.0, 3600.0), (f64::NAN, 0.0), (1.5, 1.5)] {
+            let mut ctx = ctx();
+            let mut a = prop_action(false);
+            a.delay_time = delay;
+            let got = slide_action(&mut ctx, &a).expect("the action").delay;
+            assert_eq!(got, want, "{delay}");
+        }
+    }
+
     #[test]
     fn cue_without_slide_action() {
         let mut ctx = ctx();
@@ -684,6 +912,191 @@ mod tests {
     }
 
     #[test]
+    fn destination_playlist_capture_and_communication_actions() {
+        use pp::action::ActionTypeData as D;
+        let mut ctx = ctx();
+        let act = |t: pp::action::ActionType, d: D| pp::Action {
+            uuid: uuid(ACT),
+            is_enabled: true,
+            r#type: t as i32,
+            action_type_data: Some(d),
+            ..Default::default()
+        };
+        let kind = |ctx: &mut ImportContext, a: pp::Action| slide_action(ctx, &a).unwrap().kind;
+        let dest = |t| {
+            D::SlideDestination(pp::action::SlideDestinationType {
+                slide_target: t as i32,
+            })
+        };
+        use pp::action::stage_layout_type::SlideTarget as T;
+        assert_eq!(
+            kind(
+                &mut ctx,
+                act(pp::action::ActionType::SlideDestination, dest(T::StageOnly))
+            ),
+            ActionKind::SlideDestination {
+                target: model::SlideTarget::StageOnly
+            }
+        );
+        assert_eq!(
+            kind(
+                &mut ctx,
+                act(pp::action::ActionType::SlideDestination, dest(T::All))
+            ),
+            ActionKind::SlideDestination {
+                target: model::SlideTarget::All
+            }
+        );
+        // "No change" does nothing: nothing to model.
+        assert!(matches!(
+            kind(
+                &mut ctx,
+                act(pp::action::ActionType::SlideDestination, dest(T::NoChange))
+            ),
+            ActionKind::Unsupported { .. }
+        ));
+        let item = |pl: &str, it: &str| {
+            D::PlaylistItem(pp::action::PlaylistItemType {
+                playlist_uuid: uuid(pl),
+                playlist_name: "Walk-in".into(),
+                item_uuid: uuid(it),
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            kind(
+                &mut ctx,
+                act(pp::action::ActionType::MediaBinPlaylist, item(PROP, EL))
+            ),
+            ActionKind::MediaPlaylist {
+                bin: Link::named(model::MediaBinId::from_uuid(u(PROP)), "Walk-in"),
+                item: Some(model::MediaBinItemId::from_uuid(u(EL))),
+            }
+        );
+        assert_eq!(
+            kind(
+                &mut ctx,
+                act(pp::action::ActionType::AudioBinPlaylist, item(PROP, EL))
+            ),
+            ActionKind::AudioPlaylist {
+                playlist: Link::named(model::PlaylistId::from_uuid(u(PROP)), "Walk-in"),
+                item: Some(model::PlaylistItemId::from_uuid(u(EL))),
+            }
+        );
+        use pp::action::capture_type::{CaptureAction, CaptureStart, CaptureStop};
+        let cap = |c| {
+            D::Capture(pp::action::CaptureType {
+                capture_action: Some(c),
+            })
+        };
+        assert_eq!(
+            kind(
+                &mut ctx,
+                act(
+                    pp::action::ActionType::Capture,
+                    cap(CaptureAction::Stop(CaptureStop::default()))
+                )
+            ),
+            ActionKind::Capture {
+                operation: model::CaptureOperation::StopAll
+            }
+        );
+        let warned = ctx.report.warnings.len();
+        assert_eq!(
+            kind(
+                &mut ctx,
+                act(
+                    pp::action::ActionType::Capture,
+                    cap(CaptureAction::Start(CaptureStart::default()))
+                )
+            ),
+            ActionKind::Capture {
+                operation: model::CaptureOperation::StartRecording
+            }
+        );
+        assert_eq!(ctx.report.warnings.len(), warned + 1);
+        let comm = pp::action::CommunicationType {
+            format: "PLAY CLIP 00".into(),
+            commands: vec![pp::action::communication_type::Command {
+                name: "clip".into(),
+                value: "12".into(),
+                replacement_range: Some(pp::IntRange { start: 10, end: 12 }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            kind(
+                &mut ctx,
+                act(
+                    pp::action::ActionType::Communication,
+                    D::Communication(comm)
+                )
+            ),
+            ActionKind::Communication {
+                protocol: model::CommProtocol::Tcp,
+                address: String::new(),
+                message: "PLAY CLIP 12".into(),
+                method: model::HttpMethod::Get,
+            }
+        );
+        assert!(
+            ctx.report
+                .unsupported_actions
+                .contains_key("ACTION_TYPE_SLIDE_DESTINATION")
+        );
+        assert!(
+            !ctx.report
+                .unsupported_actions
+                .contains_key("ACTION_TYPE_CAPTURE")
+        );
+    }
+
+    #[test]
+    fn audio_playlist_items_resolve_after_the_playlists() {
+        let mut ctx = ctx();
+        let pl = model::PlaylistId::from_uuid(u(PROP));
+        let mut item = model::PlaylistItem::new(model::PlaylistItemKind::Header {
+            name: "x".into(),
+            color: None,
+        });
+        item.import = Some(ImportInfo {
+            original_id: Some(EL.into()),
+            ..ImportInfo::default()
+        });
+        let derived = item.id;
+        ctx.out.playlist_nodes.push(model::PlaylistNode {
+            id: pl,
+            kind: model::PlaylistNodeKind::Playlist {
+                purpose: model::PlaylistPurpose::Audio,
+                items: vec![item],
+            },
+            ..model::PlaylistNode::default()
+        });
+        let audio = |item: &str| {
+            SlideAction::new(ActionKind::AudioPlaylist {
+                playlist: Link::to(pl),
+                item: Some(model::PlaylistItemId::from_uuid(u(item))),
+            })
+        };
+        ctx.out.macros.push(model::Macro {
+            actions: vec![audio(EL), audio(CUE)],
+            ..model::Macro::default()
+        });
+        resolve_action_items(&mut ctx);
+        let items: Vec<_> = ctx.out.macros[0]
+            .actions
+            .iter()
+            .map(|a| match &a.kind {
+                ActionKind::AudioPlaylist { item, .. } => *item,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(items, [Some(derived), None]);
+        assert_eq!(ctx.report.warnings.len(), 1);
+    }
+
+    #[test]
     fn unsupported_actions_keep_payload() {
         let mut ctx = ctx();
         let a = pp::Action {
@@ -693,6 +1106,11 @@ mod tests {
             action_type_data: Some(pp::action::ActionTypeData::Communication(
                 pp::action::CommunicationType {
                     format: "MIDI".into(),
+                    command_type_data: Some(
+                        pp::action::communication_type::CommandTypeData::MidiCommand(
+                            Default::default(),
+                        ),
+                    ),
                     ..Default::default()
                 },
             )),

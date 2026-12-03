@@ -1,5 +1,5 @@
-// Shots of the Settings page (see scripts/shots.mjs for `ctx`): General with Oriel's settings
-// backup (test/stub/routes/site.mjs keeps what Oriel saved), Captions (and a model downloading,
+// Shots of the Settings page (see scripts/shots.mjs for `ctx`): General with This server's
+// startup-macros switch (off, then on) and Oriel's settings backup (test/stub/routes/site.mjs keeps what Oriel saved), Captions (and a model downloading,
 // routes/captions.mjs's stub control), Network & IDN (with Control
 // surfaces: listening, and a port that can't be opened, test/stub/routes/settings.mjs), CCLI (no
 // licence number yet, the imported songs' one offered; the watcher's switch is the desktop app's,
@@ -12,6 +12,14 @@ export default async function ({ page, stub, settle, shot, step }) {
   await settle(600);
   try {
     await shot("settings-general");
+    await step("settings startup macros on", async () => {
+      // General ▸ This server: startup macros switched on for this server.
+      await page.getByTestId("startup-macros-switch").click();
+      await settle(300);
+      await shot("settings-general-startup-macros");
+      await page.getByTestId("startup-macros-switch").click();
+      await settle(200);
+    });
     const nav = page.getByRole("navigation", { name: "Settings sections" });
     await step("settings control surfaces", async () => {
       // Network & IDN ▸ Control surfaces: listening (the stub's start), then a port that can't

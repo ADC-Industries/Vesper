@@ -5,11 +5,13 @@
 //! only uses media and prop actions; the other kinds have minimal payloads with stable links so
 //! they can grow without a breaking change. Imported action types we do not model are kept
 //! verbatim in [`ActionKind::Unsupported`].
+//!
+//! Macros ([`crate::Macro`]) hold the same actions, so every kind here works in both.
 
 use crate::common::{ImportInfo, Link, is_default, is_true, is_zero, yes};
 use crate::ids::{
-    ActionId, ClearGroupId, LookId, MacroId, MessageId, PlaylistId, PlaylistItemId, PresentationId,
-    PropId, ScreenId, StageLayoutId, TimerId,
+    ActionId, ClearGroupId, LookId, MacroId, MediaBinId, MediaBinItemId, MessageId, PlaylistId,
+    PlaylistItemId, PresentationId, PropId, ScreenId, StageLayoutId, TimerId,
 };
 use crate::media::{MediaLayer, MediaTrigger, VideoInputTrigger};
 use crate::show::ClearTarget;
@@ -147,6 +149,57 @@ pub enum ActionKind {
         /// What to trigger.
         target: TriggerTarget,
     },
+    /// Where the slides triggered from now on go: audience and stage screens, or the stage
+    /// screens only (the audience screens stop drawing the slide layer until a slide
+    /// destination action sends slides to every screen again).
+    SlideDestination {
+        /// Which screens.
+        #[serde(default, skip_serializing_if = "is_default")]
+        target: SlideTarget,
+    },
+    /// Play an item of a media playlist (a media bin) on its layer, with the item's settings.
+    MediaPlaylist {
+        /// The media playlist (bin).
+        bin: Link<MediaBinId>,
+        /// The item (`None` = the bin's first item).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        item: Option<MediaBinItemId>,
+    },
+    /// Play an audio playlist on the audio layer, from one of its items (the playlist then
+    /// continues as when its item is triggered by hand).
+    AudioPlaylist {
+        /// The audio playlist.
+        playlist: Link<PlaylistId>,
+        /// The item (`None` = the playlist's first enabled audio item).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        item: Option<PlaylistItemId>,
+    },
+    /// Send a message to another device on the network: a UDP datagram or a TCP connection's
+    /// text (a switcher, a lighting desk, a projector), or an HTTP request.
+    Communication {
+        /// How it is sent.
+        #[serde(default, skip_serializing_if = "is_default")]
+        protocol: CommProtocol,
+        /// `host:port` (UDP, TCP) or the URL (`http://` or `https://`, HTTP).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        address: String,
+        /// UDP and TCP: the text sent (`\r`, `\n`, `\t`, `\\` and `\xHH` stand for
+        /// those bytes). HTTP: the request body (none when empty).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        message: String,
+        /// HTTP: the request method.
+        #[serde(default, skip_serializing_if = "is_default")]
+        method: HttpMethod,
+    },
+    /// Start or stop recording or streaming (Record / Stream).
+    Capture {
+        /// What to do (always written; missing reads as [`CaptureOperation::Unknown`], which
+        /// does nothing: never a recording nobody asked for).
+        #[serde(default)]
+        operation: CaptureOperation,
+    },
     /// An imported action kind this build does not model (skipped at runtime, kept verbatim).
     Unsupported {
         /// Source action type (e.g. `"ACTION_TYPE_COMMUNICATION"`).
@@ -157,6 +210,90 @@ pub enum ActionKind {
         payload: serde_json::Value,
     },
     /// Unknown tag from a newer schema (skipped; lossy, see [`crate::migrate()`]).
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where slides go ([`ActionKind::SlideDestination`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum SlideTarget {
+    /// Audience and stage screens.
+    #[default]
+    All,
+    /// Stage screens only.
+    StageOnly,
+    /// Unknown value (every screen).
+    #[serde(other)]
+    Unknown,
+}
+
+/// How a [`ActionKind::Communication`] is sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum CommProtocol {
+    /// A TCP connection: connect, send the text, close.
+    #[default]
+    Tcp,
+    /// One UDP datagram.
+    Udp,
+    /// An HTTP request.
+    Http,
+    /// Unknown value (not sent).
+    #[serde(other)]
+    Unknown,
+}
+
+/// The method of an HTTP [`ActionKind::Communication`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethod {
+    /// `GET`.
+    #[default]
+    Get,
+    /// `POST`.
+    Post,
+    /// `PUT`.
+    Put,
+    /// Unknown value (not sent).
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a [`ActionKind::Capture`] does.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum CaptureOperation {
+    /// Start recording (the recording settings' screen and folder).
+    StartRecording,
+    /// Stop recording.
+    StopRecording,
+    /// Start a stream.
+    StartStream {
+        /// The stream target's ID (`None` = every saved target).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        target: Option<String>,
+    },
+    /// Stop a stream.
+    StopStream {
+        /// The stream target's ID (`None` = every stream).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        target: Option<String>,
+    },
+    /// Stop the recording and every stream.
+    StopAll,
+    /// Unknown tag, or none (skipped).
+    #[default]
     #[serde(other)]
     Unknown,
 }
@@ -243,4 +380,111 @@ pub enum TriggerTarget {
     /// Unknown tag (ignored).
     #[serde(other)]
     Unknown,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn round(kind: ActionKind, wire: serde_json::Value) {
+        assert_eq!(serde_json::to_value(&kind).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<ActionKind>(wire).unwrap(), kind);
+    }
+
+    #[test]
+    fn macro_and_slide_action_kinds_on_the_wire() {
+        round(
+            ActionKind::SlideDestination {
+                target: SlideTarget::StageOnly,
+            },
+            json!({"type": "slideDestination", "target": "stageOnly"}),
+        );
+        // Defaults are left out.
+        round(
+            ActionKind::SlideDestination {
+                target: SlideTarget::All,
+            },
+            json!({"type": "slideDestination"}),
+        );
+        let bin = MediaBinId::new();
+        let item = MediaBinItemId::new();
+        round(
+            ActionKind::MediaPlaylist {
+                bin: Link::to(bin),
+                item: Some(item),
+            },
+            json!({"type": "mediaPlaylist", "bin": {"id": bin.0}, "item": item.0}),
+        );
+        let pl = PlaylistId::new();
+        round(
+            ActionKind::AudioPlaylist {
+                playlist: Link::named(pl, "Pre-service"),
+                item: None,
+            },
+            json!({"type": "audioPlaylist", "playlist": {"id": pl.0, "name": "Pre-service"}}),
+        );
+        round(
+            ActionKind::Communication {
+                protocol: CommProtocol::Udp,
+                address: "10.0.0.5:9000".into(),
+                message: "GO\\r".into(),
+                method: HttpMethod::Get,
+            },
+            json!({"type": "communication", "protocol": "udp", "address": "10.0.0.5:9000", "message": "GO\\r"}),
+        );
+        round(
+            ActionKind::Communication {
+                protocol: CommProtocol::Http,
+                address: "http://example.invalid/go".into(),
+                message: String::new(),
+                method: HttpMethod::Post,
+            },
+            json!({"type": "communication", "protocol": "http", "address": "http://example.invalid/go", "method": "POST"}),
+        );
+        round(
+            ActionKind::Capture {
+                operation: CaptureOperation::StartRecording,
+            },
+            json!({"type": "capture", "operation": {"type": "startRecording"}}),
+        );
+        // No operation: nothing (not a recording).
+        let k: ActionKind = serde_json::from_value(json!({"type": "capture"})).unwrap();
+        assert_eq!(
+            k,
+            ActionKind::Capture {
+                operation: CaptureOperation::Unknown
+            }
+        );
+        round(
+            ActionKind::Capture {
+                operation: CaptureOperation::StopStream {
+                    target: Some("t1".into()),
+                },
+            },
+            json!({"type": "capture", "operation": {"type": "stopStream", "target": "t1"}}),
+        );
+        // Values from a newer version read as unknown, never as an error.
+        let k: ActionKind = serde_json::from_value(json!({
+            "type": "communication", "protocol": "serial", "method": "PATCH"
+        }))
+        .unwrap();
+        assert!(matches!(
+            k,
+            ActionKind::Communication {
+                protocol: CommProtocol::Unknown,
+                method: HttpMethod::Unknown,
+                ..
+            }
+        ));
+        let k: ActionKind =
+            serde_json::from_value(json!({"type": "capture", "operation": {"type": "pause"}}))
+                .unwrap();
+        assert_eq!(
+            k,
+            ActionKind::Capture {
+                operation: CaptureOperation::Unknown
+            }
+        );
+    }
 }

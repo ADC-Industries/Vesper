@@ -7,6 +7,8 @@
 //! | `GET /scripture/preview?translation=&reference=&theme=&template=&versesPerSlide=&maxChars=&verseNumbers=&referenceOn=&secondTranslation=&secondLayout=&slide=&w=` | PNG of one generated slide (default width 320; a parallel passage with both translations, as its layout shows them) |
 //! | `POST /scripture/presentations` | `ScriptureCreate` → `201 ScriptureCreated`: in the active collection's **Scripture** library (created when missing); `then: playlist` appends it to `playlist`, `then: show` shows its first slide |
 //! | `POST /scripture/presentations/{id}/resplit` | `ScriptureResplit` → `ScriptureResplitResult`: the passage split again with its theme as it is now (`409` when the operator edited it, unless `force`) |
+//! | `GET /scripture/providers/youversion?refresh=` | `YouVersionStatus`: which key, the key's Bibles, the last error (never the key); `refresh` only for admins, at most once in 30 s |
+//! | `PUT /scripture/providers/youversion` | `YouVersionKey` → `YouVersionStatus` (admins; the server machine): saves the church's own app key or removes it |
 //!
 //! **Re-split on theme change** (batch 9): a created passage records how it was made
 //! (`scripture.generated`, with a digest of its slides). When a theme is edited, a background
@@ -40,6 +42,103 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/scripture/preview", get(preview))
         .route("/scripture/presentations", post(create))
         .route("/scripture/presentations/{id}/resplit", post(resplit_route))
+        .route(
+            "/scripture/providers/youversion",
+            get(youversion_status).put(youversion_key),
+        )
+}
+
+/// Longest app key accepted (characters).
+const MAX_KEY: usize = 256;
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct StatusQuery {
+    refresh: bool,
+}
+
+fn youversion(app: &AppState) -> Result<Arc<vesper_scripture::youversion::YouVersion>, Error> {
+    app.scripture.youversion().cloned().ok_or_else(|| {
+        err(
+            ErrorCode::NotFound,
+            "online Bibles aren't available on this server",
+        )
+    })
+}
+
+/// `GET /scripture/providers/youversion`: the status (listing the key's Bibles may wait for
+/// YouVersion, so on a blocking thread). `refresh` only for admins (others get the list as it
+/// is), and at most once in [`vesper_scripture::youversion::REFRESH_MIN`].
+async fn youversion_status(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    axum::extract::Query(q): axum::extract::Query<StatusQuery>,
+) -> ApiResult<protocol::YouVersionStatus> {
+    let yv = youversion(&app)?;
+    let refresh = q.refresh && is_admin(&app, &access, peer).await?;
+    ok(tokio::task::spawn_blocking(move || yv.status(refresh))
+        .await
+        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?)
+}
+
+/// `PUT /scripture/providers/youversion`: the church's own key (write-only), admins only.
+async fn youversion_key(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> ApiResult<protocol::YouVersionStatus> {
+    use crate::codex::api::{admin, audit};
+    const ACTION: &str = "scripture.youversionKey";
+    // Audited: set, cleared or refused; never the key itself.
+    let asked = serde_json::from_slice::<protocol::YouVersionKey>(&body)
+        .ok()
+        .and_then(|k| k.key)
+        .is_some_and(|k| !k.trim().is_empty());
+    let detail = serde_json::json!({"key": if asked { "set" } else { "cleared" }});
+    let actor = if access.is_local() {
+        app.shared.site.actor(&access, peer.ip())
+    } else {
+        admin(&app, &access, peer, ACTION, &detail).await?
+    };
+    let r = async {
+        let k: protocol::YouVersionKey = if body.iter().all(u8::is_ascii_whitespace) {
+            Default::default()
+        } else {
+            parse_body(&body)?
+        };
+        let key = k
+            .key
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+        if let Some(k) = &key
+            && (k.chars().count() > MAX_KEY
+                || k.chars().any(|c| c.is_control() || c.is_whitespace()))
+        {
+            return Err(err(
+                ErrorCode::BadRequest,
+                format!("an app key is one word of at most {MAX_KEY} characters"),
+            ));
+        }
+        let yv = youversion(&app)?;
+        tokio::task::spawn_blocking(move || {
+            yv.set_church_key(key).map_err(|e| {
+                err(
+                    ErrorCode::Internal,
+                    format!("saving the YouVersion key: {e}"),
+                )
+            })?;
+            // Everything was forgotten: listed again anyway.
+            Ok::<_, Error>(yv.status(false))
+        })
+        .await
+        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+    }
+    .await;
+    let error = r.as_ref().err().map(|e| e.0.message.clone());
+    audit(&app, &actor, ACTION, detail, error).await;
+    ok(r?)
 }
 
 /// A passage as a presentation (not stored) and its split, on a blocking thread (the split
@@ -61,7 +160,8 @@ fn build_now(
     req: &ScriptureSlideRequest,
     name: Option<String>,
 ) -> Result<(Presentation, ScriptureSlides), Error> {
-    let t = app.scripture.get(&req.translation).map_err(api_error)?;
+    let primary = app.scripture.get(&req.translation).map_err(api_error)?;
+    let t = &*primary;
     let r = t
         .parse(&req.reference)
         .map_err(|(_, e)| err(ErrorCode::BadRequest, e))?;
@@ -80,14 +180,15 @@ fn build_now(
     let second = match req.second_translation.as_deref() {
         Some(id) if id != req.translation => {
             let t2 = app.scripture.get(id).map_err(api_error)?;
-            let passage = slides::parallel_passage(t, &r, t2).map_err(api_error)?;
-            Some(slides::Parallel {
-                translation: t2,
-                passage,
-            })
+            let passage = slides::parallel_passage(t, &r, &t2).map_err(api_error)?;
+            Some((t2, passage))
         }
         _ => None,
     };
+    let second = second.as_ref().map(|(t2, passage)| slides::Parallel {
+        translation: t2,
+        passage: passage.clone(),
+    });
     let name = name
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty())

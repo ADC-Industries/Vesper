@@ -6,12 +6,14 @@
 //! slide pictures), resolved against the frame's [`render::live::DataContext`] like any live
 //! slide, plus the **stage message**.
 //!
-//! - **Which layout** ([`layout_for`]): the most specific of a choice in
-//!   [`ShowState::stage_layouts`] for the screen (a stage-layout slide action, or
-//!   `setStageLayout`), one for every stage screen (an action without a screen), the screen
-//!   document's stored layout (`kind.layout`, written by `setStageLayout`), the first stage
-//!   layout in sort order, and the built-in "Current / Next" layout ([`Template::CurrentNext`])
-//!   when the data folder has none. A choice naming a deleted layout is skipped.
+//! - **Which layout** ([`layout_for`]), the screen's **theme**: the most specific of a
+//!   temporary switch in [`ShowState::stage_layouts`] for the screen (a stage-layout slide
+//!   action, or `setStageLayout`), one for every stage screen (an action without a screen),
+//!   the live look's theme for the screen ([`model::Look::stage_screens`]), the first stage
+//!   layout in sort order, and the built-in "Current / Next" layout ([`Template::CurrentNext`]) when the
+//!   data folder has none. A choice naming a deleted layout is skipped. The temporary switches
+//!   last until the next look change ([`ShowState::set_look`] clears them), so the live look
+//!   decides again, also after a restart (the live look is remembered, the switches are not).
 //! - **Slide pictures** (`DataLink::SlideImage`): the **slide layer only** — the current or
 //!   next slide drawn on black at the element's size, with its live data, without background
 //!   media, props or messages (the slide the performers read, not the audience composite).
@@ -32,8 +34,8 @@ use crate::data::ShowData;
 use crate::show::{LiveSlide, ShowState};
 use model::{
     CharStyle, ClockFormat, Color, CountdownSource, DataLink, Element, ElementId, FitMode,
-    Paragraph, ParagraphStyle, Rect, Screen, ScreenKind, Size, Slide, SlideTextSource, SlideWhich,
-    StageLayout, StageLayoutId, TextAlign, TextBox, TimeUnitStyle, TimerFormat, VerticalAlign,
+    Paragraph, ParagraphStyle, Rect, Screen, Size, Slide, SlideTextSource, SlideWhich, StageLayout,
+    StageLayoutId, TextAlign, TextBox, TimeUnitStyle, TimerFormat, VerticalAlign,
 };
 use std::time::{Duration, Instant};
 
@@ -483,12 +485,14 @@ pub fn layout_id_for(data: &ShowData, state: &ShowState, screen: &Screen) -> Opt
             .find(|(s, l)| *s == want && exists(l))
             .map(|(_, l)| *l)
     };
+    let look = state
+        .look
+        .and_then(|id| data.looks.iter().find(|l| l.id == id))
+        .and_then(|l| l.stage_layout_for(screen.id))
+        .filter(exists);
     chosen(Some(screen.id))
         .or_else(|| chosen(None))
-        .or(match &screen.kind {
-            ScreenKind::Stage { layout: Some(l) } if exists(l) => Some(*l),
-            _ => None,
-        })
+        .or(look)
         .or_else(|| data.content.stage_layouts.first().map(|l| l.id))
 }
 
@@ -573,6 +577,7 @@ pub fn picture_links(slide: &Slide) -> Vec<(ElementId, SlideWhich)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use model::ScreenKind;
 
     #[test]
     fn flash_phases_and_end() {
@@ -717,7 +722,7 @@ mod tests {
         put(&dir, "playlistNode", playlist.id.0, &playlist);
         let stage = Screen {
             name: "Stage".into(),
-            kind: ScreenKind::Stage { layout: None },
+            kind: ScreenKind::Stage,
             ..Screen::default()
         };
         put(&dir, "screen", stage.id.0, &stage);
@@ -823,16 +828,27 @@ mod tests {
 
     #[test]
     fn layout_choice_and_stage_message() {
-        let f = fx(true);
+        let mut f = fx(true);
         let mut st = ShowState::default();
         // The first layout by default.
         assert_eq!(layout_id_for(&f.data, &st, &f.stage), Some(f.a.id));
-        // The screen document's choice.
-        let mut screen = f.stage.clone();
-        screen.kind = ScreenKind::Stage {
-            layout: Some(f.b.id),
+        // The live look's theme wins over it (a theme naming a deleted layout is skipped);
+        // the screen document has no default of its own.
+        let screen = f.stage.clone();
+        let look = |layout| model::Look {
+            stage_screens: vec![model::StageScreenLook {
+                screen: f.stage.id,
+                layout: model::Link::to(layout),
+            }],
+            ..model::Look::default()
         };
+        let (with_b, gone) = (look(f.b.id), look(StageLayoutId::new()));
+        st.look = Some(with_b.id);
+        f.data.looks = vec![with_b, gone.clone()];
         assert_eq!(layout_id_for(&f.data, &st, &screen), Some(f.b.id));
+        st.look = Some(gone.id);
+        assert_eq!(layout_id_for(&f.data, &st, &screen), Some(f.a.id));
+        st.look = None;
         // A show choice for every stage screen, then one for this screen, win.
         st.stage_layouts.push((None, f.b.id));
         assert_eq!(layout_id_for(&f.data, &st, &f.stage), Some(f.b.id));

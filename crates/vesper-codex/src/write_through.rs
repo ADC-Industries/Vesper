@@ -6,7 +6,7 @@
 //! `codex::api::write_through`, a middleware of the REST routes; every other request is
 //! answered by the box itself):
 //! - **Forwarded** ([`FORWARDED`]): content writes (libraries, presentations, playlists,
-//!   timers, messages, props, stage layouts, themes, media bins, global groups), the item trash (its list and restoring from it), the version history (lists, versions, restores)
+//!   timers, messages, props, stage layouts, clear groups, themes, media bins, global groups), the item trash (its list and restoring from it), the version history (lists, versions, restores)
 //!   and the media relinks that need no disk search here. The box sends [`WRITE`] with the
 //!   request as it came (method, path, query, the `If-Match`, `Content-Type` and `X-Client-Id`
 //!   headers, the body), the client that made it (its key's id and name, or the box's own
@@ -97,6 +97,12 @@ pub const FORWARDED: &[(&str, &str)] = &[
     ("PUT", "/stage-layouts/*"),
     ("DELETE", "/stage-layouts/*"),
     ("POST", "/stage-layouts/*/edits"),
+    ("POST", "/clear-groups"),
+    ("PUT", "/clear-groups/*"),
+    ("DELETE", "/clear-groups/*"),
+    ("POST", "/macros"),
+    ("PUT", "/macros/*"),
+    ("DELETE", "/macros/*"),
     ("POST", "/themes"),
     ("PUT", "/themes/*"),
     ("DELETE", "/themes/*"),
@@ -120,6 +126,8 @@ pub const FORWARDED: &[(&str, &str)] = &[
     ("POST", "/codex/collections/*/media/*/prepare"),
     ("PUT", "/codex/collections/*/media/*/trim"),
     ("POST", "/codex/collections/*/media/*/original"),
+    // Who may back up and import (the Codex box's; changing them stays there, `CODEX_BOX`).
+    ("GET", "/codex/package-settings"),
 ];
 
 /// Routes a show box answers with where the Codex box is (`*` method: every method).
@@ -606,6 +614,12 @@ mod tests {
             ("POST", "/api/v1/codex/export/imports/i/apply", CodexBox),
             ("POST", "/api/v1/codex/imports/pptx", CodexBox),
             ("GET", "/api/v1/codex/imports/pptx/j", CodexBox),
+            ("PUT", "/api/v1/clear-groups/g", Forward),
+            ("POST", "/api/v1/clear-groups", Forward),
+            ("PUT", "/api/v1/macros/m", Forward),
+            ("DELETE", "/api/v1/macros/m", Forward),
+            // Looks are each box's own, imported ones too.
+            ("POST", "/api/v1/looks/import/apply", Local),
             // One segment per `*`: nothing else slips through.
             ("POST", "/api/v1/presentations/../clients", Local),
             ("DELETE", "/api/v1/timers/", Local),

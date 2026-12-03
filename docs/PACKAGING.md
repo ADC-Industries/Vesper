@@ -199,6 +199,27 @@ the UI folder (`/usr/share/vesper/scripture`, `<install>\scripture` on Windows),
 `target/scripture` in a source checkout; plus the data folder's `scripture/` for a church's own
 files (an ID there replaces a bundled one).
 
+### Online Bibles: the YouVersion app key
+
+Online Bibles come from YouVersion Platform with **one Vesper project app key**, compiled into
+release builds of the server. The repository is public: the key is **never committed**. It lives
+only on the build machine, in a private file, `~/.config/vesper-release/youversion.key` (one
+line, the key; another path with `VESPER_YOUVERSION_KEY_FILE`). `packaging/youversion-key.sh`,
+sourced by `packaging/linux/build-deb.sh` and `packaging/windows/build-server.sh` (so also by
+`scripts/release.sh server`) right before the server's `cargo build`, exports it as
+`VESPER_YOUVERSION_KEY`, which the `vesper` binary reads with `option_env!` at compile time
+(cargo rebuilds the binary when it changes). Nothing prints the key; the build logs
+`YouVersion key: built in`, or, without the file, `no YouVersion key: online Bibles not built
+in` and goes on: such a server shows YouVersion as "not configured in this build" in Settings ▸
+Bible until a church saves its own key there (stored on that box in
+`<data>/machine/scripture.json`, owner-only, never sent back to clients). A running server logs
+`YouVersion: the built-in app key` at start when its build has one. Development builds and
+tests never have a key (tests use a fake YouVersion on loopback).
+
+Keep the file private (`chmod 600`). Builds through a compile cache (`RUSTC_WRAPPER=sccache`)
+should be checked with that start-up line: a cache that doesn't key on the variable could reuse
+a binary built without it.
+
 ## Live captions: speech models
 
 Live captions (`docs/CAPTIONS-PLAN.md`) run whisper.cpp in a worker process that is the server's
@@ -566,6 +587,17 @@ for an admin's approval in Oriel ▸ Site (the pairing is named `Vesper Launcher
 and started, and joined to the site with a code the site's server makes for it (Linux;
 `docs/MOSAIC-DISPLAY-PLAN.md` §7). The same over the local API: `POST /launcher/v1/setup/join`
 `{"server", "code"}`, `PUT /launcher/v1/setup` `{"roles": ["display"]}`.
+
+Where a machine stands, and leaving (every command: `docs/CLI.md`):
+
+```sh
+vesper-launcher status               # the site (or none), the role, each product's version and state
+vesper-launcher site info --all      # the site's server and address, the keys held; other sites seen
+sudo vesper-launcher leave           # asks first; --yes in a script
+```
+
+`leave` has the site's server remove the PC (with the machine's own Launcher key) and forgets the
+machine's keys; a display box's Vesper Mosaic Display stops until the machine joins a site again.
 
 **Diagnostics:** the window's "Diagnostics" (and the tray's) runs IDN's network checks (its
 doctor library, in the Launcher's own process; no IDN program needed) and explains them, with the Launcher's status and "Copy report" (keys and tokens redacted);

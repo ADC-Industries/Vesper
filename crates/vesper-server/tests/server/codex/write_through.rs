@@ -541,3 +541,61 @@ async fn a_long_job_queued_behind_a_forwarded_write_doesnt_jump_ahead() {
     assert_eq!(count(&t.a), 1);
     t.end().await;
 }
+
+/// Who may import is the Codex box's package settings: a show box reads them there (`GET
+/// /codex/package-settings` forwarded; its own file is empty, and changing them stays on the
+/// Codex box), and its looks import asks them there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_show_box_imports_looks_by_the_codex_boxs_package_settings() {
+    let t = two_boxes_with(
+        "cx-write-package-roles",
+        CodexOptions::default(),
+        CodexOptions {
+            mirror_poll: Duration::from_secs(600),
+            ..CodexOptions::default()
+        },
+        |_| {},
+    )
+    .await;
+    let (a, b, key) = (t.a.addr, t.b.addr, t.key_a.clone());
+    wait_client(&t).await;
+    ok(
+        &call(
+            a,
+            "PUT",
+            "/api/v1/codex/package-settings",
+            Some(&key),
+            Some(json!({"import": "admin"})),
+        )
+        .await,
+        200,
+        "admin-only imports",
+    );
+    let s = ok(
+        &call(b, "GET", "/api/v1/codex/package-settings", Some(&key), None).await,
+        200,
+        "B's package settings (the Codex box's)",
+    );
+    assert_eq!(s["import"], "admin", "{s}");
+    assert!(!t.fb.dir.join("codex/package-settings.json").exists());
+    // The site's admin imports looks on B.
+    let r = call(
+        b,
+        "POST",
+        "/api/v1/looks/import",
+        Some(&key),
+        Some(json!({"looks": [], "masks": []})),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    // Changing them stays on the Codex box.
+    let r = call(
+        b,
+        "PUT",
+        "/api/v1/codex/package-settings",
+        Some(&key),
+        Some(json!({"import": "operator"})),
+    )
+    .await;
+    assert_eq!(r.status, 409, "{}", String::from_utf8_lossy(&r.body));
+}

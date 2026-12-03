@@ -53,6 +53,7 @@ pub mod discover;
 pub mod edit;
 pub mod export;
 pub mod idn_doctor;
+pub mod machine_status;
 pub mod media_prep;
 pub mod messages;
 pub mod mosaic;
@@ -84,6 +85,7 @@ pub use export::*;
 pub use idn_doctor::{
     IdnCheckStatus, IdnDoctorCheck, IdnDoctorGroup, IdnDoctorLevel, IdnDoctorReport,
 };
+pub use machine_status::*;
 pub use media_prep::*;
 pub use messages::*;
 pub use mosaic::*;

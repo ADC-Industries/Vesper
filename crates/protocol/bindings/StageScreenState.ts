@@ -3,10 +3,9 @@ import type { ScreenId } from "./ScreenId";
 import type { StageLayoutId } from "./StageLayoutId";
 
 /**
- * The layout a stage screen shows. It is the most specific of: a choice in
- * [`ShowState::stage_layouts`] for the screen, one for every stage screen, the screen
- * document's stored layout (`kind.layout`), the first stage layout, the built-in
- * "Current / Next" layout (`layout: null`).
+ * The layout a stage screen shows (its theme). It is the most specific of: a switch in
+ * [`ShowState::stage_layouts`] for the screen, one for every stage screen, the live look's
+ * theme for the screen (`Look.stageScreens`), the first stage layout, the built-in "Current / Next" layout (`layout: null`).
  */
 export type StageScreenState = { 
 /**

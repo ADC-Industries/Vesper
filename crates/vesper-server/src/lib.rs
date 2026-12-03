@@ -92,6 +92,7 @@ pub mod api;
 pub mod captions;
 pub mod ccli;
 pub mod codex;
+pub mod communication;
 pub mod config;
 pub mod content;
 pub mod displays;
@@ -106,8 +107,12 @@ pub mod inputs;
 pub mod live;
 pub mod live_sound;
 pub mod live_sources;
+pub mod log_tail;
+pub mod look_import;
+pub mod machine;
 pub mod mosaic;
 pub mod outputs;
+pub mod own_address;
 pub mod playback;
 pub mod presence;
 pub mod preview;
@@ -183,6 +188,12 @@ pub struct ServerConfig {
     /// The bundled Bible translations (`*.vbible`, read-only; `None` = none). The data
     /// folder's `scripture/` is read too (see [`vesper_scripture`]).
     pub scripture_dir: Option<PathBuf>,
+    /// YouVersion Platform's API for online Bibles (`None`: off, as in tests; the `vesper`
+    /// binary passes YouVersion's, see [`vesper_scripture::youversion`]).
+    pub youversion_api: Option<String>,
+    /// The YouVersion app key compiled into this build (`None`: not configured unless the
+    /// church saves its own key in Settings ▸ Bible).
+    pub youversion_key: Option<String>,
     /// Where display outputs come from (`None` = this platform's, see [`displays`]; tests
     /// pass a [`displays::FakeDisplays`]).
     pub displays: Option<Arc<dyn displays::DisplaySource>>,
@@ -234,6 +245,8 @@ impl ServerConfig {
             site: site::SiteConfig::default(),
             codex: codex::CodexOptions::default(),
             scripture_dir: None,
+            youversion_api: None,
+            youversion_key: None,
             displays: None,
             ws_ping: std::time::Duration::from_secs(20),
             update_keys: Vec::new(),
@@ -343,6 +356,8 @@ pub struct Shared {
     pub adopt: codex::adopt::Adopter,
     /// The server is announced over mDNS (the `mdns` capability).
     pub mdns_on: std::sync::atomic::AtomicBool,
+    /// The address the API listens on (set once it is bound).
+    pub listening: std::sync::OnceLock<SocketAddr>,
     show: Mutex<ShowState>,
     version: AtomicU64,
     /// Running screens in sort order (replaced as a whole when the configuration changes).
@@ -353,8 +368,8 @@ pub struct Shared {
     pub(crate) config_lock: Mutex<()>,
     /// Deduplicated render diagnostics.
     pub diagnostics: Mutex<Diagnostics>,
-    /// GPU adapter description.
-    pub adapter: Mutex<Option<String>>,
+    /// The GPU adapter the renderer uses (set once the renderer is up).
+    pub adapter: Mutex<Option<render::AdapterSummary>>,
     /// The renderer's cache sizes, published by the render thread every few seconds
     /// (`/server/stats`).
     pub render_caches: Mutex<Vec<render::CacheSize>>,
@@ -875,7 +890,7 @@ impl Diagnostics {
         };
         let data = shared.data();
         DiagnosticsReport {
-            adapter: lock(&shared.adapter).clone(),
+            adapter: lock(&shared.adapter).as_ref().map(|a| a.to_string()),
             uptime_seconds: shared.started.elapsed().as_secs(),
             fonts: self.fonts_sorted(),
             missing_media: self
@@ -1162,6 +1177,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         exports: codex::export::Exports::new(config.codex.export.clone()),
         adopt: codex::adopt::Adopter::new(),
         mdns_on: std::sync::atomic::AtomicBool::new(false),
+        listening: std::sync::OnceLock::new(),
         version: AtomicU64::new(0),
         screens: RwLock::new(Arc::new(Vec::new())),
         dev: config.dev.clone(),
@@ -1299,9 +1315,18 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
                 config.data_dir.join("scripture"),
                 protocol::ScriptureOrigin::Local,
             ));
+            let yv = vesper_scripture::youversion::Options {
+                api: config.youversion_api.clone(),
+                built_in_key: config.youversion_key.clone(),
+                data_dir: Some(config.data_dir.clone()),
+            };
             Arc::new(
-                tokio::task::spawn_blocking(move || vesper_scripture::Scripture::load(&dirs))
-                    .await?,
+                tokio::task::spawn_blocking(move || {
+                    vesper_scripture::Scripture::load(&dirs).with_youversion(Arc::new(
+                        vesper_scripture::youversion::YouVersion::new(&yv),
+                    ))
+                })
+                .await?,
             )
         },
     };
@@ -1316,6 +1341,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
 
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let addr = listener.local_addr()?;
+    let _ = shared.listening.set(addr);
     let identity = shared.auth.identity();
     tracing::info!(
         server = %identity.name,

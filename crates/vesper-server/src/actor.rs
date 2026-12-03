@@ -304,6 +304,85 @@ fn counters(s: &protocol::ShowState) -> Vec<u64> {
         .collect()
 }
 
+/// Runs a capture action's operation (Record / Stream, [`crate::gateways`]).
+fn capture(sh: &Arc<Shared>, op: &model::CaptureOperation) -> Result<(), String> {
+    use model::CaptureOperation as Op;
+    let gw = &sh.gateways;
+    let targets = |target: &Option<String>| -> Vec<String> {
+        match target {
+            Some(t) => vec![t.clone()],
+            None => gw.settings().targets.into_iter().map(|t| t.id).collect(),
+        }
+    };
+    let mut why = Vec::new();
+    match op {
+        Op::StartRecording => {
+            if let Err((_, e)) = gw.start_recording(sh, None) {
+                why.push(e);
+            }
+        }
+        Op::StopRecording => {
+            if let Err((_, e)) = gw.stop_recording() {
+                why.push(e);
+            }
+        }
+        Op::StartStream { target } => {
+            for t in targets(target) {
+                if let Err((_, e)) = gw.start_stream(sh, &t, None) {
+                    why.push(e);
+                }
+            }
+        }
+        Op::StopStream { target } => {
+            for t in targets(target) {
+                // Stopping every stream: a target that isn't streaming is fine.
+                if let Err((_, e)) = gw.stop_stream(&t)
+                    && target.is_some()
+                {
+                    why.push(e);
+                }
+            }
+        }
+        Op::StopAll => {
+            let _ = gw.stop_recording();
+            for t in targets(&None) {
+                let _ = gw.stop_stream(&t);
+            }
+        }
+        Op::Unknown => why.push("unknown operation".into()),
+    }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
+}
+
+/// Where this server's startup-macros setting is kept, under the data folder (machine-local).
+pub const STARTUP_MACROS_FILE: &str = "machine/startup-macros.json";
+
+/// This server's startup-macros setting ([`protocol::StartupMacros`]; off when none was saved
+/// or it can't be read).
+pub fn load_startup_macros(root: &std::path::Path) -> protocol::StartupMacros {
+    let path = root.join(STARTUP_MACROS_FILE);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Default::default();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        tracing::warn!("{} is not readable, ignored: {e}", path.display());
+        Default::default()
+    })
+}
+
+/// Saves this server's startup-macros setting (atomically); used at the next start.
+pub fn save_startup_macros(
+    root: &std::path::Path,
+    s: protocol::StartupMacros,
+) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec_pretty(&s)?;
+    crate::store::write_atomic(&root.join(STARTUP_MACROS_FILE), &bytes)
+}
+
 impl Actor {
     async fn run(mut self, mut rx: mpsc::Receiver<Request>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -312,6 +391,26 @@ impl Actor {
         media_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut timer_tick = tokio::time::interval(TIMER_CHECK);
         timer_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Macros that run when the server starts, in their list order (as `GET /macros`): only
+        // on a server whose own setting says so (macros are the site's, on every server of it).
+        let run_here = load_startup_macros(&self.shared.data().root).run_here;
+        let startup: Vec<model::MacroId> = {
+            let data = self.shared.data();
+            let mut on: Vec<&model::Macro> = data
+                .content
+                .macros
+                .iter()
+                .filter(|m| run_here && m.run_on_startup)
+                .collect();
+            crate::showdocs::macro_order(&mut on);
+            on.into_iter().map(|m| m.id).collect()
+        };
+        for macro_id in startup {
+            if let Err(e) = self.apply(Command::TriggerMacro { macro_id }).await {
+                tracing::warn!("startup macro {} not run: {e}", macro_id.0);
+            }
+            self.save_look().await;
+        }
         loop {
             tokio::select! {
                 req = rx.recv() => {
@@ -453,7 +552,7 @@ impl Actor {
                         format!("screen {} not found", screen.0),
                     ));
                 };
-                if !matches!(sc.kind, model::ScreenKind::Stage { .. }) {
+                if !matches!(sc.kind, model::ScreenKind::Stage) {
                     return Err(ApiError::new(
                         ErrorCode::BadRequest,
                         format!("screen {:?} is not a stage screen", sc.name),
@@ -467,29 +566,10 @@ impl Actor {
                         format!("stage layout {} not found", l.0),
                     ));
                 }
-                let previous = self.state.stage_layouts.clone();
+                // A temporary switch, until the next look change (not stored).
                 self.state.stage_layouts.retain(|(s, _)| *s != Some(screen));
                 if let Some(l) = layout {
                     self.state.stage_layouts.push((Some(screen), l));
-                }
-                // Stored with the screen, so the choice survives a restart.
-                let kind = model::ScreenKind::Stage { layout };
-                if sc.kind != kind {
-                    let mut doc = sc.clone();
-                    doc.kind = kind;
-                    let body = serde_json::to_value(&doc)
-                        .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
-                    let op = crate::config::ConfigOp::UpdateScreen {
-                        id: screen,
-                        body,
-                        if_match: None,
-                    };
-                    if let Err(e) = self.configure(op).await {
-                        // Not saved: the choice is not made (a later broadcast must not
-                        // show it).
-                        self.state.stage_layouts = previous;
-                        return Err(e.error);
-                    }
                 }
                 Ok(())
             }
@@ -701,6 +781,9 @@ impl Actor {
                 ));
             }
         };
+        // Capture and communication actions the command ran (also when it failed half way).
+        let effects = std::mem::take(&mut self.state.effects);
+        self.perform(effects);
         r?;
         self.want_media(&before);
         self.sync_videos().await;
@@ -725,6 +808,42 @@ impl Actor {
             tokio::task::spawn_blocking(move || sh.announce_presentation_media(id));
         }
         Ok(self.revision)
+    }
+
+    /// Performs a command's capture and communication actions (see [`crate::show`]'s module
+    /// docs) one after the other, in list order, on a blocking thread of their own; a failure
+    /// is announced to the operator and the next one runs all the same.
+    fn perform(&self, effects: Vec<model::ActionKind>) {
+        if effects.is_empty() {
+            return;
+        }
+        let sh = self.shared.clone();
+        tokio::task::spawn_blocking(move || {
+            for e in effects {
+                let failed = match &e {
+                    model::ActionKind::Communication {
+                        protocol,
+                        address,
+                        message,
+                        method,
+                    } => crate::communication::send(*protocol, address, message, *method)
+                        .err()
+                        .map(|why| {
+                            // Never the whole address: it may hold a device's secrets.
+                            let to = crate::communication::shown(*protocol, address);
+                            format!("Sending to {to} failed: {why}")
+                        }),
+                    model::ActionKind::Capture { operation } => capture(&sh, operation)
+                        .err()
+                        .map(|why| format!("The capture action failed: {why}")),
+                    _ => None,
+                };
+                if let Some(msg) = failed {
+                    tracing::info!("{msg}");
+                    sh.notice(NoticeLevel::Warning, msg);
+                }
+            }
+        });
     }
 
     /// On a show box: media just triggered that isn't on this box yet is copied now (before
@@ -1642,6 +1761,15 @@ impl Actor {
                 self.shared.set_data(new.clone());
                 self.state.revalidate_show_docs(&new);
             }
+            CollectionUpdate::Actions {
+                macros,
+                clear_groups,
+            } => {
+                // Nothing on screen depends on them: the state stays as it is.
+                self.shared
+                    .set_data(Arc::new(data.with_actions(macros, clear_groups)));
+                return Ok(());
+            }
             CollectionUpdate::Mirror(content) => {
                 let new = Arc::new(data.with_collection(content));
                 self.shared.set_data(new.clone());
@@ -2088,7 +2216,7 @@ impl Actor {
         let stage_screens = d
             .screens
             .iter()
-            .filter(|s| matches!(s.kind, model::ScreenKind::Stage { .. }))
+            .filter(|s| matches!(s.kind, model::ScreenKind::Stage))
             .map(|s| {
                 let layout = crate::stage::layout_id_for(d, &self.state, s);
                 protocol::StageScreenState {
@@ -2168,6 +2296,7 @@ impl Actor {
                 audio: audio_layer,
             },
             active_look: self.state.look,
+            slide_destination: self.state.slide_destination,
             transitions,
             transport,
             timers,

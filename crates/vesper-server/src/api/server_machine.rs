@@ -6,6 +6,7 @@
 //! | Route | |
 //! |---|---|
 //! | `GET  /server-machine` | `ServerMachineStatus {reachable, problem?, launcher?}`: the Launcher's `GET /launcher/v1/status` |
+//! | `GET  /server-machine/log?maxBytes=` | `LogTail`: the end of the Launcher's own log (the Launcher's `GET /launcher/v1/log`; 256 KiB, at most 4 MiB); `503` when it doesn't answer |
 //! | `POST /server-machine/actions` | a `ServerMachineAction` → `202 ServerMachineStatus`: `restart` (the Launcher's `…/products/{p}/stop`, then `…/start`), `install` / `update` (`POST /launcher/v1/actions` with a `LauncherAction`), `uninstall` (`POST /launcher/v1/products/{p}/uninstall`, body `{}`); uninstalling `vesper` only from the server machine itself |
 //!
 //! Installs, updates and uninstalls take a while: they run after the answer, and the status
@@ -26,6 +27,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/server-machine", get(status))
         .route("/server-machine/actions", post(action))
+        .route("/server-machine/log", get(launcher_log))
 }
 
 /// A request to the Launcher on this machine: its answer's status and body.
@@ -90,6 +92,47 @@ async fn status(
     ok(tokio::task::spawn_blocking(move || read_status(&base))
         .await
         .map_err(|e| err(ErrorCode::Internal, e.to_string()))?)
+}
+
+async fn launcher_log(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    uri: axum::http::Uri,
+) -> ApiResult<protocol::LogTail> {
+    admin(&app, &access, peer, "server_machine/log", &json!({})).await?;
+    let max = super::machine::max_bytes(uri.query(), crate::log_tail::DEFAULT_TAIL)?;
+    let base = app.shared.launcher_api.clone();
+    let r = tokio::task::spawn_blocking(move || {
+        ask(
+            &base,
+            "GET",
+            &format!("/launcher/v1/log?maxBytes={max}"),
+            None,
+            QUICK,
+        )
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+    match r {
+        Ok((200, body)) => serde_json::from_slice::<protocol::LogTail>(&body)
+            .map_err(|e| {
+                err(
+                    ErrorCode::Unavailable,
+                    format!("the Vesper Launcher answered something unexpected: {e}"),
+                )
+            })
+            .and_then(ok),
+        Ok((404, _)) => Err(err(
+            ErrorCode::Unavailable,
+            "the server machine's Vesper Launcher is too old to give its log: update it",
+        )),
+        Ok((s, body)) => Err(err(
+            ErrorCode::Unavailable,
+            format!("the Vesper Launcher answered {s}: {}", message(&body)),
+        )),
+        Err(e) => Err(err(ErrorCode::Unavailable, e)),
+    }
 }
 
 /// The product an action is about, and its audit name.

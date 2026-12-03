@@ -354,7 +354,8 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   `launcher.d\vesper.json`.
 - **Headless join:** `vesper-launcher join [CODE] [--server HOST] [--role display|presentation]
   [--no-wait]`, through the running service's local API; without `--server`, the only Vesper
-  server found on the network.
+  server found on the network. `vesper-launcher leave`, `status` and `site info` go through the
+  same API (`docs/CLI.md`).
 
 ## Releases from GitHub
 

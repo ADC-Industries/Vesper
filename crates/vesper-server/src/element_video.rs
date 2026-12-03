@@ -991,7 +991,7 @@ mod tests {
             screen(model::ScreenKind::Signage {
                 channel: "c1".into(),
             }),
-            screen(model::ScreenKind::Stage { layout: None }),
+            screen(model::ScreenKind::Stage),
         ];
         assert!(!drawn_as_authored(&data, &state));
         // Another audience screen the look doesn't list draws it.

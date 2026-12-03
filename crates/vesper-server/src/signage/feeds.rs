@@ -2,13 +2,18 @@
 //! JSON, XML or RSS, from an address or a file on the server): Vesper schedules the reads,
 //! keeps the last good rows and maps columns to a feed slide's fields.
 //!
-//! A feed is read from an `http://` or `https://` address (not this machine's loopback or
-//! link-local addresses), or from a file in the signage feeds folder `<data>/signage-feeds/`
-//! ([`FOLDER`]), named by its name there: never from anywhere else on the server (H02-5).
+//! A feed is read from an `http://` or `https://` address (not this machine's own:
+//! [`crate::own_address`]; nor any link-local one, whoever's), or from a file in the signage
+//! feeds folder `<data>/signage-feeds/` ([`FOLDER`]), named by its name there: never from
+//! anywhere else on the server (H02-5). The address is checked as written when the feed is
+//! saved ([`crate::own_address::authority`] reads it; one that programs would read
+//! differently is refused). Each read goes through IDN's `read_table_with` under an address
+//! check ([`read_options`]): every connection, the first and each redirect's, is checked
+//! against the addresses of the one name lookup it connects to, so a name can't answer one
+//! address to a check and another to the read (DNS rebinding).
 
 use protocol::{SignageFeed, SignageMapping};
 use std::collections::BTreeMap;
-use std::net::IpAddr;
 use std::path::{Component, Path};
 
 /// The folder in the data directory feed files are read from.
@@ -36,11 +41,22 @@ pub fn source(url: &str, files: &Path) -> Result<String, String> {
         .find(|s| lower.starts_with(s))
     {
         let rest = &u[scheme.len()..];
-        let host = host_of(rest);
+        let host = crate::own_address::authority(rest)?.host;
         if host.is_empty() {
             return Err("the address has no host".into());
         }
-        if own_host(host) {
+        // An IPv6 zone (`%eth0`, `%25eth0` as a URL writes it) is no part of the address.
+        let link_local = host
+            .split_once('%')
+            .map_or(host.as_str(), |(h, _)| h)
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(crate::own_address::link_local);
+        if link_local {
+            return Err(format!(
+                "{host} is a link-local address: a feed is read from a routed address"
+            ));
+        }
+        if crate::own_address::own_host(&host) {
             return Err(format!(
                 "{host} is this machine: a feed is read from elsewhere"
             ));
@@ -80,38 +96,21 @@ pub fn source(url: &str, files: &Path) -> Result<String, String> {
     Ok(full.display().to_string())
 }
 
-/// The host of an address after its scheme (without user, port, path).
-fn host_of(rest: &str) -> &str {
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let auth = &rest[..end];
-    let auth = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
-    if let Some(v6) = auth.strip_prefix('[') {
-        return v6.split(']').next().unwrap_or_default();
-    }
-    auth.split(':').next().unwrap_or_default()
+/// An address a feed may connect to: not this machine's (IDN's `not_this_machine`, and
+/// [`crate::own_address::own_ip`]) and not link-local, whoever's.
+fn may_connect(ip: std::net::IpAddr) -> bool {
+    idn_feeds::not_this_machine(ip)
+        && !crate::own_address::own_ip(ip)
+        && !crate::own_address::link_local(ip)
 }
 
-/// This machine's own addresses (loopback, link-local, unspecified, `localhost`), and
-/// numbers that aren't written as a plain address (`127.1`, `2130706433`).
-fn own_host(host: &str) -> bool {
-    let h = host.trim_end_matches('.').to_ascii_lowercase();
-    if h == "localhost" || h.ends_with(".localhost") {
-        return true;
-    }
-    match h.parse::<IpAddr>() {
-        Ok(IpAddr::V4(a)) => a.is_loopback() || a.is_link_local() || a.is_unspecified(),
-        Ok(IpAddr::V6(a)) => {
-            a.is_loopback()
-                || a.is_unspecified()
-                || (a.segments()[0] & 0xffc0) == 0xfe80
-                || a.to_ipv4_mapped()
-                    .is_some_and(|v| v.is_loopback() || v.is_link_local() || v.is_unspecified())
-        }
-        Err(_) => {
-            h.chars().all(|c| c.is_ascii_digit() || c == '.')
-                || h.starts_with("0x")
-                || h.contains(".0x")
-        }
+/// How a feed is read: a file only when `from` is one ([`source`] gave its full path), and
+/// an address's every connection (redirects included) checked by [`may_connect`].
+fn read_options(from: &str) -> idn_feeds::ReadOptions {
+    let lower = from.to_ascii_lowercase();
+    idn_feeds::ReadOptions {
+        files: !(lower.starts_with("http://") || lower.starts_with("https://")),
+        web: idn_feeds::Policy::default().allowing(may_connect),
     }
 }
 
@@ -120,7 +119,14 @@ fn own_host(host: &str) -> bool {
 pub fn read(feed: &SignageFeed, files: &Path) -> Result<(Vec<Row>, Vec<String>), String> {
     let f = format(&feed.format)?;
     let from = source(&feed.url, files)?;
-    let (mut rows, mut columns) = idn_feeds::read_table(&from, f).map_err(|e| e.to_string())?;
+    let (mut rows, mut columns) = idn_feeds::read_table_with(&from, f, &read_options(&from))
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                format!("the address leads to this machine: a feed is read from elsewhere ({e})")
+            } else {
+                e.to_string()
+            }
+        })?;
     rows.truncate(KEPT_ROWS);
     if columns.is_empty() {
         // JSON and XML rows keep name order: the columns are every name seen.
@@ -255,6 +261,13 @@ mod tests {
             "http://2130706433/",
             "http://LOCALHOST./a",
             "http:///a.csv",
+            "http://[fe80::1]/a.csv",
+            // Review 8: a zone doesn't hide a link-local address.
+            "http://[fe80::2%25eth0]/feed.csv",
+            "http://[fe80::2%eth0]/feed.csv",
+            "http://[::ffff:169.254.1.2%251]/a.csv",
+            "http://u:p/w@127.0.0.1/a.csv",
+            "http://example.org\\@127.0.0.1/a.csv",
         ] {
             assert!(ok(bad).is_err(), "{bad} is refused");
         }
@@ -267,10 +280,67 @@ mod tests {
             ok("HTTPS://docs.example.org/x.csv").unwrap(),
             "https://docs.example.org/x.csv"
         );
+        let e = ok("http://[fe80::2%25eth0]/feed.csv").unwrap_err();
+        assert!(e.contains("link-local"), "{e}");
         assert!(
             ok("http://192.0.2.10:8080/events.json").is_ok(),
             "the LAN is fine"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review 4: an '@' in the path or query is no host, so such a feed saves; an address
+    /// read differently by different programs is refused.
+    #[test]
+    fn an_at_sign_in_the_path_or_query_is_no_host() {
+        let dir = std::env::temp_dir();
+        for u in [
+            "https://cdn.example.org/@church/events.csv",
+            "https://example.org/feed.csv?tag=@",
+            "https://example.org/feed.csv?v=a@1",
+        ] {
+            assert_eq!(source(u, &dir).unwrap(), u);
+        }
+        let e = source("http://u:p/w@192.0.2.9/a.csv", &dir).unwrap_err();
+        assert!(e.contains("% escapes"), "{e}");
+    }
+
+    /// Each read connects only where [`may_connect`] lets it, on IDN's one lookup (no second
+    /// lookup of ours to differ from: DNS rebinding).
+    #[test]
+    fn a_read_never_connects_to_this_machine() {
+        for own in [
+            "127.0.0.1",
+            "::1",
+            "0.0.0.0",
+            "169.254.169.254",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(!may_connect(own.parse().unwrap()), "{own}");
+        }
+        assert!(may_connect("192.0.2.10".parse().unwrap()));
+        // A listener here, reached by a name that resolves to it: refused at connect time.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let feed = SignageFeed {
+            id: "f".into(),
+            name: "Events".into(),
+            url: format!("http://localhost:{port}/a.csv"),
+            format: "csv".into(),
+            refresh: 60,
+            mapping: SignageMapping::default(),
+            columns: vec![],
+            rows: vec![],
+            read_at: None,
+            problem: None,
+        };
+        // `source` refuses localhost as written; IDN's check refuses the read itself.
+        assert!(read(&feed, &std::env::temp_dir()).is_err());
+        let from = format!("http://localhost:{port}/a.csv");
+        let e = idn_feeds::read_table_with(&from, idn_feeds::Format::Csv, &read_options(&from))
+            .unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+        assert!(!read_options(&from).files);
+        assert!(read_options("/data/signage-feeds/a.csv").files);
     }
 }

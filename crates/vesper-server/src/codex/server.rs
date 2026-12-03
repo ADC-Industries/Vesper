@@ -2,7 +2,7 @@
 //! actor as its [`Show`], and the writes the server plans for it (content edits through
 //! [`crate::content`], timers, messages, props and stage layouts through [`crate::showdocs`]).
 
-use super::writer::{Planned, decode};
+use super::writer::{Planned, StoredCopies, decode};
 use super::{CollectionUpdate, ContentPlanned, Server, Show, ShowFuture};
 use crate::Shared;
 use crate::actor::ShowHandle;
@@ -95,8 +95,13 @@ impl Server for Shared {
     ) -> Result<ContentPlanned, ConfigError> {
         recreate(content, kind, doc)
     }
-    fn check_show_doc(&self, kind: DocumentKind, doc: &Value) -> Result<(), ConfigError> {
-        crate::showdocs::check_document(kind, doc)
+    fn check_show_doc(
+        &self,
+        kind: DocumentKind,
+        doc: &mut Value,
+        existing: Option<&Value>,
+    ) -> Result<Vec<String>, ConfigError> {
+        crate::showdocs::check_document(kind, doc, existing)
     }
     fn presence_serve(&self, fingerprint: &str, kind: &str, payload: &[u8]) -> Reply {
         super::site_presence::serve(self, fingerprint, kind, payload)
@@ -163,12 +168,14 @@ pub fn live_items(sh: &Shared) -> Vec<String> {
 }
 
 /// Plans re-adding one content document as it was stored ([`Server::recreate`]): a create
-/// with its ID, through [`crate::content::plan`].
+/// with its ID, through [`crate::content::plan_with`], the document being its own earlier
+/// copy (its actions come back as they were stored).
 fn recreate(
     content: &CollectionContent,
     kind: DocumentKind,
     v: Value,
 ) -> Result<ContentPlanned, ConfigError> {
+    let stored = v.clone();
     let op = match kind {
         DocumentKind::Library => ContentOp::CreateLibrary(Box::new(protocol::CreateLibrary {
             name: None,
@@ -206,7 +213,11 @@ fn recreate(
             document: Some(decode(v)?),
         })),
     };
-    let plan = crate::content::plan(content, op)?;
+    let earlier = |_: DocumentKind, _: uuid::Uuid| {
+        let c: crate::showdocs::Copies = Box::new(std::iter::once(stored.clone()));
+        c
+    };
+    let plan = crate::content::plan_with(content, op, &earlier)?;
     Ok(ContentPlanned {
         change: plan.change,
         writes: plan.writes,
@@ -224,7 +235,7 @@ pub async fn content(
     client_id: Option<String>,
     by: ChangeBy,
 ) -> Result<ContentResult, ConfigError> {
-    let plan = |content: &Arc<CollectionContent>| {
+    let plan = |content: &Arc<CollectionContent>, copies: &StoredCopies<'_>| {
         let recreated = match &op {
             ContentOp::CreateLibrary(b) => b.document.as_ref().map(|d| d.id.0),
             ContentOp::CreatePresentation(b) => b.document.as_ref().map(|d| d.id.0),
@@ -234,7 +245,7 @@ pub async fn content(
             ContentOp::CreateGlobalGroup(b) => b.document.as_ref().map(|d| d.id.0),
             _ => None,
         };
-        let plan = crate::content::plan(content, op)?;
+        let plan = crate::content::plan_with(content, op, &|k, id| copies.of(k, id))?;
         let mut planned = Planned::new(
             plan.writes,
             CollectionUpdate::Content(plan.change),
@@ -251,7 +262,7 @@ pub async fn content(
         .await
 }
 
-/// A change of a timer, message, prop or stage layout (see [`crate::showdocs`]) of this
+/// A change of a timer, message, prop, stage layout, clear group or macro (see [`crate::showdocs`]) of this
 /// box's active collection, through the Codex writer.
 pub async fn docs(
     sh: &Arc<Shared>,
@@ -260,7 +271,7 @@ pub async fn docs(
     client_id: Option<String>,
     by: ChangeBy,
 ) -> Result<DocResult, ConfigError> {
-    let plan = |content: &Arc<CollectionContent>| {
+    let plan = |content: &Arc<CollectionContent>, copies: &StoredCopies<'_>| {
         let canvas = sh.data().settings.default_canvas_size;
         let trashed = match &op {
             DocOp::Delete { kind, id, .. } => {
@@ -275,7 +286,7 @@ pub async fn docs(
                 .and_then(|s| s.parse().ok()),
             _ => None,
         };
-        let plan = crate::showdocs::plan(content, canvas, op)?;
+        let plan = crate::showdocs::plan(content, canvas, op, &|k, id| copies.of(k, id))?;
         let ops = plan.ops.map(EditOps::Presentation);
         let events = plan
             .changes
@@ -288,16 +299,19 @@ pub async fn docs(
                 ops: ops.clone(),
             })
             .collect();
-        let mut planned = Planned::new(
-            plan.writes,
-            CollectionUpdate::ShowDocs {
+        let update = match (plan.clear_groups, plan.macros) {
+            (None, None) => CollectionUpdate::ShowDocs {
                 timers: plan.timers,
                 props: plan.props,
                 messages: plan.messages,
                 stage_layouts: plan.stage_layouts,
             },
-            events,
-        );
+            (clear_groups, macros) => CollectionUpdate::Actions {
+                macros,
+                clear_groups,
+            },
+        };
+        let mut planned = Planned::new(plan.writes, update, events);
         planned.trashed = trashed;
         planned.recreated = recreated;
         Ok((planned, plan.result))
@@ -319,5 +333,7 @@ fn show_doc(content: &CollectionContent, kind: DocKind, id: uuid::Uuid) -> Optio
         DocKind::Message => find(&content.messages, id),
         DocKind::Prop => find(&content.props, id),
         DocKind::StageLayout => find(&content.stage_layouts, id),
+        DocKind::ClearGroup => find(&content.clear_groups, id),
+        DocKind::Macro => find(&content.macros, id),
     }
 }

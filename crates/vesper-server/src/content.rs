@@ -529,6 +529,18 @@ fn put_group(
 
 /// Plans a change (no side effects).
 pub fn plan(data: &CollectionContent, op: ContentOp) -> Result<ContentPlan, ConfigError> {
+    plan_with(data, op, &crate::showdocs::no_earlier)
+}
+
+/// [`plan`] with a reader of documents' earlier stored copies (the Codex's history versions
+/// and trash entries; read only when an action a change stores fails a check): an action a
+/// presentation stored before, as it is, isn't refused when an edit or a recreate brings it
+/// back ([`crate::showdocs::Stored`]). No side effects.
+pub fn plan_with(
+    data: &CollectionContent,
+    op: ContentOp,
+    earlier: crate::showdocs::Earlier,
+) -> Result<ContentPlan, ConfigError> {
     let mut change = ContentChange::default();
     let mut writes = Vec::new();
     let mut events = Vec::new();
@@ -537,18 +549,19 @@ pub fn plan(data: &CollectionContent, op: ContentOp) -> Result<ContentPlan, Conf
             let cur = presentation(data, id)?;
             check_rev(cur, &if_match, "this presentation")?;
             let mut p = cur.clone();
-            let applied = edit::apply_presentation_with(&mut p, &edit.ops, Some(&data.themes))
-                .map_err(|f| ConfigError {
-                    error: ApiError::new(f.code, f.message),
-                    current: serde_json::to_value(EditConflict {
-                        revision: Some(revision(cur)),
-                        op_index: f.op_index,
-                        slide: f.slide,
-                        element: f.element,
-                        text: f.text,
-                    })
-                    .ok(),
-                })?;
+            let applied =
+                edit::apply_presentation_with(&mut p, &edit.ops, Some(&data.themes), earlier)
+                    .map_err(|f| ConfigError {
+                        error: ApiError::new(f.code, f.message),
+                        current: serde_json::to_value(EditConflict {
+                            revision: Some(revision(cur)),
+                            op_index: f.op_index,
+                            slide: f.slide,
+                            element: f.element,
+                            text: f.text,
+                        })
+                        .ok(),
+                    })?;
             if p != *cur {
                 p.modified_at = Some(now());
                 writes.push(put(&p)?);
@@ -687,6 +700,17 @@ pub fn plan(data: &CollectionContent, op: ContentOp) -> Result<ContentPlan, Conf
                     if let Some(l) = p.library {
                         library_exists(data, l)?;
                     }
+                    // New actions are checked; one this presentation stored before (its trash
+                    // entry: an undo of its delete) comes back as it was.
+                    let stored = crate::showdocs::Stored::of(
+                        [],
+                        DocumentKind::Presentation,
+                        p.id.0,
+                        earlier,
+                    );
+                    p.slides()
+                        .try_for_each(|s| stored.check_slide(s))
+                        .map_err(|e| err(ErrorCode::BadRequest, e))?;
                     p.schema_version = model::SCHEMA_VERSION;
                     // A language that is not a code is dropped (as `setPresentation` refuses it).
                     p.language = p.language.as_deref().and_then(model::language_code);
@@ -1005,8 +1029,18 @@ pub fn plan(data: &CollectionContent, op: ContentOp) -> Result<ContentPlan, Conf
                 ));
             }
             let mut doc = crate::themes::theme_document(cur);
-            let applied =
-                edit::apply_presentation(&mut doc, &edit.ops).map_err(|f| ConfigError {
+            // The theme's earlier copies (in its template document's form), for an action
+            // the theme stored before (an undo of a template slide's delete).
+            let theme_earlier = |_: DocumentKind, _: uuid::Uuid| {
+                let copies: crate::showdocs::Copies =
+                    Box::new(earlier(DocumentKind::Theme, id.0).filter_map(|v| {
+                        let t: Theme = serde_json::from_value(v).ok()?;
+                        serde_json::to_value(crate::themes::theme_document(&t)).ok()
+                    }));
+                copies
+            };
+            let applied = edit::apply_presentation_with(&mut doc, &edit.ops, None, &theme_earlier)
+                .map_err(|f| ConfigError {
                     error: ApiError::new(f.code, f.message),
                     current: serde_json::to_value(EditConflict {
                         revision: Some(revision(cur)),

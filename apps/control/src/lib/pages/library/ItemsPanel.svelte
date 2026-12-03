@@ -310,7 +310,7 @@
     if (libraryState.searchFocus) node.focus();
   }
 
-  const KIND: Record<string, string> = { presentation: "Song", playlistNode: "Playlist", prop: "Prop", timer: "Timer", message: "Message", stageLayout: "Stage layout", library: "Shelf" };
+  const KIND: Record<string, string> = { presentation: "Song", playlistNode: "Playlist", prop: "Prop", timer: "Timer", message: "Message", stageLayout: "Stage theme", library: "Shelf" };
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -425,7 +425,7 @@
       {:else}
         <p class="empty">Nothing was deleted in the last 30 days.</p>
       {/each}
-      {#if libraryPage.trash.length}<p class="foot">Deleted songs, playlists, props, timers and stage layouts stay here for 30 days.</p>{/if}
+      {#if libraryPage.trash.length}<p class="foot">Deleted songs, playlists, props, timers and stage themes stay here for 30 days.</p>{/if}
     </div>
   {:else}
     <div class="table" class:four={heads.length > 3}>

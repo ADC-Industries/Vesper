@@ -2,7 +2,8 @@
 //! versions kept once per interval when a presentation changes, listed newest first with who
 //! replaced them, read back, restored as a new change (keeping what it replaced: the undo),
 //! the settings (admin, bounds), and the refusals (a kind without a history, a deleted
-//! document, an unknown version).
+//! document, an unknown version). Themes and macros keep their last 20 copies on disk, for
+//! undo only, whatever the settings, with no versions REST.
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -206,4 +207,99 @@ async fn versions_are_kept_listed_and_restored() {
     assert!(!v["versions"].as_array().unwrap().is_empty());
     let r = call(addr, "POST", &format!("{path}/{kept}/restore"), None).await;
     ok(&r, 409, "deleted restore");
+}
+
+/// The names in the copies kept on disk for document `id` of `kind` (`theme`, `macro`) in the
+/// collection `main`, oldest first.
+fn copies_on_disk(fx: &Fixture, main: &str, kind: &str, id: &str) -> Vec<String> {
+    let dir = fx
+        .dir
+        .join(format!("codex/collections/{main}/history/{kind}/{id}"));
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|p| {
+            let v: Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+            v["document"]["name"].as_str().unwrap().to_string()
+        })
+        .collect()
+}
+
+/// Themes and macros keep the copies their edits replace for undo only: every edit counts (the
+/// settings' interval and `keep` are not theirs), the last 20 stay (21+ edits prune the
+/// oldest), and the versions REST refuses them (`400`), listing, reading and restoring alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn theme_and_macro_copies_are_kept_for_undo_only() {
+    let fx = fixture("codex-copies");
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    // Settings that would keep one version per sitting, at most 2: not for copies.
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/codex/history/settings",
+            Some(json!({"keep": 2, "minIntervalMinutes": 60})),
+        )
+        .await,
+        200,
+        "settings",
+    );
+    let main = get_json(addr, "/api/v1/codex").await["collection"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = call(addr, "POST", "/api/v1/themes", Some(json!({"name": "T0"}))).await;
+    let tid = ok(&r, 201, "theme")["id"].as_str().unwrap().to_string();
+    let r = call(addr, "POST", "/api/v1/macros", Some(json!({"name": "M0"}))).await;
+    let mid = ok(&r, 201, "macro")["id"].as_str().unwrap().to_string();
+    let (tpath, mpath) = (
+        format!("/api/v1/themes/{tid}"),
+        format!("/api/v1/macros/{mid}"),
+    );
+    for i in 1..=22 {
+        let r = call(
+            addr,
+            "PUT",
+            &tpath,
+            Some(json!({ "name": format!("T{i}") })),
+        )
+        .await;
+        ok(&r, 200, "theme edit");
+        let mut m = get_json(addr, &mpath).await;
+        m["name"] = json!(format!("M{i}"));
+        ok(&call(addr, "PUT", &mpath, Some(m)).await, 200, "macro edit");
+    }
+    // 22 copies replaced (T0 to T21): the oldest two pruned.
+    let want = |p: &str| -> Vec<String> { (2..=21).map(|i| format!("{p}{i}")).collect() };
+    assert_eq!(copies_on_disk(&fx, &main, "theme", &tid), want("T"));
+    assert_eq!(copies_on_disk(&fx, &main, "macro", &mid), want("M"));
+
+    for (kind, id) in [("theme", &tid), ("macro", &mid)] {
+        let path = format!("/api/v1/codex/history/{kind}/{id}");
+        let r = call(addr, "GET", &path, None).await;
+        assert!(
+            ok(&r, 400, kind)["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("presentations and playlists"),
+            "{}",
+            String::from_utf8_lossy(&r.body)
+        );
+        ok(
+            &call(addr, "GET", &format!("{path}/0000000000001"), None).await,
+            400,
+            "read",
+        );
+        ok(
+            &call(addr, "POST", &format!("{path}/0000000000001/restore"), None).await,
+            400,
+            "restore",
+        );
+    }
+    server.shutdown().await.unwrap();
 }

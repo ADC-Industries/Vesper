@@ -135,6 +135,9 @@ struct State {
     /// When it failed: the next try waits [`ExportOptions::retry_after`] (cleared by a success
     /// and by new settings or a new passphrase).
     failed_at: Option<std::time::Instant>,
+    /// Counts changes of the settings and the passphrase: a try that read older ones and
+    /// failed doesn't make the new ones wait.
+    changes: u64,
     /// Uploaded imports by ID.
     imports: BTreeMap<String, import::Pending>,
 }
@@ -144,6 +147,9 @@ pub struct Exports {
     opts: ExportOptions,
     /// One export or import at a time.
     running: tokio::sync::Mutex<()>,
+    /// Held while the settings or the passphrase change and while a scheduled try reads them,
+    /// so a try reads them and [`State::changes`] as one.
+    config: tokio::sync::Mutex<()>,
     state: Mutex<State>,
 }
 
@@ -192,6 +198,7 @@ impl Exports {
         Exports {
             opts,
             running: tokio::sync::Mutex::new(()),
+            config: tokio::sync::Mutex::new(()),
             state: Mutex::new(State::default()),
         }
     }

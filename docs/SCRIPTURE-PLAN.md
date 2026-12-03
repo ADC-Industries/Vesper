@@ -77,9 +77,9 @@ default translation, verse numbers, slide split (Oriel preferences, like other v
 
 ## Deferred
 
-Online providers (API.Bible, ESV API) with the church's key stored server-side, never sent to
-Oriel, caching within each provider's terms and their attribution lines (stage 5); importing a
-licensed translation into the Codex. (Non-English book names and re-splitting a passage when
+Other online providers (API.Bible, ESV API; the owner chose YouVersion Platform first, stage 5
+below); importing a licensed translation into the Codex; keeping online passages on disk (waits
+for YouVersion's terms). (Non-English book names and re-splitting a passage when
 its theme changes: done in batch 9, see the end.)
 
 ## Owner questions (answered with the recommendation, proceeding)
@@ -105,18 +105,42 @@ its theme changes: done in batch 9, see the end.)
 3. Slide generation (`vesper_scripture::slides`), the server routes
    (`crates/vesper-server/src/api/scripture.rs`), server test `scripture::`. **Done.**
 4. The Oriel Bible page, stub routes and fixtures, vitest, shots; Settings ▸ Bible. **Done.**
-5. Online providers. **Not started.** What's left, precisely:
-   - a provider setting per box (`PUT /scripture/providers/{apiBible|esv}` with the church's
-     key; admins; stored in `machine/`, never returned to clients, only `configured: true`);
-   - an `online` origin in `ScriptureTranslation`, translations listed from the provider's
-     catalogue (API.Bible: the church's allowed Bibles; ESV: one);
-   - passage fetches through the official APIs only, cached per box within each provider's
-     terms (both limit how much may be stored and require usage reporting or notices: read the
-     current terms when building it),
-     search through the provider's search endpoint;
-   - the provider's required notice as the translation's `attribution` (so it lands on the
-     last slide automatically), and its copyright line in Oriel's passage view;
-   - Oriel: Settings ▸ Bible gets a key field per provider (write-only) and a status line.
+5. Online providers: **YouVersion Platform, done** (owner's choice, 2026-12-02; API.Bible and
+   ESV not now). What was built (`vesper_scripture::youversion`):
+   - **The key.** One Vesper project app key, compiled into release builds
+     (`VESPER_YOUVERSION_KEY` at build time from the build machine's private
+     `~/.config/vesper-release/youversion.key`, `packaging/youversion-key.sh`, docs/PACKAGING.md;
+     never in the repository), and optionally the church's own key per box (`PUT
+     /scripture/providers/youversion`, admins; `<data>/machine/scripture.json`, owner-only;
+     never returned), which overrides it. Without either: "not configured in this build".
+   - **Translations**: the Bibles the key is licensed for (`GET /v1/bibles?language_ranges[]=*`,
+     never `all_available`), `origin: online`, IDs `yv-<id>`, listed every 15 minutes at most (a
+     failed listing is retried after a minute); versification from each Bible's index on first
+     use; book names from the index (in the Bible's language).
+   - **Passages** through the passages endpoint only, as HTML split at YouVersion's verse
+     markers (`yv-v`; labels, notes and headings left out; headings and notes not even asked
+     for), one request per chapter of a reference (YouVersion's ranges can't cross chapters), only
+     the verses not fetched yet. The Bible's `copyright` (one line) is the translation's
+     `attribution`: on the last generated slide, and under the passage on the Bible page.
+   - **Search**: `GET /v1/search-verses` (references only), at most 20 hits, their text fetched
+     a chapter at a time; YouVersion's order.
+   - **Errors**: no key, 401 (key refused), 403 (Bible not licensed), 429 (rate limited: no
+     request until `Retry-After` has passed), offline: each with an operator-facing message
+     (`503` / `429` to clients, never `401`/`403`), the last one in the status. Built-in
+     translations keep working whatever happens.
+   - **Caching** (Terms of Use not readable yet when this was built): fetched verses are kept in
+     memory for the server's run (a service doesn't fetch them twice; at most 50 000 verses).
+     Nothing goes to disk: `youversion::PERSISTENT_CACHE` is `false` and stays so until the
+     owner confirms what YouVersion's terms allow (then: a cache on disk, offline use). No
+     ETag revalidation yet (nothing is kept long enough to need it).
+   - **Oriel**: online translations marked "· online" in the pickers, a note under the picker,
+     the copyright line under the passage; Settings ▸ Bible: YouVersion's status line (which
+     key, the Bibles, the last error), a write-only "Use our own key" field with Save / Clear,
+     "Check again".
+   - Tests: unit tests against a fake YouVersion (`vesper_scripture::fake`, feature `fake`:
+     synthetic Bibles on loopback), server tests `scripture_online::`, vitest.
+   - Not verified: the real YouVersion API (no key yet); its HTML markup and index shape are
+     taken from its docs and its SDKs.
 
 ## Batch 6 (lane S): passages that fit the theme's text box
 

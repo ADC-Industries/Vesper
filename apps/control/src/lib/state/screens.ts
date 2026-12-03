@@ -843,14 +843,14 @@ export function fieldSlot(field: string | null | undefined): string {
   return field;
 }
 
-// ---- arrangements (Single / Mirror / Grouped / Edge Blend) -----------------------------------
+// ---- arrangements (Single / Mirror / Grid / Edge Blend) -----------------------------------
 
 export type ArrangementKindValue = "single" | "mirror" | "grouped" | "edgeBlend";
 
 export const ARRANGEMENTS: { kind: ArrangementKindValue; label: string; hint: string }[] = [
   { kind: "single", label: "Single", hint: "One output shows the whole screen." },
   { kind: "mirror", label: "Mirror", hint: "Every output shows the whole screen." },
-  { kind: "grouped", label: "Grouped", hint: "The screen spans a grid of displays; each output shows its tile. The bezel is the part of the picture hidden behind the frames between two displays." },
+  { kind: "grouped", label: "Grid", hint: "The screen spans a grid of displays; each output shows its tile. The bezel is the part of the picture hidden behind the frames between two displays." },
   { kind: "edgeBlend", label: "Edge Blend", hint: "The screen spans overlapping projectors; each output shows its tile and fades the edges it shares with a neighbour, so the overlap is as bright as the rest." },
 ];
 

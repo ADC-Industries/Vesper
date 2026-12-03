@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Look } from "$protocol";
-import { freeName, isDirty, languageOf, movedKey, reselect, shows, sortKeyBetween, withLanguage, withLayer, withMask, withStored, withTheme } from "./looks";
+import { freeName, isDirty, languageOf, movedKey, reselect, shows, sortKeyBetween, stageThemeOf, withLanguage, withLayer, withMask, withStageTheme, withStored, withTheme } from "./looks";
 
 const A = "5eed0000-0000-4000-8000-00000000000a";
 const B = "5eed0000-0000-4000-8000-00000000000b";
@@ -42,11 +42,33 @@ describe("looks matrix", () => {
     expect(withLanguage(l, A, "auto").screens).toEqual([]);
   });
 
+  it("sets a stage screen's theme (a stage layout), the default when cleared", () => {
+    expect(stageThemeOf(look(), B)).toBeNull();
+    let l = withStageTheme(look(), B, { id: "sl1", name: "Band" });
+    expect(l.stageScreens).toEqual([{ screen: B, layout: { id: "sl1", name: "Band" } }]);
+    expect(stageThemeOf(l, B)?.id).toBe("sl1");
+    expect(stageThemeOf(l, A)).toBeNull();
+    // Another layout replaces it; the audience entries are untouched.
+    l = withStageTheme(withLayer(l, A, "media", false), B, { id: "sl2" });
+    expect(l.stageScreens).toEqual([{ screen: B, layout: { id: "sl2" } }]);
+    expect(l.screens).toEqual([{ screen: A, layers: { media: false } }]);
+    // Cleared: no list left.
+    expect("stageScreens" in withStageTheme(l, B, null)).toBe(false);
+  });
+
+  it("tells a changed stage theme from the stored look (not its name hint)", () => {
+    const stored = look({ stageScreens: [{ screen: B, layout: { id: "sl1", name: "Band" } }] });
+    expect(isDirty(withStageTheme(stored, B, { id: "sl1" }), stored)).toBe(false);
+    expect(isDirty(withStageTheme(stored, B, { id: "sl2" }), stored)).toBe(true);
+    expect(isDirty(withStageTheme(stored, B, null), stored)).toBe(true);
+  });
+
   it("never mutates the look it was given", () => {
     const l = look({ screens: [{ screen: A, layers: { media: false } }] });
     const before = JSON.stringify(l);
     withLayer(l, A, "slide", false);
     withTheme(l, A, null);
+    withStageTheme(l, B, { id: "sl1" });
     expect(JSON.stringify(l)).toBe(before);
   });
 

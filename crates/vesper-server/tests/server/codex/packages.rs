@@ -1115,3 +1115,210 @@ async fn a_propresenter_library_imported_twice_keeps_what_changed_where() {
         "{h}"
     );
 }
+
+/// Review 5: a package's (or a ProPresenter import's) presentation or macro with an action the
+/// server refuses is imported with that action tidied, listed in `tidied`: a delay out of
+/// range clamped (an older converter kept ProPresenter's negative delays), an action to this
+/// machine left out. A replacement keeps an action the collection's own copy stores as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bad_actions_are_tidied_and_reported_not_the_document_skipped() {
+    let fx = fixture("cx-package-tidy");
+    let comm = |protocol, address: &str| {
+        model::SlideAction::new(model::ActionKind::Communication {
+            protocol,
+            address: address.into(),
+            message: "GO".into(),
+            method: model::HttpMethod::Get,
+        })
+    };
+    let own = comm(model::CommProtocol::Tcp, "127.0.0.1:5556");
+    // The fixture's song stores an action to this machine (saved before the check).
+    let mut song = fx.song.clone();
+    song.sections[0].slides[0].actions = vec![own.clone()];
+    write_doc(
+        &fx.dir,
+        "portable",
+        "presentation",
+        &song.id.0.to_string(),
+        &song,
+    );
+    let s = start_server(&fx, true, false).await;
+    let addr = s.addr;
+    let main = get_json(addr, "/api/v1/codex").await["collection"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut late = comm(model::CommProtocol::Udp, "192.0.2.10:9000");
+    late.delay = -2.0;
+    let mut new = fx.second.clone();
+    new.id = model::PresentationId::new();
+    new.name = "Crafted Song".into();
+    new.sections[0].slides[0].actions = vec![own.duplicate(), late.clone()];
+    let mut renamed = song.clone();
+    renamed.name = "Song renamed by the package".into();
+    let m = model::Macro {
+        name: "Crafted Macro".into(),
+        sort_key: "z".into(),
+        actions: vec![
+            own.duplicate(),
+            comm(model::CommProtocol::Udp, "192.0.2.11:9000"),
+        ],
+        ..model::Macro::default()
+    };
+    let file = crafted(
+        &[
+            ("presentation", serde_json::to_value(&new).unwrap()),
+            ("presentation", serde_json::to_value(&renamed).unwrap()),
+            ("macro", serde_json::to_value(&m).unwrap()),
+        ],
+        &[],
+    );
+    let r = import(
+        addr,
+        &file,
+        json!({"collection": main, "conflicts": "replace"}),
+    )
+    .await;
+    assert_eq!(r["skipped"], json!([]), "{r}");
+    assert_eq!(r["added"], 2, "{r}");
+    assert_eq!(r["replaced"], 1, "{r}");
+    let tidied = r["tidied"].as_array().expect("tidied listed");
+    let of = |id: String| {
+        tidied
+            .iter()
+            .find(|t| t["id"] == id.as_str())
+            .unwrap_or_else(|| panic!("{id} in {r}"))["reason"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let why = of(new.id.0.to_string());
+    assert!(
+        why.contains("set to 0 s") && why.contains("this machine"),
+        "{why}"
+    );
+    assert!(of(m.id.0.to_string()).contains("this machine"), "{r}");
+    assert_eq!(
+        tidied.len(),
+        2,
+        "the replaced song keeps its own action: {r}"
+    );
+
+    let p = get_json(addr, &format!("/api/v1/presentations/{}", new.id.0)).await;
+    let mut kept = late.clone();
+    kept.delay = 0.0;
+    assert_eq!(
+        p["sections"][0]["slides"][0]["actions"],
+        json!([kept]),
+        "{p}"
+    );
+    let p = get_json(addr, &format!("/api/v1/presentations/{}", song.id.0)).await;
+    assert_eq!(p["name"], "Song renamed by the package");
+    assert_eq!(
+        p["sections"][0]["slides"][0]["actions"],
+        json!([own]),
+        "{p}"
+    );
+    let got = get_json(addr, &format!("/api/v1/macros/{}", m.id.0)).await;
+    assert_eq!(got["actions"], json!([m.actions[1]]), "{got}");
+}
+
+/// Review 6: a document is listed in `tidied` only once it is added or replaced (a second
+/// import of the same package finds it the same: not listed); a TCP / UDP address that can't
+/// be read as `host:port` (saved by an older version) is cleared, the action and its message
+/// kept, the note showing no more of the address than it could read; so is an HTTP address
+/// that isn't an http:// or https:// URL (review 8); an action of a protocol a newer version
+/// added is never left out for its address's form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tidied_lists_documents_that_went_in_and_keeps_actions_with_unreadable_addresses() {
+    let fx = fixture("cx-package-tidy-6");
+    let s = start_server(&fx, true, false).await;
+    let addr = s.addr;
+    let main = get_json(addr, "/api/v1/codex").await["collection"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let comm = |protocol, address: &str, message: &str| {
+        model::SlideAction::new(model::ActionKind::Communication {
+            protocol,
+            address: address.into(),
+            message: message.into(),
+            method: model::HttpMethod::Get,
+        })
+    };
+    let no_port = comm(model::CommProtocol::Tcp, "lights.local", r"GO 1\r");
+    let secret = comm(model::CommProtocol::Udp, "admin:secret@cam.local:9000", "X");
+    let own = comm(model::CommProtocol::Tcp, "127.0.0.1:5556", "Y");
+    let ftp = comm(
+        model::CommProtocol::Http,
+        "ftp://admin:secret@cam.local/x",
+        "V",
+    );
+    let mut song = fx.second.clone();
+    song.id = model::PresentationId::new();
+    song.name = "Tidied Song".into();
+    song.sections[0].slides[0].actions = vec![no_port.clone(), secret.clone(), ftp.clone()];
+    let mut song = serde_json::to_value(&song).unwrap();
+    // A protocol of a newer version (read as `unknown` here).
+    let newer = json!({"id": uuid::Uuid::new_v4().to_string(), "enabled": true,
+        "kind": {"type": "communication", "protocol": "websocket",
+                 "address": "ws://cam.local/cue", "message": "Z", "method": "GET"}});
+    song["sections"][0]["slides"][0]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(newer);
+    let m = model::Macro {
+        name: "Tidied Macro".into(),
+        sort_key: "z".into(),
+        actions: vec![
+            own.clone(),
+            comm(model::CommProtocol::Udp, "192.0.2.11:9000", "W"),
+        ],
+        ..model::Macro::default()
+    };
+    let file = crafted(
+        &[
+            ("presentation", song.clone()),
+            ("macro", serde_json::to_value(&m).unwrap()),
+        ],
+        &[],
+    );
+    let apply = json!({"collection": main, "conflicts": "replace"});
+    let r = import(addr, &file, apply.clone()).await;
+    assert_eq!(r["skipped"], json!([]), "{r}");
+    assert_eq!(r["added"], 2, "{r}");
+    let tidied = r["tidied"].as_array().expect("tidied listed").clone();
+    assert_eq!(tidied.len(), 2, "{r}");
+    let why = tidied
+        .iter()
+        .find(|t| t["id"] == song["id"])
+        .unwrap_or_else(|| panic!("{r}"))["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(why.matches("address was cleared").count(), 3, "{why}");
+    assert!(why.contains("ftp://cam.local isn't an http://"), "{why}");
+    assert!(
+        !why.contains("secret") && !why.contains("left out"),
+        "{why}"
+    );
+
+    let id = song["id"].as_str().unwrap();
+    let p = get_json(addr, &format!("/api/v1/presentations/{id}")).await;
+    let actions = p["sections"][0]["slides"][0]["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 4, "every action kept: {p}");
+    // Cleared (an empty address isn't written), the message kept.
+    assert!(actions[0]["kind"].get("address").is_none(), "{p}");
+    assert_eq!(actions[0]["kind"]["message"], r"GO 1\r", "{p}");
+    assert!(actions[1]["kind"].get("address").is_none(), "{p}");
+    assert!(actions[2]["kind"].get("address").is_none(), "{p}");
+    assert_eq!(actions[2]["kind"]["message"], "V", "{p}");
+    assert_eq!(actions[3]["kind"]["address"], "ws://cam.local/cue", "{p}");
+
+    // The same package again: nothing changes, nothing is listed as tidied.
+    let r = import(addr, &file, apply).await;
+    assert_eq!(r["skipped"], json!([]), "{r}");
+    assert_eq!(r["same"], 2, "{r}");
+    assert!(r["tidied"].as_array().is_none_or(Vec::is_empty), "{r}");
+}

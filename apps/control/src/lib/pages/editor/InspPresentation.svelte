@@ -208,7 +208,7 @@
     <Button size="sm" onclick={() => (shell.chordPro = { mode: "apply", presentation: pres.id })} data-testid="add-chordpro">Add Chords from ChordPro…</Button>
     <a class="link" href={conn.rest.chordProUrl(pres.id)} download data-testid="export-chordpro">Export ChordPro</a>
   </div>
-  <p class="note">{chordLines ? `${chordLines} line${chordLines === 1 ? "" : "s"} with chords.` : "No chords yet."} Musicians see them on chord stage layouts, transposed for their capo; the audience never does.</p>
+  <p class="note">{chordLines ? `${chordLines} line${chordLines === 1 ? "" : "s"} with chords.` : "No chords yet."} Musicians see them on chord stage themes, transposed for their capo; the audience never does.</p>
 </section>
 
 <section class="sec">

@@ -742,6 +742,121 @@ pub struct LookEntry {
     pub look: model::Look,
 }
 
+/// A clear group with its revision: `GET /api/v1/clear-groups` (array, in their order),
+/// `GET`, `POST`, `PUT /api/v1/clear-groups/{id}`. Same rules as [`TimerEntry`] (`If-Match`,
+/// `409` with `current`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearGroupEntry {
+    /// Opaque content revision.
+    pub revision: String,
+    /// The document.
+    #[serde(flatten)]
+    pub group: model::ClearGroup,
+}
+
+/// A macro with its revision: `GET /api/v1/macros` (array, in their order),
+/// `GET`, `POST`, `PUT /api/v1/macros/{id}`. Same rules as [`TimerEntry`] (`If-Match`, `409`
+/// with `current`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MacroEntry {
+    /// Opaque content revision.
+    pub revision: String,
+    /// The document.
+    #[serde(flatten)]
+    pub r#macro: model::Macro,
+}
+
+/// `GET`, `PUT /api/v1/startup-macros`: whether this server runs the startup macros (those
+/// with `runOnStartup`) when it starts. Macros are the site's (Codex documents, on every
+/// server of the site); this setting is the server's own (machine-local), off by default, so
+/// only the servers it is switched on for run them. `PUT`: admins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupMacros {
+    /// Run them on this server.
+    #[serde(default)]
+    pub run_here: bool,
+}
+
+/// `POST /api/v1/looks/import` (a preview: [`LookImportPreview`]) and
+/// `POST /api/v1/looks/import/apply` ([`LooksImported`]): looks and masks from another program
+/// (Import ▸ ProPresenter Library…) onto this server, each compared with the server's own by
+/// the collision model of every import (`new`, `identical`, `conflict`, `sameName` by name;
+/// the same choices as a package's). The looks already name this server's screens (the user
+/// matched them); the masks are written first, so the looks can use them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LookImport {
+    /// The looks.
+    #[serde(default)]
+    pub looks: Vec<model::Look>,
+    /// The masks (the looks' and others picked).
+    #[serde(default)]
+    pub masks: Vec<model::Mask>,
+    /// The program they come from (a kept-both document's name suffix: "Lyrics
+    /// (ProPresenter)"; else " (imported)").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub program: Option<crate::ImportProgram>,
+    /// The apply: a choice per `conflict` or `sameName` document.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<crate::PackageDecision>,
+    /// The apply: every `conflict` without a decision (default `keepExisting`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub conflicts: Option<crate::CollisionChoice>,
+    /// The apply: every `sameName` document without a decision (default `keepBoth`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub same_name: Option<crate::CollisionChoice>,
+}
+
+/// The answer to `POST /api/v1/looks/import`: each look and mask compared with the server's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LookImportPreview {
+    /// The masks, then the looks.
+    pub items: Vec<crate::PackagePreviewItem>,
+}
+
+/// An imported document whose ID changed on the server (a `keepBoth` conflict's copy, a
+/// `sameName` one that went into the server's document of that name).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedId {
+    /// Its ID as it came.
+    pub from: String,
+    /// Its ID here.
+    pub to: String,
+}
+
+/// The answer to `POST /api/v1/looks/import/apply`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LooksImported {
+    /// Documents added (not counting `keptBoth`).
+    pub added: u32,
+    /// Documents replaced.
+    pub replaced: u32,
+    /// Documents the server had already with the same content.
+    pub same: u32,
+    /// Conflicts and same-name documents whose server's own one was kept.
+    pub kept: u32,
+    /// Documents added beside the server's own (`keepBoth`).
+    pub kept_both: u32,
+    /// Documents left out, and why.
+    pub skipped: Vec<crate::PackageSkipped>,
+    /// What was changed on the way in ("Look “Lyrics”: its theme row was left empty: theme
+    /// “Lower Third” isn't in this server's collection").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// The IDs that changed (macros naming a look follow them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remapped: Vec<ImportedId>,
+}
+
 /// `POST /api/v1/looks/{id}/duplicate`, `/masks/{id}/duplicate`: a copy with a new ID, right
 /// after the original.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

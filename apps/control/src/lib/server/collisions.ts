@@ -59,9 +59,29 @@ export const KIND_WORD: Partial<Record<PackagePreviewItem["kind"], string>> = {
   message: "message",
   prop: "prop",
   stageLayout: "stage layout",
+  clearGroup: "clear group",
+  macro: "macro",
+  look: "look",
+  mask: "mask",
 };
 
-const ORDER: PackagePreviewItem["kind"][] = ["playlistNode", "presentation", "library", "theme", "mediaAsset", "mediaBin", "globalGroup", "timer", "message", "prop", "stageLayout"];
+const ORDER: PackagePreviewItem["kind"][] = [
+  "playlistNode",
+  "presentation",
+  "library",
+  "theme",
+  "mediaAsset",
+  "mediaBin",
+  "globalGroup",
+  "timer",
+  "message",
+  "prop",
+  "stageLayout",
+  "clearGroup",
+  "macro",
+  "look",
+  "mask",
+];
 const byKindName = (a: PackagePreviewItem, b: PackagePreviewItem) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || (a.name ?? "").localeCompare(b.name ?? "");
 
 /** The state for a preview's items: nothing chosen yet. */

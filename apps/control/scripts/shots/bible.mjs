@@ -3,7 +3,8 @@
 // `bibleStub.on`): the page before a passage is chosen, a typed reference with its parse
 // feedback, the passage with verses selected and its generated slides with a theme, a parallel
 // passage (a second translation side by side, then stacked), a word search, a bad reference,
-// and Settings ▸ Bible.
+// an online (YouVersion) translation's passage with its copyright line, and Settings ▸ Bible
+// (YouVersion's status, then with the church's own key saved).
 import { bibleStub } from "../../test/stub/routes/bible.mjs";
 
 export default async function ({ page, openPage, settle, shot, step }) {
@@ -55,6 +56,21 @@ export default async function ({ page, openPage, settle, shot, step }) {
       await settle(600);
       await shot("bible-reference-bad");
     });
+    await step("bible online translation", async () => {
+      const picker = page.getByTestId("bible-translation");
+      const before = await picker.inputValue();
+      try {
+        await picker.selectOption({ value: "yv-9001" });
+        await settle(600);
+        await box.fill("Ps 23:1-4");
+        await box.press("Enter");
+        await settle(900);
+        await shot("bible-online");
+      } finally {
+        await picker.selectOption({ value: before });
+        await settle(300);
+      }
+    });
   } finally {
     bibleStub.on = false;
   }
@@ -63,8 +79,14 @@ export default async function ({ page, openPage, settle, shot, step }) {
     await settle(600);
     try {
       await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Bible", exact: true }).click();
-      await settle(400);
+      await settle(600);
       await shot("settings-bible");
+      await page.getByTestId("youversion-key").fill("made-up-church-key");
+      await page.getByTestId("bible-youversion").getByRole("button", { name: "Save" }).click();
+      await settle(600);
+      await shot("settings-bible-church-key");
+      await page.getByTestId("bible-youversion").getByRole("button", { name: "Clear" }).click();
+      await settle(300);
     } finally {
       await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Close" }).click();
       await settle(200);

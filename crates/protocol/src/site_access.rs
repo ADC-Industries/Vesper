@@ -319,7 +319,8 @@ pub struct FinishSetup {
 #[serde(rename_all = "camelCase")]
 pub struct SetAdminPassword {
     /// The password now: needed when one is set, except in a trusted local request on the
-    /// server machine (the reset: the Launcher on that PC, or `vesper admin-password reset`).
+    /// server machine (the reset: the Launcher on that PC, or
+    /// `vesper-launcher admin-password reset`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub current: Option<String>,

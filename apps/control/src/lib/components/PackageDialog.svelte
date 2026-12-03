@@ -53,6 +53,12 @@
             {#each p.result.skipped as s (s.id)}<li><strong>{s.name || s.id}</strong>: {s.reason}</li>{/each}
           </ul>
         {/if}
+        {#if (p.result.tidied ?? []).length}
+          <p class="note">Imported with some actions changed:</p>
+          <ul class="skipped">
+            {#each p.result.tidied ?? [] as s (s.id)}<li><strong>{s.name || s.id}</strong>: {s.reason}</li>{/each}
+          </ul>
+        {/if}
       </div>
     {:else if !p.preview}
       <div class="col">

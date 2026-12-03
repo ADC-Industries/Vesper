@@ -11,8 +11,8 @@ export type RightTab = "timers" | "messages" | "stage";
 export const RIGHT_TABS: RightTab[] = ["timers", "messages", "stage"];
 
 /** The bottom bin's tabs (Video Inputs is drawn too, disabled until the server has inputs). */
-export type BinTab = "media" | "audio" | "props" | "macros" | "inputs";
-export const BIN_TABS: BinTab[] = ["media", "audio", "props", "macros", "inputs"];
+export type BinTab = "media" | "audio" | "props" | "macros" | "clearGroups" | "inputs";
+export const BIN_TABS: BinTab[] = ["media", "audio", "props", "macros", "clearGroups", "inputs"];
 
 /** What the right column's transport acts on. */
 export type TransportTarget = "video" | "audio";

@@ -22,9 +22,12 @@
 //! [`mosaic`]. How the server has the machine's IDN Node (`SiteStatus.idnNode`): [`idn_node`].
 //! IDN's network checks (`GET /api/v1/diagnostics/idn`) and who may run them: [`idn_doctor`].
 //! The site's name and who may set it: [`naming`]. PCs, codes with a role, the set-up flag,
-//! the admin password and the server machine's Launcher: [`access`].
+//! the admin password and the server machine's Launcher: [`access`]. What the web admin panel
+//! reads (outputs' status, the machine's details, the logs, the events-only WebSocket):
+//! [`admin_status`].
 
 mod access;
+mod admin_status;
 mod codex_member;
 mod hardening;
 mod idn_doctor;

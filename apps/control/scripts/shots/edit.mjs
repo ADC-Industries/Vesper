@@ -1,6 +1,6 @@
 // Shots of the Edit page (see scripts/shots.mjs for `ctx`), with a synthetic presentation whose
 // slides have several objects (test/stub/routes/edit.mjs): nothing selected (Presentation tab
-// and its transitions grid; a push upwards, then a zoom), the Slide tab (group select), the Actions tab, a text object (Text
+// and its transitions grid; a push upwards, then a zoom), the Slide tab (group select), the Actions tab (its Add Action menu and Action Palette), a text object (Text
 // tab, then Copy / Paste Style; a scrolling text ticker and its Scrolling section), a shape (Shape tab; a double stroke; a media fill's video settings; a live source fill, then a video input as the fill) and several objects (Arrange tab);
 // the Build tab (build order, step preview, a build out added, a verse built by paragraph) and the
 // Show page's build progress;
@@ -84,6 +84,19 @@ export default async function ({ page, settle, shot, stub, step }) {
       await tab("Actions").click();
       await settle(300);
       await shot("edit-actions");
+      // The Add Action menu (the one the macro editor uses too), a kind's submenu, the palette.
+      await page.getByTestId("add-action").click();
+      await settle(300);
+      await page.getByRole("menuitem", { name: "Communication", exact: true }).hover();
+      await settle(400);
+      await shot("edit-actions-add-menu");
+      await page.getByRole("menuitem", { name: /^Action Palette…/ }).click();
+      await page.getByTestId("action-palette").waitFor({ timeout: 5000 });
+      await page.keyboard.type("message");
+      await settle(300);
+      await shot("edit-actions-palette");
+      await page.keyboard.press("Escape");
+      await settle(200);
     });
 
     await step("edit build tab: the build order, the step preview, a build out added", async () => {

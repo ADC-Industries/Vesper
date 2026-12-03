@@ -168,6 +168,8 @@ pub struct Launcher {
     last_report: Mutex<Option<(String, Option<String>)>>,
     /// When a report last reached the site's server.
     report_ok: Mutex<Option<Instant>>,
+    /// The same, as a time of day (RFC 3339), or the join: `vesper-launcher site info`.
+    reached_at: Mutex<Option<String>>,
     /// When the Launcher started.
     started: Instant,
     /// Vesper's releases on GitHub ([`crate::github`]).
@@ -451,6 +453,7 @@ impl Launcher {
             joining: Mutex::new(JoinState::NotJoined { problem: None }),
             available: Mutex::new(BTreeMap::new()),
             last_report: Mutex::new(None),
+            reached_at: Mutex::new(None),
             report_ok: Mutex::new(None),
             started: Instant::now(),
             direct: crate::github::Direct::default(),
@@ -781,6 +784,7 @@ impl Launcher {
                 site.write(&crate::setup::site_path(&self.cfg.state_dir))
                     .map_err(io)?;
                 tracing::info!(server = %url, key = %site.key_id, oriel = site.oriel.is_some(), "joined the site: this machine's Launcher key is stored");
+                *lock(&self.reached_at) = Some(site.joined_at.clone());
                 *lock(&self.site) = Some(site);
                 *lock(&self.joining) = JoinState::NotJoined { problem: None };
                 *lock(&self.last_report) = None;
@@ -874,7 +878,33 @@ impl Launcher {
         }
         lock(&self.available).clear();
         *lock(&self.last_report) = None;
+        *lock(&self.reached_at) = None;
         Ok(())
+    }
+
+    /// The site this machine is in, as `GET /launcher/v1/site` shows it (key ids, never the
+    /// keys); `None` when it isn't in one.
+    pub fn site_info(&self) -> Option<protocol::LauncherSiteInfo> {
+        let s = lock(&self.site).clone()?;
+        let address = crate::roles::url_host_port(&s.server).to_string();
+        Some(protocol::LauncherSiteInfo {
+            site_name: if s.site_name.is_empty() {
+                s.server_name.clone()
+            } else {
+                s.site_name
+            },
+            site_id: s.site_id,
+            server_name: s.server_name,
+            server_id: s.server_id,
+            server: s.server,
+            address,
+            pc_id: s.pc_id.unwrap_or_else(|| self.machine_id.clone()),
+            role: s.role,
+            launcher_key: s.key_id,
+            oriel_key: s.oriel.map(|k| k.key_id),
+            joined_at: s.joined_at,
+            last_reached: lock(&self.reached_at).clone(),
+        })
     }
 
     /// The PC's Oriel key as Oriel takes it (`GET /launcher/v1/oriel-key`): `None` when this
@@ -973,6 +1003,7 @@ impl Launcher {
     pub fn reported(&self, problem: Option<String>, available: Option<BTreeMap<String, String>>) {
         if problem.is_none() {
             *lock(&self.report_ok) = Some(Instant::now());
+            *lock(&self.reached_at) = Some(now());
         }
         *lock(&self.last_report) = Some((now(), problem));
         if let Some(a) = available {

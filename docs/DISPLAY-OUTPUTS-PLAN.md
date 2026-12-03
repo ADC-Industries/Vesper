@@ -106,20 +106,20 @@ display handling off. Windows needs nothing extra (stage 1b).
 ## Screen layouts: arrangements, placeholders, identify (batch 12, lane W)
 
 The rest of G13 that needs no new hardware. The board (Screens, `docs/ORIEL-REDESIGN-PLAN.md`
-4.8) shows an arrangement per screen (Single / Mirror / Grouped / Edge Blend), an output canvas
+4.8) shows an arrangement per screen (Single / Mirror / Grid / Edge Blend), an output canvas
 and Placeholder in the output picker.
 
 **Model.**
 - Portable `Screen.arrangement` (`ScreenArrangement`, default Single, not stored when default):
   `kind` `single` | `mirror` | `grouped` | `edgeBlend`; `columns`, `rows` (1–8 each); `bezel`
-  `{x, y}` (Grouped: canvas px hidden behind the frames between two tiles); `overlap` `{x, y}`
+  `{x, y}` (Grid: canvas px hidden behind the frames between two tiles); `overlap` `{x, y}`
   (Edge Blend: canvas px two neighbouring projectors both show); `blend` `{gamma, curve}`
   (Edge Blend: the projectors' gamma, default 2.2, and the ramp's shape, 1 = linear, default 2).
   The **canvas is the whole wall** (`Screen.size`); a tile is `(size − (n−1)·gap) / n` with
-  `gap = bezel` (Grouped) or `−overlap` (Edge Blend). Portable because the canvas size it
+  `gap = bezel` (Grid) or `−overlap` (Edge Blend). Portable because the canvas size it
   explains is portable, and the importer has it at the screen level.
 - Machine-local `OutputBinding.tile` (row-major cell, optional): the cell an output shows in a
-  Grouped / Edge Blend screen. `OutputBinding.region` (already in the model, the importer
+  Grid / Edge Blend screen. `OutputBinding.region` (already in the model, the importer
   fills it) now works: an explicit crop of the canvas, it wins over the tile's cell.
 - `OutputTransport::Placeholder`: an output slot without hardware yet (a wall tile whose
   projector isn't bought or cabled). Kept in the config, never runs, listed as `placeholder`
@@ -153,19 +153,19 @@ uses shows its own name, connector and mode full screen for 5 s (the same label 
 screens, rendered on the render thread like a thumbnail, sent on a one-off display sink).
 Refused for a display an output uses ("use Identify screens") or one that isn't connected.
 
-**Oriel.** The screen editor gets an Arrangement row (Single / Mirror / Grouped / Edge Blend),
+**Oriel.** The screen editor gets an Arrangement row (Single / Mirror / Grid / Edge Blend),
 columns, rows, tile size (sets the screen size), bezel or overlap and blend settings, and the
 output canvas: the grid with each cell's output (name, or "Placeholder", or "Empty"), click a
 cell to add or pick its output. Outputs get a Tile picker; the transport picker gets
 Placeholder. The display picker gets Identify for displays no output uses.
 
-**Import.** `arrangementCombined` → Grouped (rows, columns, tiles in sub-screen order);
+**Import.** `arrangementCombined` → Grid (rows, columns, tiles in sub-screen order);
 `arrangementEdgeBlend` → Edge Blend (one row of `screenCount` columns, tiles in order; the
 overlap from the sub-screens' bounds, the curve from the blend mode). Sub-screens of those
 arrangements without an output display become placeholders. Single screens: as before.
 
 **Mosaic** (`docs/PRODUCTS.md`, decided 2026-11-24) reuses this for one-box walls: a wall is a
-Grouped (bezel compensation) or Edge Blend screen; linked-box walls later reuse the same
+Grid (bezel compensation) or Edge Blend screen; linked-box walls later reuse the same
 per-output crop (`region`) and blend on each box.
 
 **Later.** Per-seam blend widths and per-projector black-level compensation (uplift of the
@@ -173,7 +173,7 @@ non-overlap areas); a mesh warp; a GPU blend pass if a wall ever needs it at 4K6
 
 Stages (batch 12, lane W): 0 this note; 1 server (model, crop and blend in the output worker,
 validation, placeholders, identify display, import, protocol README, bindings); 2 tests
-(pixels each output gets for Grouped and Edge Blend on PNG outputs, validation, placeholder,
+(pixels each output gets for Grid and Edge Blend on PNG outputs, validation, placeholder,
 identify); 3 Oriel (arrangement, canvas, tile picker, placeholder, identify) with stub and
 shots; 4 docs. Status at the end of this section as they land.
 
@@ -181,15 +181,15 @@ shots; 4 docs. Status at the end of this section as they land.
 - Server: model (`ScreenArrangement`, `OutputBinding.tile`, `OutputTransport::Placeholder`),
   crop / scale / blend in the output worker (`outputs::Delivery::for_screen`, `apply_blend`),
   outputs rebuilt when their crop changes, validation, `POST /displays/{id}/identify`,
-  capability `screenLayouts`, import (combined → Grouped, edge blend → Edge Blend, empty tiles →
+  capability `screenLayouts`, import (combined → Grid, edge blend → Edge Blend, empty tiles →
   placeholders), protocol README, bindings.
 - Tests: `model` (tiles, bezels, overlaps, the ramp sums to one), `outputs` (crop, blend in
-  light), `pro-import` (Grouped and Edge Blend imports, placeholders), server
-  `screen_layouts::` (the exact pixels of a Grouped wall's two displays against the whole
+  light), `pro-import` (Grid and Edge Blend imports, placeholders), server
+  `screen_layouts::` (the exact pixels of a Grid wall's two displays against the whole
   canvas, the light of two Edge Blend projectors summing to one across the overlap; validation,
   placeholders, a re-arranged wall, identify). `VESPER_LAYOUT_PNGS=<dir>` saves what each
   simulated display got, to look at.
-- Oriel: the Arrangement row (Single / Mirror / Grouped / Edge Blend, across, down, each
+- Oriel: the Arrangement row (Single / Mirror / Grid / Edge Blend, across, down, each
   output's size, bezel or overlap, gamma, curve), the output canvas (tiles with their outputs,
   placeholders dashed, blend zones hatched; a click on an empty tile adds a placeholder),
   "Shows:" tile picker, Placeholder in the output picker, "Identify this display" for a display

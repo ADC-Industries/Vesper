@@ -108,6 +108,11 @@ pub struct RolesFile {
     /// The site the server here joined (`siteJoin`): its server's host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_site: Option<String>,
+    /// The machine left its site (`vesper-launcher leave`): the display box role, which needs
+    /// one, was stopped and waits until the machine is in a site again (or the person chooses
+    /// again or carries on).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_site: bool,
 }
 
 /// A run towards a set of roles.
@@ -487,10 +492,34 @@ fn another_node_error(warning: &str, e: &str) -> String {
     )
 }
 
+/// The `host:port` of a server URL (`https://host:port/path` → `host:port`): any scheme and
+/// path left out.
+pub fn url_host_port(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split('/').next().unwrap_or_default()
+}
+
+/// The site's server a `409` from leaving at another server of the site names
+/// ([`protocol::leave_elsewhere_message`]: its discovery address, `host:5959`), as a URL on the
+/// port of `current` (the server joined through; servers of a site use the same port, else
+/// the default).
+pub fn site_server_named(message: &str, current: &str) -> Option<String> {
+    let host = protocol::leave_elsewhere_host(message)?;
+    let port = url_host_port(current)
+        .rsplit_once(':')
+        .and_then(|(h, p)| (!h.ends_with(':')).then_some(p))
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(protocol::DEFAULT_PORT);
+    Some(if host.contains(':') {
+        format!("http://[{host}]:{port}")
+    } else {
+        format!("http://{host}:{port}")
+    })
+}
+
 /// The host of a server URL (`http://host:port` → `host`, IPv6 without brackets).
 pub fn url_host(url: &str) -> Option<String> {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let hostport = rest.split('/').next()?;
+    let hostport = url_host_port(url);
     let host = if let Some(v6) = hostport.strip_prefix('[') {
         v6.split(']').next()?.to_string()
     } else {
@@ -534,6 +563,154 @@ impl Launcher {
         *lock(&self.roles_retry) = None;
     }
 
+    /// The person chose again (or carries on): roles the machine stopped when it left its site
+    /// no longer wait for one.
+    pub(crate) fn chose_again(&self) {
+        let mut f = lock(&self.roles_file);
+        if f.left_site {
+            f.left_site = false;
+            let f2 = f.clone();
+            drop(f);
+            self.save_roles(&f2);
+        }
+    }
+
+    /// Whether a run towards `target` waits for a site: the machine left its site and the
+    /// display box role is wanted. Once it is in a site again nothing waits.
+    fn waits_for_a_site(&self, target: &[String]) -> bool {
+        let joined = self.site().is_some();
+        let mut f = lock(&self.roles_file);
+        if !f.left_site {
+            return false;
+        }
+        if joined {
+            f.left_site = false;
+            let f2 = f.clone();
+            drop(f);
+            self.save_roles(&f2);
+            return false;
+        }
+        target.iter().any(|t| t == "display")
+    }
+
+    /// Leaves the site (`POST /launcher/v1/leave`, `vesper-launcher leave`): the site's server
+    /// is told with the Launcher key (the PC's row and every key of it go there), the keys
+    /// are forgotten here ([`Launcher::leave`]), and what needs a site stops
+    /// ([`Launcher::stop_what_needs_a_site`]). Not told (unreachable, the key refused), the
+    /// machine still leaves here and `problem` says why. Not in a site: a waiting join is taken
+    /// back.
+    ///
+    /// The server joined through may be one in another server's site (`409`, naming the site's
+    /// server): the leave goes to that server, with the same key, and only once it took the PC
+    /// out (or says it is gone already) are the keys forgotten; when it can't, nothing changes
+    /// here and the error says what to do.
+    pub async fn leave_site(self: &Arc<Self>) -> Result<protocol::LauncherLeft, LauncherError> {
+        let site = self.site();
+        let mut left = protocol::LauncherLeft::default();
+        let mut problems = Vec::new();
+        if let Some(s) = &site {
+            left.site_name = Some(if s.site_name.is_empty() {
+                s.server_name.clone()
+            } else {
+                s.site_name.clone()
+            });
+            let c = s.client().with_timeout(Duration::from_secs(15));
+            let machine = self.machine_id().to_string();
+            let (token, server) = (s.token.clone(), s.server.clone());
+            let told = tokio::task::spawn_blocking(move || {
+                let r = c.leave_site(&machine);
+                // Not the site's server: through the one it names, else not left.
+                let Err(e) = &r else { return Ok(r) };
+                let Some(site_server) = (e.status() == Some(409))
+                    .then(|| site_server_named(e.message(), &server))
+                    .flatten()
+                else {
+                    return Ok(r);
+                };
+                let at = vesper_client::Client::new(&site_server)
+                    .with_key(token)
+                    .with_timeout(Duration::from_secs(15));
+                match at.leave_site(&machine) {
+                    Ok(()) => Ok(Ok(())),
+                    // The PC is gone there already (its row, or its key).
+                    Err(e) if matches!(e.status(), Some(404 | 401)) => Ok(Ok(())),
+                    Err(e) => Err(format!(
+                        "not left: the server this machine joined through isn't the site's \
+                         server, and the site's server ({}) didn't take this PC out ({e}). This \
+                         machine keeps its keys: run the leave again once that server is on, or \
+                         an admin removes this PC in Oriel ▸ Site ▸ PCs there",
+                        crate::roles::url_host_port(&site_server)
+                    )),
+                }
+            })
+            .await
+            .map_err(|e| LauncherError::Io(e.to_string()))?
+            .map_err(LauncherError::Invalid)?;
+            match told {
+                Ok(()) => left.server_told = true,
+                Err(e) if e.is_unauthorized() => problems.push(
+                    "the site's server no longer takes this machine's key (the PC was removed from the site already, or the site was reset)".to_string(),
+                ),
+                Err(e) => problems.push(format!(
+                    "the site's server wasn't told ({}): an admin removes this PC in Oriel ▸ Site ▸ PCs",
+                    e.message()
+                )),
+            }
+        }
+        let l = self.clone();
+        tokio::task::spawn_blocking(move || l.leave())
+            .await
+            .map_err(|e| LauncherError::Io(e.to_string()))??;
+        if site.is_some() {
+            match self.stop_what_needs_a_site().await {
+                Ok(stopped) => left.stopped = stopped,
+                Err(e) => problems.push(e),
+            }
+        }
+        if !problems.is_empty() {
+            left.problem = Some(problems.join("; "));
+        }
+        tracing::info!(told = left.server_told, stopped = ?left.stopped, "left the site");
+        Ok(left)
+    }
+
+    /// Stops what needs a site, the machine having left its own: the display box role's Vesper
+    /// Mosaic Display (stopped and disabled, as `mosaicOff`; it stays installed). The role
+    /// isn't made true any more: it is set up again (and the box joined) once the machine is
+    /// in a site again. The products stopped, by name.
+    async fn stop_what_needs_a_site(self: &Arc<Self>) -> Result<Vec<String>, String> {
+        let display = {
+            let f = lock(&self.roles_file);
+            f.mosaic || f.applied.iter().any(|a| a == "display")
+        };
+        if !display {
+            return Ok(Vec::new());
+        }
+        {
+            let mut f = lock(&self.roles_file);
+            f.left_site = true;
+            let f2 = f.clone();
+            drop(f);
+            self.save_roles(&f2);
+        }
+        // A run under way stops before its next step (and plans again: it now waits).
+        self.rechosen.store(true, Ordering::SeqCst);
+        let _busy = self.roles_busy.lock().await;
+        let r = self.step(Step::MosaicOff).await;
+        {
+            let mut f = lock(&self.roles_file);
+            f.applied.retain(|a| a != "display");
+            let f2 = f.clone();
+            drop(f);
+            self.save_roles(&f2);
+        }
+        match r {
+            Ok(Some(note)) if note.starts_with('-') => Ok(Vec::new()),
+            Ok(_) => Ok(vec!["Vesper Mosaic Display".to_string()]),
+            Err(e) => Err(format!("Vesper Mosaic Display couldn't be stopped: {e}")),
+        }
+    }
+
     /// Makes the machine's chosen roles true, if they aren't (one run at a time; a failed run
     /// is tried again after [`RETRY_AFTER`] or when [`Launcher::roles_changed`] is called).
     /// A new choice saved while a run is under way ([`Launcher::set_machine`]) stops that run
@@ -563,6 +740,10 @@ impl Launcher {
             return not_now();
         };
         let target = acted(&chosen);
+        // Left the site: the display box role waits until the machine is in one again.
+        if self.waits_for_a_site(&target) {
+            return not_now();
+        }
         let (applied, mosaic, mut run, paused) = {
             let f = lock(&self.roles_file);
             (acted(&f.applied), f.mosaic, f.run.clone(), f.paused)
@@ -1340,6 +1521,38 @@ impl Launcher {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_site_server_a_leave_409_names() {
+        // Review 4: the very message a member server answers, naming the membership's
+        // discovery address (with its port).
+        let real = |typed: &str| {
+            protocol::leave_elsewhere_message(&protocol::site_discovery_address(typed).unwrap())
+        };
+        let m = real("192.0.2.10");
+        assert!(m.contains("192.0.2.10:5959"), "{m}");
+        assert_eq!(
+            site_server_named(&m, "http://192.0.2.20:8080").as_deref(),
+            Some("http://192.0.2.10:8080")
+        );
+        assert_eq!(
+            site_server_named(&m, "http://box.local").as_deref(),
+            Some("http://192.0.2.10:5555")
+        );
+        assert_eq!(
+            site_server_named(&real("2001:db8::1"), "http://[2001:db8::2]:5555").as_deref(),
+            Some("http://[2001:db8::1]:5555")
+        );
+        assert_eq!(
+            site_server_named(&real("site-server.local"), "http://[2001:db8::2]:5555").as_deref(),
+            Some("http://site-server.local:5555")
+        );
+        assert_eq!(
+            site_server_named("this server runs no site now", "http://x:1"),
+            None
+        );
+        assert_eq!(site_server_named("(the machine at )", "http://x:1"), None);
+    }
+
     fn v(r: &[&str]) -> Vec<String> {
         r.iter().map(|s| s.to_string()).collect()
     }
@@ -1662,5 +1875,11 @@ mod tests {
             Some("2001:db8::1")
         );
         assert_eq!(url_host("http://:5555"), None);
+        assert_eq!(url_host_port("https://main.local:5555/"), "main.local:5555");
+        assert_eq!(
+            url_host_port("http://[2001:db8::1]:5555/api/v1"),
+            "[2001:db8::1]:5555"
+        );
+        assert_eq!(url_host_port("192.0.2.10:5555"), "192.0.2.10:5555");
     }
 }

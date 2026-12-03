@@ -147,6 +147,8 @@ pub enum ConfigOp {
         /// Remove it from the looks that use it (else such a delete is refused).
         detach: bool,
     },
+    /// `POST /looks/import/apply`: another program's looks and masks ([`crate::look_import`]).
+    ImportLooks(Box<protocol::LookImport>),
 }
 
 /// What a successful change returns.
@@ -168,6 +170,8 @@ pub enum ConfigResult {
     Mask(Box<MaskEntry>),
     /// A mask was deleted, with the looks that forgot it.
     MaskDeleted(MaskDeleted),
+    /// Looks and masks imported.
+    LooksImported(protocol::LooksImported),
 }
 
 /// A validated change, ready to persist and apply.
@@ -388,12 +392,12 @@ pub fn validate_screen(
     // stage screen) goes with this edit instead of refusing every edit of the screen.
     if let Some(m) = s.mask
         && old.is_some_and(|o| o.mask == Some(m))
-        && (!matches!(s.kind, ScreenKind::Stage { .. }) || !data.masks.iter().any(|x| x.id == m))
+        && (!matches!(s.kind, ScreenKind::Stage) || !data.masks.iter().any(|x| x.id == m))
     {
         s.mask = None;
     }
     if let Some(m) = s.mask {
-        if !matches!(s.kind, ScreenKind::Stage { .. }) {
+        if !matches!(s.kind, ScreenKind::Stage) {
             return Err(ApiError::invalid(
                 "mask",
                 "only a stage screen has its own mask (an audience screen's comes from the look)",
@@ -803,7 +807,10 @@ pub fn look_entry(l: &Look) -> LookEntry {
 
 /// Validates and normalises a look: its name; per-screen entries only for existing audience
 /// screens, at most one each; entries that change nothing are dropped; theme overrides name an
-/// existing theme and template slide; the transition is a cut or has a sane duration.
+/// existing theme and template slide; stage screen themes only for existing stage screens, at
+/// most one each, naming an existing stage layout; the transition is a cut or has a sane
+/// duration. (Entries kept unchanged from the stored look are not checked again: a screen or
+/// a document they name may have gone since.)
 pub fn validate_look(l: &mut Look, data: &ShowData, old: Option<&Look>) -> Result<(), ApiError> {
     l.name = l.name.trim().to_string();
     check_name(&l.name, "look")?;
@@ -829,7 +836,7 @@ pub fn validate_look(l: &mut Look, data: &ShowData, old: Option<&Look>) -> Resul
                 return Err(ApiError::invalid(
                     field,
                     format!(
-                        "“{}” is a stage screen; looks only change audience screens",
+                        "“{}” is a stage screen; its theme is a stage layout (stageScreens)",
                         s.name
                     ),
                 ));
@@ -878,6 +885,44 @@ pub fn validate_look(l: &mut Look, data: &ShowData, old: Option<&Look>) -> Resul
             || sl.mask.is_some()
             || sl.language != model::LanguageDisplay::Auto
     });
+    let mut seen = std::collections::HashSet::new();
+    for (i, st) in l.stage_screens.iter_mut().enumerate() {
+        let field = format!("stageScreens.{i}");
+        let unchanged = old.is_some_and(|o| o.stage_screens.iter().any(|x| x == st));
+        match data.screens.iter().find(|s| s.id == st.screen) {
+            Some(s) if !matches!(s.kind, ScreenKind::Stage) && !unchanged => {
+                return Err(ApiError::invalid(
+                    field,
+                    format!("“{}” is not a stage screen", s.name),
+                ));
+            }
+            None if !unchanged => {
+                return Err(ApiError::invalid(field, "choose an existing screen"));
+            }
+            _ => {}
+        }
+        if !seen.insert(st.screen) {
+            return Err(ApiError::invalid(field, "a screen is listed twice"));
+        }
+        if unchanged {
+            continue;
+        }
+        match data
+            .content
+            .stage_layouts
+            .iter()
+            .find(|x| x.id == st.layout.id)
+        {
+            // The link keeps the layout's name (shown should the layout go missing later).
+            Some(sl) => st.layout.name = (!sl.name.is_empty()).then(|| sl.name.clone()),
+            None => {
+                return Err(ApiError::invalid(
+                    format!("{field}.layout"),
+                    "choose an existing stage layout",
+                ));
+            }
+        }
+    }
     if let Some(t) = &l.transition {
         if !t.duration.is_finite() || !(0.0..=MAX_LOOK_TRANSITION).contains(&t.duration) {
             return Err(ApiError::invalid(
@@ -1100,8 +1145,11 @@ pub fn plan(
             old.ok_or_else(|| not_found("screen", id.0))?;
             let mut deleted = ScreenDeleted::default();
             for l in looks.iter_mut() {
-                if l.screens.iter().any(|s| s.screen == id) {
+                if l.screens.iter().any(|s| s.screen == id)
+                    || l.stage_screens.iter().any(|s| s.screen == id)
+                {
                     l.screens.retain(|s| s.screen != id);
+                    l.stage_screens.retain(|s| s.screen != id);
                     writes.push(put(l)?);
                     changes.push((DocumentKind::Look, l.id.0, DocumentChange::Changed));
                     deleted.looks.push(l.id);
@@ -1448,6 +1496,14 @@ pub fn plan(
                 looks: users,
                 screens: stage_users,
             })
+        }
+        ConfigOp::ImportLooks(req) => {
+            let a = crate::look_import::apply(data, &req)?;
+            looks = a.looks;
+            masks = a.masks;
+            writes.extend(a.writes);
+            changes.extend(a.changes);
+            ConfigResult::LooksImported(a.result)
         }
     };
     Ok(Plan {

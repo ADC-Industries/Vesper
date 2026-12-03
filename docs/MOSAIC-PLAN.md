@@ -113,7 +113,7 @@ handles both alike.
   Edit, Delete; the **wall designer** (name, rows × columns, bezels, screen size, feed; screens
   dragged from the Displays grid or the designer's list into the cells, or picked per cell).
 - **Not Mosaic:** a wall of the *server's own* outputs (displays plugged into the Vesper server
-  itself) is Configure Screens' Grouped / Edge Blend (batch 12), frame-accurate in one renderer.
+  itself) is Configure Screens' Grid / Edge Blend (batch 12), frame-accurate in one renderer.
 
 ## How Vesper talks to a box
 

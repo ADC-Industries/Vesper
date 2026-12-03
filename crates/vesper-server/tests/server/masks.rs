@@ -416,7 +416,7 @@ async fn stage_masks_and_transparent_keyholes() {
         sort_key: "c".into(),
         size: model::Size::new(W as f64, H as f64),
         frame_rate: model::FrameRate::FPS30,
-        kind: ScreenKind::Stage { layout: None },
+        kind: ScreenKind::Stage,
         ..Screen::default()
     };
     write_doc(

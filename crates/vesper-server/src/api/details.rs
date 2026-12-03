@@ -138,7 +138,7 @@ async fn details(State(app): State<AppState>) -> ApiResult<ServerDetails> {
             cpus: std::thread::available_parallelism()
                 .map(|n| n.get() as u32)
                 .unwrap_or(1),
-            gpu: crate::lock(&sh.adapter).clone(),
+            gpu: crate::lock(&sh.adapter).as_ref().map(|a| a.to_string()),
             uptime_seconds: sh.started.elapsed().as_secs(),
             products,
         }

@@ -10,8 +10,8 @@
 //!   look it copies (`originalLookUuid`) becomes `ShowSettings.startupLook` (a live look without
 //!   a saved original is imported as its own look). `selectedLibraryName`, `recordSettings`,
 //!   cloud entries → `notImported` warnings / unmapped counts.
-//! - [`screen`]: portable [`Screen`] (ID = ProScreen UUID, name, `kind` Audience / Stage with
-//!   the layout from `stageLayoutMappings`, `size` = canvas from `bounds`, `frameRate` from the
+//! - [`screen`]: portable [`Screen`] (ID = ProScreen UUID, name, `kind` Audience / Stage,
+//!   `size` = canvas from `bounds`, `frameRate` from the
 //!   output display mode (rational: 29.97 → 30000/1001), `alpha` from `alphaSettings.mode`,
 //!   `background` when `backgroundColorEnabled`). Arrangement / corner pin / colour adjustments
 //!   that are non-default → `import.unmapped`.
@@ -60,8 +60,8 @@ use model::{
     ImportInfo, InputBinding, InputSource, LayerVisibility, Link, Look, LookId, Mask, MaskId,
     MediaKind, OutputAlpha, OutputBinding, OutputTarget, OutputTransport, Rect, Resolution, Screen,
     ScreenArrangement, ScreenId, ScreenKind, ScreenLook, Size, SlideId, SortKey, SourceAlpha,
-    StageLayoutId, TemplateOverride, TemplateSlideId, ThemeId, TileGap, Transition, VideoInput,
-    VideoInputId,
+    StageLayoutId, StageScreenLook, TemplateOverride, TemplateSlideId, ThemeId, TileGap,
+    Transition, VideoInput, VideoInputId,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -82,7 +82,7 @@ pub fn import_workspace(ctx: &mut ImportContext, ws: &pp::ProPresenterWorkspace,
     let mut seen: BTreeSet<Uuid> = BTreeSet::new();
     let keys = ids::sort_keys(ws.pro_screens.len());
     for (i, (s, key)) in ws.pro_screens.iter().zip(keys).enumerate() {
-        let mut sc = screen(ctx, s, key, &ws.stage_layout_mappings);
+        let mut sc = screen(ctx, s, key);
         let source = ids::parse_uuid(s.uuid.as_ref());
         if !seen.insert(sc.id.0) {
             ctx.warn(
@@ -265,10 +265,12 @@ fn import_looks(ctx: &mut ImportContext, ws: &pp::ProPresenterWorkspace, rel_pat
     let mut keys = keys.into_iter();
     let mut seen: BTreeSet<Uuid> = BTreeSet::new();
     let mut original_look: Option<Look> = None;
+    let themes = stage_themes(ctx, ws);
 
     for (i, l) in ws.audience_looks.iter().enumerate() {
         let key = keys.next().unwrap_or_default();
         let mut lk = look(ctx, l, key);
+        lk.stage_screens = themes.clone();
         if !seen.insert(lk.id.0) {
             ctx.warn(
                 Category::Other,
@@ -296,6 +298,7 @@ fn import_looks(ctx: &mut ImportContext, ws: &pp::ProPresenterWorkspace, rel_pat
     };
     // Convert the live look (with a throwaway key) to compare it with its original.
     let mut live_look = look(ctx, live, SortKey::new());
+    live_look.stage_screens = themes;
     match original_look {
         Some(orig)
             if orig.screens == live_look.screens && orig.transition == live_look.transition =>
@@ -332,6 +335,44 @@ fn import_looks(ctx: &mut ImportContext, ws: &pp::ProPresenterWorkspace, rel_pat
     }
 }
 
+/// Each stage screen's stage layout (`stageLayoutMappings`) as the looks' stage themes: the
+/// program has one per screen for every look, Vesper sets it per look, so every look gets
+/// them all. The layout link is provisional (its name from the mapping) and checked by
+/// [`resolve_theme_links`] once the stage layouts are in.
+fn stage_themes(ctx: &ImportContext, ws: &pp::ProPresenterWorkspace) -> Vec<StageScreenLook> {
+    let mut out: Vec<StageScreenLook> = Vec::new();
+    for s in &ws.pro_screens {
+        if s.screen_type != pp::pro_presenter_screen::ScreenType::Stage as i32 {
+            continue;
+        }
+        let Some(source) = ids::parse_uuid(s.uuid.as_ref()) else {
+            continue;
+        };
+        let Some(screen) = ctx.lookups.screens.get(&source).map(|n| n.id) else {
+            continue;
+        };
+        let layout = ws.stage_layout_mappings.iter().find_map(|m| {
+            let on = ids::parse_uuid(m.screen.as_ref()?.parameter_uuid.as_ref())?;
+            let l = m.layout.as_ref()?;
+            (on == source).then(|| {
+                ids::parse_uuid(l.parameter_uuid.as_ref()).map(|u| {
+                    let id = StageLayoutId::from_uuid(u);
+                    match non_empty(&l.parameter_name) {
+                        Some(n) => Link::named(id, n),
+                        None => Link::to(id),
+                    }
+                })
+            })?
+        });
+        if let Some(layout) = layout
+            && !out.iter().any(|x| x.screen == screen)
+        {
+            out.push(StageScreenLook { screen, layout });
+        }
+    }
+    out
+}
+
 fn push_live_look(
     ctx: &mut ImportContext,
     mut lk: Look,
@@ -356,12 +397,7 @@ fn push_live_look(
 }
 
 /// One ProScreen → portable screen.
-pub fn screen(
-    ctx: &mut ImportContext,
-    s: &pp::ProPresenterScreen,
-    sort_key: SortKey,
-    stage_mappings: &[pp::stage::ScreenAssignment],
-) -> Screen {
+pub fn screen(ctx: &mut ImportContext, s: &pp::ProPresenterScreen, sort_key: SortKey) -> Screen {
     let path = ctx.current.path.clone().unwrap_or_default();
     let source = ids::parse_uuid(s.uuid.as_ref());
     let id =
@@ -369,17 +405,7 @@ pub fn screen(
     let subs = sub_screens(s);
 
     let kind = if s.screen_type == pp::pro_presenter_screen::ScreenType::Stage as i32 {
-        let layout = source.and_then(|u| {
-            stage_mappings.iter().find_map(|m| {
-                let screen = ids::parse_uuid(m.screen.as_ref()?.parameter_uuid.as_ref())?;
-                (screen == u)
-                    .then(|| ids::parse_uuid(m.layout.as_ref()?.parameter_uuid.as_ref()))
-                    .flatten()
-            })
-        });
-        ScreenKind::Stage {
-            layout: layout.map(StageLayoutId::from_uuid),
-        }
+        ScreenKind::Stage
     } else {
         ScreenKind::Audience
     };
@@ -1420,7 +1446,8 @@ pub fn audio_device_config(setup: &pp::digital_audio::Setup) -> Option<AudioDevi
 }
 
 /// Post-pass after themes: fixes look template overrides and message templates (see the module
-/// docs). Also warns about stage screens whose layout does not exist.
+/// docs). Also checks the looks' stage themes: one naming a stage layout that does not exist is
+/// dropped with a warning (once per screen and layout).
 pub fn resolve_theme_links(ctx: &mut ImportContext) {
     let mut warnings: Vec<String> = Vec::new();
     {
@@ -1463,17 +1490,41 @@ pub fn resolve_theme_links(ctx: &mut ImportContext) {
                 )),
             }
         }
-        for s in &ctx.out.screens {
-            if let ScreenKind::Stage {
-                layout: Some(layout),
-            } = &s.kind
-                && !lookups.stage_layouts.values().any(|l| l.id == *layout)
-            {
-                warnings.push(format!(
-                    "stage screen \"{}\" shows stage layout {layout}, which does not exist",
-                    s.name
-                ));
-            }
+        let mut missing: BTreeSet<(Uuid, Uuid)> = BTreeSet::new();
+        let screen_names: Vec<(ScreenId, String)> = ctx
+            .out
+            .screens
+            .iter()
+            .map(|s| (s.id, s.name.clone()))
+            .collect();
+        for look in &mut ctx.out.looks {
+            look.stage_screens.retain_mut(|st| {
+                match lookups
+                    .stage_layouts
+                    .values()
+                    .find(|l| l.id == st.layout.id)
+                {
+                    Some(l) => {
+                        st.layout = Link::named(l.id, l.name.clone());
+                        true
+                    }
+                    None => {
+                        if missing.insert((st.screen.0, st.layout.id.0)) {
+                            let screen = screen_names
+                                .iter()
+                                .find(|(id, _)| *id == st.screen)
+                                .map_or("?", |(_, n)| n.as_str());
+                            warnings.push(format!(
+                                "stage screen \"{screen}\" shows stage layout \"{}\" ({}), which \
+                                 does not exist; the looks set no stage theme for it",
+                                st.layout.name.as_deref().unwrap_or("?"),
+                                st.layout.id
+                            ));
+                        }
+                        false
+                    }
+                }
+            });
         }
     }
     for w in warnings {
@@ -2073,7 +2124,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        let sc = screen(&mut ctx, &s, "1".into(), &[]);
+        let sc = screen(&mut ctx, &s, "1".into());
         assert_eq!(sc.size, Size::new(3840.0, 1080.0));
         assert_eq!(sc.frame_rate, FrameRate::FPS60);
         // Combined → Grouped, no bezel (the tiles touch).
@@ -2156,7 +2207,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        let sc = screen(&mut ctx, &s, "1".into(), &[]);
+        let sc = screen(&mut ctx, &s, "1".into());
         assert_eq!(sc.size, Size::new(3640.0, 1080.0));
         assert_eq!(sc.arrangement.kind, ArrangementKind::EdgeBlend);
         assert_eq!(sc.arrangement.columns, 2);
@@ -2198,10 +2249,10 @@ mod tests {
             }
         };
         // Overlap 1320 px of a 1920 px tile: over half.
-        let sc = screen(&mut ctx(), &wall(600.0), "1".into(), &[]);
+        let sc = screen(&mut ctx(), &wall(600.0), "1".into());
         assert_eq!(sc.arrangement.kind, ArrangementKind::Single);
         // Overlap 960 px: exactly half, kept.
-        let sc = screen(&mut ctx(), &wall(960.0), "1".into(), &[]);
+        let sc = screen(&mut ctx(), &wall(960.0), "1".into());
         assert_eq!(sc.arrangement.kind, ArrangementKind::EdgeBlend);
         assert_eq!(sc.arrangement.overlap.x, 960.0);
     }
@@ -2224,7 +2275,7 @@ mod tests {
                 ..Default::default()
             });
         let s = pro_screen(SCREEN_A, "Lower Thirds", vec![tile]);
-        let sc = screen(&mut ctx, &s, "1".into(), &[]);
+        let sc = screen(&mut ctx, &s, "1".into());
         let b = output_bindings(&mut ctx, &s, sc.id, false);
         assert_eq!(b.len(), 2, "{b:#?}");
         assert_eq!(b[0].target, OutputTarget::Fill);
@@ -2272,7 +2323,7 @@ mod tests {
                 ..Default::default()
             });
         let s = pro_screen(SCREEN_A, "Audience", vec![tile]);
-        let sc = screen(&mut ctx, &s, "1".into(), &[]);
+        let sc = screen(&mut ctx, &s, "1".into());
         let b = output_bindings(&mut ctx, &s, sc.id, false);
         assert_eq!(b.len(), 1, "{b:#?}");
         assert_eq!(b[0].target, OutputTarget::Full);
@@ -2280,40 +2331,81 @@ mod tests {
     }
 
     #[test]
-    fn stage_screen_uses_mapping() {
-        let mut ctx = ctx();
+    fn a_stage_screens_layout_becomes_every_looks_stage_theme() {
         let layout = "abababab-abab-4bab-8bab-abababababab";
-        let s = pp::ProPresenterScreen {
+        let gone = "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd";
+        let (band_monitor, pastor_monitor) = (
+            "66666666-6666-4666-8666-666666666666",
+            "77777777-7777-4777-8777-777777777777",
+        );
+        let stage = |id: &str, name: &str| pp::ProPresenterScreen {
             screen_type: pp::pro_presenter_screen::ScreenType::Stage as i32,
-            ..pro_screen(SCREEN_A, "Stage", vec![])
+            ..pro_screen(id, name, vec![])
         };
-        let maps = [pp::stage::ScreenAssignment {
+        let map = |screen: &str, layout: &str, name: &str| pp::stage::ScreenAssignment {
             screen: Some(pp::CollectionElementType {
-                parameter_uuid: uuid(SCREEN_A),
+                parameter_uuid: uuid(screen),
                 ..Default::default()
             }),
             layout: Some(pp::CollectionElementType {
                 parameter_uuid: uuid(layout),
-                parameter_name: "Layout".into(),
+                parameter_name: name.into(),
                 ..Default::default()
             }),
-        }];
-        let sc = screen(&mut ctx, &s, "1".into(), &maps);
-        assert_eq!(
-            sc.kind,
-            ScreenKind::Stage {
-                layout: Some(StageLayoutId::from_uuid(Uuid::parse_str(layout).unwrap()))
-            }
+        };
+        let ws = pp::ProPresenterWorkspace {
+            pro_screens: vec![
+                pro_screen(SCREEN_A, "Front", vec![]),
+                pro_screen(SCREEN_B, "Side", vec![]),
+                stage(band_monitor, "Band Monitor"),
+                stage(pastor_monitor, "Pastor Monitor"),
+            ],
+            stage_layout_mappings: vec![
+                map(band_monitor, layout, "Band"),
+                map(pastor_monitor, gone, "Made-up Gone"),
+            ],
+            audience_looks: vec![lower_third_look(LOOK, None)],
+            live_audience_look: Some(lower_third_look(LIVE, Some(LOOK))),
+            ..Default::default()
+        };
+        let mut ctx = ctx();
+        import_workspace(&mut ctx, &ws, "Configuration/Workspace");
+        // The screens are plain stage screens; the looks carry both mappings for now.
+        let band = ScreenId::from_uuid(Uuid::parse_str(band_monitor).unwrap());
+        assert_eq!(ctx.out.screens[2].kind, ScreenKind::Stage);
+        let look = &ctx.out.looks[0];
+        assert_eq!(look.stage_screens.len(), 2);
+        assert_eq!(look.stage_screens[0].screen, band);
+        assert_eq!(look.stage_screens[0].layout.name.as_deref(), Some("Band"));
+        // The live look is its saved original (the stage themes don't make it differ).
+        assert_eq!(ctx.out.looks.len(), 1);
+
+        // The stage layouts are in: the one that exists stays (its name from the layout), the
+        // other is dropped with one warning.
+        let id = StageLayoutId::from_uuid(Uuid::parse_str(layout).unwrap());
+        ctx.lookups.stage_layouts.insert(
+            id.0,
+            NamedId {
+                id,
+                name: "Band Layout".into(),
+            },
         );
-        assert_eq!(sc.size, Size::HD);
-        ctx.out.screens.push(sc);
         resolve_theme_links(&mut ctx);
-        assert!(
-            ctx.report
-                .warnings
-                .iter()
-                .any(|w| w.detail.contains("stage layout"))
+        let look = &ctx.out.looks[0];
+        assert_eq!(look.stage_screens.len(), 1);
+        assert_eq!(look.stage_layout_for(band), Some(id));
+        assert_eq!(
+            look.stage_screens[0].layout.name.as_deref(),
+            Some("Band Layout")
         );
+        let w: Vec<_> = ctx
+            .report
+            .warnings
+            .iter()
+            .filter(|w| w.detail.contains("stage layout"))
+            .collect();
+        assert_eq!(w.len(), 1, "{w:#?}");
+        assert!(w[0].detail.contains("Pastor Monitor") && w[0].detail.contains("Made-up Gone"));
     }
 
     #[test]

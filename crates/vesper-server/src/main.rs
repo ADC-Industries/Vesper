@@ -12,10 +12,6 @@
 //! The control API (REST + WebSocket under `/api/v1/`) is documented in
 //! `crates/protocol/README.md`. Remote clients pair with the 6-digit code the server logs.
 //!
-//! `vesper admin-password reset [--server http://127.0.0.1:5555]` sets a new admin password
-//! (read from standard input) on the server running on this machine: the reset, which only the
-//! server machine itself may do.
-//!
 //! On Windows `--data` defaults to `%ProgramData%\Vesper`.
 //!
 //! Logs go to stderr (or `--log-file`); set `RUST_LOG` (e.g. `RUST_LOG=vesper_server=debug,info`) to change the level.
@@ -241,80 +237,9 @@ fn main() -> anyhow::Result<()> {
     {
         std::process::exit(vesper_server::codex::prep::child::main(args.collect()));
     }
-    // `vesper admin-password reset`: the admin password's reset, on the server machine.
-    let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("admin-password")) {
-        std::process::exit(admin_password(args.collect()));
-    }
     // Before any thread exists (setting the environment is unsafe once threads run).
     vesper_server::vulkan_encode_off();
     run()
-}
-
-/// `vesper admin-password reset [--server URL]`: reads the new admin password from standard
-/// input and sets it on the server running on this machine (`PUT
-/// /api/v1/site/admin-password` over loopback, without the current one: the reset). Its exit
-/// code.
-fn admin_password(args: Vec<std::ffi::OsString>) -> i32 {
-    const USAGE: &str = "usage: vesper admin-password reset [--server http://127.0.0.1:5555]";
-    let args: Vec<String> = args
-        .into_iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    if args.first().map(String::as_str) != Some("reset") {
-        eprintln!("{USAGE}");
-        return 2;
-    }
-    let mut server = format!("http://127.0.0.1:{}", protocol::DEFAULT_PORT);
-    let mut rest = args.iter().skip(1);
-    while let Some(a) = rest.next() {
-        match (a.as_str(), rest.next()) {
-            ("--server", Some(s)) => server = s.trim_end_matches('/').to_string(),
-            _ => {
-                eprintln!("{USAGE}");
-                return 2;
-            }
-        }
-    }
-    eprintln!(
-        "New admin password ({} characters or more), then Enter:",
-        protocol::ADMIN_PASSWORD_MIN_CHARS
-    );
-    let mut line = String::new();
-    if let Err(e) = std::io::stdin().read_line(&mut line) {
-        eprintln!("reading the password: {e}");
-        return 1;
-    }
-    let password = line.trim_end_matches(['\r', '\n']);
-    let body = serde_json::to_vec(&protocol::SetAdminPassword {
-        current: None,
-        password: password.to_string(),
-    })
-    .unwrap_or_default();
-    match vesper_launcher::http::request(
-        "PUT",
-        &format!("{server}/api/v1/site/admin-password"),
-        &[("Content-Type", "application/json")],
-        Some(&body),
-        std::time::Duration::from_secs(30),
-    ) {
-        Ok(r) if (200..300).contains(&r.status) => {
-            println!("The admin password was reset.");
-            0
-        }
-        Ok(r) => {
-            let msg = serde_json::from_slice::<serde_json::Value>(&r.body)
-                .ok()
-                .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-                .unwrap_or_else(|| String::from_utf8_lossy(&r.body).trim().to_string());
-            eprintln!("the server refused ({}): {msg}", r.status);
-            1
-        }
-        Err(e) => {
-            eprintln!("the server at {server} doesn't answer: {e}");
-            1
-        }
-    }
 }
 
 #[tokio::main]
@@ -325,15 +250,16 @@ async fn run() -> anyhow::Result<()> {
     match &a.log_file {
         Some(path) => {
             let file = open_log_file(path)?;
+            // (A copy is kept in memory for `GET /api/v1/server/log`, see `log_tail`.)
             tracing_subscriber::fmt()
                 .with_env_filter(filter)
-                .with_writer(std::sync::Mutex::new(file))
+                .with_writer(std::sync::Mutex::new(vesper_server::log_tail::Tee(file)))
                 .with_ansi(false)
                 .init();
         }
         None => tracing_subscriber::fmt()
             .with_env_filter(filter)
-            .with_writer(std::io::stderr)
+            .with_writer(|| vesper_server::log_tail::Tee(std::io::stderr()))
             .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
             .init(),
     }
@@ -441,6 +367,10 @@ async fn run() -> anyhow::Result<()> {
         )),
         audio_device: a.audio_device,
         scripture_dir,
+        // YouVersion Platform: the project's app key, when the release build compiled one in
+        // (`VESPER_YOUVERSION_KEY` at build time, never in the repository; docs/PACKAGING.md).
+        youversion_api: Some(vesper_scripture::youversion::DEFAULT_API.to_string()),
+        youversion_key: option_env!("VESPER_YOUVERSION_KEY").map(str::to_string),
         site: vesper_server::site::SiteConfig {
             available: !a.no_site_manager,
             // Always IDN's standard port (5959): nothing moves the site's discovery server.

@@ -11,8 +11,9 @@
 //! Every screen is composited from the fixed [`Layer`] stack, bottom to top
 //! ([`Layer::COMPOSITE_ORDER`]): video input, media (background), slide (incl. foreground
 //! media), announcements, props, messages; then the screen's mask. Audio is non-visual.
-//! A [`Look`] decides per screen which layers are drawn ([`LayerVisibility`]) and may restyle
-//! the slide layer's text through a template ([`TemplateOverride`]).
+//! A [`Look`] decides per audience screen which layers are drawn ([`LayerVisibility`]) and may
+//! restyle the slide layer's text through a template ([`TemplateOverride`]); per stage screen it
+//! picks the stage layout shown ([`StageScreenLook`], the screen's theme).
 
 use crate::action::SlideAction;
 use crate::common::{
@@ -732,15 +733,10 @@ pub enum ScreenKind {
     /// Shows audience layers, routed by looks.
     #[default]
     Audience,
-    /// Shows a stage layout.
-    Stage {
-        /// The layout it shows (`None` = the default: the first stage layout, else the
-        /// built-in "Current / Next"). Set by `setStageLayout`; a stage-layout slide action
-        /// overrides it while the show runs.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        layout: Option<StageLayoutId>,
-    },
+    /// Shows a stage layout: the live look's theme for it ([`Look::stage_screens`]), else the
+    /// first stage layout, else the built-in "Current / Next". A stage-layout slide action or
+    /// `setStageLayout` switches it until the next look change.
+    Stage,
     /// A signage channel's screen (`docs/SIGNAGE-PLAN.md`): it shows the channel's schedule
     /// and zones, never the show's layers. Made and removed with its channel; not an
     /// operator screen.
@@ -788,9 +784,14 @@ pub struct Look {
     /// Order in the look list.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sort_key: SortKey,
-    /// Per-screen settings. Screens not listed draw every layer with no override.
+    /// Per-screen settings of audience screens. Screens not listed draw every layer with no
+    /// override.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub screens: Vec<ScreenLook>,
+    /// The theme of stage screens: the stage layout each one listed shows while this look is
+    /// live. A stage screen not listed shows the first stage layout (see [`ScreenKind::Stage`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stage_screens: Vec<StageScreenLook>,
     /// Transition when this look is made live (`None` = cut).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -809,6 +810,7 @@ impl Default for Look {
             name: String::new(),
             sort_key: SortKey::new(),
             screens: Vec::new(),
+            stage_screens: Vec::new(),
             transition: None,
             import: None,
         }
@@ -827,6 +829,25 @@ impl Look {
                 ..ScreenLook::default()
             })
     }
+
+    /// The stage layout this look shows on stage screen `screen` (`None`: the screen's default).
+    pub fn stage_layout_for(&self, screen: ScreenId) -> Option<StageLayoutId> {
+        self.stage_screens
+            .iter()
+            .find(|s| s.screen == screen)
+            .map(|s| s.layout.id)
+    }
+}
+
+/// What one stage screen shows under a look: its theme, a stage layout.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct StageScreenLook {
+    /// The stage screen.
+    pub screen: ScreenId,
+    /// The stage layout it shows.
+    pub layout: Link<StageLayoutId>,
 }
 
 /// What one screen shows under a look.
@@ -1564,10 +1585,19 @@ pub struct Macro {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub color: Option<Color>,
+    /// Icon name (UI; `None` = the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub icon: Option<String>,
+    /// The macro collections it is in, by name (a macro can be in several). Like a media bin's
+    /// folder, a collection is not a document of its own: it exists while a macro is in it,
+    /// and lists its macros in their macro list order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collections: Vec<String>,
     /// Actions, run in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<SlideAction>,
-    /// Run when the server starts.
+    /// Run when the server starts (once its show is up).
     #[serde(default, skip_serializing_if = "is_false")]
     pub run_on_startup: bool,
 }
@@ -1580,6 +1610,8 @@ impl Default for Macro {
             name: String::new(),
             sort_key: SortKey::new(),
             color: None,
+            icon: None,
+            collections: Vec::new(),
             actions: Vec::new(),
             run_on_startup: false,
         }

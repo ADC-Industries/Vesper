@@ -12,7 +12,7 @@ describe("page routes", () => {
   });
 
   it("lists the header's pages in the canvas's order with Done or Close", () => {
-    expect(HEADER_PAGES.map((p) => p.label)).toEqual(["Bible", "Library", "Stage", "Timers", "Screens", "Site"]);
+    expect(HEADER_PAGES.map((p) => p.label)).toEqual(["Bible", "Library", "Timers", "Screens", "Site"]);
     expect(PAGES.filter((p) => p.closeLabel === "Done").map((p) => p.id)).toEqual(["screens"]);
   });
 

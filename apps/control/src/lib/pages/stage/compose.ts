@@ -1,6 +1,6 @@
-// The Stage page's checkboxes (plan 4.6, question 10): a stage layout is a one-slide document;
-// "On this layout" adds and removes data-link elements (clock, timer, current / next slide,
-// notes, stage message) with edit ops, and the element settings change them (which timer, the
+// A stage theme's checkboxes (plan 4.6, question 10; screens/StageThemeDialog): a stage layout
+// is a one-slide document; "On this theme" adds and removes data-link elements (clock, timer,
+// current / next slide, notes, stage message) with edit ops, and the element settings change them (which timer, the
 // clock's 12 / 24 h, the current slide's text size). Anything else is "Design freely…" in the
 // slide editor. Pure functions: they read the layout and return the ops to send.
 

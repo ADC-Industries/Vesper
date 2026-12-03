@@ -15,12 +15,11 @@
 //! ```
 //!
 //! **What goes in.** A collection: its libraries, presentations, playlists, themes, media
-//! assets, bins, global groups, timers, messages, props and stage layouts (not macros, clear
-//! groups or media roots: macros and clear groups can't be written over the API yet, and
-//! media roots are per box; their files are in the package as the assets' files). A playlist:
-//! the playlist (at the top level) and every document its items reach, followed through the
-//! IDs they hold (presentations, their libraries and themes, global groups, media assets,
-//! timers, messages, props, stage layouts). Media: each asset's file on the Codex box,
+//! assets, bins, global groups, timers, messages, props, stage layouts, clear groups and macros
+//! (not media roots: they are per box; their files are in the package as the assets' files).
+//! A playlist: the playlist (at the top level) and every document its items reach, followed
+//! through the IDs they hold (presentations, their libraries and themes, global groups, media
+//! assets, timers, messages, props, stage layouts, clear groups, macros). Media: each asset's file on the Codex box,
 //! whatever its location (library, old store, a media root, a theme folder).
 //!
 //! **Who.** A collection's package and an import need the least site role in
@@ -254,6 +253,12 @@ fn all_documents(c: &CollectionContent) -> BTreeMap<usize, Vec<Value>> {
     }
     for d in c.stage_layouts.iter() {
         put(DocumentKind::StageLayout, to_value(d));
+    }
+    for d in c.clear_groups.iter() {
+        put(DocumentKind::ClearGroup, to_value(d));
+    }
+    for d in c.macros.iter() {
+        put(DocumentKind::Macro, to_value(d));
     }
     out
 }

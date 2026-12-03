@@ -51,7 +51,7 @@
           ["Media files", counts.mediaAssets],
           ["Themes", counts.themes],
           ["Props", counts.props],
-          ["Stage layouts", counts.stageLayouts],
+          ["Stage themes", counts.stageLayouts],
         ]
       : [],
   );

@@ -49,6 +49,20 @@ const status = (over: Partial<SiteStatus> = {}): SiteStatus =>
  */
 function server(opts: { local?: boolean; site?: SiteStatus; machine?: ServerMachineStatus } = {}) {
   const asked: { method: string; path: string; auth: string | null; body: unknown }[] = [];
+  // (The events socket: never opens here.)
+  vi.stubGlobal(
+    "WebSocket",
+    class {
+      onopen = null;
+      onclose = null;
+      onmessage = null;
+      onerror = null;
+      readyState = 0;
+      binaryType = "blob";
+      send() {}
+      close() {}
+    },
+  );
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
     const u = new URL(url);
     const path = u.pathname.replace(/^\/api\/v1/, "");
@@ -146,7 +160,7 @@ describe("the admin panel's pages", () => {
   it("are in two groups, each at /admin/<page>", () => {
     expect(NAV.map((g) => g.name)).toEqual(["Site administration", "Maintenance & status"]);
     expect(NAV[0]!.items.map((i) => i.id)).toEqual(["setup", "security", "pcs", "codes", "users", "codex", "updates"]);
-    expect(NAV[1]!.items.map((i) => i.id)).toEqual(["machine", "status", "machines", "logs"]);
+    expect(NAV[1]!.items.map((i) => i.id)).toEqual(["machine", "outputs", "status", "machines", "logs"]);
     for (const g of NAV) for (const i of g.items) expect(pageFromPath(pathOf(i.id))).toBe(i.id);
     expect(pageFromPath("/admin")).toBeNull();
     expect(pageFromPath("/admin/")).toBeNull();

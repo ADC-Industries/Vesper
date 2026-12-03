@@ -30,8 +30,9 @@ license: string,
  */
 attribution?: string, 
 /**
- * Where it comes from: `bundled` (installed with the server) or `local` (the data
- * folder's `scripture/`).
+ * Where it comes from: `bundled` (installed with the server), `local` (the data
+ * folder's `scripture/`) or `online` (YouVersion Platform: fetched over the internet,
+ * needs the server online; `attribution` is the Bible's copyright notice).
  */
 origin: ScriptureOrigin, 
 /**

@@ -3,8 +3,9 @@
 // tab's Key & Chords, "Add Chords from ChordPro", the Text tab's chord lines (and a chord's
 // menu), Import ▸ ChordPro Song (test/stub/routes/chords.mjs reads the pasted song; then a
 // two-language song, alternating lines), and the
-// Stage page's chord view on a musician's layout (capo 2). Every song text here is made up.
+// chord view of a musician's stage theme (capo 2; a look's stage Theme ▸ Edit theme…). Every song text here is made up.
 import { editStub } from "../../test/stub/routes/edit.mjs";
+import { screensStub } from "../../test/stub/routes/screens.mjs";
 import { stageStub } from "../../test/stub/routes/stage.mjs";
 
 const SONG = `{title: Harbour Lights}
@@ -167,20 +168,36 @@ export default async function ({ page, settle, shot, stub, step, esc, openPage }
 
   stageStub.extra = [bandLayout()];
   stageStub.start();
+  // The looks (a stage screen's theme is picked in a look) come with the Screens stub.
+  screensStub.start();
+  stub.push({ type: "documentChanged", kind: "look", id: "5eed0000-0000-4000-8000-0000000c0001", change: "changed" });
   stub.push({ type: "documentChanged", kind: "stageLayout", id: stageStub.extra[0].id, change: "added" });
   try {
     await step("a musician's stage layout", async () => {
       await settle(300);
-      await openPage("Stage");
-      await settle(800);
-      await page.locator(".side.left").getByText("Guitar", { exact: true }).first().click();
+      await openPage("Screens");
+      await page.getByRole("radio", { name: "Looks" }).click();
+      await settle(400);
+      await page.getByTestId("look-item").filter({ hasText: "Full Service" }).click();
+      await settle(300);
+      await page.getByTestId("look-stage-theme").first().click();
+      await page.getByTestId("stage-theme-option").filter({ hasText: "Guitar" }).click();
+      await page.getByTestId("look-stage-theme").first().click();
+      await page.getByTestId("stage-theme-edit").click();
+      await page.getByTestId("stage-theme-dialog").waitFor();
       await settle(600);
       await page.getByTestId("stage-chords").scrollIntoViewIfNeeded();
       await page.getByTestId("stage-accidentals").selectOption("flats");
       await settle(600);
       await shot("stage-chords");
+      await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
+      await page.getByTestId("look-revert").click();
+      await settle(200);
     });
   } finally {
+    // The page keeps its tab for the session: back to Screens for the pages after this one.
+    await page.getByRole("radio", { name: "Screens", exact: true }).click().catch(() => {});
+    screensStub.stop();
     stageStub.stop();
     stub.push({ type: "documentChanged", kind: "stageLayout", id: stageStub.extra[0].id, change: "deleted" });
     stageStub.extra = [];
