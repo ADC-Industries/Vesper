@@ -166,7 +166,18 @@ if ($Install) {
             -RepetitionInterval (New-TimeSpan -Minutes 1)).Repetition
         # Working directory: the install folder (only administrators may write there), so no DLL
         # a user drops into a writable folder is found through the current directory.
-        $action = New-ScheduledTaskAction -Execute $exe -Argument $arguments -WorkingDirectory $dir
+        if ($Desktop) {
+            # vesper.exe is a console program (so `vesper` run in a terminal prints there): run
+            # in the user's session it would get a console window nobody needs, and closing it
+            # would stop the server. Windows' console host without a window runs it instead
+            # (Windows 10 1809 and later); its log is vesper.log either way. Stop-Vesper ends
+            # vesper.exe by its path, and conhost ends with it.
+            $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+            $action = New-ScheduledTaskAction -Execute $conhost `
+                -Argument "--headless `"$exe`" $arguments" -WorkingDirectory $dir
+        } else {
+            $action = New-ScheduledTaskAction -Execute $exe -Argument $arguments -WorkingDirectory $dir
+        }
         # No time limit (the default stops a task after 72 hours), retry a failed launch, run on
         # battery, never start a second copy.
         $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `

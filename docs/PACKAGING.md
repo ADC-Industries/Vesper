@@ -415,7 +415,9 @@ for a silent install; remembered for upgrades in `HKLM\Software\Vesper\Server\De
 SYSTEM process started at boot cannot draw on anyone's desktop, so for display outputs on this
 PC's own monitors the task instead runs **as one Windows account, at its logon, in its
 session** (`vesper-task.ps1 -Install -Desktop [-User NAME]`), with `--displays window` and no
-administrator rights. The server then runs only while that user is signed in. The account is
+administrator rights, through `conhost.exe --headless` (`vesper.exe` is a console program: run
+in the user's session it would otherwise get a console window, and closing that window would stop
+the server; Windows 10 1809 and later). The server then runs only while that user is signed in. The account is
 on the same page (`/USER=NAME` for a silent install): an upgrade shows and keeps the account
 the existing task runs for (say an auto-login booth account, even when an administrator runs
 the upgrade from their own account or over Remote Desktop); with the field left empty (a first
