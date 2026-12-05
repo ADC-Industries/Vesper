@@ -1743,7 +1743,7 @@ fn site_wire_shapes() {
                 state: "restarting".into(),
             }],
             updating: Some("staged".into()),
-            update_managed_by: Some("Vesper".into()),
+            update_managed_by: Some("vesper".into()),
             node: true,
             node_started_at: Some("2026-11-20T08:00:00Z".into()),
             machine: Some(SiteDeviceMachine {

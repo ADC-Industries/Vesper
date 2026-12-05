@@ -116,6 +116,8 @@ fn remembered(slot: &str, name: &str, active: bool) -> RememberedSite {
         revoked: false,
         joined: true,
         last_active: 0,
+        via: SiteVia::Lan,
+        link: None,
     }
 }
 
@@ -494,10 +496,29 @@ fn a_client_cant_change_the_machines_membership() {
 }
 
 #[test]
-fn the_product_goes_to_the_real_backend() {
-    let o = Options::new("data").product("Vesper Mosaic Display");
+fn the_carrier_goes_to_the_real_backend() {
+    let o = Options::new("data")
+        .product("Vesper Mosaic Display")
+        .carrier(Carrier::vesper("vesper-mosaic-display", "0.4.4"));
     assert_eq!(o.product.as_deref(), Some("Vesper Mosaic Display"));
-    assert_eq!(Options::new("data").product, None);
+    assert_eq!(Idn::from(&o).carrier, o.carrier);
+    assert_eq!(Options::new("data").carrier, None);
+}
+
+/// Vesper's release products are names IDN takes (`host::start` refuses others), and the key
+/// is the automation key's.
+#[test]
+fn vesper_carriers_are_valid_for_idn() {
+    for product in ["vesper", "vesper-mosaic-display"] {
+        let c = Carrier::vesper(product, "1.2.3");
+        assert!(
+            idn_open_protocol::release::valid_product(&c.product),
+            "{product}"
+        );
+        let key =
+            vesper_releases::sign::PublicKey::parse(vesper_releases::sign::AUTOMATION_KEY).unwrap();
+        assert_eq!(c.release_key, key.ed25519());
+    }
 }
 
 /// A refused or lost Node reads as a hosting failure only while hosting is wanted (R9 A4-2).
@@ -636,13 +657,35 @@ fn the_auto_switch_goes_to_the_hosting_config() {
         endpoint: "node.sock".into(),
         system: false,
     };
-    let server = Options::new("data").product("Vesper").never_auto_switch();
+    let server = Options::new("data")
+        .product("Vesper")
+        .carrier(Carrier::vesper("vesper", "0.5.1"))
+        .never_auto_switch();
     assert_eq!(server.auto_switch, Some(false));
     let cfg = Idn::from(&server).config(place.clone());
+    assert_eq!(
+        cfg.link, None,
+        "no link component, modules or local API port"
+    );
     assert_eq!(cfg.auto_switch, Some(false));
-    assert_eq!(cfg.product.as_deref(), Some("Vesper"));
+    assert_eq!(cfg.product.as_deref(), Some("vesper"));
+    assert_eq!(cfg.product_version.as_deref(), Some("0.5.1"));
+    assert_eq!(
+        cfg.release_key,
+        Some(Carrier::vesper("vesper", "0.5.1").release_key)
+    );
     let boxed = Options::new("data").product("Vesper Mosaic Display");
-    assert_eq!(Idn::from(&boxed).config(place).auto_switch, None);
+    let cfg = Idn::from(&boxed).config(place);
+    assert_eq!(
+        cfg.link, None,
+        "no link component, modules or local API port"
+    );
+    assert_eq!(cfg.auto_switch, None);
+    // No carrier: IDN takes no releases for the Node.
+    assert_eq!(
+        (cfg.product, cfg.release_key, cfg.product_version),
+        (None, None, None)
+    );
 }
 
 #[test]
@@ -1060,4 +1103,21 @@ fn client_sites_and_notices_map_to_the_hosted_types() {
             Some("Chapel")
         );
     }
+}
+
+/// A release the Site Manager offers a hosted Node is refused with why (the install fails
+/// rather than counting as done).
+#[test]
+fn an_offered_release_is_refused() {
+    let m = idn_open_protocol::release::Manifest {
+        version: "9.9.9".into(),
+        notes: String::new(),
+        created: 1_800_000_000,
+        key: "00".repeat(32),
+        product: "vesper".into(),
+        packages: Vec::new(),
+        track: "stable".into(),
+    };
+    let e = refuse_host_release(&m, Path::new("package.deb")).unwrap_err();
+    assert_eq!(e.to_string(), HOST_RELEASE_REFUSED);
 }

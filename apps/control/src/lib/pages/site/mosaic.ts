@@ -3,6 +3,7 @@
 // picker's choices. The wall designer's logic (round M2) is at the end.
 
 import { signageLabel } from "./signage";
+import { productName } from "./updates";
 import type { DisplayMode, IdnNodeStatus, MosaicBox, MosaicSound, MosaicSoundDevice, MosaicChannel, MosaicFeed, MosaicScreen, MosaicScreenSettings, MosaicScreenStatus, MosaicSlideshow, MosaicState, MosaicWall, MosaicWallCell, PutMosaicWall } from "$protocol";
 import type { Status } from "../../ui/types";
 
@@ -384,10 +385,10 @@ export function addressNote(b: Pick<MosaicBox, "address" | "addressFrom" | "name
   return b.reachable ? `Address ${from}` : `${b.name} isn't answering · address ${from}`;
 }
 
-/** Who updates a machine's IDN Node, when another product does it instead of the Site Manager
- *  (IDN Beta14's `update.managed_by`); `null`: the Site Manager. */
+/** The application carrying a machine's IDN Node (its release product, `vesper`), which
+ *  installs the machine's updates; `null`: none reported. */
 export function updatesNote(b: { updateManagedBy?: string | null }): string | null {
-  return b.updateManagedBy ? `Updates managed by ${b.updateManagedBy}` : null;
+  return b.updateManagedBy ? `Carried by ${productName(b.updateManagedBy)}` : null;
 }
 
 /** How many boxes have the logo on their screens, in words. */

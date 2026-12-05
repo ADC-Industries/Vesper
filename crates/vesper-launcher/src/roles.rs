@@ -487,7 +487,7 @@ fn another_node_error(warning: &str, e: &str) -> String {
     };
     format!(
         "the box can't join the site: another IDN Node runs on this machine and the box's \
-         service uses it ({warning}). Remove that IDN Node (`idn-node uninstall`, or the package \
+         service uses it ({warning}). Remove that IDN Node (`idn-node service uninstall`, or the package \
          that installed it), then {restart}; the role is tried again. (The join said: {e})"
     )
 }

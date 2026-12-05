@@ -3383,6 +3383,109 @@ async fn the_site_server_gives_its_own_node_a_code_on_a_code_site() {
     drop(server);
 }
 
+/// The server's own Node removed in Site ▸ Devices: the server hands it a new code by itself
+/// (no admin call; on the real hosted Node `join_own_site` first forgets the revoked
+/// membership it still remembers, `mosaic::forget_revoked`). The Site Manager refuses a
+/// removed machine until an admin allows it again (Site ▸ Devices ▸ Allow), and the server
+/// doesn't undo the admin's removal: once allowed, the Node gets in with the server's code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_site_server_lets_its_own_node_in_again_after_it_was_removed() {
+    let fx = fixture("site-mosaic-own-removed");
+    let own_fp = probe_fingerprint(&fx, "SITE-NODE");
+    let codes = Arc::new(Mutex::new(Vec::new()));
+    let server = start(ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        trust_localhost: true,
+        mdns: false,
+        site: SiteConfig {
+            // A code lives long enough for a loaded machine; a new one soon after the removal.
+            own_node_window: Duration::from_secs(60),
+            own_node_reopen: Duration::from_millis(1500),
+            ..SiteConfig::loopback()
+        },
+        mosaic_poll: Duration::from_millis(200),
+        mosaic_nodes: Some(Arc::new(CodeNode(OwnNode(own_fp.clone()), codes.clone()))),
+        ..ServerConfig::new(&fx.dir)
+    })
+    .await
+    .expect("server starts");
+    let addr = server.addr;
+    until_state(addr, "managed", |s| s["managed"] == true).await;
+    let r = call(
+        addr,
+        "PUT",
+        "/api/v1/site/settings",
+        None,
+        Some(json!({"enabled": true, "joinMode": "code_and_approval", "access": "open"})),
+    )
+    .await;
+    ok(&r, 200, "join mode");
+    let ds = get_json(addr, "/api/v1/site").await["discoveryPort"]
+        .as_u64()
+        .unwrap() as u16;
+    let nth_code = |n: usize| {
+        let codes = codes.clone();
+        async move {
+            let t = Instant::now();
+            loop {
+                if let Some(c) = codes.lock().unwrap().get(n).cloned() {
+                    break c;
+                }
+                assert!(
+                    t.elapsed() < Duration::from_secs(20),
+                    "code {n} for the Node"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+    let own = machine(&fx, ds, "SITE-NODE");
+    own.join_with_code(&nth_code(0).await).unwrap();
+    until(&own, "its own Node is approved", |s| {
+        matches!(s, TrustState::Enrolled { .. })
+    })
+    .await;
+    // Removed in Site ▸ Devices.
+    ok(
+        &call(
+            addr,
+            "DELETE",
+            &format!("/api/v1/site/devices/{own_fp}"),
+            None,
+            None,
+        )
+        .await,
+        204,
+        "remove the server's own Node",
+    );
+    until(&own, "its own Node is revoked", |s| {
+        matches!(s, TrustState::Revoked)
+    })
+    .await;
+    // A new code by itself; the Node is in again with it once an admin allows it.
+    let again = nth_code(1).await;
+    ok(
+        &call(
+            addr,
+            "POST",
+            &format!("/api/v1/site/devices/{own_fp}/allow"),
+            None,
+            None,
+        )
+        .await,
+        204,
+        "allow again",
+    );
+    own.join_with_code(&again).unwrap();
+    until(&own, "its own Node is in again", |s| {
+        matches!(s, TrustState::Enrolled { .. })
+    })
+    .await;
+    let d = get_json(addr, &format!("/api/v1/site/devices/{own_fp}")).await;
+    assert_ne!(d["health"], "removed", "{d}");
+    drop(server);
+}
+
 /// [`CodeNode`] that also counts the server's asks to switch its own Node back to this site
 /// ([`Nodes::own_site_back`](vesper_server::mosaic::Nodes::own_site_back)).
 #[derive(Debug)]

@@ -11,7 +11,7 @@ Mosaic once migrated (the Launcher moves them, [below](#7-launcher-the-display-b
 **Owner's decisions (2026-11-28, later): no separate IDN Node, the Node embedded.** There is
 no separate IDN Node installer or package on any machine (the `vesper-idn-node` package and its
 `idn-node-v…` releases go). Instead the Node's core runs **inside** Vesper's own programs through
-IDN's supported hosting API (`idn_node::host`, since IDN v0.3.8-Beta25; v0.3.10-Beta30 now): the Vesper server and
+IDN's supported hosting API (`idn_node::host`, since IDN v0.3.8-Beta25; v0.4.0-Beta39 now): the Vesper server and
 Vesper Mosaic Display each host the machine's Node. That keeps what the Node gives (PTP site
 time, routers, shared-memory transfer between programs on one machine, one machine identity)
 without a second install ([§6a](#6a-vesper-and-the-embedded-idn-node)).
@@ -288,8 +288,10 @@ volunteer's box serving two churches): joining another site while in one adds it
 active one remembered; a site it remembers is switched back to without a code
 (`vesper-mosaic-display join CODE --site HOST` with that site's host switches; when that site
 refuses the box after the switch, as one that removed it while another site was active does, the
-code is sent after all); `leave` leaves the active site only; nothing in Vesper forgets a site
-(IDN's tools do, on someone's word). A box's and a Launcher PC's Node may switch by itself to the
+code is sent after all); `leave` leaves the active site only; `vesper-mosaic-display forget
+NAME` (the service stopped, as for `leave`) forgets a remembered site that isn't active (its name,
+slot or id; IDN's `Handle::forget_site`), on someone's word: IDN's own setup commands may refuse a
+Node a program hosts, so the box's diagnostics point to this command. A box's and a Launcher PC's Node may switch by itself to the
 one other remembered site it finds when its own is out of reach for 2 minutes (IDN's default);
 **a Node a Vesper server hosts never does** (`auto_switch: Some(false)`: its outputs mustn't
 move mid-service). A server that is only the client of a Node another program runs (one
@@ -304,7 +306,9 @@ reads that Node's remembered sites and notices over its own connection (`Node::s
 notices were lost), shown as for a hosted Node. The server's own site: a hosted
 Node that is still a device of the server's site but active in another site it remembers is
 switched back (as a join would move it); one this site removed is never switched into its
-revoked membership (the server says to forget that site on the Node, then joins it with a code). A
+revoked membership: the server forgets that membership on its hosted Node itself (logged; a
+refusal is reported with why) and joins it with a code (the Site Manager lets a removed machine
+in again only once an admin allows it in Site ▸ Devices; the server doesn't undo a removal). A
 box's `GET state` lists its remembered sites (`sites`) and its Node's latest switch, revocation
 or "too many sites" (`siteNotice`); the server carries them to Oriel's box panel ("Switched to
 … (auto)"), the box's diagnostics list them (`box.sites`, `box.site-notice`), and the Launcher's
@@ -334,8 +338,8 @@ with the tries left, `code_expired`, `code_needed`. Exit codes: 0 joined, 2 bad 
 sites, 3 can't from here (another program runs the machine's Node, or the service isn't ready
 yet), 4 waiting for approval, 5 refused, 6 no answer in time, 7 the running service is another
 IDN Node's client and can't join (its `POST join` answers `409 otherIdnNode`; not worth trying
-again). `leave` needs the service stopped
-(it isn't offered on the loopback port: anyone on the box could take it out of its site). The
+again). `leave` and `forget NAME` need the service stopped
+(they aren't offered on the loopback port: anyone on the box could take it out of its site). The
 box's API checks tokens with `token_check(AUDIENCE).pinned()`, which follows the membership, so
 a join or leave needs no restart. The site's server lets its own hosted Node in by itself: while
 that Node isn't a member it opens the approval window for about two minutes (again at most every
@@ -431,14 +435,16 @@ automatic rollback on a failed health check.
 
 No machine installs the IDN Node as a separate program. The Vesper server and Vesper Mosaic
 Display host it in their own process through IDN's supported API (`idn_node::host`, IDN
-v0.3.8-Beta25, v0.3.10-Beta30 now; IDN's guide "Embedding the Node in a product"), each giving its
-product's name (`Config::product`) so the Site Manager shows the Node as managed by Vesper or
-Vesper Mosaic Display.
+v0.3.8-Beta25, v0.4.0-Beta39 now; IDN's guide "Embedding the Node in a product"), each as the Node's
+carrier (since 0.4: `Config::product` the release product `vesper` or `vesper-mosaic-display`,
+`product_version`, `release_key` the automation key), so the Site Manager shows the Node as
+carried by Vesper or Vesper Mosaic Display. A release it offers is refused
+(`vesper_idn_host::refuse_host_release`): Vesper's own updater installs updates.
 
 **How a program hosts it.**
 
-- `Config::hosted(place)`: no Node panel, no IDN self-updates (Vesper's updates carry it), our own
-  stderr and panic hook.
+- `Config::hosted(place)`: no Node API pages, no releases through IDN (IDN has no self-update
+  since 0.4; Vesper's updates carry it), our own stderr and panic hook.
 - **One Node per machine.** Before starting, `host::running_node()`; if a Node already runs (one
   someone installed by hand, or an earlier Launcher's not yet removed), the program connects to
   it as a client instead. `start` refuses with an error `host::already_running(&e)` recognises,

@@ -106,7 +106,7 @@ if [[ $fake == 0 ]]; then
         setupapi.dll|cfgmgr32.dll|powrprof.dll|version.dll|shlwapi.dll|netapi32.dll|dnsapi.dll|\
         mswsock.dll|ncrypt.dll|rpcrt4.dll|synchronization.dll|comctl32.dll|imm32.dll|winhttp.dll|\
         hid.dll|dbghelp.dll|psapi.dll|wtsapi32.dll|mfplat.dll|mf.dll|mfreadwrite.dll|ksuser.dll|\
-        combase.dll|pdh.dll|newdev.dll|d3d11.dll|d3d9.dll|dxva2.dll|mfsensorgroup.dll|xinput1_4.dll|\
+        combase.dll|pdh.dll|newdev.dll|odbc32.dll|d3d11.dll|d3d9.dll|dxva2.dll|mfsensorgroup.dll|xinput1_4.dll|\
         dwrite.dll|d2d1.dll|msimg32.dll|usp10.dll)
           ;;
         *) echo "$(basename "$f") imports $dll, which is neither shipped nor part of Windows" >&2; missing=1 ;;

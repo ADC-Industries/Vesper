@@ -764,9 +764,10 @@ pub struct SiteDevice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub updating: Option<String>,
-    /// The product that installs and updates its IDN Node instead of the Site Manager
-    /// (`Vesper`: the vesper-idn-node package's marker or the Node's `update.managed_by`
-    /// setting, IDN Beta14), as its Node last reported; absent: the Site Manager's updates.
+    /// The application carrying its IDN Node (its release product: `vesper`, a Vesper server
+    /// hosting it; `vesper-mosaic-display`), as its Node last reported: it installs the
+    /// machine's updates, and the Site Manager would offer the machine only its releases.
+    /// Absent: no carrier reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub update_managed_by: Option<String>,

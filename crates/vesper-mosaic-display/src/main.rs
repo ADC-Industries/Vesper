@@ -19,7 +19,7 @@ fn main() -> ExitCode {
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
     };
     let run = matches!(cli.command, None | Some(Command::Run));
-    // `--log-file` is the service's (join and leave say what they did on stderr).
+    // `--log-file` is the service's (join, leave and forget say what they did on stderr).
     let log_file = match cli.log_file.as_deref().filter(|_| run) {
         Some(path) => match vesper_mosaic_display::open_log_file(path) {
             Ok(f) => Some(f),
@@ -51,10 +51,12 @@ fn main() -> ExitCode {
             .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
             .init(),
     }
-    // join / leave run as root: as the state folder's owner (the service's user) from here
-    // on, so nothing they write is root's (vesper_mosaic_display::privileges).
-    if matches!(cli.command, Some(Command::Join { .. } | Command::Leave))
-        && let Err(f) = vesper_mosaic_display::privileges::become_state_owner(&cli.state_dir())
+    // join / leave / forget run as root: as the state folder's owner (the service's user)
+    // from here on, so nothing they write is root's (vesper_mosaic_display::privileges).
+    if matches!(
+        cli.command,
+        Some(Command::Join { .. } | Command::Leave | Command::Forget { .. })
+    ) && let Err(f) = vesper_mosaic_display::privileges::become_state_owner(&cli.state_dir())
     {
         eprintln!("vesper-mosaic-display: {f}");
         return ExitCode::from(f.code);
@@ -70,6 +72,7 @@ fn main() -> ExitCode {
             Duration::from_secs(*wait),
         )),
         Some(Command::Leave) => Some(node::leave(&cli.state_dir(), cli.idn_node)),
+        Some(Command::Forget { site }) => Some(node::forget(site, &cli.state_dir(), cli.idn_node)),
     };
     if let Some(said) = said {
         return match said {

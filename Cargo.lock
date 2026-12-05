@@ -315,6 +315,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-trait"
+version = "0.1.92"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
+name = "atoi"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d12c37257553c19e9aee6cba77814fdc9e07844abfc8b3a2c377cd920ee5a993"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1686,20 +1706,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "embed-resource"
-version = "3.0.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6168487b5e7eb2673e6efe1200b1848016e436a6ca0b8031bf04bd9d493a249f"
-dependencies = [
- "cc",
- "memchr",
- "rustc_version",
- "toml",
- "vswhom",
- "winreg",
-]
-
-[[package]]
 name = "enum-as-inner"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1983,10 +1989,63 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
+name = "futures"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "futures-io",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
+]
+
+[[package]]
+name = "futures-channel"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
+dependencies = [
+ "futures-core",
+ "futures-sink",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
+
+[[package]]
+name = "futures-executor"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432"
+dependencies = [
+ "futures-core",
+ "futures-task",
+ "futures-util",
+]
+
+[[package]]
+name = "futures-io"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
+
+[[package]]
+name = "futures-macro"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
 
 [[package]]
 name = "futures-sink"
@@ -2006,9 +2065,13 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
+ "futures-channel",
  "futures-core",
+ "futures-io",
+ "futures-macro",
  "futures-sink",
  "futures-task",
+ "memchr",
  "pin-project-lite",
  "slab",
 ]
@@ -2524,8 +2587,8 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "idn-aoip-device"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "idn-common",
  "idn-open-protocol",
@@ -2536,8 +2599,8 @@ dependencies = [
 
 [[package]]
 name = "idn-asio-abi"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "idn-common",
  "libc",
@@ -2546,8 +2609,8 @@ dependencies = [
 
 [[package]]
 name = "idn-audio"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "cpal",
  "idn-asio-abi",
@@ -2563,8 +2626,8 @@ dependencies = [
 
 [[package]]
 name = "idn-captions"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "idn-common",
  "idn-open-protocol",
@@ -2578,8 +2641,8 @@ dependencies = [
 
 [[package]]
 name = "idn-common"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "libc",
  "serde",
@@ -2589,8 +2652,8 @@ dependencies = [
 
 [[package]]
 name = "idn-dsp"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "idn-open-protocol",
  "nnnoiseless",
@@ -2598,8 +2661,8 @@ dependencies = [
 
 [[package]]
 name = "idn-feeds"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "idn-open-protocol",
  "serde_json",
@@ -2607,8 +2670,8 @@ dependencies = [
 
 [[package]]
 name = "idn-ffmpeg"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "ffmpeg-sys-next",
  "idn-common",
@@ -2622,8 +2685,8 @@ dependencies = [
 
 [[package]]
 name = "idn-input"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "idn-common",
  "idn-open-protocol",
@@ -2633,14 +2696,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "idn-link"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
+dependencies = [
+ "axum",
+ "bytes",
+ "data-encoding",
+ "futures",
+ "idn-common",
+ "idn-nat",
+ "idn-open-protocol",
+ "idn-store",
+ "quinn",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "toml",
+ "webpki-roots",
+ "yamux",
+]
+
+[[package]]
 name = "idn-mqtt"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "bytes",
  "idn-common",
  "idn-open-protocol",
- "redb",
+ "idn-store",
  "rumqttc",
  "serde",
  "serde_json",
@@ -2648,28 +2738,54 @@ dependencies = [
 ]
 
 [[package]]
-name = "idn-node"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+name = "idn-nat"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
- "embed-resource",
+ "idn-common",
+ "idn-open-protocol",
+ "quinn",
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "idn-node"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
+dependencies = [
+ "axum",
+ "bytes",
+ "data-encoding",
+ "futures",
  "idn-aoip-device",
  "idn-common",
  "idn-input",
+ "idn-link",
+ "idn-mqtt",
+ "idn-nat",
  "idn-open-protocol",
  "libc",
+ "odbc-api",
+ "regex",
+ "rumqttc",
+ "rustls",
  "schemars",
  "serde",
  "serde_json",
+ "sysinfo",
  "tokio",
+ "tokio-modbus",
+ "tokio-tungstenite 0.30.0",
+ "toml",
  "windows-service",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "idn-omt"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "cc",
  "idn-common",
@@ -2678,8 +2794,8 @@ dependencies = [
 
 [[package]]
 name = "idn-open-protocol"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "argon2 0.6.0",
  "bytes",
@@ -2709,25 +2825,42 @@ dependencies = [
 
 [[package]]
 name = "idn-site-manager"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "axum",
+ "futures",
  "idn-common",
+ "idn-link",
  "idn-mqtt",
+ "idn-nat",
  "idn-open-protocol",
+ "idn-store",
  "idn-voice",
+ "rumqttc",
  "rustls",
  "schemars",
  "serde",
  "serde_json",
  "tokio",
+ "toml",
+]
+
+[[package]]
+name = "idn-store"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
+dependencies = [
+ "idn-common",
+ "idn-open-protocol",
+ "redb",
+ "ring",
 ]
 
 [[package]]
 name = "idn-voice"
-version = "0.3.10"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+version = "0.4.0"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "axum",
  "bytes",
@@ -2736,10 +2869,11 @@ dependencies = [
  "hyper",
  "hyper-util",
  "idn-common",
+ "idn-mqtt",
  "idn-open-protocol",
+ "idn-store",
  "qrcodegen",
  "quinn",
- "redb",
  "rustls",
  "serde",
  "serde_json",
@@ -3399,6 +3533,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "nohash-hasher"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3415,6 +3555,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "ntapi"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3b335231dfd352ffb0f8017f3b6027a4917f7df785ea2143d8af2adc66980ae"
+dependencies = [
+ "winapi",
 ]
 
 [[package]]
@@ -3723,6 +3872,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-io-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-io-surface"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3850,6 +4009,25 @@ dependencies = [
  "objc2-core-location",
  "objc2-foundation 0.2.2",
 ]
+
+[[package]]
+name = "odbc-api"
+version = "30.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07df20ae00dc7fc31c9ae32451bb0d83fb9d18ddb970e066b26e43d6a76cd9a0"
+dependencies = [
+ "atoi",
+ "log",
+ "odbc-sys",
+ "thiserror 2.0.21",
+ "widestring",
+]
+
+[[package]]
+name = "odbc-sys"
+version = "0.31.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19e3a0f2c6531470f498c7cc5054f6b2a5922b5e82a5151065a257c1eb5ee1cd"
 
 [[package]]
 name = "oid-registry"
@@ -4272,7 +4450,7 @@ version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
 dependencies = [
- "toml_edit",
+ "toml_edit 0.25.19+spec-1.1.0",
 ]
 
 [[package]]
@@ -5225,11 +5403,11 @@ dependencies = [
 
 [[package]]
 name = "serde_spanned"
-version = "1.1.3"
+version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
+checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
 dependencies = [
- "serde_core",
+ "serde",
 ]
 
 [[package]]
@@ -5526,7 +5704,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "statime"
 version = "0.4.0"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.3.10-Beta30#be52aafe20cd969e2e6ebba23d6a56093b7df4ec"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.0-Beta39#e3218eb334505674fa3dc1e1f2bb0d17fa2e0a87"
 dependencies = [
  "arrayvec",
  "az",
@@ -5705,6 +5883,20 @@ dependencies = [
  "libc",
  "thiserror 1.0.69",
  "walkdir",
+]
+
+[[package]]
+name = "sysinfo"
+version = "0.40.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ebe31c61260d7bc4bfc204a2d096c428a4c9ef59ca48bfa693d17fec4f129ad"
+dependencies = [
+ "libc",
+ "memchr",
+ "ntapi",
+ "objc2-core-foundation",
+ "objc2-io-kit",
+ "windows",
 ]
 
 [[package]]
@@ -5914,6 +6106,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-modbus"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95d06136e737e962c71d922a09148f5a264f6609a021fdf031ad16ffd172c818"
+dependencies = [
+ "async-trait",
+ "byteorder",
+ "bytes",
+ "crc",
+ "futures-core",
+ "futures-util",
+ "log",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "tokio-rustls"
 version = "0.26.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5966,6 +6176,7 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
+ "futures-io",
  "futures-sink",
  "libc",
  "pin-project-lite",
@@ -5974,17 +6185,23 @@ dependencies = [
 
 [[package]]
 name = "toml"
-version = "1.2.3+spec-1.1.0"
+version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
+checksum = "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362"
 dependencies = [
- "indexmap",
- "serde_core",
+ "serde",
  "serde_spanned",
- "toml_datetime",
- "toml_parser",
- "toml_writer",
- "winnow",
+ "toml_datetime 0.6.11",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
+name = "toml_datetime"
+version = "0.6.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22cddaf88f4fbc13c51aebbf5f8eceb5c7c5a9da2ac40a13519eb5b0a0e8f11c"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -5998,14 +6215,28 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
+version = "0.22.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_spanned",
+ "toml_datetime 0.6.11",
+ "toml_write",
+ "winnow 0.7.15",
+]
+
+[[package]]
+name = "toml_edit"
 version = "0.25.19+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd43688c4858d7264ae1cf9a9f874a67c3feb74a883b1cd7bebd6a4ea8307218"
 dependencies = [
  "indexmap",
- "toml_datetime",
+ "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
- "winnow",
+ "winnow 1.0.5",
 ]
 
 [[package]]
@@ -6014,14 +6245,14 @@ version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
- "winnow",
+ "winnow 1.0.5",
 ]
 
 [[package]]
-name = "toml_writer"
-version = "1.2.0+spec-1.1.0"
+name = "toml_write"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
+checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "tower"
@@ -6437,11 +6668,12 @@ dependencies = [
  "protocol",
  "serde_json",
  "tracing",
+ "vesper-releases",
 ]
 
 [[package]]
 name = "vesper-launcher"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -6466,7 +6698,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-mosaic-display"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "anyhow",
  "audio",
@@ -6549,7 +6781,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-server"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "anyhow",
  "audio",
@@ -6659,26 +6891,6 @@ dependencies = [
  "tracing",
  "ureq",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "vswhom"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be979b7f07507105799e854203b470ff7c78a1639e330a58f183b5fea574608b"
-dependencies = [
- "libc",
- "vswhom-sys",
-]
-
-[[package]]
-name = "vswhom-sys"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
-dependencies = [
- "cc",
- "libc",
 ]
 
 [[package]]
@@ -7122,6 +7334,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
 
 [[package]]
+name = "winapi"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c839a674fcd7a98952e593242ea400abe93992746761e38641405d28b00f419"
+dependencies = [
+ "winapi-i686-pc-windows-gnu",
+ "winapi-x86_64-pc-windows-gnu",
+]
+
+[[package]]
+name = "winapi-i686-pc-windows-gnu"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
+
+[[package]]
 name = "winapi-util"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7129,6 +7357,12 @@ checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "winapi-x86_64-pc-windows-gnu"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "windows"
@@ -7387,21 +7621,20 @@ dependencies = [
 
 [[package]]
 name = "winnow"
-version = "1.0.5"
+version = "0.7.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
 dependencies = [
  "memchr",
 ]
 
 [[package]]
-name = "winreg"
-version = "0.56.0"
+name = "winnow"
+version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
+checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
- "cfg-if",
- "windows-sys 0.61.2",
+ "memchr",
 ]
 
 [[package]]
@@ -7532,6 +7765,22 @@ name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
+
+[[package]]
+name = "yamux"
+version = "0.13.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1991f6690292030e31b0144d73f5e8368936c58e45e7068254f7138b23b00672"
+dependencies = [
+ "futures",
+ "log",
+ "nohash-hasher",
+ "parking_lot",
+ "pin-project",
+ "rand 0.9.5",
+ "static_assertions",
+ "web-time",
+]
 
 [[package]]
 name = "yasna"

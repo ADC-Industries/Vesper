@@ -298,7 +298,9 @@ describe("Site ▸ Displays: the wall designer", () => {
   });
 
   it("says who has the logo (M3-4)", () => {
-    expect(updatesNote({ updateManagedBy: "Vesper" })).toBe("Updates managed by Vesper");
+    expect(updatesNote({ updateManagedBy: "vesper" })).toBe("Carried by Vesper");
+    expect(updatesNote({ updateManagedBy: "vesper-mosaic-display" })).toBe("Carried by Vesper Mosaic Display");
+    expect(updatesNote({ updateManagedBy: "example-player" })).toBe("Carried by example-player");
     expect(updatesNote({})).toBeNull();
     const st: MosaicState = { managed: true, channels: [], boxes: [box("A", { logoState: "onBox" }), box("B", { logoState: "failed" })], logo: { hash: "h", width: 800, height: 400 } };
     expect(logoNote(st)).toBe("800 × 400 · on 1 of 2 display boxes (1 failed)");

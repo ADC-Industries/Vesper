@@ -13,7 +13,7 @@ ts-rs = { version = "12.0.1", features = ["uuid-impl", "no-serde-warnings"] }
 uuid = "1.28.0"
 mdns-sd = { version = "0.21.6", optional = true }
 # IDN's doctor report (`idn_doctor::from_report`), for the server and the Launcher.
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.3.10-Beta30", optional = true }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.0-Beta39", optional = true }
 
 [features]
 # mDNS discovery helper (`protocol::discover`), for clients such as the control app.

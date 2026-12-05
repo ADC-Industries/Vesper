@@ -130,7 +130,7 @@ function initial() {
         reason: "Running at 1280×720; the source is 1920×1080",
         problems: [{ problem: "resolution_mismatch", level: "warning", text: "Running at 1280×720; the source is 1920×1080", fields: {} }],
         version: "1.4.1",
-        updateManagedBy: "Vesper",
+        updateManagedBy: "vesper",
         restarting: [],
         services: [
           { id: "display", name: "Display", state: "running" },

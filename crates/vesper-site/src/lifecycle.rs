@@ -50,6 +50,8 @@ impl Site {
             host: None,
             // As before: whether Vesper runs IDN Voice is the owner's decision still.
             voice: true,
+            // No link component: machines reach a Vesper site on the LAN only.
+            link: None,
         };
         let handle = match host::start(
             cfg,

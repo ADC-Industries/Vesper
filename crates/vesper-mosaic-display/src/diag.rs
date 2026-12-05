@@ -285,11 +285,30 @@ fn sites_check(sites: &[protocol::IdnSite]) -> Option<DiagCheck> {
         })
         .collect();
     let text = format!("Sites remembered: {}.", list.join("; "));
-    let revoked: Vec<String> = sites.iter().filter(|s| s.revoked).map(site_name).collect();
-    Some(if !revoked.is_empty() {
+    // A revoked active site (the usual case: the Node learns of a revocation from its active
+    // site) can't be forgotten while active (`forget` refuses it): it's left first.
+    let revoked_active: Vec<String> = sites
+        .iter()
+        .filter(|s| s.revoked && s.active)
+        .map(site_name)
+        .collect();
+    let revoked: Vec<String> = sites
+        .iter()
+        .filter(|s| s.revoked && !s.active)
+        .map(site_name)
+        .collect();
+    Some(if !revoked_active.is_empty() {
         DiagCheck::new("box.sites", DiagMark::Warn, text).hint(format!(
-            "{} refused this box: it can't be switched back to. Forget it on the box with IDN's \
-             tools (idn-node forget NAME), or join it again with a new code.",
+            "{} removed this box. Leave it on the box (with the box's service stopped: \
+             `vesper-mosaic-display leave`), then join a site with a new code \
+             (`vesper-mosaic-display join CODE --site HOST`).",
+            revoked_active.join(", ")
+        ))
+    } else if !revoked.is_empty() {
+        DiagCheck::new("box.sites", DiagMark::Warn, text).hint(format!(
+            "{} refused this box: it can't be switched back to. Forget it on the box (with the \
+             box's service stopped: `vesper-mosaic-display forget NAME`), or join it again with \
+             a new code.",
             revoked.join(", ")
         ))
     } else if !sites.iter().any(|s| s.active) {
@@ -339,7 +358,7 @@ fn site_notice_check(n: &protocol::IdnSiteNotice, now: SystemTime) -> DiagCheck 
                 n.max.map(|m| m.to_string()).unwrap_or_else(|| "its limit".into())
             ),
         )
-        .hint("Forget a site the box no longer serves (idn-node forget NAME), then join again."),
+        .hint("Forget a site the box no longer serves (with the box's service stopped: `vesper-mosaic-display forget NAME`), then join again."),
         K::Unknown => DiagCheck::new(
             "box.site-notice",
             DiagMark::Ok,
@@ -966,7 +985,25 @@ mod tests {
         f.state.sites.push(site("Old Hall", false, true, true));
         let c = find(&f, "box.sites").unwrap();
         assert_eq!(c.mark, DiagMark::Warn);
-        assert!(c.hint.unwrap().starts_with("Old Hall refused"));
+        let hint = c.hint.unwrap();
+        assert!(hint.starts_with("Old Hall refused"), "{hint}");
+        assert!(
+            hint.contains("vesper-mosaic-display forget NAME") && !hint.contains("idn-node"),
+            "{hint}"
+        );
+
+        // The active site revoked the box (the usual case): `forget` refuses an active site,
+        // so the hint says to leave it.
+        let mut g = f.clone();
+        g.state.sites = vec![site("Main Campus", true, true, true)];
+        let c = find(&g, "box.sites").unwrap();
+        assert_eq!(c.mark, DiagMark::Warn);
+        let hint = c.hint.unwrap();
+        assert!(hint.starts_with("Main Campus removed this box"), "{hint}");
+        assert!(
+            hint.contains("vesper-mosaic-display leave") && !hint.contains("forget"),
+            "{hint}"
+        );
 
         f.state.site_notice = Some(protocol::IdnSiteNotice {
             kind: protocol::IdnSiteNoticeKind::Switched,
@@ -991,6 +1028,19 @@ mod tests {
         assert_eq!(
             find(&f, "box.site-notice").unwrap().text,
             "Old Hall revoked this box 30 s ago."
+        );
+        f.state.site_notice = Some(protocol::IdnSiteNotice {
+            kind: protocol::IdnSiteNoticeKind::TooMany,
+            max: Some(8),
+            at: 1_800_000_000 - 30,
+            ..Default::default()
+        });
+        let c = find(&f, "box.site-notice").unwrap();
+        assert_eq!(c.mark, DiagMark::Warn);
+        let hint = c.hint.unwrap();
+        assert!(
+            hint.contains("vesper-mosaic-display forget NAME") && !hint.contains("idn-node"),
+            "{hint}"
         );
     }
 }

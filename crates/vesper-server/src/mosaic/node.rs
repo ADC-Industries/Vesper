@@ -57,8 +57,9 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     /// whose join mode needs a code ([`Site::admit_own_node`], which only asks while the site
     /// doesn't count the Node as a device, or lists it as removed). A Node in another site
     /// joins this one and keeps that one remembered. One that still remembers this site as
-    /// joined is refused, not switched: the site removed it, so that membership is revoked
-    /// ([`OwnSiteStep::Revoked`]). Refused (with why) when the Node isn't hosted here.
+    /// joined isn't switched: the site removed it, so that membership is revoked
+    /// ([`OwnSiteStep::Revoked`]); the server forgets it and joins with the code
+    /// ([`forget_revoked`]). Refused (with why) when the Node isn't hosted here.
     fn join_own_site(&self, site: &Site, code: &str) -> Result<(), String> {
         let _ = (site, code);
         Err("this server doesn't host the machine's IDN Node".into())
@@ -80,16 +81,21 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
 }
 
 /// How the Vesper server opens the machine's IDN Node (`data_dir`: its data folder; `hosting`:
-/// its setting): a Node hosted here is shown in the Site Manager as managed by Vesper
-/// ([`APP_NAME`]), and never switches sites by itself: a server's outputs and screens mustn't
-/// move to another remembered site mid-service when its own is out of reach for a while. A
-/// Node another program runs has its auto-switch held back while the server is connected
-/// (`vesper_idn_host::HOLD_REASON`, since IDN v0.3.8-Beta28).
+/// its setting): a Node hosted here is carried by Vesper (`vesper_idn_host::Carrier`: the
+/// release product `vesper`, this version, Vesper's release key; a release the Site Manager
+/// offers is refused, Vesper's own updater installs updates), and never switches sites by
+/// itself: a server's outputs and screens mustn't move to another remembered site
+/// mid-service when its own is out of reach for a while. A Node another program runs has its
+/// auto-switch held back while the server is connected (`vesper_idn_host::HOLD_REASON`).
 pub fn host_options(data_dir: PathBuf, hosting: Hosting) -> vesper_idn_host::Options {
     vesper_idn_host::Options {
         data_dir,
         hosting,
         product: Some(APP_NAME.into()),
+        carrier: Some(vesper_idn_host::Carrier::vesper(
+            protocol::PRODUCT_ID,
+            crate::VERSION,
+        )),
         auto_switch: None,
     }
     .never_auto_switch()
@@ -144,8 +150,8 @@ pub enum OwnSiteStep {
     /// It remembers this site as joined (not revoked as far as it knows) though the site
     /// doesn't list it (removed in Site ▸ Devices): that membership is revoked, and the Node
     /// only learns so for its active site. Never switched to (a switch would leave the site
-    /// it is in for one that refuses its certificate); forgetting it on the Node lets it join
-    /// with a code (`slot`).
+    /// it is in for one that refuses its certificate); the server forgets it (`slot`, never
+    /// the active one: [`forget_revoked`]) and joins with a code.
     Revoked(String),
     /// A join with the code.
     Join,
@@ -172,6 +178,32 @@ pub fn own_site_step(
         }
     } else {
         OwnSiteStep::Revoked(r.slot.clone())
+    }
+}
+
+/// Forgets the hosted Node's revoked membership of this server's own site (`slot`, never the
+/// active one: [`OwnSiteStep::Revoked`]) through `forget` (`MachineNode::forget_site`), so
+/// the join with a code that follows gets the Node in again (the site removed the server's
+/// own machine; nobody else would forget it for the server). `Err`: why it couldn't, the
+/// join not tried.
+pub fn forget_revoked(
+    slot: &str,
+    forget: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    match forget(slot) {
+        Ok(()) => {
+            tracing::info!(
+                slot = %slot,
+                "site: the hosted IDN Node forgot its revoked membership of this server's site \
+                 (removed in Site ▸ Devices); it joins again with a code"
+            );
+            Ok(())
+        }
+        Err(e) => Err(format!(
+            "it remembers this site ({slot}) as joined, but the site no longer lists it \
+             (removed in Site ▸ Devices), so that membership is revoked; the server couldn't \
+             forget it to join again: {e}"
+        )),
     }
 }
 
@@ -353,14 +385,7 @@ impl Nodes for IdnNodes {
         let site_id = h.authority().site_id();
         match own_site_step(&m.sites(), &site_id, st.state == "enrolled") {
             OwnSiteStep::InIt => return Ok(()),
-            OwnSiteStep::Revoked(slot) => {
-                return Err(format!(
-                    "it remembers this site ({slot}) as joined, but the site no longer lists it \
-                     (removed in Site ▸ Devices), so that membership is revoked and it isn't \
-                     switched to; forget this site on the IDN Node (idn-node forget {slot}) and \
-                     the server joins it again with a code"
-                ));
-            }
+            OwnSiteStep::Revoked(slot) => forget_revoked(&slot, |s| m.forget_site(s))?,
             OwnSiteStep::Join => {}
         }
         let ca = h.authority().ca_fingerprint();
@@ -489,6 +514,8 @@ mod tests {
             revoked: false,
             joined: true,
             last_active: 0,
+            via: vesper_idn_host::SiteVia::Lan,
+            link: None,
         }
     }
 
@@ -515,6 +542,26 @@ mod tests {
         );
         assert_eq!(own_site_step(&[other], ours, true), OwnSiteStep::Join);
         assert_eq!(own_site_step(&[], "", false), OwnSiteStep::Join);
+    }
+
+    /// A revoked membership of the server's own site is forgotten by its slot, then joined
+    /// with the code; when the Node refuses to forget it, the error says why (and no IDN
+    /// command: the Node is hosted here).
+    #[test]
+    fn the_own_nodes_revoked_membership_is_forgotten_before_the_join() {
+        let mut asked = Vec::new();
+        forget_revoked("site-2", |s| {
+            asked.push(s.to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(asked, ["site-2"]);
+        let e = forget_revoked("site-2", |_| Err("site-2 is the active site".into())).unwrap_err();
+        assert!(
+            e.contains("site-2") && e.contains("couldn't forget") && e.ends_with("active site"),
+            "{e}"
+        );
+        assert!(!e.contains("idn-node"), "{e}");
     }
 
     /// While the site lists the Node as a device: switched back to this site when another one

@@ -8,9 +8,10 @@
 //! while in one adds it and keeps the one it was in remembered; a site it remembers is switched
 //! back to without a code, the code sent after all when that site refuses the box after the
 //! switch (it removed the box while another site was active, [`start_join`]); `leave` leaves
-//! the active one only. Nothing here forgets a remembered site.
+//! the active one only; `forget NAME` forgets a remembered site that isn't active ([`forget`],
+//! `MachineNode::forget_site`), on the word of the person who types it.
 //!
-//! A join or leave changes the machine's membership, which only the program hosting the Node
+//! A join, leave or forget changes the machine's membership, which only the program hosting the Node
 //! may do: while the box's service runs (it hosts the Node), stop it first; the command then
 //! hosts the Node with the box's state folder for the join, and the service carries on with
 //! the membership once started again. Run as root, the command first becomes the state
@@ -23,9 +24,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use vesper_idn_host::{Backend, Hosting, MachineNode, Mode, Options, SiteStatus};
 
-/// The name this program shows in the Node's list of programs, and as the product that
-/// manages the Node it hosts (the Site Manager's "managed by").
+/// The name this program shows in the Node's list of programs.
 pub const APP_NAME: &str = "Vesper Mosaic Display";
+
+/// This program as the carrier of the Node it hosts: its release product
+/// (`vesper-mosaic-display`), version and Vesper's release key (`vesper_idn_host::Carrier`).
+pub fn carrier() -> vesper_idn_host::Carrier {
+    vesper_idn_host::Carrier::vesper(protocol::mosaic_box::PRODUCT, crate::VERSION)
+}
 
 /// Why every token is refused while the box isn't in a site.
 pub const NOT_ENROLLED: &str =
@@ -80,21 +86,22 @@ pub fn normalize_code(code: &str) -> Option<String> {
     (digits.len() == 6 && digits.chars().all(|c| c.is_ascii_digit())).then_some(digits)
 }
 
-/// The exit codes of `join` and `leave` (documented in `--help`).
+/// The exit codes of `join`, `leave` and `forget` (documented in `--help`).
 pub mod exit {
     /// Joined (or left).
     pub const OK: u8 = 0;
     /// Something else went wrong.
     pub const FAILED: u8 = 1;
     /// The input: a code that isn't six digits, a `--site` with a port, or several sites found
-    /// and no `--site`.
+    /// and no `--site`; for `forget`, no remembered site by that name, or several.
     pub const USAGE: u8 = 2;
     /// Can't from here: the machine's IDN Node runs in another program, none can run, or no
     /// site was found.
     pub const NOT_HERE: u8 = 3;
     /// The site took the code and waits for an admin to approve the box.
     pub const WAITING: u8 = 4;
-    /// The site (or the Node) refused: wrong or expired code, denied, already in a site.
+    /// The site (or the Node) refused: wrong or expired code, denied, already in a site; for
+    /// `forget`, the active site.
     pub const REFUSED: u8 = 5;
     /// No answer from the site in time.
     pub const NO_ANSWER: u8 = 6;
@@ -203,8 +210,9 @@ fn not_here<B: Backend>(node: &MachineNode<B>, hint: &str) -> Option<Failure> {
 /// What to do when the machine's Node runs elsewhere and the service didn't take the code.
 const JOIN_ELSEWHERE: &str = "the box's service, which takes the code on its loopback port, \
     doesn't answer there yet (no IDN Node to join with through it): if it is starting, try again \
-    in a moment; another IDN Node on the box joins with its own tools (idn-node join CODE) and \
-    should be removed before the box runs";
+    in a moment; an IDN Node installed separately on the box joins with its own tools \
+    (idn-node join CODE; IDN's setup commands refuse a Node another program hosts) and should be \
+    removed before the box runs";
 /// The same for `leave`.
 const LEAVE_ELSEWHERE: &str = "stop the box's service first (systemctl stop \
     vesper-mosaic-display), run this again, then start the service";
@@ -664,6 +672,126 @@ pub fn leave_with<B: Backend>(node: &MachineNode<B>) -> Outcome {
     Ok(format!("left the site{}", others(&node.sites())))
 }
 
+/// What to do when `forget` finds the machine's Node in another program (the box's running
+/// service, most often).
+const FORGET_ELSEWHERE: &str = "only the program hosting it can forget a site: stop the box's \
+    service first (systemctl stop vesper-mosaic-display), run this again, then start the service";
+
+/// `which` as one of the remembered `sites`: its slot or id, else its name (case aside), as
+/// IDN's `forget_site` takes them. `Err`: none, or several by that name.
+fn remembered_site<'a>(
+    sites: &'a [vesper_idn_host::RememberedSite],
+    which: &str,
+) -> Result<&'a vesper_idn_host::RememberedSite, Failure> {
+    let listed = || {
+        if sites.is_empty() {
+            "it remembers none".to_string()
+        } else {
+            let all: Vec<String> = sites
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{} ({}{})",
+                        r.name,
+                        r.slot,
+                        if r.active { ", active" } else { "" }
+                    )
+                })
+                .collect();
+            format!("it remembers {}", all.join(", "))
+        }
+    };
+    if let Some(r) = sites
+        .iter()
+        .find(|r| r.slot == which || (!r.id.is_empty() && r.id == which))
+    {
+        return Ok(r);
+    }
+    let named: Vec<_> = sites
+        .iter()
+        .filter(|r| r.name.eq_ignore_ascii_case(which))
+        .collect();
+    match named.as_slice() {
+        [r] => Ok(r),
+        [] => Err(Failure::new(
+            exit::USAGE,
+            format!(
+                "this box remembers no site \"{which}\" ({}): give a site's name, slot or id",
+                listed()
+            ),
+        )),
+        _ => Err(Failure::new(
+            exit::USAGE,
+            format!(
+                "this box remembers several sites named \"{which}\" ({}): give the slot of the \
+                 one to forget",
+                listed()
+            ),
+        )),
+    }
+}
+
+/// Forgets the remembered site `which` (its name, slot or id) through `node`, which must host
+/// the machine's Node ([`MachineNode::forget_site`]): its certificates and settings on the box
+/// go, and the site isn't told. Refused for the active site: leave it, or switch to another,
+/// first.
+pub fn forget_with<B: Backend>(node: &MachineNode<B>, which: &str) -> Outcome {
+    let which = which.trim();
+    if which.is_empty() {
+        return Err(Failure::new(
+            exit::USAGE,
+            "name the site to forget (its name, slot or id, as the box's diagnostics list them)",
+        ));
+    }
+    match node.mode() {
+        Mode::Hosted => {}
+        Mode::Client => {
+            return Err(Failure::new(
+                exit::NOT_HERE,
+                format!(
+                    "this machine's IDN Node runs in another program ({}), not in this command: \
+                     {FORGET_ELSEWHERE}",
+                    node.endpoint().unwrap_or_default()
+                ),
+            ));
+        }
+        Mode::Unavailable => {
+            return Err(Failure::new(
+                exit::NOT_HERE,
+                format!(
+                    "no IDN Node to forget a site with: {}",
+                    node.reason().unwrap_or_default()
+                ),
+            ));
+        }
+    }
+    let sites = node.sites();
+    let r = remembered_site(&sites, which)?;
+    if r.active {
+        return Err(Failure::new(
+            exit::REFUSED,
+            format!(
+                "{} is the box's active site and can't be forgotten while active: leave it first \
+                 (vesper-mosaic-display leave), or switch to another site the box remembers \
+                 (vesper-mosaic-display join CODE --site HOST with that site's server switches \
+                 back to it without using the code), then forget it",
+                r.name
+            ),
+        ));
+    }
+    node.forget_site(&r.slot).map_err(|e| {
+        Failure::new(
+            exit::FAILED,
+            format!("the IDN Node didn't forget {} ({}): {e}", r.name, r.slot),
+        )
+    })?;
+    Ok(format!(
+        "forgot {} ({}): its certificates and settings on this box are deleted (the site isn't \
+         told); to be in it again, join it with a new code",
+        r.name, r.slot
+    ))
+}
+
 /// Opens the machine's Node as the box does (hosted with the state in `state_dir`, when
 /// `hosting` allows), runs `f` with it, and stops it.
 fn with_node(
@@ -671,7 +799,7 @@ fn with_node(
     hosting: Hosting,
     f: impl FnOnce(&MachineNode) -> Outcome,
 ) -> Outcome {
-    let mut opts = Options::new(state_dir).product(APP_NAME);
+    let mut opts = Options::new(state_dir).product(APP_NAME).carrier(carrier());
     opts.hosting = hosting;
     let node = MachineNode::open(opts);
     let r = f(&node);
@@ -722,6 +850,11 @@ pub fn join(
 /// `vesper-mosaic-display leave` (the service stopped).
 pub fn leave(state_dir: &Path, hosting: Hosting) -> Outcome {
     with_node(state_dir, hosting, leave_with)
+}
+
+/// `vesper-mosaic-display forget NAME` (the service stopped).
+pub fn forget(which: &str, state_dir: &Path, hosting: Hosting) -> Outcome {
+    with_node(state_dir, hosting, |n| forget_with(n, which))
 }
 
 #[cfg(test)]

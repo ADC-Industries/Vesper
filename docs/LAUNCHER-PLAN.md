@@ -326,7 +326,9 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   the same step the display box role runs. The parsing and the decision are pure functions with
   unit tests (`idn_node.rs`); the Windows reading is cross-clippied only, not run on a real PC.
   *(The marker check, the guard, `idn_node.rs` and the diagnostics "IDN Node" row are gone since
-  lane N1, 2026-11-29, as is `MosaicBox.updateManagedBy`.)*
+  lane N1, 2026-11-29, as is `MosaicBox.updateManagedBy`. IDN v0.4.0-Beta39 removed the marker
+  and `update.managed_by`: a machine's carrier is the application that hosts or installed its
+  Node, and `SiteDevice.updateManagedBy` now says which, shown as "Carried by Vesper".)*
 - **Diagnostics** (`GET /launcher/v1/diagnostics`, the window's footer and the tray's
   "Diagnostics"): IDN's network checks from its doctor library (IDN Beta24; formerly the bundled
   `idn doctor` parsed), each group with a sentence on what it checks, problems first with IDN's

@@ -1087,7 +1087,7 @@ async fn loopback_reads_without_a_token_and_changes_nothing() {
 // ---- join and leave over a fake IDN Node -----------------------------------------------------
 
 mod join {
-    use crate::node::{Timing, exit, join_with, leave_with};
+    use crate::node::{Timing, exit, forget_with, join_with, leave_with};
     use idn_open_protocol::node::clock::ClockInfo;
     use idn_open_protocol::trust::Enrollment;
     use idn_open_protocol::web::TokenCheck;
@@ -1226,7 +1226,12 @@ mod join {
             Ok(())
         }
         fn forget_site(&self, which: &str) -> Result<(), String> {
-            self.0.borrow_mut().calls.push(format!("forget {which}"));
+            let mut s = self.0.borrow_mut();
+            s.calls.push(format!("forget {which}"));
+            if let Some(e) = s.refuse.clone() {
+                return Err(e);
+            }
+            s.remembered.retain(|r| r.slot != which);
             Ok(())
         }
         fn notices_since(&self, _seq: u64) -> (Vec<Notice>, u64) {
@@ -1251,6 +1256,8 @@ mod join {
             revoked: false,
             joined: true,
             last_active: 0,
+            via: vesper_idn_host::SiteVia::Lan,
+            link: None,
         }
     }
 
@@ -1633,6 +1640,98 @@ mod join {
         assert_eq!(calls(&s), ["leave"]);
     }
 
+    /// `forget NAME` forgets a remembered site that isn't active, by its name (case aside),
+    /// slot or id, always handing the Node the slot; the active site, a name it doesn't
+    /// remember and a name several sites have are refused, saying what to do, the Node not
+    /// asked.
+    #[test]
+    fn forgetting_a_remembered_site() {
+        let three = || {
+            let mut old = remembered("site-3", "Old Hall", "192.0.2.9:5959", false);
+            old.id = "ffeeddccbbaa9988".into();
+            old.revoked = true;
+            vec![
+                remembered("site-1", "Main Campus", "192.0.2.1:5959", true),
+                remembered("site-2", "Chapel", "192.0.2.4:5959", false),
+                old,
+            ]
+        };
+        let (n, s) = node(Script {
+            remembered: three(),
+            ..Default::default()
+        });
+        let said = forget_with(&n, " old hall ").unwrap();
+        assert!(said.starts_with("forgot Old Hall (site-3)"), "{said}");
+        assert!(said.contains("join it with a new code"), "{said}");
+        assert_eq!(calls(&s), ["forget site-3"]);
+        assert_eq!(s.borrow().remembered.len(), 2);
+        // By slot and by id.
+        assert!(
+            forget_with(&n, "site-2")
+                .unwrap()
+                .starts_with("forgot Chapel")
+        );
+        let (n, s) = node(Script {
+            remembered: three(),
+            ..Default::default()
+        });
+        forget_with(&n, "ffeeddccbbaa9988").unwrap();
+        assert_eq!(calls(&s), ["forget site-3"]);
+
+        // The active site: leave or switch first.
+        let e = forget_with(&n, "Main Campus").unwrap_err();
+        assert_eq!(e.code, exit::REFUSED);
+        assert!(
+            e.message.contains("active")
+                && e.message.contains("vesper-mosaic-display leave")
+                && e.message.contains("switch"),
+            "{e}"
+        );
+        // Not remembered: what it remembers is said.
+        let e = forget_with(&n, "Annex").unwrap_err();
+        assert_eq!(e.code, exit::USAGE);
+        assert!(
+            e.message.contains("no site \"Annex\"")
+                && e.message
+                    .contains("Main Campus (site-1, active), Chapel (site-2)"),
+            "{e}"
+        );
+        assert_eq!(
+            forget_with(&n, "  ").unwrap_err().code,
+            exit::USAGE,
+            "a name is needed"
+        );
+        // Two by that name: the slot is needed.
+        let (n, s) = node(Script {
+            remembered: vec![
+                remembered("site-1", "Main Campus", "192.0.2.1:5959", true),
+                remembered("site-2", "Chapel", "192.0.2.4:5959", false),
+                remembered("site-3", "Chapel", "192.0.2.5:5959", false),
+            ],
+            ..Default::default()
+        });
+        let e = forget_with(&n, "Chapel").unwrap_err();
+        assert_eq!(e.code, exit::USAGE);
+        assert!(
+            e.message.contains("several") && e.message.contains("slot"),
+            "{e}"
+        );
+        assert!(calls(&s).is_empty());
+        // The Node refuses: said why.
+        let (n, _) = node(Script {
+            remembered: three(),
+            refuse: Some("busy".into()),
+            ..Default::default()
+        });
+        let e = forget_with(&n, "Chapel").unwrap_err();
+        // Past the active-site check, a Node error is "anything else", not a refusal.
+        assert_eq!(e.code, exit::FAILED);
+        assert_eq!(
+            e.message,
+            "the IDN Node didn't forget Chapel (site-2): busy"
+        );
+    }
+
     #[test]
     fn a_client_of_another_node_cant_join_or_leave() {
         let script: Shared = Rc::default();
@@ -1650,6 +1749,15 @@ mod join {
         let e = leave_with(&n).unwrap_err();
         assert_eq!(e.code, exit::NOT_HERE);
         assert!(e.message.contains("systemctl stop"), "{e}");
+        // Nor forget: only the program hosting the Node can.
+        let e = forget_with(&n, "Chapel").unwrap_err();
+        assert_eq!(e.code, exit::NOT_HERE);
+        assert!(
+            e.message.contains("another program")
+                && e.message.contains("systemctl stop vesper-mosaic-display")
+                && !e.message.contains("idn-node forget"),
+            "{e}"
+        );
         assert!(calls(&script).is_empty());
         // The running service as another Node's client: a distinct answer, not one to try
         // again (R10 B3-4); the Launcher retries only "no IDN Node to join with".
@@ -1679,6 +1787,12 @@ mod join {
         assert_eq!(
             join_with(&n, "482913", None, fast()).unwrap_err().code,
             exit::NOT_HERE
+        );
+        let e = forget_with(&n, "Chapel").unwrap_err();
+        assert_eq!(e.code, exit::NOT_HERE);
+        assert!(
+            e.message.starts_with("no IDN Node to forget a site with"),
+            "{e}"
         );
     }
 }

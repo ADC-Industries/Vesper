@@ -33,7 +33,9 @@
 //! "too many sites" are read from the Node either way: a hosted one's directly, a client's over
 //! that connection ([`MachineNode::sites`], [`MachineNode::site_notice`]).
 //!
-//! A hosted Node is shown in the Site Manager as managed by [`Options::product`]. Only a hosted
+//! A hosted Node is carried by the program ([`Options::carrier`]): the Site Manager shows it as
+//! the Node's carrier; a release it offers is refused ([`refuse_host_release`]), since Vesper
+//! installs its own updates. Only a hosted
 //! Node's membership is this program's to change: [`MachineNode::set_site`],
 //! [`MachineNode::join_with_code`], [`MachineNode::leave_site`]; its site tokens are checked
 //! with [`MachineNode::token_check`], which follows the membership. A client says why not
@@ -48,7 +50,7 @@ use idn_node::host::{self, Config, Handle, Place};
 /// `idn-node` of their own).
 pub use idn_node::host::{Notice, SiteStatus};
 /// The sites the Node remembers (IDN's remembered sites, one active).
-pub use idn_node::server::{RememberedSite, SiteRole};
+pub use idn_node::server::{LinkConn, RememberedSite, SiteRole, SiteVia};
 pub use idn_open_protocol::discovery::site::SiteInfo;
 use idn_open_protocol::node::Node;
 use idn_open_protocol::node::clock::ClockInfo;
@@ -202,6 +204,18 @@ pub fn remembered_of(r: &client_sites::RememberedSite) -> RememberedSite {
         revoked: r.revoked,
         joined: r.joined,
         last_active: r.last_active,
+        via: match r.via.as_str() {
+            "link" => SiteVia::Link,
+            "both" => SiteVia::Both,
+            _ => SiteVia::Lan,
+        },
+        link: r.link_connected.map(|up| {
+            if up {
+                LinkConn::Connected
+            } else {
+                LinkConn::Connecting
+            }
+        }),
     }
 }
 
@@ -294,32 +308,94 @@ pub fn decide<B: Backend>(b: &B, hosting: Hosting, state: &Path) -> Outcome<B::H
     ))
 }
 
-/// The real [`Backend`]: `idn_node::host`, the host product's name given to the Node
-/// ([`Config::product`]: the Site Manager shows the Node as managed by it).
+/// The program as the carrier of a Node hosted here (IDN's `host::Config::product`,
+/// `release_key`, `product_version`): the Site Manager shows the Node as carried by it and
+/// would offer it only this product's releases, signed with its key. Vesper installs its own
+/// updates (the Launcher, the server's updater), so an offered release is refused
+/// ([`refuse_host_release`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Carrier {
+    /// Its release product, as Vesper's releases name it (`vesper`, `vesper-mosaic-display`:
+    /// 1 to 40 of a-z, 0-9 and -, or IDN refuses to start the Node).
+    pub product: String,
+    /// The program's own version.
+    pub version: String,
+    /// The Ed25519 public key its releases are signed with.
+    pub release_key: [u8; 32],
+}
+
+impl Carrier {
+    /// A Vesper program: `product` at `version`, its releases signed with Vesper's automation
+    /// key (`packaging/keys/vesper-automation.pub`, the key that signs every release).
+    pub fn vesper(product: &str, version: &str) -> Carrier {
+        let key = vesper_releases::sign::PublicKey::parse(vesper_releases::sign::AUTOMATION_KEY)
+            .expect("the compiled-in release key parses");
+        Carrier {
+            product: product.to_owned(),
+            version: version.to_owned(),
+            release_key: key.ed25519(),
+        }
+    }
+}
+
+/// Why a hosted Node refuses a release the Site Manager offered.
+pub const HOST_RELEASE_REFUSED: &str = "Vesper installs its own updates (the Vesper Launcher, \
+    or Site ▸ Updates in Vesper Oriel), not releases offered through the IDN Site Manager";
+
+/// What a hosted Node does with a release of its carrier the Site Manager offered and it
+/// downloaded and checked (`idn_node::host::on_host_release`): logs it and refuses it, so the
+/// Site Manager records the install as failed, with why, rather than done. Nothing is
+/// installed and the package is left where IDN put it.
+pub fn refuse_host_release(
+    m: &idn_open_protocol::release::Manifest,
+    package: &Path,
+) -> io::Result<()> {
+    tracing::warn!(
+        product = %m.product,
+        version = %m.version,
+        track = %m.track,
+        package = %package.display(),
+        "the site's IDN Site Manager offered {} {} to this machine; not installed: {HOST_RELEASE_REFUSED}",
+        m.product,
+        m.version,
+    );
+    Err(io::Error::other(HOST_RELEASE_REFUSED))
+}
+
+/// The real [`Backend`]: `idn_node::host`, with the program as the Node's carrier
+/// ([`Carrier`]).
 #[derive(Clone, Debug, Default)]
 pub struct Idn {
-    /// The host product's name (`None`: "the program hosting this Node").
-    pub product: Option<String>,
+    /// The program as the hosted Node's carrier (`None`: none; IDN refuses every offer).
+    pub carrier: Option<Carrier>,
     /// The remembered sites' auto-switch while hosted here ([`Options::auto_switch`]).
     pub auto_switch: Option<bool>,
 }
 
 impl From<&Options> for Idn {
-    /// The real backend for `opts`: its product and auto-switch.
+    /// The real backend for `opts`: its carrier and auto-switch.
     fn from(opts: &Options) -> Idn {
         Idn {
-            product: opts.product.clone(),
+            carrier: opts.carrier.clone(),
             auto_switch: opts.auto_switch,
         }
     }
 }
 
 impl Idn {
-    /// The hosting configuration at `place`: [`Config::hosted`], the product and the
-    /// auto-switch given.
+    /// The hosting configuration at `place`: [`Config::hosted`], the carrier and the
+    /// auto-switch given, and no link component (`Config::link`, which `Config::hosted`
+    /// turns on): no link to a Site Manager, no IDN modules and no local API port in a Node a
+    /// Vesper program hosts. Machines reach a Vesper site on the LAN only, and only Vesper's
+    /// own commands join or leave sites.
     pub fn config(&self, place: Place) -> Config {
         let mut cfg = Config::hosted(place);
-        cfg.product = self.product.clone();
+        cfg.link = None;
+        if let Some(c) = &self.carrier {
+            cfg.product = Some(c.product.clone());
+            cfg.product_version = Some(c.version.clone());
+            cfg.release_key = Some(c.release_key);
+        }
         cfg.auto_switch = self.auto_switch;
         cfg
     }
@@ -345,6 +421,10 @@ impl Backend for Idn {
             },
             PlaceKind::User => Place::user(Some(state.to_path_buf()), None)?,
         };
+        if self.carrier.is_some() {
+            // Process-wide, once (IDN ignores later calls).
+            host::on_host_release(refuse_host_release);
+        }
         host::start(self.config(place))
     }
 
@@ -364,9 +444,11 @@ pub struct Options {
     pub data_dir: PathBuf,
     /// The hosting setting.
     pub hosting: Hosting,
-    /// The product's name the Site Manager shows as who updates a Node hosted here
-    /// (`Vesper`, `Vesper Mosaic Display`; `None`: IDN's words for "the host program").
+    /// The program's name for people (`Vesper`, `Vesper Mosaic Display`): what a client's own
+    /// connection to a Node another program runs calls itself (`None`: `Vesper`).
     pub product: Option<String>,
+    /// The program as the carrier of a Node hosted here ([`Carrier`]; `None`: none).
+    pub carrier: Option<Carrier>,
     /// The remembered sites' auto-switch while the Node is hosted here: `Some(false)` never
     /// switches by itself (a Vesper server), `None` the Node's own setting (on by default: a
     /// display box or a Launcher PC moved between churches follows the site it finds). A Node
@@ -382,6 +464,7 @@ impl Options {
             data_dir: data_dir.into(),
             hosting: Hosting::Host,
             product: None,
+            carrier: None,
             auto_switch: None,
         }
     }
@@ -392,9 +475,15 @@ impl Options {
         self
     }
 
-    /// As this, the Node hosted here shown as managed by `product`.
+    /// As this, named `product` for people.
     pub fn product(mut self, product: &str) -> Self {
         self.product = Some(product.to_owned());
+        self
+    }
+
+    /// As this, the program the carrier of a Node hosted here.
+    pub fn carrier(mut self, carrier: Carrier) -> Self {
+        self.carrier = Some(carrier);
         self
     }
 
@@ -889,8 +978,10 @@ impl<B: Backend> MachineNode<B> {
         self.hosted(|h| h.switch_site(which))
     }
 
-    /// Forgets a remembered site that isn't active ([`Handle::forget_site`]). Only on
-    /// someone's word: nothing in Vesper forgets a site by itself.
+    /// Forgets a remembered site that isn't active ([`Handle::forget_site`]; `which`: its
+    /// slot, id or name). Only on someone's word: `vesper-mosaic-display forget NAME`, and the
+    /// Vesper server for its own site's membership that site revoked (removed in Site ▸
+    /// Devices); nothing else in Vesper forgets a site.
     pub fn forget_site(&self, which: &str) -> Result<(), String> {
         self.hosted(|h| h.forget_site(which))
     }

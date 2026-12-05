@@ -125,7 +125,7 @@ while read -r dll; do
     setupapi.dll|cfgmgr32.dll|powrprof.dll|version.dll|shlwapi.dll|netapi32.dll|dnsapi.dll|\
     mswsock.dll|ncrypt.dll|rpcrt4.dll|synchronization.dll|comctl32.dll|imm32.dll|winhttp.dll|\
     hid.dll|dbghelp.dll|psapi.dll|wtsapi32.dll|mfplat.dll|mf.dll|mfreadwrite.dll|ksuser.dll|\
-    combase.dll|pdh.dll|newdev.dll)
+    combase.dll|pdh.dll|newdev.dll|odbc32.dll)
       ;;
     *) echo "vesper.exe imports $dll, which is neither shipped nor part of Windows" >&2; missing=1 ;;
   esac

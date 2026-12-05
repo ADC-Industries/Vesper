@@ -30,10 +30,13 @@ use std::fmt;
 ///
 /// More keys come from the admin-only key folder (the Launcher's `Config::key_dir`) and, on
 /// the Vesper server, `--update-key`.
-pub const RELEASE_KEYS: &[&str] = &[
-    include_str!("../../../packaging/keys/vesper-automation.pub"),
-    include_str!("../../../packaging/keys/vesper-release.pub"),
-];
+pub const RELEASE_KEYS: &[&str] = &[AUTOMATION_KEY, OWNER_KEY];
+
+/// The automation key (`vesper-automation.pub`), the one that signs every release.
+pub const AUTOMATION_KEY: &str = include_str!("../../../packaging/keys/vesper-automation.pub");
+
+/// The owner's offline key (`vesper-release.pub`).
+pub const OWNER_KEY: &str = include_str!("../../../packaging/keys/vesper-release.pub");
 
 /// Why a key or signature was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +93,12 @@ impl PublicKey {
     /// Its key ID as minisign prints it.
     pub fn key_id_hex(&self) -> String {
         key_id_hex(&self.key_id)
+    }
+
+    /// The Ed25519 public key itself (32 bytes), as other signature formats name it (IDN's
+    /// `host::Config::release_key`).
+    pub fn ed25519(&self) -> [u8; 32] {
+        self.key.to_bytes()
     }
 
     /// As a minisign `.pub` file.
@@ -353,6 +362,11 @@ mod tests {
         let keys = parse_keys(RELEASE_KEYS).expect("the release keys parse");
         let ids: Vec<String> = keys.iter().map(|k| k.key_id_hex()).collect();
         assert_eq!(ids, ["A05D75D53CB6819A", "FB82D64871794689"]);
+        let automation = PublicKey::parse(AUTOMATION_KEY).unwrap();
+        assert_eq!(automation.key_id_hex(), "A05D75D53CB6819A");
+        // The raw key is the minisign key's last 32 bytes.
+        let b = B64.decode(data_line(AUTOMATION_KEY).unwrap()).unwrap();
+        assert_eq!(automation.ed25519()[..], b[10..42]);
     }
 
     const COMMENT: &str = "vesper-package product=vesper version=0.2.0 platform=linux-x86_64";

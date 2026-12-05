@@ -145,7 +145,7 @@
           </td>
           <td class="ver">
             {d.version ?? "–"}
-            {#if updatesNote(d)}<div class="st-meta managed" data-testid="device-updates" title="Vesper's package installs and updates this machine's IDN Node; the Site Manager leaves it out of its updates">{updatesNote(d)}</div>{/if}
+            {#if updatesNote(d)}<div class="st-meta managed" data-testid="device-updates" title="The application that carries this machine's IDN Node and installs its updates">{updatesNote(d)}</div>{/if}
           </td>
           <td class="actions">
             {#if d.node}

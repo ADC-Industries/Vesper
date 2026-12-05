@@ -18,6 +18,24 @@ Vesper's installs an IDN Node. The `vesper-idn-node` package and the Launcher's 
 more (no display box was ever set up with them, so there is no migration), and old
 `vesper-idn-node` packages in a site's update channel are listed as "IDN Node (retired)".
 
+**No IDN components either** (IDN v0.4.0-Beta39). Since 0.4 IDN ships no installers, packages or
+UI of its own: a release's assets are components for the installers of the applications that
+carry IDN (`idn-{linux,windows}-x64-VER-TAG.zip`, laid out as IDN's `docs/LINUX-COMPONENTS.md`
+and `docs/WINDOWS-COMPONENTS.md` say). Vesper ships none of them: the server and Vesper Mosaic
+Display compile in the Node (`idn_node::host`) and the server the Site Manager
+(`idn-site-manager`), captions, OMT and FFmpeg's adapter, so no IDN program runs beside them.
+What the zips would add isn't used: `idn-session` (a desktop session's helper: its services,
+notices and remote support's screen), the Node's service programs (`idn-aoip`, `idn-codec`,
+`idn-display`, …; they run only when a machine's settings turn them on), the Virtual Audio and
+Display drivers, the plug-ins, and `idn-release` (a build machine's tool for signing releases the
+Site Manager delivers; Vesper delivers its own). Nothing new in `Depends:`: the zip's `idn-node`
+needs `libodbc2` for its SQL module, but Vesper builds the Node without IDN's `odbc` feature on
+Linux (Windows' `odbc32.dll` is part of the system). A Node hosted by Vesper is carried by it
+(`host::Config::product`: `vesper`, `vesper-mosaic-display`, with the program's version and the
+automation key's public half): the Site Manager shows the carrier, and a release it offers is
+refused (logged; Vesper's own updater installs updates). Nothing registers a carrier with
+`idn-node update carrier`: that is for a separately installed Node.
+
 `packaging/out/` and `packaging/downloads/` are gitignored: never commit packages or downloads.
 The scripts honour `CARGO_TARGET_DIR`. They are heavy builds; on a machine shared with other
 builds, run one at a time. The ones that build the server first run

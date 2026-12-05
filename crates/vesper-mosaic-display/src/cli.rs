@@ -1,6 +1,6 @@
 //! The command line: `vesper-mosaic-display [run]` (the service),
-//! `vesper-mosaic-display join CODE` (joins the box's site with the site's code) and
-//! `vesper-mosaic-display leave`.
+//! `vesper-mosaic-display join CODE` (joins the box's site with the site's code),
+//! `vesper-mosaic-display leave` and `vesper-mosaic-display forget NAME` (a remembered site).
 
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
@@ -68,6 +68,17 @@ pub enum Command {
     /// Leaves the box's site (or cancels a join still waiting), with the box's service
     /// stopped. Exit codes as for join.
     Leave,
+    /// Forgets a site the box remembers but isn't active in (one that removed the box, or one
+    /// it no longer serves), with the box's service stopped: its certificates and settings on
+    /// the box are deleted; the site isn't told. Exit codes: 0 forgotten, 2 no remembered site
+    /// by that name (or several), 3 can't from here (the box's service runs, or another
+    /// program runs the IDN Node), 5 refused (the active site: leave it or switch first), 1
+    /// anything else (the Node couldn't forget it).
+    Forget {
+        /// The site: its name, slot (`site-N`) or id, as the box's diagnostics list them.
+        #[arg(value_name = "NAME")]
+        site: String,
+    },
 }
 
 /// `--displays`.
@@ -177,6 +188,18 @@ mod tests {
             })
         );
         assert_eq!(parse(&["leave"]).command, Some(Command::Leave));
+        assert_eq!(
+            parse(&["forget", "Old Hall"]).command,
+            Some(Command::Forget {
+                site: "Old Hall".into()
+            })
+        );
+        assert_eq!(
+            parse(&["--state", "/tmp/box", "forget", "site-2"]).command,
+            Some(Command::Forget {
+                site: "site-2".into()
+            })
+        );
         assert_eq!(c.state_dir(), PathBuf::from("/tmp/box"));
         assert_eq!(c.displays, DisplaysArg::Kms);
         assert_eq!(c.idn_node, vesper_idn_host::Hosting::ClientOnly);
@@ -204,6 +227,7 @@ mod tests {
             Cli::try_parse_from(std::iter::once("x").chain(args.iter().copied())).is_err()
         };
         assert!(bad(&["join"]), "join needs a code");
+        assert!(bad(&["forget"]), "forget needs a site");
         assert!(bad(&["--displays", "hologram"]));
         assert!(bad(&["--idn-node", "maybe"]));
         assert!(bad(&["dance"]));

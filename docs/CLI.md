@@ -108,6 +108,7 @@ A display box: screens driven by the site, no operator UI.
 | `vesper-mosaic-display [run]` | Runs the box (the service). |
 | `vesper-mosaic-display join <CODE> [--site <HOST>] [--wait <SECONDS>]` | Joins the site with a site join code. Exit codes: 0 joined, 2 bad input or several sites found, 3 can't from here, 4 waiting for approval, 5 refused, 6 no answer in time, 7 the running service can't join, 1 anything else. |
 | `vesper-mosaic-display leave` | Leaves the site (or cancels a waiting join), with the box's service stopped. |
+| `vesper-mosaic-display forget <NAME>` | Forgets a site the box remembers but isn't active in (one that removed the box, or one it no longer serves; NAME: the site's name, slot or id, as the box's diagnostics list them), with the box's service stopped. Its certificates and settings on the box are deleted; the site isn't told. The active site is refused: leave it, or switch to another remembered site, first. Exit codes: 0 forgotten, 2 no remembered site by that name (or several), 3 can't from here (the service runs, or another program runs the IDN Node), 5 the active site, 1 anything else (the Node couldn't forget it). |
 
 ### Options (all commands)
 

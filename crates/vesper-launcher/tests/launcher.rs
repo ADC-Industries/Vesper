@@ -2000,7 +2000,7 @@ async fn a_display_box_gets_vesper_mosaic_display_end_to_end() {
         .unwrap()
         .to_string();
     assert!(m.contains("another IDN Node runs on this machine"), "{m}");
-    assert!(m.contains("idn-node uninstall"), "{m}");
+    assert!(m.contains("idn-node service uninstall"), "{m}");
     assert!(!m.contains("482913"), "{m}");
     assert_eq!(
         calls_now(),

@@ -385,8 +385,8 @@ async fn report(
 
 /// A join code for a display box (`docs/LAUNCHER-PLAN.md`, round 3): the machine's Launcher
 /// asks with its own Launcher key, gets a code the site's server makes, and hands it to the
-/// box's IDN Node (`vesper-mosaic-display join CODE`; `idn-node join CODE` on a box an earlier
-/// release set up), so the volunteer setting the box up types the server's pairing code
+/// box's IDN Node (`vesper-mosaic-display join CODE`: the box hosts its Node, and IDN's
+/// `idn-node join` refuses a hosted Node), so the volunteer setting the box up types the server's pairing code
 /// once (to join the Launcher) and nothing else. Only that machine's Launcher key: another
 /// machine's is `403`, and a client's key or an admin gets `403` too (admins make codes in
 /// Site ▸ Machines).

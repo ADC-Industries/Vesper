@@ -506,8 +506,9 @@ pub fn run(opts: RunOptions) -> anyhow::Result<()> {
     let node = Arc::new(MachineNode::open(vesper_idn_host::Options {
         data_dir: opts.state_dir.clone(),
         hosting: opts.hosting,
-        // The Site Manager shows the Node hosted here as managed by this program.
         product: Some(node::APP_NAME.into()),
+        // The Site Manager shows the Node hosted here as carried by this program.
+        carrier: Some(node::carrier()),
         // The Node's own setting (on by default): a box moved between churches follows the
         // site it finds.
         auto_switch: None,

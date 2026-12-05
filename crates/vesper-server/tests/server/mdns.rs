@@ -60,7 +60,12 @@ async fn advertises_and_is_discovered() {
         loop {
             match protocol::discover::discover(Duration::from_secs(2)) {
                 Ok(list) => {
-                    if let Some(s) = list.into_iter().find(|s| s.id == id) {
+                    // Under load a browse can end with the service seen but its addresses
+                    // not yet: browse again until they arrive (or the deadline).
+                    if let Some(s) = list
+                        .into_iter()
+                        .find(|s| s.id == id && !s.addresses.is_empty())
+                    {
                         return Ok(Some(s));
                     }
                 }

@@ -59,9 +59,10 @@ services: Array<DeviceService>,
  */
 updating?: string, 
 /**
- * The product that installs and updates its IDN Node instead of the Site Manager
- * (`Vesper`: the vesper-idn-node package's marker or the Node's `update.managed_by`
- * setting, IDN Beta14), as its Node last reported; absent: the Site Manager's updates.
+ * The application carrying its IDN Node (its release product: `vesper`, a Vesper server
+ * hosting it; `vesper-mosaic-display`), as its Node last reported: it installs the
+ * machine's updates, and the Site Manager would offer the machine only its releases.
+ * Absent: no carrier reported.
  */
 updateManagedBy?: string, 
 /**

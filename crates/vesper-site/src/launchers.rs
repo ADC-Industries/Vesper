@@ -110,7 +110,7 @@ impl Site {
     }
 
     /// An IDN join code for the machine of Launcher key `key`: its IDN Node (a display box)
-    /// joins the site with it (`idn-node join CODE`), so nobody types a second code. The
+    /// joins the site with it (`vesper-mosaic-display join CODE`), so nobody types a second code. The
     /// server makes it as the site's administrator (IDN lets only admins mint codes, and a
     /// Launcher key isn't one), named `client` from `peer` in the Site Manager's audit. Codes
     /// are single use and expire in 10 minutes; the machine's code from before, if still
