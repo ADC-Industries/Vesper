@@ -1738,6 +1738,8 @@ impl Launcher {
         if p.is_self {
             return self.self_update(p, before, version, package).await;
         }
+        #[cfg(windows)]
+        let started = std::time::SystemTime::now();
         let result = match package {
             Ok(Some(package)) => match self.install_version(p, version, &package).await {
                 Ok(()) => self.healthy(p, version).await,
@@ -1746,6 +1748,12 @@ impl Launcher {
             Ok(None) => self.healthy(p, version).await,
             Err(e) => Err(e),
         };
+        // What the Windows installer logged, when it or the health check after it failed.
+        #[cfg(windows)]
+        let result = result.map_err(|why| match self.install_log_note(p, started) {
+            Some(note) => format!("{why} ({note})"),
+            None => why,
+        });
         let outcome = match result {
             Ok(()) => {
                 self.set_installed(product, |i| {
@@ -1774,6 +1782,25 @@ impl Launcher {
             i.in_progress = None;
         });
         outcome
+    }
+
+    /// The last run's lines of `p`'s Windows installer log (`logs\install.log` in its data
+    /// folder: the server's and Vesper Mosaic Display's installers write it), when it was
+    /// written since `since`: for the message of a failed update.
+    #[cfg(windows)]
+    fn install_log_note(&self, p: &ProductConfig, since: std::time::SystemTime) -> Option<String> {
+        let dir = match p.product.as_str() {
+            "vesper" => &self.cfg.system.server_data_dir,
+            "vesper-mosaic-display" => &self.cfg.system.mosaic_display_state,
+            _ => return None,
+        };
+        let path = dir.join("logs").join("install.log");
+        if std::fs::metadata(&path).ok()?.modified().ok()? < since {
+            return None;
+        }
+        let text = std::fs::read(&path).ok()?;
+        install::install_log_tail(&String::from_utf8_lossy(&text), 6)
+            .map(|tail| format!("{}: {tail}", path.display()))
     }
 
     /// The Launcher's own update: a helper installs `version`, restarts the Launcher and goes

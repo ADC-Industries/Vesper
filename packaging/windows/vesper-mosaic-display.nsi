@@ -43,6 +43,7 @@ ManifestDPIAware true
 !include "nsDialogs.nsh"
 !include "FileFunc.nsh"
 !include "TextFunc.nsh"
+!include "WordFunc.nsh"
 
 Var DisplayUser
 Var UserBox
@@ -90,6 +91,14 @@ Page custom AccountPage AccountLeave
   nsExec::ExecToLog '"${POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\vesper-mosaic-display-task.ps1" ${SCRIPT_ARGS}'
   Pop $0
 !macroend
+
+; Stopping the old box, replacing its files with checks, and the install log
+; (%ProgramData%\Vesper Mosaic Display\logs\install.log): upgrade-steps.nsh.
+!define PRODUCT_NAME "Vesper Mosaic Display"
+!define PROGRAM "vesper-mosaic-display.exe"
+!define TASK_SCRIPT "vesper-mosaic-display-task.ps1"
+!define DATA_DIR "${STATE}"
+!include "upgrade-steps.nsh"
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -162,6 +171,8 @@ FunctionEnd
 ; started again (inline: the installed script may be the one that failed to be written), unless
 ; it was disabled before.
 Function .onInstFailed
+  ; The previous version's files back first (an upgrade that got as far as moving them).
+  Call RestorePrevious
   ${If} $TaskOn == 1
     nsExec::ExecToLog '"${POWERSHELL}" -NoProfile -NonInteractive -Command "if (Get-ScheduledTask -TaskName $\'${TASK}$\' -ErrorAction SilentlyContinue) { Enable-ScheduledTask -TaskName $\'${TASK}$\' -ErrorAction SilentlyContinue | Out-Null; Start-ScheduledTask -TaskName $\'${TASK}$\' -ErrorAction SilentlyContinue }"'
     Pop $0
@@ -176,18 +187,30 @@ FunctionEnd
 Section "Vesper Mosaic Display" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
-  ; An upgrade: stop the running box first, it holds the program and the DLLs.
-  ${If} ${FileExists} "$INSTDIR\vesper-mosaic-display-task.ps1"
-    !insertmacro TaskScript "-Stop"
+  ; An upgrade: the running box stopped and waited for (it holds the program and the DLLs),
+  ; its files moved into previous\ (put back if the installation fails), then every file
+  ; written with its result checked: upgrade-steps.nsh. A silent install must never exit 0 with
+  ; the old program left in place.
+  ${If} ${FileExists} "$INSTDIR\vesper-mosaic-display.exe"
+    StrCpy $LogLine "upgrading the box in $INSTDIR"
+    Call InstallLog
+    Call StopRunning
+    Call MoveOldProgram
+    !insertmacro BackUpItem "vesper-mosaic-display.ico"
+    !insertmacro BackUpItem "vesper-mosaic-display-task.ps1"
+    !insertmacro BackUpItem "licenses"
+  ${Else}
+    StrCpy $LogLine "installing the box in $INSTDIR"
+    Call InstallLog
   ${EndIf}
 
-  File "${STAGE}\vesper-mosaic-display.exe"
-  File "${STAGE}\*.dll"
-  File "${STAGE}\vesper-mosaic-display.ico"
-  File "${STAGE}\vesper-mosaic-display-task.ps1"
-  SetOutPath "$INSTDIR\licenses"
-  File /r "${STAGE}\licenses\*"
-  SetOutPath "$INSTDIR"
+  ; The program and FFmpeg's DLLs, one checked File each (listed by build-mosaic-display.sh).
+  !include "${STAGE}\program-files.nsh"
+  !insertmacro InstallFile "vesper-mosaic-display.ico"
+  !insertmacro InstallFile "vesper-mosaic-display-task.ps1"
+  !insertmacro InstallTree "licenses"
+  StrCpy $LogLine "files written"
+  Call InstallLog
 
   ; The product for the Vesper Launcher (read when it is installed). Its state folder is
   ; SYSTEM's and Administrators' only: the rights on the folder alone, inherited by everything
@@ -199,7 +222,13 @@ Section "Vesper Mosaic Display" SecMain
   Pop $0
   Delete "$APPDATA\Vesper Launcher\launcher.d\vesper-mosaic-display.json"
   SetOutPath "$APPDATA\Vesper Launcher\launcher.d"
+  ClearErrors
   File "${STAGE}\launcher.d\vesper-mosaic-display.json"
+  ${If} ${Errors}
+  ${OrIfNot} ${FileExists} "$APPDATA\Vesper Launcher\launcher.d\vesper-mosaic-display.json"
+    StrCpy $LogLine "vesper-mosaic-display.json could not be written to $APPDATA\Vesper Launcher\launcher.d"
+    Call InstallFailed
+  ${EndIf}
   SetOutPath "$INSTDIR"
 
   ; Firewall: the box API (HTTPS 5557, from the site's server), IDN receiving, discovery (mDNS)
@@ -245,7 +274,12 @@ Section "Vesper Mosaic Display" SecMain
     ${If} $TaskOn == 1
       !insertmacro TaskScript "-Resume"
     ${EndIf}
+    StrCpy $LogLine "FAILED: the scheduled task could not be registered (vesper-mosaic-display-task.ps1 -Install exit $0)"
+    Call InstallLog
     SetErrorLevel 2
+  ${Else}
+    StrCpy $LogLine "installed; the scheduled task is registered"
+    Call InstallLog
   ${EndIf}
   ; The account the task runs for, as registered (for the finish page).
   nsExec::ExecToStack '"${POWERSHELL}" -NoProfile -NonInteractive -Command "$$t = Get-ScheduledTask -TaskName $\'${TASK}$\' -ErrorAction SilentlyContinue; if ($$t) { $$t.Principal.UserId }"'
@@ -260,6 +294,8 @@ Section "Vesper Mosaic Display" SecMain
   ${If} $DisplayUser == ""
     StrCpy $DisplayUser "the display account"
   ${EndIf}
+  ; The new files are all written: the previous version's aren't needed any more.
+  Call DropPrevious
 SectionEnd
 
 Section "Uninstall"
@@ -275,6 +311,7 @@ Section "Uninstall"
   Delete "$INSTDIR\vesper-mosaic-display.ico"
   Delete "$INSTDIR\vesper-mosaic-display-task.ps1"
   RMDir /r "$INSTDIR\licenses"
+  RMDir /r "$INSTDIR\previous"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 

@@ -8,7 +8,8 @@
 # -Stop ends the Launcher, the tray icons and the IDN programs in this folder's idn-node\ (which
 # only an earlier version installed: 0.2.0 and later bundle no IDN Node; an upgrade replaces the
 # Launcher's files and leaves that folder as it is) and disables the task, noting which
-# signed-in users ran a tray; -Install secures the state folder, registers the task again,
+# signed-in users ran a tray (it waits up to 30 s for them to exit and exits 1 when one
+# doesn't); -Install secures the state folder, registers the task again,
 # enables and starts it, and starts the trays it ended again in their users' sessions. (No IDN
 # Node service is stopped, started or uninstalled: no display box with
 # the Node an earlier version bundled was ever deployed. The uninstaller still deletes a
@@ -33,14 +34,19 @@ $idn = Join-Path $dir 'idn-node'
 # What -Stop ended in users' sessions, started again by -Install.
 $restart = Join-Path $state 'restart-after-upgrade.json'
 
-# Ends every process whose program is in $folder (matched by its full path, which a 32-bit
+# The processes whose program is in $folder (matched by its full path, which a 32-bit
 # PowerShell can read for a 64-bit process too through Win32_Process).
-function Stop-FolderProcesses([string]$folder, [string[]]$names) {
+function Get-FolderProcesses([string]$folder, [string[]]$names) {
     foreach ($n in $names) {
         Get-CimInstance Win32_Process -Filter "Name = '$n'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase) } |
-            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase) }
     }
+}
+
+# Ends every process whose program is in $folder.
+function Stop-FolderProcesses([string]$folder, [string[]]$names) {
+    Get-FolderProcesses $folder $names |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
 # The owners whose files the SYSTEM task trusts: SYSTEM, Administrators, TrustedInstaller, and
@@ -208,13 +214,31 @@ function Stop-Launcher {
         Disable-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue | Out-Null
         Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
     }
-    Stop-FolderProcesses $dir @('vesper-launcher.exe', 'vesper-launcher-tray.exe')
-    Stop-FolderProcesses $idn @('idn-session.exe', 'idn.exe', 'idn-display.exe', 'idn-node.exe')
+    # Stop-Process returns before a process has exited and Windows has let go of its files:
+    # waited for, up to 30 s, or the installer can't replace them (and a silent install would
+    # skip them and keep the old ones).
+    $launcherPrograms = @('vesper-launcher.exe', 'vesper-launcher-tray.exe')
+    $idnPrograms = @('idn-session.exe', 'idn.exe', 'idn-display.exe', 'idn-node.exe')
+    $deadline = (Get-Date).AddSeconds(30)
+    while ($true) {
+        Stop-FolderProcesses $dir $launcherPrograms
+        Stop-FolderProcesses $idn $idnPrograms
+        $left = @(Get-FolderProcesses $dir $launcherPrograms) + @(Get-FolderProcesses $idn $idnPrograms)
+        if ($left.Count -eq 0) { return }
+        if ((Get-Date) -gt $deadline) {
+            throw "still running 30 s after they were stopped: $(($left | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', ')"
+        }
+        Start-Sleep -Milliseconds 500
+    }
 }
 
 if ($Secure) { Protect-State; exit 0 }
 
-if ($Stop) { Save-Sessions; Stop-Launcher; exit 0 }
+if ($Stop) {
+    Save-Sessions
+    try { Stop-Launcher } catch { [Console]::Error.WriteLine("$_"); exit 1 }
+    exit 0
+}
 
 if ($Remove) {
     Stop-Launcher

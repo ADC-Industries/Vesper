@@ -15,7 +15,10 @@
 # account may only read it.
 # -Disabled registers the task disabled and doesn't start it (an upgrade of a box whose display
 # role was turned off by the Vesper Launcher stays off).
-# -Stop ends the box and disables the task; -Resume enables and starts it again.
+# -Stop ends the box and disables the task, waits up to 30 s for the program to exit and exits 1
+# when it doesn't; -Resume enables and starts it again.
+# -Dir: the install folder (default: this script's folder; the installer runs its own, new
+# script from its temporary folder for -Stop).
 # Called by the installer and the Vesper Launcher; by hand from an elevated PowerShell:
 #   powershell -ExecutionPolicy Bypass -File vesper-mosaic-display-task.ps1 -Install [-User NAME] [-Disabled]
 #   powershell -ExecutionPolicy Bypass -File vesper-mosaic-display-task.ps1 -Remove
@@ -25,11 +28,12 @@ param(
     [switch]$Disabled,
     [switch]$Remove,
     [switch]$Stop,
-    [switch]$Resume
+    [switch]$Resume,
+    [string]$Dir
 )
 $ErrorActionPreference = 'Stop'
 $name = 'Vesper Mosaic Display'
-$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$dir = if ($Dir) { $Dir.TrimEnd('\') } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $state = Join-Path $env:ProgramData 'Vesper Mosaic Display'
 # The Launcher's machine ID for the box (written by SYSTEM, read by the box).
 $launcher = Join-Path $state 'launcher'
@@ -42,10 +46,26 @@ function Stop-Box {
         Disable-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue | Out-Null
         Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
     }
-    # Also one started by hand from this folder (matched by its path).
-    Get-CimInstance Win32_Process -Filter "Name = 'vesper-mosaic-display.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -eq $exe) } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    # Also one started by hand from this folder (matched by its path). Stop-Process returns
+    # before the process has exited and Windows has let go of the program and its DLLs:
+    # waited for, up to 30 s, or an upgrade can't replace them.
+    $deadline = (Get-Date).AddSeconds(30)
+    while ($true) {
+        $left = @(Get-CimInstance Win32_Process -Filter "Name = 'vesper-mosaic-display.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -eq $exe) })
+        $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+        $running = [bool]($task -and $task.State -eq 'Running')
+        if ($left.Count -eq 0 -and -not $running) { return }
+        if ((Get-Date) -gt $deadline) {
+            if ($left.Count -gt 0) {
+                throw "vesper-mosaic-display.exe (process $(($left | ForEach-Object { $_.ProcessId }) -join ', ')) was still running 30 s after it was stopped"
+            }
+            Write-Warning "The task $name still reports Running, but no vesper-mosaic-display.exe of $dir runs"
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
 }
 
 function Resume-Box {
@@ -198,7 +218,10 @@ function Add-IdnGroup([string]$user) {
     & net.exe localgroup idn "$user" /add 2>&1 | Out-Null
 }
 
-if ($Stop) { Stop-Box; exit 0 }
+if ($Stop) {
+    try { Stop-Box } catch { [Console]::Error.WriteLine("$_"); exit 1 }
+    exit 0
+}
 
 if ($Resume) { Resume-Box; exit 0 }
 

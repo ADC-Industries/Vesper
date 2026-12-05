@@ -34,6 +34,7 @@ ManifestDPIAware true
 !include "nsDialogs.nsh"
 !include "FileFunc.nsh"
 !include "TextFunc.nsh"
+!include "WordFunc.nsh"
 
 Var OnDesktop
 Var ScreensBox
@@ -74,6 +75,14 @@ Page custom ScreensPage ScreensLeave
   nsExec::ExecToLog '"${POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\vesper-task.ps1" ${SCRIPT_ARGS}'
   Pop $0
 !macroend
+
+; Stopping the old server, replacing its files with checks, and the install log
+; (%ProgramData%\Vesper\logs\install.log): upgrade-steps.nsh.
+!define PRODUCT_NAME "Vesper Server"
+!define PROGRAM "vesper.exe"
+!define TASK_SCRIPT "vesper-task.ps1"
+!define DATA_DIR "$APPDATA\Vesper"
+!include "upgrade-steps.nsh"
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -156,6 +165,8 @@ FunctionEnd
 ; then stops at parameter binding and the task stays disabled). Enable and start the task by
 ; name works whatever script, if any, is installed; no task (a first install): nothing to do.
 Function .onInstFailed
+  ; The previous version's files back first (an upgrade that got as far as moving them).
+  Call RestorePrevious
   nsExec::ExecToLog '"${POWERSHELL}" -NoProfile -NonInteractive -Command "if (Get-ScheduledTask -TaskName Vesper -ErrorAction SilentlyContinue) { Enable-ScheduledTask -TaskName Vesper -ErrorAction SilentlyContinue | Out-Null; Start-ScheduledTask -TaskName Vesper -ErrorAction SilentlyContinue }"'
   Pop $0
 FunctionEnd
@@ -168,25 +179,38 @@ FunctionEnd
 Section "Vesper Server" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
-  ; An upgrade: stop the running server first, it holds vesper.exe and the DLLs.
-  ${If} ${FileExists} "$INSTDIR\vesper-task.ps1"
-    !insertmacro PowerShell "-Stop"
+  CreateDirectory "$APPDATA\Vesper\logs"
+  ; An upgrade: the running server stopped and waited for (it holds vesper.exe and the DLLs),
+  ; its files moved into previous\ (put back if the installation fails), then every file
+  ; written with its result checked: upgrade-steps.nsh. A silent install must never exit 0 with
+  ; the old vesper.exe left in place.
+  ${If} ${FileExists} "$INSTDIR\vesper.exe"
+    StrCpy $LogLine "upgrading the server in $INSTDIR"
+    Call InstallLog
+    Call StopRunning
+    Call MoveOldProgram
+    !insertmacro BackUpItem "vesper.ico"
+    !insertmacro BackUpItem "vesper-task.ps1"
+    !insertmacro BackUpItem "ui"
+    !insertmacro BackUpItem "scripture"
+    !insertmacro BackUpItem "licenses"
+  ${Else}
+    StrCpy $LogLine "installing the server in $INSTDIR"
+    Call InstallLog
   ${EndIf}
 
-  File "${STAGE}\vesper.exe"
-  File "${STAGE}\*.dll"
+  ; vesper.exe and FFmpeg's DLLs, one checked File each (listed by build-server.sh).
+  !include "${STAGE}\program-files.nsh"
   ; FFmpeg's tools came with batch 16's media preparation; IDN converts in the server now.
   Delete "$INSTDIR\ffmpeg.exe"
   Delete "$INSTDIR\ffprobe.exe"
-  File "${STAGE}\vesper.ico"
-  File "${STAGE}\vesper-task.ps1"
-  SetOutPath "$INSTDIR\ui"
-  File /r "${STAGE}\ui\*"
-  SetOutPath "$INSTDIR\scripture"
-  File /r "${STAGE}\scripture\*"
-  SetOutPath "$INSTDIR\licenses"
-  File /r "${STAGE}\licenses\*"
-  SetOutPath "$INSTDIR"
+  !insertmacro InstallFile "vesper.ico"
+  !insertmacro InstallFile "vesper-task.ps1"
+  !insertmacro InstallTree "ui"
+  !insertmacro InstallTree "scripture"
+  !insertmacro InstallTree "licenses"
+  StrCpy $LogLine "files written"
+  Call InstallLog
 
   ; Data folder (kept on uninstall).
   ; (The server only takes a folder with portable\ in it as its data.)
@@ -209,7 +233,13 @@ Section "Vesper Server" SecMain
   Pop $0
   Delete "$APPDATA\Vesper Launcher\launcher.d\vesper.json"
   SetOutPath "$APPDATA\Vesper Launcher\launcher.d"
+  ClearErrors
   File "${STAGE}\launcher.d\vesper.json"
+  ${If} ${Errors}
+  ${OrIfNot} ${FileExists} "$APPDATA\Vesper Launcher\launcher.d\vesper.json"
+    StrCpy $LogLine "vesper.json could not be written to $APPDATA\Vesper Launcher\launcher.d"
+    Call InstallFailed
+  ${EndIf}
   SetOutPath "$INSTDIR"
 
   ; Firewall: the control API (5555), the site (5959, 29202), mDNS and IDN outputs all belong
@@ -264,8 +294,15 @@ Section "Vesper Server" SecMain
     MessageBox MB_ICONEXCLAMATION "The scheduled task could not be registered (code $0); a task registered before is kept as it was. See the details (for example a mistyped account name), or run vesper-task.ps1 -Install from an administrator PowerShell in $INSTDIR." /SD IDOK
     ; A silent install (the Launcher's) must not wait for a click nobody can give, and must say
     ; it failed.
+    StrCpy $LogLine "FAILED: the scheduled task could not be registered (vesper-task.ps1 -Install exit $0)"
+    Call InstallLog
     SetErrorLevel 2
+  ${Else}
+    StrCpy $LogLine "installed; the scheduled task is registered and started"
+    Call InstallLog
   ${EndIf}
+  ; The new files are all written: the previous version's aren't needed any more.
+  Call DropPrevious
 SectionEnd
 
 Section "Uninstall"
@@ -284,6 +321,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\ui"
   RMDir /r "$INSTDIR\scripture"
   RMDir /r "$INSTDIR\licenses"
+  RMDir /r "$INSTDIR\previous"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 

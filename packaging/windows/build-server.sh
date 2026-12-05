@@ -132,6 +132,12 @@ while read -r dll; do
 done < <(x86_64-w64-mingw32-objdump -p "$stage/vesper.exe" | sed -n 's/^\s*DLL Name: //p' | sort -u)
 [[ $missing == 0 ]] || exit 1
 
+# One checked File per program file (upgrade-steps.nsh's InstallFile): an installation that
+# can't write one of them fails, naming it, instead of keeping the old one.
+for f in "$stage/vesper.exe" "$stage"/*.dll; do
+  printf '!insertmacro InstallFile "%s"\n' "$(basename "$f")"
+done > "$stage/program-files.nsh"
+
 setup="$out/vesper-server-${version}-setup.exe"
 makensis -V2 -DVERSION="$version" -DSTAGE="$stage" -DOUTFILE="$setup" "$here/vesper-server.nsi"
 echo "$setup"

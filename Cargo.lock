@@ -6673,7 +6673,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-launcher"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -6698,7 +6698,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-mosaic-display"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "anyhow",
  "audio",
@@ -6781,7 +6781,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-server"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "anyhow",
  "audio",

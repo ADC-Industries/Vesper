@@ -105,6 +105,14 @@ Section "Vesper Launcher" SecMain
     File "/oname=$PLUGINSDIR\launcher-task.ps1" "${STAGE}\launcher-task.ps1"
     nsExec::ExecToLog '"${POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\launcher-task.ps1" -Stop -Dir "$INSTDIR"'
     Pop $0
+    ; It waits for them to exit; one still running holds its files, which a silent File would
+    ; skip (keeping the old program): the installation fails instead and the old Launcher runs
+    ; again (.onInstFailed).
+    ${If} $0 != 0
+      MessageBox MB_ICONSTOP "The running Vesper Launcher could not be stopped (code $0). See the details." /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
   ${EndIf}
 
   File "${STAGE}\vesper-launcher.exe"

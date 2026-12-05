@@ -123,6 +123,12 @@ if [[ $fake == 0 ]]; then
   fi
 fi
 
+# One checked File per program file (upgrade-steps.nsh's InstallFile): an installation that
+# can't write one of them fails, naming it, instead of keeping the old one.
+for f in "$stage/vesper-mosaic-display.exe" "$stage"/*.dll; do
+  printf '!insertmacro InstallFile "%s"\n' "$(basename "$f")"
+done > "$stage/program-files.nsh"
+
 setup="$out/vesper-mosaic-display-${version}-setup.exe"
 [[ $fake == 1 ]] && setup="$out/vesper-mosaic-display-fake-setup.exe"
 makensis -V2 -DVERSION="$version" -DSTAGE="$stage" -DOUTFILE="$setup" "$here/vesper-mosaic-display.nsi"

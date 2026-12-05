@@ -9,10 +9,13 @@
 # Either way the task is started again every minute (while it isn't running), so the server is
 # back about a minute after a crash. The data folder is readable and writable only by SYSTEM,
 # Administrators and (with -Desktop) that user.
-# -Stop stops the server and disables the task (it stays stopped); -Resume enables and starts
+# -Stop stops the server and disables the task (it stays stopped), waits up to 30 s for
+# vesper.exe to exit and exits 1 when it doesn't; -Resume enables and starts
 # the existing task again (by hand; the installer, when an upgrade fails after -Stop, runs the
 # same two commands inline, since the installed script may predate -Resume). A failed
 # -Install leaves the previous task as it was, enabled.
+# -Dir: the install folder (default: this script's folder; the installer runs its own, new
+# script from its temporary folder for -Stop, whatever script an earlier version installed).
 # Called by the installer; can be run by hand from an elevated PowerShell:
 #   powershell -ExecutionPolicy Bypass -File vesper-task.ps1 -Install [-Desktop [-User NAME | -ConsoleUser]]
 #   powershell -ExecutionPolicy Bypass -File vesper-task.ps1 -Remove
@@ -23,11 +26,12 @@ param(
     [switch]$ConsoleUser,
     [switch]$Remove,
     [switch]$Stop,
-    [switch]$Resume
+    [switch]$Resume,
+    [string]$Dir
 )
 $ErrorActionPreference = 'Stop'
 $name = 'Vesper'
-$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$dir = if ($Dir) { $Dir.TrimEnd('\') } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $data = Join-Path $env:ProgramData 'Vesper'
 
 function Stop-Vesper {
@@ -40,10 +44,28 @@ function Stop-Vesper {
     # Stop-ScheduledTask ends the task's process tree; make sure no vesper.exe of this folder
     # (say one started by hand) still holds the files. Matched by Win32_Process.ExecutablePath,
     # which a 32-bit PowerShell can read for a 64-bit process too (Get-Process's Path can't).
+    # Stop-Process returns before the process has exited and Windows has let go of vesper.exe
+    # and its DLLs: waited for, up to 30 s, or the files can't be replaced (0.4.3's upgrades).
     $exe = Join-Path $dir 'vesper.exe'
-    Get-CimInstance Win32_Process -Filter "Name = 'vesper.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -eq $exe) } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $deadline = (Get-Date).AddSeconds(30)
+    while ($true) {
+        $left = @(Get-CimInstance Win32_Process -Filter "Name = 'vesper.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -eq $exe) })
+        $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+        $running = [bool]($task -and $task.State -eq 'Running')
+        if ($left.Count -eq 0 -and -not $running) { return }
+        if ((Get-Date) -gt $deadline) {
+            if ($left.Count -gt 0) {
+                throw "vesper.exe (process $(($left | ForEach-Object { $_.ProcessId }) -join ', ')) was still running 30 s after it was stopped"
+            }
+            # The task still says Running with no vesper.exe of this folder left: nothing holds
+            # the files.
+            Write-Warning "The task $name still reports Running, but no vesper.exe of $dir runs"
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
 }
 
 # The user an existing logon task (-Desktop) runs as, or $null.
@@ -88,7 +110,10 @@ function Assert-Account([string]$user) {
     }
 }
 
-if ($Stop) { Stop-Vesper; exit 0 }
+if ($Stop) {
+    try { Stop-Vesper } catch { [Console]::Error.WriteLine("$_"); exit 1 }
+    exit 0
+}
 
 if ($Resume) { Resume-Vesper; exit 0 }
 

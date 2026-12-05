@@ -381,6 +381,35 @@ and the CPU encoders are unaffected.
   server (a file that can't be written, an account name Windows doesn't know) leaves the
   previous task as it was, enabled, so the old server still starts.
 
+**Upgrades: stop, wait, check, log** (`packaging/windows/upgrade-steps.nsh`, shared with Vesper
+Mosaic Display's installer). Over an installed `vesper.exe` the installer:
+
+1. stops the server with **its own** `vesper-task.ps1` (extracted to its temporary folder, `-Stop
+   -Dir <install folder>`), never the installed one: it disables and ends the task, ends every
+   `vesper.exe` of the install folder and **waits** up to 30 s for them to exit (`-Stop` exits 1
+   when one still runs). Up to 0.5.2 the script didn't wait, and a silent NSIS `File` that can't
+   overwrite a file in use skips it (its Abort/Retry/Ignore box defaults to Ignore) and carries
+   on: the installer exited 0 with the old `vesper.exe`, and the Launcher found the old version
+   and rolled back;
+2. checks that `vesper.exe` and every DLL in the folder can be opened for writing with no
+   sharing (refused while a program runs from one or holds it), up to 10 tries 1 s apart; only
+   then moves them, with the icon, the task script, `ui\`, `scripture\` and `licenses\`, into
+   the install folder's `previous\` (a rename on the same volume; so no old one can stay in
+   place, and a later failure can put them back);
+3. writes every file with its result checked (one `File` per program file, listed by
+   `build-server.sh` in the stage's `program-files.nsh`).
+
+Any step that fails writes which file and why to the install log, shows it (a silent install:
+only in the log) and aborts with exit code 2; `.onInstFailed` first puts `previous\` back (what the new version
+wrote in its place is removed; a failure before the move changed nothing, so nothing is put
+back), then enables and starts the previous task again. A finished installation deletes
+`previous\`; so does the uninstaller. The **install log**
+`%ProgramData%\Vesper\logs\install.log` gets one line per step, appended, with the time and the
+installer's version (`upgrading`/`installing`, `stopped`, `removed the old …`, `files written`,
+`installed`, or `FAILED: …`); it is never written through a link. When a Windows update fails
+(the installer's exit code, or the health check after it) the Launcher's message ends with that
+run's last lines of the log.
+
 **"Show screens on this PC's monitors"** (the installer's Screens page, off by default; `/DESKTOP`
 for a silent install; remembered for upgrades in `HKLM\Software\Vesper\Server\Desktop`): a
 SYSTEM process started at boot cannot draw on anyone's desktop, so for display outputs on this
@@ -655,7 +684,8 @@ Launcher` SYSTEM- and Administrators-only (the site's key is there); starts the 
 sign-in (HKLM `Run`); creates the local group `idn` (the Vesper programs on the machine share its
 IDN Node with it) and adds the installing user, as the server's installer does. An upgrade ends
 the Launcher, the trays and any program running from an `idn-node\` folder an earlier version
-installed (left in place, with its "Vesper IDN Node" firewall rules), and starts the Launcher and
+installed (left in place, with its "Vesper IDN Node" firewall rules), waiting up to 30 s for them
+to exit (the installer fails, exit code 2, and starts the old Launcher again when one doesn't), and starts the Launcher and
 the trays again, the trays in the sessions of the users who ran them (a one-time task as that
 user). Before it writes the configuration, the installer makes the state folder safe
 (`launcher-task.ps1 -Secure`): links in it are removed, a file another user owns (Users may
@@ -719,7 +749,10 @@ automatically**: the installer's "Display account" page and finish page say so a
 Windows' own setting (`netplwiz`); nothing asks for or keeps a password. The display account is
 `/USER=<account>` (silent), else the existing task's, else the account Windows signs in to
 automatically, else the one signed in now; none of them: the installer ends with exit code 2.
-An upgrade keeps a disabled task (the Launcher's display role off) disabled. While it runs the
+An upgrade keeps a disabled task (the Launcher's display role off) disabled, and replaces the
+program the way the server's installer does (stop with its own task script and wait, check, then
+write every file checked: "Upgrades: stop, wait, check, log" above), with its install log in
+`%ProgramData%\Vesper Mosaic Display\logs\install.log`. While it runs the
 box keeps Windows awake (no sleep; no display power-off or screen saver while a screen is meant
 to be on: with every screen switched off, Windows' own display-off time blanks them). Uninstalling keeps the
 state folder. The Launcher's display box role installs it, hands it the machine ID

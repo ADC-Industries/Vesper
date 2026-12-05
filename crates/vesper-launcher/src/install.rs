@@ -119,6 +119,26 @@ pub fn run_system_installer(
     }
 }
 
+/// The last lines (at most `max`) of the last run in a Windows installer's log (`install.log`,
+/// one line per step: packaging/windows/upgrade-steps.nsh; a run starts with "upgrading" or
+/// "installing"), joined with " / "; `None` when it has none.
+pub fn install_log_tail(text: &str, max: usize) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let start = lines
+        .iter()
+        .rposition(|l| {
+            l.contains(" installer: upgrading ") || l.contains(" installer: installing ")
+        })
+        .unwrap_or(0);
+    let run = &lines[start..];
+    let tail = &run[run.len().saturating_sub(max)..];
+    (!tail.is_empty()).then(|| tail.join(" / "))
+}
+
 /// `apt-get`'s arguments before the packages: install without asking (`-y`), quietly (no
 /// progress lines), an older version too (a rollback), never removing a package to make room
 /// (it stops instead: a package that `Breaks:` the Launcher must not take it away), and keep a
@@ -571,6 +591,33 @@ fn open_log(log: &Path) -> std::io::Result<(std::process::Stdio, std::process::S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_log_tail_is_the_last_run() {
+        let log = "\
+2026-12-01 10:00:00 Vesper Server 0.5.1 installer: upgrading the server in C:\\Program Files\\Vesper
+2026-12-01 10:00:02 Vesper Server 0.5.1 installer: installed; the scheduled task is registered and started
+
+2026-12-04 21:00:00 Vesper Server 0.5.2 installer: upgrading the server in C:\\Program Files\\Vesper
+2026-12-04 21:00:31 Vesper Server 0.5.2 installer: FAILED: vesper.exe could not be stopped (exit 1)
+";
+        assert_eq!(
+            install_log_tail(log, 6).as_deref(),
+            Some(
+                "2026-12-04 21:00:00 Vesper Server 0.5.2 installer: upgrading the server in C:\\Program Files\\Vesper / \
+                 2026-12-04 21:00:31 Vesper Server 0.5.2 installer: FAILED: vesper.exe could not be stopped (exit 1)"
+            )
+        );
+        assert_eq!(
+            install_log_tail(log, 1).as_deref(),
+            Some(
+                "2026-12-04 21:00:31 Vesper Server 0.5.2 installer: FAILED: vesper.exe could not be stopped (exit 1)"
+            )
+        );
+        // No run marker: the last lines.
+        assert_eq!(install_log_tail("a\nb\nc\n", 2).as_deref(), Some("b / c"));
+        assert_eq!(install_log_tail("\n \n", 6), None);
+    }
 
     #[test]
     fn depends_and_bounds() {

@@ -2,7 +2,7 @@
 # Builds, signs and publishes one release of a Vesper product on GitHub (docs/PACKAGING.md,
 # "Releases"):
 #
-#   scripts/release.sh <product> <version> [--beta] [--dry-run] [--no-build]
+#   scripts/release.sh <product> <version> [--beta] [--dry-run] [--no-build] [--windows-only]
 #
 #   <product>   server | oriel | launcher | mosaic-display
 #   <version>   the product's version (what its sources say; refused otherwise)
@@ -10,6 +10,8 @@
 #   --dry-run   everything but publishing: builds, signs, writes the manifest, prints the
 #               gh command it would run
 #   --no-build  packages already in packaging/out/ (built by the scripts below)
+#   --windows-only  only the Windows packages: Linux machines keep the previous release (the
+#               checkers take the newest release with a package for their platform)
 #
 # One release line per product on one repository, told apart by the tag's prefix:
 # server-v<version>, oriel-v<version>, launcher-v<version>, mosaic-display-v<version> (Vesper
@@ -48,15 +50,19 @@ fi
 out="${VESPER_PACKAGES_DIR:-$root/packaging/out}"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
-usage() { echo "usage: $0 server|oriel|launcher|mosaic-display <version> [--beta] [--dry-run] [--no-build]" >&2; exit 2; }
+usage() { echo "usage: $0 server|oriel|launcher|mosaic-display <version> [--beta] [--dry-run] [--no-build] [--windows-only]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 product="$1"; version="$2"; shift 2
-beta=0; dry=0; build=1
+beta=0; dry=0; build=1; winonly=0
 for arg in "$@"; do
   case "$arg" in
     --beta) beta=1 ;;
     --dry-run) dry=1 ;;
     --no-build) build=0 ;;
+    # Only the Windows packages (a fix in Windows packaging alone). The checkers pick, per
+    # platform, the newest release with a package for it, so Linux machines stay on the
+    # previous release.
+    --windows-only) winonly=1 ;;
     *) echo "unknown option: $arg" >&2; usage ;;
   esac
 done
@@ -102,16 +108,16 @@ if [[ $build == 1 ]]; then
   [[ "$out" == "$root/packaging/out" ]] || { echo "VESPER_PACKAGES_DIR needs --no-build" >&2; exit 2; }
   case "$product" in
     server)
-      "$root/packaging/linux/build-deb.sh"
+      [[ $winonly == 1 ]] || "$root/packaging/linux/build-deb.sh"
       "$root/packaging/windows/build-server.sh" ;;
     launcher)
-      "$root/packaging/linux/build-deb.sh"
+      [[ $winonly == 1 ]] || "$root/packaging/linux/build-deb.sh"
       "$root/packaging/windows/build-launcher.sh" ;;
     mosaic-display)
-      "$root/packaging/linux/build-deb.sh" --only vesper-mosaic-display
+      [[ $winonly == 1 ]] || "$root/packaging/linux/build-deb.sh" --only vesper-mosaic-display
       "$root/packaging/windows/build-mosaic-display.sh" ;;
     oriel)
-      "$root/packaging/oriel/build.sh" linux
+      [[ $winonly == 1 ]] || "$root/packaging/oriel/build.sh" linux
       "$root/packaging/oriel/build.sh" windows ;;
   esac
 fi
@@ -121,6 +127,7 @@ arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 linux="$(arch_platform "$arch")"
 assets=()
 add_deb() { # $1: package name, $2: signed product
+  [[ $winonly == 1 ]] && return 0
   local f name; f="$(newest_deb "$1_$version")"
   # GitHub renames an asset with a "~" in its name (0.3.8~beta21 → 0.3.8.beta21), and the
   # checkers look files up by the manifest's names: publish it under GitHub's spelling. apt
@@ -141,8 +148,10 @@ case "$product" in
     assets+=("$out/vesper-mosaic-display-$version-setup.exe|vesper-mosaic-display-$version-setup.exe|vesper-mosaic-display|windows-x86_64") ;;
   oriel)
     # Tauri's names have a space; GitHub would rename them, so they are published without one.
-    assets+=("$out/Vesper Oriel_${version}_amd64.deb|vesper-oriel_${version}_amd64.deb|vesper-oriel|$linux")
-    assets+=("$out/Vesper Oriel_${version}_amd64.AppImage|vesper-oriel_${version}_amd64.AppImage|vesper-oriel|$linux-appimage")
+    if [[ $winonly == 0 ]]; then
+      assets+=("$out/Vesper Oriel_${version}_amd64.deb|vesper-oriel_${version}_amd64.deb|vesper-oriel|$linux")
+      assets+=("$out/Vesper Oriel_${version}_amd64.AppImage|vesper-oriel_${version}_amd64.AppImage|vesper-oriel|$linux-appimage")
+    fi
     assets+=("$out/Vesper Oriel_${version}_x64-setup.exe|vesper-oriel_${version}_x64-setup.exe|vesper-oriel|windows-x86_64") ;;
 esac
 for a in "${assets[@]}"; do
@@ -220,6 +229,7 @@ done
 title="$name ${version}"
 [[ $beta == 1 ]] && title="$title (beta)"
 notes="$name $version."
+[[ $winonly == 1 ]] && notes+=" Windows only: Linux stays on the previous release."
 # (On Linux the Launcher's package carries its tray since 0.2.0's separate vesper-launcher-tray
 # package, which installing it replaces: said once in the Launcher's notes.)
 [[ $product == launcher ]] && notes+=" On Linux, vesper-launcher carries the tray (no vesper-launcher-tray package any more: installing vesper-launcher replaces it)."
