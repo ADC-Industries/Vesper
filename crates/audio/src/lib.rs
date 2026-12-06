@@ -4,7 +4,7 @@
 //! float, [`DEFAULT_CHANNELS`] channels by default):
 //!
 //! ```text
-//!  sources (video soundtracks, the audio layer, test tone)  — each a [`Source`]
+//!  sources (video soundtracks, the audio layer, audio inputs, test tone)  — each a [`Source`]
 //!     │  per-source gain (dB, smoothed), fades (equal power), channel routing, mute
 //!     ▼
 //!  groups (layers: audio / media / slide)  gain + mute
@@ -32,6 +32,9 @@
 //!   null output's latency is its pacing lead. Sources receive that instant ([`BlockCtx::heard_at`]),
 //!   so a video can follow the sound it actually plays (see the server's `playback` module), and
 //!   taps stamp program audio with it ([`timecode`]).
+//! - [`capture`]: live audio inputs, a capture device's sound (`idn-audio`'s `Capture`) fed
+//!   to a [`capture::FeedSource`] on the bus, with its meters, kept open and reopened when
+//!   it comes back; its latency is stated there.
 //! - [`device`]: the sound card (`idn-audio`: WASAPI on Windows, ALSA on Linux), the null
 //!   output, device listing and probing, and the migration of device names stored as ALSA
 //!   card indexes (`hw:1,0` → `hw:CARD=<card ID>,DEV=0`, see [`device::resolve`]).
@@ -47,6 +50,7 @@
 
 #![warn(missing_docs)]
 
+pub mod capture;
 pub mod device;
 pub mod dsp;
 pub mod engine;

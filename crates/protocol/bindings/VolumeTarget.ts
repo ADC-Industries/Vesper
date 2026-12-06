@@ -3,4 +3,4 @@
 /**
  * What `setVolume` / `setMute` change.
  */
-export type VolumeTarget = "master" | "layer" | "output";
+export type VolumeTarget = "master" | "layer" | "output" | "audioInputs";

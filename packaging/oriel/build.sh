@@ -4,7 +4,7 @@
 #   packaging/oriel/build.sh linux     # .deb and .AppImage (amd64)
 #   packaging/oriel/build.sh windows   # NSIS setup .exe, cross-built (x86_64-pc-windows-gnu)
 #
-# Linux needs the WebKitGTK development packages (apps/control/README.md, "Desktop app").
+# Linux needs the WebKitGTK development packages (apps/oriel/README.md, "Desktop app").
 # Oriel reads ProPresenter libraries (Import ▸ ProPresenter Library…, crates/pro-import): the
 # ProPresenter 7 schemas it is built from come from scripts/fetch-propresenter-proto.sh.
 # Windows needs rustup's x86_64-pc-windows-gnu target, gcc/g++-mingw-w64-x86-64 and nsis;
@@ -12,7 +12,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-app="$root/apps/control"
+app="$root/apps/oriel"
 out="$root/packaging/out"
 # The Tauri shell is outside the root workspace: give it its own target folder.
 target_dir="${ORIEL_TARGET_DIR:-${CARGO_TARGET_DIR:-$root/target}/oriel}"

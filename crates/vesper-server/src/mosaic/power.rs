@@ -374,6 +374,8 @@ impl Mosaic {
         let r = self.on_box(site, machine, "Kept; the box didn't take it now: ", |c| {
             c.post("power", &body)
         });
+        // A box away is switched as kept when it answers again (the poll's power sync).
+        let r = self.kept(machine, n.unwrap_or(0), r);
         if r.is_ok() {
             // As the box has it now (the next read says so too).
             let mut live = lock(&self.live);

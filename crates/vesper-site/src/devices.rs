@@ -34,9 +34,54 @@ fn seen_at(online: bool, ours: Option<u64>, reported: Option<u64>, now: u64) -> 
     }
 }
 
+/// How a machine is connected, from IDN's `connections` (`trust`, `link`; others left out),
+/// each once, in IDN's order.
+fn connections(of: &[String]) -> Vec<protocol::DeviceConnection> {
+    let mut out: Vec<protocol::DeviceConnection> = Vec::new();
+    for c in of {
+        let c = match c.as_str() {
+            "trust" => protocol::DeviceConnection::Lan,
+            "link" => protocol::DeviceConnection::Link,
+            _ => continue,
+        };
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The IDN versions the site's Site Manager works with, by IDN's rule: from its own release's
+/// `major.minor.0` to `major.minor.x` (0.4.0 to 0.4.x for IDN 0.4, as its machine list judges).
+fn idn_range() -> Option<idn_common::compat::Range> {
+    let (major, minor, _) = idn_common::compat::parse(idn_open_protocol::VERSION)?;
+    Some(idn_common::compat::Range {
+        min: (major, minor, 0),
+        newest_series: (major, minor),
+    })
+}
+
+/// Machine version `v` (its Node's build, `0.4.0-Beta39 …`) against the Site Manager's; `None`
+/// without one.
+fn idn_compat(v: Option<&str>) -> Option<protocol::IdnCompat> {
+    use idn_common::compat::Status;
+    // The build text may carry more after the version (`0.4.0-Beta39 dev`).
+    let v = v?.split_whitespace().next()?;
+    Some(match idn_range()?.status(v) {
+        Status::Ok => protocol::IdnCompat::Ok,
+        Status::TooOld => protocol::IdnCompat::TooOld,
+        Status::TooNew => protocol::IdnCompat::TooNew,
+        Status::Unknown => protocol::IdnCompat::Unknown,
+    })
+}
+
 impl Site {
     /// `GET /api/v1/site/devices`: every machine of the site (removed ones last), with its
-    /// health as the Site Manager sees it.
+    /// health as the Site Manager sees it. IDN 0.4's machine list in process: the authority's
+    /// devices (removed ones, `admin`) joined by fingerprint with `device_health()` (each
+    /// machine once, however it is connected: online, `connections`, version, attention).
+    /// The list's `compat` and `down_waiting` come from IDN's link alone, which a Vesper site
+    /// doesn't run: `idnCompat` is judged here by IDN's own rule instead.
     pub fn devices(&self) -> Vec<SiteDevice> {
         let Some(h) = self.handle() else {
             return Vec::new();
@@ -91,6 +136,11 @@ impl Site {
                     now,
                 );
                 let version = hh.and_then(|x| x.version.clone());
+                let connections = if d.revoked {
+                    Vec::new()
+                } else {
+                    hh.map(|x| connections(&x.connections)).unwrap_or_default()
+                };
                 SiteDevice {
                     fingerprint: d.fingerprint.clone(),
                     name: hh
@@ -106,7 +156,6 @@ impl Site {
                     problems,
                     last_seen: seen.map(rfc3339),
                     node: version.is_some() || hh.is_some_and(|x| x.last_seen.is_some()),
-                    version,
                     restarting,
                     services: hh
                         .map(|x| {
@@ -126,6 +175,9 @@ impl Site {
                     machine: hh.and_then(|x| x.machine.as_ref().map(|m| machine(m, x.last_seen))),
                     built_in: own.contains(&d.fingerprint),
                     relay: d.relay && !d.revoked,
+                    connections,
+                    idn_compat: idn_compat(version.as_deref()),
+                    version,
                 }
             })
             .collect();
@@ -348,6 +400,44 @@ mod tests {
         // An empty report: nothing but the time it came.
         let none = machine(&host::DeviceMachine::default(), None);
         assert_eq!(none, protocol::SiteDeviceMachine::default());
+    }
+
+    /// IDN's connection names in Vesper's words; one it doesn't know is left out.
+    #[test]
+    fn connections_in_our_words() {
+        use protocol::DeviceConnection::*;
+        let c = |v: &[&str]| connections(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(c(&["trust"]), [Lan]);
+        assert_eq!(c(&["trust", "link"]), [Lan, Link]);
+        assert_eq!(c(&["link", "carrier-pigeon"]), [Link]);
+        assert!(c(&[]).is_empty(), "offline");
+        // Each once, also when IDN repeats one further on.
+        assert_eq!(c(&["trust", "link", "trust"]), [Lan, Link]);
+        assert_eq!(c(&["link", "trust", "link", "link"]), [Link, Lan]);
+    }
+
+    /// A machine's IDN against the Site Manager's own series (IDN 0.4: 0.4.0 to 0.4.x).
+    #[test]
+    fn idn_versions_are_judged_against_the_site_managers_series() {
+        use protocol::IdnCompat;
+        let (major, minor, _) = idn_common::compat::parse(idn_open_protocol::VERSION).unwrap();
+        let ours = format!("{major}.{minor}.0-Beta39 dev");
+        assert_eq!(idn_compat(Some(&ours)), Some(IdnCompat::Ok));
+        let patch = format!("v{major}.{minor}.7");
+        assert_eq!(
+            idn_compat(Some(&patch)),
+            Some(IdnCompat::Ok),
+            "a newer patch"
+        );
+        let newer = format!("{major}.{}.0", minor + 1);
+        assert_eq!(idn_compat(Some(&newer)), Some(IdnCompat::TooNew));
+        if minor > 0 {
+            let older = format!("{major}.{}.12-Beta32", minor - 1);
+            assert_eq!(idn_compat(Some(&older)), Some(IdnCompat::TooOld));
+        }
+        assert_eq!(idn_compat(Some("dev build")), Some(IdnCompat::Unknown));
+        assert_eq!(idn_compat(Some("  ")), None);
+        assert_eq!(idn_compat(None), None);
     }
 
     /// A machine online is seen now, however old its Node's last report (IDN Beta21: the live

@@ -93,7 +93,7 @@ struct Args {
     /// Extra font file or directory (repeatable).
     #[arg(long, value_name = "DIR")]
     fonts: Vec<PathBuf>,
-    /// Built control UI to serve at http://<server>:5555/ (default: apps/control/dist under
+    /// Built control UI to serve at http://<server>:5555/ (default: apps/oriel/dist under
     /// the working directory, when it exists).
     #[arg(long, value_name = "DIR")]
     ui_dir: Option<PathBuf>,
@@ -286,7 +286,7 @@ async fn run() -> anyhow::Result<()> {
         renderer.adapter = render::AdapterPreference::Software;
     }
     let ui_dir = a.ui_dir.clone().or_else(|| {
-        let d = PathBuf::from("apps/control/dist");
+        let d = PathBuf::from("apps/oriel/dist");
         d.join("index.html").is_file().then_some(d)
     });
     let scripture_dir = a.scripture_dir.clone().or_else(|| {
@@ -326,6 +326,8 @@ async fn run() -> anyhow::Result<()> {
         // Vesper's releases on GitHub for the site's update channel (off in Site ▸ Updates).
         github_api: Some(vesper_releases::github::DEFAULT_API.to_string()),
         github_tick: std::time::Duration::from_secs(60),
+        // Signage's weather and place search (Open-Meteo; no key).
+        open_meteo: Some(vesper_server::signage::weather::OpenMeteo::default()),
         data_dir,
         listen: a.listen,
         dev: DevOutputs {

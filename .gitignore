@@ -23,7 +23,7 @@ dist/
 /vendor/
 
 # Tauri build output
-/apps/control/src-tauri/target/
+/apps/oriel/src-tauri/target/
 
 # Third-party UI reference screenshots (not ours to redistribute)
 /reference/

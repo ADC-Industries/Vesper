@@ -10,8 +10,8 @@
 
 use crate::common::{ImportInfo, Link, is_default, is_true, is_zero, yes};
 use crate::ids::{
-    ActionId, ClearGroupId, LookId, MacroId, MediaBinId, MediaBinItemId, MessageId, PlaylistId,
-    PlaylistItemId, PresentationId, PropId, ScreenId, StageLayoutId, TimerId,
+    ActionId, AudioInputId, ClearGroupId, LookId, MacroId, MediaBinId, MediaBinItemId, MessageId,
+    PlaylistId, PlaylistItemId, PresentationId, PropId, ScreenId, StageLayoutId, TimerId,
 };
 use crate::media::{MediaLayer, MediaTrigger, VideoInputTrigger};
 use crate::show::ClearTarget;
@@ -90,6 +90,23 @@ pub enum ActionKind {
     Media(MediaTrigger),
     /// Show a live video input on the video-input layer.
     VideoInput(VideoInputTrigger),
+    /// Turn a live audio input of the server's machine on or off and / or set its level. An
+    /// input turned on stays on until an action turns it off, or the audio layer is cleared
+    /// (`clearAll`, a clear of the audio layer or of everything). Neither `on` nor `levelDb`:
+    /// nothing happens (skipped).
+    AudioInput {
+        /// The input.
+        input: Link<AudioInputId>,
+        /// `true` = on, `false` = off, absent = left as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        on: Option<bool>,
+        /// The input's level from now on, dB (absent = left as it is; the input document's
+        /// level until an action sets one).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        level_db: Option<f64>,
+    },
     /// Clear layers.
     ClearLayer {
         /// What to clear.
@@ -390,6 +407,27 @@ mod tests {
     fn round(kind: ActionKind, wire: serde_json::Value) {
         assert_eq!(serde_json::to_value(&kind).unwrap(), wire);
         assert_eq!(serde_json::from_value::<ActionKind>(wire).unwrap(), kind);
+    }
+
+    #[test]
+    fn audio_input_actions_on_the_wire() {
+        let id = AudioInputId::new();
+        round(
+            ActionKind::AudioInput {
+                input: Link::to(id),
+                on: Some(true),
+                level_db: Some(-6.0),
+            },
+            json!({"type": "audioInput", "input": {"id": id}, "on": true, "levelDb": -6.0}),
+        );
+        round(
+            ActionKind::AudioInput {
+                input: Link::to(id),
+                on: None,
+                level_db: None,
+            },
+            json!({"type": "audioInput", "input": {"id": id}}),
+        );
     }
 
     #[test]

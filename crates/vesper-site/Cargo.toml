@@ -10,8 +10,10 @@ vesper-core = { path = "../vesper-core" }
 protocol = { path = "../protocol" }
 # The site's Site Manager, embedded, and the trust types it is driven with (JoinMode, the
 # authority's requests, devices and alerts).
-idn-site-manager = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.0-Beta39" }
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.0-Beta39" }
+idn-site-manager = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.7-Beta46" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.7-Beta46" }
+# IDN's version rule (`compat`): a machine's IDN against the Site Manager's.
+idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.7-Beta46" }
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

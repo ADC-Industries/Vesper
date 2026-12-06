@@ -89,6 +89,7 @@
 
 pub mod actor;
 pub mod api;
+pub mod audio_inputs;
 pub mod captions;
 pub mod ccli;
 pub mod codex;
@@ -126,6 +127,7 @@ pub mod stage;
 pub mod themes;
 pub mod thumbs;
 pub mod timers;
+pub mod transept;
 pub mod translate;
 pub mod updates;
 pub mod ws;
@@ -208,6 +210,10 @@ pub struct ServerConfig {
     pub github_api: Option<String>,
     /// How often the release checker looks whether a check is due (60 s; tests shorten it).
     pub github_tick: std::time::Duration,
+    /// Open-Meteo's forecast and geocoding addresses, where signage reads the weather and
+    /// finds places (see [`signage::weather`]; `None`: never, as in tests; the `vesper`
+    /// binary passes Open-Meteo's).
+    pub open_meteo: Option<signage::weather::OpenMeteo>,
     /// How often the site's display boxes are read (see [`mosaic`]; 5 s).
     pub mosaic_poll: std::time::Duration,
     /// The IDN Nodes Mosaic works with (`None`: the Site Manager's only, never this machine's
@@ -252,6 +258,7 @@ impl ServerConfig {
             update_keys: Vec::new(),
             github_api: None,
             github_tick: std::time::Duration::from_secs(60),
+            open_meteo: None,
             mosaic_poll: mosaic::DEFAULT_POLL,
             mosaic_nodes: None,
             slide_pictures: pptx_import::render::Renderer::Auto,
@@ -443,6 +450,8 @@ pub struct Shared {
     pub idn_doctor: idn_doctor::IdnDoctor,
     /// The machine's Vesper Launcher's local API ([`ServerConfig::launcher_api`]).
     pub launcher_api: String,
+    /// Vesper Transept: the switcher engine and its cameras (see [`transept`]).
+    pub transept: Arc<transept::Transept>,
 }
 
 impl Shared {
@@ -466,6 +475,14 @@ impl Shared {
             self.site.relay_code()
         } else {
             Some(self.auth.pairing_code(self.site.rolling_role()))
+        }
+    }
+
+    /// Where Transept's engine finds and announces sources (see [`transept::Discovery`]).
+    pub fn transept_discovery(&self) -> transept::Discovery {
+        transept::Discovery {
+            mdns: self.mdns_on.load(Ordering::Relaxed),
+            server: live_sources::discovery_server(self),
         }
     }
 
@@ -956,6 +973,7 @@ impl RunningServer {
             sh.library.stop();
             sh.live_sources.shutdown();
             sh.captions.stop();
+            sh.transept.stop();
         })
         .await?;
         if let Some(tx) = self.shutdown.take() {
@@ -1003,6 +1021,7 @@ impl Drop for RunningServer {
             sh.codex_member.stop();
             sh.live_sources.shutdown();
             sh.captions.stop();
+            sh.transept.stop();
         };
         if let Err(e) = std::thread::Builder::new()
             .name("server-drop".into())
@@ -1199,7 +1218,11 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             config.github_api.clone(),
         )),
         mosaic: mosaic::Mosaic::load(&config.data_dir, config.mosaic_poll, mosaic_nodes.clone()),
-        signage: Arc::new(signage::Signage::load(&config.data_dir)),
+        transept: Arc::new(transept::Transept::load(&config.data_dir, events.clone())),
+        signage: Arc::new(signage::Signage::load(
+            &config.data_dir,
+            config.open_meteo.clone(),
+        )),
         events,
         recent_notices: Mutex::new(VecDeque::new()),
         announced: Mutex::new(Default::default()),
@@ -1420,24 +1443,30 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     // Hot-plug of the attached displays.
     displays::watch(shared.clone(), stx.subscribe());
 
-    // Live meters: at most 10 a second, only while a level changes.
+    // Live meters (the master bus, the audio inputs): at most 10 a second, only while a level
+    // changes.
     let sh = shared.clone();
     let mut stop_levels = stx.subscribe();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last: (Vec<f64>, u64) = (Vec::new(), 0);
+        let mut last = (Vec::new(), 0, Vec::new());
         loop {
             tokio::select! {
                 _ = tick.tick() => {}
                 _ = stop_levels.wait_for(|s| *s) => break,
             }
-            let now = (sh.sound.engine.levels(), sh.sound.engine.xruns());
+            let now = (
+                sh.sound.engine.levels(),
+                sh.sound.engine.xruns(),
+                sh.sound.inputs.levels(),
+            );
             if now != last {
                 last = now.clone();
                 let _ = sh.events.send(Arc::new(ServerMessage::AudioLevels {
                     levels: now.0,
                     xruns: now.1,
+                    inputs: now.2,
                 }));
             }
         }
@@ -1515,6 +1544,13 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
                 .await;
             sh.uploads.clean(&*sh, std::time::SystemTime::now()).await;
         }
+    });
+
+    // Vesper Transept: its switcher engine, when the setting is on.
+    let sh = shared.clone();
+    tokio::task::spawn_blocking(move || {
+        let discovery = sh.transept_discovery();
+        sh.transept.start_saved(&discovery);
     });
 
     // Mosaic: the site's display boxes, read every few seconds (on the site's server).

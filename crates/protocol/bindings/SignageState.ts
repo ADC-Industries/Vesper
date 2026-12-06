@@ -5,6 +5,7 @@ import type { SignageOverride } from "./SignageOverride";
 import type { SignagePlaylist } from "./SignagePlaylist";
 import type { SignageSettings } from "./SignageSettings";
 import type { SignageWeather } from "./SignageWeather";
+import type { SignageWeatherStatus } from "./SignageWeatherStatus";
 
 /**
  * `GET /api/v1/signage`.
@@ -31,9 +32,13 @@ feeds: Array<SignageFeed>,
  */
 settings: SignageSettings, 
 /**
- * The weather now (`None`: no place set, or the last forecast is older than 6 h).
+ * The weather now (`None`: off, no place set, or the last forecast is older than 6 h).
  */
 weather?: SignageWeather, 
+/**
+ * How the weather's reads go.
+ */
+weatherStatus: SignageWeatherStatus, 
 /**
  * The override showing.
  */

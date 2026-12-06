@@ -372,6 +372,10 @@ async fn code_or_approval_joins_removes_and_audits() {
     assert_eq!(devs[0]["restarting"], json!([]));
     assert!(devs[0].get("version").is_none() && devs[0].get("updating").is_none());
     assert!(devs[0]["lastSeen"].is_string());
+    // IDN's machine list: connected on the LAN's trust connection (a Vesper site has no link);
+    // no version, so nothing to judge it by.
+    assert_eq!(devs[0]["connections"], json!(["lan"]), "{devs}");
+    assert!(devs[0].get("idnCompat").is_none(), "{devs}");
     assert_eq!(
         call(addr, "GET", "/api/v1/site/join-code", None, None)
             .await
@@ -522,6 +526,10 @@ async fn code_or_approval_joins_removes_and_audits() {
     let d = get_json(addr, &format!("/api/v1/site/devices/{fp}")).await;
     assert_eq!(d["health"], "removed");
     assert!(d["lastSeen"].is_string(), "{d}");
+    assert!(
+        d.get("connections").is_none(),
+        "removed: not connected: {d}"
+    );
     assert_eq!(
         call(
             addr,

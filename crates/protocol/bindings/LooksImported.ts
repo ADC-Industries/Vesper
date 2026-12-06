@@ -36,6 +36,12 @@ skipped: Array<PackageSkipped>,
  */
 notes?: Array<string>, 
 /**
- * The IDs that changed (macros naming a look follow them).
+ * The IDs that changed (macros naming a look or an audio input follow them).
  */
-remapped?: Array<ImportedId>, };
+remapped?: Array<ImportedId>, 
+/**
+ * The audio inputs of this import (as this server has them after it: written, already
+ * there, or the server's own one kept) that have no capture device here: their names.
+ * Someone picks one in Settings ▸ Audio; their actions work from then on.
+ */
+noDevice?: Array<string>, };

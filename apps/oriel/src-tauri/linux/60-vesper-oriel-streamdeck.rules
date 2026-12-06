@@ -1,0 +1,5 @@
+# Vesper Oriel (Settings > Controllers): Stream Decks (Elgato, USB vendor 0fd9) usable by the
+# user signed in at the computer, so Oriel drives them without root. "uaccess" gives the seat's
+# user access (systemd-logind); the rule has to sort before 73-seat-late.rules.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0fd9", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0fd9", TAG+="uaccess"

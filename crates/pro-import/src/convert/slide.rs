@@ -26,7 +26,11 @@
 //!   warned: Vesper has no capture presets); a plain COMMUNICATION command → `Communication`
 //!   (TCP, the format with its commands' values filled in, no address: the device's address
 //!   isn't in the library, so it is warned and the device kept in `import.unmapped`; MIDI and
-//!   the other device commands stay unsupported); everything else → `ActionKind::Unsupported { sourceType: "ACTION_TYPE_…", payload }` with the
+//!   the other device commands stay unsupported); AUDIO_INPUT → `AudioInput` ([`audio_input_action`]:
+//!   the input by its index in the workspace's list, `lookups.audio_inputs`; an overridden
+//!   mode On / Off → `on`; an overridden volume → `levelDb`; an Auto mode, not supported yet,
+//!   is warned and kept in `import.unmapped`; an index with no input is warned and
+//!   unsupported); everything else → `ActionKind::Unsupported { sourceType: "ACTION_TYPE_…", payload }` with the
 //!   payload from `ctx.to_json(action)` and `ctx.count_unsupported_action`. A modelled kind whose
 //!   link has no UUID is unsupported too (nothing to point at). Payload details the model has no
 //!   field for (prop auto-clear, timer configuration, document arrangement / destination, stage
@@ -499,6 +503,7 @@ fn action_kind_with(
                 method: model::HttpMethod::Get,
             })
         }
+        D::AudioInput(a) => audio_input_action(ctx, a, import),
         D::Slide(_) => None,
         _ => None,
     };
@@ -509,6 +514,100 @@ fn action_kind_with(
         }
         None => unsupported(ctx, action),
     }
+}
+
+/// Lowest and highest level an audio input action can set, dB (the server's range).
+const INPUT_DB: (f64, f64) = (-96.0, 12.0);
+
+/// An audio input action → [`ActionKind::AudioInput`]: the input by its index in the
+/// workspace's audio inputs (`lookups.audio_inputs`, filled by the workspace before macros and
+/// presentations); an overridden mode On / Off → `on`; an overridden volume → `levelDb` (dB,
+/// as the inputs' own levels are read, clamped to −96 – 12). Not mapped, each warned: an index
+/// with no input (`None`: unsupported); an Auto mode (tied to video inputs, not supported yet:
+/// kept in `import.unmapped`, `on` left out; with no volume either the action would do
+/// nothing, so it is unsupported); a volume that is not a number. An action that overrides
+/// neither is kept as it is (it does nothing until edited), warned.
+pub fn audio_input_action(
+    ctx: &mut ImportContext,
+    a: &pp::action::AudioInputType,
+    import: &mut Option<ImportInfo>,
+) -> Option<ActionKind> {
+    use pp::audio_input::behavior_mode::Mode;
+    let Some(input) = usize::try_from(a.index)
+        .ok()
+        .and_then(|i| ctx.lookups.audio_inputs.get(i))
+        .cloned()
+    else {
+        ctx.warn(
+            Category::Other,
+            format!(
+                "audio input action names input #{}, which isn't among the library's audio inputs: skipped",
+                a.index
+            ),
+        );
+        return None;
+    };
+    let name = input.name.clone();
+    let mut auto = false;
+    let on = if a.override_mode {
+        match a.behavior_mode.as_ref().and_then(|b| b.mode.as_ref()) {
+            Some(Mode::On(_)) => Some(true),
+            Some(Mode::Off(_)) | None => Some(false),
+            Some(m @ (Mode::AutoOn(_) | Mode::AutoOff(_))) => {
+                let which = if matches!(m, Mode::AutoOn(_)) {
+                    "autoOn"
+                } else {
+                    "autoOff"
+                };
+                ctx.keep_unmapped(import, "action.audioInputMode", json!(which));
+                auto = true;
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let level_db = if !a.override_volume {
+        None
+    } else if a.volume.is_finite() {
+        Some(a.volume.clamp(INPUT_DB.0, INPUT_DB.1))
+    } else {
+        ctx.warn(
+            Category::Other,
+            format!("audio input action for \"{name}\": its volume is not a number, left out"),
+        );
+        None
+    };
+    if auto {
+        let rest = if level_db.is_some() {
+            "only its level is imported"
+        } else {
+            "skipped"
+        };
+        ctx.warn(
+            Category::Other,
+            format!(
+                "audio input action for \"{name}\" sets an Auto mode (tied to video inputs), not supported yet: {rest}"
+            ),
+        );
+        // Nothing left to do without a level: skipped (unsupported).
+        level_db?;
+    } else if on.is_none() && level_db.is_none() {
+        ctx.warn(
+            Category::Other,
+            format!(
+                "audio input action for \"{name}\" sets neither on / off nor a level: it does nothing until edited"
+            ),
+        );
+    }
+    Some(ActionKind::AudioInput {
+        input: Link {
+            id: input.id,
+            name: Some(name),
+        },
+        on,
+        level_db,
+    })
 }
 
 /// A communication command's text: its format with each command's value put in its
@@ -1217,5 +1316,93 @@ mod tests {
             assert_eq!(targets.len(), 1);
             assert_ne!(targets[0].layer, ClearLayer::All);
         }
+    }
+
+    #[test]
+    fn audio_input_actions() {
+        use crate::context::NamedId;
+        use pp::audio_input::behavior_mode::{AutoOff, AutoOn, Mode, Off, On};
+        let mut ctx = ctx();
+        let ids = [model::AudioInputId::new(), model::AudioInputId::new()];
+        for (id, name) in ids.iter().zip(["Mic A", "Mic B"]) {
+            ctx.lookups.audio_inputs.push(NamedId {
+                id: *id,
+                name: name.into(),
+            });
+        }
+        let act = |index: i32, mode: Option<Mode>, volume: Option<f64>| pp::Action {
+            uuid: uuid(ACT),
+            is_enabled: true,
+            r#type: pp::action::ActionType::AudioInput as i32,
+            action_type_data: Some(pp::action::ActionTypeData::AudioInput(
+                pp::action::AudioInputType {
+                    index,
+                    override_mode: mode.is_some(),
+                    behavior_mode: mode.map(|m| pp::audio_input::BehaviorMode { mode: Some(m) }),
+                    override_volume: volume.is_some(),
+                    volume: volume.unwrap_or(0.0),
+                },
+            )),
+            ..Default::default()
+        };
+        let audio = |s: SlideAction| match s.kind {
+            ActionKind::AudioInput {
+                input,
+                on,
+                level_db,
+            } => (input.id, input.name, on, level_db, s.import),
+            other => panic!("{other:?}"),
+        };
+        // On at −6 dB: the second input of the list.
+        let (id, name, on, level, import) =
+            audio(slide_action(&mut ctx, &act(1, Some(Mode::On(On {})), Some(-6.0))).unwrap());
+        assert_eq!(
+            (id, name.as_deref(), on, level),
+            (ids[1], Some("Mic B"), Some(true), Some(-6.0))
+        );
+        assert!(import.is_none());
+        // Off; the level alone (clamped); none of them.
+        let off = audio(slide_action(&mut ctx, &act(0, Some(Mode::Off(Off {})), None)).unwrap());
+        assert_eq!((off.0, off.2, off.3), (ids[0], Some(false), None));
+        let loud = audio(slide_action(&mut ctx, &act(0, None, Some(40.0))).unwrap());
+        assert_eq!((loud.2, loud.3), (None, Some(12.0)));
+        assert!(ctx.report.warnings.is_empty(), "{:?}", ctx.report.warnings);
+        let idle = audio(slide_action(&mut ctx, &act(0, None, None)).unwrap());
+        assert_eq!((idle.2, idle.3), (None, None));
+        assert_eq!(ctx.report.warnings.len(), 1, "does nothing: warned");
+
+        // Auto modes: warned and kept; with a volume, only the level is imported.
+        let auto = audio(
+            slide_action(
+                &mut ctx,
+                &act(0, Some(Mode::AutoOn(AutoOn::default())), Some(-3.0)),
+            )
+            .unwrap(),
+        );
+        assert_eq!((auto.2, auto.3), (None, Some(-3.0)));
+        assert_eq!(auto.4.unwrap().unmapped["audioInputMode"], "autoOn");
+        assert_eq!(ctx.report.warnings.len(), 2);
+        let s = slide_action(&mut ctx, &act(1, Some(Mode::AutoOff(AutoOff {})), None)).unwrap();
+        assert!(
+            matches!(s.kind, ActionKind::Unsupported { .. }),
+            "{:?}",
+            s.kind
+        );
+        assert_eq!(ctx.report.warnings.len(), 3);
+        assert!(
+            ctx.report.warnings[2]
+                .detail
+                .contains("not supported yet: skipped")
+        );
+        // An index with no input: warned and unsupported.
+        let s = slide_action(&mut ctx, &act(5, Some(Mode::On(On {})), None)).unwrap();
+        match &s.kind {
+            ActionKind::Unsupported { source_type, .. } => {
+                assert_eq!(source_type, "ACTION_TYPE_AUDIO_INPUT")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(ctx.report.warnings[3].detail.contains("input #5"));
+        assert_eq!(ctx.report.unsupported_actions["ACTION_TYPE_AUDIO_INPUT"], 2);
     }
 }

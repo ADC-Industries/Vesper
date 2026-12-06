@@ -26,7 +26,7 @@ use model::{
     PlaylistId, PlaylistNode, Presentation, PresentationId, Prop, Screen, ShowSettings,
     StageLayout, Theme, ThemeId, Timer,
 };
-use model::{InputBinding, InputSource, VideoInput, VideoInputId};
+use model::{AudioInput, AudioInputBinding, InputBinding, InputSource, VideoInput, VideoInputId};
 use protocol::{DocumentChange, EditOps};
 use serde::Serialize;
 use serde_json::Value;
@@ -196,6 +196,10 @@ pub struct ShowData {
     pub video_inputs: Vec<VideoInput>,
     /// Which source each video input is on this machine (machine-local).
     pub input_bindings: Vec<InputBinding>,
+    /// Logical audio inputs ("Pastor's mic"), sorted by sort key.
+    pub audio_inputs: Vec<AudioInput>,
+    /// Which capture device each audio input is on this machine (machine-local).
+    pub audio_input_bindings: Vec<AudioInputBinding>,
     /// Show settings singleton.
     pub settings: Arc<ShowSettings>,
     /// Per-document fingerprints of this box's documents (the collection's are in
@@ -377,6 +381,8 @@ const USED: &[DocumentKind] = &[
     DocumentKind::AudioDeviceConfig,
     DocumentKind::VideoInput,
     DocumentKind::InputBinding,
+    DocumentKind::AudioInput,
+    DocumentKind::AudioInputBinding,
     DocumentKind::PlaylistNode,
     DocumentKind::ClearGroup,
     DocumentKind::Timer,
@@ -592,6 +598,8 @@ struct BoxDocs {
     audio_device: AudioDeviceConfig,
     video_inputs: Vec<VideoInput>,
     input_bindings: Vec<InputBinding>,
+    audio_inputs: Vec<AudioInput>,
+    audio_input_bindings: Vec<AudioInputBinding>,
     settings: ShowSettings,
     media_roots: Arc<HashMap<MediaRootId, PathBuf>>,
     hashes: DocHashes,
@@ -613,8 +621,11 @@ impl BoxDocs {
         let audio_devices: Vec<AudioDeviceConfig> = load_kind(root, "machine", r, h);
         let mut video_inputs: Vec<VideoInput> = load_kind(root, "portable", r, h);
         let input_bindings: Vec<InputBinding> = load_kind(root, "machine", r, h);
+        let mut audio_inputs: Vec<AudioInput> = load_kind(root, "portable", r, h);
+        let audio_input_bindings: Vec<AudioInputBinding> = load_kind(root, "machine", r, h);
         validate_other_kinds(root, Part::Box, r);
         video_inputs.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.id.0.cmp(&b.id.0)));
+        audio_inputs.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.id.0.cmp(&b.id.0)));
         let hashes = std::mem::take(h);
         sort_screens(&mut screens);
         sort_looks(&mut looks);
@@ -629,6 +640,8 @@ impl BoxDocs {
             audio_device: audio_devices.into_iter().next().unwrap_or_default(),
             video_inputs,
             input_bindings,
+            audio_inputs,
+            audio_input_bindings,
             settings: settings.into_iter().next().unwrap_or_default(),
             media_roots: Arc::new(
                 roots
@@ -699,6 +712,8 @@ impl ShowData {
             audio_device: own.audio_device,
             video_inputs: own.video_inputs,
             input_bindings: own.input_bindings,
+            audio_inputs: own.audio_inputs,
+            audio_input_bindings: own.audio_input_bindings,
             settings: Arc::new(own.settings),
             hashes: own.hashes,
             report: Arc::new(report),
@@ -830,6 +845,39 @@ impl ShowData {
         ShowData {
             video_inputs,
             input_bindings,
+            hashes,
+            ..self.clone()
+        }
+    }
+
+    /// A copy with new logical audio inputs and this machine's bindings of them (sorted
+    /// here); fingerprints follow the documents, `content_generation` stays.
+    pub fn with_audio_inputs(
+        &self,
+        mut audio_inputs: Vec<AudioInput>,
+        audio_input_bindings: Vec<AudioInputBinding>,
+    ) -> ShowData {
+        audio_inputs.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.id.0.cmp(&b.id.0)));
+        let mut hashes: DocHashes = self
+            .hashes
+            .iter()
+            .filter(|(k, _)| {
+                !matches!(
+                    k.0,
+                    DocumentKind::AudioInput | DocumentKind::AudioInputBinding
+                )
+            })
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        for v in &audio_inputs {
+            hashes.insert((DocumentKind::AudioInput, v.id.0), doc_hash(v));
+        }
+        for b in &audio_input_bindings {
+            hashes.insert((DocumentKind::AudioInputBinding, b.input.0), doc_hash(b));
+        }
+        ShowData {
+            audio_inputs,
+            audio_input_bindings,
             hashes,
             ..self.clone()
         }

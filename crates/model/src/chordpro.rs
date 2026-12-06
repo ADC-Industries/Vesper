@@ -38,7 +38,7 @@
 //!   ChordPro programs show them in italics; a stanza of these lines alone is second-language
 //!   lines with no lyrics). Vesper's export writes this one.
 //!
-//! These are the splits of Reflow's "Paste two languages" (`apps/control/src/lib/edit/
+//! These are the splits of Reflow's "Paste two languages" (`apps/oriel/src/lib/edit/
 //! language.ts` is the reference) plus the comments style. `{meta: language en}` names the
 //! language of the lyrics (the presentation's own language), `{meta: second_language es}` names
 //! the second language; `{meta: second_language_split comments}` (also `alternating`, `line`,

@@ -11,7 +11,7 @@ Mosaic once migrated (the Launcher moves them, [below](#7-launcher-the-display-b
 **Owner's decisions (2026-11-28, later): no separate IDN Node, the Node embedded.** There is
 no separate IDN Node installer or package on any machine (the `vesper-idn-node` package and its
 `idn-node-v…` releases go). Instead the Node's core runs **inside** Vesper's own programs through
-IDN's supported hosting API (`idn_node::host`, since IDN v0.3.8-Beta25; v0.4.0-Beta39 now): the Vesper server and
+IDN's supported hosting API (`idn_node::host`, since IDN v0.3.8-Beta25; v0.4.7-Beta46 now): the Vesper server and
 Vesper Mosaic Display each host the machine's Node. That keeps what the Node gives (PTP site
 time, routers, shared-memory transfer between programs on one machine, one machine identity)
 without a second install ([§6a](#6a-vesper-and-the-embedded-idn-node)).
@@ -435,7 +435,7 @@ automatic rollback on a failed health check.
 
 No machine installs the IDN Node as a separate program. The Vesper server and Vesper Mosaic
 Display host it in their own process through IDN's supported API (`idn_node::host`, IDN
-v0.3.8-Beta25, v0.4.0-Beta39 now; IDN's guide "Embedding the Node in a product"), each as the Node's
+v0.3.8-Beta25, v0.4.7-Beta46 now; IDN's guide "Embedding the Node in a product"), each as the Node's
 carrier (since 0.4: `Config::product` the release product `vesper` or `vesper-mosaic-display`,
 `product_version`, `release_key` the automation key), so the Site Manager shows the Node as
 carried by Vesper or Vesper Mosaic Display. A release it offers is refused

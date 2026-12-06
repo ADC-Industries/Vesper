@@ -78,13 +78,13 @@ if [[ $build == 1 && -z $only ]]; then
   (cd "$root" && cargo build --release --locked -p vesper-server --bin vesper -p vesper-launcher --bin vesper-launcher)
   # (The tray is its own workspace: built into the same target folder, where it is looked for.)
   (cd "$root/apps/launcher-tray/src-tauri" && cargo build --release --locked --target-dir "$target_dir")
-  (cd "$root/apps/control" && { [[ -d node_modules ]] || npm ci --prefer-offline; } && npm run build)
+  (cd "$root/apps/oriel" && { [[ -d node_modules ]] || npm ci --prefer-offline; } && npm run build)
   [[ -n "${VESPER_SCRIPTURE_DIR:-}" ]] || "$root/scripts/fetch-scripture.sh"
 fi
 bin="$target_dir/release/vesper"
 launcher="$target_dir/release/vesper-launcher"
 tray="$target_dir/release/vesper-launcher-tray"
-ui="$root/apps/control/dist"
+ui="$root/apps/oriel/dist"
 scripture="${VESPER_SCRIPTURE_DIR:-$target_dir/scripture}"
 mosaic="$target_dir/release/vesper-mosaic-display"
 [[ -x "$mosaic" ]] || { echo "missing $mosaic (build first)" >&2; exit 1; }
@@ -92,7 +92,7 @@ if [[ -z $only ]]; then
   for f in "$bin" "$launcher" "$tray"; do
     [[ -x "$f" ]] || { echo "missing $f (build first)" >&2; exit 1; }
   done
-  [[ -f "$ui/index.html" && -f "$ui/launcher.html" ]] || { echo "missing $ui (npm run build in apps/control)" >&2; exit 1; }
+  [[ -f "$ui/index.html" && -f "$ui/launcher.html" ]] || { echo "missing $ui (npm run build in apps/oriel)" >&2; exit 1; }
   compgen -G "$scripture/*.vbible" > /dev/null \
     || { echo "no Bible translations in $scripture (scripts/fetch-scripture.sh)" >&2; exit 1; }
 fi
@@ -253,7 +253,7 @@ install -m 0644 "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$pkg/usr/share/doc/v
 launcher_ui="$pkg/usr/share/vesper-launcher/ui"
 while read -r f; do
   install -D -m 0644 "$ui/$f" "$launcher_ui/$f"
-done < <(node "$root/apps/control/scripts/page-files.mjs" "$ui" launcher.html)
+done < <(node "$root/apps/oriel/scripts/page-files.mjs" "$ui" launcher.html)
 [[ -f "$launcher_ui/launcher.html" ]] && compgen -G "$launcher_ui/assets/*.js" > /dev/null \
   || { echo "the Launcher's window is missing from its package" >&2; exit 1; }
 # The tray icon and window (desktops; its own vesper-launcher-tray package until 0.2.0).

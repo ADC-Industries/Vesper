@@ -40,8 +40,8 @@ impl Channel {
         &self.client
     }
 
-    /// Reports; the actions queued for this machine.
-    pub fn report(&self, r: &LauncherReport) -> anyhow::Result<Vec<LauncherAction>> {
+    /// Reports; the actions queued for this machine, and the server's GitHub checking.
+    pub fn report(&self, r: &LauncherReport) -> anyhow::Result<protocol::LauncherActions> {
         Ok(self.client.report(r)?)
     }
 
@@ -357,7 +357,10 @@ async fn keep_package(l: &Arc<Launcher>, product: &str, version: &str) {
 /// ([`Launcher::launcher_key_refused`]). The actions queued for this machine, or why the report
 /// failed.
 pub fn report_once(c: &Channel, l: &Launcher) -> anyhow::Result<Vec<LauncherAction>> {
-    let r = c.report(&l.report());
+    let r = c.report(&l.report()).map(|a| {
+        l.note_site_github(a.github);
+        a.actions
+    });
     // The key refused: the PC was removed from the site (or the site reset).
     if let Err(e) = &r
         && e.downcast_ref::<vesper_client::ClientError>()

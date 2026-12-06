@@ -69,15 +69,15 @@ if [[ $build == 1 ]]; then
   # YouVersion Platform's app key from this machine's private file, if any (never printed).
   source "$root/packaging/youversion-key.sh"
   (cd "$root" && cargo build --release --locked --target "$target" -p vesper-server --bin vesper)
-  (cd "$root/apps/control" && { [[ -d node_modules ]] || npm ci --prefer-offline; } && npm run build)
+  (cd "$root/apps/oriel" && { [[ -d node_modules ]] || npm ci --prefer-offline; } && npm run build)
   [[ -n "${VESPER_SCRIPTURE_DIR:-}" ]] || "$root/scripts/fetch-scripture.sh"
 fi
 exe="$target_dir/$target/release/vesper.exe"
-ui="$root/apps/control/dist"
+ui="$root/apps/oriel/dist"
 # The bundled Bible translations (scripts/fetch-scripture.sh).
 scripture="${VESPER_SCRIPTURE_DIR:-$target_dir/scripture}"
 [[ -f "$exe" ]] || { echo "missing $exe (build first)" >&2; exit 1; }
-[[ -f "$ui/index.html" ]] || { echo "missing $ui (npm run build in apps/control)" >&2; exit 1; }
+[[ -f "$ui/index.html" ]] || { echo "missing $ui (npm run build in apps/oriel)" >&2; exit 1; }
 compgen -G "$scripture/*.vbible" > /dev/null \
   || { echo "no Bible translations in $scripture (scripts/fetch-scripture.sh)" >&2; exit 1; }
 
@@ -95,7 +95,7 @@ cp -r "$ui" "$stage/ui"
 mkdir -p "$stage/scripture"
 cp "$scripture"/*.vbible "$stage/scripture/"
 [[ -f "$scripture/SOURCES.txt" ]] && cp "$scripture/SOURCES.txt" "$stage/licenses/SCRIPTURE-SOURCES.txt"
-cp "$root/apps/control/src-tauri/icons/icon.ico" "$stage/vesper.ico"
+cp "$root/apps/oriel/src-tauri/icons/icon.ico" "$stage/vesper.ico"
 cp "$here/vesper-task.ps1" "$stage/"
 mkdir -p "$stage/launcher.d"
 cp "$here/launcher.d/vesper.json" "$stage/launcher.d/"

@@ -9,6 +9,50 @@ section describes the API as built.
 since then per-document version history and Vesper packages (collection export files and
 playlist packages; see [What's left](#whats-left)).
 
+## Decisions (owner, 2026-12-05): several Codexes in one site
+
+These replace "One Codex per site" below.
+
+- **Every Vesper server keeps its own Codex**; a site may have several (a volunteer's laptop
+  running Vesper joins the church site and also works standalone at home).
+- **No main Codex: each user picks.** Oriel's library shows which Codex it is on and switches
+  to any Codex of the site (remembered per Oriel computer). Each box is set to any Codex of the
+  site one by one in Site ▸ Devices (`site`: the site server's, as a show box; `own`: its own;
+  `other`: another box's own, as a show box of that box; owner, 2026-12-05); a newly joined box
+  shows the site server's until set otherwise. A box showing its own serves it to the boxes
+  that show it on its own channel in the site (documents, writes, searches, media, pushes);
+  the site's server keeps the choices, backups, restores, presence and the site's list. A
+  Codex that is away: the boxes showing it keep their last copy and say so.
+- **Copies both ways**: Send to (a playlist into another Codex) and Open from (picked items of
+  another Codex into this one), with the package import's collision rules only.
+- **Access**: site members read and write any Codex of the site, by Vesper's role checks for
+  library edits.
+- **Optional two-way sync of a chosen collection** between two Codexes (explicit per
+  collection, unlinkable; deletions as trash; the newer edit wins a conflict, the other kept in
+  history or as a "(conflict)" copy and flagged; offline sides catch up). First version:
+  between a box's own Codex and the site server's (owner, 2026-12-05), linked and run from the
+  box. Built (2026-12-05): the engine (`codex::sync`: the per-document base both sides last
+  agreed on, the plan and its apply through a `SyncSide` per Codex, media assets bringing their
+  file in 2 MiB pieces and pointing at the item there, `codex/sync-links.json`, unit tests);
+  `codex::sync_run`: the box's side (`Local`: the writer with a forced history version before
+  an overwrite, deletes through the REST delete route so they reach the trash, media through
+  the library) and the site server's over the link (`Remote`: `vesper.codex.sync_apply` with
+  JSON ops, `vesper.codex.sync_media` for the files, answered on the site server only, to site
+  members); the routes `GET`/`POST /codex/sync-links`, `DELETE …/{id}`, `POST …/{id}/run`,
+  `POST …/{id}/dismiss`; runs at each poll of the site server when either collection moved on
+  (its push wakes the poll at once; a box back after being away catches up at its first poll,
+  a failed run is retried at every poll); Oriel's sync panel under the Codex switcher (link the
+  active collection with one of the site server's, Sync now, the conflicts with Dismiss,
+  Unlink). Other pairs (two boxes' own Codexes) would only need the box-served kinds to include
+  the sync ones and a remote picked by fingerprint; not offered.
+
+Built (2026-12-05): `codex::site_codexes` (the boxes' choice on the site's server,
+`hello`'s `shows`/`own`/`follow`/`followCodex`, the site's Codexes; a box serving its own Codex
+on its channel, `Link::serve_on_box`; the mirror's link to the Codex shown beside the one to the
+site's server), Open from (`CreatePackage.items`,
+`GET /codex/collections/{id}/items`), Oriel's Codex switcher, Open from dialog and Site ▸
+Devices' per-box picker. See the protocol README's "Several Codexes".
+
 ## Decisions (owner, 2026-11-19/20)
 
 - **One Codex per site**, a module of the Vesper server on the **site's server** (the Site Manager

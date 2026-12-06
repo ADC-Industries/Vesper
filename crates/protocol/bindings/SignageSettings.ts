@@ -7,11 +7,16 @@ import type { SignageServiceTime } from "./SignageServiceTime";
  */
 export type SignageSettings = { 
 /**
+ * The weather is read and shown (on by default; off: no reads, the weather zone and
+ * slides' weather tokens are empty, the weather slide is skipped).
+ */
+weather: boolean, 
+/**
  * The weather's place (`None`: no weather).
  */
 place?: SignagePlace, 
 /**
- * Temperatures in °F rather than °C.
+ * Temperatures in °F rather than °C (°F when not given).
  */
 fahrenheit: boolean, 
 /**

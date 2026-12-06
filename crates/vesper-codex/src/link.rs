@@ -19,10 +19,13 @@
 //! | [`DOCS`] | [`DocsRequest`] `{v, collection, kind, ids}` | [`Docs`]: the documents' files with their SHA-256; `missing` ones aren't there; ids in neither list didn't fit in this answer (ask again) |
 //! | [`CHANGED`] | [`Changed`] `{v, collection, seq}` | the Codex tells each show box following `collection` that it changed (sent by the Codex; a box polls too) |
 //! | `backup_offer`, `pending_restore`, `restore_begin`, `restore_result` | the show box's settings backups and restores ([`super::backups::remote`]) | |
+//! | [`SITE_CODEXES`] | `{v}` | `protocol::SiteCodexes`: the site server's Codex and those of the boxes showing their own ([`super::site_codexes`]) |
+//! | [`FOLLOW_CHANGED`] | `{v}` | the Codex tells a box an admin set which Codex it shows (the box asks [`HELLO`] at once) |
 //! | [`RESTORE_QUEUED`] | `{v}` | the Codex tells a show box a restore waits for it (the box asks for it at once; its poll is the fallback) |
 //! | `adopt`, `adopt_docs`, `adopt_finish`, `upload_begin`, `upload_chunk`, `upload_finish` | a show box uploads its own, dormant collection ([`super::adopt`]) | |
 //! | `presence`, `lock`, `presence_changed` | site-wide presence and edit locks (the server's `codex::site_presence`) | |
 //! | `write`, `search` | a show box's forwarded REST write, or a search beyond its collection ([`super::write_through`]) | the Codex's REST answer; `SearchResults` |
+//! | `sync_apply`, `sync_media` | a box's two-way sync with a collection of the site server's ([`super::sync_run`]) | `SyncAnswer`; a media piece |
 //!
 //! Requests that run async Codex code (backups, restores) are answered from the server's
 //! runtime ([`Link::run`]); errors come back as the `ApiError`'s JSON.
@@ -71,6 +74,12 @@ pub const PRESENCE_CHANGED: &str = "vesper.codex.presence_changed";
 /// `vesper.codex.restore_queued` (Codex → show box): a settings restore waits for the box,
 /// which asks for it at once (its poll is the fallback).
 pub const RESTORE_QUEUED: &str = "vesper.codex.restore_queued";
+/// `vesper.codex.site_codexes`: a box asks the site's server for the site's Codexes
+/// ([`super::site_codexes`]); the answer is `protocol::SiteCodexes`.
+pub const SITE_CODEXES: &str = "vesper.codex.site_codexes";
+/// `vesper.codex.follow_changed` (Codex → box): an admin set which Codex the box shows; it
+/// asks [`HELLO`] at once (its poll is the fallback).
+pub const FOLLOW_CHANGED: &str = "vesper.codex.follow_changed";
 /// The link's version (`v` in every request and answer).
 pub const VERSION: u32 = 1;
 /// A [`DOCS`] answer stops adding documents past this many bytes (the channel's payload limit
@@ -97,6 +106,28 @@ pub struct HelloRequest {
     /// The collection the box follows (for the Codex's pushes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection: Option<CollectionId>,
+    /// The Codex the box shows now: its server ID (the site server's, the box's own, or
+    /// another box's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shows: Option<String>,
+    /// The box's own Codex (the site lists it as one of its Codexes while the box shows it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<OwnCodex>,
+}
+
+/// A box's own Codex as it tells the site of it ([`HelloRequest::own`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnCodex {
+    /// The box's server ID.
+    pub server_id: String,
+    /// Its server name.
+    pub name: String,
+    /// The Codex's ID.
+    pub codex_id: CodexId,
+    /// Base URLs of its REST API it knows of itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
 }
 
 /// [`HELLO`]'s answer.
@@ -125,6 +156,12 @@ pub struct Hello {
     pub writes: u32,
     /// Its collections, in its order.
     pub collections: Vec<HelloCollection>,
+    /// Which Codex the asking box is to show (set in Site ▸ Devices; `site` by default).
+    #[serde(default)]
+    pub follow: model::CodexFollow,
+    /// With `follow` `other`: the box whose own Codex it shows (server ID, fingerprint).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_codex: Option<model::CodexLink>,
 }
 
 /// One collection in [`Hello`].
@@ -291,6 +328,22 @@ pub struct MirrorBox {
 /// How long a show box that stopped asking stays listed in the status (as not online).
 pub const LISTED_FOR: Duration = Duration::from_secs(24 * 3600);
 
+/// A box of the site as the Codex knows it from its [`HELLO`]s (any box, whichever Codex it
+/// shows): Site ▸ Devices' Codex picker and the site's Codexes.
+#[derive(Clone, Debug)]
+pub struct SeenBox {
+    /// Its name in the site (the channel peer's).
+    pub name: String,
+    /// The Codex it said it shows (a server ID).
+    pub shows: Option<String>,
+    /// Its own Codex.
+    pub own: Option<OwnCodex>,
+    /// When it last said hello.
+    pub at: Instant,
+    /// The same, as a time.
+    pub seen: SystemTime,
+}
+
 /// The Codex's side of the link (one per server, in [`crate::Server::codex_link`]; see the module
 /// docs). Runs while the Codex is a member of its site.
 pub struct Link {
@@ -303,6 +356,8 @@ pub struct Link {
     /// Show boxes by fingerprint: the collection each follows, how far it has the change log,
     /// and when it last asked.
     mirrors: Mutex<HashMap<String, MirrorBox>>,
+    /// Every box that said hello in the last [`LISTED_FOR`], by fingerprint.
+    seen: Mutex<HashMap<String, SeenBox>>,
     /// Collections changed since the last pushes, with their newest position.
     pending: Mutex<BTreeMap<CollectionId, u64>>,
     wake: Condvar,
@@ -319,6 +374,9 @@ pub struct Link {
     /// The server's REST routes (show boxes' forwarded writes run through them) and the
     /// address they listen on.
     router: Mutex<Option<(axum::Router, std::net::SocketAddr)>>,
+    /// On a box showing its own Codex: the box's own channel in its site (the mirror's), on
+    /// which it serves that Codex to the boxes that show it ([`Link::serve_on_box`]).
+    box_channel: Mutex<Option<Arc<Channel>>>,
 }
 
 impl Link {
@@ -330,6 +388,7 @@ impl Link {
             serve_failed: AtomicBool::new(false),
             boxes_changed: AtomicBool::new(false),
             mirrors: Mutex::new(HashMap::new()),
+            seen: Mutex::new(HashMap::new()),
             pending: Mutex::new(BTreeMap::new()),
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -339,7 +398,27 @@ impl Link {
             port: options.channel_port,
             rt: Mutex::new(None),
             router: Mutex::new(None),
+            box_channel: Mutex::new(None),
         })
+    }
+
+    /// On a box of a site showing its own Codex: the box's own channel (`Some`), on which the
+    /// mirror hands this Codex's requests to [`CodexHandler`] and the pushes to the boxes
+    /// showing it go out; `None` when it shows another Codex again.
+    pub fn serve_on_box(&self, channel: Option<Arc<Channel>>) {
+        let on = channel.is_some();
+        *crate::lock(&self.box_channel) = channel;
+        if on {
+            self.start_pusher();
+        }
+    }
+
+    /// The channel pushes go out on: the Codex's own (on the site's server), else the box's.
+    fn push_channel(&self) -> Option<Arc<Channel>> {
+        crate::lock(&self.serving)
+            .as_ref()
+            .map(|(_, c)| c.clone())
+            .or_else(|| crate::lock(&self.box_channel).clone())
     }
 
     /// Serves the site with the Codex's membership `member` (one channel: Vesper's requests
@@ -453,6 +532,11 @@ impl Link {
         crate::lock(&self.router).as_ref().map(|(r, _)| r.clone())
     }
 
+    /// The address the REST routes listen on (once the server listens).
+    pub fn listening(&self) -> Option<std::net::SocketAddr> {
+        crate::lock(&self.router).as_ref().map(|(_, a)| *a)
+    }
+
     /// The REST routes and their address (set once the server listens).
     pub fn set_router(&self, router: axum::Router, addr: std::net::SocketAddr) {
         *crate::lock(&self.router) = Some((router, addr));
@@ -461,7 +545,17 @@ impl Link {
     /// Tells the show box `fingerprint` that a settings restore waits for it (on a thread of
     /// its own; a box that doesn't answer takes it at its next poll).
     pub fn restore_queued(&self, fingerprint: &str) {
-        let Some(channel) = crate::lock(&self.serving).as_ref().map(|(_, c)| c.clone()) else {
+        self.tell(fingerprint, RESTORE_QUEUED);
+    }
+
+    /// Tells the box `fingerprint` that an admin set which Codex it shows (it asks at once; a
+    /// box that doesn't answer takes it at its next poll).
+    pub fn follow_changed(&self, fingerprint: &str) {
+        self.tell(fingerprint, FOLLOW_CHANGED);
+    }
+
+    fn tell(&self, fingerprint: &str, kind: &'static str) {
+        let Some(channel) = self.push_channel() else {
             return;
         };
         let fp = fingerprint.to_string();
@@ -469,10 +563,49 @@ impl Link {
         let _ = std::thread::Builder::new()
             .name("codex-push-one".into())
             .spawn(move || {
-                if let Err(e) = channel.request(&fp, RESTORE_QUEUED, &body, PUSH_TIMEOUT) {
-                    tracing::debug!(box_fp = %fp, "Codex: telling a show box of its restore: {e}");
+                if let Err(e) = channel.request(&fp, kind, &body, PUSH_TIMEOUT) {
+                    tracing::debug!(box_fp = %fp, "Codex: telling a box ({kind}): {e}");
                 }
             });
+    }
+
+    /// The boxes that said hello in the last [`LISTED_FOR`], by fingerprint.
+    pub fn seen_boxes(&self) -> Vec<(String, SeenBox)> {
+        let mut v: Vec<(String, SeenBox)> = crate::lock(&self.seen)
+            .iter()
+            .filter(|(_, b)| b.at.elapsed() < LISTED_FOR)
+            .map(|(f, b)| (f.clone(), b.clone()))
+            .collect();
+        v.sort_by(|a, b| {
+            a.1.name
+                .to_lowercase()
+                .cmp(&b.1.name.to_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        v
+    }
+
+    /// A box said hello: noted (Oriels are told when it is new or what it shows changed).
+    fn note_seen(&self, from: &Peer, req: &HelloRequest) {
+        let mut m = crate::lock(&self.seen);
+        m.retain(|_, b| b.at.elapsed() < LISTED_FOR);
+        let news = m.get(&from.fingerprint).is_none_or(|o| {
+            o.shows != req.shows || o.own != req.own || o.at.elapsed() >= MIRROR_TTL
+        });
+        m.insert(
+            from.fingerprint.clone(),
+            SeenBox {
+                name: from.name.clone(),
+                shows: req.shows.clone(),
+                own: req.own.clone(),
+                at: Instant::now(),
+                seen: SystemTime::now(),
+            },
+        );
+        drop(m);
+        if news {
+            self.boxes_changed.store(true, Ordering::Relaxed);
+        }
     }
 
     /// The server stops: no more serving or pushing.
@@ -481,6 +614,7 @@ impl Link {
         drop(crate::lock(&self.rt).take());
         drop(crate::lock(&self.router).take());
         drop(crate::lock(&self.serving).take());
+        drop(crate::lock(&self.box_channel).take());
         self.wake.notify_all();
         let h = crate::lock(&self.pusher).take();
         if let Some(h) = h
@@ -597,7 +731,7 @@ fn push_loop(link: Weak<Link>) {
         if l.stop.load(Ordering::Relaxed) {
             return;
         }
-        let Some(channel) = crate::lock(&l.serving).as_ref().map(|(_, c)| c.clone()) else {
+        let Some(channel) = l.push_channel() else {
             continue;
         };
         for (collection, seq) in pending {
@@ -623,6 +757,16 @@ fn push_loop(link: Weak<Link>) {
     }
 }
 
+/// The requests a box showing its own Codex answers for the boxes that show it.
+const BOX_SERVED: &[&str] = &[
+    HELLO,
+    CHANGES,
+    INDEX,
+    DOCS,
+    write_through::WRITE,
+    write_through::SEARCH,
+];
+
 /// The Codex's channel handler: Vesper's requests, and the media library's (see the module
 /// docs).
 pub struct CodexHandler {
@@ -631,6 +775,14 @@ pub struct CodexHandler {
 }
 
 impl CodexHandler {
+    /// The handler of this server's Codex (also on a box serving its own: [`Link::serve_on_box`]).
+    pub fn new(sh: &Arc<Shared>, link: &Arc<Link>) -> CodexHandler {
+        CodexHandler {
+            sh: Arc::downgrade(sh),
+            link: Arc::downgrade(link),
+        }
+    }
+
     /// `from` is a machine of this site, as the Site Manager lists it now.
     fn member(&self, sh: &Shared, from: &Peer) -> bool {
         sh.site().handle().is_some_and(|h| {
@@ -642,9 +794,21 @@ impl CodexHandler {
     }
 
     fn vesper(&self, sh: &Shared, link: &Link, from: &Peer, kind: &str, payload: &[u8]) -> Reply {
-        if !self.member(sh, from) {
-            tracing::warn!(fingerprint = %from.fingerprint, name = %from.name, "Codex: {kind} from a device the site doesn't list: refused");
-            return Reply::Refused;
+        if super::site_codexes::is_site_server(sh) {
+            if !self.member(sh, from) {
+                tracing::warn!(fingerprint = %from.fingerprint, name = %from.name, "Codex: {kind} from a device the site doesn't list: refused");
+                return Reply::Refused;
+            }
+        } else {
+            // A box serving its own Codex to the boxes of its site that show it, on its own
+            // channel (IDN lets in only machines of the site, by their device certificates):
+            // the documents, writes and searches only; the rest is the site server's.
+            if !BOX_SERVED.contains(&kind) {
+                return Reply::Unknown;
+            }
+            if !super::site_codexes::serves_own(sh) {
+                return Reply::Error("this box doesn't show its own Codex now".into());
+            }
         }
         if !sh.codex_is_host() {
             return Reply::Error("this box doesn't host the site's Codex now".into());
@@ -665,6 +829,15 @@ impl CodexHandler {
                 None => Err(Reply::Unknown),
             },
             write_through::SEARCH => self.search(link, payload),
+            SITE_CODEXES => Ok(ok(&super::site_codexes::of_site(sh))),
+            super::sync_run::SYNC_APPLY => match self.sh.upgrade() {
+                Some(sh) => Ok(super::sync_run::serve_apply(sh, payload)),
+                None => Err(Reply::Unknown),
+            },
+            super::sync_run::SYNC_MEDIA => match self.sh.upgrade() {
+                Some(sh) => Ok(super::sync_run::serve_media(sh, payload)),
+                None => Err(Reply::Unknown),
+            },
             _ => return Reply::Unknown,
         };
         if link.take_boxes_changed() {
@@ -761,6 +934,14 @@ impl CodexHandler {
         if let Some(c) = req.collection.filter(|c| codex.collection(*c).is_some()) {
             link.note_mirror(from, c, None);
         }
+        // (Only the site's server keeps the boxes' choices; another box serving its own Codex
+        // to a box that shows it answers `site`, which that box doesn't read.)
+        let follow = if super::site_codexes::is_site_server(sh) {
+            link.note_seen(from, &req);
+            super::site_codexes::follow_of(sh, &from.fingerprint)
+        } else {
+            (model::CodexFollow::Site, None)
+        };
         let identity = sh.auth().identity();
         let listening = crate::lock(&link.router).as_ref().map(|(_, a)| *a);
         let collections = codex
@@ -778,15 +959,16 @@ impl CodexHandler {
             server_id: identity.id.to_string(),
             server_name: identity.name,
             api_port: listening.map(|a| a.port()),
-            addresses: listening
-                .filter(|a| !a.ip().is_unspecified())
-                .map(|a| vec![format!("http://{a}")])
-                .unwrap_or_default(),
+            // (Its interfaces' addresses when it listens on a wildcard: a box showing another
+            // box's Codex sends uploads and Codex management there.)
+            addresses: super::site_codexes::own_addresses(sh),
             // The newest it writes: documents holding what needs a newer schema are written
             // with it (`model::version_for`).
             reads: model::NEWEST_SCHEMA_VERSION,
             writes: model::NEWEST_SCHEMA_VERSION,
             collections,
+            follow: follow.0,
+            follow_codex: follow.1,
         }))
     }
 

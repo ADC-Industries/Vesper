@@ -253,12 +253,34 @@ pub enum LauncherAction {
     Unknown,
 }
 
-/// The answer to a Launcher's report: the actions queued for it (each is given out once).
+/// The answer to a Launcher's report: the actions queued for it (each is given out once), and
+/// how the site's server checks GitHub for Vesper's releases (the channel the Launcher takes
+/// its updates from is filled from there).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherActions {
     /// What to do, in order.
     pub actions: Vec<LauncherAction>,
+    /// The site's server checking GitHub (absent: the server doesn't say).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub github: Option<ChannelGithub>,
+}
+
+/// How the site's server checks GitHub for Vesper's releases, as a Launcher's report answer
+/// gives it (`LauncherActions.github`): the Launcher's window says where updates come from and
+/// when that source last looked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelGithub {
+    /// The server checks GitHub (off: an admin turned it off in Site ▸ Updates).
+    pub enabled: bool,
+    /// When it last checked (RFC 3339 UTC; absent: not yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_check: Option<String>,
+    /// Hours between its checks.
+    pub interval_hours: u32,
 }
 
 /// A join code minted for a Launcher's machine (`POST

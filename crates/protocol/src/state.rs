@@ -305,6 +305,57 @@ pub struct AudioState {
     pub repeat: bool,
     /// The audio playlist item playing on the audio layer (`null` = none, or a bin item).
     pub playlist: Option<PlaylistContext>,
+    /// The box's audio inputs (live sound of its capture devices, mixed into the bus), in
+    /// order. Their meters arrive in `audioLevels`.
+    #[serde(default)]
+    pub inputs: Vec<AudioInputState>,
+}
+
+/// An audio input's state ([`AudioState::inputs`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioInputState {
+    /// The input.
+    pub id: model::AudioInputId,
+    /// On: its sound is in the mix (an `audioInput` command or action turned it on).
+    pub on: bool,
+    /// Its level now, dB (the document's, or the last one an action set).
+    pub level_db: f64,
+    /// Its device's state.
+    pub device: AudioInputDeviceState,
+    /// For people: why it is missing or failing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
+}
+
+/// An audio input's meter ([`crate::ServerMessage::AudioLevels`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioInputLevels {
+    /// The input.
+    pub id: model::AudioInputId,
+    /// Peak level of each channel it captures over the last 100 ms, dBFS rounded (`-60` =
+    /// silence or below).
+    pub levels: Vec<f64>,
+}
+
+/// The state of an audio input's capture device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioInputDeviceState {
+    /// Not bound to a device on this box.
+    #[default]
+    Unbound,
+    /// Opening.
+    Starting,
+    /// Capturing.
+    Running,
+    /// Capturing, with recent errors (the sound may break up).
+    Failing,
+    /// Not there, unplugged, or held by another program: tried again every few seconds; it
+    /// comes back on its own.
+    Missing,
 }
 
 /// State of the audio output.
@@ -333,6 +384,9 @@ pub struct AudioLayerVolumes {
     /// The sound of the live source on the video-input layer.
     #[serde(default)]
     pub video_input: VolumeState,
+    /// The audio inputs' fader (`setVolume` / `setMute` with `target: "audioInputs"`).
+    #[serde(default)]
+    pub audio_inputs: VolumeState,
 }
 
 /// A gain and a mute.

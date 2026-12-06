@@ -540,8 +540,25 @@ async fn a_box_whose_site_has_other_machines_refuses_to_join() {
         get_json(addr, "/api/v1/site/membership").await["state"],
         "none"
     );
+    // Not in another site: it runs this one itself, said with the site and the server named.
     let r = call(addr, "POST", "/api/v1/site/leave", None, None).await;
     assert_eq!(r.status, 409, "not in another site");
+    let body = r.json();
+    let e = &body["error"];
+    assert_eq!(e["code"], "siteRunHere", "{body}");
+    let server_name = get_json(addr, "/api/v1/server").await["name"].clone();
+    let site_name = get_json(addr, "/api/v1/site").await["name"].clone();
+    assert!(
+        server_name.is_string() && site_name.is_string(),
+        "{site_name} {server_name}"
+    );
+    assert_eq!(body["site"]["serverName"], server_name, "{body}");
+    assert_eq!(body["site"]["siteName"], site_name, "{body}");
+    let msg = e["message"].as_str().unwrap();
+    assert!(
+        msg.contains("no other server's site to leave") && msg.contains("Site ▸ Security"),
+        "{msg}"
+    );
     drop(one);
     server.shutdown().await.unwrap();
     std::fs::remove_dir_all(&fx.dir).ok();

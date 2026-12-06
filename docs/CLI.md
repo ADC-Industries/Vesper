@@ -18,7 +18,7 @@ the same machine.
 | Command | What it does |
 |---|---|
 | `vesper-launcher join [CODE]` | Joins this machine to a site, for a headless box or server. `CODE` is the pairing code shown in Oriel ▸ Site or by `site create`; without one, an admin approves the machine in Oriel ▸ Site ▸ PCs. |
-| `vesper-launcher leave` | Leaves the machine's site: the site's server removes this PC (its keys revoked there), this machine forgets its keys (the Launcher's and the Oriel key it holds), and what needs a site stops (a display box's Vesper Mosaic Display, set up again once the machine joins a site). Asks first on a terminal. A site's server that can't be reached is said so: the machine leaves all the same, and an admin removes the PC in Oriel ▸ Site ▸ PCs. Not in a site: a join waiting for approval is taken back. |
+| `vesper-launcher leave` | Leaves the machine's site: the site's server removes this PC (its keys revoked there), this machine forgets its keys (the Launcher's and the Oriel key it holds), and what needs a site stops (a display box's Vesper Mosaic Display, set up again once the machine joins a site). Asks first on a terminal. A site's server that can't be reached is said so: the machine leaves all the same, and an admin removes the PC in Oriel ▸ Site ▸ PCs. Not in a site: a join waiting for approval is taken back. On the PC whose own Vesper server runs the site it refuses and says why (the site keeps running there and the PC would join it again by itself). |
 | `vesper-launcher status` | The site this machine is in (or none, or a join waiting for approval), its role, the Launcher's version, and each product's version and state (running, stopped, installed, not installed, …). |
 | `vesper-launcher site info` | The site this machine is in: its name, the site's server and address (`host:port`), this PC's id and role, which keys it holds (Launcher, Oriel; by key id), when it joined and when the Launcher last reached the server. |
 | `vesper-launcher site create` | On a headless server: names this server's new site, then prints the first PC's pairing code, its role (Admin until the site is set up, then Operator) and how to use it. Run it again to see the current code. |
@@ -74,7 +74,7 @@ normally starts it with the right options.
 | | `--no-site-manager` | Never run a Site Manager here (testing) |
 | | `--site-api-port <PORT>` | The Site Manager's HTTPS port [29202] |
 | | `--idn-node host\|client-only` | Whether this server may host the machine's IDN Node [host] |
-| | `--codex-channel-port <PORT>` | Fixed UDP port for the box-to-Codex link (firewalls between buildings) |
+| | `--codex-channel-port <PORT>` | Fixed port for the box-to-Codex link, UDP and TCP (TCP: the fallback where UDP is blocked; firewalls between buildings) |
 | | `--update-key <FILE>` | Extra update-signing public key (repeatable) |
 | Outputs | `--displays auto\|kms\|window\|none` | How monitors and projectors are driven [auto] |
 | | `--no-displays` | Same as `--displays none` |

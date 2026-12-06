@@ -435,6 +435,7 @@ fn sample_state() -> ShowState {
             shuffle: true,
             repeat: false,
             playlist: None,
+            inputs: Vec::new(),
         },
         restorable_layers: vec![Layer::Slide, Layer::Props],
         clock_format: ClockFormatState {
@@ -1274,6 +1275,7 @@ fn json_field_names_match_typescript() {
             error: ApiError::invalid("name", "a name is needed"),
             current: Some(json!(null)),
             codex: None,
+            site: None,
         },
     );
     agree(
@@ -1760,6 +1762,8 @@ fn site_wire_shapes() {
             }),
             built_in: true,
             relay: true,
+            connections: vec![DeviceConnection::Lan],
+            idn_compat: Some(IdnCompat::TooOld),
         },
     );
     agree("SetDeviceRelay", &SetDeviceRelay { on: true });

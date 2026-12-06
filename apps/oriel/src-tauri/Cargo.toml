@@ -1,0 +1,54 @@
+# Tauri v2 shell of the control app. Excluded from the root Cargo workspace because it needs
+# the WebKitGTK system libraries to build (see ../README.md, "Desktop app (Tauri)").
+[package]
+name = "oriel"
+version = "0.5.3"
+description = "Operator control app (desktop shell)"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+# The Oriel .deb takes its Maintainer field from here.
+authors = ["Dylan Charpentier <info@adcnetwork.org>"]
+publish = false
+
+[lib]
+name = "oriel_lib"
+# Desktop only: the shell's binary links this as an rlib. (The template's "cdylib"/"staticlib"
+# are for Android/iOS; a cdylib can't even link for windows-gnu, it exports too many symbols.)
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+# `generate_context!` writes the plugins' configuration (tauri.conf.json, `plugins`) with it.
+serde_json = "1"
+# Wire types and mDNS discovery (the same crate the server uses).
+protocol = { path = "../../../crates/protocol", features = ["discover"] }
+# SongSelect files recognised by content (the SongSelect Downloads watcher).
+model = { path = "../../../crates/model" }
+tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = "2"
+# Import ▸ ProPresenter Library…: the folder picker and Save report… (Rust side only).
+tauri-plugin-dialog = "2"
+# Import ▸ ProPresenter Library…: the library read here (pro-import), sent to a Codex as a
+# Vesper package (vesper-package: the format; vesper-client: media/have and the upload).
+pro-import = { path = "../../../crates/pro-import" }
+vesper-package = { path = "../../../crates/vesper-package" }
+vesper-client = { path = "../../../crates/vesper-client" }
+uuid = { version = "1", features = ["v4", "v5"] }
+# Settings ▸ Controllers: Stream Decks over USB HID, pure Rust on Linux (hidraw, no libudev) and
+# Windows; MIDI inputs (ALSA on Linux, WinMM on Windows). Key images are drawn here: Inter (the
+# font Oriel ships, decoded from its WOFF2 by wuff), JPEG or BMP as each model wants.
+hidapi = { version = "2.6", default-features = false, features = ["linux-native-basic-udev", "windows-native"] }
+midir = "0.11"
+ab_glyph = "0.2"
+wuff = { version = "0.2", default-features = false, features = ["brotli"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

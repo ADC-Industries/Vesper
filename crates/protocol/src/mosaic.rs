@@ -246,6 +246,13 @@ pub struct MosaicScreen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub current_mode: Option<model::DisplayMode>,
+    /// Waiting for the box: its box is away and Vesper keeps a change for this screen it hasn't
+    /// taken (a feed, settings, its mode, the box's power), sent when the box answers again.
+    /// A change made while the box is away answers as done and shows this; one the box
+    /// refused is an error (`problem`), as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub waiting: bool,
     /// Its display's power (a Vesper Mosaic Display box that switches displays off; absent:
     /// the box can't).
     #[serde(default, skip_serializing_if = "Option::is_none")]

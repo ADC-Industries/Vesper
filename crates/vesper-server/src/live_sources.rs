@@ -650,7 +650,7 @@ impl LiveSources {
 
 /// The discovery server to browse with: the site's while this box is enrolled in another
 /// server's site, else none (mDNS).
-fn discovery_server(sh: &Shared) -> Option<String> {
+pub(crate) fn discovery_server(sh: &Shared) -> Option<String> {
     let m = sh.site.membership();
     (m.state == protocol::MembershipState::Enrolled)
         .then_some(m.server)

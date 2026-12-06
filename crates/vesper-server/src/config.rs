@@ -147,7 +147,8 @@ pub enum ConfigOp {
         /// Remove it from the looks that use it (else such a delete is refused).
         detach: bool,
     },
-    /// `POST /looks/import/apply`: another program's looks and masks ([`crate::look_import`]).
+    /// `POST /looks/import/apply`: another program's looks, masks and audio inputs
+    /// ([`crate::look_import`]).
     ImportLooks(Box<protocol::LookImport>),
 }
 
@@ -185,6 +186,9 @@ pub struct Plan {
     pub masks: Vec<Mask>,
     /// Output bindings after the change.
     pub outputs: Vec<OutputBinding>,
+    /// Audio inputs and their bindings after the change, when it changed them (a look import
+    /// that brought audio inputs).
+    pub audio_inputs: Option<(Vec<model::AudioInput>, Vec<model::AudioInputBinding>)>,
     /// Files to write / delete, in order.
     pub writes: Vec<DocWrite>,
     /// `documentChanged` events to send once applied.
@@ -1046,6 +1050,7 @@ pub fn plan(
     let mut looks = data.looks.clone();
     let mut masks = data.masks.clone();
     let mut outputs = data.outputs.clone();
+    let mut audio_inputs = None;
     let mut writes = Vec::new();
     let mut changes = Vec::new();
     let result = match op {
@@ -1501,6 +1506,7 @@ pub fn plan(
             let a = crate::look_import::apply(data, &req)?;
             looks = a.looks;
             masks = a.masks;
+            audio_inputs = a.audio_inputs;
             writes.extend(a.writes);
             changes.extend(a.changes);
             ConfigResult::LooksImported(a.result)
@@ -1511,6 +1517,7 @@ pub fn plan(
         looks,
         masks,
         outputs,
+        audio_inputs,
         writes,
         changes,
         result,

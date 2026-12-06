@@ -33,10 +33,10 @@ if [[ $build == 1 ]]; then
   (cd "$root" && cargo build --release --locked --target "$target" -p vesper-launcher --bin vesper-launcher)
   # (The tray is its own workspace: built into the same target folder, where it is looked for.)
   (cd "$root/apps/launcher-tray/src-tauri" && cargo build --release --locked --target "$target" --target-dir "$target_dir")
-  (cd "$root/apps/control" && { [[ -d node_modules ]] || npm ci --prefer-offline; } && npm run build)
+  (cd "$root/apps/oriel" && { [[ -d node_modules ]] || npm ci --prefer-offline; } && npm run build)
 fi
-ui="$root/apps/control/dist"
-[[ -f "$ui/launcher.html" ]] || { echo "missing $ui/launcher.html (npm run build in apps/control)" >&2; exit 1; }
+ui="$root/apps/oriel/dist"
+[[ -f "$ui/launcher.html" ]] || { echo "missing $ui/launcher.html (npm run build in apps/oriel)" >&2; exit 1; }
 rel="$target_dir/$target/release"
 for f in "$rel/vesper-launcher.exe" "$rel/vesper-launcher-tray.exe"; do
   [[ -f "$f" ]] || { echo "missing $f (build first)" >&2; exit 1; }
@@ -59,7 +59,7 @@ cp "$here/launcher-task.ps1" "$stage/"
 # build's launcher.html and the files that page needs (from the build's manifest).
 while read -r f; do
   install -D -m 0644 "$ui/$f" "$stage/ui/$f"
-done < <(node "$root/apps/control/scripts/page-files.mjs" "$ui" launcher.html)
+done < <(node "$root/apps/oriel/scripts/page-files.mjs" "$ui" launcher.html)
 "$root/packaging/launcher-channel.sh" "$here/launcher.json" "$stage/launcher.json"
 cp "$root/COPYRIGHT" "$stage/licenses/COPYRIGHT.txt"
 cp "$root/LICENSE-MIT" "$stage/licenses/LICENSE-MIT.txt"

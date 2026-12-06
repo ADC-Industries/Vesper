@@ -5,7 +5,10 @@
 //! that use them, a theme row without its theme left empty, the changed IDs answered; the
 //! looks' stage themes (`stageScreens`) kept for this server's stage screens and stage layouts
 //! (by ID, else by name), else left out with a note, and set afterwards on the stored looks
-//! (Oriel's second pass once the package brought the stage layouts).
+//! (Oriel's second pass once the package brought the stage layouts); the program's audio
+//! inputs, compared and written with their level, mode and channels, bound to the device sent
+//! for them only when they have none here, the rest named in `noDevice`, and played by the
+//! audio input command under the IDs they came with.
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -450,4 +453,128 @@ async fn imported_looks_carry_their_stage_themes() {
             .is_some_and(|v| v.iter().any(|x| x["layoutName"] == "Speaker Notes"))
     })
     .await;
+}
+
+fn input_state(s: &Value, id: &str) -> Value {
+    s["audio"]["inputs"]
+        .as_array()
+        .and_then(|l| l.iter().find(|i| i["id"] == id))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_programs_audio_inputs_come_with_a_device_only_when_found() {
+    let fx = fixture("look-import-audio");
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    // The server has "Pulpit mic" of its own, on its own device. The synthetic devices are
+    // this test's own (`audio_inputs` runs alongside, and each opens once at a time).
+    let r = http(
+        addr,
+        "POST",
+        "/api/v1/audio-inputs",
+        &[],
+        Some(json!({"name": "Pulpit mic", "source": {"type": "device", "name": "test-sine:661"}})),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", body(&r));
+    let own = r.json()["id"].as_str().unwrap().to_string();
+
+    let (pulpit, band, choir) = (
+        uuid::Uuid::new_v4().to_string(),
+        uuid::Uuid::new_v4().to_string(),
+        uuid::Uuid::new_v4().to_string(),
+    );
+    let input = |id: &str, name: &str, mode: &str| {
+        json!({"id": id, "name": name, "mode": mode, "audio": {
+            "volumeDb": -4.0, "channels": [{"source": 1, "dest": 0}, {"source": 1, "dest": 1}]
+        }})
+    };
+    // Oriel found the band feed's device here; the choir's it didn't (the old computer's).
+    let req = json!({"program": "proPresenter",
+    "audioInputs": [input(&pulpit, "Pulpit mic", "on"), input(&band, "Band feed", "off"), input(&choir, "Choir mics", "off")],
+    "audioInputBindings": [
+        {"input": band, "source": {"type": "device", "name": "test-sine:441"}},
+        {"input": pulpit, "source": {"type": "device", "name": "test-sine:551"}}
+    ]});
+    let r = http(addr, "POST", "/api/v1/looks/import", &[], Some(req.clone())).await;
+    assert_eq!(r.status, 200, "{}", body(&r));
+    let p = r.json();
+    let class = |id: &str| {
+        p["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .unwrap()["class"]
+            .clone()
+    };
+    assert_eq!(class(&pulpit), "sameName", "{p}");
+    assert_eq!(class(&band), "new", "{p}");
+    assert_eq!(p["items"][0]["kind"], "audioInput", "{p}");
+
+    // The same-name one goes into the server's (its device stays); the others are added.
+    let mut apply = req.clone();
+    apply["sameName"] = json!("replace");
+    let mut ws = Client::connect(addr, "").await;
+    let r = http(addr, "POST", "/api/v1/looks/import/apply", &[], Some(apply)).await;
+    assert_eq!(r.status, 200, "{}", body(&r));
+    let a = r.json();
+    assert_eq!(
+        (a["added"].as_u64(), a["replaced"].as_u64()),
+        (Some(2), Some(1)),
+        "{a}"
+    );
+    assert_eq!(a["noDevice"], json!(["Choir mics"]), "{a}");
+    assert_eq!(a["remapped"][0]["from"], pulpit.as_str(), "{a}");
+    assert_eq!(a["remapped"][0]["to"], own.as_str(), "{a}");
+    let list = get_json(addr, "/api/v1/audio-inputs").await;
+    let entry = |id: &str| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(list.as_array().unwrap().len(), 3, "{list}");
+    assert_eq!(entry(&own)["mode"], "on", "{list}");
+    assert_eq!(entry(&own)["source"]["name"], "test-sine:661", "{list}");
+    assert_eq!(entry(&band)["source"]["name"], "test-sine:441", "{list}");
+    assert_eq!(entry(&band)["audio"]["volumeDb"], -4.0, "{list}");
+    assert_eq!(entry(&band)["audio"]["channels"][0]["source"], 1, "{list}");
+    assert!(entry(&choir)["source"].is_null(), "{list}");
+
+    // The server's input, now in mode On, is on; the imported band feed plays on its device
+    // when an audio input action (here the command) names its ID; the choir has no device.
+    ws.wait_state("mode On", |_, s| input_state(s, &own)["on"] == true)
+        .await;
+    ws.ok(json!({"type": "audioInput", "input": band, "on": true}))
+        .await;
+    ws.wait_state("band feed on", |_, s| {
+        let i = input_state(s, &band);
+        i["on"] == true && i["device"] == "running"
+    })
+    .await;
+    assert_eq!(input_state(&ws.state, &choir)["device"], "unbound");
+
+    // Again: the inputs are there (identical), the choir's still without a device, which a
+    // second import with a device found for it now binds.
+    let mut again = req.clone();
+    again["audioInputs"] = json!([input(&choir, "Choir mics", "off")]);
+    again["audioInputBindings"] =
+        json!([{"input": choir, "source": {"type": "device", "name": "test-sine:331"}}]);
+    let r = http(addr, "POST", "/api/v1/looks/import/apply", &[], Some(again)).await;
+    let a = r.json();
+    assert_eq!(a["same"].as_u64(), Some(1), "{a}");
+    assert!(a.get("noDevice").is_none(), "{a}");
+    let list = get_json(addr, "/api/v1/audio-inputs").await;
+    let choir_entry = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == choir.as_str())
+        .unwrap();
+    assert_eq!(choir_entry["source"]["name"], "test-sine:331", "{list}");
 }

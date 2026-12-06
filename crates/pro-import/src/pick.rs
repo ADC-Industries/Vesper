@@ -5,7 +5,7 @@
 //! - [`catalog`]: the bundle's documents by section (libraries and their presentations,
 //!   playlists, themes, media bins, audio playlists, and each kind of configuration), the
 //!   sections a collection can't take marked so, and the ones that go to a Vesper server
-//!   instead (looks and masks: each server has its own);
+//!   instead (looks, masks and audio inputs: each server has its own);
 //! - [`closure`]: the picked documents and everything they refer to (a presentation's library,
 //!   themes, groups and media; a playlist's presentations and folders; a macro's props,
 //!   messages, timers and clear groups; the themes and media of the picked looks and masks), in
@@ -14,7 +14,9 @@
 //!   sets the stage theme of (the import matches them to a server's audience and stage
 //!   screens);
 //! - [`server_documents`]: the picked looks (on the matched screens) and masks (with the ones
-//!   those looks use), for that server;
+//!   those looks use), for that server; [`server_audio_inputs`]: the picked audio inputs, with
+//!   the capture device each one used in the program (the import binds it on that server only
+//!   when the server has a device of exactly that name);
 //! - [`local_file`]: where a media asset's file is on this computer.
 //!
 //! Nothing here reads or writes the library: it works on the [`ImportBundle`].
@@ -23,8 +25,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use model::{
-    AssetLocation, BinBrowser, Document, DocumentKind, Look, Mask, MediaAsset, PlaylistNodeKind,
-    PlaylistPurpose,
+    AssetLocation, AudioInput, AudioInputBinding, BinBrowser, Document, DocumentKind, InputSource,
+    Look, Mask, MediaAsset, PlaylistNodeKind, PlaylistPurpose,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -67,7 +69,8 @@ pub struct PickItem {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PickSection {
-    /// Its documents go to a Vesper server the user picks, not the collection (looks, masks).
+    /// Its documents go to a Vesper server the user picks, not the collection (looks, masks,
+    /// audio inputs).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub server: bool,
     /// `libraries`, `playlists`, `themes`, `mediaBins`, `audioPlaylists`, or a configuration
@@ -115,7 +118,7 @@ fn section(key: &str, label: &str, config: bool, mut items: Vec<PickItem>) -> Pi
     }
 }
 
-/// Goes to a Vesper server (looks, masks).
+/// Goes to a Vesper server (looks, masks, audio inputs).
 fn per_server(key: &str, label: &str, items: Vec<PickItem>) -> PickSection {
     PickSection {
         server: true,
@@ -305,10 +308,9 @@ pub fn catalog(b: &ImportBundle) -> Vec<PickSection> {
             .map(|x| item(x, &x.name, None))
             .collect(),
     ));
-    out.push(unavailable(
+    out.push(per_server(
         "audioInputs",
         "Audio inputs",
-        per_box,
         b.audio_inputs
             .iter()
             .map(|x| item(x, &x.name, None))
@@ -604,6 +606,31 @@ pub fn server_documents(
     (looks, masks)
 }
 
+/// The `picked` audio inputs for the server the user chose (IDs stay the program's: its audio
+/// input actions name them), in the bundle's order, and the capture device each one used in
+/// the program (a `device` binding by the input's ID; none for an input without one, or whose
+/// source was a network video source). The device is the old computer's: the import binds it
+/// on the server only when the server has a device of exactly that name.
+pub fn server_audio_inputs(
+    b: &ImportBundle,
+    picked: &HashSet<uuid::Uuid>,
+) -> (Vec<AudioInput>, Vec<AudioInputBinding>) {
+    let inputs: Vec<AudioInput> = b
+        .audio_inputs
+        .iter()
+        .filter(|a| picked.contains(&a.id.0))
+        .cloned()
+        .collect();
+    let devices = b
+        .audio_input_bindings
+        .iter()
+        .filter(|x| inputs.iter().any(|a| a.id == x.input))
+        .filter(|x| matches!(&x.source, InputSource::Device { name } if !name.trim().is_empty()))
+        .cloned()
+        .collect();
+    (inputs, devices)
+}
+
 /// The library's name for a new collection: its only library's, else the data folder's.
 pub fn library_name(b: &ImportBundle, root: &Path) -> String {
     match b.libraries.as_slice() {
@@ -793,6 +820,67 @@ mod tests {
         }
         assert!(get("looks").server && get("looks").unavailable.is_none());
         assert!(get("screens").unavailable.is_some());
+    }
+
+    #[test]
+    fn audio_inputs_go_to_a_server_with_the_device_they_used() {
+        let (mut b, ..) = bundle();
+        let input = |name: &str| AudioInput {
+            name: name.into(),
+            mode: model::AudioInputMode::On,
+            audio: model::AudioSettings {
+                volume_db: -3.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (pulpit, band, spare) = (input("Pulpit mic"), input("Band feed"), input("Spare"));
+        let bind = |a: &AudioInput, source: InputSource| AudioInputBinding {
+            input: a.id,
+            source,
+            ..Default::default()
+        };
+        b.audio_inputs = vec![pulpit.clone(), band.clone(), spare.clone()];
+        b.audio_input_bindings = vec![
+            bind(
+                &pulpit,
+                InputSource::Device {
+                    name: "Made-up USB Interface".into(),
+                },
+            ),
+            // A network source: no capture device to match.
+            bind(
+                &band,
+                InputSource::Idn {
+                    source_name: "MADE-UP-PC (Band)".into(),
+                },
+            ),
+            bind(
+                &spare,
+                InputSource::Device {
+                    name: "Other Interface".into(),
+                },
+            ),
+        ];
+        let c = catalog(&b);
+        let sec = c.iter().find(|s| s.key == "audioInputs").unwrap();
+        assert!(sec.server && sec.unavailable.is_none() && sec.config);
+        assert_eq!(
+            sec.items
+                .iter()
+                .map(|i| i.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Band feed", "Pulpit mic", "Spare"]
+        );
+        assert!(sec.items.iter().all(|i| i.kind == DocumentKind::AudioInput));
+        // The picked ones, as they are, with the device each used (not the network source's).
+        let picked = HashSet::from([pulpit.id.0, band.id.0]);
+        let (inputs, devices) = server_audio_inputs(&b, &picked);
+        assert_eq!(inputs, [pulpit.clone(), band.clone()]);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].input, pulpit.id);
+        // They don't go into the package.
+        assert!(closure(&b, &picked).is_empty());
     }
 
     #[test]

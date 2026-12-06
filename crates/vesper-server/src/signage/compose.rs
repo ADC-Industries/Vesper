@@ -2,6 +2,8 @@
 //! the override (messages layer), built for the channel's screen size.
 
 use super::feeds::{self, Row};
+use super::icons;
+use super::tokens::{self, Wx};
 use crate::data::ShowData;
 use model::{
     CharStyle, Color, Element, ElementId, FillKind, FitMode, MediaAssetId, MediaDisplay, Paragraph,
@@ -76,6 +78,11 @@ fn text(r: Rect, s: &str, size: f64, color: Color, weight: u16, align: TextAlign
     )
 }
 
+/// A plain line of text (the weather's credit).
+pub fn label(r: Rect, s: &str, size: f64, color: Color, align: TextAlign) -> Element {
+    text(r, s, size, color, 400, align)
+}
+
 fn panel(r: Rect, c: Color) -> Element {
     let mut e = Element::new(r);
     e.fill = model::Fill::color(c);
@@ -118,11 +125,13 @@ pub fn stamp(slide: &mut Slide, key: &str) {
     }
 }
 
-/// Why an item can't be shown now, or its slide and canvas for a screen of `size`.
+/// Why an item can't be shown now, or its slide and canvas for a screen of `size`. `wx`: the
+/// weather slides' tokens and the weather slide show (`None`: none now).
 pub fn item(
     content: &SignageContent,
     data: &ShowData,
     feed: Option<&(SignageFeed, Vec<Row>)>,
+    wx: Option<&Wx<'_>>,
     zone: Rect,
     size: Size,
 ) -> Result<(Slide, Size), String> {
@@ -145,7 +154,9 @@ pub fn item(
                 .slides()
                 .nth(*slide as usize)
                 .ok_or_else(|| format!("{} has no slide {}", p.name, slide + 1))?;
-            Ok(fit_slide(sl, p.canvas_size, zone, size))
+            let mut sl = sl.clone();
+            tokens::apply(&mut sl, p.canvas_size, wx);
+            Ok(fit_slide(&sl, p.canvas_size, zone, size))
         }
         SignageContent::Image { asset } | SignageContent::Video { asset, .. } => {
             let id = asset
@@ -165,6 +176,9 @@ pub fn item(
             Ok((s, size))
         }
         SignageContent::Text { title, body } => {
+            let (title, t) = tokens::substitute(title, wx);
+            let (body, b) = tokens::substitute(body, wx);
+            let (title, body) = (&title, &body);
             s.elements.push(panel(zone, CARD));
             let pad = zone.height * 0.08;
             let inner = Rect::new(
@@ -202,6 +216,18 @@ pub fn item(
                     TextAlign::Center,
                 ));
             }
+            if let (true, Some(wx)) = (t || b, wx) {
+                s.elements.push(tokens::credit(
+                    s.id.0,
+                    Size::new(zone.x + zone.width, zone.y + zone.height),
+                    &wx.weather.credit,
+                ));
+            }
+            Ok((s, size))
+        }
+        SignageContent::Weather => {
+            let wx = wx.ok_or("there is no weather now (off, no place set, or not read yet)")?;
+            weather_slide(&mut s, wx, zone);
             Ok((s, size))
         }
         SignageContent::Feed { rows: n, .. } => {
@@ -261,6 +287,124 @@ pub fn item(
             Ok((s, size))
         }
     }
+}
+
+/// The weather slide: the place, the weather now with its icon, today's high and low, the
+/// next three days and the credit, in `zone`.
+fn weather_slide(s: &mut Slide, wx: &Wx<'_>, zone: Rect) {
+    const DAY_CARD: Color = Color::rgb(0.13, 0.20, 0.34);
+    let w = wx.weather;
+    let (x, y, zw, zh) = (zone.x, zone.y, zone.width, zone.height);
+    let k = zh / 1080.0;
+    let pad = 60.0 * k;
+    s.elements.push(panel(zone, CARD));
+    s.elements.push(text(
+        Rect::new(x + pad, y + pad * 0.6, zw - 2.0 * pad, 90.0 * k),
+        wx.place,
+        60.0 * k,
+        ACCENT,
+        700,
+        TextAlign::Left,
+    ));
+    // Now: the icon, then the temperature, the sky and today's high and low.
+    let top = y + pad * 0.6 + 110.0 * k;
+    let nh = zh * 0.36;
+    s.elements
+        .extend(icons::elements(&w.icon, Rect::new(x + pad, top, nh, nh)));
+    let tx = x + pad + nh + 50.0 * k;
+    let tw = (x + zw - pad - tx).max(1.0);
+    s.elements.push(text(
+        Rect::new(tx, top, tw, nh * 0.55),
+        &format!(
+            "{}{}",
+            tokens::degrees(w.temperature),
+            wx.unit.trim_start_matches('°')
+        ),
+        190.0 * k,
+        Color::WHITE,
+        700,
+        TextAlign::Left,
+    ));
+    s.elements.push(text(
+        Rect::new(tx, top + nh * 0.55, tw, nh * 0.22),
+        &w.summary,
+        64.0 * k,
+        Color::rgb(0.86, 0.89, 0.95),
+        500,
+        TextAlign::Left,
+    ));
+    let rain = w
+        .days
+        .first()
+        .and_then(|d| d.precipitation)
+        .filter(|p| *p > 0)
+        .map(|p| format!("   ·   {p}% chance of rain"))
+        .unwrap_or_default();
+    s.elements.push(text(
+        Rect::new(tx, top + nh * 0.77, tw, nh * 0.2),
+        &format!(
+            "High {}   Low {}{rain}",
+            tokens::degrees(w.high),
+            tokens::degrees(w.low)
+        ),
+        44.0 * k,
+        Color::rgb(0.75, 0.80, 0.88),
+        400,
+        TextAlign::Left,
+    ));
+    // The next three days.
+    let next: Vec<_> = w.days.iter().skip(1).take(3).collect();
+    let dtop = top + nh + 50.0 * k;
+    let dh = (y + zh - dtop - pad - 30.0 * k).max(1.0);
+    let cw = (zw - 2.0 * pad) / 3.0;
+    for (i, d) in next.iter().enumerate() {
+        let cx = x + pad + cw * i as f64;
+        s.elements.push(panel(
+            Rect::new(cx + 12.0 * k, dtop, cw - 24.0 * k, dh),
+            DAY_CARD,
+        ));
+        s.elements.push(text(
+            Rect::new(cx, dtop + 14.0 * k, cw, 60.0 * k),
+            &tokens::weekday(&d.date),
+            42.0 * k,
+            ACCENT,
+            700,
+            TextAlign::Center,
+        ));
+        let ih = (dh - 80.0 * k - 135.0 * k).max(1.0);
+        s.elements.extend(icons::elements(
+            &d.icon,
+            Rect::new(cx, dtop + 80.0 * k, cw, ih),
+        ));
+        s.elements.push(text(
+            Rect::new(cx, dtop + dh - 128.0 * k, cw, 60.0 * k),
+            &format!("{} / {}", tokens::degrees(d.high), tokens::degrees(d.low)),
+            46.0 * k,
+            Color::WHITE,
+            700,
+            TextAlign::Center,
+        ));
+        s.elements.push(text(
+            Rect::new(cx + 16.0 * k, dtop + dh - 68.0 * k, cw - 32.0 * k, 50.0 * k),
+            &d.summary,
+            30.0 * k,
+            Color::rgb(0.80, 0.84, 0.92),
+            400,
+            TextAlign::Center,
+        ));
+    }
+    s.elements.push(label(
+        Rect::new(
+            x + zw * 0.4,
+            y + zh - pad * 0.5 - 30.0 * k,
+            zw * 0.6 - pad,
+            30.0 * k,
+        ),
+        &w.credit,
+        22.0 * k,
+        Color::rgb(0.65, 0.70, 0.78),
+        TextAlign::Right,
+    ));
 }
 
 /// A presentation's slide scaled into `zone` (centred, its aspect kept) on a screen of `size`:
@@ -346,9 +490,25 @@ pub fn chrome(c: &Chrome<'_>, size: Size) -> Slide {
             y += 120.0 * k;
         }
         if let Some((wx, unit)) = c.weather {
+            // The icon at the left, the temperature beside it.
+            let ic = 120.0 * k;
+            let has_icon = !wx.icon.is_empty();
+            if has_icon {
+                s.elements
+                    .extend(icons::elements(&wx.icon, Rect::new(x, y, ic, ic)));
+            }
+            let (tx, tw) = if has_icon {
+                (x + ic + 12.0 * k, w - ic - 12.0 * k)
+            } else {
+                (x, w)
+            };
             s.elements.push(text(
-                Rect::new(x, y, w, 120.0 * k),
-                &format!("{:.0}{unit}", wx.temperature),
+                Rect::new(tx, y, tw, 120.0 * k),
+                &format!(
+                    "{}{}",
+                    tokens::degrees(wx.temperature),
+                    unit.trim_start_matches('°')
+                ),
                 100.0 * k,
                 Color::WHITE,
                 700,
@@ -358,8 +518,10 @@ pub fn chrome(c: &Chrome<'_>, size: Size) -> Slide {
             s.elements.push(text(
                 Rect::new(x, y, w, 90.0 * k),
                 &format!(
-                    "{}\nH {:.0}{unit}  L {:.0}{unit}",
-                    wx.summary, wx.high, wx.low
+                    "{}\nH {}  L {}",
+                    wx.summary,
+                    tokens::degrees(wx.high),
+                    tokens::degrees(wx.low)
                 ),
                 34.0 * k,
                 Color::rgb(0.80, 0.83, 0.90),

@@ -109,6 +109,13 @@ impl Server for Shared {
     fn presence_pushed(&self, payload: &[u8]) -> Reply {
         super::site_presence::pushed(self, payload)
     }
+    fn lan_addresses(&self) -> Vec<std::net::IpAddr> {
+        crate::machine::addresses()
+            .into_iter()
+            .filter(|a| a.up && !a.p2p)
+            .map(|a| a.ip)
+            .collect()
+    }
 }
 
 impl Show for ShowHandle {

@@ -98,7 +98,7 @@ pub fn source(url: &str, files: &Path) -> Result<String, String> {
 
 /// An address a feed may connect to: not this machine's (IDN's `not_this_machine`, and
 /// [`crate::own_address::own_ip`]) and not link-local, whoever's.
-fn may_connect(ip: std::net::IpAddr) -> bool {
+pub(crate) fn may_connect(ip: std::net::IpAddr) -> bool {
     idn_feeds::not_this_machine(ip)
         && !crate::own_address::own_ip(ip)
         && !crate::own_address::link_local(ip)

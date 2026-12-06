@@ -2108,6 +2108,11 @@ pub fn status(sh: &Shared) -> CodexStatus {
             .own_collection
             .filter(|_| codex.config.role == model::CodexRole::Client),
         boxes: boxes(sh),
+        follow: if sh.site().has_member() {
+            codex.config.follow
+        } else {
+            model::CodexFollow::Site
+        },
     }
 }
 

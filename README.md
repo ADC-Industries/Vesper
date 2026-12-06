@@ -6,7 +6,7 @@ announcements on projectors, stage monitors, lobby screens and the network.
 - **Vesper** (`crates/vesper-server`, binary `vesper`) is the headless render and playout server.
   It holds the show state, renders every screen on the GPU (wgpu) and sends it to attached
   displays and to the network. It runs on a box with no keyboard, mouse or monitor.
-- **Vesper Oriel** (`apps/control`) is the control app (Svelte + Tauri). It talks to the server
+- **Vesper Oriel** (`apps/oriel`) is the control app (Svelte + Tauri). It talks to the server
   only through the public API (REST + WebSocket, mDNS discovery), so a browser, a Bitfocus
   Companion module (`integrations/companion`) or a script can do the same.
 - **Vesper Launcher** (`crates/vesper-launcher`, tray app in `apps/launcher-tray`) installs,
@@ -69,7 +69,7 @@ export CARGO_INCREMENTAL=0          # incremental builds make target/ very large
 cargo test --workspace              # GPU tests need access to the render node (the `render` group)
 cargo clippy --workspace --all-targets -- -D warnings
 UPDATE_BINDINGS=1 cargo test -p protocol --test bindings   # after changing protocol/model types
-cd apps/control && npm run check && npx vitest run && npm run build
+cd apps/oriel && npm run check && npx vitest run && npm run build
 ```
 
 - The server's integration tests are one test binary (`crates/vesper-server/tests/server/`, one

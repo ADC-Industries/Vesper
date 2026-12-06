@@ -101,6 +101,9 @@ pub trait Server: Send + Sync + 'static {
     fn presence_serve(&self, fingerprint: &str, kind: &str, payload: &[u8]) -> Reply;
     /// The site's presence list pushed by the Codex (on a show box).
     fn presence_pushed(&self, payload: &[u8]) -> Reply;
+    /// This machine's network interfaces' addresses (for the REST addresses a box offers its
+    /// own Codex at, [`super::site_codexes`]).
+    fn lan_addresses(&self) -> Vec<std::net::IpAddr>;
 }
 
 /// A shared handle to the server is the server too (so `&Arc<dyn Server>` passes where
@@ -187,6 +190,9 @@ impl<T: Server + ?Sized> Server for Arc<T> {
     }
     fn presence_pushed(&self, payload: &[u8]) -> Reply {
         (**self).presence_pushed(payload)
+    }
+    fn lan_addresses(&self) -> Vec<std::net::IpAddr> {
+        (**self).lan_addresses()
     }
 }
 

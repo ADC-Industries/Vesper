@@ -50,7 +50,7 @@ tracks what is built.
   by blank lines (one slide each), the languages alternating line by line, split by a `---`
   line, or split inside each line by a separator (`/`, `|`). The stanzas fill the
   presentation's slides in order (optionally replacing the first-language text too); the
-  dialog previews the pairs and says how many are left over. (`apps/control/src/lib/edit/
+  dialog previews the pairs and says how many are left over. (`apps/oriel/src/lib/edit/
   language.ts`, unit tested.)
 - **ChordPro** (`model::chordpro::parse_two`, built 2026-11-26): ChordPro has no translation
   feature of its own (none in the ChordPro 6 directives), so a two-language file is read with

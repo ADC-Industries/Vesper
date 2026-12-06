@@ -165,7 +165,7 @@ pub fn lacks_permission() -> bool {
 
 /// The first line of the audio system's words (a missing device's message goes on to list
 /// every device the machine has).
-fn first_line(text: &str) -> &str {
+pub(crate) fn first_line(text: &str) -> &str {
     let t = text.lines().next().unwrap_or("").trim();
     t.split_once("; have:").map_or(t, |(a, _)| a).trim()
 }
@@ -469,7 +469,7 @@ pub struct DeviceInfo {
 /// hardware devices by card ID (`hw:CARD=Generic,DEV=0`), as before the port. Other audio
 /// systems' devices (WASAPI, a sound server's `pipewire`) are all offered, except ALSA's
 /// `null` (no device is the null output).
-fn offered(id: &str) -> bool {
+pub(crate) fn offered(id: &str) -> bool {
     if id == "null" {
         return false;
     }

@@ -19,7 +19,7 @@
 //!
 //! **The link** ([`super::link`]): the box's own channel with its site membership (a fixed UDP
 //! port with [`super::CodexOptions::channel_port`], for firewalls), the Codex found by its
-//! library's name over that channel (`Library::find_named_via`, or `find_on_via` the
+//! library's name and its machine's (`Library::list_via`, the one the site server's `Codex` member serves), or `find_on_via` the
 //! fingerprint saved in `machine/codex.json`): one endpoint toward the Codex box for Vesper's
 //! requests, the Codex's pushes and the media cache.
 //! The Codex pushes `changed`; the box also asks every [`super::CodexOptions::mirror_poll`].
@@ -159,9 +159,17 @@ struct Linked {
     /// The membership's fingerprint the channel runs with.
     member: Option<String>,
     channel: Option<Arc<Channel>>,
-    /// The Codex's fingerprint.
+    /// The site's Codex's fingerprint (its settings backups, restores, presence, the site's
+    /// Codexes and which Codex this box shows).
     codex: Option<String>,
+    /// The site's Codex's media library.
+    site_lib: Option<Arc<Library>>,
+    /// The fingerprint of the Codex this box shows a copy of: the site's, or another box's
+    /// own ([`model::CodexFollow::Other`]).
+    content: Option<String>,
+    /// The media cache of that Codex's library.
     cache: Option<Arc<Cache>>,
+    /// That Codex's last [`link::HELLO`] answer.
     hello: Option<Hello>,
     /// No new search before this.
     find_at: Option<Instant>,
@@ -211,16 +219,41 @@ struct MirrorHandler {
     mirror: Weak<Mirror>,
 }
 
+impl MirrorHandler {
+    /// On a box serving its own Codex to the boxes that show it: that Codex's handler.
+    fn served(&self) -> Option<link::CodexHandler> {
+        let m = self.mirror.upgrade()?;
+        let sh = crate::lock(&m.shared).as_ref().and_then(Weak::upgrade)?;
+        super::site_codexes::serves_own(&sh).then(|| link::CodexHandler::new(&sh, sh.codex_link()))
+    }
+}
+
 impl Handler for MirrorHandler {
     fn on_request(&self, from: &Peer, kind: &str, payload: Vec<u8>) -> Reply {
-        if kind != link::CHANGED && kind != link::RESTORE_QUEUED && kind != link::PRESENCE_CHANGED {
-            return Reply::Unknown;
+        if kind != link::CHANGED
+            && kind != link::RESTORE_QUEUED
+            && kind != link::PRESENCE_CHANGED
+            && kind != link::FOLLOW_CHANGED
+        {
+            return match self.served() {
+                Some(h) => h.on_request(from, kind, payload),
+                None => Reply::Unknown,
+            };
         }
         let Some(m) = self.mirror.upgrade() else {
             return Reply::Unknown;
         };
-        let codex = crate::lock(&m.linked).codex.clone();
-        if codex.as_deref() != Some(from.fingerprint.as_str()) {
+        // (Changes come from the Codex this box shows; the rest from the site's.)
+        let sender = {
+            let l = crate::lock(&m.linked);
+            // (A box showing its own syncs collections with the site's: changes of those.)
+            if kind == link::CHANGED {
+                l.content.clone().or_else(|| l.codex.clone())
+            } else {
+                l.codex.clone()
+            }
+        };
+        if sender.as_deref() != Some(from.fingerprint.as_str()) {
             return Reply::Refused;
         }
         if kind == link::PRESENCE_CHANGED {
@@ -236,8 +269,35 @@ impl Handler for MirrorHandler {
             }
             crate::lock(&m.counters).pushes += 1;
         }
+        if kind == link::FOLLOW_CHANGED {
+            // (The next look asks HELLO at once.)
+            crate::lock(&m.linked).polled = None;
+        }
         m.poke();
         Reply::Ok(b"{}".to_vec())
+    }
+
+    fn file(&self, from: &Peer, id: &str) -> Option<std::path::PathBuf> {
+        self.served()?.file(from, id)
+    }
+
+    fn on_push(
+        &self,
+        from: &Peer,
+        offer: &idn_open_protocol::channel::FileInfo,
+    ) -> Option<Box<dyn idn_open_protocol::channel::FileSink>> {
+        self.served()?.on_push(from, offer)
+    }
+
+    fn on_received(
+        &self,
+        from: &Peer,
+        offer: &idn_open_protocol::channel::FileInfo,
+        result: std::io::Result<()>,
+    ) {
+        if let Some(h) = self.served() {
+            h.on_received(from, offer, result);
+        }
     }
 }
 
@@ -322,12 +382,31 @@ impl Mirror {
         self.link()
     }
 
+    /// The site's Codex's `hello` now (its server and collections; blocking).
+    pub fn site_hello(&self) -> Result<Hello, protocol::ApiError> {
+        let (channel, codex) = self.link()?;
+        ask_api(&channel, &codex, link::HELLO, &HelloRequest::default(), ASK)
+    }
+
+    /// The channel to the Codex this box shows a copy of and its fingerprint (the site's, or
+    /// another box's own; `503` while it can't be reached).
+    fn content_link(&self) -> Result<(Arc<Channel>, String), protocol::ApiError> {
+        let l = crate::lock(&self.linked);
+        match (l.channel.clone(), l.content.clone()) {
+            (Some(c), Some(f)) => Ok((c, f)),
+            _ => Err(protocol::ApiError::new(
+                protocol::ErrorCode::Unavailable,
+                "the Codex this box shows can't be reached from it now",
+            )),
+        }
+    }
+
     /// Forwards a REST request to the site's Codex (write-through; blocking): its answer.
     pub fn forward(
         &self,
         req: &super::write_through::WriteRequest,
     ) -> Result<super::write_through::WriteAnswer, protocol::ApiError> {
-        let (channel, codex) = self.link()?;
+        let (channel, codex) = self.content_link()?;
         ask_api(
             &channel,
             &codex,
@@ -342,7 +421,7 @@ impl Mirror {
         &self,
         req: &super::write_through::SearchRequest,
     ) -> Result<protocol::SearchResults, protocol::ApiError> {
-        let (channel, codex) = self.link()?;
+        let (channel, codex) = self.content_link()?;
         ask_api(&channel, &codex, super::write_through::SEARCH, req, ASK)
     }
 
@@ -361,7 +440,7 @@ impl Mirror {
         let config = sh.codex().config.clone();
         let (hello, fingerprint) = {
             let l = crate::lock(&self.linked);
-            (l.hello.clone(), l.codex.clone())
+            (l.hello.clone(), l.content.clone())
         };
         let server_id = hello
             .as_ref()
@@ -370,9 +449,11 @@ impl Mirror {
             .filter(|s| !s.is_empty())?;
         let mut addresses = Vec::new();
         if let Some(h) = &hello {
-            if let (Some(port), Some(host)) = (
+            // (The site's server at the address this box reached its site at.)
+            if let (Some(port), Some(host), false) = (
                 h.api_port,
                 sh.site().membership().server.as_deref().and_then(host_of),
+                config.follow == model::CodexFollow::Other,
             ) {
                 addresses.push(base_url(&host, port));
             }
@@ -385,7 +466,13 @@ impl Mirror {
         Some(protocol::CodexBox {
             server_id,
             name: hello.map(|h| h.server_name).filter(|n| !n.is_empty()),
-            fingerprint: fingerprint.or_else(|| config.codex.map(|c| c.fingerprint)),
+            fingerprint: fingerprint.or_else(|| {
+                config
+                    .follow_codex
+                    .filter(|_| config.follow == model::CodexFollow::Other)
+                    .or(config.codex)
+                    .map(|c| c.fingerprint)
+            }),
             addresses,
         })
     }
@@ -411,6 +498,19 @@ impl Mirror {
         )
     }
 
+    /// The site's Codexes, asked of the site's server over the link (blocking;
+    /// [`super::site_codexes`]).
+    pub fn site_codexes(&self) -> Result<protocol::SiteCodexes, protocol::ApiError> {
+        let (channel, codex) = self.link()?;
+        ask_api(
+            &channel,
+            &codex,
+            link::SITE_CODEXES,
+            &serde_json::json!({ "v": link::VERSION }),
+            ASK,
+        )
+    }
+
     /// The items pinned now.
     pub fn pins(&self) -> BTreeSet<String> {
         crate::lock(&self.linked).pins.clone()
@@ -418,9 +518,12 @@ impl Mirror {
 
     /// `GET /codex`'s `sync`: on a show box (or one finding its site's Codex).
     pub fn status(&self, sh: &Shared) -> Option<CodexSync> {
-        let role = sh.codex().config.role;
+        let config = &sh.codex().config;
+        let role = config.role;
         let linked = crate::lock(&self.linked);
-        if role == CodexRole::Host && linked.member.is_none() {
+        // (A box showing its own Codex is linked for its backups and the site's Codexes, but
+        // follows nothing.)
+        if role == CodexRole::Host && (linked.member.is_none() || config.follow.is_own()) {
             return None;
         }
         let mut s = crate::lock(&self.status).clone();
@@ -451,7 +554,7 @@ impl Mirror {
         use protocol::{ApiError, ErrorCode};
         let (channel, codex) = {
             let l = crate::lock(&self.linked);
-            (l.channel.clone(), l.codex.clone())
+            (l.channel.clone(), l.content.clone())
         };
         let (Some(channel), Some(codex)) = (channel, codex) else {
             return Err(ApiError::new(
@@ -466,6 +569,7 @@ impl Mirror {
             &HelloRequest {
                 v: link::VERSION,
                 collection: Some(id),
+                ..HelloRequest::default()
             },
         )
         .map_err(|e| ApiError::new(ErrorCode::Unavailable, format!("the site's Codex: {e}")))?;
@@ -946,7 +1050,8 @@ fn run(me: Weak<Mirror>, sh: Weak<Shared>) {
 }
 
 impl Mirror {
-    fn show(&self) -> Option<(Arc<dyn Show>, tokio::runtime::Handle)> {
+    /// The show actor and the server's runtime (once started).
+    pub(crate) fn show(&self) -> Option<(Arc<dyn Show>, tokio::runtime::Handle)> {
         crate::lock(&self.show).clone()
     }
 
@@ -960,6 +1065,7 @@ impl Mirror {
                 return;
             }
             // Not (or no longer) a machine of another site.
+            sh.codex_link().serve_on_box(None);
             let had = {
                 let mut l = crate::lock(&self.linked);
                 let had = l.member.is_some();
@@ -970,7 +1076,7 @@ impl Mirror {
                 *crate::lock(&self.status) = CodexSync::default();
             }
             if matches!(role, CodexRole::Client | CodexRole::Dormant) {
-                self.wake_own(sh);
+                self.wake_own(sh, false);
             }
             return;
         };
@@ -996,6 +1102,9 @@ impl Mirror {
                 }
             },
         };
+        // A box showing its own Codex serves it to the boxes that show it, on this channel.
+        sh.codex_link()
+            .serve_on_box(super::site_codexes::serves_own(sh).then(|| channel.clone()));
         if !self.ensure_codex(sh, &channel) {
             self.announce(sh);
             return;
@@ -1039,7 +1148,7 @@ impl Mirror {
     fn ensure_codex(&self, sh: &Shared, channel: &Arc<Channel>) -> bool {
         {
             let l = crate::lock(&self.linked);
-            if l.codex.is_some() && l.cache.is_some() {
+            if l.codex.is_some() {
                 return true;
             }
             if l.find_at.is_some_and(|t| Instant::now() < t) {
@@ -1057,9 +1166,7 @@ impl Mirror {
             .as_ref()
             .and_then(|fp| Library::find_on_via(channel.clone(), fp, FIND).ok())
             .map(Ok)
-            .unwrap_or_else(|| {
-                Library::find_named_via(channel.clone(), super::library::NAME, FIND)
-            });
+            .unwrap_or_else(|| find_site_codex(channel));
         let lib = match found {
             Ok(l) => Arc::new(l),
             Err(e) => {
@@ -1072,30 +1179,20 @@ impl Mirror {
         self.adopt(sh, lib)
     }
 
-    /// Follows the site's Codex found as `lib` from now on (and opens the media cache on it).
-    fn adopt(&self, sh: &Shared, lib: Arc<Library>) -> bool {
-        let codex = sh.codex();
+    /// Follows the site's Codex found as `lib` from now on (its media cache opens when it is
+    /// the Codex shown: [`Self::ensure_content`]).
+    fn adopt(&self, _sh: &Shared, lib: Arc<Library>) -> bool {
         let codex_fp = lib.host_fingerprint().to_string();
-        let dir = codex.layout.cache_media();
-        match Cache::open(&dir, self.options.cache_bytes, lib) {
-            Ok(cache) => {
-                tracing::info!(codex = %codex_fp, dir = %dir.display(), cap = self.options.cache_bytes, "Codex mirror: the site's Codex found; media cache open");
-                let mut l = crate::lock(&self.linked);
-                l.codex = Some(codex_fp.clone());
-                l.cache = Some(cache.clone());
-                drop(l);
-                self.set_status(|s| s.fingerprint = Some(codex_fp));
-                if sh.codex().config.role == CodexRole::Client {
-                    sh.library().set_remote(Some(cache));
-                }
-                true
-            }
-            Err(e) => {
-                crate::lock(&self.linked).find_at = Some(Instant::now() + self.options.mirror_poll);
-                self.problem(Some(format!("the media cache didn't open: {e}")), false);
-                false
-            }
+        tracing::info!(codex = %codex_fp, "Codex mirror: the site's Codex found");
+        let mut l = crate::lock(&self.linked);
+        if l.content.as_deref() == l.codex.as_deref() {
+            // (The site's was shown: its cache opens again on the library found now.)
+            l.content = None;
+            l.cache = None;
         }
+        l.codex = Some(codex_fp);
+        l.site_lib = Some(lib);
+        true
     }
 
     /// After [`REFIND_AFTER`] failed HELLOs in a row, searches the site for its Codex by name:
@@ -1110,7 +1207,7 @@ impl Mirror {
         if failed % REFIND_AFTER != 0 {
             return;
         }
-        let Ok(lib) = Library::find_named_via(channel.clone(), super::library::NAME, FIND) else {
+        let Ok(lib) = find_site_codex(channel) else {
             return;
         };
         if lib.host_fingerprint() == codex_fp {
@@ -1136,23 +1233,44 @@ impl Mirror {
     /// waits for this box).
     fn poll(&self, sh: &Arc<Shared>, channel: &Arc<Channel>, restores: bool) {
         let _p = crate::lock(&self.poll_lock);
-        let (codex_fp, cache) = {
+        let codex_fp = {
             let mut l = crate::lock(&self.linked);
             l.polled = Some(Instant::now());
-            (l.codex.clone(), l.cache.clone())
+            l.codex.clone()
         };
         let Some(codex_fp) = codex_fp else { return };
         let config = sh.codex().config.clone();
-        let following = (config.role == CodexRole::Client)
+        let mut following = (config.role == CodexRole::Client)
             .then_some(config.collection)
             .flatten();
+        let showing_own = config.role == CodexRole::Host && config.follow.is_own();
+        let own = super::site_codexes::own_offer(&**sh);
+        // The Codex shown now, by its server's ID.
+        let shows = if showing_own {
+            Some(own.server_id.clone())
+        } else if config.follow == model::CodexFollow::Other {
+            config.follow_codex.as_ref().map(|c| c.server_id.clone())
+        } else {
+            config.codex.as_ref().map(|c| c.server_id.clone())
+        };
         let hello: Hello = match ask(
             channel,
             &codex_fp,
             link::HELLO,
             &HelloRequest {
                 v: link::VERSION,
-                collection: following,
+                // (The site's Codex pushes changes of the collection this box copies of it, or
+                // of the one it syncs with.)
+                collection: following
+                    .filter(|_| config.follow == model::CodexFollow::Site)
+                    .or_else(|| {
+                        let site = config.codex.as_ref()?;
+                        showing_own
+                            .then(|| super::sync_run::followed(&**sh, &site.server_id))
+                            .flatten()
+                    }),
+                shows,
+                own: Some(own),
             },
         ) {
             Ok(h) => h,
@@ -1166,18 +1284,116 @@ impl Mirror {
             }
         };
         crate::lock(&self.linked).failed_hellos = 0;
-        self.set_status(|s| {
-            s.reachable = true;
-            s.problem = None;
-            s.last_sync = Some(now());
-            s.server_id = Some(hello.server_id.clone());
-        });
-        crate::lock(&self.linked).hello = Some(hello.clone());
         let link = CodexLink {
             server_id: hello.server_id.clone(),
             fingerprint: codex_fp.clone(),
         };
         let mut role = config.role;
+        // Which Codex the site's server says this box shows (Site ▸ Devices).
+        let (follow, follow_codex) = match hello.follow {
+            model::CodexFollow::Own => (model::CodexFollow::Own, None),
+            model::CodexFollow::Other if hello.follow_codex.is_some() => {
+                (model::CodexFollow::Other, hello.follow_codex.clone())
+            }
+            _ => (model::CodexFollow::Site, None),
+        };
+        let shown_before = (config.follow, config.follow_codex.clone());
+        let switched = shown_before != (follow, follow_codex.clone());
+        if switched || config.codex.as_ref() != Some(&link) {
+            if !self.save_config(sh, |c| {
+                c.follow = follow;
+                c.follow_codex = follow_codex.clone();
+                c.codex = Some(link.clone());
+            }) {
+                return;
+            }
+            if switched {
+                tracing::info!(
+                    ?follow,
+                    codex = ?follow_codex.as_ref().map(|c| &c.server_id),
+                    "Codex: the site's server set which Codex this box shows"
+                );
+                super::writer::codex_changed(sh, &[CodexPart::Status], None);
+            }
+        }
+        if follow.is_own() {
+            // This box shows its own Codex: awake (if it showed another), linked for its
+            // settings backups and restores and the site's Codexes, and serving it to the
+            // boxes that show it.
+            self.drop_content();
+            if matches!(role, CodexRole::Client | CodexRole::Dormant) {
+                self.wake_own(sh, true);
+                return;
+            }
+            self.set_status(|s| {
+                s.reachable = true;
+                s.problem = None;
+                s.server_id = Some(hello.server_id.clone());
+            });
+            if restores {
+                self.take_restore(sh, channel, &codex_fp);
+            }
+            // The collections synced with the site's (any that moved on).
+            super::sync_run::run_due(sh, channel, &codex_fp, &hello, false);
+            return;
+        }
+        if restores && follow == model::CodexFollow::Other {
+            // (Restores come from the site's server whichever Codex this box shows.)
+            self.take_restore(sh, channel, &codex_fp);
+        }
+        // The Codex shown: the site's (its media cache on the site's library), or another
+        // box's own (found by its fingerprint over this box's channel).
+        let content = match &follow_codex {
+            Some(c) => {
+                let name = self.shown_name(&c.server_id);
+                match self.ensure_content(sh, channel, &c.fingerprint) {
+                    Ok(()) => match ask::<Hello>(
+                        channel,
+                        &c.fingerprint,
+                        link::HELLO,
+                        &HelloRequest {
+                            v: link::VERSION,
+                            collection: following.filter(|_| !switched),
+                            ..HelloRequest::default()
+                        },
+                    ) {
+                        Ok(h) => Some((c.fingerprint.clone(), h)),
+                        Err(e) => {
+                            self.away(&name, &e.to_string());
+                            None
+                        }
+                    },
+                    Err(e) => {
+                        self.away(&name, &e);
+                        None
+                    }
+                }
+            }
+            None => match self.ensure_content(sh, channel, &codex_fp) {
+                Ok(()) => Some((codex_fp.clone(), hello.clone())),
+                Err(e) => {
+                    self.problem(Some(e), true);
+                    None
+                }
+            },
+        };
+        let Some((content_fp, hello)) = content else {
+            return;
+        };
+        let cache = crate::lock(&self.linked).cache.clone();
+        self.set_status(|s| {
+            s.reachable = true;
+            s.problem = None;
+            s.last_sync = Some(now());
+            s.server_id = Some(hello.server_id.clone());
+            s.fingerprint = Some(content_fp.clone());
+        });
+        crate::lock(&self.linked).hello = Some(hello.clone());
+        if switched && role == CodexRole::Client {
+            // Another Codex: its first collection is copied, then shown.
+            following = None;
+            role = CodexRole::Dormant;
+        }
         if role == CodexRole::Host {
             // The site's server hosts a Codex: this box's own goes to sleep.
             if !self.save_config(sh, |c| {
@@ -1186,12 +1402,12 @@ impl Mirror {
             }) {
                 return;
             }
-            tracing::info!(codex = %hello.codex_id, server = %hello.server_name, "Codex: this box is a machine of a site with a Codex: its own Codex is dormant while the site's collection is copied");
+            tracing::info!(codex = %hello.codex_id, server = %hello.server_name, "Codex: this box shows another Codex of its site: its own Codex is dormant while the collection is copied");
             super::writer::codex_changed(sh, &[CodexPart::Status], None);
             role = CodexRole::Dormant;
-        } else if config.codex.as_ref() != Some(&link) {
-            self.save_config(sh, |c| c.codex = Some(link.clone()));
         }
+        let site_fp = codex_fp;
+        let codex_fp = content_fp;
         // The collection to follow: the one assigned, or the Codex's first.
         let target = match (role, following) {
             (CodexRole::Client, Some(c)) => {
@@ -1253,10 +1469,83 @@ impl Mirror {
             if let Some(c) = synced.collection {
                 self.collection_changed(sh, c);
             }
-            if restores {
-                self.take_restore(sh, channel, &codex_fp);
+            if restores && follow == model::CodexFollow::Site {
+                self.take_restore(sh, channel, &site_fp);
             }
         }
+    }
+
+    /// The name of the Codex of the server `server_id` (for the status), as last heard.
+    fn shown_name(&self, server_id: &str) -> String {
+        let l = crate::lock(&self.linked);
+        l.hello
+            .as_ref()
+            .filter(|h| h.server_id == server_id && !h.server_name.is_empty())
+            .map(|h| h.server_name.clone())
+            .unwrap_or_else(|| "The Codex this box shows".to_string())
+    }
+
+    /// The Codex this box shows is away: it keeps showing the copy it has, and says so.
+    fn away(&self, name: &str, e: &str) {
+        self.problem(
+            Some(format!(
+                "{name} is away ({e}): this box shows the copy it has"
+            )),
+            false,
+        );
+    }
+
+    /// Shows no other Codex (it shows its own): the shown Codex's link and cache go.
+    fn drop_content(&self) {
+        let mut l = crate::lock(&self.linked);
+        if l.content.is_some() {
+            l.content = None;
+            l.cache = None;
+            l.hello = None;
+        }
+    }
+
+    /// The Codex of fingerprint `fp` is the one shown: found over this box's channel (the
+    /// site's: its library found already) and its media cache open. Errors in words.
+    fn ensure_content(&self, sh: &Shared, channel: &Arc<Channel>, fp: &str) -> Result<(), String> {
+        let site_lib = {
+            let l = crate::lock(&self.linked);
+            if l.content.as_deref() == Some(fp) && l.cache.is_some() {
+                return Ok(());
+            }
+            l.site_lib
+                .clone()
+                .filter(|lib| lib.host_fingerprint() == fp)
+        };
+        let site = site_lib.is_some();
+        let lib = match site_lib {
+            Some(lib) => lib,
+            None => Arc::new(
+                Library::find_on_via(channel.clone(), fp, FIND).map_err(|e| e.to_string())?,
+            ),
+        };
+        let layout = &sh.codex().layout;
+        // (Each Codex's media in a cache of its own.)
+        let dir = if site {
+            layout.cache_media()
+        } else {
+            layout
+                .cache_media()
+                .with_file_name(format!("media-{}", &fp[..fp.len().min(16)]))
+        };
+        let cache = Cache::open(&dir, self.options.cache_bytes, lib)
+            .map_err(|e| format!("the media cache didn't open: {e}"))?;
+        tracing::info!(codex = %fp, dir = %dir.display(), "Codex mirror: the Codex shown found; media cache open");
+        {
+            let mut l = crate::lock(&self.linked);
+            l.content = Some(fp.to_string());
+            l.cache = Some(cache.clone());
+            l.pins.clear();
+        }
+        if sh.codex().config.role == CodexRole::Client {
+            sh.library().set_remote(Some(cache));
+        }
+        Ok(())
     }
 
     /// Asks the Codex whether a settings restore is queued for this box; takes it when there
@@ -1396,7 +1685,13 @@ impl Mirror {
         let Some((show, rt)) = self.show() else {
             return;
         };
-        let own = sh.codex().config.collection;
+        let config = sh.codex().config.clone();
+        // (From another Codex shown: the own Codex's collection stays the one kept.)
+        let own = if config.role == CodexRole::Client {
+            config.own_collection
+        } else {
+            config.collection
+        };
         if !self.write_config(
             sh,
             |c| {
@@ -1420,8 +1715,9 @@ impl Mirror {
         super::writer::codex_changed(sh, &[CodexPart::Status, CodexPart::Collections], None);
     }
 
-    /// Not in another site any more: the own Codex wakes (role `host`, its collection shown).
-    fn wake_own(&self, sh: &Arc<Shared>) {
+    /// Not in another site any more, or set to show its own Codex (`in_site`): the own Codex
+    /// wakes (role `host`, its collection shown).
+    fn wake_own(&self, sh: &Arc<Shared>, in_site: bool) {
         let Some((show, rt)) = self.show() else {
             return;
         };
@@ -1435,7 +1731,11 @@ impl Mirror {
                     c.collection = own;
                 }
                 c.own_collection = None;
-                c.codex = None;
+                if !in_site {
+                    c.codex = None;
+                    c.follow = model::CodexFollow::Site;
+                    c.follow_codex = None;
+                }
             },
             false,
         ) {
@@ -1446,6 +1746,9 @@ impl Mirror {
         let sh2 = sh.clone();
         let r = rt.block_on(async move { sh2.codex_writer().reload(&sh2, &show).await });
         match r {
+            Ok(_) if in_site => {
+                tracing::info!("Codex: this box shows its own Codex now (set on the site's server)")
+            }
             Ok(_) => tracing::info!("Codex: this box left the site: its own Codex is awake again"),
             Err(e) => tracing::error!("Codex: waking this box's own Codex: {}", e.message),
         }
@@ -1580,6 +1883,23 @@ impl Mirror {
             super::writer::codex_changed(sh, &[CodexPart::Status], None);
         }
     }
+}
+
+/// Finds the site's Codex over `channel`: the library named `Codex` that the site server's
+/// Codex member serves (its device name is `Codex`, [`super::member::MEMBER_NAME`]). Boxes
+/// showing their own Codex serve a library of that name too, on their own channels.
+fn find_site_codex(channel: &Arc<Channel>) -> std::io::Result<Library> {
+    let all = Library::list_via(channel.clone(), FIND)?;
+    let named: Vec<_> = all
+        .iter()
+        .filter(|l| l.name == super::library::NAME)
+        .collect();
+    let pick = named
+        .iter()
+        .find(|l| l.machine == super::member::MEMBER_NAME)
+        .or_else(|| (named.len() == 1).then(|| &named[0]))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no Codex in the site"))?;
+    Library::find_on_via(channel.clone(), &pick.fingerprint, FIND)
 }
 
 /// Media of the shown collection a cue uses: the library items not on this box yet are

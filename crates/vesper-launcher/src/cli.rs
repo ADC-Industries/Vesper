@@ -138,6 +138,7 @@ const LEAVE_TIMEOUT: Duration = Duration::from_secs(300);
 /// machine's keys are forgotten (the Launcher's and the Oriel key it holds) and what needs a
 /// site stops. On a terminal (`interactive`) it asks first unless `yes`; a script gives
 /// `--yes`. Not in a site: a join waiting for approval is taken back, else nothing happens.
+/// On the PC whose own Vesper server runs the site it refuses, saying why (nothing changes).
 pub fn leave(
     a: &LeaveArgs,
     input: &mut dyn BufRead,
@@ -158,6 +159,12 @@ pub fn leave(
         }
         return Ok(());
     };
+    // The site runs on this PC: leaving can't work (it would join again by itself), so it
+    // isn't asked; the same words as the window's (and the service's `409 siteRunHere`).
+    let ov = call(&a.api, "GET", "/overview", None)?;
+    if let Ok(here) = serde_json::from_value::<protocol::ErrorSite>(ov["siteHere"].clone()) {
+        anyhow::bail!("{}", protocol::site_run_here_message(&here));
+    }
     if !a.yes {
         anyhow::ensure!(
             interactive,

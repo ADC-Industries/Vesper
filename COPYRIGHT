@@ -17,7 +17,7 @@ Third-party components keep their own licences, including:
    greyshirtguy: not included in this repository; scripts/fetch-propresenter-proto.sh
    downloads them at a pinned commit (source, pins and licence text:
    crates/pro-import/PROTO.md).
- * apps/control/src/assets/fonts/: the Inter typeface (github.com/rsms/inter),
+ * apps/oriel/src/assets/fonts/: the Inter typeface (github.com/rsms/inter),
    SIL Open Font License 1.1, Copyright 2016 The Inter Project Authors (see
    OFL.txt in that folder).
  * IDN Open Protocol (idn-open-protocol), MIT OR Apache-2.0, a separate project

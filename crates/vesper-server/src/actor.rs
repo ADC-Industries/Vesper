@@ -50,6 +50,10 @@ enum Request {
         op: crate::inputs::InputOp,
         reply: oneshot::Sender<Result<crate::inputs::InputResult, ConfigError>>,
     },
+    AudioInputs {
+        op: crate::audio_inputs::AudioInputOp,
+        reply: oneshot::Sender<Result<crate::audio_inputs::AudioInputResult, ConfigError>>,
+    },
     Settings {
         settings: Box<model::ShowSettings>,
         reply: oneshot::Sender<Result<(), ApiError>>,
@@ -102,6 +106,21 @@ impl ShowHandle {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Request::Inputs { op, reply })
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "the server is shutting down"))?;
+        rx.await
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "the show actor stopped"))?
+    }
+
+    /// Applies a change of the audio inputs or their bindings (see [`crate::audio_inputs`]).
+    /// Runs in order with the show commands.
+    pub async fn audio_inputs(
+        &self,
+        op: crate::audio_inputs::AudioInputOp,
+    ) -> Result<crate::audio_inputs::AudioInputResult, ConfigError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Request::AudioInputs { op, reply })
             .await
             .map_err(|_| ApiError::new(ErrorCode::Unavailable, "the server is shutting down"))?;
         rx.await
@@ -170,6 +189,7 @@ pub fn spawn(shared: Arc<Shared>, initial: ShowState) -> ShowHandle {
         captions_key: Default::default(),
         sound_recheck: None,
         step0: Default::default(),
+        inputs_mode_on: Default::default(),
     };
     let first = Arc::new(StateSnapshot {
         revision: actor.revision,
@@ -198,6 +218,8 @@ struct StatusKey {
     displays: Vec<protocol::DisplayInfo>,
     /// The sound card's state and why (lost, back again: the status bar shows it, H05-1).
     audio: (protocol::AudioOutputState, Option<String>),
+    /// The audio inputs' devices and why (missing, back again: Oriel shows it).
+    inputs: Vec<(protocol::AudioInputDeviceState, Option<String>)>,
 }
 
 impl StatusKey {
@@ -220,6 +242,12 @@ impl StatusKey {
             diagnostics: s.diagnostics.clone(),
             displays: s.displays.clone(),
             audio: (s.audio.output_state, s.audio.detail.clone()),
+            inputs: s
+                .audio
+                .inputs
+                .iter()
+                .map(|i| (i.device, i.detail.clone()))
+                .collect(),
         }
     }
 
@@ -228,6 +256,7 @@ impl StatusKey {
         if self.diagnostics != new.diagnostics
             || self.displays != new.displays
             || self.audio != new.audio
+            || self.inputs != new.inputs
             || self.screens.len() != new.screens.len()
         {
             return true;
@@ -271,6 +300,10 @@ struct Actor {
     sound_recheck: Option<Instant>,
     /// When the screens started the live slide's first build step (H04-2).
     step0: crate::element_video::Step0,
+    /// The audio inputs whose mode was On at the last [`Actor::sync_audio_inputs`]: an input
+    /// that is On now and was not (the server started, its document was loaded or changed to
+    /// On) is turned on.
+    inputs_mode_on: std::collections::HashSet<model::AudioInputId>,
 }
 
 /// How often timer states are checked (a timer expiring is broadcast within this).
@@ -391,6 +424,14 @@ impl Actor {
         media_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut timer_tick = tokio::time::interval(TIMER_CHECK);
         timer_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The audio inputs' devices open now (their meters show before anyone turns one on),
+        // and the inputs whose mode is On start.
+        let before = self.state.clone();
+        self.sync_audio_inputs();
+        if self.state != before {
+            self.shared.publish(self.state.clone());
+            self.broadcast();
+        }
         // Macros that run when the server starts, in their list order (as `GET /macros`): only
         // on a server whose own setting says so (macros are the site's, on every server of it).
         let run_here = load_startup_macros(&self.shared.data().root).run_here;
@@ -446,6 +487,13 @@ impl Actor {
                             }
                             let _ = reply.send(res);
                         }
+                        Some(Request::AudioInputs { op, reply }) => {
+                            let res = self.change_audio_inputs(op).await;
+                            if let Err(e) = &res {
+                                tracing::info!("audio input change refused: {}", e.error);
+                            }
+                            let _ = reply.send(res);
+                        }
                         Some(Request::Settings { settings, reply }) => {
                             let _ = reply.send(self.change_settings(*settings).await);
                         }
@@ -460,6 +508,9 @@ impl Actor {
                 }
                 _ = media_tick.tick() => self.media_tick().await,
                 _ = timer_tick.tick() => self.timer_tick(),
+                _ = sleep_until(self.state.next_due()), if !self.state.pending.is_empty() => {
+                    self.run_due().await;
+                }
                 _ = sleep_until(self.sound_recheck), if self.sound_recheck.is_some() => {
                     self.sound_recheck = None;
                     self.sync_element_sounds();
@@ -504,6 +555,8 @@ impl Actor {
             Command::RestoreLayer { layer } => self.state.restore_layer(d, layer),
             Command::ClearAll => {
                 self.state.clear_all(d);
+                // Every delayed action, a macro's too (see `crate::show`'s module docs).
+                self.state.pending.clear();
                 Ok(())
             }
             Command::ClearGroup { id } => self.state.clear_group(d, id),
@@ -730,6 +783,11 @@ impl Actor {
                 output,
                 muted,
             } => self.set_level(target, layer, output, None, Some(muted)),
+            Command::AudioInput {
+                input,
+                on,
+                level_db,
+            } => self.state.audio_input(d, input, on, level_db),
             Command::PlayTestTone { frequency, seconds } => {
                 let f = frequency.unwrap_or(1000.0);
                 let secs = seconds.unwrap_or(2.0);
@@ -781,16 +839,50 @@ impl Actor {
                 ));
             }
         };
+        // A command that cleared a slide layer cancels that slide's delayed actions.
+        for (layer, was, now) in [
+            (Layer::Slide, before.slide, self.state.slide),
+            (
+                Layer::Announcements,
+                before.announcements,
+                self.state.announcements,
+            ),
+        ] {
+            if was.is_some() && now.is_none() {
+                let origin = crate::show::ActionOrigin::Slide(layer);
+                self.state.cancel_pending(|o| o == origin);
+            }
+        }
         // Capture and communication actions the command ran (also when it failed half way).
         let effects = std::mem::take(&mut self.state.effects);
         self.perform(effects);
         r?;
-        self.want_media(&before);
+        self.settle(&before).await;
+        Ok(self.revision)
+    }
+
+    /// Runs the delayed actions that are due (see [`crate::show`]'s module docs), as a command
+    /// would.
+    async fn run_due(&mut self) {
+        let data = self.shared.data();
+        let before = self.state.clone();
+        self.state.run_due(&data, Instant::now());
+        drop(data);
+        let effects = std::mem::take(&mut self.state.effects);
+        self.perform(effects);
+        self.settle(&before).await;
+        self.save_look().await;
+    }
+
+    /// After a change of the state from `before`: media, sound, publishing and broadcasting.
+    async fn settle(&mut self, before: &ShowState) {
+        self.want_media(before);
         self.sync_videos().await;
         self.sync_audio().await;
         self.sync_element_sounds();
         self.sync_live_sound();
-        if self.state != before || self.transport_changed {
+        self.sync_audio_inputs();
+        if self.state != *before || self.transport_changed {
             self.transport_changed = false;
             self.shared.publish(self.state.clone());
             self.broadcast();
@@ -807,7 +899,6 @@ impl Actor {
             let sh = self.shared.clone();
             tokio::task::spawn_blocking(move || sh.announce_presentation_media(id));
         }
-        Ok(self.revision)
     }
 
     /// Performs a command's capture and communication actions (see [`crate::show`]'s module
@@ -1072,6 +1163,69 @@ impl Actor {
         crate::live_sound::sync(&self.shared, want, self.layer_fade(Layer::VideoInput));
     }
 
+    /// Keeps the audio inputs' devices open and the inputs that are on in the mix (see
+    /// [`crate::audio_inputs`]); an input whose mode became On is turned on (Off, and the
+    /// Auto modes, not supported yet, do nothing).
+    fn sync_audio_inputs(&mut self) {
+        let data = self.shared.data();
+        let mode_on = crate::audio_inputs::mode_on(&data);
+        for id in mode_on.difference(&self.inputs_mode_on) {
+            self.state.audio_inputs.entry(*id).or_default().on = true;
+        }
+        self.inputs_mode_on = mode_on;
+        let hub = &self.shared.sound;
+        hub.inputs.configure(&hub.engine, &data);
+        hub.inputs
+            .sync(&hub.engine, &data, &self.state.audio_inputs);
+    }
+
+    /// Validates, persists and applies a change of the audio inputs (see
+    /// [`crate::audio_inputs`]): the documents are written atomically, swapped in, and the
+    /// devices follow.
+    async fn change_audio_inputs(
+        &mut self,
+        op: crate::audio_inputs::AudioInputOp,
+    ) -> Result<crate::audio_inputs::AudioInputResult, ConfigError> {
+        let data = self.shared.data();
+        let plan = crate::audio_inputs::plan(&data, op)?;
+        if plan.writes.is_empty() {
+            return Ok(plan.result);
+        }
+        let root = data.root.clone();
+        let writes = plan.writes.clone();
+        tokio::task::spawn_blocking(move || crate::store::apply(&root, &writes))
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?
+            .map_err(|e| match e {
+                crate::store::StoreError::TooNew(m) => ApiError::new(ErrorCode::Conflict, m),
+                crate::store::StoreError::Io(e) => ApiError::new(
+                    ErrorCode::Internal,
+                    format!("saving the audio input failed: {e:#}"),
+                ),
+            })?;
+        let new = Arc::new(data.with_audio_inputs(plan.audio_inputs, plan.bindings));
+        self.state.follow_inputs(&new);
+        self.shared.set_data(new);
+        self.sync_audio_inputs();
+        self.shared.publish(self.state.clone());
+        self.broadcast();
+        for (kind, id, change) in &plan.changes {
+            let _ = self
+                .shared
+                .events
+                .send(Arc::new(ServerMessage::DocumentChanged {
+                    kind: *kind,
+                    id: id.to_string(),
+                    change: *change,
+                    revision: None,
+                    client_id: None,
+                    ops: None,
+                    collection: None,
+                }));
+        }
+        Ok(plan.result)
+    }
+
     /// The fade of a layer's sound for its last change: the dissolve's length (0 for cuts).
     fn layer_fade(&self, layer: Layer) -> f64 {
         self.state
@@ -1245,6 +1399,7 @@ impl Actor {
                 }
                 hub.set_output(id, db, muted);
             }
+            VolumeTarget::AudioInputs => hub.set_inputs_level(db, muted),
         }
         self.transport_changed = true;
         Ok(())
@@ -1592,9 +1747,17 @@ impl Actor {
                     format!("saving the configuration failed: {e:#}"),
                 ),
             })?;
-        let new = Arc::new(data.with_config(plan.screens, plan.looks, plan.masks, plan.outputs));
+        let mut new = data.with_config(plan.screens, plan.looks, plan.masks, plan.outputs);
+        let audio_inputs = plan.audio_inputs.is_some();
+        if let Some((inputs, bindings)) = plan.audio_inputs {
+            new = new.with_audio_inputs(inputs, bindings);
+        }
+        let new = Arc::new(new);
         // Only the configuration changed: a held copy of a deleted live slide stays on screen.
         self.state.revalidate_config(&new);
+        if audio_inputs {
+            self.state.follow_inputs(&new);
+        }
         // A saved edit of the live look plays the look's transition, like making it live. The
         // state carrying it goes out with the new data (before the engine reconfigures, which
         // wakes the render thread), so the render that shows the edit plays it.
@@ -1618,6 +1781,9 @@ impl Actor {
         self.shared.set_data(new.clone());
         // R2-1: the looks and screens decide which element videos the screens draw.
         self.sync_element_sounds();
+        if audio_inputs {
+            self.sync_audio_inputs();
+        }
         if look_edited {
             self.shared.publish(self.state.clone());
         }
@@ -1978,6 +2144,7 @@ impl Actor {
         self.sync_audio().await;
         self.sync_element_sounds();
         self.sync_live_sound();
+        self.sync_audio_inputs();
         if screens_changed {
             let (sh, d) = (self.shared.clone(), new.clone());
             let _ = tokio::task::spawn_blocking(move || crate::engine::apply_config(&sh, &d)).await;
@@ -2327,6 +2494,7 @@ impl Actor {
                 self.state.audio_playlist,
                 self.state.audio_shuffle,
                 self.state.audio_repeat,
+                self.shared.sound.inputs.states(d, &self.state.audio_inputs),
             ),
             captions: self.shared.captions.state(),
         }

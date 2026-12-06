@@ -384,13 +384,14 @@ impl From<&Options> for Idn {
 
 impl Idn {
     /// The hosting configuration at `place`: [`Config::hosted`], the carrier and the
-    /// auto-switch given, and no link component (`Config::link`, which `Config::hosted`
-    /// turns on): no link to a Site Manager, no IDN modules and no local API port in a Node a
-    /// Vesper program hosts. Machines reach a Vesper site on the LAN only, and only Vesper's
-    /// own commands join or leave sites.
+    /// auto-switch given, and no link component (`Config::link` off, which `Config::hosted`
+    /// turns on) and no local API (`Config::local_api`): no link to a Site Manager, no IDN
+    /// modules and no local API port in a Node a Vesper program hosts. Machines reach a
+    /// Vesper site on the LAN only, and only Vesper's own commands join or leave sites.
     pub fn config(&self, place: Place) -> Config {
         let mut cfg = Config::hosted(place);
-        cfg.link = None;
+        cfg.link = false;
+        cfg.local_api = None;
         if let Some(c) = &self.carrier {
             cfg.product = Some(c.product.clone());
             cfg.product_version = Some(c.version.clone());

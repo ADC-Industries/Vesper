@@ -121,8 +121,11 @@ pub mod package;
 pub mod prep;
 pub mod relink;
 pub mod search;
+pub mod site_codexes;
 pub mod storage;
 pub mod store;
+pub mod sync;
+pub mod sync_run;
 pub mod trash;
 pub mod uploads;
 pub mod worker;
@@ -173,7 +176,8 @@ pub struct CodexOptions {
     /// The UDP port of the box-to-Codex link (IDN's `channel/1`), on the Codex box and on show
     /// boxes: `0` (the default) picks a free one of IDN's media range, which the site's
     /// directory tells the other machines. Set a fixed port where firewalls sit between
-    /// buildings (the VPN routed, without NAT) and open it for UDP.
+    /// buildings (the VPN routed, without NAT) and open it for UDP, and for TCP with the same
+    /// number (IDN's channel also listens on TCP: its fallback where UDP is blocked).
     pub channel_port: u16,
     /// A show box's media cache cap, bytes (default 32 GiB): IDN removes unpinned copies,
     /// least recently used first, to stay under it.

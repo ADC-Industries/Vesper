@@ -151,6 +151,11 @@ pub const CODEX_BOX: &[(&str, &str)] = &[
     ("DELETE", "/codex/trash"),
     ("POST", "/codex/collections/*/media/search"),
     ("GET", "/codex/library"),
+    // Several Codexes in one site: the boxes' choice is the site server's; Open from picks
+    // in the Codex's collections.
+    ("*", "/codex/box-codex"),
+    ("*", "/codex/box-codex/*"),
+    ("GET", "/codex/collections/*/items"),
     // Settings backups (a show box offers its own snapshot with `POST
     // /codex/backups/snapshots`, answered here).
     ("GET", "/codex/backups"),
@@ -349,6 +354,7 @@ pub fn elsewhere(sh: &Shared) -> Response {
             error,
             current: None,
             codex,
+            site: None,
         }),
     )
         .into_response()

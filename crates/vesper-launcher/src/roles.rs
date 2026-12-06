@@ -604,7 +604,19 @@ impl Launcher {
     /// server): the leave goes to that server, with the same key, and only once it took the PC
     /// out (or says it is gone already) are the keys forgotten; when it can't, nothing changes
     /// here and the error says what to do.
+    ///
+    /// On the PC whose own Vesper server runs the site ([`Launcher::site_here`]) it refuses
+    /// ([`LauncherError::SiteRunHere`], nothing changes): the site keeps running here and the
+    /// next role run would join it again by itself.
     pub async fn leave_site(self: &Arc<Self>) -> Result<protocol::LauncherLeft, LauncherError> {
+        let l = self.clone();
+        let here = tokio::task::spawn_blocking(move || l.site_here())
+            .await
+            .map_err(|e| LauncherError::Io(e.to_string()))?;
+        if let Some(site) = here {
+            tracing::info!(site = %site.site_name, "not leaving: the server on this PC runs the site");
+            return Err(LauncherError::SiteRunHere(site));
+        }
         let site = self.site();
         let mut left = protocol::LauncherLeft::default();
         let mut problems = Vec::new();

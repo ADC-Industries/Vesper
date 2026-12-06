@@ -73,6 +73,7 @@ pub mod slides_import;
 pub mod sources;
 pub mod state;
 pub mod streaming;
+pub mod transept;
 pub mod translate;
 pub mod updates;
 
@@ -104,6 +105,7 @@ pub use slides_import::*;
 pub use sources::*;
 pub use state::*;
 pub use streaming::*;
+pub use transept::*;
 pub use translate::*;
 pub use updates::*;
 

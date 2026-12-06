@@ -20,6 +20,7 @@ impl IntoResponse for Error {
                 error: self.0,
                 current: None,
                 codex: None,
+                site: None,
             }),
         )
             .into_response()
@@ -36,6 +37,7 @@ impl IntoResponse for ConfigError {
                 error: self.error,
                 current: self.current,
                 codex: None,
+                site: None,
             }),
         )
             .into_response()

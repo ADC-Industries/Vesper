@@ -6,7 +6,7 @@
 //! | `POST /updates/packages?file=NAME` | a signed package as the body, its `.minisig` file base64 in `X-Vesper-Signature` (admins) → `201 UpdatePackage`; `400` bad signature, `409` already there |
 //! | `GET  /updates/packages/{id}/file`, `…/signature` | the package (Range) and its `.minisig` text |
 //! | `DELETE /updates/packages/{id}` | (admins) → `204` |
-//! | `PUT  /updates/launchers/{machineId}` | a Launcher's `LauncherReport` (its machine's Launcher key, the server machine, or an admin's key: see [`report`]) → `LauncherActions` queued for it |
+//! | `PUT  /updates/launchers/{machineId}` | a Launcher's `LauncherReport` (its machine's Launcher key, the server machine, or an admin's key: see [`report`]) → `LauncherActions` queued for it, with `github`: this server checking GitHub (on, last check, hours between checks) |
 //! | `GET  /updates/launchers` | `LauncherEntry[]`: every Launcher's last report, online, pending actions, newer versions in the channel |
 //! | `POST /updates/launchers/{machineId}/actions` | a `LauncherAction` (admins) → `202 LauncherEntry` |
 //! | `POST /updates/launchers/{machineId}/join-code` | (that machine's Launcher key only) → `LauncherJoinCode`: a join code for its display box (Vesper Mosaic Display's embedded IDN Node, or an earlier release's IDN Node) ([`join_code`]) |
@@ -380,7 +380,17 @@ async fn report(
     }
     app.shared.mosaic.note_launcher_report(&r, Some(peer.ip()));
     let actions = app.shared.updates.report(r).map_err(Error)?;
-    ok(LauncherActions { actions })
+    // Where the channel's packages come from: the Launcher's window says when this server
+    // last looked on GitHub.
+    let gh = app.shared.releases.status();
+    ok(LauncherActions {
+        actions,
+        github: Some(protocol::ChannelGithub {
+            enabled: gh.settings.enabled,
+            last_check: gh.last_check,
+            interval_hours: gh.settings.interval_hours,
+        }),
+    })
 }
 
 /// A join code for a display box (`docs/LAUNCHER-PLAN.md`, round 3): the machine's Launcher

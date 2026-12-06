@@ -727,6 +727,29 @@ pub struct AudioDeviceInfo {
     pub channels: Option<u32>,
 }
 
+/// `GET /api/v1/audio-input-devices`: a capture device of the server's machine (a sound card's
+/// inputs, a USB microphone, a virtual sound card), to bind an audio input to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioInputDeviceInfo {
+    /// The name to store in the input's binding (`{"type": "device", "name"}`).
+    pub name: String,
+    /// What it is, for people.
+    pub description: String,
+    /// Input channels it opens with by default (when known: a busy device's aren't).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub channels: Option<u32>,
+    /// The system's default capture device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub default: bool,
+    /// Held by another program now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub busy: bool,
+}
+
 // ---- looks and masks -------------------------------------------------------------------------
 
 /// A look with its revision: `GET`, `POST`, `PUT /api/v1/looks/{id}`, `POST …/duplicate`. Same
@@ -785,7 +808,10 @@ pub struct StartupMacros {
 /// (Import ▸ ProPresenter Library…) onto this server, each compared with the server's own by
 /// the collision model of every import (`new`, `identical`, `conflict`, `sameName` by name;
 /// the same choices as a package's). The looks already name this server's screens (the user
-/// matched them); the masks are written first, so the looks can use them.
+/// matched them); the masks are written first, so the looks can use them. The program's audio
+/// inputs come along (each server has its own): their names, mode, level and channels, and
+/// this server's capture device for those whose device it has (`audioInputBindings`; the rest
+/// stay unbound until someone picks one in Settings ▸ Audio).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LookImport {
@@ -795,6 +821,13 @@ pub struct LookImport {
     /// The masks (the looks' and others picked).
     #[serde(default)]
     pub masks: Vec<model::Mask>,
+    /// The audio inputs (their program's IDs: its audio input actions name them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_inputs: Vec<model::AudioInput>,
+    /// This server's capture device for some of `audioInputs` (by their IDs as sent; a
+    /// `device` source only). Set on an input the import writes that has no device here yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_input_bindings: Vec<model::AudioInputBinding>,
     /// The program they come from (a kept-both document's name suffix: "Lyrics
     /// (ProPresenter)"; else " (imported)").
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -813,11 +846,12 @@ pub struct LookImport {
     pub same_name: Option<crate::CollisionChoice>,
 }
 
-/// The answer to `POST /api/v1/looks/import`: each look and mask compared with the server's.
+/// The answer to `POST /api/v1/looks/import`: each look, mask and audio input compared with the
+/// server's.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LookImportPreview {
-    /// The masks, then the looks.
+    /// The masks, then the looks, then the audio inputs.
     pub items: Vec<crate::PackagePreviewItem>,
 }
 
@@ -852,9 +886,14 @@ pub struct LooksImported {
     /// “Lower Third” isn't in this server's collection").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
-    /// The IDs that changed (macros naming a look follow them).
+    /// The IDs that changed (macros naming a look or an audio input follow them).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remapped: Vec<ImportedId>,
+    /// The audio inputs of this import (as this server has them after it: written, already
+    /// there, or the server's own one kept) that have no capture device here: their names.
+    /// Someone picks one in Settings ▸ Audio; their actions work from then on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_device: Vec<String>,
 }
 
 /// `POST /api/v1/looks/{id}/duplicate`, `/masks/{id}/duplicate`: a copy with a new ID, right
@@ -893,6 +932,25 @@ pub struct VideoInputEntry {
     #[serde(flatten)]
     pub input: model::VideoInput,
     /// Where it comes from on this box (its `InputBinding`); `None`: not bound here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<model::InputSource>,
+}
+
+/// A logical audio input with this box's binding: `GET /api/v1/audio-inputs` (a list),
+/// `GET`, `POST`, `PUT /api/v1/audio-inputs/{id}`. The same rules as [`VideoInputEntry`]:
+/// `source` absent or `null` = not bound here; `PUT` and `DELETE` take `If-Match`. A source
+/// is a capture device of this machine (`{"type": "device", "name"}`, a name from
+/// `GET /audio-input-devices`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioInputEntry {
+    /// Opaque content revision (of the input and its binding).
+    pub revision: String,
+    /// The portable document.
+    #[serde(flatten)]
+    pub input: model::AudioInput,
+    /// Where it comes from on this box (its `AudioInputBinding`); `None`: not bound here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub source: Option<model::InputSource>,

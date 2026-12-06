@@ -18,7 +18,7 @@ Vesper's installs an IDN Node. The `vesper-idn-node` package and the Launcher's 
 more (no display box was ever set up with them, so there is no migration), and old
 `vesper-idn-node` packages in a site's update channel are listed as "IDN Node (retired)".
 
-**No IDN components either** (IDN v0.4.0-Beta39). Since 0.4 IDN ships no installers, packages or
+**No IDN components either** (IDN v0.4.7-Beta46). Since 0.4 IDN ships no installers, packages or
 UI of its own: a release's assets are components for the installers of the applications that
 carry IDN (`idn-{linux,windows}-x64-VER-TAG.zip`, laid out as IDN's `docs/LINUX-COMPONENTS.md`
 and `docs/WINDOWS-COMPONENTS.md` say). Vesper ships none of them: the server and Vesper Mosaic
@@ -462,7 +462,7 @@ Product name "Vesper Oriel", identifier `org.vesper.oriel`, program `vesper-orie
 The Windows installer installs per machine (administrator prompt; `C:\Program Files\Vesper Oriel`,
 Start menu entry for every account), so one install serves every Windows account at the church;
 each account keeps its own settings (its app-data folder). Tauri's `installMode: "perMachine"`,
-plus our hook `apps/control/src-tauri/windows/installer-hooks.nsh`: a per-user install of an
+plus our hook `apps/oriel/src-tauri/windows/installer-hooks.nsh`: a per-user install of an
 earlier test build under the installing account (`%LOCALAPPDATA%\Vesper Oriel`) is uninstalled
 silently first, its settings kept; one under another account (elevated with a different
 administrator's password) isn't seen and stays until that account removes it in Settings ▸ Apps.
@@ -471,6 +471,32 @@ for `x86_64-pc-windows-gnu` like the server, so it carries `WebView2Loader.dll` 
 `vesper-oriel.exe` (Tauri's bundler adds it); the C runtimes are linked statically. The shell's
 library is built as an `rlib` only: the template's `cdylib` (for Android/iOS) can't link for
 the GNU target (too many exports).
+
+### Stream Decks and MIDI controllers (Settings ▸ Controllers)
+
+Oriel drives Stream Decks itself over USB HID (the `hidapi` crate, pure Rust: hidraw on Linux,
+the Windows HID API on Windows; no Elgato software, no libudev) and listens to MIDI inputs (the
+`midir` crate: ALSA on Linux, WinMM on Windows). Windows needs nothing more. On Linux:
+
+- **Stream Decks need a udev rule**, or only root can open them. The `.deb` installs it as
+  `/usr/lib/udev/rules.d/60-vesper-oriel-streamdeck.rules`
+  (`apps/oriel/src-tauri/linux/60-vesper-oriel-streamdeck.rules`, through `bundle.linux.deb.files`
+  in `tauri.conf.json`) and reloads the rules after installing (`linux/postinst.sh`). It gives the
+  user signed in at the computer access to Elgato's devices (vendor `0fd9`, `TAG+="uaccess"`).
+  With the **AppImage**, add the rule by hand once:
+
+  ```sh
+  sudo tee /etc/udev/rules.d/60-vesper-oriel-streamdeck.rules >/dev/null <<'RULES'
+  SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0fd9", TAG+="uaccess"
+  SUBSYSTEM=="usb", ATTRS{idVendor}=="0fd9", TAG+="uaccess"
+  RULES
+  sudo udevadm control --reload-rules && sudo udevadm trigger
+  ```
+
+  then unplug the deck and plug it in again. Without the rule Settings ▸ Controllers says the deck
+  was found but can't be opened.
+- **MIDI** uses ALSA's sequencer: the `.deb` depends on `libasound2` (on Ubuntu 24.04 and later,
+  `libasound2t64` provides it); desktop users can open `/dev/snd/seq` without anything else.
 
 ## Unsigned installers
 
@@ -652,16 +678,16 @@ machine's keys; a display box's Vesper Mosaic Display stops until the machine jo
 doctor library, in the Launcher's own process; no IDN program needed) and explains them, with the Launcher's status and "Copy report" (keys and tokens redacted);
 `curl -s http://127.0.0.1:5556/launcher/v1/diagnostics` on a headless box.
 
-**The Launcher's window** is a page of Oriel's web build (`apps/control/launcher.html`,
+**The Launcher's window** is a page of Oriel's web build (`apps/oriel/launcher.html`,
 `src/launcher/`: its third entry, after Oriel and `/admin`), not part of the Launcher's binary: a
 plain `cargo build` or `cargo test` needs no npm. The Launcher's local API serves it at `/` (the
 window) and `/tray` (the tray's flyout, the same page) from its UI folder: `launcher.html` and
 `assets/` (`GET /assets/…`, nothing outside the folder). The packages install only that page's
-files, listed from the build's manifest by `apps/control/scripts/page-files.mjs`: the .deb in
+files, listed from the build's manifest by `apps/oriel/scripts/page-files.mjs`: the .deb in
 `/usr/share/vesper-launcher/ui/`, the Windows installer in `ui\` next to `vesper-launcher.exe`
 (replaced as a whole on upgrade). Without them (a broken install, a development build) `/` is a
 short page saying the window isn't installed and to reinstall the Launcher. For development:
-`npm run build` in `apps/control`, then `vesper-launcher --ui-dir apps/control/dist` (or
+`npm run build` in `apps/oriel`, then `vesper-launcher --ui-dir apps/oriel/dist` (or
 `VESPER_LAUNCHER_UI_DIR`, or `"uiDir"` in the configuration). The page runs only its own
 scripts (CSP `script-src 'self'`) and is never framed.
 
@@ -672,7 +698,7 @@ the Launcher's own page (`http://127.0.0.1:5556/`). Linux: `/usr/bin/vesper-laun
 started at every log-in by `/etc/xdg/autostart`. Build it with
 `cargo build --release` in `apps/launcher-tray/src-tauri` (build-deb.sh does). Screenshots of the
 window and the flyout: `node apps/launcher-tray/shots.mjs <folder>` after `npm run build` in
-`apps/control` (it serves the built page with a stand-in for the Launcher's API).
+`apps/oriel` (it serves the built page with a stand-in for the Launcher's API).
 
 **Windows** (`packaging/windows/build-launcher.sh`, cross-built like the server):
 `vesper-launcher-<version>-setup.exe` (NSIS, administrator) installs `vesper-launcher.exe`, its
@@ -797,7 +823,7 @@ scripts/release.sh launcher 0.2.0 --no-build   # packages already in packaging/o
 ```
 
 The version must be what the product's sources say (`crates/vesper-server/Cargo.toml`,
-`crates/vesper-launcher/Cargo.toml`, `apps/control/src-tauri/tauri.conf.json`): change it there
+`crates/vesper-launcher/Cargo.toml`, `apps/oriel/src-tauri/tauri.conf.json`): change it there
 first. The `idn-node-v…` line of earlier releases (the bundled IDN Node, `vesper-idn-node`) is
 retired: no more releases, and the checkers ignore its tags. The script builds with the scripts above
 (`--no-build` takes what is in `packaging/out/`, the newest revision of each `.deb`), signs each
@@ -836,6 +862,9 @@ uploading the release's files (the package and its `.minisig`) in Site ▸ Updat
   unmodified LGPL-only DLLs, linked dynamically and replaceable, with the LGPL text
   (`licenses\FFMPEG-LICENSE.txt`) and `licenses\FFMPEG-NOTICE.txt` (which build, where its source
   is, the offer to provide it). No GPL or non-free FFmpeg components are shipped.
+- Oriel's controller support: `hidapi` (MIT), `midir` (MIT), `ab_glyph` (Apache-2.0), `wuff`
+  (MIT) and `image` (MIT OR Apache-2.0), compiled in; key labels are drawn in Inter (SIL Open
+  Font License, the font Oriel's web build already ships).
 - mimalloc (the server's Rust allocator, cargo feature `mimalloc`, off by default; only in builds that turn it on): MIT
   (© Microsoft Corporation), its C source compiled in statically on Linux and Windows by the
   `mimalloc` crate (MIT); no runtime file, nothing for the installers to ship besides the

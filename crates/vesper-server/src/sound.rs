@@ -5,7 +5,8 @@
 //!   slide's video elements' ([`GROUP_SLIDE`], see [`crate::element_video`]) and the audio
 //!   layer ([`GROUP_AUDIO`]: audio bins and audio playlists, [`LiveAudio`]). The live source on
 //!   the video-input layer plays through its own lane ([`GROUP_LIVE`], see
-//!   [`crate::live_sound`]). A play's level and routing come from its trigger's `AudioSettings`; each
+//!   [`crate::live_sound`]). Audio inputs that are on play in [`GROUP_INPUTS`] (see
+//!   [`crate::audio_inputs`]). A play's level and routing come from its trigger's `AudioSettings`; each
 //!   layer has its own level and mute (`setVolume` / `setMute` with `target: "layer"`).
 //! - **A/V sync: the sound is the clock.** A play keeps a [`MediaClock`] (what the operator
 //!   commanded: start, pause, seek) and, with sound, an [`AvSync`]. Its audio source aligns
@@ -48,6 +49,8 @@ pub const GROUP_SLIDE: Group = 3;
 pub const GROUP_TONE: Group = 4;
 /// Group of the video-input layer's live source.
 pub const GROUP_LIVE: Group = 5;
+/// Group of the audio inputs ([`crate::audio_inputs`]).
+pub const GROUP_INPUTS: Group = 6;
 
 /// Source ID of the test tone (play IDs start at 1).
 const TONE_ID: u64 = u64::MAX - 1;
@@ -635,6 +638,8 @@ pub struct Hub {
     outputs: Mutex<HashMap<OutputId, Arc<OutputAudio>>>,
     config: Mutex<AudioDeviceConfig>,
     device_override: Option<String>,
+    /// The audio inputs' devices and their place in the mix.
+    pub inputs: crate::audio_inputs::Runtime,
 }
 
 impl Hub {
@@ -668,6 +673,7 @@ impl Hub {
             outputs: Mutex::new(HashMap::new()),
             config: Mutex::new(config.clone()),
             device_override,
+            inputs: crate::audio_inputs::Runtime::default(),
         }
     }
 
@@ -730,6 +736,21 @@ impl Hub {
         true
     }
 
+    /// Sets the audio inputs' fader and / or mute.
+    pub fn set_inputs_level(&self, db: Option<f64>, muted: Option<bool>) {
+        let mut l = lock(&self.layers);
+        let v = &mut l.audio_inputs;
+        if let Some(d) = db {
+            v.db = d.clamp(MIN_DB, MAX_DB);
+        }
+        if let Some(m) = muted {
+            v.muted = m;
+        }
+        let VolumeState { db, muted } = *v;
+        drop(l);
+        self.engine.set_group(GROUP_INPUTS, db, muted);
+    }
+
     /// Layer levels.
     pub fn layers(&self) -> AudioLayerVolumes {
         *lock(&self.layers)
@@ -774,6 +795,7 @@ impl Hub {
         playlist: Option<PlaylistContext>,
         shuffle: bool,
         repeat: bool,
+        inputs: Vec<protocol::AudioInputState>,
     ) -> protocol::AudioState {
         let st = self.engine.status();
         let (master_db, muted) = self.engine.master();
@@ -793,6 +815,7 @@ impl Hub {
             shuffle,
             repeat,
             playlist,
+            inputs,
         }
     }
 }

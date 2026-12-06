@@ -14,14 +14,18 @@
 //! - **Kept** in `<data>/machine/signage.json` (channels, playlists, feeds, settings, the
 //!   override) and `signage-cache.json` (the last good rows of each feed, the last forecast).
 //! - **Feeds** are read by IDN's `idn-feeds` on their own interval, off the async threads; a
-//!   failed read keeps the last good rows. **Weather** is Open-Meteo's, every 30 minutes; it
-//!   hides when the last forecast is older than 6 hours.
+//!   failed read keeps the last good rows. **Weather** is Open-Meteo's ([`weather`]), every
+//!   30 minutes (5 minutes after a failed read, which keeps the last good forecast); it hides
+//!   when the last forecast is older than 6 hours. Slides and announcements show it through
+//!   tokens (`{weather.temp}`, [`tokens`]) and the built-in weather slide.
 //!
 //! Only the site's server (the one running the Site Manager) renders signage.
 
 pub mod compose;
 pub mod feeds;
+pub mod icons;
 pub mod schedule;
+pub mod tokens;
 pub mod weather;
 
 use crate::config::ConfigOp;
@@ -104,6 +108,12 @@ struct Cache {
     weather: Option<protocol::SignageWeather>,
     #[serde(skip)]
     weather_tried: u64,
+    /// When the next read is due (ms; 0: at once).
+    #[serde(skip)]
+    weather_next: u64,
+    /// Why the last read failed (`None`: it didn't).
+    #[serde(skip)]
+    weather_problem: Option<String>,
     /// Counts changes of the place or unit: a read started before one is dropped (H02-6).
     #[serde(skip)]
     weather_generation: u64,
@@ -159,14 +169,15 @@ pub struct Signage {
     pub kick: tokio::sync::Notify,
     /// One [`ensure`] at a time (the upkeep's and a request's would both make a screen).
     ensuring: tokio::sync::Mutex<()>,
-    /// Open-Meteo's forecast and geocoding addresses (tests point them elsewhere).
-    pub endpoints: Mutex<(String, String)>,
+    /// Open-Meteo's forecast and geocoding addresses (`None`: the weather isn't read and
+    /// places aren't searched, as in tests).
+    open_meteo: Option<weather::OpenMeteo>,
 }
 
 impl Signage {
     /// Loads `<data>/machine/signage.json` (a damaged file is kept aside and signage starts
-    /// afresh).
-    pub fn load(data_dir: &Path) -> Self {
+    /// afresh); the weather is read at `open_meteo` (`None`: never).
+    pub fn load(data_dir: &Path, open_meteo: Option<weather::OpenMeteo>) -> Self {
         let path = data_dir.join("machine").join("signage.json");
         let cache_path = data_dir.join("machine").join("signage-cache.json");
         let feed_files = data_dir.join(feeds::FOLDER);
@@ -207,7 +218,7 @@ impl Signage {
             cache_writing: Mutex::new(()),
             kick: tokio::sync::Notify::new(),
             ensuring: tokio::sync::Mutex::new(()),
-            endpoints: Mutex::new((weather::FORECAST.into(), weather::GEOCODING.into())),
+            open_meteo,
         }
     }
 
@@ -327,6 +338,7 @@ impl Signage {
             playlists: s.playlists,
             feeds,
             weather: fresh_weather(&cache, &s.settings, now_ms()).cloned(),
+            weather_status: self.weather_status(&cache, &s.settings),
             settings: s.settings,
             override_: s.over,
         }
@@ -626,7 +638,9 @@ impl Signage {
                 }
                 sv.name = sv.name.trim().chars().take(MAX_NAME).collect();
             }
-            let moved = s.settings.place != st.place || s.settings.fahrenheit != st.fahrenheit;
+            let moved = s.settings.place != st.place
+                || s.settings.fahrenheit != st.fahrenheit
+                || (st.weather && !s.settings.weather);
             s.settings = st.clone();
             Ok((st, moved))
         })?;
@@ -634,6 +648,8 @@ impl Signage {
             let mut c = lock(&self.cache);
             c.weather = None;
             c.weather_tried = 0;
+            c.weather_next = 0;
+            c.weather_problem = None;
             c.weather_generation += 1;
         }
         Ok(st.0)
@@ -730,6 +746,7 @@ impl Signage {
             return Some(Vec::new());
         };
         let zone = model::Rect::new(0.0, 0.0, size.width, size.height);
+        let wx = wx(&cache, &store.settings, now_ms());
         let mut out = Vec::new();
         for it in &pl.items {
             let feed = match &it.content {
@@ -747,7 +764,7 @@ impl Signage {
                 _ => None,
             };
             if let Ok((mut slide, canvas)) =
-                compose::item(&it.content, data, feed.as_ref(), zone, size)
+                compose::item(&it.content, data, feed.as_ref(), wx.as_ref(), zone, size)
             {
                 if !matches!(it.content, SignageContent::Slide { .. }) {
                     compose::stamp(&mut slide, &format!("{id}:{}:still", it.id));
@@ -796,11 +813,8 @@ impl Signage {
             Some((f, rows.unwrap_or_default()))
         };
         let weather = fresh_weather(&cache, &store.settings, ms);
-        let unit = if store.settings.fahrenheit {
-            "°F"
-        } else {
-            "°C"
-        };
+        let unit = unit(&store.settings);
+        let wx = wx(&cache, &store.settings, ms);
         let clock = (
             format!("{:02}:{:02}", now.hour(), now.minute()),
             format!("{} {} {}", now.format("%A"), now.day(), now.format("%B")),
@@ -880,7 +894,14 @@ impl Signage {
                         SignageContent::Feed { feed, .. } => feed_rows(feed),
                         _ => None,
                     };
-                    match compose::item(&it.content, data, feed.as_ref(), zones.main, size) {
+                    match compose::item(
+                        &it.content,
+                        data,
+                        feed.as_ref(),
+                        wx.as_ref(),
+                        zones.main,
+                        size,
+                    ) {
                         Ok(mut m) => {
                             // A presentation's slide keeps its own IDs; built ones get stable
                             // ones (H02-1).
@@ -1083,22 +1104,23 @@ impl Signage {
                 lock(&me.reading).remove(&key);
             });
         }
-        let Some(place) = store.settings.place.clone() else {
+        let (Some(place), Some(om), true) = (
+            store.settings.place.clone(),
+            self.open_meteo.as_ref(),
+            store.settings.weather,
+        ) else {
             return;
         };
         let (due, generation) = {
             let c = lock(&self.cache);
-            (
-                ms.saturating_sub(c.weather_tried) >= weather::REFRESH.as_millis() as u64,
-                c.weather_generation,
-            )
+            (ms >= c.weather_next, c.weather_generation)
         };
         let key = format!("\u{0}weather#{generation}");
         if !due || !lock(&self.reading).insert(key.clone()) {
             return;
         }
         let me = self.clone();
-        let base = lock(&self.endpoints).0.clone();
+        let base = om.forecast.clone();
         let f = store.settings.fahrenheit;
         std::thread::spawn(move || {
             let r = weather::read(&base, &place, f, now_ms());
@@ -1148,12 +1170,38 @@ impl Signage {
         if c.weather_generation != generation {
             return false;
         }
-        c.weather_tried = now_ms();
+        let ms = now_ms();
+        c.weather_tried = ms;
         match r {
-            Ok(w) => c.weather = Some(w),
-            Err(why) => tracing::warn!("signage: the weather couldn't be read: {why}"),
+            Ok(w) => {
+                c.weather = Some(w);
+                c.weather_problem = None;
+                c.weather_next = ms + weather::REFRESH.as_millis() as u64;
+            }
+            // The last good forecast stays (shown until it is 6 hours old).
+            Err(why) => {
+                tracing::warn!("signage: the weather couldn't be read: {why}");
+                c.weather_problem = Some(why);
+                c.weather_next = ms + weather::RETRY.as_millis() as u64;
+            }
         }
         true
+    }
+
+    /// How the weather's reads go, for `GET /signage`.
+    fn weather_status(&self, c: &Cache, s: &SignageSettings) -> protocol::SignageWeatherStatus {
+        let problem = if !s.weather {
+            None
+        } else if self.open_meteo.is_none() {
+            Some("this server doesn't read the weather".to_string())
+        } else {
+            c.weather_problem.clone()
+        };
+        protocol::SignageWeatherStatus {
+            read_at: c.weather.as_ref().map(|w| w.read_at),
+            tried_at: (c.weather_tried > 0).then_some(c.weather_tried),
+            problem,
+        }
     }
 
     /// Places found by name (`GET /signage/places?q=`; blocking).
@@ -1161,8 +1209,13 @@ impl Signage {
         if q.trim().chars().count() < 2 {
             return Ok(Vec::new());
         }
-        let base = lock(&self.endpoints).1.clone();
-        weather::places(&base, q).map_err(|e| {
+        let Some(om) = &self.open_meteo else {
+            return Err(api(
+                ErrorCode::Unavailable,
+                "this server doesn't search places (no Open-Meteo address)",
+            ));
+        };
+        weather::places(&om.geocoding, q).map_err(|e| {
             api(
                 ErrorCode::Unavailable,
                 format!("the place search couldn't be reached: {e}"),
@@ -1175,7 +1228,23 @@ impl Signage {
         let mut c = lock(&self.cache);
         c.weather = Some(w);
         c.weather_tried = now_ms();
+        c.weather_next = c.weather_tried + weather::REFRESH.as_millis() as u64;
+        c.weather_problem = None;
     }
+}
+
+/// The settings' unit sign.
+fn unit(s: &SignageSettings) -> &'static str {
+    if s.fahrenheit { "°F" } else { "°C" }
+}
+
+/// The weather slides show now (`None`: off, no place, nothing fresh).
+fn wx<'a>(c: &'a Cache, s: &'a SignageSettings, ms: u64) -> Option<tokens::Wx<'a>> {
+    Some(tokens::Wx {
+        weather: fresh_weather(c, s, ms)?,
+        place: s.place.as_ref().map_or("", |p| p.name.as_str()),
+        unit: unit(s),
+    })
 }
 
 /// The forecast when a place is set and it isn't stale.
@@ -1185,6 +1254,9 @@ fn fresh_weather<'a>(
     ms: u64,
 ) -> Option<&'a protocol::SignageWeather> {
     s.place.as_ref()?;
+    if !s.weather {
+        return None;
+    }
     c.weather
         .as_ref()
         .filter(|w| ms.saturating_sub(w.read_at) <= weather::STALE.as_millis() as u64)
@@ -1214,6 +1286,7 @@ fn title(it: &SignageItem, data: &ShowData, s: &Stored) -> String {
             .iter()
             .find(|f| &f.id == feed)
             .map_or_else(|| "A deleted feed".into(), |f| format!("Feed: {}", f.name)),
+        SignageContent::Weather => "Weather".into(),
     }
 }
 
@@ -1259,6 +1332,7 @@ fn check_item(it: &mut SignageItem, s: &Stored) -> Result<(), ApiError> {
             }
             *rows = (*rows).clamp(1, 8);
         }
+        SignageContent::Weather => {}
     }
     Ok(())
 }
@@ -1659,7 +1733,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vesper-signage-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("portable")).unwrap();
         let data = ShowData::load(&dir).unwrap();
-        let sg = Arc::new(Signage::load(&dir));
+        let sg = Arc::new(Signage::load(&dir, None));
         sg.managed.store(true, Ordering::Release);
         Fx { dir, sg, data }
     }
@@ -1812,9 +1886,9 @@ mod tests {
         }
         assert_eq!(lock(&f.sg.cache).feeds[&feed.id].rows[0]["Event"], "New");
 
-        // The weather: a forecast in °C arriving after the switch to °F is dropped.
+        // The weather: a forecast in °F arriving after the switch to °C is dropped.
         let g = lock(&f.sg.cache).weather_generation;
-        f.sg.put_settings(of(json!({"fahrenheit": true, "services": []})))
+        f.sg.put_settings(of(json!({"fahrenheit": false, "services": []})))
             .unwrap();
         let w: protocol::SignageWeather = of(json!({"temperature": 20.0, "summary": "Sun",
             "high": 22.0, "low": 12.0, "readAt": now_ms(), "credit": "x"}));
@@ -1833,5 +1907,158 @@ mod tests {
         assert!(f.sg.stand_down());
         assert!(f.sg.plan(&ch.id).blank);
         assert!(!f.sg.stand_down(), "once");
+    }
+
+    fn forecast(temperature: f64, read_at: u64) -> protocol::SignageWeather {
+        of(
+            json!({"temperature": temperature, "summary": "Light rain", "code": 61,
+            "icon": "rain", "high": 52.0, "low": 38.0, "readAt": read_at,
+            "credit": weather::CREDIT, "days": [
+                {"date": "2026-11-25", "code": 61, "summary": "Light rain", "icon": "rain",
+                 "high": 52.0, "low": 38.0, "precipitation": 80},
+                {"date": "2026-11-26", "code": 0, "summary": "Clear", "icon": "clear",
+                 "high": 49.0, "low": 36.0}
+            ]}),
+        )
+    }
+
+    /// A failed read keeps the last good forecast (and its time), says why, and tries again
+    /// sooner. The read goes through the real fetch path, at an address of this machine,
+    /// which the feeds' policy refuses before connecting (no network).
+    #[test]
+    fn a_failed_weather_read_keeps_the_last_good_forecast() {
+        let dir = std::env::temp_dir().join(format!("vesper-signage-{}", uuid::Uuid::new_v4()));
+        let om = weather::OpenMeteo {
+            forecast: "http://127.0.0.1:9/v1/forecast".into(),
+            geocoding: "http://127.0.0.1:9/v1/search".into(),
+        };
+        let sg = Arc::new(Signage::load(&dir, Some(om)));
+        sg.managed.store(true, Ordering::Release);
+        sg.put_settings(of(
+            json!({"place": {"name": "Springfield", "latitude": 39.8,
+            "longitude": -89.6}, "services": []}),
+        ))
+        .unwrap();
+        let good = forecast(47.0, now_ms() - 60_000);
+        let g = lock(&sg.cache).weather_generation;
+        assert!(sg.took_weather(g, Ok(good.clone())));
+        let st = sg.state();
+        assert_eq!(st.weather.as_ref(), Some(&good));
+        assert_eq!(st.weather_status.read_at, Some(good.read_at));
+        assert_eq!(st.weather_status.problem, None);
+        // The next read is due now: it fails.
+        lock(&sg.cache).weather_next = 0;
+        sg.reads_due();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while lock(&sg.cache).weather_problem.is_none() {
+            assert!(Instant::now() < deadline, "never tried");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let st = sg.state();
+        assert_eq!(
+            st.weather.as_ref(),
+            Some(&good),
+            "the last good forecast stays"
+        );
+        assert_eq!(st.weather_status.read_at, Some(good.read_at));
+        assert!(st.weather_status.tried_at.unwrap() >= good.read_at);
+        assert!(st.weather_status.problem.is_some());
+        let c = lock(&sg.cache).clone();
+        let retry = c.weather_next - c.weather_tried;
+        assert_eq!(retry, weather::RETRY.as_millis() as u64);
+        // Once six hours old it hides; switched off it hides at once.
+        lock(&sg.cache).weather.as_mut().unwrap().read_at = now_ms() - 7 * 3600 * 1000;
+        assert!(sg.state().weather.is_none());
+        lock(&sg.cache).weather = Some(good);
+        let mut off = sg.state().settings;
+        off.weather = false;
+        sg.put_settings(off).unwrap();
+        let st = sg.state();
+        assert!(st.weather.is_none());
+        assert_eq!(st.weather_status.problem, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A test server (no Open-Meteo address) never reads the weather and says so.
+    #[test]
+    fn a_server_without_open_meteo_reads_no_weather() {
+        let f = fx();
+        f.sg.put_settings(of(
+            json!({"place": {"name": "Springfield", "latitude": 39.8,
+            "longitude": -89.6}, "services": []}),
+        ))
+        .unwrap();
+        f.sg.reads_due();
+        assert!(lock(&f.sg.reading).is_empty());
+        let st = f.sg.state();
+        assert!(st.weather_status.problem.unwrap().contains("doesn't read"));
+        assert!(f.sg.places("Springfield").is_err());
+    }
+
+    /// The weather slide and an announcement's tokens on a channel.
+    #[test]
+    fn the_weather_slide_and_tokens_play() {
+        let f = fx();
+        let p =
+            f.sg.put_playlist(
+                None,
+                of(json!({"name": "Weather", "items": [
+                    {"content": {"kind": "weather"}, "duration": 10},
+                    {"content": {"kind": "text", "title": "{weather.place}",
+                     "body": "{weather.temp}{weather.unit} · {weather.text}"}, "duration": 10}
+                ]})),
+            )
+            .unwrap();
+        let ch =
+            f.sg.create_channel(of(json!({"name": "Lobby", "defaultPlaylist": p.id})))
+                .unwrap();
+        let texts = |sg: &Signage| -> Vec<String> {
+            let frames = lock(&sg.frames);
+            let Some((slide, _)) = &frames[&ch.id].main else {
+                return Vec::new();
+            };
+            slide
+                .elements
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    model::ElementKind::Text { text, .. } => Some(
+                        text.paragraphs
+                            .iter()
+                            .flat_map(|p| p.runs.iter().map(|r| r.text.clone()))
+                            .collect::<Vec<_>>()
+                            .join(""),
+                    ),
+                    _ => None,
+                })
+                .collect()
+        };
+        // No weather yet: the weather slide is skipped, the announcement's tokens are empty.
+        f.sg.tick(&f.data, chrono::Local::now(), Instant::now());
+        let now = f.sg.state().channels[0].now.clone().unwrap();
+        assert!(now.problem.unwrap().contains("no weather"));
+        assert_eq!(texts(&f.sg)[..2], ["".to_string(), " · ".to_string()]);
+        // With a place and a forecast: the weather slide shows first.
+        f.sg.put_settings(of(
+            json!({"place": {"name": "Springfield", "latitude": 39.8,
+            "longitude": -89.6}, "fahrenheit": true, "services": []}),
+        ))
+        .unwrap();
+        f.sg.set_weather(forecast(47.4, now_ms()));
+        lock(&f.sg.players).clear();
+        f.sg.tick(&f.data, chrono::Local::now(), Instant::now());
+        let t = texts(&f.sg);
+        for want in ["Springfield", "47°F", "Light rain", "Thursday", "49° / 36°"] {
+            assert!(t.iter().any(|x| x.contains(want)), "{want} in {t:?}");
+        }
+        assert!(t.iter().any(|x| x == weather::CREDIT), "the credit: {t:?}");
+        // The announcement: its tokens filled, the credit added.
+        let at = Instant::now() + Duration::from_secs(11);
+        f.sg.tick(&f.data, chrono::Local::now(), at);
+        let t = texts(&f.sg);
+        assert_eq!(
+            t[..2],
+            ["Springfield".to_string(), "47°F · Light rain".to_string()]
+        );
+        assert_eq!(t.last().map(String::as_str), Some(weather::CREDIT));
     }
 }

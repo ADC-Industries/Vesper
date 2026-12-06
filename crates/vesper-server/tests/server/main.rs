@@ -26,6 +26,7 @@ static VULKAN_ENCODE_OFF: extern "C" fn() = {
 
 mod api;
 mod audio;
+mod audio_inputs;
 mod builds;
 mod captions;
 mod chords;
@@ -67,6 +68,7 @@ mod songselect;
 mod stage;
 mod streaming;
 mod themes;
+mod transept;
 mod translate;
 mod updates;
 mod video;

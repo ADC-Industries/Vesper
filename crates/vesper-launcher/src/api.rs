@@ -16,11 +16,11 @@
 //!
 //! | Route | |
 //! |---|---|
-//! | `GET  /` | the Launcher's window (products, the setup): `launcher.html` of the UI folder ([`crate::Config::ui_folder`]: Oriel's web build's Launcher entry, `apps/control/src/launcher/`), or a short page saying it isn't installed |
+//! | `GET  /` | the Launcher's window (products, the setup): `launcher.html` of the UI folder ([`crate::Config::ui_folder`]: Oriel's web build's Launcher entry, `apps/oriel/src/launcher/`), or a short page saying it isn't installed |
 //! | `GET  /tray` | the tray icon's flyout (status, alert, the apps, Open / Check for updates / Check this PC / Quit): the same page, which shows the flyout at this path |
 //! | `GET  /assets/{file}` | the page's scripts, styles and fonts, from the UI folder's `assets/` |
 //! | `GET  /tray/do/{action}` | `204`: the flyout's buttons navigate here; the tray app acts on the navigation instead (`open`, `diagnostics`, `hide`, `quit`, `size?h=`, `open-url?u=`: Site settings, from the window too) |
-//! | `GET  /launcher/v1/overview` | `Overview`: the status, newer versions in the site's channel, the channel, the setup |
+//! | `GET  /launcher/v1/overview` | `Overview`: the status, newer versions in the site's channel, the channel (`channel.lastReached`: when a report last reached the site's server; `channel.github`: how that server checks GitHub, `{enabled, lastCheck?, intervalHours}`, as its report answer said), the setup |
 //! | `GET  /launcher/v1/setup` | `SetupView`: first run, roles (chosen, offered), joining the site |
 //! | `PUT  /launcher/v1/setup` | `{roles?, done?, machineName?}` → `SetupView` (`machineName`: the name for this PC, 1 to 60 characters; `null`: the host name again) |
 //! | `GET  /launcher/v1/settings`, `PUT …` | `Settings` `{autoRestart, updates: ask\|nightly\|asSoon, trayAtLogin, releaseChannel?: stable\|beta}`; `PUT` takes the ones to change ([`crate::settings`]) |
@@ -148,6 +148,17 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
 
 fn launcher_error(e: LauncherError) -> Response {
     let (s, c) = match &e {
+        // The site runs on this PC: named beside the error, as the server's `409` names it.
+        LauncherError::SiteRunHere(site) => {
+            return (
+                StatusCode::CONFLICT,
+                axum::Json(json!({
+                    "error": {"code": "siteRunHere", "message": e.to_string()},
+                    "site": site,
+                })),
+            )
+                .into_response();
+        }
         LauncherError::UnknownProduct(_) => (StatusCode::NOT_FOUND, "notFound"),
         LauncherError::Invalid(_) => (StatusCode::CONFLICT, "conflict"),
         LauncherError::Signature(_) => (StatusCode::UNPROCESSABLE_ENTITY, "badSignature"),
@@ -298,7 +309,7 @@ fn html(source: Vec<u8>) -> Response {
 }
 
 /// What `GET /` shows when the window's files aren't there (a broken install, or a build
-/// without Oriel's web build: `--ui-dir apps/control/dist` after `npm run build` there).
+/// without Oriel's web build: `--ui-dir apps/oriel/dist` after `npm run build` there).
 const NOT_INSTALLED: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vesper Launcher</title>

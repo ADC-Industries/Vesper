@@ -23,7 +23,7 @@ In scope:
 - **Vesper**, the server (`crates/vesper-server` and the crates it is built from): its REST and
   WebSocket API, pairing and site API keys, the site's device and user management, the Codex
   (content store, uploads, backups and encrypted exports), media handling and the importers.
-- **Vesper Oriel**, the control app (`apps/control`), including its Tauri shell.
+- **Vesper Oriel**, the control app (`apps/oriel`), including its Tauri shell.
 - **Vesper Launcher** (`crates/vesper-launcher`, `apps/launcher-tray`): its local API, package
   verification, installation, updates and rollback.
 - **Packaging** (`packaging/`): the Linux `.deb` packages and systemd units, the Windows

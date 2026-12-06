@@ -16,6 +16,13 @@
 //!   announced with `siteChanged` (`mosaic`). A screen whose feed Vesper never set keeps the
 //!   feed the box gives it; settings a box didn't take when they changed (it was away) are sent
 //!   again until it does.
+//! - **A box away** (it didn't answer at its last read): a change for it (a feed, settings, a
+//!   mode, a wall, a channel's new source, its power) is kept and answers as done, its screens
+//!   shown waiting for the box (`MosaicScreen.waiting`) until a read finds it again, and that
+//!   round sends it. Vesper resends its state itself, so IDN's held `to/` messages (its link)
+//!   aren't needed. Instant things (identify, a test pattern) don't wait: they fail, as stale
+//!   later; signage's override is drawn on the server's channel output and ends at its time,
+//!   so a box back late never shows an old one.
 //! - **Channels** are IDN routers on this server's own Node (`routers.list`, [`node`]): a screen
 //!   following a channel shows the router; without the routers each screen gets the channel's
 //!   source itself, and a channel's new source is set on every screen following it.
@@ -598,6 +605,10 @@ struct Live {
     reached: Option<(String, MosaicAddressFrom)>,
     /// The addresses it didn't answer at since it last did (the next one is tried: R9 A2-1).
     failed: Vec<String>,
+    /// The screens (0: the whole box) with a change kept while the box didn't answer: shown
+    /// as waiting for the box while it is away (cleared when it is read again, as that round
+    /// sends what was kept).
+    waiting: std::collections::BTreeSet<u32>,
     /// The box said it is another machine's than the Launcher reporting it (what it said):
     /// driven by its fingerprint, the claim not confirmed (R10 X1-1).
     other_machine: Option<String>,
@@ -1883,6 +1894,10 @@ impl Mosaic {
         let l = live.entry(machine.to_string()).or_default();
         l.reachable = reachable;
         l.problem = problem;
+        if reachable {
+            // This round sent what was kept for it.
+            l.waiting.clear();
+        }
         if let Some((info, address, sites, notice)) = said {
             l.info = info;
             l.site_address = address;
@@ -2154,6 +2169,10 @@ impl Mosaic {
                                         .and_then(|m| serde_json::from_value(m.clone()).ok())
                                 },
                                 current_mode: seen.and_then(|s| s.current_mode),
+                                waiting: offline
+                                    && (stored.unsent
+                                        || lv.waiting.contains(&n)
+                                        || lv.waiting.contains(&0)),
                                 power: power::screen_power(&sb, n, seen, offline),
                                 slideshow: self.slideshow_of(
                                     c,
@@ -2320,12 +2339,38 @@ impl Mosaic {
                     s.feed = source.to_string();
                 }
             }
-            Err(e) if l.reachable => {
-                l.errors.insert(n, (e.message.clone(), Instant::now()));
+            Err(e) => {
+                if l.reachable {
+                    l.errors.insert(n, (e.message.clone(), Instant::now()));
+                }
+                // Shown as waiting for the box once it is read as away.
+                l.waiting.insert(n);
             }
-            Err(_) => {}
         }
         r
+    }
+
+    /// Whether box `machine` didn't answer at its last read (or wasn't read yet).
+    fn away(&self, machine: &str) -> bool {
+        lock(&self.live).get(machine).is_none_or(|l| !l.reachable)
+    }
+
+    /// The outcome of a kept change sent to box `machine` (screen `n`; 0: the whole box). A box
+    /// away doesn't refuse it: the change waits for the box (`MosaicScreen.waiting`) and the
+    /// poll sends it when the box answers again, so it answers as done. A box that answers and
+    /// refuses it is the error, as before.
+    fn kept(&self, machine: &str, n: u32, r: Result<(), ApiError>) -> Result<(), ApiError> {
+        match r {
+            Err(_) if self.away(machine) => {
+                lock(&self.live)
+                    .entry(machine.to_string())
+                    .or_default()
+                    .waiting
+                    .insert(n);
+                Ok(())
+            }
+            r => r,
+        }
     }
 
     /// `PUT …/screens/{n}/feed` (blocking): kept, then set on the box.
@@ -2366,6 +2411,7 @@ impl Mosaic {
             self.source_of(&s, &feed)
         };
         let r = self.push_feed(site, machine, n, &source);
+        let r = self.kept(machine, n, r);
         self.announce(site);
         r
     }
@@ -2401,6 +2447,7 @@ impl Mosaic {
         if r.is_ok() {
             self.settings_taken(machine, n, &settings);
         }
+        let r = self.kept(machine, n, r);
         self.announce(site);
         r
     }
@@ -2451,6 +2498,7 @@ impl Mosaic {
         if r.is_ok() {
             self.settings_taken(machine, n, &cmd);
         }
+        let r = self.kept(machine, n, r);
         self.announce(site);
         r
     }
@@ -2762,7 +2810,8 @@ impl Mosaic {
                     .iter()
                     .filter(|(m, _)| names.contains_key(m))
                     .filter_map(|(m, n)| {
-                        self.push_feed(site, m, *n, &after)
+                        let r = self.push_feed(site, m, *n, &after);
+                        self.kept(m, *n, r)
                             .err()
                             .map(|e| format!("{} screen {n}: {}", names[m], e.message))
                     }),
@@ -3022,7 +3071,8 @@ impl Mosaic {
             {
                 r = self.push_feed(site, &m, n, &src);
             }
-            if let Err(e) = r {
+            // A box away takes it when it answers again (its settings are unsent, its feed kept).
+            if let Err(e) = self.kept(&m, n, r) {
                 failed.push(format!("{name} screen {n}: {}", e.message));
             }
         }
@@ -3131,9 +3181,12 @@ impl Mosaic {
                 continue;
             };
             if self.managed_box(&c.machine).is_ok() {
-                match self.on_box(site, &c.machine, "", |cl| cl.post("settings", &cmd)) {
-                    Ok(()) => self.settings_taken(&c.machine, c.screen, &cmd),
-                    Err(e) => failed.push(format!("screen {}: {}", c.screen, e.message)),
+                let r = self.on_box(site, &c.machine, "", |cl| cl.post("settings", &cmd));
+                if r.is_ok() {
+                    self.settings_taken(&c.machine, c.screen, &cmd);
+                }
+                if let Err(e) = self.kept(&c.machine, c.screen, r) {
+                    failed.push(format!("screen {}: {}", c.screen, e.message));
                 }
             }
         }
@@ -3359,6 +3412,8 @@ mod tests {
             machine: None,
             built_in: false,
             relay: false,
+            connections: vec![],
+            idn_compat: None,
         }
     }
 
@@ -3495,6 +3550,32 @@ mod tests {
             serde_json::from_slice(&std::fs::read(dir.join("machine/mosaic.json")).unwrap())
                 .unwrap();
         assert_eq!(kept["vesperBoxes"]["fp-box"]["node"], "fp-other");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A kept change a box away didn't take waits for the box (answered as done, the screen
+    /// marked); a box that answers and refuses it is the error; reading the box again clears
+    /// the mark (that round sends what was kept).
+    #[test]
+    fn a_change_for_a_box_away_waits_for_it() {
+        let dir = std::env::temp_dir().join(format!("vesper-mosaic-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Mosaic::load(&dir, Duration::from_secs(5), Arc::new(NoNodes));
+        let no = || Err(api(ErrorCode::Unavailable, "no answer"));
+        // Never read: away.
+        assert!(m.away("box"));
+        assert!(m.kept("box", 2, no()).is_ok());
+        assert!(lock(&m.live)["box"].waiting.contains(&2));
+        assert!(m.kept("box", 0, no()).is_ok(), "the box's power");
+        // Answering, it refused: the error, nothing waits.
+        lock(&m.live).get_mut("box").unwrap().reachable = true;
+        assert!(!m.away("box"));
+        assert_eq!(
+            m.kept("box", 3, no()).unwrap_err().code,
+            ErrorCode::Unavailable
+        );
+        assert!(!lock(&m.live)["box"].waiting.contains(&3));
+        assert!(m.kept("box", 3, Ok(())).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3854,6 +3935,7 @@ mod tests {
             modes: Vec::new(),
             mode: None,
             current_mode: None,
+            waiting: false,
             power: None,
             slideshow: None,
         }

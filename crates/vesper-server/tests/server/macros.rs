@@ -3,7 +3,9 @@
 //! the audience screen leaves the slide out), media playlist (a bin's item on the media layer),
 //! audio playlist (an audio playlist from an item), communication (UDP, TCP and HTTP to local
 //! listeners; a failure is a notice), capture (recording started and stopped, when the machine
-//! can encode), and macros that run when the server starts. Made-up names and addresses only.
+//! can encode), macros that run when the server starts, and action delays (a slide's and a
+//! macro's delayed actions run after their delay; what cancels them). Made-up names and
+//! addresses only.
 
 use crate::audio::{add_asset, tone_file};
 use crate::common::*;
@@ -1029,5 +1031,114 @@ async fn an_http_action_without_a_host_is_skipped() {
         })
         .collect();
     assert!(notices.is_empty(), "{notices:?}");
+    server.shutdown().await.unwrap();
+}
+
+/// Action delays: a macro's delayed action runs after its delay, not before; Clear All cancels
+/// it, a slide change doesn't. A slide's delayed action runs after its delay unless another
+/// slide is triggered on its layer or its layer is cleared first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delayed_actions_run_after_their_delay_unless_cancelled() {
+    const DELAY: f64 = 0.4;
+    // Long enough after the delay for an action that wasn't cancelled to have run.
+    const PAST_IT: Duration = Duration::from_millis(1200);
+    let fx = fixture("action-delays");
+    let plain = fx.plain_look.id.0.to_string();
+    let default = fx.default_look.id.0.to_string();
+    let delayed_look = || SlideAction {
+        delay: DELAY,
+        ..SlideAction::new(ActionKind::Look {
+            look: Link::to(fx.plain_look.id),
+        })
+    };
+    let later = Macro {
+        name: "Later".into(),
+        sort_key: "a".into(),
+        actions: vec![delayed_look()],
+        ..Macro::default()
+    };
+    write_macro(&fx, &later);
+    // The second song's first slide switches to the plain look after the delay.
+    let mut song = fx.second.clone();
+    song.sections[0].slides[0].actions.push(delayed_look());
+    write_doc(
+        &fx.dir,
+        "portable",
+        "presentation",
+        &song.id.0.to_string(),
+        &song,
+    );
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    let mut a = Client::connect(addr, "").await;
+    let look_now =
+        move || async move { get_json(addr, "/api/v1/state").await["state"]["activeLook"].clone() };
+    let slide =
+        |i: u32| json!({"type": "triggerSlide", "presentation": song.id.0.to_string(), "index": i});
+
+    // A macro: not at once, then after its delay.
+    a.ok(json!({"type": "setLook", "look": default})).await;
+    let t0 = Instant::now();
+    trigger(&mut a, &later).await;
+    assert_eq!(a.state["activeLook"], default.as_str());
+    a.wait_state("the macro's delayed look", |_, s| {
+        s["activeLook"] == plain.as_str()
+    })
+    .await;
+    let took = t0.elapsed();
+    assert!(
+        took >= Duration::from_secs_f64(DELAY - 0.01),
+        "ran after {took:?}"
+    );
+
+    // Clear All cancels it.
+    a.ok(json!({"type": "setLook", "look": default})).await;
+    trigger(&mut a, &later).await;
+    a.ok(json!({"type": "clearAll"})).await;
+    tokio::time::sleep(PAST_IT).await;
+    assert_eq!(
+        look_now().await,
+        default.as_str(),
+        "Clear All cancels a macro's delayed action"
+    );
+
+    // A slide's delayed action runs after its delay.
+    let t0 = Instant::now();
+    a.ok(slide(0)).await;
+    assert_eq!(a.state["activeLook"], default.as_str());
+    a.wait_state("the slide's delayed look", |_, s| {
+        s["activeLook"] == plain.as_str()
+    })
+    .await;
+    assert!(t0.elapsed() >= Duration::from_secs_f64(DELAY - 0.01));
+
+    // Another slide on the layer cancels it.
+    a.ok(json!({"type": "setLook", "look": default})).await;
+    a.ok(slide(0)).await;
+    a.ok(slide(1)).await;
+    tokio::time::sleep(PAST_IT).await;
+    assert_eq!(
+        look_now().await,
+        default.as_str(),
+        "the next slide cancels the delayed action"
+    );
+
+    // Clearing the slide layer cancels it.
+    a.ok(slide(0)).await;
+    a.ok(json!({"type": "clearLayer", "layer": "slide"})).await;
+    tokio::time::sleep(PAST_IT).await;
+    assert_eq!(
+        look_now().await,
+        default.as_str(),
+        "clearing the slide cancels it"
+    );
+
+    // A macro's delayed action outlives a slide change.
+    trigger(&mut a, &later).await;
+    a.ok(slide(1)).await;
+    a.wait_state("the macro's look after a slide change", |_, s| {
+        s["activeLook"] == plain.as_str()
+    })
+    .await;
     server.shutdown().await.unwrap();
 }

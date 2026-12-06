@@ -40,4 +40,4 @@ feed: string,
 /**
  * How many rows show (1–8).
  */
-rows: number, };
+rows: number, } | { "kind": "weather" };

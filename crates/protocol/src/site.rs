@@ -77,6 +77,21 @@ pub fn leave_elsewhere_message(server: &str) -> String {
     )
 }
 
+/// A `409 siteRunHere` in plain words: the site's server runs on this machine, so there is no
+/// other server's site to leave, and what to do instead (Site ▸ Security's "Join that site",
+/// once the site's other machines are gone). The same sentence everywhere: the server's answer
+/// to `POST /api/v1/site/leave`, the Launcher's refusal to leave (its window, `vesper-launcher
+/// leave`), and Oriel's `siteRunHereText` (`apps/oriel/src/lib/state/siteRunHere.ts`, which
+/// must say exactly this).
+pub fn site_run_here_message(site: &crate::ErrorSite) -> String {
+    format!(
+        "{} runs the site “{}” itself, so there is no other server's site to leave. To make it \
+         part of another server's site, use “Join that site” under This server on Site ▸ \
+         Security (this site's other machines leave or are removed first).",
+        site.server_name, site.site_name
+    )
+}
+
 /// The host of the site's server a [`leave_elsewhere_message`] names: without its port, IPv6
 /// without brackets (`192.0.2.10:5959` → `192.0.2.10`, `[2001:db8::1]:5959` →
 /// `2001:db8::1`). `None` when the message names none, or something that isn't a host.
@@ -796,6 +811,41 @@ pub struct SiteDevice {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub relay: bool,
+    /// How it is connected to the site now (IDN's machine list; empty: offline). A Vesper site
+    /// has no link component, so it is `lan` alone today.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<DeviceConnection>>")]
+    pub connections: Vec<DeviceConnection>,
+    /// Whether its IDN version (`version`) works with the site's Site Manager, by IDN's rule
+    /// (`idn_common::compat`: from the Site Manager's own release, as `0.4.0` to `0.4.x`).
+    /// Absent: no version reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub idn_compat: Option<IdnCompat>,
+}
+
+/// How a machine reaches the site's Site Manager (IDN's `connections`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceConnection {
+    /// The trust connection on the site's network (IDN's `trust`).
+    Lan,
+    /// IDN's link from outside the site's network (IDN's `link`).
+    Link,
+}
+
+/// A machine's IDN version against the site's Site Manager's (IDN's `compat` status).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum IdnCompat {
+    /// Works with it.
+    Ok,
+    /// Older than the oldest the Site Manager works with: update the machine.
+    TooOld,
+    /// Of a series newer than the Site Manager knows: update the site's server.
+    TooNew,
+    /// Not a version IDN can read.
+    Unknown,
 }
 
 /// `POST /api/v1/site/devices/{fingerprint}/relay` (admins): mark the machine a pairing relay,
@@ -1205,6 +1255,22 @@ pub struct SiteApiKey {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The sentence Oriel's `siteRunHereText` says too (its test has the same words).
+    #[test]
+    fn site_run_here_is_said_in_one_sentence() {
+        let site = crate::ErrorSite {
+            site_name: "Test Site".into(),
+            server_name: "BOX-1".into(),
+        };
+        assert_eq!(
+            site_run_here_message(&site),
+            "BOX-1 runs the site “Test Site” itself, so there is no other server's site to \
+             leave. To make it part of another server's site, use “Join that site” under This \
+             server on Site ▸ Security (this site's other machines leave or are removed first)."
+        );
+    }
 
     /// Review 4: the leave `409` names the membership's discovery address (with its port);
     /// the host is read from the very text the server sends.
@@ -1230,8 +1296,6 @@ mod tests {
             assert_eq!(leave_elsewhere_host(m), None, "{m}");
         }
     }
-
-    use super::*;
 
     #[test]
     fn a_site_is_joined_by_its_host_alone() {

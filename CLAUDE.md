@@ -3,7 +3,7 @@
 **Vesper** is the product family of an open-source church presentation system.
 The headless Rust render/playout server is **Vesper** (crate `crates/vesper-server`, package
 `vesper-server`, binary `vesper`); the Svelte/Tauri control app is **Vesper Oriel** ("Oriel" for short,
-in `apps/control`). Future products are named "Vesper <name>".
+in `apps/oriel`). Future products are named "Vesper <name>".
 Start with `ARCHITECTURE.md`. The protocol is documented in `crates/protocol/README.md`.
 
 Maintainers' machine-specific rules (not in the repository; ignored where the file doesn't exist):
@@ -37,7 +37,7 @@ export CARGO_INCREMENTAL=0          # incremental builds make target/ very large
 cargo test --workspace              # GPU tests need access to the render node (the `render` group)
 cargo clippy --workspace --all-targets -- -D warnings
 UPDATE_BINDINGS=1 cargo test -p protocol --test bindings   # after changing protocol/model types
-cd apps/control && npm run check && npx vitest run && npm run build
+cd apps/oriel && npm run check && npx vitest run && npm run build
 ```
 
 - Platforms: every UI runs on Windows and Linux. The server runs on Linux (Ubuntu LTS, primary) and

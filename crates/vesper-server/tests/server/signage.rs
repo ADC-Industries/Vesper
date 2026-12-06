@@ -2,7 +2,7 @@
 //! output named after it, renders its playlist's items (an announcement, an image) and switches
 //! on its schedule, skips an item it can't show, shows and clears an override (audited), plays a
 //! feed slide from a CSV file on the server, comes back after a restart, and plays a video
-//! item's sound when its switch is on.
+//! item's sound when its switch is on; the weather's settings and item work without the network.
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -649,5 +649,75 @@ async fn a_video_items_sound_plays_when_switched_on() {
     tokio::time::sleep(Duration::from_millis(1200)).await;
     assert_eq!(beeps(&server, 1300).await, 0, "switched off");
     let _ = ch;
+    server.shutdown().await.unwrap();
+}
+
+/// The weather's settings over the API: on by default in °F, a place and the unit kept,
+/// the status saying a test server never reads the weather (no Open-Meteo address: no
+/// network), the place search refused, and a playlist taking the weather item.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_weather_settings_and_item_without_network() {
+    let fx = fixture("signage-weather");
+    let server = boot(&fx).await;
+    let addr = server.addr;
+    let s = get_json(addr, "/api/v1/signage").await;
+    assert_eq!(s["settings"]["weather"], true, "{s:#}");
+    assert_eq!(s["settings"]["fahrenheit"], true, "{s:#}");
+    let put = ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/signage/settings",
+            Some(
+                json!({"place": {"name": "Springfield, Example State", "latitude": 39.8,
+                "longitude": -89.64}, "fahrenheit": false, "services": []}),
+            ),
+        )
+        .await,
+        200,
+        "settings",
+    );
+    assert_eq!(put["weather"], true);
+    assert_eq!(put["place"]["name"], "Springfield, Example State");
+    assert_eq!(
+        put["fahrenheit"], false,
+        "the unit is what the setting says"
+    );
+    let s = until_signage(addr, "the weather's status", |s| {
+        s["weatherStatus"]["problem"]
+            .as_str()
+            .is_some_and(|p| p.contains("doesn't read"))
+    })
+    .await;
+    assert!(s.get("weather").is_none(), "{s:#}");
+    let r = call(addr, "GET", "/api/v1/signage/places?q=Springfield", None).await;
+    assert_eq!(r.status, 503, "{}", String::from_utf8_lossy(&r.body));
+    let p = ok(
+        &call(
+            addr,
+            "POST",
+            "/api/v1/signage/playlists",
+            Some(json!({"name": "Weather", "items": [{"content": {"kind": "weather"}}]})),
+        )
+        .await,
+        201,
+        "a weather playlist",
+    );
+    assert_eq!(p["items"][0]["content"], json!({"kind": "weather"}));
+    // Switched off: no status problem.
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/signage/settings",
+            Some(json!({"weather": false, "services": []})),
+        )
+        .await,
+        200,
+        "off",
+    );
+    let s = get_json(addr, "/api/v1/signage").await;
+    assert_eq!(s["settings"]["weather"], false);
+    assert!(s["weatherStatus"].get("problem").is_none(), "{s:#}");
     server.shutdown().await.unwrap();
 }

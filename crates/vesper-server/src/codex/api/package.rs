@@ -3,8 +3,8 @@
 //! Codex box only (a show box answers `409 codexElsewhere`). Making a collection's package
 //! (audited `codex.package`) and importing a package (audited `codex.packageUpload`,
 //! `codex.packageImport`) need the least site role in `PackageSettings` (operators by default;
-//! the site's admin chooses, audited `codex.packageSettings`); a playlist's package any paired
-//! client's. A refusal for the import role names the role needed.
+//! the site's admin chooses, audited `codex.packageSettings`); a playlist's package, or one of
+//! picked items (Open from), any paired client's. A refusal for the import role names the role needed.
 //!
 //! | Route | |
 //! |---|---|
@@ -192,9 +192,11 @@ async fn create(
         }
     };
     let action = "codex.package";
-    let detail = json!({"collection": req.collection, "playlist": req.playlist});
-    // A whole collection needs the role the settings name; a playlist anyone's who can read it.
-    let actor = if req.playlist.is_none() {
+    let detail =
+        json!({"collection": req.collection, "playlist": req.playlist, "items": req.items.len()});
+    // A whole collection needs the role the settings name; a playlist or picked items (Open
+    // from) anyone's who can read them.
+    let actor = if req.playlist.is_none() && req.items.is_empty() {
         let role = app.shared.codex_writer.package_settings(&app.codex).backup;
         match at_least(&app, &access, peer, role, action, &detail).await {
             Ok(a) => Some(a),

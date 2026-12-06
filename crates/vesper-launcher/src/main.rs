@@ -25,7 +25,7 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     log_file: Option<PathBuf>,
     /// The folder the Launcher's window is served from (`launcher.html` and its `assets/`;
-    /// default: where the package installs it). For development: `apps/control/dist` after
+    /// default: where the package installs it). For development: `apps/oriel/dist` after
     /// `npm run build` there. `VESPER_LAUNCHER_UI_DIR` does the same.
     #[arg(long, value_name = "DIR")]
     ui_dir: Option<PathBuf>,

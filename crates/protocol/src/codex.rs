@@ -22,8 +22,9 @@
 //! - **Events:** `codexChanged {parts, collection?}` ([`CodexPart`]): refetch those parts.
 
 use model::{
-    AssetLocation, ChangeBy, ChangeEntry, CodexId, CodexRole, Collection, CollectionId,
-    DocumentKind, MediaAsset, MediaAssetId, MediaBinId, MediaBinItemId, MediaRootId, RelinkMethod,
+    AssetLocation, ChangeBy, ChangeEntry, CodexFollow, CodexId, CodexRole, Collection,
+    CollectionId, DocumentKind, MediaAsset, MediaAssetId, MediaBinId, MediaBinItemId, MediaRootId,
+    RelinkMethod,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
@@ -67,6 +68,118 @@ pub struct CodexStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<CodexBoxSync>>", optional)]
     pub boxes: Vec<CodexBoxSync>,
+    /// In a site: which Codex this box shows, as the site's server set it (`site` outside a
+    /// site, and on the site's server itself, which always shows its own).
+    #[serde(default)]
+    pub follow: CodexFollow,
+}
+
+/// One Codex of the site (`GET /api/v1/codex/site`). Every Vesper server keeps its own Codex;
+/// the site's are the site server's and those of the boxes set to show their own
+/// ([`CodexFollow::Own`]). Oriel reaches each over REST with its site key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteCodex {
+    /// The server holding it (`GET /api/v1/server`'s `id`).
+    pub server_id: String,
+    /// That server's name.
+    pub name: String,
+    /// The Codex's ID, once heard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub codex_id: Option<CodexId>,
+    /// Base URLs of its REST API (`http://host:port`, without `/api/v1`), as far as known.
+    pub addresses: Vec<String>,
+    /// It is the site server's Codex.
+    #[serde(default)]
+    pub site_server: bool,
+    /// It is the Codex of the server asked (its own, shown there).
+    #[serde(default)]
+    pub this_server: bool,
+    /// Heard from in the last 10 minutes (the site server's own: always).
+    pub online: bool,
+    /// When the site's server last heard from it (RFC 3339 UTC; absent for its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_seen: Option<String>,
+}
+
+/// `GET /api/v1/codex/site`: the site's Codexes as this server knows them (a box asks the
+/// site's server over its link; outside a site, only its own).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteCodexes {
+    /// The Codexes, the site server's first, then by name.
+    pub codexes: Vec<SiteCodex>,
+    /// The server ID of the Codex this server shows (its own, or the site server's it
+    /// copies), once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shown: Option<String>,
+    /// Why the list may be short (the site's server can't be reached from this box now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
+}
+
+/// A Vesper box of the site and the Codex it shows (`GET /api/v1/codex/box-codex`, on the
+/// site's server: Site ▸ Devices' Codex picker). A box is listed once it asked the site's
+/// Codex over its link.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxCodex {
+    /// Its IDN device fingerprint in the site (`SiteDevice.fingerprint`).
+    pub fingerprint: String,
+    /// Its name in the site.
+    pub name: String,
+    /// Its server ID (its own Codex's `SiteCodex.serverId`).
+    pub server_id: String,
+    /// The Codex set for it: the server ID of the site's server (the default), its own, or
+    /// another box showing its own.
+    pub codex: String,
+    /// The Codex it said it shows at its last request (a server ID; it takes a new setting
+    /// within its poll, 30 s; at once when online).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shows: Option<String>,
+    /// It asked in the last 10 minutes.
+    pub online: bool,
+    /// When it last asked (RFC 3339 UTC).
+    pub last_seen: String,
+}
+
+/// `PUT /api/v1/codex/box-codex/{fingerprint}` (the site's admin, on the site's server).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetBoxCodex {
+    /// The Codex the box shows from now on: a `SiteCodex.serverId` of `GET /codex/site` (the
+    /// site's server, the box itself, or another box showing its own).
+    pub codex: String,
+}
+
+/// `GET /api/v1/codex/collections/{id}/items`: what Open from can pick in a collection.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionItems {
+    /// The collection.
+    pub collection: CollectionId,
+    /// Its presentations by name, each with its library's name.
+    pub presentations: Vec<CollectionItem>,
+    /// Its playlists (not folders) by folder path and name.
+    pub playlists: Vec<CollectionItem>,
+}
+
+/// One item of [`CollectionItems`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionItem {
+    /// Its ID.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Where it is: a presentation's library, a playlist's folder path (`A / B`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub place: String,
 }
 
 /// A show box following a collection of this Codex (`CodexStatus.boxes`, on the Codex box).
@@ -1249,4 +1362,83 @@ pub struct VersionRestored {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub kept: Option<String>,
+}
+
+/// A collection of this Codex synced both ways with one of the site server's Codex (on a box
+/// showing its own: `GET /api/v1/codex/sync-links`). Newer edits win; the loser is kept in
+/// the history or as a "(conflict)" copy, flagged in [`SyncLinkInfo::conflicts`] until
+/// dismissed; deletes go to the trash.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncLinkInfo {
+    /// The link's ID.
+    pub id: String,
+    /// This Codex's collection.
+    pub collection: CollectionId,
+    /// Its name.
+    pub collection_name: String,
+    /// The site server's ID.
+    pub server_id: String,
+    /// The site server's name.
+    pub server_name: String,
+    /// The site server's collection.
+    pub remote_collection: CollectionId,
+    /// Its name, as last heard.
+    pub remote_name: String,
+    /// When the last run finished (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_run: Option<String>,
+    /// What kept the last run from finishing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
+    /// Conflicts not dismissed yet.
+    pub conflicts: Vec<SyncConflictInfo>,
+}
+
+/// A document edited on both sides between two runs ([`SyncLinkInfo::conflicts`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncConflictInfo {
+    /// `presentation/<id>`.
+    pub doc: String,
+    /// Its name.
+    pub name: String,
+    /// This Codex's edit won (else the site server's).
+    pub won_here: bool,
+    /// The loser's "(conflict)" copy (`theme/<id>`), when kept as one; none: in the history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub copy: Option<String>,
+    /// When (RFC 3339).
+    pub at: String,
+}
+
+/// `POST /api/v1/codex/sync-links`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSyncLink {
+    /// This Codex's collection.
+    pub collection: CollectionId,
+    /// The site server's collection.
+    pub remote_collection: CollectionId,
+}
+
+/// `POST /api/v1/codex/sync-links/{id}/run`: what the run did, and the link after.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncRun {
+    /// The link after the run.
+    pub link: SyncLinkInfo,
+    /// Documents copied here.
+    pub to_here: u32,
+    /// Documents copied to the site server's Codex.
+    pub to_there: u32,
+    /// Documents moved to the trash here.
+    pub trashed_here: u32,
+    /// Documents moved to the trash on the site server's Codex.
+    pub trashed_there: u32,
+    /// Steps that failed (tried again at the next run).
+    pub failed: Vec<String>,
 }

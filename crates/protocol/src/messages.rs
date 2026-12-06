@@ -152,6 +152,11 @@ pub enum ServerMessage {
         levels: Vec<f64>,
         /// Output buffer underruns since the server started.
         xruns: u64,
+        /// The audio inputs' meters (before their level: what the device gives), for the
+        /// inputs whose device runs.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<crate::state::AudioInputLevels>>", optional)]
+        inputs: Vec<crate::state::AudioInputLevels>,
     },
     /// Live timer values: sent at most once a second while a timer runs (only the running,
     /// overrun or just-expired timers). The full values are also in every `state`
@@ -182,6 +187,13 @@ pub enum ServerMessage {
     SourcesChanged {
         /// Every source.
         sources: Vec<crate::sources::LiveSource>,
+    },
+    /// Vesper Transept changed: the setting, the engine, a camera or a camera's status (its
+    /// link, last error, the preset it is moving to). The whole status, as `GET
+    /// /api/v1/transept` answers it; sent only when it differs from the last one sent.
+    TranseptChanged {
+        /// The status.
+        transept: crate::transept::TranseptStatus,
     },
     /// The answer to a client's `ping`.
     Pong {
@@ -299,6 +311,16 @@ pub struct ApiError {
     pub live: Option<Box<Vec<String>>>,
 }
 
+/// The site an error is about (`ErrorResponse.site`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ErrorSite {
+    /// The site's name (the server's name when none is set).
+    pub site_name: String,
+    /// The name of the server that runs it.
+    pub server_name: String,
+}
+
 impl ApiError {
     /// An error with a code and message.
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
@@ -373,6 +395,10 @@ pub enum ErrorCode {
     /// runs in another program (its loopback `POST join`, 409): that Node joins with its own
     /// tools, or is removed and the service restarted. Not worth trying again.
     OtherIdnNode,
+    /// Leaving another server's site (`POST /api/v1/site/leave`) on a server that runs its site
+    /// itself (409): there is no other site to leave. The body's `site` (beside `error`) names
+    /// the site and the server.
+    SiteRunHere,
     /// A code from a newer server.
     #[serde(other)]
     Unknown,
@@ -389,7 +415,8 @@ impl ErrorCode {
             ErrorCode::Conflict
             | ErrorCode::LiveShow
             | ErrorCode::CodexElsewhere
-            | ErrorCode::OtherIdnNode => 409,
+            | ErrorCode::OtherIdnNode
+            | ErrorCode::SiteRunHere => 409,
             ErrorCode::Locked => 423,
             ErrorCode::RateLimited => 429,
             ErrorCode::NotImplemented => 501,
@@ -417,4 +444,9 @@ pub struct ErrorResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub codex: Option<crate::CodexBox>,
+    /// On `409 siteRunHere`: the site this server runs itself, and the server's name, so a
+    /// client can say it in plain words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site: Option<ErrorSite>,
 }

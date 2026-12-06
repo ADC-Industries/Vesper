@@ -108,6 +108,34 @@ pub enum CodexRole {
     Unknown,
 }
 
+/// Which Codex a Vesper box in a site shows (set per box in Site ▸ Devices on the site's
+/// server; a newly joined box uses the site server's until set otherwise). Every Vesper keeps
+/// its own Codex either way: `site` copies one collection of the site server's Codex and shows
+/// it (role `client`, its own Codex dormant meanwhile); `own` shows its own Codex (role `host`)
+/// and offers it to the site as one of its Codexes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum CodexFollow {
+    /// The site server's Codex (the default).
+    #[default]
+    Site,
+    /// This box's own Codex.
+    Own,
+    /// The own Codex of another box of the site (`CodexConfig::follow_codex` says which).
+    Other,
+    /// Value from a newer schema (read as `site`).
+    #[serde(other)]
+    Unknown,
+}
+
+impl CodexFollow {
+    /// `own` (anything else follows the site's server).
+    pub fn is_own(self) -> bool {
+        self == CodexFollow::Own
+    }
+}
+
 /// The Codex a client box follows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -146,6 +174,20 @@ pub struct CodexConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub own_collection: Option<CollectionId>,
+    /// In a site: which Codex this box shows, as the site's server last said
+    /// ([`CodexFollow`]; kept here so a box away from the site keeps it).
+    #[serde(default, skip_serializing_if = "is_site")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<CodexFollow>", optional))]
+    pub follow: CodexFollow,
+    /// With `follow` `other`: the box whose own Codex this box shows (its server ID and its
+    /// fingerprint in the site).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub follow_codex: Option<CodexLink>,
+}
+
+fn is_site(f: &CodexFollow) -> bool {
+    *f == CodexFollow::Site
 }
 
 /// How a document changed (change log).
@@ -296,6 +338,8 @@ impl Default for CodexConfig {
             collection: None,
             codex: None,
             own_collection: None,
+            follow: CodexFollow::Site,
+            follow_codex: None,
         }
     }
 }

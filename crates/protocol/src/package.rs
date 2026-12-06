@@ -23,6 +23,8 @@ pub enum PackageKind {
     /// A playlist with its presentations, their libraries and themes, and the media they use
     /// (File ▸ Package Playlist…).
     Playlist,
+    /// Presentations and playlists picked one by one, with what they reach (Open from).
+    Selection,
 }
 
 /// A document in a package.
@@ -180,6 +182,10 @@ pub struct CreatePackage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub playlist: Option<String>,
+    /// Presentations and playlists to package, each with what it reaches (Open from; not
+    /// with `playlist`). The package is a `selection`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<PackageItemRef>,
     /// SHA-256s (lowercase hex) of media files to leave out: the Codex the package goes to has
     /// them already ([`MediaHave`]). They are listed in the manifest as `omitted`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -189,6 +195,16 @@ pub struct CreatePackage {
     /// playlist's media first, to ask the target which ones it has.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub list_only: bool,
+}
+
+/// A picked document of [`CreatePackage::items`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageItemRef {
+    /// `presentation` or `playlistNode` (a playlist, not a folder).
+    pub kind: DocumentKind,
+    /// Its ID.
+    pub id: String,
 }
 
 /// `201` to [`CreatePackage`]: the package, ready to download from

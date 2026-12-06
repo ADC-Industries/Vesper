@@ -3,4 +3,4 @@
 /**
  * What a package holds.
  */
-export type PackageKind = "collection" | "playlist";
+export type PackageKind = "collection" | "playlist" | "selection";

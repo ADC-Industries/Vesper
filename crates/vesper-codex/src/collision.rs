@@ -15,8 +15,8 @@
 //!   `keepExisting`: the package's presentations go into the collection's library of that name.
 //!
 //! **Where.** Everything here compares with an [`Existing`]: a collection
-//! ([`CollectionContent`]), or a server's own documents ([`BoxDocuments`]: its looks and masks,
-//! which Import ▸ ProPresenter Library… sends to the server the user picks), with the same
+//! ([`CollectionContent`]), or a server's own documents ([`BoxDocuments`]: its looks, masks and
+//! audio inputs, which Import ▸ ProPresenter Library… sends to the server the user picks), with the same
 //! classes and choices.
 //!
 //! **Content.** A playlist or presentation is compared as it would replace the collection's
@@ -79,6 +79,7 @@ pub const SAME_NAME_KINDS: &[DocumentKind] = &[
     DocumentKind::Macro,
     DocumentKind::Look,
     DocumentKind::Mask,
+    DocumentKind::AudioInput,
 ];
 
 /// What an import compares with: a collection, or a server's own documents
@@ -158,14 +159,16 @@ impl Existing for CollectionContent {
     }
 }
 
-/// A server's own documents an import compares with: its looks and masks (each server has
-/// its own; Import ▸ ProPresenter Library… sends the program's there).
+/// A server's own documents an import compares with: its looks, masks and audio inputs (each
+/// server has its own; Import ▸ ProPresenter Library… sends the program's there).
 #[derive(Clone, Copy, Debug)]
 pub struct BoxDocuments<'a> {
     /// Its looks.
     pub looks: &'a [model::Look],
     /// Its masks.
     pub masks: &'a [model::Mask],
+    /// Its audio inputs.
+    pub audio_inputs: &'a [model::AudioInput],
 }
 
 impl Existing for BoxDocuments<'_> {
@@ -179,6 +182,9 @@ impl Existing for BoxDocuments<'_> {
         let cur = match kind {
             DocumentKind::Look => serde_json::to_value(self.looks.iter().find(|l| l.id.0 == id)?),
             DocumentKind::Mask => serde_json::to_value(self.masks.iter().find(|m| m.id.0 == id)?),
+            DocumentKind::AudioInput => {
+                serde_json::to_value(self.audio_inputs.iter().find(|a| a.id.0 == id)?)
+            }
             _ => return None,
         }
         .ok()?;
@@ -194,7 +200,11 @@ impl Existing for BoxDocuments<'_> {
             .masks
             .iter()
             .map(|m| (DocumentKind::Mask, m.id.0, m.name.clone()));
-        looks.chain(masks).collect()
+        let inputs = self
+            .audio_inputs
+            .iter()
+            .map(|a| (DocumentKind::AudioInput, a.id.0, a.name.clone()));
+        looks.chain(masks).chain(inputs).collect()
     }
 
     fn taken(&self) -> Vec<(DocumentKind, String)> {
@@ -694,6 +704,7 @@ fn typed(kind: DocumentKind, v: &Value) -> Option<Value> {
         DocumentKind::Macro => r::<model::Macro>(v),
         DocumentKind::Look => r::<model::Look>(v),
         DocumentKind::Mask => r::<model::Mask>(v),
+        DocumentKind::AudioInput => r::<model::AudioInput>(v),
         _ => None,
     }
 }
@@ -1123,9 +1134,15 @@ mod tests {
             ..Default::default()
         };
         let (looks, masks) = (vec![look.clone()], vec![mask.clone()]);
+        let inputs = vec![model::AudioInput {
+            name: "Pulpit mic".into(),
+            sort_key: "a".into(),
+            ..Default::default()
+        }];
         let t = BoxDocuments {
             looks: &looks,
             masks: &masks,
+            audio_inputs: &inputs,
         };
         // The same look in another place: identical; changed: a conflict; another one of the
         // same name: same name; a new mask: new.
@@ -1175,6 +1192,26 @@ mod tests {
         assert_eq!(r.remap.get(&named.id.0), Some(&mask.id.0));
         assert_eq!(r.docs[0].1["id"], mask.id.0.to_string());
         assert_eq!(r.docs[1].1["screens"][0]["mask"], mask.id.0.to_string());
+        // Audio inputs too: the same one elsewhere in the list is identical; another one of
+        // the same name is same-name.
+        let mut moved_input = inputs[0].clone();
+        moved_input.sort_key = "zz".into();
+        let other_input = model::AudioInput {
+            name: "pulpit MIC".into(),
+            ..Default::default()
+        };
+        let cs = classify(
+            Some(&t),
+            &[(DocumentKind::AudioInput, v(&moved_input))],
+            &HashMap::new(),
+        );
+        assert_eq!(class(&cs, inputs[0].id.0), C::Identical);
+        let cs = classify(
+            Some(&t),
+            &[(DocumentKind::AudioInput, v(&other_input))],
+            &HashMap::new(),
+        );
+        assert_eq!(class(&cs, other_input.id.0), C::SameName);
     }
 
     #[test]

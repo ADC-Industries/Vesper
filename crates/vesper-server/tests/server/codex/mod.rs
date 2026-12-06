@@ -12,6 +12,7 @@ mod media;
 mod media_convert;
 mod media_prep;
 mod migration;
+mod multi_codex;
 mod packages;
 mod pptx;
 mod relink;

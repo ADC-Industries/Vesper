@@ -1,22 +1,22 @@
 // Screenshots of the Vesper Launcher's screens for design reviews: the setup (every step and
 // state), the window, and the tray icon's flyout. The page is Oriel's web build's Launcher
-// entry (apps/control/dist/launcher.html: `npm run build` there first), served as the Launcher
+// entry (apps/oriel/dist/launcher.html: `npm run build` there first), served as the Launcher
 // serves it, with a stand-in for the Launcher's local API (synthetic data only), so no service
 // or network is needed.
 //
 //   node apps/launcher-tray/shots.mjs [<output folder>]
 //
-// Uses Oriel's Playwright (apps/control: `npm ci` there first) and the same headless Chromium
+// Uses Oriel's Playwright (apps/oriel: `npm ci` there first) and the same headless Chromium
 // (ORIEL_CHROMIUM overrides it). The PNGs are never committed.
 
 import { mkdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "../control/node_modules/playwright-core/index.mjs";
+import { chromium } from "../oriel/node_modules/playwright-core/index.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const UI = join(ROOT, "apps/control/dist");
+const UI = join(ROOT, "apps/oriel/dist");
 const OUT = resolve(process.argv[2] ?? join(tmpdir(), "launcher-shots"));
 const CHROMIUM =
   process.env.ORIEL_CHROMIUM ??
@@ -43,6 +43,10 @@ const SITE = { name: "BOOTH-SERVER", site: "Example Church", url: "http://192.0.
 // (An older server, or one in another server's site, advertises no site name: listed by its host.)
 const SITE2 = { name: "HALL-SERVER", site: null, url: "http://192.0.2.30:5555", host: "hall-server.local", version: "0.2.0" };
 const JOINED = { state: "joined", server: SITE.url, serverName: SITE.site, keyId: "k1", joinedAt: "2026-11-29T10:00:00Z" };
+// Times relative to now (the window says "2 h ago").
+const before = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+// The site's server checking GitHub, as its report answer says.
+const SITE_GITHUB = () => ({ enabled: true, lastCheck: before(125), intervalHours: 6 });
 
 let S;
 // `noDisplay`: a PC where the Launcher can't set up a display box (no Mosaic Display package).
@@ -91,7 +95,7 @@ function overview() {
     hasLog: { "vesper-oriel": false, vesper: true, "vesper-mosaic-display": true, "vesper-launcher": true },
     channel: S.channel,
     setup: { firstRun: S.firstRun, roles: [], availableRoles: [], join: S.join, roleStatus: { applied: [] }, machineName: S.name ?? "BOOTH-PC", defaultMachineName: "BOOTH-PC", machineId: "4f1c2a9e-0000-4000-8000-000000000001", role: S.role, runState: S.run.state },
-    github: { direct: false, status: {} }, run: S.run, light: "ok", settings: S.settings, lastCheck: S.lastCheck,
+    github: S.github ?? { direct: false, status: {} }, run: S.run, light: "ok", settings: S.settings, lastCheck: S.lastCheck, siteHere: S.siteHere ?? null,
     releaseChannel: S.settings.releaseChannel ? { channel: S.settings.releaseChannel, from: "settings" } : { channel: "stable", from: "config" },
   };
 }
@@ -345,7 +349,7 @@ try {
   // ---- The window: a PC doing both jobs, Oriel with an update ----
   fresh();
   Object.assign(S, { role: "both", roleChosen: true, firstRun: false, installed: { oriel: true, server: true, codex: true }, site: { mode: "new", name: "Example Church" }, library: "here",
-    join: JOINED, available: { "vesper-oriel": "0.2.1" }, channel: { server: SITE.url, lastReport: "2026-11-29T10:00:00Z", problem: null } });
+    join: JOINED, available: { "vesper-oriel": "0.2.1" }, channel: { server: SITE.url, lastReport: "2026-11-29T10:00:00Z", problem: null, lastReached: before(0.5), github: SITE_GITHUB() } });
   setRun("done", []);
   await page.setViewportSize({ width: 800, height: 600 });
   await page.goto(BASE + "/");
@@ -444,7 +448,50 @@ try {
     await sleep(400);
     await shot(`51-window-this-pc-${w}`);
   }
+  // Where updates come from: nothing waiting ("Up to date as of …") from the site's server; a
+  // server that doesn't say (when the Launcher last heard from it); GitHub directly.
+  const keep = { available: S.available, channel: S.channel, lastCheck: S.lastCheck, join: S.join };
+  S.available = {};
+  S.lastCheck = { at: before(0.5), source: "site", found: {} };
+  for (const [w, h] of [[1366, 768], [1920, 1080]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await click('[data-act="tab"][data-v="products"]');
+    await tick();
+    await page.waitForSelector('[data-testid="update-source"]');
+    await shot(`52-window-up-to-date-site-${w}`);
+  }
+  if (!(await page.textContent('[data-testid="update-source"]')).includes("it last checked GitHub 2 h ago (every 6 h)")) console.error("the update source line doesn't say when the site's server last checked GitHub");
+  S.channel = { ...S.channel, github: null };
+  await tick();
+  await shot("52b-window-source-last-heard-1920");
+  S.join = { state: "notJoined" };
+  S.channel = { server: null, lastReport: null, problem: null };
+  S.github = { direct: true, status: { lastCheck: before(40) } };
+  S.lastCheck = { at: before(40), source: "github", found: {} };
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await tick();
+  await shot("52c-window-source-github-direct-1366");
+  Object.assign(S, keep);
+  S.github = null;
   await page.setViewportSize({ width: 800, height: 600 });
+  await tick();
+  await click('[data-act="tab"][data-v="pc"]');
+  await sleep(300);
+  // The site runs on this PC (its own server): no Leave, but why and how to stop running it.
+  S.siteHere = { siteName: SITE.site, serverName: SITE.name };
+  for (const [w, h] of [[1366, 768], [1920, 1080]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await tick();
+    await page.waitForSelector('[data-testid="leave-card"][data-kind="here"]');
+    await page.locator('[data-testid="leave-card"]').scrollIntoViewIfNeeded();
+    await sleep(200);
+    await shot(`53-window-leave-site-here-${w}`);
+  }
+  if (await page.$('[data-act="leave-ask"]')) console.error("the site's own PC still offers Leave the site");
+  S.siteHere = null;
+  await page.setViewportSize({ width: 800, height: 600 });
+  await tick();
+  await page.waitForSelector('[data-act="leave-ask"]');
   await click('[data-act="leave-ask"]');
   await shot("27-window-leave-dialog");
   await page.keyboard.press("Escape");

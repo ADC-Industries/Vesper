@@ -675,10 +675,18 @@ async fn display_boxes_screens_and_channels() {
         Some(json!({"kind": "none"})),
     )
     .await;
-    assert_eq!(r.status, 503, "kept, but the box didn't take it");
+    // Kept for the box, which is away: it waits for the box rather than failing (the poll
+    // sends it when the box answers again), and says so.
+    assert_eq!(r.status, 200, "kept, waiting for the box: {:?}", r.body);
+    let st = get_json(addr, "/api/v1/mosaic").await;
     assert_eq!(
-        get_json(addr, "/api/v1/mosaic").await["boxes"][0]["screens"][0]["feed"],
+        st["boxes"][0]["screens"][0]["feed"],
         json!({"kind": "none"})
+    );
+    assert_eq!(st["boxes"][0]["screens"][0]["waiting"], true, "{st}");
+    assert!(
+        st["boxes"][0]["screens"][1].get("waiting").is_none(),
+        "nothing kept for screen 2: {st}"
     );
 
     // Kept in the machine folder.
@@ -797,7 +805,11 @@ async fn a_box_keeps_what_vesper_never_set_and_gets_what_it_missed() {
     settings["fallback"] = json!("last");
     settings["sound"]["mute"] = json!(true);
     let r = call(addr, "PUT", &screen(1, "settings"), None, Some(settings)).await;
-    assert_eq!(r.status, 503, "kept, not taken now");
+    assert_eq!(r.status, 200, "kept, waiting for the box: {:?}", r.body);
+    assert_eq!(
+        get_json(addr, "/api/v1/mosaic").await["boxes"][0]["screens"][0]["waiting"],
+        true
+    );
     let reads = fake.lock().unwrap().tokens.len();
     until_fake(&fake, "polls while away", |f| f.tokens.len() > reads + 5).await;
     {
@@ -811,6 +823,10 @@ async fn a_box_keeps_what_vesper_never_set_and_gets_what_it_missed() {
     fake.lock().unwrap().down = false;
     until_fake(&fake, "the kept settings sent", |f| {
         f.settings[&1]["fallback"]["show"] == "last" && f.settings[&1]["audio"]["mute"] == true
+    })
+    .await;
+    until_state(addr, "no longer waiting once the box took it", |s| {
+        s["boxes"][0]["reachable"] == true && s["boxes"][0]["screens"][0].get("waiting").is_none()
     })
     .await;
     let from = fake.lock().unwrap().posts.len();
@@ -1421,11 +1437,20 @@ async fn video_walls_across_display_boxes() {
         None,
     )
     .await;
-    assert_eq!(r.status, 503, "{}", String::from_utf8_lossy(&r.body));
+    // The box away takes it when it answers: deleted, its tile waiting for it.
+    assert_eq!(r.status, 204, "{}", String::from_utf8_lossy(&r.body));
     for n in [1, 2] {
         assert_eq!(wall_of(&fa, n), Value::Null);
     }
     assert_eq!(wall_of(&fb, 1)["cols"], 3, "away: not taken yet");
+    let st = get_json(addr, "/api/v1/mosaic").await;
+    let away_box = st["boxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["machine"] == b.as_str())
+        .unwrap();
+    assert_eq!(away_box["screens"][0]["waiting"], true, "{st}");
     fb.lock().unwrap().down = false;
     until_fake(&fb, "the tile goes when it answers", |f| {
         f.settings.get(&1).is_some_and(|s| s["wall"].is_null())

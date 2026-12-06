@@ -680,11 +680,30 @@ async fn join(
     ok(blocking(&app, move |s| s.join(&a, &req)).await??)
 }
 
-async fn leave(
-    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
-) -> Result<StatusCode, Error> {
+async fn leave((State(app), axum::Extension(access), axum::Extension(peer)): Who) -> Response {
     let a = actor(&app, access, peer);
-    no_content(blocking(&app, move |s| s.leave(&a)).await?)
+    let r = blocking(&app, move |s| {
+        s.leave(&a).map_err(|e| {
+            let site = (e.code == ErrorCode::SiteRunHere).then(|| s.error_site());
+            (e, site)
+        })
+    })
+    .await;
+    match r {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        // This server runs the site itself: the answer names it (`ErrorResponse.site`).
+        Ok(Err((error, Some(site)))) => (
+            StatusCode::CONFLICT,
+            axum::Json(protocol::ErrorResponse {
+                error,
+                current: None,
+                codex: None,
+                site: Some(site),
+            }),
+        )
+            .into_response(),
+        Ok(Err((e, None))) | Err(Error(e)) => Error(e).into_response(),
+    }
 }
 
 // ---- audit, events ----------------------------------------------------------------------------

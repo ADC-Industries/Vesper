@@ -12,7 +12,7 @@ export CARGO_INCREMENTAL=0          # incremental builds make target/ very large
 cargo test --workspace              # GPU tests need access to the render node (the `render` group)
 cargo clippy --workspace --all-targets -- -D warnings
 UPDATE_BINDINGS=1 cargo test -p protocol --test bindings   # after changing protocol/model types
-cd apps/control && npm run check && npx vitest run && npm run build
+cd apps/oriel && npm run check && npx vitest run && npm run build
 ```
 
 Before you open a pull request:

@@ -411,6 +411,21 @@ pub enum Command {
         #[ts(optional)]
         seconds: Option<f64>,
     },
+    /// Turn an audio input on or off and / or set its level, as an audio input action does
+    /// (`notFound` for an unknown input). An input stays on until turned off, or until the
+    /// audio layer is cleared.
+    AudioInput {
+        /// The input.
+        input: model::AudioInputId,
+        /// `true` = on, `false` = off, absent = left as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        on: Option<bool>,
+        /// Its level from now on, dB (−96 – 12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        level_db: Option<f64>,
+    },
     /// Put a video input on the video-input layer (**M4**).
     TriggerVideoInput {
         /// The input.
@@ -490,6 +505,8 @@ pub enum VolumeTarget {
     Layer,
     /// The audio embedded into one output (`output`).
     Output,
+    /// The audio inputs' fader (every audio input that is on).
+    AudioInputs,
 }
 
 /// A playlist entry: the playlist and the item in it.

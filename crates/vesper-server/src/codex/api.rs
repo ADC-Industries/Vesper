@@ -34,6 +34,8 @@
 //! | `POST /codex/export`, `GET`, `PUT /codex/export/settings`, `PUT`, `DELETE /codex/export/passphrase`, `GET /codex/export/scheduled`, `POST /codex/export/imports`, `DELETE …/imports/{id}`, `POST …/imports/{id}/preview`, `POST …/imports/{id}/apply` | encrypted export and import (admins; the two `GET`s: any paired client; [`super::export::api`]) |
 //! | `GET`, `PUT /codex/media-prep`, `POST …/media/{asset}/prepare`, `PUT …/media/{asset}/trim`, `POST …/media/{asset}/original` | media preparation: status and settings (admins), prepare, trim, play the original ([`media_prep`]) |
 //! | `POST /codex/imports/pptx?collection=&library=&name=&fileName=`, `GET /codex/imports/pptx[/{id}]` | PowerPoint import: the `.pptx` as the body → `202 PptxImportJob`; the jobs ([`super::pptx`]) |
+//! | `GET`, `POST /codex/sync-links`, `DELETE /codex/sync-links/{id}`, `POST …/{id}/run`, `POST …/{id}/dismiss` | two-way sync of a collection with the site server's Codex, on a box showing its own ([`sync`]) |
+//! | `GET /codex/site`, `GET /codex/box-codex`, `PUT /codex/box-codex/{fingerprint}`, `GET /codex/collections/{id}/items` | several Codexes in one site: the site's Codexes, the Codex each box shows, Open from's picker ([`site_codexes`]) |
 //! | `GET`, `POST`, `DELETE /codex/dormant/upload` | a show box's own, dormant collection: the offer and progress (`DormantUpload`); upload it to the site's Codex (`StartDormantUpload`, admins) → `202`; cancel (admins) → `204` ([`super::adopt`]) |
 //!
 //! On a show box, uploads, Codex management, settings backups (but offering the box's own
@@ -47,6 +49,8 @@ mod history;
 mod media_prep;
 mod package;
 mod pptx;
+mod site_codexes;
+mod sync;
 
 use super::writer;
 use crate::api::{AppState, Error, err, if_match, parse_body, with_etag};
@@ -138,6 +142,8 @@ pub fn routes() -> Router<AppState> {
         .merge(adopt::routes())
         .merge(media_prep::routes())
         .merge(pptx::routes())
+        .merge(site_codexes::routes())
+        .merge(sync::routes())
 }
 
 /// `GET /codex/library?q=&kind=&limit=` (any paired client): the media library's items, for

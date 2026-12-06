@@ -663,10 +663,8 @@ fn the_auto_switch_goes_to_the_hosting_config() {
         .never_auto_switch();
     assert_eq!(server.auto_switch, Some(false));
     let cfg = Idn::from(&server).config(place.clone());
-    assert_eq!(
-        cfg.link, None,
-        "no link component, modules or local API port"
-    );
+    assert!(!cfg.link, "no link component or modules");
+    assert_eq!(cfg.local_api, None, "no local API port");
     assert_eq!(cfg.auto_switch, Some(false));
     assert_eq!(cfg.product.as_deref(), Some("vesper"));
     assert_eq!(cfg.product_version.as_deref(), Some("0.5.1"));
@@ -676,10 +674,8 @@ fn the_auto_switch_goes_to_the_hosting_config() {
     );
     let boxed = Options::new("data").product("Vesper Mosaic Display");
     let cfg = Idn::from(&boxed).config(place);
-    assert_eq!(
-        cfg.link, None,
-        "no link component, modules or local API port"
-    );
+    assert!(!cfg.link, "no link component or modules");
+    assert_eq!(cfg.local_api, None, "no local API port");
     assert_eq!(cfg.auto_switch, None);
     // No carrier: IDN takes no releases for the Node.
     assert_eq!(

@@ -20,4 +20,8 @@ slide: VolumeState,
 /**
  * The sound of the live source on the video-input layer.
  */
-videoInput: VolumeState, };
+videoInput: VolumeState, 
+/**
+ * The audio inputs' fader (`setVolume` / `setMute` with `target: "audioInputs"`).
+ */
+audioInputs: VolumeState, };

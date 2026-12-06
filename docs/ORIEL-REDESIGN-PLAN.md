@@ -6,7 +6,7 @@ is accepted. Round 1 started the same day.
 **Inputs.** The owner's design canvas (the Oriel boards: Show, Slide editor, Reflow, Library, Bible,
 Stage display, Timers, Screens & Looks, Site management), the design analysis of 2026-11-12,
 the owner's answers of 2026-11-19, the Codex decisions (2026-11-19 to 11-23), and today's code
-(`apps/control`) and API (`crates/protocol/README.md`). Where the canvas and `docs/PRODUCTS.md`
+(`apps/oriel`) and API (`crates/protocol/README.md`). Where the canvas and `docs/PRODUCTS.md`
 disagree, the plan doesn't pick a winner: each disagreement is a question in
 [section 7](#7-questions-for-the-owner), with a recommended answer.
 
@@ -677,7 +677,7 @@ the other lanes; each lane rebases on `main` before review.
 ### 6.1 Every round
 
 ```sh
-cd apps/control && npm run check && npx vitest run && npm run build
+cd apps/oriel && npm run check && npx vitest run && npm run build
 ```
 
 - **vitest** for all logic that isn't markup: shortcut matching (the table in 3.2, AltGr
@@ -690,7 +690,7 @@ cd apps/control && npm run check && npx vitest run && npm run build
 
 ### 6.2 Screenshots of every page
 
-- **A stub server** in `apps/control/test/stub/`: fixtures for the REST routes and a scripted
+- **A stub server** in `apps/oriel/test/stub/`: fixtures for the REST routes and a scripted
   WebSocket (state, events, preview frames), so every page renders with deterministic content.
   Round 1 builds it with the screenshot script.
 - **Synthetic data only**: made-up song titles and lyrics (not even public-domain hymns, which
@@ -698,7 +698,7 @@ cd apps/control && npm run check && npx vitest run && npm run build
   bars, tones). A small generator writes the same content as a data folder for a real dev server
   (one Codex box and, for Site and show-box views, a second box joined to its site). **Never** the
   church's data in `data/import/` or `ProPresentor/`, and never a copy of it.
-- **The screenshot script** (`apps/control/scripts/shots.mjs`, `playwright-core` with the
+- **The screenshot script** (`apps/oriel/scripts/shots.mjs`, `playwright-core` with the
   headless Chromium already installed on the build machine) opens each page and its main states
   (offline banner, menus open, editing, dialogs) at 1920×1080 and 1366×768, writes PNGs to a
   scratch folder (never committed), and the agent **looks at them** against the board before

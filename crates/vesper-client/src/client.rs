@@ -242,14 +242,13 @@ impl Client {
         self.act("PUT", "/site/admin-password", Some(p))
     }
 
-    /// `PUT /updates/launchers/{machineId}`: a Launcher's report; the actions queued for it.
+    /// `PUT /updates/launchers/{machineId}`: a Launcher's report; the actions queued for it,
+    /// and how the server checks GitHub for the releases it fills its channel with.
     pub fn report(
         &self,
         r: &protocol::LauncherReport,
-    ) -> Result<Vec<protocol::LauncherAction>, ClientError> {
-        let a: protocol::LauncherActions =
-            self.put(&format!("/updates/launchers/{}", r.machine_id), r)?;
-        Ok(a.actions)
+    ) -> Result<protocol::LauncherActions, ClientError> {
+        self.put(&format!("/updates/launchers/{}", r.machine_id), r)
     }
 
     /// `GET /updates/packages`: the site's update channel.

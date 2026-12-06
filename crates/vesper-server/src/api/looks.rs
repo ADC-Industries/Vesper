@@ -302,7 +302,7 @@ async fn import_apply(
         Err(e) => return e.into_response(),
     };
     let action = "looks.import";
-    let detail = serde_json::json!({"looks": req.looks.len(), "masks": req.masks.len()});
+    let detail = serde_json::json!({"looks": req.looks.len(), "masks": req.masks.len(), "audioInputs": req.audio_inputs.len()});
     let actor = match importer(&app, &access, peer, action, &detail).await {
         Ok(a) => a,
         Err(e) => return e.into_response(),

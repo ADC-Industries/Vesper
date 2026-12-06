@@ -2,10 +2,11 @@
 import type { PackagePreviewItem } from "./PackagePreviewItem";
 
 /**
- * The answer to `POST /api/v1/looks/import`: each look and mask compared with the server's.
+ * The answer to `POST /api/v1/looks/import`: each look, mask and audio input compared with the
+ * server's.
  */
 export type LookImportPreview = { 
 /**
- * The masks, then the looks.
+ * The masks, then the looks, then the audio inputs.
  */
 items: Array<PackagePreviewItem>, };

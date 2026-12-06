@@ -65,7 +65,9 @@
 //! layers, or the announcements layer when its destination is `announcements` (the pair the
 //! default "Clear All" stores). Video input holds nothing yet (M4); masks, audio effects and
 //! timelines are ignored. The `clearAll` command clears every layer, announcements and audio
-//! included.
+//! included. Clearing the audio layer (by any of these) also turns every audio input off and
+//! forgets the levels actions gave them, as it stops an audio cue; `restoreLayer` does not
+//! turn them on again.
 //!
 //! ## Restoring a cleared layer
 //! Every clear (`clearLayer`, `clearAll`, clear groups, clear actions, `mediaStop`) keeps what
@@ -95,7 +97,8 @@
 //! prop (show / hide), look, clear layer, clear group, stage layout (recorded in
 //! [`ShowState::stage_layouts`]: the stage screens switch layouts until the next look change) and macro (its actions in
 //! order, nested at most [`MAX_MACRO_DEPTH`] deep; media actions inside macros go to their
-//! layer), video input, slide destination ([`ShowState::slide_destination`]: stage only, the
+//! layer), video input, audio input (on, off and / or its level, in
+//! [`ShowState::audio_inputs`]; see [`crate::audio_inputs`]), slide destination ([`ShowState::slide_destination`]: stage only, the
 //! audience screens leave the slide layer out until slides go to every screen again), media
 //! playlist (a media bin's item, with its settings, as a media action), audio playlist (the
 //! playlist plays on the audio layer from the item, as when it is triggered by hand; for
@@ -106,7 +109,22 @@
 //! ([`crate::communication`], [`crate::gateways`]). Disabled actions are skipped silently; kinds
 //! this server cannot run (trigger, unsupported or unknown imported kinds) and actions whose
 //! target is missing are skipped and counted ([`ShowState::skipped_actions`], shown in the
-//! diagnostics). Action delays are not honoured yet (they run at once).
+//! diagnostics).
+//!
+//! ## Action delays
+//! An action with a `delay` (0 – 3600 s) runs that long after its list runs (the slide is
+//! triggered, the macro runs; a nested macro's delays count from when it runs), the others at
+//! once in list order. A slide's own media with a delay is left out of the trigger (its
+//! background does not change until then; a background inherited from an earlier slide is the
+//! one before that). Delayed actions wait in [`ShowState::pending`]; the show actor runs each
+//! one when it is due, those due together in list order. What cancels them:
+//! - a slide's delayed actions (its macros' too): another slide (of any presentation, or the
+//!   same slide again, which starts its delays over) triggered on the same layer (slide or
+//!   announcements), and an operator command that clears that layer (`clearLayer`, a clear
+//!   group, `clearAll`, a clear action of a macro triggered by hand). A delayed action that
+//!   clears the layer itself does not cancel the slide's other delayed actions;
+//! - a macro's delayed actions (run by `triggerMacro` or at start): `clearAll` only;
+//! - `clearAll` cancels every delayed action.
 
 use crate::data::ShowData;
 use crate::timers::{Clock, Timers};
@@ -128,6 +146,39 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// Where a delayed action comes from: what cancels it (see the module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionOrigin {
+    /// A slide triggered on this layer (slide or announcements).
+    Slide(Layer),
+    /// A macro run by `triggerMacro` (or at start).
+    Macro,
+}
+
+/// An action waiting for its delay ([`ShowState::pending`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingAction {
+    /// When it runs.
+    pub due: Instant,
+    /// The action's ID (for the log).
+    pub id: model::ActionId,
+    /// What it does.
+    pub kind: ActionKind,
+    /// Macro nesting depth it runs at.
+    pub depth: u32,
+    /// What cancels it.
+    pub origin: ActionOrigin,
+}
+
+/// The longest action delay, seconds (edits refuse longer ones; imports clamp them).
+pub const MAX_ACTION_DELAY: f64 = 3600.0;
+
+/// The action's delay when it waits (`None`: it runs at once).
+pub fn action_delay(a: &SlideAction) -> Option<Duration> {
+    (a.delay.is_finite() && a.delay > 0.0)
+        .then(|| Duration::from_secs_f64(a.delay.min(MAX_ACTION_DELAY)))
+}
 
 /// A live slide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -442,6 +493,12 @@ pub struct ShowState {
     /// Object builds of the live slide of each layer (slide, announcements) that took a step
     /// (triggering a slide starts it over at step 0; a layer's entry never touches another's).
     pub builds: HashMap<Layer, BuildState>,
+    /// Actions waiting for their delay, in the order they were scheduled (see the module
+    /// docs).
+    pub pending: Vec<PendingAction>,
+    /// Audio inputs turned on, or given a level, by actions and `audioInput` (an input not
+    /// listed is off at its document's level).
+    pub audio_inputs: HashMap<model::AudioInputId, crate::audio_inputs::LiveInput>,
 }
 
 /// A play that continues another one (see [`ShowState::continues`]).
@@ -604,13 +661,37 @@ pub fn background_for<'a>(slides: &[&'a Slide], index: usize) -> Option<(&'a Med
     None
 }
 
-/// The slide's own enabled foreground media trigger (a video taking over the slide layer).
+/// The background media a slide triggered live puts up at once, and whether it is the slide's
+/// own: its own last enabled background without a delay, else nothing when it has a delayed one
+/// (that one comes with its delay), else the one inherited from an earlier slide
+/// ([`background_for`]).
+fn live_background_for<'a>(slides: &[&'a Slide], index: usize) -> Option<(&'a MediaTrigger, bool)> {
+    let own = slides.get(index)?;
+    let mut delayed = false;
+    for a in own.actions.iter().rev().filter(|a| a.enabled) {
+        if let ActionKind::Media(t) = &a.kind
+            && matches!(t.layer, MediaLayer::Background | MediaLayer::Unknown)
+        {
+            if action_delay(a).is_none() {
+                return Some((t, true));
+            }
+            delayed = true;
+        }
+    }
+    if delayed || index == 0 {
+        return None;
+    }
+    background_for(slides, index - 1).map(|(t, _)| (t, false))
+}
+
+/// The slide's own enabled foreground media trigger that plays at once (a video taking over
+/// the slide layer; a delayed one plays with its delay).
 pub fn foreground_of(slide: &Slide) -> Option<&MediaTrigger> {
     slide
         .actions
         .iter()
         .rev()
-        .filter(|a| a.enabled)
+        .filter(|a| a.enabled && action_delay(a).is_none())
         .find_map(|a| match &a.kind {
             ActionKind::Media(t) if t.layer == MediaLayer::Foreground => Some(t),
             _ => None,
@@ -902,11 +983,14 @@ impl ShowState {
         {
             self.apply_media(data, Layer::Slide, fg, true, transition);
         }
-        if let Some((m, own)) = background_for(slides, index) {
+        if let Some((m, own)) = live_background_for(slides, index) {
             self.apply_media(data, Layer::Media, m, own, transition);
         }
         if !self.probe {
-            self.run_actions(data, &slide.actions, true, 0, Clock::now());
+            // The layer's previous slide's delayed actions are cancelled (see the module docs).
+            let origin = ActionOrigin::Slide(layer);
+            self.cancel_pending(|o| o == origin);
+            self.run_actions(data, &slide.actions, true, 0, origin, Clock::now());
         }
     }
 
@@ -1578,8 +1662,13 @@ impl ShowState {
     }
 
     /// Clears a layer (layers that hold nothing yet are a no-op). Clearing the slide layer
-    /// also clears a foreground video.
+    /// also clears a foreground video. Clearing the audio layer turns audio inputs off and
+    /// forgets the levels actions gave, except for inputs whose mode is On: clears skip them.
     pub fn clear_layer(&mut self, data: &ShowData, layer: Layer) -> Result<(), ShowError> {
+        if layer == Layer::Audio {
+            let mode_on = crate::audio_inputs::mode_on(data);
+            self.audio_inputs.retain(|id, _| mode_on.contains(id));
+        }
         if let Some(c) = self.taken(layer) {
             self.cleared.insert(layer, c);
         }
@@ -1844,8 +1933,35 @@ impl ShowState {
             .find(|m| m.id == id)
             .ok_or_else(|| ShowError::NotFound(format!("macro {} not found", id.0)))?;
         let actions = m.actions.clone();
-        self.run_actions(data, &actions, false, 1, c);
+        self.run_actions(data, &actions, false, 1, ActionOrigin::Macro, c);
         Ok(())
+    }
+
+    /// Drops the delayed actions whose origin `cancel` picks (see the module docs).
+    pub fn cancel_pending(&mut self, cancel: impl Fn(ActionOrigin) -> bool) {
+        self.pending.retain(|p| !cancel(p.origin));
+    }
+
+    /// When the next delayed action is due.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.pending.iter().map(|p| p.due).min()
+    }
+
+    /// Runs the delayed actions due at `now`: earliest first, those due together in the order
+    /// they were scheduled. Actions they schedule wait for their own delay.
+    pub fn run_due(&mut self, data: &ShowData, now: Instant) {
+        let (mut due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|p| p.due <= now);
+        self.pending = keep;
+        due.sort_by_key(|p| p.due);
+        let c = Clock::now();
+        for p in due {
+            if !self.run_action(data, &p.kind, false, p.depth, p.origin, c) {
+                self.skipped_actions += 1;
+                tracing::debug!(action = %p.id.0, "delayed action skipped");
+            }
+        }
     }
 
     /// Runs a clear group (see the module docs).
@@ -2041,18 +2157,30 @@ impl ShowState {
         }
     }
 
-    /// Runs actions in order (see the module docs). `from_slide`: a slide's own list, whose
-    /// media actions were already applied by the trigger.
+    /// Runs actions in order (see the module docs); those with a delay wait in
+    /// [`ShowState::pending`]. `from_slide`: a slide's own list, whose media actions without a
+    /// delay were already applied by the trigger.
     pub fn run_actions(
         &mut self,
         data: &ShowData,
         actions: &[SlideAction],
         from_slide: bool,
         depth: u32,
+        origin: ActionOrigin,
         c: Clock,
     ) {
         for a in actions.iter().filter(|a| a.enabled) {
-            let ran = self.run_action(data, &a.kind, from_slide, depth, c);
+            if let Some(d) = action_delay(a) {
+                self.pending.push(PendingAction {
+                    due: c.now + d,
+                    id: a.id,
+                    kind: a.kind.clone(),
+                    depth,
+                    origin,
+                });
+                continue;
+            }
+            let ran = self.run_action(data, &a.kind, from_slide, depth, origin, c);
             if !ran {
                 self.skipped_actions += 1;
                 tracing::debug!(action = %a.id.0, "slide action skipped");
@@ -2067,6 +2195,7 @@ impl ShowState {
         kind: &ActionKind,
         from_slide: bool,
         depth: u32,
+        origin: ActionOrigin,
         c: Clock,
     ) -> bool {
         match kind {
@@ -2158,7 +2287,7 @@ impl ShowState {
                     return false;
                 };
                 let actions = m.actions.clone();
-                self.run_actions(data, &actions, false, depth + 1, c);
+                self.run_actions(data, &actions, false, depth + 1, origin, c);
                 true
             }
             ActionKind::VideoInput(v) => self
@@ -2170,6 +2299,14 @@ impl ShowState {
                     v.transition.as_ref(),
                 )
                 .is_ok(),
+            ActionKind::AudioInput {
+                input,
+                on,
+                level_db,
+            } => {
+                (on.is_some() || level_db.is_some())
+                    && self.audio_input(data, input.id, *on, *level_db).is_ok()
+            }
             ActionKind::SlideDestination { target } => {
                 let target = match target {
                     model::SlideTarget::StageOnly => model::SlideTarget::StageOnly,
@@ -2199,7 +2336,7 @@ impl ShowState {
                 let Some(t) = found.map(|i| i.trigger.clone()) else {
                     return false;
                 };
-                self.run_action(data, &ActionKind::Media(t), false, depth, c)
+                self.run_action(data, &ActionKind::Media(t), false, depth, origin, c)
             }
             ActionKind::AudioPlaylist { playlist, item } => {
                 let Ok(items) = playlist_items(data, playlist.id) else {
@@ -2244,6 +2381,33 @@ impl ShowState {
                 false
             }
         }
+    }
+
+    /// Turns an audio input on or off and / or sets its level (see [`crate::audio_inputs`]).
+    pub fn audio_input(
+        &mut self,
+        data: &ShowData,
+        id: model::AudioInputId,
+        on: Option<bool>,
+        level_db: Option<f64>,
+    ) -> Result<(), ShowError> {
+        if !data.audio_inputs.iter().any(|i| i.id == id) {
+            return Err(ShowError::NotFound(format!(
+                "audio input {} not found",
+                id.0
+            )));
+        }
+        if level_db.is_some_and(|d| !d.is_finite()) {
+            return Err(ShowError::BadRequest("levelDb must be a number".into()));
+        }
+        let l = self.audio_inputs.entry(id).or_default();
+        if let Some(on) = on {
+            l.on = on;
+        }
+        if let Some(d) = level_db {
+            l.level_db = Some(d.clamp(crate::sound::MIN_DB, crate::sound::MAX_DB));
+        }
+        Ok(())
     }
 
     /// Drops props, messages and timer runs whose documents are gone.
@@ -2389,6 +2553,8 @@ impl ShowState {
     /// Re-validates the state against reloaded data: slides follow their ID (or are cleared
     /// when gone), unknown looks and media are dropped.
     pub fn revalidate(&mut self, data: &ShowData) {
+        self.audio_inputs
+            .retain(|id, _| data.audio_inputs.iter().any(|i| i.id == *id));
         let fix = |l: &mut Option<LiveSlide>| {
             if let Some(live) = l {
                 let index = data
@@ -2437,6 +2603,8 @@ impl ShowState {
     /// name; unbound or deleted: off the layer).
     pub fn follow_inputs(&mut self, data: &ShowData) {
         self.video_input = self.video_input.take().and_then(|v| follow_input(data, v));
+        self.audio_inputs
+            .retain(|id, _| data.audio_inputs.iter().any(|i| i.id == *id));
     }
 
     /// Follows a configuration change (screens, looks, outputs): only what those documents
@@ -2969,6 +3137,47 @@ mod tests {
         };
         assert_eq!(reversed_start(&settled, 0, true, 2.0, now), now);
     }
+    /// A slide's own delayed media waits for its delay; thumbnails and later slides still
+    /// see it as the slide's background.
+    #[test]
+    fn delayed_slide_media_is_left_out_of_the_trigger() {
+        let (a, b) = (MediaAssetId::new(), MediaAssetId::new());
+        let bg = |asset, delay| SlideAction {
+            delay,
+            ..SlideAction::media(MediaTrigger::new(asset, MediaLayer::Background))
+        };
+        let with = |actions: Vec<SlideAction>| Slide {
+            actions,
+            ..Slide::new()
+        };
+        let fg = SlideAction {
+            delay: 2.0,
+            ..SlideAction::media(MediaTrigger::new(b, MediaLayer::Foreground))
+        };
+        let owned = [
+            with(vec![bg(a, 0.0)]),
+            with(vec![bg(b, 1.5), fg]),
+            with(vec![]),
+            with(vec![bg(a, 0.0), bg(b, 0.5)]),
+        ];
+        let slides: Vec<&Slide> = owned.iter().collect();
+        let at = |i| live_background_for(&slides, i).map(|(t, own)| (t.asset, own));
+        assert_eq!(at(0), Some((a, true)));
+        assert_eq!(at(1), None, "its delayed background comes later");
+        assert_eq!(at(2), Some((b, false)), "inherited as it is by then");
+        assert_eq!(at(3), Some((a, true)), "the one without a delay at once");
+        assert_eq!(
+            background_for(&slides, 1).map(|(t, _)| t.asset),
+            Some(b),
+            "a thumbnail shows it"
+        );
+        assert!(foreground_of(slides[1]).is_none());
+        assert_eq!(action_delay(&bg(a, 0.0)), None);
+        assert_eq!(action_delay(&bg(a, f64::NAN)), None);
+        assert_eq!(action_delay(&bg(a, 1e9)), Some(Duration::from_secs(3600)));
+        assert_eq!(action_delay(&bg(a, 0.25)), Some(Duration::from_millis(250)));
+    }
+
     use model::{
         Arrangement, ArrangementId, Element, Library, Link, PlaylistNode, Rect, Section, TextBox,
     };

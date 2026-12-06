@@ -24,8 +24,20 @@ internet services.
 **Feeds use IDN's support:** IDN's `idn-feeds` crate (public API: `read_table`,
 `parse_table`, `sheets_csv`; formats auto/CSV/TSV/JSON/XML-RSS; Google Sheets links read as their
 CSV export) reads and parses every feed; Vesper only schedules reads, keeps the last good rows and
-maps columns. Open-Meteo is read with the IDN library's HTTP client (`web::httpc`), every 30 min;
-the last forecast is cached and the weather zone hides when it is older than 6 h.
+maps columns. Open-Meteo is read with the IDN library's HTTP client (`web::httpc`, under the feeds' address
+policy), every 30 min (5 min after a failure); the last good forecast is cached and the weather
+hides when it is older than 6 h. A server reads it only with Open-Meteo's addresses in its
+config (`ServerConfig::open_meteo`: the `vesper` binary's; tests have none, as with GitHub's).
+
+**Weather on slides (2026-12-05):** a settings switch turns the weather on or off; the temperature
+unit is only what Site ▸ Signage's "Temperature unit" setting says, °F by default (owner, 2026-12-05:
+no unit picked from the place). Slides and announcements take
+weather tokens (`{weather.temp}`, `{weather.text}`, `{weather.high}`, `{weather.low}`,
+`{weather.icon}`, `{weather.tomorrow.high}`, … listed in the protocol README and in the
+editor's Live text menu), filled as the channel draws them; a text box holding only an icon
+token draws a built-in icon (shapes of the renderer's own: sun, moon, clouds, rain, snow, fog,
+lightning; Oriel draws the same as SVG). A **Weather** item is the ready-made weather slide (now,
+today, the next three days). Anything showing the weather carries the credit.
 
 ## Where it is kept
 

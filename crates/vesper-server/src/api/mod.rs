@@ -25,10 +25,11 @@
 //! | `GET  /api/v1/playlists/{id}/order-of-service`, `….pdf` | the playlist as an order of service (words, CCLI lines, notes as asked), JSON or PDF ([`crate::exports`]) |
 //! | `GET  /api/v1/looks` | documents |
 //! | `GET/POST /api/v1/clear-groups`, `GET/PUT/DELETE /api/v1/clear-groups/{id}` | clear groups of the active collection, with revisions (`If-Match`; [`crate::showdocs`]) |
-//! | `POST /api/v1/looks/import`, `…/import/apply` | looks and masks from another program, compared with this server's (the package-import role; [`crate::look_import`]) |
+//! | `POST /api/v1/looks/import`, `…/import/apply` | looks, masks and audio inputs from another program, compared with this server's (the package-import role; [`crate::look_import`]) |
 //! | `POST /api/v1/looks`, `GET/PUT/DELETE /api/v1/looks/{id}`, `…/duplicate` | looks (with revisions; edits use `If-Match`; the live look can't be deleted) |
 //! | `GET/POST /api/v1/masks`, `GET/PUT/DELETE /api/v1/masks/{id}`, `…/duplicate` | masks (same rules; a mask that looks use is deleted only with `?detach=true`) |
 //! | `GET/POST /api/v1/video-inputs`, `GET/PUT/DELETE /api/v1/video-inputs/{id}` | logical video inputs with this box's binding (`source`; revisions, `If-Match`) |
+//! | `GET/POST /api/v1/audio-inputs`, `GET/PUT/DELETE /api/v1/audio-inputs/{id}`, `GET /api/v1/audio-input-devices` | audio inputs with this box's capture device (`source`; revisions, `If-Match`), and the machine's capture devices ([`crate::audio_inputs`]) |
 //! | `GET/POST /api/v1/screens`, `GET/PUT/DELETE /api/v1/screens/{id}` | screens (with revisions; edits use `If-Match`) |
 //! | `PUT  /api/v1/screens/{id}/color`, `/screens/{id}/corner-pin` | a screen's colour correction / corner pin, saved and applied live (no `If-Match`) |
 //! | `GET/POST /api/v1/outputs`, `GET/PUT/DELETE /api/v1/outputs/{id}` | output bindings (same rules) |
@@ -57,6 +58,7 @@
 //! | `GET /api/v1/streaming`, `PUT …/recording`, `POST …/targets`, `PUT/DELETE …/targets/{id}`, `POST …/targets/{id}/start`, `…/stop`; `GET /api/v1/streaming/status`; `POST /api/v1/recording/start`, `/stop`, `/split` | recording and streaming a screen ([`crate::gateways`]) |
 //! | `POST /api/v1/chordpro/parse`, `GET /api/v1/presentations/{id}/chordpro` | ChordPro → a new presentation; a presentation as ChordPro ([`chordpro`]) |
 //! | `POST /api/v1/songselect/parse` | a SongSelect file (lyrics `.txt`, `.usr`, ChordPro) or pasted SongSelect lyrics → a new presentation with its song metadata ([`songselect`]) |
+//! | `/api/v1/transept/...` | Vesper Transept: the switcher engine in this server and its PTZ cameras ([`transept`]) |
 //! | `/api/v1/scripture/...` | Bible translations, references, passages, search ([`vesper_scripture::api`]); slides, previews and presentations from a passage ([`scripture`]) |
 //!
 //! Every route except the first two needs a trusted local request or a paired token
@@ -97,6 +99,7 @@ mod stage;
 mod streaming;
 mod themes;
 mod thumbnails;
+mod transept;
 mod translate;
 mod updates;
 mod usage;
@@ -221,6 +224,7 @@ pub const CAPABILITIES: &[&str] = &[
     "signage",
     "translate",
     "exports",
+    "transept",
 ];
 
 /// Builds the router.
@@ -289,6 +293,7 @@ pub fn router(app: AppState) -> Router {
         .merge(reports::routes())
         .merge(chordpro::routes())
         .merge(translate::routes())
+        .merge(transept::routes())
         .merge(songselect::routes())
         .fallback(not_found_route)
         // A show box forwards content writes to the site's Codex (write-through).

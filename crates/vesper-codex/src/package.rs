@@ -263,40 +263,89 @@ fn all_documents(c: &CollectionContent) -> BTreeMap<usize, Vec<Value>> {
     out
 }
 
-/// The documents of a package: the whole collection, or a playlist and what it reaches.
-pub fn select(
-    c: &CollectionContent,
-    playlist: Option<PlaylistId>,
-) -> Result<Vec<(DocumentKind, Value)>, ApiError> {
+/// What a package holds: the whole collection, a playlist, or picked presentations and
+/// playlists ([`CreatePackage::items`]), each with what it reaches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// The whole collection.
+    All,
+    /// A playlist (not a folder).
+    Playlist(PlaylistId),
+    /// Presentations and playlists picked one by one.
+    Items(Vec<(DocumentKind, uuid::Uuid)>),
+}
+
+/// The documents of a package: the whole collection, or the picked documents and what they
+/// reach.
+pub fn select(c: &CollectionContent, pick: &Pick) -> Result<Vec<(DocumentKind, Value)>, ApiError> {
     let all = all_documents(c);
-    let Some(pl) = playlist else {
-        return Ok(all
-            .into_iter()
-            .flat_map(|(k, vs)| vs.into_iter().map(move |v| (KINDS[k], v)))
-            .collect());
+    let playlist_root = |pl: PlaylistId, field: &str| -> Result<Value, ApiError> {
+        let node = c
+            .playlists
+            .get(&pl)
+            .ok_or_else(|| api(ErrorCode::NotFound, format!("playlist {} not found", pl.0)))?;
+        if !matches!(node.kind, model::PlaylistNodeKind::Playlist { .. }) {
+            return Err(ApiError::invalid(
+                field,
+                "that is a playlist folder: package a playlist",
+            ));
+        }
+        let mut root = node.clone();
+        root.parent = None;
+        Ok(to_value(&root))
     };
-    let node = c
-        .playlists
-        .get(&pl)
-        .ok_or_else(|| api(ErrorCode::NotFound, format!("playlist {} not found", pl.0)))?;
-    if !matches!(node.kind, model::PlaylistNodeKind::Playlist { .. }) {
-        return Err(ApiError::invalid(
-            "playlist",
-            "that is a playlist folder: package a playlist",
-        ));
-    }
-    let mut root = node.clone();
-    root.parent = None;
-    let root = to_value(&root);
-    // Everything the playlist reaches, followed through the IDs the documents hold (never
-    // another playlist node).
+    let (roots, picked): (Vec<Value>, Vec<Value>) =
+        match pick {
+            Pick::All => {
+                return Ok(all
+                    .into_iter()
+                    .flat_map(|(k, vs)| vs.into_iter().map(move |v| (KINDS[k], v)))
+                    .collect());
+            }
+            Pick::Playlist(pl) => (vec![playlist_root(*pl, "playlist")?], Vec::new()),
+            Pick::Items(items) => {
+                if items.is_empty() {
+                    return Err(ApiError::invalid("items", "pick at least one item"));
+                }
+                let mut roots = Vec::new();
+                let mut picked = Vec::new();
+                for (kind, id) in items {
+                    match kind {
+                        DocumentKind::PlaylistNode => {
+                            let v = playlist_root(PlaylistId(*id), "items")?;
+                            if !roots.contains(&v) {
+                                roots.push(v);
+                            }
+                        }
+                        DocumentKind::Presentation => {
+                            let p = c.presentations.iter().find(|p| p.id.0 == *id).ok_or_else(
+                                || api(ErrorCode::NotFound, format!("presentation {id} not found")),
+                            )?;
+                            let v = to_value(&**p);
+                            if !picked.contains(&v) {
+                                picked.push(v);
+                            }
+                        }
+                        _ => {
+                            return Err(ApiError::invalid(
+                                "items",
+                                "pick presentations and playlists",
+                            ));
+                        }
+                    }
+                }
+                (roots, picked)
+            }
+        };
+    // Everything the roots reach, followed through the IDs the documents hold (never another
+    // playlist node).
     let by_id: HashMap<uuid::Uuid, (usize, &Value)> = all
         .iter()
         .filter(|(k, _)| KINDS[**k] != DocumentKind::PlaylistNode)
         .flat_map(|(k, vs)| vs.iter().filter_map(move |v| Some((id_of(v)?, (*k, v)))))
         .collect();
-    let mut taken: HashSet<uuid::Uuid> = HashSet::new();
-    let mut queue = vec![root.clone()];
+    let mut taken: HashSet<uuid::Uuid> = picked.iter().filter_map(id_of).collect();
+    let mut queue: Vec<Value> = roots.iter().chain(picked.iter()).cloned().collect();
     while let Some(v) = queue.pop() {
         let mut found = HashSet::new();
         uuids(&v, &mut found);
@@ -309,9 +358,15 @@ pub fn select(
         }
     }
     let mut out = Vec::new();
+    let mut roots_out = false;
     for (k, vs) in all {
         if KINDS[k] == DocumentKind::PlaylistNode {
-            out.push((DocumentKind::PlaylistNode, root.clone()));
+            out.extend(
+                roots
+                    .iter()
+                    .map(|r| (DocumentKind::PlaylistNode, r.clone())),
+            );
+            roots_out = true;
             continue;
         }
         for v in vs {
@@ -320,10 +375,81 @@ pub fn select(
             }
         }
     }
-    if !out.iter().any(|(k, _)| *k == DocumentKind::PlaylistNode) {
-        out.push((DocumentKind::PlaylistNode, root));
+    if !roots_out {
+        out.extend(roots.into_iter().map(|r| (DocumentKind::PlaylistNode, r)));
     }
     Ok(out)
+}
+
+/// `GET /codex/collections/{id}/items`: the presentations (with their library's name) and
+/// playlists (with their folder path) Open from can pick, by name.
+pub fn items(sh: &Shared, collection: CollectionId) -> Result<protocol::CollectionItems, ApiError> {
+    host(sh)?;
+    let c = sh.collection_content(collection).ok_or_else(|| {
+        api(
+            ErrorCode::NotFound,
+            format!("collection {collection} is not in the Codex"),
+        )
+    })?;
+    let mut library_of: HashMap<uuid::Uuid, String> = HashMap::new();
+    for l in c.libraries.values() {
+        let v = to_value(l);
+        let mut ids = HashSet::new();
+        uuids(&v, &mut ids);
+        for id in ids {
+            library_of.entry(id).or_insert_with(|| l.name.clone());
+        }
+    }
+    let mut presentations: Vec<protocol::CollectionItem> = c
+        .presentations
+        .iter()
+        .map(|p| protocol::CollectionItem {
+            id: p.id.0.to_string(),
+            name: p.name.clone(),
+            place: library_of.get(&p.id.0).cloned().unwrap_or_default(),
+        })
+        .collect();
+    presentations.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let path_of = |mut p: Option<PlaylistId>| {
+        let mut names = Vec::new();
+        while let Some(id) = p {
+            let Some(n) = c.playlists.get(&id) else { break };
+            names.push(n.name.clone());
+            if names.len() > 64 {
+                break;
+            }
+            p = n.parent;
+        }
+        names.reverse();
+        names.join(" / ")
+    };
+    let mut playlists: Vec<protocol::CollectionItem> = c
+        .playlists
+        .values()
+        .filter(|n| matches!(n.kind, model::PlaylistNodeKind::Playlist { .. }))
+        .map(|n| protocol::CollectionItem {
+            id: n.id.0.to_string(),
+            name: n.name.clone(),
+            place: path_of(n.parent),
+        })
+        .collect();
+    playlists.sort_by(|a, b| {
+        (a.place.to_lowercase(), a.name.to_lowercase(), &a.id).cmp(&(
+            b.place.to_lowercase(),
+            b.name.to_lowercase(),
+            &b.id,
+        ))
+    });
+    Ok(protocol::CollectionItems {
+        collection,
+        presentations,
+        playlists,
+    })
 }
 
 /// Each media asset's file on the Codex box (whatever its location: library, old store, a
@@ -603,13 +729,32 @@ pub async fn create(sh: &Arc<Shared>, req: CreatePackage) -> Result<PackageInfo,
     let playlist_name = playlist
         .and_then(|p| content.playlists.get(&p))
         .map(|p| p.name.clone());
+    if playlist.is_some() && !req.items.is_empty() {
+        return Err(ApiError::invalid(
+            "items",
+            "a package holds a playlist or picked items, not both",
+        ));
+    }
+    let mut picked = Vec::new();
+    for it in &req.items {
+        let id = it
+            .id
+            .parse::<uuid::Uuid>()
+            .map_err(|_| ApiError::invalid("items", format!("{:?} is not an ID", it.id)))?;
+        picked.push((it.kind, id));
+    }
+    let pick = match playlist {
+        Some(p) => Pick::Playlist(p),
+        None if !picked.is_empty() => Pick::Items(picked),
+        None => Pick::All,
+    };
     let manifest = PackageManifest {
         format: PACKAGE_FORMAT.into(),
         version: PACKAGE_VERSION,
-        kind: if playlist.is_some() {
-            PackageKind::Playlist
-        } else {
-            PackageKind::Collection
+        kind: match pick {
+            Pick::Playlist(_) => PackageKind::Playlist,
+            Pick::Items(_) => PackageKind::Selection,
+            Pick::All => PackageKind::Collection,
         },
         created_at: crate::auth::rfc3339(SystemTime::now(), true),
         source: PackageSource {
@@ -653,7 +798,7 @@ pub async fn create(sh: &Arc<Shared>, req: CreatePackage) -> Result<PackageInfo,
     let list_only = req.list_only;
     tokio::task::spawn_blocking(move || -> Result<PackageInfo, ApiError> {
         drop_expired(&root);
-        let docs = select(&content, playlist)?;
+        let docs = select(&content, &pick)?;
         if list_only {
             // Every media file left out, the file not kept: the manifest is the answer.
             let out = root.join("out").join(format!("{id}.list"));

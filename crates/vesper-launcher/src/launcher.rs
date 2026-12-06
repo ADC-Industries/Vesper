@@ -81,12 +81,16 @@ pub enum LauncherError {
     Signature(String),
     /// Something failed on this machine.
     Io(String),
+    /// Leaving the site on the PC whose own Vesper server runs it ([`Launcher::site_here`]):
+    /// it would join again by itself (`409 siteRunHere`, with the site named).
+    SiteRunHere(protocol::ErrorSite),
 }
 
 impl std::fmt::Display for LauncherError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LauncherError::UnknownProduct(p) => write!(f, "this machine doesn't manage {p:?}"),
+            LauncherError::SiteRunHere(site) => f.write_str(&protocol::site_run_here_message(site)),
             LauncherError::Invalid(m) | LauncherError::Signature(m) | LauncherError::Io(m) => {
                 f.write_str(m)
             }
@@ -170,6 +174,8 @@ pub struct Launcher {
     report_ok: Mutex<Option<Instant>>,
     /// The same, as a time of day (RFC 3339), or the join: `vesper-launcher site info`.
     reached_at: Mutex<Option<String>>,
+    /// How the site's server checks GitHub, as its last report answer said.
+    site_github: Mutex<Option<protocol::ChannelGithub>>,
     /// When the Launcher started.
     started: Instant,
     /// Vesper's releases on GitHub ([`crate::github`]).
@@ -217,6 +223,11 @@ pub struct ChannelView {
     pub last_report: Option<String>,
     /// What went wrong with it.
     pub problem: Option<String>,
+    /// When a report last reached the site's server (RFC 3339; else the join).
+    pub last_reached: Option<String>,
+    /// How the site's server checks GitHub for the releases it fills the channel with, as its
+    /// last report answer said (`None`: no answer said yet).
+    pub github: Option<protocol::ChannelGithub>,
 }
 
 /// The first-run setup as the wizard shows it (`GET /launcher/v1/setup`).
@@ -278,6 +289,9 @@ pub struct Overview {
     pub release_channel: crate::settings::ReleaseChannelView,
     /// The last check for updates.
     pub last_check: Option<crate::settings::CheckView>,
+    /// The site this machine is in, when the Vesper server on this PC runs it
+    /// ([`Launcher::site_here`]): the window offers no Leave then, and says why.
+    pub site_here: Option<protocol::ErrorSite>,
     /// The tray icon's colour: `ok`, `updating` (an update, a rollback or a start under way)
     /// or `attention` (a product failed, the channel can't be reached, the join failed, setting
     /// up the machine's roles failed).
@@ -454,6 +468,7 @@ impl Launcher {
             available: Mutex::new(BTreeMap::new()),
             last_report: Mutex::new(None),
             reached_at: Mutex::new(None),
+            site_github: Mutex::new(None),
             report_ok: Mutex::new(None),
             started: Instant::now(),
             direct: crate::github::Direct::default(),
@@ -879,7 +894,34 @@ impl Launcher {
         lock(&self.available).clear();
         *lock(&self.last_report) = None;
         *lock(&self.reached_at) = None;
+        *lock(&self.site_github) = None;
         Ok(())
+    }
+
+    /// The site this machine is in, when the Vesper server on this PC runs it: that server
+    /// (asked on loopback, `GET /api/v1/server`) answers with the site's ID this machine
+    /// joined (a server in another server's site answers none). Leaving it can't work then:
+    /// the site keeps running here and the next role run joins it again (`ownJoin`), so
+    /// [`Launcher::leave_site`] refuses, and the window says so on its Leave card. Named as a
+    /// `409 siteRunHere` names it. `None`: not in a site, no server here, or it doesn't answer.
+    pub fn site_here(&self) -> Option<protocol::ErrorSite> {
+        let site = self.site()?;
+        if site.site_id.is_empty() {
+            return None;
+        }
+        let base = self.local_server().ok()?;
+        let who = vesper_client::Client::new(&base)
+            .with_timeout(Duration::from_secs(2))
+            .server()
+            .ok()?;
+        (who.site_id.as_deref() == Some(site.site_id.as_str())).then(|| protocol::ErrorSite {
+            site_name: if site.site_name.is_empty() {
+                site.server_name.clone()
+            } else {
+                site.site_name.clone()
+            },
+            server_name: who.name,
+        })
     }
 
     /// The site this machine is in, as `GET /launcher/v1/site` shows it (key ids, never the
@@ -1011,6 +1053,14 @@ impl Launcher {
         }
     }
 
+    /// Notes how the site's server checks GitHub, as a report answer said (kept when it
+    /// doesn't say).
+    pub fn note_site_github(&self, github: Option<protocol::ChannelGithub>) {
+        if github.is_some() {
+            *lock(&self.site_github) = github;
+        }
+    }
+
     /// When a report last reached the site's server.
     pub fn last_report_ok(&self) -> Option<Instant> {
         *lock(&self.report_ok)
@@ -1065,6 +1115,8 @@ impl Launcher {
             server,
             last_report,
             problem,
+            last_reached: lock(&self.reached_at).clone(),
+            github: lock(&self.site_github).clone(),
         };
         let direct = self.github_direct();
         let available = self.updates_available();
@@ -1103,6 +1155,7 @@ impl Launcher {
             run: self.machine_run(),
             settings: lock(&self.settings).clone(),
             last_check: lock(&self.last_check).clone(),
+            site_here: self.site_here(),
         }
     }
 

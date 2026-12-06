@@ -97,7 +97,7 @@ case "$product" in
   server) name="Vesper"; want="$(cargo_version vesper-server)" ;;
   launcher) name="Vesper Launcher"; want="$(cargo_version vesper-launcher)" ;;
   mosaic-display) name="Vesper Mosaic Display"; want="$(cargo_version vesper-mosaic-display)" ;;
-  oriel) name="Vesper Oriel"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/control/src-tauri/tauri.conf.json" | head -n1)" ;;
+  oriel) name="Vesper Oriel"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/oriel/src-tauri/tauri.conf.json" | head -n1)" ;;
   *) usage ;;
 esac
 [[ "$version" == "$want" ]] \

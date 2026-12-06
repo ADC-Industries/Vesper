@@ -69,7 +69,7 @@ else
   x86_64-w64-mingw32-strip "$stage/vesper-mosaic-display.exe"
   cp "$ffmpeg/LICENSE.txt" "$stage/licenses/FFMPEG-LICENSE.txt"
 fi
-cp "$root/apps/control/src-tauri/icons/icon.ico" "$stage/vesper-mosaic-display.ico"
+cp "$root/apps/oriel/src-tauri/icons/icon.ico" "$stage/vesper-mosaic-display.ico"
 cp "$here/vesper-mosaic-display-task.ps1" "$stage/"
 cp "$here/launcher.d/vesper-mosaic-display.json" "$stage/launcher.d/"
 cp "$root/COPYRIGHT" "$stage/licenses/COPYRIGHT.txt"

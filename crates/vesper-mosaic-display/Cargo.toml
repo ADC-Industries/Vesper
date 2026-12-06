@@ -18,7 +18,7 @@ output = { path = "../output" }
 protocol = { path = "../protocol", features = ["idn-doctor"] }
 render = { path = "../render" }
 vesper-idn-host = { path = "../vesper-idn-host" }
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.0-Beta39" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.7-Beta46" }
 
 anyhow = "1.0.104"
 axum = "0.8.9"

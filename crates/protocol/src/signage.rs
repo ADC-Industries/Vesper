@@ -198,6 +198,9 @@ pub enum SignageContent {
         #[serde(default = "default_rows")]
         rows: u32,
     },
+    /// The built-in weather slide: the place, the weather now with its icon, today's high and
+    /// low, the next days' forecast and the credit (skipped while there is no weather).
+    Weather,
 }
 
 fn default_rows() -> u32 {
@@ -335,20 +338,63 @@ pub struct SignagePlace {
     pub longitude: f64,
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// Signage settings (`PUT /signage/settings`, admins).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SignageSettings {
+    /// The weather is read and shown (on by default; off: no reads, the weather zone and
+    /// slides' weather tokens are empty, the weather slide is skipped).
+    #[serde(default = "yes")]
+    pub weather: bool,
     /// The weather's place (`None`: no weather).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub place: Option<SignagePlace>,
-    /// Temperatures in °F rather than °C.
-    #[serde(default)]
+    /// Temperatures in °F rather than °C (°F when not given).
+    #[serde(default = "yes")]
     pub fahrenheit: bool,
     /// The services the countdown counts to.
     #[serde(default)]
     pub services: Vec<SignageServiceTime>,
+}
+
+impl Default for SignageSettings {
+    fn default() -> Self {
+        SignageSettings {
+            weather: true,
+            place: None,
+            fahrenheit: true,
+            services: Vec::new(),
+        }
+    }
+}
+
+/// One day of the forecast.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SignageWeatherDay {
+    /// The place's local date (`YYYY-MM-DD`).
+    pub date: String,
+    /// The WMO weather code (Open-Meteo's `weather_code`; -1: not given).
+    pub code: i32,
+    /// The sky in words ("Light rain").
+    pub summary: String,
+    /// The icon's name (`clear`, `partly-cloudy`, `cloudy`, `fog`, `drizzle`, `rain`,
+    /// `freezing-rain`, `snow`, `thunderstorm`; at night also `clear-night`,
+    /// `partly-cloudy-night`; `""`: unknown).
+    pub icon: String,
+    /// The high, in the settings' unit.
+    pub high: f64,
+    /// The low.
+    pub low: f64,
+    /// The chance of rain or snow, percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub precipitation: Option<u8>,
 }
 
 /// The weather now (Open-Meteo).
@@ -363,11 +409,43 @@ pub struct SignageWeather {
     pub low: f64,
     /// The sky in words ("Partly cloudy").
     pub summary: String,
+    /// The WMO weather code now (-1: not given).
+    #[serde(default = "no_code")]
+    pub code: i32,
+    /// The icon's name now (see [`SignageWeatherDay::icon`]).
+    #[serde(default)]
+    pub icon: String,
+    /// Today first, then the next days.
+    #[serde(default)]
+    pub days: Vec<SignageWeatherDay>,
     /// When it was read (Unix ms).
     #[ts(type = "number")]
     pub read_at: u64,
     /// The data's credit, shown with it.
     pub credit: String,
+}
+
+fn no_code() -> i32 {
+    -1
+}
+
+/// How the weather's reads go (`GET /signage`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SignageWeatherStatus {
+    /// When the last good forecast was read (Unix ms; it is kept, and shown for 6 hours,
+    /// while reads fail).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub read_at: Option<u64>,
+    /// When a read was last tried (Unix ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub tried_at: Option<u64>,
+    /// Why the last read failed, or why the weather isn't read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
 }
 
 /// How an override looks.
@@ -421,10 +499,13 @@ pub struct SignageState {
     pub feeds: Vec<SignageFeed>,
     /// The settings.
     pub settings: SignageSettings,
-    /// The weather now (`None`: no place set, or the last forecast is older than 6 h).
+    /// The weather now (`None`: off, no place set, or the last forecast is older than 6 h).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub weather: Option<SignageWeather>,
+    /// How the weather's reads go.
+    #[serde(default)]
+    pub weather_status: SignageWeatherStatus,
     /// The override showing.
     #[serde(default, rename = "override", skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

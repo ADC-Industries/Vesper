@@ -237,10 +237,7 @@ impl Site {
             self.require(actor, Role::Admin)?;
             let _l = lock(&self.membership_lock);
             let Some(m) = self.member() else {
-                return Err(api_err(
-                    ErrorCode::Conflict,
-                    "this server isn't in or joining another server's site",
-                ));
+                return Err(self.not_in_another_site());
             };
             tracing::info!(server = %m.server, "leaving the site at {}", m.server);
             // The site revokes this machine and lists it no more (it may join again). Only
@@ -269,6 +266,31 @@ impl Site {
         );
         self.changed([SitePart::Membership, SitePart::Status]);
         r
+    }
+
+    /// The refusal of a leave on a server that isn't in or joining another server's site: while
+    /// it runs its own site, `409 siteRunHere` (what to do instead is Site ▸ Security's join,
+    /// which needs the site's other machines gone first; the answer names the site and this
+    /// server with [`Site::error_site`]).
+    fn not_in_another_site(&self) -> ApiError {
+        if self.advertised_name().is_none() {
+            return api_err(
+                ErrorCode::Conflict,
+                "this server isn't in or joining another server's site",
+            );
+        }
+        api_err(
+            ErrorCode::SiteRunHere,
+            protocol::site_run_here_message(&self.error_site()),
+        )
+    }
+
+    /// The site and this server, named as a `409 siteRunHere` answer has them.
+    pub fn error_site(&self) -> protocol::ErrorSite {
+        protocol::ErrorSite {
+            site_name: self.site_name().0,
+            server_name: self.name.clone(),
+        }
     }
 
     /// Runs this server's own site again (after leaving another, or being removed from it).

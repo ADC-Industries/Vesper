@@ -181,6 +181,7 @@ async fn report(
         .await
         .unwrap()
         .unwrap()
+        .actions
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -214,6 +215,30 @@ async fn a_launcher_reports_and_picks_up_its_actions() {
     let channel = Channel::new(launcher.config().channel.as_ref().unwrap());
     let machine = launcher.machine_id().to_string();
     assert!(report(&channel, &launcher).await.is_empty());
+
+    // The report's answer says how this server checks GitHub; the Launcher's overview has it
+    // (its window says where updates come from and when that source last looked).
+    let (c2, l2) = (channel.clone(), launcher.clone());
+    let actions =
+        tokio::task::spawn_blocking(move || vesper_launcher::channel::report_once(&c2, &l2))
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(actions.is_empty());
+    let gh = get_json(server.addr, "/api/v1/updates/github").await;
+    let ov = serde_json::to_value(launcher.overview()).unwrap();
+    let seen = &ov["channel"]["github"];
+    assert_eq!(seen["enabled"], gh["settings"]["enabled"], "{seen}");
+    assert_eq!(
+        seen["intervalHours"], gh["settings"]["intervalHours"],
+        "{seen}"
+    );
+    assert_eq!(
+        seen.get("lastCheck").cloned().unwrap_or(Value::Null),
+        gh.get("lastCheck").cloned().unwrap_or(Value::Null),
+        "{seen}"
+    );
+    assert!(ov["channel"]["lastReached"].is_string(), "{ov}");
 
     let list = get_json(server.addr, "/api/v1/updates/launchers").await;
     let e = &list[0];
@@ -297,7 +322,7 @@ async fn the_cors_preflight_allows_every_header_oriel_sends() {
     let fx = fixture("updates-cors");
     let signer = TestSigner::generate();
     let server = start_with_key(&fx, &signer.public().to_text()).await;
-    // (apps/control/src/lib/server: rest.ts, codex.ts, codexBackups.ts, updates.ts)
+    // (apps/oriel/src/lib/server: rest.ts, codex.ts, codexBackups.ts, updates.ts)
     let sent =
         "authorization, content-type, if-match, content-range, x-client-id, x-vesper-signature";
     let r = http(
@@ -510,6 +535,7 @@ async fn report_joined(
     tokio::task::spawn_blocking(move || l.channel().expect("joined").report(&l.report()))
         .await
         .unwrap()
+        .map(|a| a.actions)
 }
 
 /// Waits until `l`'s join is answered.
@@ -1029,5 +1055,104 @@ async fn a_launcher_leaves_the_site_with_its_own_key() {
         .await
         .unwrap();
     assert!(rows().await.contains(&a.machine_id().to_string()));
+    server.shutdown().await.unwrap();
+}
+
+/// The Launcher on the PC whose own server runs the site refuses to leave it: the site keeps
+/// running there and the next role run would join it again by itself (`ownJoin`). It says so
+/// as `409 siteRunHere` with the site named (its local API), in the one sentence Oriel says
+/// too (`protocol::site_run_here_message`), and `vesper-launcher leave` says the same without
+/// asking; nothing changes. The window's overview carries `siteHere`. A Launcher on another PC
+/// still leaves (`a_launcher_leaves_the_site_with_its_own_key`).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_launcher_on_the_sites_own_server_refuses_to_leave() {
+    let fx = fixture("updates-launcher-leave-site-here");
+    let server = start_with_site(&fx, true, vesper_server::site::SiteConfig::loopback()).await;
+    let addr = server.addr;
+    let url = format!("http://{addr}");
+    let l = launcher_at(&fx, "launcher-here", "Booth Server", &url);
+    l.join(&url, Some(server.pairing_code()), None)
+        .await
+        .unwrap();
+    let keys = l.site().unwrap();
+    let server_name = get_json(addr, "/api/v1/server").await["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let want = protocol::ErrorSite {
+        site_name: l.site_info().unwrap().site_name,
+        server_name,
+    };
+    let l2 = l.clone();
+    let here = tokio::task::spawn_blocking(move || l2.site_here())
+        .await
+        .unwrap();
+    assert_eq!(here.as_ref(), Some(&want));
+    let l2 = l.clone();
+    let ov = tokio::task::spawn_blocking(move || serde_json::to_value(l2.overview()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(ov["siteHere"], json!(want), "{}", ov["siteHere"]);
+
+    // Refused: nothing changes, here or on the server.
+    let sentence = protocol::site_run_here_message(&want);
+    assert!(
+        sentence.contains("runs the site") && sentence.contains("no other server's site to leave"),
+        "{sentence}"
+    );
+    match l.leave_site().await {
+        Err(e) => {
+            assert_eq!(e.to_string(), sentence);
+            let vesper_launcher::launcher::LauncherError::SiteRunHere(site) = e else {
+                panic!("not siteRunHere: {e:?}")
+            };
+            assert_eq!(site, want);
+        }
+        Ok(left) => panic!("not refused: {left:?}"),
+    }
+    assert_eq!(l.site().as_ref().map(|s| &s.key_id), Some(&keys.key_id));
+    assert!(server.shared.site.verify_launcher(&keys.token).is_some());
+    let rows = get_json(addr, "/api/v1/site/pcs").await;
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == l.machine_id()),
+        "{rows}"
+    );
+
+    // Its local API (the window's Leave, `vesper-launcher leave`): `409 siteRunHere`, named.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = listener.local_addr().unwrap();
+    let app = vesper_launcher::api::router(l.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for (method, path) in [
+        ("DELETE", "/launcher/v1/setup/join"),
+        ("POST", "/launcher/v1/leave"),
+    ] {
+        let r = http(api, method, path, &[], Some(json!({}))).await;
+        let body = r.json();
+        assert_eq!(r.status, 409, "{method} {path}: {body}");
+        assert_eq!(body["error"]["code"], "siteRunHere", "{body}");
+        assert_eq!(body["error"]["message"], json!(sentence), "{body}");
+        assert_eq!(body["site"], json!(want), "{body}");
+    }
+    let a = vesper_launcher::cli::LeaveArgs {
+        api: api.to_string(),
+        yes: false,
+    };
+    let (r, out) = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        // On a terminal it isn't even asked: no answer is read.
+        let r =
+            vesper_launcher::cli::leave(&a, &mut std::io::Cursor::new(Vec::new()), true, &mut out);
+        (r, String::from_utf8(out).unwrap())
+    })
+    .await
+    .unwrap();
+    assert_eq!(r.unwrap_err().to_string(), sentence);
+    assert!(!out.contains("Leave the site"), "not asked: {out}");
+    assert!(l.site().is_some());
     server.shutdown().await.unwrap();
 }
