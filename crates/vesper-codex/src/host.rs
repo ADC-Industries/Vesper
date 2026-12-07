@@ -104,6 +104,12 @@ pub trait Server: Send + Sync + 'static {
     /// This machine's network interfaces' addresses (for the REST addresses a box offers its
     /// own Codex at, [`super::site_codexes`]).
     fn lan_addresses(&self) -> Vec<std::net::IpAddr>;
+    /// A settings restore wrote or removed Vesper Transept's settings
+    /// (`machine/transept.json`): the server takes them and restarts its engine (blocking).
+    fn reload_transept(&self);
+    /// What Vesper Transept streams or records right now, in words (`None`: nothing). A
+    /// restore leaves Transept's settings as they are meanwhile.
+    fn transept_busy(&self) -> Option<String>;
 }
 
 /// A shared handle to the server is the server too (so `&Arc<dyn Server>` passes where
@@ -193,6 +199,12 @@ impl<T: Server + ?Sized> Server for Arc<T> {
     }
     fn lan_addresses(&self) -> Vec<std::net::IpAddr> {
         (**self).lan_addresses()
+    }
+    fn reload_transept(&self) {
+        (**self).reload_transept()
+    }
+    fn transept_busy(&self) -> Option<String> {
+        (**self).transept_busy()
     }
 }
 

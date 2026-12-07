@@ -18,7 +18,7 @@ import type {
   YouVersionKey,
   YouVersionStatus,
 } from "$protocol";
-import type { RestClient } from "./rest";
+import type { RestClient } from "@vesper/client";
 
 const enc = encodeURIComponent;
 

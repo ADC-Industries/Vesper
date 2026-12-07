@@ -11,7 +11,7 @@
 //! | `POST /updates/launchers/{machineId}/actions` | a `LauncherAction` (admins) → `202 LauncherEntry` |
 //! | `POST /updates/launchers/{machineId}/join-code` | (that machine's Launcher key only) → `LauncherJoinCode`: a join code for its display box (Vesper Mosaic Display's embedded IDN Node, or an earlier release's IDN Node) ([`join_code`]) |
 //! | `DELETE /updates/launchers/{machineId}` | (that machine's Launcher key only) → `204`: the machine leaves the site, its PC row removed with every key ([`leave`]) |
-//! | `POST /updates/launchers/{machineId}/oriel-key` | (that machine's Launcher key only) → `201 PairedKey`: the PC's Oriel key, made or re-issued (the one before revoked) ([`oriel_key`]) |
+//! | `POST /updates/launchers/{machineId}/app-key/{app}` | (that machine's Launcher key only) → `201 PairedKey`: the PC's key for `app` (`oriel`, `transept`; another is `404`), made or re-issued (the one before revoked) ([`app_key`]) |
 //! | `GET  /updates/github` | `GithubReleases`: checking Vesper's releases on GitHub (settings, last check, errors, what it brought in) |
 //! | `PUT  /updates/github` | `GithubSettings` (admins) → `GithubReleases`; checks at once when on |
 //! | `POST /updates/github/check` | (admins) → `202 GithubReleases`: checks now; `409` when off |
@@ -44,7 +44,8 @@ pub(super) fn launcher_route(method: &Method, path: &str) -> bool {
         (&Method::GET, ["packages"]) => true,
         (&Method::GET, ["packages", _, "file" | "signature"]) => true,
         (&Method::PUT | &Method::DELETE, ["launchers", m]) => !m.is_empty(),
-        (&Method::POST, ["launchers", m, "join-code" | "oriel-key"]) => !m.is_empty(),
+        (&Method::POST, ["launchers", m, "join-code"]) => !m.is_empty(),
+        (&Method::POST, ["launchers", m, "app-key", a]) => !m.is_empty() && !a.is_empty(),
         _ => false,
     }
 }
@@ -67,7 +68,7 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/updates/launchers/{machine}/actions", post(queue))
         .route("/updates/launchers/{machine}/join-code", post(join_code))
-        .route("/updates/launchers/{machine}/oriel-key", post(oriel_key))
+        .route("/updates/launchers/{machine}/app-key/{app}", post(app_key))
         .route("/updates/github", get(github).put(set_github))
         .route("/updates/github/check", post(check_github))
         .route("/updates/catalogue", get(catalogue))
@@ -436,23 +437,29 @@ async fn join_code(
     ok(code)
 }
 
-/// `POST /api/v1/updates/launchers/{machineId}/oriel-key`: the PC's Oriel key, made or
-/// re-issued with the machine's own Launcher key (the Launcher holds it until Oriel is
+/// `POST /api/v1/updates/launchers/{machineId}/app-key/{app}`: the PC's key for `app`, made
+/// or re-issued with the machine's own Launcher key (the Launcher holds it until the app is
 /// installed, and hands it over on the PC).
-async fn oriel_key(
+async fn app_key(
     State(app): State<AppState>,
     axum::Extension(peer): axum::Extension<SocketAddr>,
     launcher: LauncherCaller,
-    Path(machine): Path<String>,
+    Path((machine, which)): Path<(String, String)>,
 ) -> Result<Response, Error> {
+    let Some(pc_app) = protocol::PcApp::parse(&which) else {
+        return Err(err(
+            ErrorCode::NotFound,
+            format!("no app {which:?} holds a PC key (oriel, transept)"),
+        ));
+    };
     let Some(axum::Extension(k)) = launcher else {
         return Err(err(
             ErrorCode::Forbidden,
-            "only a machine's own Vesper Launcher asks for its PC's Oriel key",
+            "only a machine's own Vesper Launcher asks for its PC's app keys",
         ));
     };
     if k.machine_id != machine {
-        tracing::warn!(key = %k.key_id, bound = %k.machine_id, %machine, "a Launcher key asked for another machine's Oriel key: refused");
+        tracing::warn!(key = %k.key_id, bound = %k.machine_id, %machine, app = %pc_app, "a Launcher key asked for another machine's app key: refused");
         return Err(err(
             ErrorCode::Forbidden,
             "this Launcher key belongs to another machine",
@@ -464,7 +471,7 @@ async fn oriel_key(
             .pc_name(&k.machine_id)
             .map(|n| format!("{}{n}", crate::site::launchers::LAUNCHER_KEY_PREFIX))
             .unwrap_or_else(|| format!("machine {}", k.machine_id));
-        site.reissue_oriel_key(&k, &client, peer.ip())
+        site.reissue_app_key(&k, pc_app, &client, peer.ip())
     })
     .await
     .map_err(|e| err(ErrorCode::Internal, e.to_string()))?

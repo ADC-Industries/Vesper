@@ -1,7 +1,7 @@
 // Site ▸ Updates (G10): the words and numbers the tab shows for each machine's Launcher and the
 // update channel's packages. Pure functions (tested in updates.test.ts).
 
-import type { Status } from "../../ui/types";
+import type { Status } from "@vesper/ui";
 import type { CatalogueProduct, GithubReleases, LauncherAction, LauncherEntry, LauncherProduct, MachineHealth, ProductState, UpdateOutcome, UpdatePackage } from "$protocol";
 
 const STATE: Record<ProductState, string> = {

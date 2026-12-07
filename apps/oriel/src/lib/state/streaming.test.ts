@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ServerInfo, StreamingSettings, StreamTarget } from "$protocol";
-import { RestClient } from "../server/rest";
-import type { Connection } from "../server";
+import { RestClient, type Connection } from "@vesper/client";
 import { session } from "./session.svelte";
 import { streaming } from "./streaming.svelte";
 

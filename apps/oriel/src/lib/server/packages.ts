@@ -26,7 +26,7 @@ import type {
   VersionRestored,
 } from "$protocol";
 import { raw, type RawAuth } from "./codexBackups";
-import type { RestClient } from "./rest";
+import type { RestClient } from "@vesper/client";
 
 const enc = encodeURIComponent;
 

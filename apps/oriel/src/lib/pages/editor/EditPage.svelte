@@ -1,7 +1,7 @@
 <script lang="ts">
   // The Edit page: the slide editor for the open presentation (or prop, or stage layout), or a
   // hint to pick one. The toolbar (Undo / Redo, inserts, Done) above the editor's body.
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { EditState } from "../../edit/editState.svelte";
   import EditView from "./EditView.svelte";

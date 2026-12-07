@@ -1,0 +1,22 @@
+{
+  "name": "@vesper/client",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "The Vesper apps' server client: REST, event socket, show state, previews, keys and pairing (used from source)",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@tauri-apps/api": "^2.12.4",
+    "svelte": "^5.57.2"
+  }
+}

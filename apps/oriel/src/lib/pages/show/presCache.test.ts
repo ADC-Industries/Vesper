@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Connection } from "../../server";
+import type { Connection } from "@vesper/client";
 import { changes } from "../../state/events";
 import { presCache } from "./presCache.svelte";
 

@@ -1,7 +1,10 @@
 //! Vesper Transept, the livestream switcher: its engine runs inside the Vesper server when the
-//! Transept setting is on (`/api/v1/transept`). This first part covers **PTZ cameras** only:
-//! the cameras kept on the box, moving them, and their presets (see the README, "Transept").
-//! Program and preview, scenes, transitions, streams and recording come later
+//! Transept setting is on (`/api/v1/transept`). It covers **PTZ cameras** (the cameras kept on
+//! the box, moving them, and their presets), the **switcher core** (program and preview, cut,
+//! take, the T-bar, transitions, fade to black and the program format) and the **library**:
+//! inputs besides cameras (network sources, stills, colours, Vesper's own screens, titles and
+//! camera presets), scenes of placed layers (each camera has an automatic one), global layers
+//! and the multiview's layout (see the README, "Transept"). Streams and recording come later
 //! (`docs/TRANSEPT-PLAN.md`).
 
 use serde::{Deserialize, Serialize};
@@ -245,9 +248,9 @@ pub struct TranseptCameraEntry {
     pub status: CameraStatus,
 }
 
-/// `GET /api/v1/transept`: the setting, the engine and every camera. Also the
+/// `GET /api/v1/transept`: the setting, the engine, every camera and the switcher. Also the
 /// `transeptChanged` event's body.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TranseptStatus {
     /// The Transept setting: its engine runs in this server.
@@ -263,12 +266,640 @@ pub struct TranseptStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub program_name: Option<String>,
-    /// The program is announced on the network. Not yet: the engine runs its program
-    /// unannounced until program and preview come (`docs/TRANSEPT-PLAN.md`).
+    /// The program is announced on the network (as `HOST (Transept)`): while the engine runs
+    /// and has a scene to put on it.
     #[serde(default)]
     pub program_published: bool,
     /// Every camera, in the order they were added.
     pub cameras: Vec<TranseptCameraEntry>,
+    /// Every scene, in order: the cameras' automatic scenes and the scenes made here, as
+    /// ordered (`PUT /api/v1/transept/scene-order`).
+    #[serde(default)]
+    pub scenes: Vec<TranseptScene>,
+    /// Every input besides the cameras, in the order they were added, with its problem.
+    #[serde(default)]
+    pub inputs: Vec<TranseptInputEntry>,
+    /// The global layers, bottom to top: drawn over every scene, on top of its own layers.
+    #[serde(default)]
+    pub global_layers: Vec<SceneLayer>,
+    /// The engine's multiview as laid out now (the `inputs` video stream's picture): which
+    /// tile shows what, where (empty while the engine isn't running).
+    #[serde(default)]
+    pub multiview: Vec<MultiviewTile>,
+    /// The switcher: buses, transition, fade to black (absent while the engine isn't running).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub switcher: Option<SwitcherStatus>,
+    /// The rundowns, in the order they were made (capability `transeptRundowns`).
+    #[serde(default)]
+    pub rundowns: Vec<crate::TranseptRundown>,
+    /// Where the show is in the active rundown.
+    #[serde(default)]
+    pub rundown: crate::RundownState,
+    /// Captions: the setup, on or off, the lines on now (capability `transeptCaptions`).
+    #[serde(default)]
+    pub captions: crate::TranseptCaptionsStatus,
+    /// The program format set (the engine runs at it from its next start).
+    pub format: TranseptFormat,
+    /// The program format the engine runs at now (absent while it isn't running).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub running_format: Option<TranseptFormat>,
+    /// How the engine composites: `gpu` or `cpu`, as the engine says (with its reason when
+    /// it fell back to the CPU); absent while it isn't running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub compositor: Option<String>,
+    /// The vertical version (capability `transeptVertical`).
+    #[serde(default)]
+    pub vertical: crate::VerticalStatus,
+    /// The stream mix (`/transept/sound…`): its sources (each with a `problem` while it
+    /// carries no sound) and the master.
+    #[serde(default)]
+    pub stream_mix: crate::transept_sound::TranseptStreamMix,
+}
+
+/// A scene: what goes on program and preview. Every camera has one of its own, made, renamed
+/// and removed with it (`camera` set), showing the camera full frame: it isn't edited (it can
+/// be duplicated into a scene that is). The others are made here, of up to
+/// [`TRANSEPT_MAX_LAYERS`] layers (fewer by the global layers, which every scene also
+/// carries on top).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptScene {
+    /// UUID, kept across restarts.
+    pub id: String,
+    /// Its name (a camera's scene: the camera's name).
+    pub name: String,
+    /// The camera this scene was made for: it follows the camera's name and goes with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub camera: Option<String>,
+    /// Its layers, bottom to top.
+    #[serde(default)]
+    pub layers: Vec<SceneLayer>,
+    /// Its layers placed by hand in the vertical version (`PUT …/scenes/{id}/vertical`);
+    /// absent, and for a layer not listed: a centre crop of the scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub vertical: Option<Vec<crate::VerticalFrame>>,
+}
+
+/// One layer of a scene, or a global layer: what it shows, where, and whether it shows.
+/// The server always sends every field; in a request each but `source` may be left out (its
+/// default), so TypeScript has them optional.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneLayer {
+    /// Its number in its scene (or among the global layers), kept while it stays there; `0`
+    /// in a request: a new layer, numbered by the server.
+    #[serde(default)]
+    #[ts(optional, as = "Option<u32>")]
+    pub id: u32,
+    /// Its name for people (`""`: none; at most 64 characters).
+    #[serde(default)]
+    #[ts(optional, as = "Option<String>")]
+    pub name: String,
+    /// What it shows.
+    pub source: LayerSource,
+    /// x, y, width, height as fractions of the frame (absent: the whole frame).
+    #[serde(default = "full_frame")]
+    #[ts(optional, as = "Option<[f32; 4]>")]
+    pub rect: [f32; 4],
+    /// The part of its source shown: x0, y0, x1, y1 as fractions of it (absent: all of it).
+    #[serde(default = "full_frame_crop")]
+    #[ts(optional, as = "Option<[f32; 4]>")]
+    pub crop: [f32; 4],
+    /// 0–1 (absent: 1).
+    #[serde(default = "one")]
+    #[ts(optional, as = "Option<f32>")]
+    pub opacity: f32,
+    /// It shows (absent: yes). Operators show and hide layers with a fade
+    /// (`POST …/layers/{layer}/visible`).
+    #[serde(default = "yes")]
+    #[ts(optional, as = "Option<bool>")]
+    pub visible: bool,
+    /// Seconds it fades in and out over when shown or hidden, 0–[`TRANSEPT_MAX_FADE_S`]
+    /// (absent: [`TRANSEPT_DEFAULT_FADE_S`]).
+    #[serde(default = "default_fade")]
+    #[ts(optional, as = "Option<f32>")]
+    pub fade: f32,
+}
+
+fn full_frame() -> [f32; 4] {
+    [0.0, 0.0, 1.0, 1.0]
+}
+
+fn full_frame_crop() -> [f32; 4] {
+    [0.0, 0.0, 1.0, 1.0]
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn default_fade() -> f32 {
+    TRANSEPT_DEFAULT_FADE_S
+}
+
+impl SceneLayer {
+    /// A layer of `source` over the whole frame, shown, with the default fade.
+    pub fn full(id: u32, source: LayerSource) -> Self {
+        SceneLayer {
+            id,
+            name: String::new(),
+            source,
+            rect: full_frame(),
+            crop: full_frame_crop(),
+            opacity: 1.0,
+            visible: true,
+            fade: TRANSEPT_DEFAULT_FADE_S,
+        }
+    }
+}
+
+/// Layers a scene holds, at most (its own and the global layers together).
+pub const TRANSEPT_MAX_LAYERS: usize = 16;
+
+/// Global layers, at most.
+pub const TRANSEPT_MAX_GLOBAL_LAYERS: usize = 8;
+
+/// Inputs besides the cameras, at most.
+pub const TRANSEPT_MAX_INPUTS: usize = 64;
+
+/// Scenes made here (besides the cameras' own), at most.
+pub const TRANSEPT_MAX_SCENES: usize = 64;
+
+/// The longest fade of a layer, seconds.
+pub const TRANSEPT_MAX_FADE_S: f32 = 10.0;
+
+/// A layer's fade unless set, seconds.
+pub const TRANSEPT_DEFAULT_FADE_S: f32 = 0.5;
+
+/// Scenes inside scenes, at most this deep (a scene showing a scene showing a scene…).
+pub const TRANSEPT_MAX_NESTING: usize = 4;
+
+/// What a scene's layer shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum LayerSource {
+    /// A camera's picture (its network source; black while it has none).
+    Camera {
+        /// The camera's ID.
+        camera: String,
+    },
+    /// An input's picture (`TranseptInput`: a network source, a still, a colour, a Vesper
+    /// screen, a title, a camera preset).
+    Input {
+        /// The input's ID.
+        input: String,
+    },
+    /// Another scene, drawn here (nested at most [`TRANSEPT_MAX_NESTING`] deep, never
+    /// itself). Not in a global layer.
+    Scene {
+        /// The scene's ID.
+        scene: String,
+    },
+    /// A flat colour, `#rrggbb`.
+    Colour {
+        /// `#rrggbb`.
+        colour: String,
+    },
+}
+
+/// An input besides the cameras, kept on the box: what layers show.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptInput {
+    /// UUID.
+    pub id: String,
+    /// Its name (1–64 characters, unique among the inputs ignoring case).
+    pub name: String,
+    /// What it is.
+    pub source: TranseptInputSource,
+}
+
+/// What an input is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TranseptInputSource {
+    /// An IDN or NDI®-compatible network source, `HOST (name)` or `host:port`; received
+    /// only while it is in use.
+    Network {
+        /// The source's name or address.
+        source: String,
+    },
+    /// A picture from Vesper's media library (an image asset), shown as it is (its
+    /// transparency keys it).
+    Still {
+        /// The media asset's ID.
+        media: String,
+    },
+    /// A flat colour.
+    Colour {
+        /// `#rrggbb`.
+        colour: String,
+    },
+    /// One of Vesper's own screens (lyrics, lower thirds, stage): rendered in this server and
+    /// handed to the switcher with no network hop, its transparency keyed.
+    Screen {
+        /// The screen's ID.
+        screen: String,
+    },
+    /// A title: text in a simple style, drawn by the switcher.
+    Title {
+        /// Its text and style.
+        title: TranseptTitle,
+    },
+    /// A camera's preset: shows the camera, and moves it to the preset when this input's
+    /// scene goes to preview (not while the camera is on air through another input) or
+    /// straight to program.
+    Preset {
+        /// The camera's ID.
+        camera: String,
+        /// 1–16.
+        preset: u8,
+    },
+}
+
+/// How a title is laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TitleStyle {
+    /// A band in the lower left: the text large, the subtext under it.
+    #[default]
+    LowerThird,
+    /// Centred in the frame.
+    Centre,
+    /// A band across the top.
+    Top,
+}
+
+/// A title's text and style.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptTitle {
+    /// How it is laid out.
+    #[serde(default)]
+    pub style: TitleStyle,
+    /// The main line (at most 200 characters).
+    #[serde(default)]
+    pub text: String,
+    /// A second, smaller line (at most 200 characters; `""`: none).
+    #[serde(default)]
+    pub subtext: String,
+    /// A font family installed on the server (`""`: the default sans serif).
+    #[serde(default)]
+    pub font: String,
+    /// The text's colour, `#rrggbb` (absent: white).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub colour: Option<String>,
+    /// The band's colour, `#rrggbb` or `#rrggbbaa` (absent: the style's, a translucent dark
+    /// band; `#00000000`: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub background: Option<String>,
+}
+
+/// An input with its problem (`TranseptStatus.inputs`, `GET /api/v1/transept/inputs`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptInputEntry {
+    /// The input.
+    #[serde(flatten)]
+    pub input: TranseptInput,
+    /// Why it shows nothing, while the engine runs (a still that can't be read, a screen
+    /// that isn't on, the engine's refusal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
+}
+
+/// `POST /api/v1/transept/inputs` and `PUT /api/v1/transept/inputs/{id}` (admins): an input
+/// whole.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PutTranseptInput {
+    /// 1–64 characters, unique among the inputs ignoring case.
+    pub name: String,
+    /// What it is.
+    pub source: TranseptInputSource,
+}
+
+/// `PUT /api/v1/transept/inputs/{id}/text` (operators): a title's text, live.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PutTitleText {
+    /// The main line.
+    pub text: String,
+    /// The second line (absent: kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subtext: Option<String>,
+}
+
+/// `POST /api/v1/transept/scenes` and `PUT /api/v1/transept/scenes/{id}` (admins): a scene
+/// made here, whole.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PutTranseptScene {
+    /// 1–64 characters, unique among the scenes ignoring case.
+    pub name: String,
+    /// Its layers, bottom to top (a layer's `id` kept when it has one of the scene's).
+    #[serde(default)]
+    pub layers: Vec<SceneLayer>,
+}
+
+/// `PUT /api/v1/transept/scene-order` (admins): every scene's ID in the new order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneOrder {
+    /// Every scene's ID, each once.
+    pub scenes: Vec<String>,
+}
+
+/// `POST …/scenes/{id}/layers/{layer}/visible` and `POST …/global-layers/{id}/visible`
+/// (operators): a layer shown or hidden, fading over its `fade`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerVisible {
+    /// Shown.
+    pub on: bool,
+}
+
+/// What a multiview tile shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MultiviewTileKind {
+    /// The program.
+    Program,
+    /// The preview.
+    Preview,
+    /// A camera (`id`: the camera's ID).
+    Camera,
+    /// An input (`id`: the input's ID).
+    Input,
+    /// A scene (`id`: the scene's ID).
+    Scene,
+    /// Something of the engine's own that Vesper doesn't name.
+    Other,
+}
+
+/// One tile of the multiview.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiviewTile {
+    /// What it shows.
+    pub kind: MultiviewTileKind,
+    /// The camera's, input's or scene's ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub id: Option<String>,
+    /// x, y, width, height as fractions of the multiview.
+    pub rect: [f32; 4],
+    /// It has its label strip (at its bottom).
+    pub label: bool,
+}
+
+/// The switcher's buses and transition, as the engine reports them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitcherStatus {
+    /// The scene on program (absent: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub program: Option<String>,
+    /// The scene on preview (absent: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub preview: Option<String>,
+    /// The next transition (a take runs it).
+    pub transition: TranseptTransition,
+    /// A transition is under way (a take running, or the T-bar off its ends).
+    pub in_transition: bool,
+    /// Where the transition is, 0–1 (the T-bar).
+    pub position: f32,
+    /// Fade to black is on (or fading).
+    pub ftb: bool,
+    /// How far the program is faded to black, 0–1.
+    pub ftb_level: f32,
+}
+
+/// The kinds of transition. In TypeScript `TranseptTransitionKind`, apart from the show
+/// model's `TransitionKind` (both were written to `TransitionKind.ts`, one over the
+/// other).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "TranseptTransitionKind")]
+pub enum TransitionKind {
+    /// At once.
+    Cut,
+    /// A dissolve.
+    #[default]
+    Mix,
+    /// Dip through black: the program fades out, then the preview in.
+    Fade,
+    /// The new scene comes in from the left edge.
+    WipeLeft,
+    /// From the right edge.
+    WipeRight,
+    /// From the bottom edge, upwards.
+    WipeUp,
+    /// From the top edge, downwards.
+    WipeDown,
+    /// A circle growing from the centre.
+    WipeCircle,
+    /// A luma wipe: the new scene shows where the `pattern` input's picture (a greyscale
+    /// still) is darker than the transition's position (lighter with `invert`).
+    Luma,
+}
+
+/// The shortest and longest transition, ms.
+pub const TRANSEPT_TRANSITION_RANGE_MS: (u32, u32) = (100, 10_000);
+
+/// The longest soft edge of a wipe (a fraction of the frame).
+pub const TRANSEPT_WIPE_SOFT_MAX: f32 = 0.2;
+
+/// The next transition. `PUT /api/v1/transept/transition` (operators) takes it whole.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptTransition {
+    /// Its kind.
+    pub kind: TransitionKind,
+    /// How long it takes, ms ([`TRANSEPT_TRANSITION_RANGE_MS`]; a cut ignores it).
+    pub duration_ms: u32,
+    /// A wipe's soft edge, 0–[`TRANSEPT_WIPE_SOFT_MAX`] of the frame; a luma wipe's, 0–1
+    /// (absent: 0, hard).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub soft: Option<f32>,
+    /// A luma wipe's pattern: an input's ID (a greyscale still, usually).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pattern: Option<String>,
+    /// A luma wipe goes the other way: where the pattern is lighter first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub invert: bool,
+}
+
+impl Default for TranseptTransition {
+    fn default() -> Self {
+        TranseptTransition {
+            kind: TransitionKind::Mix,
+            duration_ms: 1000,
+            soft: None,
+            pattern: None,
+            invert: false,
+        }
+    }
+}
+
+/// The program's size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub enum TranseptResolution {
+    /// 1280 × 720.
+    #[serde(rename = "1280x720")]
+    Hd720,
+    /// 1920 × 1080.
+    #[default]
+    #[serde(rename = "1920x1080")]
+    Hd1080,
+    /// 2560 × 1440.
+    #[serde(rename = "2560x1440")]
+    Qhd1440,
+    /// 3840 × 2160.
+    #[serde(rename = "3840x2160")]
+    Uhd2160,
+    /// 1080 × 1920, a vertical program (phone-first streams).
+    #[serde(rename = "1080x1920")]
+    Vertical1080,
+    /// 1080 × 1080, a square program (feed posts).
+    #[serde(rename = "1080x1080")]
+    Square1080,
+}
+
+impl TranseptResolution {
+    /// Width and height in pixels.
+    pub fn size(self) -> (usize, usize) {
+        match self {
+            TranseptResolution::Hd720 => (1280, 720),
+            TranseptResolution::Hd1080 => (1920, 1080),
+            TranseptResolution::Qhd1440 => (2560, 1440),
+            TranseptResolution::Uhd2160 => (3840, 2160),
+            TranseptResolution::Vertical1080 => (1080, 1920),
+            TranseptResolution::Square1080 => (1080, 1080),
+        }
+    }
+
+    /// Wider than tall: only a landscape program has a vertical version.
+    pub fn landscape(self) -> bool {
+        let (w, h) = self.size();
+        w > h
+    }
+}
+
+/// The program's frame rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub enum TranseptFrameRate {
+    /// 25 fps.
+    #[serde(rename = "25")]
+    Fps25,
+    /// 29.97 fps (30000/1001).
+    #[serde(rename = "29.97")]
+    Fps2997,
+    /// 30 fps.
+    #[default]
+    #[serde(rename = "30")]
+    Fps30,
+    /// 50 fps.
+    #[serde(rename = "50")]
+    Fps50,
+    /// 59.94 fps (60000/1001).
+    #[serde(rename = "59.94")]
+    Fps5994,
+    /// 60 fps.
+    #[serde(rename = "60")]
+    Fps60,
+}
+
+impl TranseptFrameRate {
+    /// Frames a second as a fraction: numerator, denominator.
+    pub fn fraction(self) -> (u32, u32) {
+        match self {
+            TranseptFrameRate::Fps25 => (25, 1),
+            TranseptFrameRate::Fps2997 => (30000, 1001),
+            TranseptFrameRate::Fps30 => (30, 1),
+            TranseptFrameRate::Fps50 => (50, 1),
+            TranseptFrameRate::Fps5994 => (60000, 1001),
+            TranseptFrameRate::Fps60 => (60, 1),
+        }
+    }
+}
+
+/// The program format. `PUT /api/v1/transept/format` (admins) takes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptFormat {
+    /// Its size.
+    pub resolution: TranseptResolution,
+    /// Its frame rate.
+    pub fps: TranseptFrameRate,
+}
+
+/// `PUT /api/v1/transept/format` (admins): the program format; absent (`{}` or
+/// `{"format": null}`): the default (1920 × 1080 at 30 where the engine composites on the GPU,
+/// else 1280 × 720 at 30).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PutTranseptFormat {
+    /// The format (absent: the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub format: Option<TranseptFormat>,
+}
+
+/// `POST /api/v1/transept/preview` and `…/program` (operators): a scene for that bus.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PutBus {
+    /// The scene's ID.
+    pub scene: String,
+}
+
+/// `POST /api/v1/transept/tbar` (operators): the T-bar moved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TbarMove {
+    /// Where it is, 0–1 (1 completes the transition).
+    pub position: f32,
+    /// The operator let go of it: from halfway on the transition runs to its end (a take
+    /// from there), short of halfway it goes back to 0 (program unchanged).
+    #[serde(default)]
+    pub release: bool,
+}
+
+/// `POST /api/v1/transept/ftb` (operators; the body is optional): fade to black.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FadeToBlack {
+    /// On or off (absent: the other way from now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub on: Option<bool>,
 }
 
 /// `PUT /api/v1/transept`: the setting (admins).

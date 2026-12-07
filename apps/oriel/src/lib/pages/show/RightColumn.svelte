@@ -8,12 +8,12 @@
   import VolumeX from "lucide-svelte/icons/volume-x";
   import Undo from "lucide-svelte/icons/undo-2";
   import type { ScreenRole } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { screensState } from "../../state/screens.svelte";
   import { showView, type RightTab } from "../../state/show.svelte";
   import { useLive } from "../../live";
-  import Tabs from "../../ui/Tabs.svelte";
+  import Tabs from "@vesper/ui/Tabs.svelte";
   import { formatDb } from "./audio";
   import { rateLabel } from "./transport";
   import { layerAction, type LayerButtonId } from "./layers";

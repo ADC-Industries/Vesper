@@ -8,8 +8,7 @@
   import { onDestroy, onMount, untrack } from "svelte";
   import Siren from "lucide-svelte/icons/siren";
   import type { SignageLayout, SignageOverrideStyle } from "$protocol";
-  import { Button, Dialog, Segmented, Select, StatusDot } from "../../ui";
-  import { ICON_SIZE, ICON_STROKE } from "../../ui/types";
+  import { Button, Dialog, Segmented, Select, StatusDot, ICON_SIZE, ICON_STROKE } from "@vesper/ui";
   import { signagePage } from "../../state/signage.svelte";
   import { LAYOUTS, channelStatus, layoutZones, nowLabel } from "./signage";
   import SignageCalendar from "./SignageCalendar.svelte";

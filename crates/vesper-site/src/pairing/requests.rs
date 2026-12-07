@@ -31,7 +31,7 @@ impl Site {
                     role,
                     ask.browser,
                     ask.launcher.as_deref(),
-                    ask.oriel,
+                    ask.app_keys,
                 )?;
                 return Ok(PairOutcome::Paired(r));
             }
@@ -127,7 +127,7 @@ impl Site {
                 asked_at: unix_now(),
                 browser: ask.browser,
                 launcher: launcher.map(str::to_string),
-                oriel: launcher.is_some() && ask.oriel,
+                app_keys: launcher.is_some() && ask.app_keys,
                 check_code: launcher.map(|_| check_code()),
                 answer: None,
             },

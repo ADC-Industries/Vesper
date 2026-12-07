@@ -4,7 +4,7 @@
   // "Reset to theme" clears them (the server keeps the overrides; edits record them).
   import RotateCcw from "lucide-svelte/icons/rotate-ccw";
   import type { Element, Slide } from "$protocol";
-  import Button from "../../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   import type { EditState } from "../../edit/editState.svelte";
   import { overrideLabel, slideOverrides } from "../library/logic";
 

@@ -11,8 +11,8 @@
   // "Paste two languages" dialog that fills both from pasted lyrics. Smart paste: SongSelect lyrics
   // pasted into a slide (a `CCLI Song #` line, edit/songselect.ts) offer to become a new song with
   // its metadata (the SongSelect dialog previews it first), or go in as plain text.
-  import PageToolbar from "../../ui/PageToolbar.svelte";
-  import Slider from "../../ui/Slider.svelte";
+  import PageToolbar from "@vesper/ui/PageToolbar.svelte";
+  import Slider from "@vesper/ui/Slider.svelte";
   import Check from "lucide-svelte/icons/check";
   import Ellipsis from "lucide-svelte/icons/ellipsis";
   import Film from "lucide-svelte/icons/film";
@@ -23,7 +23,7 @@
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import Languages from "lucide-svelte/icons/languages";
   import ClipboardPaste from "lucide-svelte/icons/clipboard-paste";
-  import Dialog from "../../ui/Dialog.svelte";
+  import Dialog from "@vesper/ui/Dialog.svelte";
   import { chordOps, chordProPaste, chordProSplit, COMMON_LANGUAGES, isMachineTranslation, looksLikeChordPro, MACHINE_NOTICE, pasteOps, presentationLanguage, proposedText, secondText, secondTextOp, splitTwoLanguages, type PasteMode, type TwoLanguageSplit } from "../../edit/language";
   import { TranslatePreview } from "../../edit/translatePreview.svelte";
   import TranslateDialog from "../../components/TranslateDialog.svelte";
@@ -31,7 +31,7 @@
   import Sparkles from "lucide-svelte/icons/sparkles";
   import type { Presentation, PresentationOp, Section, Slide } from "$protocol";
   import { onDestroy, tick, untrack } from "svelte";
-  import { ApiRequestError, type Connection } from "../../server";
+  import { ApiRequestError, type Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { shell } from "../../state/shell.svelte";
   import { aspectRatio, thumbWidthFor } from "../../model";

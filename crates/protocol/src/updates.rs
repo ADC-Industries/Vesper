@@ -321,11 +321,10 @@ pub struct LauncherSiteInfo {
     pub role: Option<crate::PcRole>,
     /// The id of this machine's Launcher key in the site (Site ▸ API keys).
     pub launcher_key: String,
-    /// The id of the PC's Oriel key the Launcher holds for Oriel (absent: none held, a
-    /// display box or handed over and forgotten).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub oriel_key: Option<String>,
+    /// The ids of the PC's app keys the Launcher holds for its apps (empty: none held, a
+    /// display box).
+    #[serde(default)]
+    pub app_keys: Vec<LauncherAppKey>,
     /// When the machine joined (RFC 3339).
     pub joined_at: String,
     /// When the Launcher last reached the site's server (its last report that got through, or
@@ -333,6 +332,16 @@ pub struct LauncherSiteInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_reached: Option<String>,
+}
+
+/// One of the PC's app keys a Launcher holds ([`LauncherSiteInfo::app_keys`]): its id only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherAppKey {
+    /// The app.
+    pub app: crate::PcApp,
+    /// The key's id in the site.
+    pub key_id: String,
 }
 
 /// What leaving the site did (`POST /launcher/v1/leave` on the Launcher's local API;

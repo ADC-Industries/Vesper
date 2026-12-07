@@ -1,5 +1,5 @@
 // Small helpers of the theme's second-language style section (ThemeSecondLanguage.svelte).
-import { ApiRequestError } from "../../server";
+import { ApiRequestError } from "@vesper/client";
 
 /** A short message for a failed load or save. */
 export function errorText(e: unknown): string {

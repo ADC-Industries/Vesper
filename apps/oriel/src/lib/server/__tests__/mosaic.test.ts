@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MosaicClient } from "../mosaic";
-import type { RestClient } from "../rest";
+import type { RestClient } from "@vesper/client";
 
 describe("mosaic client", () => {
   it("identifies and puts test patterns on one screen, one box or every box", async () => {

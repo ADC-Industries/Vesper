@@ -16,7 +16,7 @@ import type {
   SiteMembership,
   SiteStatus,
 } from "$protocol";
-import type { Status } from "../../ui/types";
+import type { Status } from "@vesper/ui";
 
 export type SiteTab = "devices" | "pcs" | "codes" | "join" | "displays" | "codex" | "backups" | "updates" | "security" | "signage";
 

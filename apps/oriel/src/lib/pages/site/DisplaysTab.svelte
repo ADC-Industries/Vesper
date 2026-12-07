@@ -14,8 +14,7 @@
   import { onDestroy, onMount } from "svelte";
   import MonitorIcon from "lucide-svelte/icons/monitor";
   import type { MosaicFallback, MosaicFit, MosaicScreenSettings } from "$protocol";
-  import { Button, Select, StatusDot, Switch } from "../../ui";
-  import { ICON_SIZE, ICON_STROKE } from "../../ui/types";
+  import { Button, Select, StatusDot, Switch, ICON_SIZE, ICON_STROKE } from "@vesper/ui";
   import { mosaicPage } from "../../state/mosaic.svelte";
   import { sitePage } from "../../state/site.svelte";
   import { shell } from "../../state/shell.svelte";

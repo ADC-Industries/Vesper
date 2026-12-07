@@ -8,7 +8,7 @@
 // keep going through the show box. Plain TypeScript, unit tested.
 
 import type { CodexBox } from "$protocol";
-import { ApiRequestError, RestClient } from "./rest";
+import { ApiRequestError, RestClient } from "@vesper/client";
 
 export interface CodexBoxPrompts {
   /** Asks once per Codex box: "Uploads and collections are managed on *name*. Use it for this?" */

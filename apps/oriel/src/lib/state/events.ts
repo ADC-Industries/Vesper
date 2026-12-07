@@ -5,7 +5,7 @@
 // Plain TypeScript, unit tested.
 
 import type { CodexPart, DocumentKind, SiteEvent, SitePart } from "$protocol";
-import type { DocumentChangedMessage } from "../server";
+import type { DocumentChangedMessage } from "@vesper/client";
 
 export type ChangeEvent =
   | { type: "documentChanged"; kind: DocumentKind; id: string; msg: DocumentChangedMessage }

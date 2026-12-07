@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 /// A product the person can tick: its key in the API, its package's product ID (none for
 /// Codex, a setting of the server), its name and what it is for.
 pub struct ProductDef {
-    /// `oriel`, `server`, `codex`, `display`.
+    /// `oriel`, `transept`, `server`, `codex`, `display`.
     pub key: &'static str,
     /// Its packages' product ID (`""`: Codex, the server's library).
     pub product: &'static str,
@@ -40,6 +40,12 @@ pub const PRODUCTS: &[ProductDef] = &[
         product: "vesper-oriel",
         name: "Oriel",
         what: "The control app volunteers use during services",
+    },
+    ProductDef {
+        key: "transept",
+        product: "vesper-transept",
+        name: "Transept",
+        what: "The livestream switcher: cameras, scenes and the stream",
     },
     ProductDef {
         key: "server",
@@ -222,6 +228,8 @@ pub struct Choice {
 pub struct Wanted {
     /// Oriel.
     pub oriel: bool,
+    /// Vesper Transept (the livestream switcher app).
+    pub transept: bool,
     /// The Vesper server.
     pub server: bool,
     /// Codex (the library) on this PC: a server's setting.
@@ -235,6 +243,7 @@ impl Wanted {
     pub fn has(&self, key: &str) -> bool {
         match key {
             "oriel" => self.oriel,
+            "transept" => self.transept,
             "server" => self.server,
             "codex" => self.codex,
             "display" => self.display,
@@ -272,6 +281,7 @@ pub fn defaults(role: &str, site: &SiteChoice) -> Wanted {
     let lib = site.library();
     Wanted {
         oriel: default_on(r, "oriel", lib),
+        transept: default_on(r, "transept", lib),
         server: default_on(r, "server", lib),
         codex: default_on(r, "codex", lib),
         display: default_on(r, "display", lib),
@@ -296,6 +306,7 @@ pub fn wanted(c: &Choice, display_ok: bool) -> Result<Wanted, String> {
     for (k, on) in &c.products {
         match k.as_str() {
             "oriel" => w.oriel = *on,
+            "transept" => w.transept = *on,
             "server" => w.server = *on,
             "codex" => w.codex = *on,
             "display" => w.display = *on,
@@ -360,6 +371,8 @@ pub fn from_legacy(roles: &[String], oriel_installed: bool) -> Option<&'static s
 pub struct Have {
     /// Oriel is installed.
     pub oriel: bool,
+    /// Vesper Transept is installed.
+    pub transept: bool,
     /// The Vesper server is installed.
     pub server: bool,
     /// Codex is on this PC (a server with its library here).
@@ -373,6 +386,7 @@ impl Have {
     pub fn has(&self, key: &str) -> bool {
         match key {
             "oriel" => self.oriel,
+            "transept" => self.transept,
             "server" => self.server,
             "codex" => self.codex,
             "display" => self.display,
@@ -431,6 +445,9 @@ fn removed_detail(key: &str) -> &'static str {
     match key {
         "oriel" => {
             "Stopped, then uninstalled. Your songs and playlists live on the server, so nothing is lost."
+        }
+        "transept" => {
+            "Stopped, then uninstalled. Its cameras and scenes live on the server, so nothing is lost."
         }
         "server" => {
             "Stopped, then uninstalled. A backup of its library and settings stays on this PC; the media files aren't in the backup: they stay in its data folder."
@@ -656,6 +673,7 @@ mod tests {
             w,
             Wanted {
                 oriel: true,
+                transept: false,
                 server: true,
                 codex: true,
                 display: false
@@ -692,6 +710,21 @@ mod tests {
         let w = wanted(&choice("server", &[("oriel", true)], new.clone()), true).unwrap();
         assert!(w.oriel && w.server);
         assert_eq!(w.service_roles(), vec!["presentation".to_string()]);
+        // Transept: no role ticks it; any role may add it (an app, no service).
+        for role in ["both", "operator", "server", "display"] {
+            assert!(
+                !wanted(&choice(role, &[], new.clone()), true)
+                    .unwrap()
+                    .transept
+            );
+        }
+        let w = wanted(
+            &choice("operator", &[("transept", true)], new.clone()),
+            true,
+        )
+        .unwrap();
+        assert!(w.oriel && w.transept && w.has("transept"));
+        assert!(w.service_roles().is_empty());
     }
 
     #[test]
@@ -742,6 +775,7 @@ mod tests {
     fn a_review_says_what_is_kept_installed_and_removed() {
         let have = Have {
             oriel: true,
+            transept: false,
             server: true,
             codex: true,
             display: false,
@@ -766,6 +800,7 @@ mod tests {
         };
         let want = Wanted {
             oriel: true,
+            transept: false,
             server: true,
             codex: true,
             display: false,
@@ -801,6 +836,34 @@ mod tests {
             None,
         );
         assert!(r.nothing);
+        // Transept added to an operator station, then taken away again.
+        let want = Wanted {
+            oriel: true,
+            transept: true,
+            ..Wanted::default()
+        };
+        let r = review("operator", have, want, None, &sizes, None);
+        assert_eq!(keys(&r.installed), ["transept"]);
+        assert_eq!(r.installed[0].name, "Transept");
+        let with = Have {
+            oriel: true,
+            transept: true,
+            ..Have::default()
+        };
+        let r = review(
+            "operator",
+            with,
+            Wanted {
+                oriel: true,
+                ..Wanted::default()
+            },
+            None,
+            &sizes,
+            None,
+        );
+        assert_eq!(keys(&r.removed), ["transept"]);
+        assert!(r.removed[0].detail.contains("cameras and scenes"));
+        assert!(!r.needs_confirm);
     }
 
     #[test]

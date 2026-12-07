@@ -68,7 +68,7 @@ enum Command {
         api: String,
     },
     /// Leaves the site: the site's server removes this PC, this machine forgets its keys (the
-    /// Launcher's and the Oriel key it holds), and what needs a site stops (a display box's
+    /// Launcher's and the app keys it holds), and what needs a site stops (a display box's
     /// Vesper Mosaic Display). Asks first on a terminal.
     Leave {
         /// Don't ask first (for scripts).

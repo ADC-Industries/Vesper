@@ -5,11 +5,9 @@
 // changes are refetched here (`attach`).
 
 import type { MediaBinDetail, MediaBinNode, PlaylistDetail, PlaylistItem, PlaylistOp } from "$protocol";
-import type { Connection } from "../server";
-import { ApiRequestError } from "../server/rest";
+import { type Connection, ApiRequestError, errorText } from "@vesper/client";
 import { uuid } from "../edit/ids";
 import { audioPlaylists, type AudioSource } from "../pages/show/audio";
-import { errorText } from "./errors";
 import { changes } from "./events";
 import { creds } from "./prefs";
 import { session } from "./session.svelte";

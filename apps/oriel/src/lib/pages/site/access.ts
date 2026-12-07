@@ -3,8 +3,8 @@
 // read them again, the role they give), the PCs' app keys and the role an approval gives.
 // README: "Site access and pairing".
 
-import type { AccessSetup, PcRole, SitePairingCode, SitePc, SiteSession, SiteSetupState, SiteUser } from "$protocol";
-import { ROLE_NAME } from "../../connection/siteSession";
+import type { AccessSetup, PcApp, PcRole, SitePairingCode, SitePc, SiteSession, SiteSetupState, SiteUser } from "$protocol";
+import { ROLE_NAME } from "@vesper/client";
 import { ago } from "./logic";
 
 /** The admin password's least length (`protocol::ADMIN_PASSWORD_MIN_CHARS`). */
@@ -84,28 +84,43 @@ export function rollingRoleText(c: Pick<SitePairingCode, "role">): string {
     : "A PC that pairs with this code becomes an Operator PC. For an Admin PC, make a one-time Admin code, or change the PC's role after it paired.";
 }
 
+/** The apps that hold a key per PC, in the order a PC's row lists them, with their names. */
+export const PC_APPS: readonly { app: PcApp; name: string }[] = [
+  { app: "oriel", name: "Oriel" },
+  { app: "transept", name: "Transept" },
+];
+
 /** One of a PC's apps and where its key stands. */
-export interface PcApp {
-  app: "launcher" | "oriel";
-  /** `ok`: it holds its key; `waiting`: made, not used yet (Oriel not installed); `none`. */
+export interface PcAppChip {
+  app: "launcher" | PcApp | "none";
+  /** `ok`: it holds its key; `waiting`: made, not used yet (the app not installed); `none`. */
   state: "ok" | "waiting" | "none";
   text: string;
 }
 
-/** A PC's app keys: its Launcher's (when it has one) and Oriel's. */
-export function pcApps(pc: Pick<SitePc, "launcher" | "orielState" | "browser">): PcApp[] {
-  const out: PcApp[] = [];
+/** A PC's app keys: its Launcher's (when it has one), then each app's. A PC with a Launcher
+ *  lists every app (one it holds no key for yet gets one from the Launcher once installed); a
+ *  PC paired by Oriel alone lists only its Oriel. */
+export function pcApps(pc: Pick<SitePc, "launcher" | "apps" | "browser">): PcAppChip[] {
+  const out: PcAppChip[] = [];
   if (pc.launcher) out.push({ app: "launcher", state: "ok", text: "Launcher" });
-  if (pc.orielState === "inUse") out.push({ app: "oriel", state: "ok", text: pc.browser ? "Oriel in a browser" : "Oriel" });
-  else if (pc.orielState === "notInstalled") out.push({ app: "oriel", state: "waiting", text: "Oriel not installed yet" });
-  else out.push({ app: "oriel", state: "none", text: "No Oriel (a display PC)" });
+  const held = pc.apps ?? [];
+  if (!held.length) {
+    out.push({ app: "none", state: "none", text: "No apps (a display PC)" });
+    return out;
+  }
+  for (const { app, name } of PC_APPS) {
+    const k = held.find((a) => a.app === app);
+    if (k?.state === "inUse") out.push({ app, state: "ok", text: pc.browser && app === "oriel" ? "Oriel in a browser" : name });
+    else if (k || pc.launcher) out.push({ app, state: "waiting", text: `${name} not installed yet` });
+  }
   return out;
 }
 
-/** A display-only PC: no Oriel key at all ("No Oriel (a display PC)"), so its role (what its
- *  Oriel may do) means nothing and isn't offered. */
-export function displayOnly(pc: Pick<SitePc, "oriel" | "orielState">): boolean {
-  return !pc.oriel && pc.orielState === "none";
+/** A display-only PC: no app key at all ("No apps (a display PC)"), so its role (what its apps
+ *  may do) means nothing and isn't offered. */
+export function displayOnly(pc: Pick<SitePc, "apps">): boolean {
+  return !pc.apps?.length;
 }
 
 /** A PC's "last seen", in words. */
@@ -120,7 +135,9 @@ export function defaultApproveRole(setup: Pick<SiteSetupState, "setUp"> | null |
 }
 
 /** What "Remove" does to a PC, for its confirmation. */
-export function removePcText(pc: Pick<SitePc, "name" | "launcher" | "oriel">, thisPc: boolean): string {
-  const keys = [pc.launcher && "its Launcher's", pc.oriel && "Oriel's"].filter(Boolean).join(" and ");
+export function removePcText(pc: Pick<SitePc, "name" | "launcher" | "apps">, thisPc: boolean): string {
+  const apps = PC_APPS.filter(({ app }) => pc.apps?.some((a) => a.app === app)).map(({ name }) => `${name}'s`);
+  const all = [pc.launcher ? "its Launcher's" : null, ...apps].filter((x): x is string => !!x);
+  const keys = all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}` : (all[0] ?? "");
   return `“${pc.name}” leaves the site: every key it holds${keys ? ` (${keys})` : ""} stops working on every server of the site at once.${thisPc ? " This is this PC: Oriel here pairs again afterwards." : " It can pair again later."}`;
 }

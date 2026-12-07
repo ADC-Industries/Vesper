@@ -2,7 +2,7 @@
   // Maintenance ▸ Outputs: every output of this Vesper (`GET /outputs/status`) with its
   // screen, how it sends, whether it sends (or why not), the mode it delivers and its frame
   // counters. Read again every few seconds while shown.
-  import { StatusDot } from "../../lib/ui";
+  import { StatusDot } from "@vesper/ui";
   import type { AdminState } from "../admin.svelte";
   import { framesText, modeText, outputState, outputsSummary, transportText } from "../status";
 

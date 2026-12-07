@@ -6,7 +6,7 @@
   import type { SiteSession } from "$protocol";
   import LockOpen from "lucide-svelte/icons/lock-open";
   import Lock from "lucide-svelte/icons/lock";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { windowLine } from "./access";
 
   let {

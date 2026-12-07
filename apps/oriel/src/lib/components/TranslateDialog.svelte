@@ -5,12 +5,12 @@
   // models write from that source, the model with its licence and size ("downloads first" when
   // it isn't on the server yet), the machine-translation notice. Starts nothing itself:
   // `onstart` gets the choice (edit/translatePreview.svelte.ts runs the job).
-  import Dialog from "../ui/Dialog.svelte";
+  import Dialog from "@vesper/ui/Dialog.svelte";
   import { untrack } from "svelte";
   import Loader from "lucide-svelte/icons/loader-circle";
   import Sparkles from "lucide-svelte/icons/sparkles";
   import type { Presentation, TranslationModel } from "$protocol";
-  import type { Connection } from "../server";
+  import type { Connection } from "@vesper/client";
   import { ScriptureClient } from "../server/scripture";
   import { defaultSource, languageName, MACHINE_NOTICE, translateSourceOrder, translationSources, translationTargets } from "../edit/language";
 

@@ -3,7 +3,7 @@
   // the toolbar), machines asking to join (compare the code, name, Approve / Deny) and
   // "Recently". PCs waiting to pair (Oriel, a Vesper Launcher) are on Site ▸ PCs.
   import type { JoinMode, JoinRequestInfo } from "$protocol";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { useSite } from "../../site/host";
   import { JOIN_MODES, ago, eventLine, isJoinEvent, spacedCode } from "./logic";
 

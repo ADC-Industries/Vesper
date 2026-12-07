@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 /// The site's server's answer to a pairing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PairAnswer {
-    /// Paired: the key (and, for a Launcher, the PC's Oriel key).
+    /// Paired: the key (and, for a Launcher, the PC's app keys).
     Paired(PairResponse),
     /// Waiting for an admin's approval. Its check code is kept only when it is 6 digits.
     Waiting(PairPending),
@@ -157,16 +157,27 @@ mod tests {
     }
 
     #[test]
-    fn a_launchers_pairing_carries_the_oriel_key() {
+    fn a_launchers_pairing_carries_the_app_keys() {
         let a = answer(
             200,
-            br#"{"token":"t","clientId":"k","pcId":"m-1","role":"admin","oriel":{"token":"o","keyId":"ko"}}"#,
+            br#"{"token":"t","clientId":"k","pcId":"m-1","role":"admin","appKeys":[{"app":"oriel","key":{"token":"o","keyId":"ko"}},{"app":"transept","key":{"token":"t2","keyId":"kt"}}]}"#,
         );
         let PairAnswer::Paired(r) = a else {
             panic!("{a:?}")
         };
         assert_eq!(r.pc_id.as_deref(), Some("m-1"));
         assert_eq!(r.role, Some(protocol::PcRole::Admin));
-        assert_eq!(r.oriel.unwrap().key_id, "ko");
+        let ids: Vec<(protocol::PcApp, &str)> = r
+            .app_keys
+            .iter()
+            .map(|k| (k.app, k.key.key_id.as_str()))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                (protocol::PcApp::Oriel, "ko"),
+                (protocol::PcApp::Transept, "kt")
+            ]
+        );
     }
 }

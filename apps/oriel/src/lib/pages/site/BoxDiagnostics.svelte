@@ -6,8 +6,8 @@
   // box (IdnDoctorSection), which take a few seconds: the box answers with its last run and
   // "pending" until a newer one is done.
   import type { DiagReport, IdnDoctorReport } from "$protocol";
-  import SectionLabel from "../../ui/SectionLabel.svelte";
-  import Button from "../../ui/Button.svelte";
+  import SectionLabel from "@vesper/ui/SectionLabel.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   import IdnDoctorSection from "../../components/IdnDoctorSection.svelte";
   import { mosaicPage } from "../../state/mosaic.svelte";
   import { boxDiagError, markTone, sectionState, untilIdn } from "./boxDiag";

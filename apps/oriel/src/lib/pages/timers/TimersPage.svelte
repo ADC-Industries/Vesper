@@ -10,9 +10,9 @@
   import Play from "lucide-svelte/icons/play";
   import Pause from "lucide-svelte/icons/pause";
   import type { TimerEntry, TimerKind } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import PageFrame from "../PageFrame.svelte";
-  import { Button, EmptyState, NewButton, SectionLabel } from "../../ui";
+  import { Button, EmptyState, NewButton, SectionLabel } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
   import { shell } from "../../state/shell.svelte";
   import { timersState } from "../../state/timers.svelte";

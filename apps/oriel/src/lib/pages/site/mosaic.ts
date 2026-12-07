@@ -5,7 +5,7 @@
 import { signageLabel } from "./signage";
 import { productName } from "./updates";
 import type { DisplayMode, IdnNodeStatus, MosaicBox, MosaicSound, MosaicSoundDevice, MosaicChannel, MosaicFeed, MosaicScreen, MosaicScreenSettings, MosaicScreenStatus, MosaicSlideshow, MosaicState, MosaicWall, MosaicWallCell, PutMosaicWall } from "$protocol";
-import type { Status } from "../../ui/types";
+import type { Status } from "@vesper/ui";
 
 /** One tile of the grid: a screen of a box. */
 export interface DisplayTile {

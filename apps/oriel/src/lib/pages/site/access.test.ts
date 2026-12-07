@@ -6,6 +6,7 @@ import {
   adminPasswordProblem,
   codesStale,
   defaultApproveRole,
+  displayOnly,
   lastSeenText,
   pcApps,
   removePcText,
@@ -16,7 +17,7 @@ import {
 } from "./access";
 
 const NOW = Date.parse("2026-11-30T15:00:00Z");
-const pc = (p: Partial<SitePc>): SitePc => ({ id: "pc-1", name: "Booth PC", role: "operator", orielState: "inUse", pairedAt: "2026-11-01T10:00:00Z", ...p });
+const pc = (p: Partial<SitePc>): SitePc => ({ id: "pc-1", name: "Booth PC", role: "operator", apps: [], pairedAt: "2026-11-01T10:00:00Z", ...p });
 const key = { keyId: "k1", createdAt: "2026-11-01T10:00:00Z" };
 
 describe("access setups", () => {
@@ -79,25 +80,45 @@ describe("pairing codes", () => {
 
 describe("PC rows", () => {
   it("lists each PC's app keys", () => {
-    expect(pcApps(pc({ launcher: key, oriel: key, orielState: "inUse" })).map((a) => [a.text, a.state])).toEqual([
+    const oriel = (state: "inUse" | "notInstalled") => ({ app: "oriel" as const, key, state });
+    const transept = (state: "inUse" | "notInstalled") => ({ app: "transept" as const, key, state });
+    expect(pcApps(pc({ launcher: key, apps: [oriel("inUse"), transept("inUse")] })).map((a) => [a.text, a.state])).toEqual([
       ["Launcher", "ok"],
       ["Oriel", "ok"],
+      ["Transept", "ok"],
     ]);
-    expect(pcApps(pc({ launcher: key, oriel: key, orielState: "notInstalled" })).map((a) => a.text)).toEqual(["Launcher", "Oriel not installed yet"]);
-    expect(pcApps(pc({ launcher: key, orielState: "none" })).map((a) => [a.text, a.state])).toEqual([
+    expect(pcApps(pc({ launcher: key, apps: [oriel("inUse"), transept("notInstalled")] })).map((a) => [a.text, a.state])).toEqual([
       ["Launcher", "ok"],
-      ["No Oriel (a display PC)", "none"],
+      ["Oriel", "ok"],
+      ["Transept not installed yet", "waiting"],
     ]);
-    expect(pcApps(pc({ oriel: key, browser: true })).map((a) => a.text)).toEqual(["Oriel in a browser"]);
+    expect(pcApps(pc({ launcher: key, apps: [oriel("notInstalled"), transept("notInstalled")] })).map((a) => a.text)).toEqual([
+      "Launcher",
+      "Oriel not installed yet",
+      "Transept not installed yet",
+    ]);
+    // A Launcher without a key for an app yet: the app gets one once installed.
+    expect(pcApps(pc({ launcher: key, apps: [oriel("inUse")] })).map((a) => a.text)).toEqual(["Launcher", "Oriel", "Transept not installed yet"]);
+    expect(pcApps(pc({ launcher: key, apps: [] })).map((a) => [a.text, a.state])).toEqual([
+      ["Launcher", "ok"],
+      ["No apps (a display PC)", "none"],
+    ]);
+    // Oriel paired by itself: its Oriel only.
+    expect(pcApps(pc({ apps: [oriel("inUse")], browser: true })).map((a) => a.text)).toEqual(["Oriel in a browser"]);
+    expect(pcApps(pc({ apps: [oriel("inUse")] })).map((a) => a.text)).toEqual(["Oriel"]);
+    expect(displayOnly(pc({ launcher: key, apps: [] }))).toBe(true);
+    expect(displayOnly(pc({ apps: [oriel("inUse")] }))).toBe(false);
   });
 
   it("last seen, and what Remove does", () => {
     expect(lastSeenText(pc({}), NOW)).toBe("Not yet");
     expect(lastSeenText(pc({ lastSeen: new Date(NOW - 3 * 60_000).toISOString() }), NOW)).toContain("3 min");
-    const both = removePcText(pc({ launcher: key, oriel: key }), false);
+    const all = removePcText(pc({ launcher: key, apps: [{ app: "oriel", key, state: "inUse" }, { app: "transept", key, state: "notInstalled" }] }), false);
+    expect(all).toContain("(its Launcher's, Oriel's and Transept's)");
+    const both = removePcText(pc({ launcher: key, apps: [{ app: "oriel", key, state: "inUse" }] }), false);
     expect(both).toContain("its Launcher's and Oriel's");
     expect(both).toContain("pair again later");
-    expect(removePcText(pc({ oriel: key }), true)).toContain("This is this PC");
+    expect(removePcText(pc({ apps: [{ app: "oriel", key, state: "inUse" }] }), true)).toContain("This is this PC");
   });
 
   it("an approval gives Admin while the site isn't set up, else Operator", () => {

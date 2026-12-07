@@ -3,7 +3,7 @@
 // tokens slides take (the server's signage/tokens.rs), and the weather's status line.
 
 import type { SignageWeatherStatus } from "$protocol";
-import type { Status } from "../../ui/types";
+import type { Status } from "@vesper/ui";
 
 type Box = [number, number, number, number];
 type Prim =

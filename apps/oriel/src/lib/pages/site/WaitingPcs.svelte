@@ -3,7 +3,7 @@
   // Vesper Launcher): who asked, where, the check code to compare, and the role the PC gets
   // (asked before Approve). Reusable: it gets the list and says what was answered.
   import type { PairingRequest, PcRole } from "$protocol";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { PC_ROLE_NAME } from "./access";
   import { ago, spacedCode } from "./logic";
 
@@ -31,7 +31,7 @@
   }
   function what(p: PairingRequest): string {
     if (!p.launcher) return "Oriel";
-    return p.oriel ? "Vesper Launcher, with this PC's Oriel key" : "Vesper Launcher (a display PC: no Oriel)";
+    return p.appKeys ? "Vesper Launcher, with this PC's app keys (Oriel, Transept)" : "Vesper Launcher (a display PC: no apps)";
   }
 </script>
 

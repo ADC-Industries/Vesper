@@ -30,6 +30,9 @@
 //   every socket), `push(msg)` (a server message to every socket), `json(res, status, body)`, `svg(res, body)` and `apiError(res, status, code,
 //   message)`. `startStub({ routes: ["library"] })` loads only those areas' routes (a second stub
 //   in a shot script, so the other areas' route state isn't set up again).
+// - Another app's shots (apps/transept/scripts/shots.mjs) serve their own `dist` with
+//   `startStub({ dist, routes: [], addRoutes: [(ctx) => handler] })`: no Oriel area's routes,
+//   their own (made like a `routes/<area>.mjs`'s) before the stub's.
 
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -217,7 +220,7 @@ const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".
  * Starts the stub. `previewJpeg` (a Buffer) is sent as every screen's live preview; without it
  * no preview frames are sent.
  */
-export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(HERE, "../../dist"), previewJpeg = null, mode = "local", routes = null } = {}) {
+export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(HERE, "../../dist"), previewJpeg = null, mode = "local", routes = null, addRoutes = [] } = {}) {
   const fx = loadFixtures();
   const state = structuredClone(fx.get("ws__state"));
   const hello = fx.get("ws__hello");
@@ -420,7 +423,8 @@ export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(H
   const push = (msg) => {
     for (const p of peers) p.send(msg);
   };
-  const extraRoutes = await loadRoutes({ fx, state, bump, json, svg, apiError, push }, routes);
+  const routeCtx = { fx, state, bump, json, svg, apiError, push };
+  const extraRoutes = [...(await loadRoutes(routeCtx, routes)), ...addRoutes.map((make) => make(routeCtx))];
 
   function api(req, res, path, query) {
     const w = Math.min(1920, Math.max(16, Number(query.get("w")) || 320));

@@ -7,7 +7,7 @@
 
 #![cfg(unix)]
 
-use protocol::{LauncherReport, ProductState, UpdateResult};
+use protocol::{LauncherReport, PcApp, ProductState, UpdateResult};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1186,9 +1186,9 @@ fn script(path: &Path, text: &str) {
 }
 
 /// A fake site's server for a Launcher: its name, pairing with code `123456` (the machine's
-/// Launcher key `tok-1`, and the PC's Oriel key `oriel-1` unless the pairing says
-/// `oriel: false`), reports, the package list, a join code (`482913`) and a new Oriel key
-/// (`oriel-2`, `oriel-3`, …) for the machine whose key asks. The paths it was asked, in order.
+/// Launcher key `tok-1`, and the PC's app keys `oriel-1` and `transept-1` unless the pairing
+/// says `appKeys: false`), reports, the package list, a join code (`482913`) and a new app key
+/// (`<app>-2`, `<app>-3`, …, one count for all apps) for the machine whose key asks. The paths it was asked, in order.
 fn fake_site() -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
     fake_site_with(Vec::new())
 }
@@ -1217,7 +1217,7 @@ fn fake_site_full(
     let addr = l.local_addr().unwrap();
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let asked2 = asked.clone();
-    let oriel_keys = std::sync::atomic::AtomicU32::new(0);
+    let app_keys = std::sync::atomic::AtomicU32::new(0);
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
@@ -1293,8 +1293,11 @@ fn fake_site_full(
                         "token": "tok-1", "clientId": "key-1",
                         "pcId": body["launcher"], "role": "admin",
                     });
-                    if body["oriel"] != false {
-                        r["oriel"] = serde_json::json!({"token": "oriel-1", "keyId": "oriel-key-1"});
+                    if body["appKeys"] != false {
+                        r["appKeys"] = serde_json::json!([
+                            {"app": "oriel", "key": {"token": "oriel-1", "keyId": "oriel-key-1"}},
+                            {"app": "transept", "key": {"token": "transept-1", "keyId": "transept-key-1"}},
+                        ]);
                     }
                     ("200 OK", r.to_string())
                 }
@@ -1308,11 +1311,12 @@ fn fake_site_full(
                     "200 OK",
                     r#"{"code":"482913","expiresInSeconds":600}"#.to_string(),
                 ),
-                ("POST", p) if p.ends_with("/oriel-key") && authed => {
-                    let n = oriel_keys.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 2;
+                ("POST", p) if p.contains("/app-key/") && authed => {
+                    let app = p.rsplit('/').next().unwrap_or("").to_string();
+                    let n = app_keys.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 2;
                     (
                         "201 Created",
-                        format!(r#"{{"token":"oriel-{n}","keyId":"oriel-key-{n}"}}"#),
+                        format!(r#"{{"token":"{app}-{n}","keyId":"{app}-key-{n}"}}"#),
                     )
                 }
                 ("DELETE", p) if p.starts_with("/api/v1/updates/launchers/") && authed => {
@@ -4450,19 +4454,21 @@ fn api_req(
     )
 }
 
-/// K2: the PC's Oriel key comes with the Launcher's pairing, is kept with the site's keys
-/// (readable by the Launcher's account only), handed to Oriel on this PC by
-/// `GET /launcher/v1/oriel-key` (never to a web page), re-issued on demand, kept over a
-/// restart, and forgotten when the PC leaves the site.
+/// K2: the PC's app keys (Oriel's, Transept's) come with the Launcher's pairing, are kept
+/// with the site's keys (readable by the Launcher's account only), handed to each app on this
+/// PC by `GET /launcher/v1/app-key/{app}` (never to a web page), re-issued one app at a time on
+/// demand, kept over a restart, and forgotten when the PC leaves the site. Another app is 404.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_pcs_oriel_key_is_held_handed_over_and_reissued() {
+async fn the_pcs_app_keys_are_held_handed_over_and_reissued() {
     let fx = fixture();
     let l = &fx.launcher;
     let (api, _) = serve_api(l);
     // Not in a site: nothing to hand over or re-issue.
     for (m, p) in [
-        ("GET", "/launcher/v1/oriel-key"),
-        ("POST", "/launcher/v1/oriel-key/reissue"),
+        ("GET", "/launcher/v1/app-key/oriel"),
+        ("POST", "/launcher/v1/app-key/oriel/reissue"),
+        ("GET", "/launcher/v1/app-key/transept"),
+        ("POST", "/launcher/v1/app-key/transept/reissue"),
     ] {
         let (s, v) = api_json(api, m, p, if m == "GET" { "" } else { "{}" }).await;
         assert_eq!(s, 404, "{p}: {v}");
@@ -4486,13 +4492,18 @@ async fn the_pcs_oriel_key_is_held_handed_over_and_reissued() {
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["join"]["state"], "joined", "{v}");
     assert_eq!(v["join"]["role"], "admin", "{v}");
-    assert_eq!(v["join"]["orielKey"], true, "{v}");
+    assert_eq!(
+        v["join"]["appKeys"],
+        serde_json::json!(["oriel", "transept"]),
+        "{v}"
+    );
 
-    let (s, v) = api_json(api, "GET", "/launcher/v1/oriel-key", "").await;
+    let (s, v) = api_json(api, "GET", "/launcher/v1/app-key/oriel", "").await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(
         v,
         serde_json::json!({
+            "app": "oriel",
             "siteId": "0123456789abcdef",
             "siteName": "Example Church",
             "serverId": "srv-1",
@@ -4501,63 +4512,106 @@ async fn the_pcs_oriel_key_is_held_handed_over_and_reissued() {
             "key": {"token": "oriel-1", "keyId": "oriel-key-1"},
         })
     );
+    let (s, v) = api_json(api, "GET", "/launcher/v1/app-key/transept", "").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["app"], "transept");
+    assert_eq!(
+        v["key"],
+        serde_json::json!({"token": "transept-1", "keyId": "transept-key-1"})
+    );
+    // Another app: 404, whatever the method.
+    for (m, p) in [
+        ("GET", "/launcher/v1/app-key/cantor"),
+        ("POST", "/launcher/v1/app-key/cantor/reissue"),
+        ("GET", "/launcher/v1/app-key/Oriel"),
+    ] {
+        let (s, v) = api_json(api, m, p, if m == "GET" { "" } else { "{}" }).await;
+        assert_eq!(s, 404, "{p}: {v}");
+        assert_eq!(v["error"]["code"], "notFound", "{v}");
+    }
     // Kept with the Launcher's own key, readable by its account only.
     let path = fx.root.join("state/site.json");
     let file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(file["token"], "tok-1");
-    assert_eq!(file["oriel"]["token"], "oriel-1");
+    assert_eq!(file["appKeys"]["oriel"]["token"], "oriel-1");
+    assert_eq!(file["appKeys"]["transept"]["token"], "transept-1");
     assert_eq!(file["pcId"], l.machine_id());
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "site.json is private: {mode:o}");
     }
-    // A web page (even the Launcher's own) never gets it.
+    // A web page (even the Launcher's own) never gets one.
     for h in [
         format!("Origin: http://127.0.0.1:{}\r\n", api.port()),
         format!("Referer: http://127.0.0.1:{}/\r\n", api.port()),
         "Sec-Fetch-Site: none\r\n".to_string(),
     ] {
-        let (s, body) = send(api, &api_req(api, "GET", "/launcher/v1/oriel-key", &h, "")).await;
-        assert_eq!(s, 403, "{h}: {body}");
-        assert!(!body.contains("oriel-1"), "{body}");
-        let (s, _) = send(
-            api,
-            &api_req(api, "POST", "/launcher/v1/oriel-key/reissue", &h, "{}"),
-        )
-        .await;
-        assert_eq!(s, 403, "{h}");
+        for app in ["oriel", "transept"] {
+            let (s, body) = send(
+                api,
+                &api_req(api, "GET", &format!("/launcher/v1/app-key/{app}"), &h, ""),
+            )
+            .await;
+            assert_eq!(s, 403, "{h}: {body}");
+            assert!(!body.contains(&format!("{app}-1")), "{body}");
+            let (s, _) = send(
+                api,
+                &api_req(
+                    api,
+                    "POST",
+                    &format!("/launcher/v1/app-key/{app}/reissue"),
+                    &h,
+                    "{}",
+                ),
+            )
+            .await;
+            assert_eq!(s, 403, "{h}");
+        }
     }
 
     // Re-issued: the site's server makes a new one with the Launcher key; stored and handed.
-    let (s, v) = api_json(api, "POST", "/launcher/v1/oriel-key/reissue", "{}").await;
+    // The other app's key stays as it was.
+    let (s, v) = api_json(api, "POST", "/launcher/v1/app-key/transept/reissue", "{}").await;
     assert_eq!(s, 200, "{v}");
+    assert_eq!(v["app"], "transept");
     assert_eq!(
         v["key"],
-        serde_json::json!({"token": "oriel-2", "keyId": "oriel-key-2"})
+        serde_json::json!({"token": "transept-2", "keyId": "transept-key-2"})
     );
     assert_eq!(v["siteName"], "Example Church");
     assert!(asked.lock().unwrap().iter().any(|p| p
         == &format!(
-            "POST /api/v1/updates/launchers/{}/oriel-key",
+            "POST /api/v1/updates/launchers/{}/app-key/transept",
             l.machine_id()
         )),);
-    let (_, v) = api_json(api, "GET", "/launcher/v1/oriel-key", "").await;
-    assert_eq!(v["key"]["token"], "oriel-2");
+    let (_, v) = api_json(api, "GET", "/launcher/v1/app-key/transept", "").await;
+    assert_eq!(v["key"]["token"], "transept-2");
+    let (_, v) = api_json(api, "GET", "/launcher/v1/app-key/oriel", "").await;
+    assert_eq!(v["key"]["token"], "oriel-1");
     // Kept over a restart.
     let again = Launcher::open(l.config().clone()).unwrap();
-    assert_eq!(again.oriel_handoff().unwrap().key.key_id, "oriel-key-2");
+    assert_eq!(
+        again.handoff(PcApp::Transept).unwrap().key.key_id,
+        "transept-key-2"
+    );
+    assert_eq!(
+        again.handoff(PcApp::Oriel).unwrap().key.key_id,
+        "oriel-key-1"
+    );
 
-    // Leaving the site forgets it.
+    // Leaving the site forgets them.
     let (s, _) = api_json(api, "DELETE", "/launcher/v1/setup/join", "").await;
     assert_eq!(s, 200);
-    let (s, _) = api_json(api, "GET", "/launcher/v1/oriel-key", "").await;
-    assert_eq!(s, 404);
+    for app in ["oriel", "transept"] {
+        let (s, _) = api_json(api, "GET", &format!("/launcher/v1/app-key/{app}"), "").await;
+        assert_eq!(s, 404);
+    }
     assert!(!path.exists());
 }
 
 /// Writes `site.json` for a Launcher about to open: in the site at `server` with key `token`,
-/// holding the Oriel key `oriel-1`.
+/// holding the Oriel key `oriel-1` (no Transept key: as one joined before Transept had keys).
 fn joined_state(state: &Path, server: &str, token: &str) {
     std::fs::create_dir_all(state).unwrap();
     std::fs::write(
@@ -4567,18 +4621,112 @@ fn joined_state(state: &Path, server: &str, token: &str) {
             "siteId": "0123456789abcdef", "siteName": "Example Church", "pcId": "m-1",
             "role": "operator", "token": token, "keyId": "key-1",
             "joinedAt": "2026-12-01T10:00:00Z",
-            "oriel": {"token": "oriel-1", "keyId": "oriel-key-1"},
+            "appKeys": {"oriel": {"token": "oriel-1", "keyId": "oriel-key-1"}},
         })
         .to_string(),
     )
     .unwrap();
 }
 
-/// K2: a display box pairs without an Oriel key (`oriel: false`) and has none to hand over or
-/// re-issue; a PC removed from the site (its Launcher key refused) forgets the Oriel key it
+/// K2: an app key the Launcher doesn't hold yet (the app is newer than the PC's join) is made
+/// when the app first asks for it (`GET /launcher/v1/app-key/{app}`), then held like the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_key_not_held_yet_is_made_when_first_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (site, asked) = fake_site();
+    joined_state(
+        &dir.path().join("booth"),
+        &format!("http://{site}"),
+        "tok-1",
+    );
+    let cfg: Config = serde_json::from_value(serde_json::json!({
+        "stateDir": dir.path().join("booth"), "keyDir": null, "machineName": "booth",
+        "roles": [], "github": {"enabled": false}, "products": [],
+    }))
+    .unwrap();
+    let l = Launcher::open(cfg).unwrap();
+    assert!(l.handoff(PcApp::Transept).is_none());
+    let (api, _) = serve_api(&l);
+    let (s, v) = api_json(api, "GET", "/launcher/v1/app-key/transept", "").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["app"], "transept");
+    assert_eq!(v["key"]["token"], "transept-2");
+    assert_eq!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.contains("/app-key/"))
+            .cloned()
+            .collect::<Vec<_>>(),
+        [format!(
+            "POST /api/v1/updates/launchers/{}/app-key/transept",
+            l.machine_id()
+        )]
+    );
+    // Held now: asked again, it is handed over without asking the site.
+    let (_, v) = api_json(api, "GET", "/launcher/v1/app-key/transept", "").await;
+    assert_eq!(v["key"]["token"], "transept-2");
+    let (_, v) = api_json(api, "GET", "/launcher/v1/app-key/oriel", "").await;
+    assert_eq!(v["key"]["token"], "oriel-1", "the key held, untouched");
+    assert_eq!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.contains("/app-key/"))
+            .count(),
+        1
+    );
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("booth/site.json")).unwrap())
+            .unwrap();
+    assert_eq!(file["appKeys"]["transept"]["token"], "transept-2");
+    assert_eq!(file["appKeys"]["oriel"]["token"], "oriel-1");
+}
+
+/// Several requests at once for an app key not held yet make one key between them (each
+/// re-issue would revoke the one before): they all get the same key, and the site is asked once.
+#[tokio::test(flavor = "multi_thread")]
+async fn app_key_requests_at_once_make_one_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (site, asked) = fake_site();
+    joined_state(
+        &dir.path().join("booth"),
+        &format!("http://{site}"),
+        "tok-1",
+    );
+    let cfg: Config = serde_json::from_value(serde_json::json!({
+        "stateDir": dir.path().join("booth"), "keyDir": null, "machineName": "booth",
+        "roles": [], "github": {"enabled": false}, "products": [],
+    }))
+    .unwrap();
+    let l = Launcher::open(cfg).unwrap();
+    assert!(l.handoff(PcApp::Transept).is_none());
+    let (api, _) = serve_api(&l);
+    let get = || api_json(api, "GET", "/launcher/v1/app-key/transept", "");
+    let (a, b, c, d) = tokio::join!(get(), get(), get(), get());
+    for (s, v) in [&a, &b, &c, &d] {
+        assert_eq!(*s, 200, "{v}");
+        assert_eq!(v["key"]["token"], a.1["key"]["token"], "one key: {v}");
+    }
+    assert_eq!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.contains("/app-key/"))
+            .count(),
+        1,
+        "the site asked once"
+    );
+}
+
+/// K2: a display box pairs without app keys (`appKeys: false`) and has none to hand over or
+/// re-issue; a PC removed from the site (its Launcher key refused) forgets the app keys it
 /// held, at its next report or when asked to re-issue; a server that can't be reached is `503`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_display_box_has_no_oriel_key_and_a_removed_pc_forgets_it() {
+async fn a_display_box_has_no_app_keys_and_a_removed_pc_forgets_them() {
     let dir = tempfile::tempdir().unwrap();
     let open = |name: &str, roles: &[&str]| {
         let cfg: Config = serde_json::from_value(serde_json::json!({
@@ -4588,7 +4736,7 @@ async fn a_display_box_has_no_oriel_key_and_a_removed_pc_forgets_it() {
         .unwrap();
         Launcher::open(cfg).unwrap()
     };
-    let (site, _) = fake_site();
+    let (site, asked) = fake_site();
 
     let tv = open("lobby-tv", &["display"]);
     assert!(tv.is_display_box());
@@ -4598,44 +4746,54 @@ async fn a_display_box_has_no_oriel_key_and_a_removed_pc_forgets_it() {
         .unwrap();
     assert!(
         matches!(
-            j,
-            vesper_launcher::setup::JoinState::Joined {
-                oriel_key: false,
-                ..
-            }
+            &j,
+            vesper_launcher::setup::JoinState::Joined { app_keys, .. } if app_keys.is_empty()
         ),
         "{j:?}"
     );
-    assert!(tv.site().unwrap().oriel.is_none());
+    assert!(tv.site().unwrap().app_keys.is_empty());
     let (api, _) = serve_api(&tv);
-    let (s, v) = api_json(api, "GET", "/launcher/v1/oriel-key", "").await;
-    assert_eq!(s, 404, "{v}");
+    for p in [
+        "/launcher/v1/app-key/oriel",
+        "/launcher/v1/app-key/transept",
+    ] {
+        let (s, v) = api_json(api, "GET", p, "").await;
+        assert_eq!(s, 404, "{v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("display box"),
+            "{v}"
+        );
+        let (s, v) = api_json(api, "POST", &format!("{p}/reissue"), "{}").await;
+        assert_eq!(s, 404, "{v}");
+    }
     assert!(
-        v["error"]["message"]
-            .as_str()
+        !asked
+            .lock()
             .unwrap()
-            .contains("display box"),
-        "{v}"
+            .iter()
+            .any(|p| p.contains("/app-key/")),
+        "a display box never asks the site for one"
     );
-    let (s, v) = api_json(api, "POST", "/launcher/v1/oriel-key/reissue", "{}").await;
-    assert_eq!(s, 404, "{v}");
 
-    // Removed: its next report is refused, and the Oriel key held is forgotten.
+    // Removed: its next report is refused, and the app keys held are forgotten.
     joined_state(
         &dir.path().join("booth"),
         &format!("http://{site}"),
         "tok-revoked",
     );
     let booth = open("booth", &[]);
-    assert!(booth.oriel_handoff().is_some());
+    assert!(booth.handoff(PcApp::Oriel).is_some());
     let c = booth.channel().unwrap();
     let e = vesper_launcher::channel::report_once(&c, &booth).unwrap_err();
     assert!(e.to_string().contains("401"), "{e}");
-    assert!(booth.oriel_handoff().is_none());
+    assert!(booth.handoff(PcApp::Oriel).is_none());
     let file: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.path().join("booth/site.json")).unwrap())
             .unwrap();
-    assert!(file.get("oriel").is_none(), "{file}");
+    assert!(file.get("appKeys").is_none(), "{file}");
     assert_eq!(
         file["token"], "tok-revoked",
         "the Launcher key stays until it leaves"
@@ -4649,7 +4807,7 @@ async fn a_display_box_has_no_oriel_key_and_a_removed_pc_forgets_it() {
     );
     let booth2 = open("booth2", &[]);
     let (api, _) = serve_api(&booth2);
-    let (s, v) = api_json(api, "POST", "/launcher/v1/oriel-key/reissue", "{}").await;
+    let (s, v) = api_json(api, "POST", "/launcher/v1/app-key/oriel/reissue", "{}").await;
     assert_eq!(s, 409, "{v}");
     assert!(
         v["error"]["message"]
@@ -4658,15 +4816,18 @@ async fn a_display_box_has_no_oriel_key_and_a_removed_pc_forgets_it() {
             .contains("join the site again"),
         "{v}"
     );
-    assert!(booth2.oriel_handoff().is_none());
+    assert!(booth2.handoff(PcApp::Oriel).is_none());
 
     // The site's server can't be reached: 503, and the key held stays.
     joined_state(&dir.path().join("booth3"), "http://127.0.0.1:9", "tok-1");
     let booth3 = open("booth3", &[]);
     let (api, _) = serve_api(&booth3);
-    let (s, v) = api_json(api, "POST", "/launcher/v1/oriel-key/reissue", "{}").await;
+    let (s, v) = api_json(api, "POST", "/launcher/v1/app-key/oriel/reissue", "{}").await;
     assert_eq!(s, 503, "{v}");
-    assert_eq!(booth3.oriel_handoff().unwrap().key.token, "oriel-1");
+    assert_eq!(booth3.handoff(PcApp::Oriel).unwrap().key.token, "oriel-1");
+    // Nor can one not held yet be made: 503 for it too.
+    let (s, v) = api_json(api, "GET", "/launcher/v1/app-key/transept", "").await;
+    assert_eq!(s, 503, "{v}");
 }
 
 /// K2: `POST /launcher/v1/products/{p}/uninstall` (the site's server passes an admin's
@@ -5279,7 +5440,8 @@ async fn the_command_line_shows_the_site_and_status_and_leaves_it() {
         "Server:        Main Server".to_string(),
         format!("Address:       {site}"),
         format!("This PC:       {}, role Admin", l.machine_id()),
-        "Keys held:     Launcher (key-1), Oriel (oriel-key-1)".to_string(),
+        "Keys held:     Launcher (key-1), Oriel (oriel-key-1), Transept (transept-key-1)"
+            .to_string(),
         format!("Joined:        {}", got.joined_at),
         format!("Last reached:  {}", got.joined_at),
     ] {
@@ -5298,7 +5460,11 @@ async fn the_command_line_shows_the_site_and_status_and_leaves_it() {
             "serverName": "Main Server", "serverId": "srv-1",
             "server": format!("http://{site}"), "address": site.to_string(),
             "pcId": l.machine_id(), "role": "admin",
-            "launcherKey": "key-1", "orielKey": "oriel-key-1",
+            "launcherKey": "key-1",
+            "appKeys": [
+                {"app": "oriel", "keyId": "oriel-key-1"},
+                {"app": "transept", "keyId": "transept-key-1"},
+            ],
             "joinedAt": got.joined_at, "lastReached": got.joined_at,
         })
     );
@@ -5445,7 +5611,7 @@ async fn leaving_stops_the_display_box_until_the_machine_joins_again() {
     l.join(&site.to_string(), Some("123456".into()), None)
         .await
         .unwrap();
-    assert!(l.site().unwrap().oriel.is_none(), "a display box");
+    assert!(l.site().unwrap().app_keys.is_empty(), "a display box");
     let (api, _) = serve_api(&l);
 
     let (s, v) = api_json(api, "POST", "/launcher/v1/leave", "{}").await;

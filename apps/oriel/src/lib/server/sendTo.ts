@@ -11,9 +11,8 @@
 // TypeScript, unit tested (the transport is injected).
 
 import type { PackageInfo, PackageItemRef, PackagePreview, SiteCodex } from "$protocol";
-import type { ListedServer } from "../connectList";
+import { type ListedServer, ApiRequestError } from "@vesper/client";
 import { PackagesClient } from "./packages";
-import { ApiRequestError } from "./rest";
 
 /** A server Send to can send to. */
 export interface SendTarget {

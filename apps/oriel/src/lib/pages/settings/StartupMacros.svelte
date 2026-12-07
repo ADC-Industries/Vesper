@@ -3,7 +3,7 @@
   // (those set to run when the server starts). Macros are the site's, on every server of it;
   // this switch is the server's own and off by default. Changing it takes an admin.
   import type { StartupMacros } from "$protocol";
-  import { Switch } from "../../ui";
+  import { Switch } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
 
   let setting = $state.raw<StartupMacros | null>(null);

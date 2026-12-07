@@ -6,9 +6,9 @@
   // same words (`applyChordPro`), undoable like any edit. A two-language file (Second language:
   // the convention its translation uses; Auto reads what the file says, e.g. Vesper's own
   // export) gives each slide its second-language text, chords on the first language.
-  import Button from "../ui/Button.svelte";
-  import Dialog from "../ui/Dialog.svelte";
-  import Field from "../ui/Field.svelte";
+  import Button from "@vesper/ui/Button.svelte";
+  import Dialog from "@vesper/ui/Dialog.svelte";
+  import Field from "@vesper/ui/Field.svelte";
   import { shell } from "../state/shell.svelte";
   import { session } from "../state/session.svelte";
   import { libraryState } from "../state/library.svelte";

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ChangeEvents } from "./events";
-import type { DocumentChangedMessage } from "../server";
+import type { DocumentChangedMessage } from "@vesper/client";
 
 const doc = (kind: "library" | "presentation", id: string) =>
   ({ type: "documentChanged", kind, id, msg: { type: "documentChanged", kind, id, change: "changed" } as DocumentChangedMessage }) as const;

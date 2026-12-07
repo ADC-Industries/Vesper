@@ -3,7 +3,7 @@
 // back as downloads with their name in Content-Disposition.
 
 import type { OrderOfService, OrderOfServiceQuery, SlideExportFormat } from "$protocol";
-import { ApiRequestError, type RestClient } from "./rest";
+import { ApiRequestError, type RestClient } from "@vesper/client";
 
 /** The slide widths offered (720p, 1080p, 4K for a 16:9 canvas). */
 export const EXPORT_WIDTHS = [1280, 1920, 3840] as const;

@@ -1,15 +1,14 @@
 <script lang="ts">
   // The site's PCs, one row each (README "Site access and pairing"): its name (Rename), its
-  // apps' keys (Launcher, Oriel, "Oriel not installed yet"), its role (change), when it was
-  // last seen, and Remove (the caller confirms: every key of it is revoked). A display-only PC
-  // (no Oriel key) has no role to pick. Reusable: it gets
+  // apps' keys (Launcher, Oriel, Transept, "Transept not installed yet"), its role (change), when
+  // it was last seen, and Remove (the caller confirms: every key of it is revoked). A display-only
+  // PC (no app key) has no role to pick. Reusable: it gets
   // the rows and says what was asked; it reads no state of its own.
   import type { PcRole, SitePc } from "$protocol";
   import Check from "lucide-svelte/icons/check";
   import Clock from "lucide-svelte/icons/clock";
   import Minus from "lucide-svelte/icons/minus";
-  import { Button } from "../../ui";
-  import { ICON_STROKE } from "../../ui/types";
+  import { Button, ICON_STROKE } from "@vesper/ui";
   import { PC_ROLE_NAME, displayOnly, lastSeenText, pcApps } from "./access";
   import { formatWhen } from "./logic";
 

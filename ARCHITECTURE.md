@@ -44,7 +44,9 @@ Rust workspace crates:
 | `render`     | Headless wgpu renderer: layers, slides, still media and video frames (YUV → RGB on the GPU), per-layer transitions → premultiplied sRGB RGBA8 frames, with async readback per screen. |
 | `media`      | Video and sound decoding through IDN's `idn-ffmpeg` `media` module (system FFmpeg, GPU first): one player per video over IDN's decode-ahead `VideoReader` with nearest-frame selection, media clocks, video thumbnails; sound read through IDN's `AudioReader` (48 kHz float) into lock-free rings. |
 | `audio`      | The program audio bus: mixer (gain, equal-power fades, channel routing, soft clip, meters), one engine thread that drives the output (a sound card through IDN's `idn-audio`: ALSA over the system `libasound` on Linux, WASAPI on Windows; or a null output that keeps time), program-audio taps for network outputs, and live audio inputs (`capture`: a capture device through `idn-audio`'s `Capture`, kept open and reopened when it comes back, fed to the bus with a 15 ms cushion). |
-| `control`    | Tauri v2 app. Rust shell plus a web frontend (Svelte or Solid). Talks to the server **only** through the public API. |
+| `apps/oriel` | Vesper Oriel: Tauri v2 app, Rust shell plus a Svelte 5 frontend. Talks to the server **only** through the public API. |
+| `apps/transept` | Vesper Transept: the livestream switcher's control app (Tauri v2, Svelte 5), a remote control for the switcher engine in the Vesper server (`/api/v1/transept`), in Oriel's look. Its own installers and version; a product in the Launcher. |
+| `packages/ui`, `packages/client` | What the Vesper apps share (npm workspaces, root `package.json`; built from source with each app): `@vesper/ui` (the look: components, tokens, fonts) and `@vesper/client` (REST, event socket, show state, previews, keys, pairing). |
 
 The server's crates: `vesper-core` ← `vesper-site` ← `vesper-codex` ← `vesper-server`. Displays:
 `model`, `output`, `render` ← `displays` ← `vesper-server` (and the display box program to come).
@@ -239,12 +241,31 @@ The control protocol is specified for client authors in `crates/protocol/README.
 - **REST** (axum) for CRUD on library, playlists, media and configuration.
 - **WebSocket** for live state, commands, and low-res preview frames (JPEG at a few fps for preview/live monitors in the UI).
 - **mDNS** (`_vesper._tcp`) so control apps find servers on the LAN automatically.
-- **Auth:** pair a client to a server with a code shown on the server, or by a site admin's one-click approval (the same steps at every server; at a server that isn't the site's server the pairing is relayed to it, and the code it shows is one the site's Site Manager made for it, given only to a machine the site marked a pairing relay: the site's server marks its Vesper boxes itself, as they join and at its start, never other machines; see `crates/vesper-site/src/relays.rs`); the client gets a **named site API key** (audience `app:vesper`, scope `control`, 10 years, a browser's 1; revoking it in the site is the control) that works on every Vesper server of the site. A key Vesper recorded as made for a pairing that is still unused a day after it was made is revoked; only recorded keys, never by name (owner, 2026-11-23: a key an admin named `Oriel – …` by hand is never touched). Every server checks keys locally on each REST request and WebSocket: the site's server with its Site Manager (`Handle::verify_token`), the others with their site membership (`TokenCheck::from_enrollment`), to which the site pushes revocations, so they hold offline. The site's device list marks the Codex's own membership `builtIn` (owner, 2026-11-23): Oriel shows it as "Codex (built-in)", part of Vesper, with no remove button, and the server refuses removing it (`409`). People sign in only for the site's admin actions at access level `users`; running the show never needs a sign-in. Clients paired before keys swap their old credential for a key once, without pairing again. Church LANs aren't trusted networks.
+- **Auth:** pair a client to a server with a code shown on the server, or by a site admin's one-click approval (the same steps at every server; at a server that isn't the site's server the pairing is relayed to it, and the code it shows is one the site's Site Manager made for it, given only to a machine the site marked a pairing relay: the site's server marks its Vesper boxes itself, as they join and at its start, never other machines; see `crates/vesper-site/src/relays.rs`); the client gets a **named site API key** (audience `app:vesper`, scope `control`, 10 years, a browser's 1; revoking it in the site is the control) that works on every Vesper server of the site. A PC whose Vesper Launcher paired gets one key per app instead (`protocol::PcApp`: Oriel, Transept; named `Oriel – <PC>`, `Transept – <PC>`, each at the PC's role), which the Launcher holds and hands to each app on that PC through its local API (`GET /launcher/v1/app-key/{app}`; the desktop apps' shared Tauri commands `launcher_app_key` / `launcher_app_key_reissue`, `LauncherKeys` in `@vesper/client`); a display box gets only its Launcher key, and Site ▸ Pairings shows one row per PC with each app's key. A key Vesper recorded as made for a pairing that is still unused a day after it was made is revoked; only recorded keys, never by name (owner, 2026-11-23: a key an admin named `Oriel – …` by hand is never touched). Every server checks keys locally on each REST request and WebSocket: the site's server with its Site Manager (`Handle::verify_token`), the others with their site membership (`TokenCheck::from_enrollment`), to which the site pushes revocations, so they hold offline. The site's device list marks the Codex's own membership `builtIn` (owner, 2026-11-23): Oriel shows it as "Codex (built-in)", part of Vesper, with no remove button, and the server refuses removing it (`409`). People sign in only for the site's admin actions at access level `users`; running the show never needs a sign-in. Clients paired before keys swap their old credential for a key once, without pairing again. Church LANs aren't trusted networks.
 - **Later:** a Bitfocus Companion module, and possibly a compatibility shim for the ProPresenter remote API so existing Stream Deck setups keep working.
 
 ## Control app (Vesper Oriel)
 
 Tauri v2 with a web frontend. Installers are small (a few MB) and run on Windows, macOS and Linux. Windows and Linux PCs can be control machines whatever OS the server runs. The same frontend build can be served by the server to browsers for remote and stage-manager views.
+
+The apps' frontends are npm workspaces (the repository's root `package.json`: `npm ci` there once
+for all of them). Each app is in `apps/<name>`; what they share is in `packages/`, used from source
+(Vite and svelte-check compile it with the app, nothing is built or published on its own):
+
+- `@vesper/ui` (`packages/ui`): Oriel's look for every app: the Svelte components (Button, Dialog,
+  Menu, Tabs, DataTable, …; `import { Button } from "@vesper/ui"`), `theme.css` (colour tokens,
+  base styles; `import "@vesper/ui/theme.css"` first in each page's `main.ts`) and the bundled
+  Inter fonts. Also the connect screen every desktop app starts on (`ConnectScreen`: the app
+  hands it its `ServerLink`, its `Credentials`, its name and its mark).
+- `@vesper/client` (`packages/client`): the server client: the REST client, the event socket
+  (reconnect, resync, commands), the show-state store, previews, `Connection` (status, notices,
+  heartbeat), and the link to a server (`ServerLink`: finding it, this computer's keys, pairing,
+  sessions) with the connect screen's grouping logic. The app passes its own name
+  (`clientName`, `appName`) and its own storage (`new Credentials({ prefix })`).
+- The protocol types stay generated in `crates/protocol/bindings` (alias `$protocol` in each app's
+  and package's Vite and TypeScript configs).
+
+Each app's `npm run check` and `npx vitest run` also check and test the packages.
 
 Main window layout, following ProPresenter: library/playlist sidebar | slide grid | preview + live + layer controls. Media bin along the bottom. Editor as a separate mode.
 

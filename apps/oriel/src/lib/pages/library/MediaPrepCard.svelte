@@ -5,7 +5,7 @@
   // again / Use the original, and the trim: in and out points on the clip's timeline (drag the
   // handles or type the times), kept with the file and used by every cue that doesn't set its own.
   import type { CollectionMedia } from "$protocol";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { mediaPrep } from "../../state/mediaPrep.svelte";
   import { formatTime, parseTime, prepSummary, trimProblem, trimSpan } from "./prep";
 

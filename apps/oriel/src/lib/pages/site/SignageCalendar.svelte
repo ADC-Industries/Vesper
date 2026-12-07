@@ -5,7 +5,7 @@
   // repeat days, times, priority, date range, remove. Changes save the channel's slots whole.
   import { onDestroy } from "svelte";
   import type { SignageChannel, SignagePlaylist, SignageSlot } from "$protocol";
-  import { Button, Select } from "../../ui";
+  import { Button, Select } from "@vesper/ui";
   import { signagePage } from "../../state/signage.svelte";
   import { DAYS, DAY_MINUTES, daysLabel, hhmm, nowMarker, parseHhmm, slotBlocks, slotFromDrag } from "./signage";
 

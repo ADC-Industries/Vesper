@@ -9,7 +9,7 @@
 //! | [`BACKUP_OFFER`] | [`OfferWire`]: the box's settings ([`super::this_box_offer`]) | `SnapshotTaken` |
 //! | [`PENDING_RESTORE`] | [`PendingRequest`] `{v}` | [`PendingAnswer`]: the oldest restore queued for the asking device, if any |
 //! | [`RESTORE_BEGIN`] | [`BeginRequest`] `{v, id, offer}`: the box's `beforeRestore` offer | [`BeginAnswer`]: the files to write or remove, the server ID to take over, the undo snapshot |
-//! | [`RESTORE_RESULT`] | [`ResultRequest`] `{v, id, ok, error?, restart}` | `{}` |
+//! | [`RESTORE_RESULT`] | [`ResultRequest`] `{v, id, ok, error?, restart, notRestored?}` | `{}` |
 //!
 //! The Codex checks every offer against the device it came from ([`super::Backups`]'s
 //! `accept_from_box`): a Vesper offer only; never the Codex box's own server ID; a machine whose
@@ -271,6 +271,9 @@ pub struct ResultRequest {
     /// What takes effect after the box restarts.
     #[serde(default)]
     pub restart: Vec<String>,
+    /// Items left as they were, each with why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_restored: Vec<String>,
 }
 
 #[cfg(test)]

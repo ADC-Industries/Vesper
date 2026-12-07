@@ -2,7 +2,7 @@
   // The site's admin password (what Operator PCs unlock admin with): set it, or change it
   // (the current one is needed once one is set). A forgotten one is reset only on the server
   // machine. Reusable: `onsave` does the request and answers true, or what went wrong.
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { ADMIN_PASSWORD_MIN, adminPasswordProblem } from "./access";
 
   let {

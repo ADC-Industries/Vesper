@@ -4,7 +4,7 @@
 // RestClient (the main connection's, or the side connection to the Codex box), unit tested.
 
 import type { PptxImportJob, PptxImportReport, PptxImportState, PptxSlideReport } from "$protocol";
-import { ApiRequestError, type RestClient } from "./rest";
+import { ApiRequestError, type RestClient } from "@vesper/client";
 
 const enc = encodeURIComponent;
 

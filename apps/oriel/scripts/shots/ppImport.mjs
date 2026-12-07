@@ -119,7 +119,7 @@ export default async function ({ page, stub, step, shotOf }) {
         invoke: async (cmd) => {
           if (cmd === "discover_servers") return [];
           if (cmd === "launch_link") return null;
-          if (cmd === "launcher_oriel_key") return null;
+          if (cmd === "launcher_app_key") return null;
           if (cmd === "plugin:event|listen") return 1;
           if (cmd === "downloads_list") return [];
           if (cmd === "pp_default_folder") return scan.folder;

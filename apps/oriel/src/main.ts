@@ -1,5 +1,5 @@
 import { mount } from "svelte";
-import "./app.css";
+import "@vesper/ui/theme.css";
 import App from "./App.svelte";
 import { APP_FULL_NAME } from "./lib/config";
 

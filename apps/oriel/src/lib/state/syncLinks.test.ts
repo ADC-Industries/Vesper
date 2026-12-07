@@ -33,9 +33,8 @@ vi.mock("../server/codex", () => ({
     }
   },
 }));
-vi.mock("../server/rest", () => ({ RestClient: class {} }));
+vi.mock("@vesper/client", () => ({ RestClient: class {}, errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
 vi.mock("../server/siteCodexes", () => ({ answeringAddress: async () => null }));
-vi.mock("./errors", () => ({ errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
 vi.mock("./library.svelte", () => ({ libraryPage: { load: async () => {} } }));
 vi.mock("./session.svelte", () => ({ session: { conn: { rest: {}, pushNotice: () => {} } } }));
 vi.mock("./codexes.svelte", () => {

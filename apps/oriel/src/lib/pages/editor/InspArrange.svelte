@@ -8,7 +8,7 @@
   import ArrowUpToLine from "lucide-svelte/icons/arrow-up-to-line";
   import ArrowDownToLine from "lucide-svelte/icons/arrow-down-to-line";
   import type { EditState } from "../../edit/editState.svelte";
-  import Button from "../../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   import AlignBar from "./AlignBar.svelte";
   import { matchSizeOps, orderOps, type OrderMove } from "./arrange";
   import { deleteSelection, duplicateSelection } from "./keys";

@@ -2,7 +2,7 @@
   // Unlock admin (access `operatorPcs`: the site's admin password) or sign in (access `users`),
   // for this window only: asked when an admin action was refused with 403 (it runs again once
   // it worked), or from Site ▸ Security. Reusable: it only gets the question and answers it.
-  import { Button, Dialog } from "../../ui";
+  import { Button, Dialog } from "@vesper/ui";
   import type { SiteAnswer, SiteAsk } from "../../site/sitePage.svelte";
   import { ADMIN_PASSWORD_MIN } from "./access";
 

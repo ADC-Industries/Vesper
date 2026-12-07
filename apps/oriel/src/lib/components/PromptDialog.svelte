@@ -2,9 +2,9 @@
   // The app's small question dialogs: a name, a confirmation, a playlist header (name and
   // colour). Opened through shell.askText / confirm / askHeader, which return promises. The
   // redesign's dialog: the question in the body, the buttons in the footer band.
-  import Button from "../ui/Button.svelte";
-  import Dialog from "../ui/Dialog.svelte";
-  import Field from "../ui/Field.svelte";
+  import Button from "@vesper/ui/Button.svelte";
+  import Dialog from "@vesper/ui/Dialog.svelte";
+  import Field from "@vesper/ui/Field.svelte";
   import { HEADER_COLORS } from "../state/session.svelte";
   import { shell } from "../state/shell.svelte";
   import { cssColor } from "../model";

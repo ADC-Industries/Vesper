@@ -6,8 +6,8 @@
   import KeyRound from "lucide-svelte/icons/key-round";
   import Loader from "lucide-svelte/icons/loader-circle";
   import Logo from "../lib/components/Logo.svelte";
-  import { Button } from "../lib/ui";
-  import { COMPUTER_NAME_MAX } from "../lib/computerName";
+  import { Button } from "@vesper/ui";
+  import { COMPUTER_NAME_MAX } from "@vesper/client";
   import { spacedCode } from "../lib/pages/site/logic";
   import type { AdminState } from "./admin.svelte";
 

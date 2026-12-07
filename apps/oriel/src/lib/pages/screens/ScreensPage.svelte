@@ -4,7 +4,7 @@
   // validation and conflict logic). The Screens tab stays mounted while Looks shows, so
   // switching tabs never loses unapplied changes.
   import PageFrame from "../PageFrame.svelte";
-  import { Button, Segmented } from "../../ui";
+  import { Button, Segmented } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
   import { screensState } from "../../state/screens.svelte";
   import { useLive } from "../../live";

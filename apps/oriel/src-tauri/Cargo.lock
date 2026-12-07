@@ -2851,7 +2851,7 @@ dependencies = [
 
 [[package]]
 name = "oriel"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "ab_glyph",
  "hidapi",

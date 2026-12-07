@@ -5,9 +5,8 @@
 // What it holds belongs to the connection it came from.
 
 import type { MediaPrepJob, MediaPrepSettings, MediaPrepStatus, SetMediaTrim } from "$protocol";
-import { ApiRequestError } from "../server/rest";
+import { ApiRequestError, errorText } from "@vesper/client";
 import { MediaPrepClient } from "../server/mediaPrep";
-import { errorText } from "./errors";
 import { session } from "./session.svelte";
 import { libraryPage } from "./library.svelte";
 import { sitePage, siteState } from "./site.svelte";

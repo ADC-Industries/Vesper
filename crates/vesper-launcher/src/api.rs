@@ -30,10 +30,10 @@
 //! | `POST /launcher/v1/setup/join` | `{server, code?, siteName?}`: join the site (its code, or an admin's approval; `siteName`: the site search's name for it, kept for Oriel's hand-over) → `SetupView`; `{onTv: true}`: a display box finishes on the TV (not joined here) |
 //! | `GET  /launcher/v1/setup/servers` | the Vesper servers on the network (mDNS, 1.5 s): as `sites` |
 //! | `DELETE /launcher/v1/setup/join` | take a waiting join back, or leave the site (as `POST /launcher/v1/leave`) → `SetupView` |
-//! | `GET  /launcher/v1/site` | `LauncherSiteInfo` `{siteId, siteName, serverName, serverId, server, address, pcId, role?, launcherKey, orielKey?, joinedAt, lastReached?}`: the site this machine is in, as the Launcher holds it (key ids only, never the keys); `404 notFound` when it isn't in one |
-//! | `POST /launcher/v1/leave` | `{}` → `LauncherLeft` `{siteName?, serverTold, problem?, stopped}`: leave the site (`vesper-launcher leave`): the site's server is told with the Launcher key (`DELETE /api/v1/updates/launchers/{machineId}`: the PC's row and its keys go there), the keys are forgotten here (`site.json`: the Launcher key and the Oriel key held), and what needs a site stops (the display box role's Vesper Mosaic Display, set up again once the machine joins a site); a waiting join is taken back. Not told (the server unreachable), it still leaves here: `problem` says so |
-//! | `GET  /launcher/v1/oriel-key` | `OrielKeyHandoff` `{siteId, siteName, serverId, baseUrl, pcId, key: {token, keyId}}`: the PC's Oriel key the Launcher holds, for Oriel on this PC; `404 notFound` when this PC isn't in a site or holds none (a display box) |
-//! | `POST /launcher/v1/oriel-key/reissue` | `{}` → `OrielKeyHandoff`: a new Oriel key from the site's server (the one before is revoked), stored and handed over; `404` as above, `409 conflict` refused (the PC was removed: join again), `503 unavailable` the site's server can't be reached or can't make one now |
+//! | `GET  /launcher/v1/site` | `LauncherSiteInfo` `{siteId, siteName, serverName, serverId, server, address, pcId, role?, launcherKey, appKeys: [{app, keyId}], joinedAt, lastReached?}`: the site this machine is in, as the Launcher holds it (key ids only, never the keys); `404 notFound` when it isn't in one |
+//! | `POST /launcher/v1/leave` | `{}` → `LauncherLeft` `{siteName?, serverTold, problem?, stopped}`: leave the site (`vesper-launcher leave`): the site's server is told with the Launcher key (`DELETE /api/v1/updates/launchers/{machineId}`: the PC's row and its keys go there), the keys are forgotten here (`site.json`: the Launcher key and the app keys held), and what needs a site stops (the display box role's Vesper Mosaic Display, set up again once the machine joins a site); a waiting join is taken back. Not told (the server unreachable), it still leaves here: `problem` says so |
+//! | `GET  /launcher/v1/app-key/{app}` | `AppKeyHandoff` `{app, siteId, siteName, serverId, baseUrl, pcId, key: {token, keyId}}`: the PC's key for `app` (`oriel`, `transept`) the Launcher holds, for that app on this PC. None held yet (the app is newer than the join): made now, as `…/reissue` makes it. `404 notFound` for another app, or when this PC isn't in a site or is a display box; `409`, `503` as `…/reissue` when one had to be made |
+//! | `POST /launcher/v1/app-key/{app}/reissue` | `{}` → `AppKeyHandoff`: a new key for `app` from the site's server (the one before is revoked), stored and handed over; `404` as above, `409 conflict` refused (the PC was removed: join again), `503 unavailable` the site's server can't be reached or can't make one now |
 //! | `POST /launcher/v1/products/{product}/start`, `…/stop` | Launch, Stop (body `{}`) → `204` |
 //! | `POST /launcher/v1/products/{product}/uninstall` | `{}` → `202 {}`: uninstall it and stop managing it (the Vesper server, Oriel, Vesper Mosaic Display); it runs after the answer, the run's progress shows how it goes. `404` unknown product, `409` not installed or not one the Launcher uninstalls, `403` the Vesper server (`vesper`) from anything but a program on this PC itself |
 //! | `GET  /launcher/v1/status` | `LauncherReport`: products, versions, states, health |
@@ -52,7 +52,7 @@
 //! | `POST /launcher/v1/admin-password/reset` | `{password}` → `204`: a new admin password for the site, set on the Vesper server on this PC (`PUT /api/v1/site/admin-password` without the current one, as its own machine; the same as `vesper-launcher admin-password reset`). `400 badRequest` too short (fewer than 8 characters) or refused by the server, `409 conflict` no Vesper server installed here or it doesn't take the reset from here, `503 unavailable` the server on this PC doesn't answer. A browser's request only from the Launcher's own page |
 //! | `GET  /launcher/v1/sites` | the sites found on the network (their servers, mDNS): `[{id, name, site, url, host, version, here}]` (`id`: the server's; `site`: the site's name, `null` from an older server or one in another server's site; `here`: it is the server on this PC) |
 //!
-//! The Oriel key routes answer programs only (Oriel's native side): a request a browser makes
+//! The app key routes answer programs only (the apps' native sides): a request a browser makes
 //! (`Origin`, `Referer` or `Sec-Fetch-*`), even from the Launcher's own page, is refused. The
 //! admin password's reset answers programs and the Launcher's own page (a same-origin
 //! `fetch()`: `Origin` this API's own, or `Sec-Fetch-Site: same-origin`), no other browser
@@ -117,8 +117,8 @@ pub fn router(l: Arc<Launcher>) -> Router {
             "/launcher/v1/admin-password/reset",
             post(reset_admin_password),
         )
-        .route("/launcher/v1/oriel-key", get(oriel_key))
-        .route("/launcher/v1/oriel-key/reissue", post(reissue_oriel_key))
+        .route("/launcher/v1/app-key/{app}", get(app_key))
+        .route("/launcher/v1/app-key/{app}/reissue", post(reissue_app_key))
         .route("/launcher/v1/status", get(status))
         .route("/launcher/v1/actions", post(action))
         .route("/launcher/v1/catalogue", get(catalogue))
@@ -598,8 +598,8 @@ fn from_a_browser(h: &HeaderMap) -> bool {
         || h.keys().any(|k| k.as_str().starts_with("sec-fetch-"))
 }
 
-fn oriel_key_error(e: crate::launcher::OrielKeyError) -> Response {
-    use crate::launcher::OrielKeyError as E;
+fn app_key_error(e: crate::launcher::AppKeyError) -> Response {
+    use crate::launcher::AppKeyError as E;
     match e {
         E::NotHere(m) => error(StatusCode::NOT_FOUND, "notFound", &m),
         E::Refused(m) => error(StatusCode::CONFLICT, "conflict", &m),
@@ -609,42 +609,68 @@ fn oriel_key_error(e: crate::launcher::OrielKeyError) -> Response {
 }
 
 const NOT_FOR_BROWSERS: &str =
-    "the PC's Oriel key is handed to programs on this PC only, not to web pages";
+    "the PC's app keys are handed to programs on this PC only, not to web pages";
 
-/// The PC's Oriel key the Launcher holds, for Oriel on this PC.
-async fn oriel_key(State(l): State<Arc<Launcher>>, headers: HeaderMap) -> Response {
-    if from_a_browser(&headers) {
-        return error(StatusCode::FORBIDDEN, "forbidden", NOT_FOR_BROWSERS);
+/// The app a key route names, or why not (a browser's request, an unknown app).
+fn key_app(headers: &HeaderMap, app: &str) -> Result<protocol::PcApp, Box<Response>> {
+    if from_a_browser(headers) {
+        return Err(Box::new(error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            NOT_FOR_BROWSERS,
+        )));
     }
-    match l.oriel_handoff() {
-        Some(h) => axum::Json(h).into_response(),
-        None => error(
+    protocol::PcApp::parse(app).ok_or_else(|| {
+        Box::new(error(
             StatusCode::NOT_FOUND,
             "notFound",
-            if l.site().is_none() {
-                "this PC isn't in a site"
-            } else {
-                "this PC holds no Oriel key (a display box)"
-            },
-        ),
-    }
+            &format!("no app {app:?} holds a PC key (oriel, transept)"),
+        ))
+    })
 }
 
-/// A new Oriel key from the site's server, stored and handed over.
-async fn reissue_oriel_key(State(l): State<Arc<Launcher>>, headers: HeaderMap) -> Response {
-    if from_a_browser(&headers) {
-        return error(StatusCode::FORBIDDEN, "forbidden", NOT_FOR_BROWSERS);
-    }
-    let r = tokio::spawn(async move { l.reissue_oriel_key().await }).await;
-    match r {
+/// Runs a key request to its end (a client gone doesn't stop it halfway) and answers it.
+async fn key_answer<F>(f: F) -> Response
+where
+    F: std::future::Future<Output = Result<protocol::AppKeyHandoff, crate::launcher::AppKeyError>>
+        + Send
+        + 'static,
+{
+    match tokio::spawn(f).await {
         Ok(Ok(h)) => axum::Json(h).into_response(),
-        Ok(Err(e)) => oriel_key_error(e),
+        Ok(Err(e)) => app_key_error(e),
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
             &e.to_string(),
         ),
     }
+}
+
+/// The PC's key for an app, as the Launcher holds it (made now when none is held yet).
+async fn app_key(
+    State(l): State<Arc<Launcher>>,
+    Path(app): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let app = match key_app(&headers, &app) {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    key_answer(async move { l.app_key(app).await }).await
+}
+
+/// A new key for an app from the site's server, stored and handed over.
+async fn reissue_app_key(
+    State(l): State<Arc<Launcher>>,
+    Path(app): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let app = match key_app(&headers, &app) {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    key_answer(async move { l.reissue_app_key(app).await }).await
 }
 
 /// A browser's request made by the Launcher's own page: a same-origin `fetch()` (its `Origin`

@@ -9,7 +9,7 @@
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import Trash from "lucide-svelte/icons/trash-2";
   import type { AudioInputEntry, AudioInputMode, AudioInputState } from "$protocol";
-  import Button from "../../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   import { session } from "../../state/session.svelte";
   import { audioInputsState } from "../../state/audioInputs.svelte";
   import { useLive } from "../../live";

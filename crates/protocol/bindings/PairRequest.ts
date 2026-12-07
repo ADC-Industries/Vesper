@@ -28,7 +28,7 @@ browser?: boolean,
  */
 launcher?: string, 
 /**
- * With `launcher`: make the PC's Oriel key too (`PairResponse.oriel`), which the Launcher
- * holds until Oriel is installed. Absent: yes; a display box sends `false`.
+ * With `launcher`: make the PC's app keys too, one per app (`PairResponse.appKeys`), which
+ * the Launcher holds until each app is installed. Absent: yes; a display box sends `false`.
  */
-oriel?: boolean, };
+appKeys?: boolean, };

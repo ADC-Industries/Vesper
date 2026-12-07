@@ -9,7 +9,7 @@
   import { stageState } from "../../state/stage.svelte";
   import { shell } from "../../state/shell.svelte";
   import { useLive } from "../../live";
-  import Button from "../../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   import { BUILT_IN_LAYOUT, MAX_MESSAGE, addPreset, removePreset } from "../stage/stage";
 
   const live = useLive();

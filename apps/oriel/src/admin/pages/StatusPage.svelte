@@ -6,7 +6,7 @@
   import { formatBytes } from "../../lib/pages/library/logic";
   import { detailsLines } from "../../lib/shell/details";
   import { healthLine } from "../../lib/pages/site/updates";
-  import { StatusDot } from "../../lib/ui";
+  import { StatusDot } from "@vesper/ui";
   import type { AdminState } from "../admin.svelte";
   import { bindText, folderText, gpuLines, portText, shownInterfaces, volumeUse } from "../status";
 

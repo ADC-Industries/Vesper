@@ -111,7 +111,7 @@ pub fn export_all(out_dir: &Path) -> Result<Vec<String>, ExportError> {
         // Presence
         crate::PresenceList,
         crate::LiveSourceList,
-        // Transept (cameras)
+        // Transept (cameras, switcher)
         crate::TranseptStatus,
         crate::TranseptCameraEntry,
         crate::PutTranseptCamera,
@@ -119,11 +119,57 @@ pub fn export_all(out_dir: &Path) -> Result<Vec<String>, ExportError> {
         crate::CameraMove,
         crate::RecallPreset,
         crate::RenamePreset,
+        crate::TranseptTransition,
+        crate::PutTranseptFormat,
+        crate::PutBus,
+        crate::TbarMove,
+        crate::FadeToBlack,
+        // Transept streams and recording
+        crate::TranseptStreamsSettings,
+        crate::TranseptStreamsStatus,
+        crate::PutTranseptDestination,
+        crate::TranseptGoLive,
+        crate::TranseptPause,
+        crate::TranseptRecordingFile,
+        // Transept stream mix
+        crate::TranseptStreamMix,
+        crate::PutTranseptSoundSources,
+        crate::PatchTranseptSoundLevel,
+        crate::PutTranseptInput,
+        crate::PutTitleText,
+        crate::PutTranseptScene,
+        crate::SceneOrder,
+        crate::LayerVisible,
+        // Transept rundowns
+        crate::TranseptRundown,
+        crate::PutTranseptRundown,
+        crate::RundownItemOrder,
+        crate::PutActiveRundown,
+        crate::GoToItem,
+        crate::RundownState,
+        crate::VerticalFrame,
+        crate::PutVerticalFraming,
+        crate::PutTranseptVertical,
+        crate::VerticalMode,
+        crate::VerticalStatus,
+        crate::StreamMix,
+        crate::TranseptCaptionsMode,
+        crate::TranseptCaptionsSource,
+        crate::TranseptCaptions,
+        crate::TranseptCaptionsStatus,
+        crate::PutTranseptCaptionsOn,
+        crate::TranseptCaptionLine,
         // Recording and streaming
         crate::StreamingSettings,
         crate::StreamingStatus,
         crate::StartGateway,
         crate::TakeLock,
+        // Transept preview video (`/api/v1/transept/video`)
+        crate::TranseptVideoStream,
+        crate::TranseptVideoFormat,
+        crate::TranseptVideoErrorCode,
+        crate::TranseptVideoRequest,
+        crate::TranseptVideoMessage,
         // Site
         crate::SiteStatus,
         crate::SiteSettings,
@@ -142,7 +188,9 @@ pub fn export_all(out_dir: &Path) -> Result<Vec<String>, ExportError> {
         crate::AccessSetup,
         crate::PcRole,
         crate::PcKey,
-        crate::OrielKeyState,
+        crate::PcApp,
+        crate::AppKeyState,
+        crate::SitePcApp,
         crate::SitePc,
         crate::PutPc,
         crate::PairingCodeKind,
@@ -150,7 +198,8 @@ pub fn export_all(out_dir: &Path) -> Result<Vec<String>, ExportError> {
         crate::MintPairingCode,
         crate::ApprovePairing,
         crate::PairedKey,
-        crate::OrielKeyHandoff,
+        crate::PairedAppKey,
+        crate::AppKeyHandoff,
         crate::SessionPc,
         crate::SetupHolder,
         crate::SiteSetupState,
@@ -214,6 +263,7 @@ pub fn export_all(out_dir: &Path) -> Result<Vec<String>, ExportError> {
         crate::ChannelGithub,
         crate::LauncherJoinCode,
         crate::LauncherSiteInfo,
+        crate::LauncherAppKey,
         crate::LauncherLeft,
         crate::GithubSettings,
         crate::GithubReleases,
@@ -421,6 +471,10 @@ pub fn export_all(out_dir: &Path) -> Result<Vec<String>, ExportError> {
     index.push_str(&format!(
         "/** Size of the binary preview frame header (see README). */\nexport const PREVIEW_HEADER_LEN = {};\n",
         crate::PREVIEW_HEADER_LEN
+    ));
+    index.push_str(&format!(
+        "/** Size of the binary Transept video header (see README, \"Transept\"). */\nexport const TRANSEPT_VIDEO_HEADER_LEN = {};\n",
+        crate::TRANSEPT_VIDEO_HEADER_LEN
     ));
     std::fs::write(out_dir.join("index.ts"), index)?;
     Ok(names)

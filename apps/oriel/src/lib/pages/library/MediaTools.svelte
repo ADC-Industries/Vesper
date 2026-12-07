@@ -7,7 +7,7 @@
   import FolderOpen from "lucide-svelte/icons/folder-open";
   import SearchCheck from "lucide-svelte/icons/search-check";
   import FolderSearch from "lucide-svelte/icons/folder-search";
-  import { Button, Segmented, Select } from "../../ui";
+  import { Button, Segmented, Select } from "@vesper/ui";
   import { libraryPage } from "../../state/library.svelte";
   import { flattenBins, mediaState } from "../../state/media.svelte";
   import { mediaFiles } from "./upload";

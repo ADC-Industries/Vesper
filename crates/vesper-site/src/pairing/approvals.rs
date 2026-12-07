@@ -18,7 +18,7 @@ impl Site {
                     address,
                     asked_at,
                     launcher,
-                    oriel,
+                    app_keys,
                     check_code,
                     answer: None,
                     ..
@@ -33,7 +33,7 @@ impl Site {
                         relayed: false,
                         asked_at: rfc3339(*asked_at),
                         launcher: launcher.clone(),
-                        oriel: *oriel,
+                        app_keys: *app_keys,
                         check_code: check_code.clone(),
                     },
                 )),
@@ -53,7 +53,7 @@ impl Site {
                         relayed: true,
                         asked_at: rfc3339(r.asked_at),
                         launcher: None,
-                        oriel: false,
+                        app_keys: false,
                         check_code: None,
                     },
                 )
@@ -130,7 +130,7 @@ impl Site {
                     role,
                     w.browser,
                     w.launcher.as_deref(),
-                    w.oriel,
+                    w.app_keys,
                 )?;
                 let (kid, pc) = (answer.client_id.clone(), answer.pc_id.clone());
                 if !self.answer_local(n, Ok(answer.clone())) {
@@ -161,7 +161,15 @@ impl Site {
         let name = client
             .strip_prefix(crate::auth::KEY_NAME_PREFIX)
             .unwrap_or(client);
-        self.add_pc(None, name, role, None, Some(key), false, Some(via))
+        self.add_pc(
+            None,
+            name,
+            role,
+            None,
+            &[(protocol::PcApp::Oriel, key.to_string())].into(),
+            false,
+            Some(via),
+        )
     }
 
     /// `POST /api/v1/site/pairings/{id}/deny` (admins).
@@ -222,7 +230,7 @@ impl Site {
                     address,
                     browser,
                     launcher,
-                    oriel,
+                    app_keys,
                     answer: None,
                     ..
                 } if *m == n => Some(LocalAsk {
@@ -231,7 +239,7 @@ impl Site {
                     address: address.clone(),
                     browser: *browser,
                     launcher: launcher.clone(),
-                    oriel: *oriel,
+                    app_keys: *app_keys,
                 }),
                 _ => None,
             })
@@ -263,7 +271,7 @@ struct LocalAsk {
     address: String,
     browser: bool,
     launcher: Option<String>,
-    oriel: bool,
+    app_keys: bool,
 }
 
 /// `p<n>` or `k<n>`.

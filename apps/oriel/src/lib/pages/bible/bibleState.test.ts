@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { Connection } from "../../server";
-import { ApiRequestError } from "../../server";
+import { type Connection, ApiRequestError } from "@vesper/client";
 import { session } from "../../state/session.svelte";
 import { bible } from "./bibleState.svelte";
 

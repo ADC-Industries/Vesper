@@ -6,7 +6,7 @@
 
 import type { CodexStatus } from "$protocol";
 import { getContext, setContext } from "svelte";
-import type { RestClient } from "../server/rest";
+import type { RestClient } from "@vesper/client";
 import type { CodexBoxPrompts } from "../server/codexBox";
 import type { SitePageState } from "./sitePage.svelte";
 import type { UpdatesState } from "./updatesPage.svelte";

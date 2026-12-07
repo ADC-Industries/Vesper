@@ -33,7 +33,7 @@ if [[ $build == 1 ]]; then
   (cd "$root" && cargo build --release --locked --target "$target" -p vesper-launcher --bin vesper-launcher)
   # (The tray is its own workspace: built into the same target folder, where it is looked for.)
   (cd "$root/apps/launcher-tray/src-tauri" && cargo build --release --locked --target "$target" --target-dir "$target_dir")
-  (cd "$root/apps/oriel" && { [[ -d node_modules ]] || npm ci --prefer-offline; } && npm run build)
+  { [[ -d "$root/node_modules" ]] || (cd "$root" && npm ci --prefer-offline); } && (cd "$root/apps/oriel" && npm run build)
 fi
 ui="$root/apps/oriel/dist"
 [[ -f "$ui/launcher.html" ]] || { echo "missing $ui/launcher.html (npm run build in apps/oriel)" >&2; exit 1; }

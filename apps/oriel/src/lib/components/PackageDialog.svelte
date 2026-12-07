@@ -7,7 +7,7 @@
   import FileUp from "lucide-svelte/icons/file-up";
   import Info from "lucide-svelte/icons/info";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
-  import { Button, Dialog, Field, Select } from "../ui";
+  import { Button, Dialog, Field, Select } from "@vesper/ui";
   import { bytesText, classCounts, classCountsText, importedSummary, PACKAGE_ENDINGS, packageRuleText, previewGroups, previewSummary } from "../server/packages";
   import CollisionPanel from "./CollisionPanel.svelte";
   import { NEW_COLLECTION, packages as p } from "../state/packages.svelte";

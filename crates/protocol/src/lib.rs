@@ -74,6 +74,12 @@ pub mod sources;
 pub mod state;
 pub mod streaming;
 pub mod transept;
+pub mod transept_captions;
+pub mod transept_rundowns;
+pub mod transept_sound;
+pub mod transept_streams;
+pub mod transept_vertical;
+pub mod transept_video;
 pub mod translate;
 pub mod updates;
 
@@ -106,6 +112,12 @@ pub use sources::*;
 pub use state::*;
 pub use streaming::*;
 pub use transept::*;
+pub use transept_captions::*;
+pub use transept_rundowns::*;
+pub use transept_sound::*;
+pub use transept_streams::*;
+pub use transept_vertical::*;
+pub use transept_video::*;
 pub use translate::*;
 pub use updates::*;
 

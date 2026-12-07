@@ -9,7 +9,7 @@ import type { DisplayInfo, DisplayMode, MosaicFeed, MosaicPowerEvent, MosaicScre
 import { changes } from "./events";
 import { session } from "./session.svelte";
 import { sitePage } from "./site.svelte";
-import { errorText } from "./errors";
+import { errorText } from "@vesper/client";
 import { MosaicClient } from "../server/mosaic";
 import { SignageClient } from "../server/signage";
 import { setSignageSources, signageSourceNames } from "../pages/site/signage";

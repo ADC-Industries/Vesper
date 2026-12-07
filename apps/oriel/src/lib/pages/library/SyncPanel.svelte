@@ -7,7 +7,7 @@
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import ArrowLeftRight from "lucide-svelte/icons/arrow-left-right";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
-  import { Button, Select } from "../../ui";
+  import { Button, Select } from "@vesper/ui";
   import { codexes } from "../../state/codexes.svelte";
   import { syncLinks } from "../../state/syncLinks.svelte";
   import { conflictText, syncLine } from "../../server/syncLinks";

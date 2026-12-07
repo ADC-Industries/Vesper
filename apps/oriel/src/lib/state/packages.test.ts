@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DocumentVersions, PackagePreview } from "$protocol";
-import { ApiRequestError } from "../server/rest";
+import { ApiRequestError } from "@vesper/client";
 import { libraryPage } from "./library.svelte";
 import { packages, versionHistory } from "./packages.svelte";
 import { session } from "./session.svelte";

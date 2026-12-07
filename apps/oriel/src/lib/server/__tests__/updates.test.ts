@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RestClient } from "../rest";
+import { RestClient } from "@vesper/client";
 import { UpdatesClient, base64Text } from "../updates";
 
 afterEach(() => vi.unstubAllGlobals());

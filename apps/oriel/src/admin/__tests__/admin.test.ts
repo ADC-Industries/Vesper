@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LauncherProduct, ServerInfo, ServerMachineStatus, SiteSession, SiteStatus } from "$protocol";
 import { creds } from "../../lib/connection/creds";
-import type { KVStore } from "../../lib/connection/storage";
+import type { KVStore } from "@vesper/client";
 import { AdminState } from "../admin.svelte";
 import { NAV, pageFromPath, pathOf, startPage, visibleNav } from "../nav";
 

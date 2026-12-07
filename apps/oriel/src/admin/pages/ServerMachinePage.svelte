@@ -3,7 +3,7 @@
   // it (`GET /server-machine`): each product and service with its state and version, and
   // Restart / Update / Uninstall, then what can be installed (admins; each confirmed).
   // Uninstalling the Vesper server itself is only possible in a browser on that machine.
-  import { Button, StatusDot } from "../../lib/ui";
+  import { Button, StatusDot } from "@vesper/ui";
   import { healthLine, platformLabel, productName, stateLabel, stateTone, outcomeText } from "../../lib/pages/site/updates";
   import type { AdminState } from "../admin.svelte";
 

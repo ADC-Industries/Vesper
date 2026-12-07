@@ -74,7 +74,7 @@ Without a valid key, everything except `GET /api/v1/server`, `POST /api/v1/pair`
 | Route | Response |
 |---|---|
 | `GET /api/v1/server` | `ServerInfo`: `{id, name, version, protocolVersion, capabilities, auth, siteId?}` (`siteId`: the site this server runs, 16 hex digits; a client holding keys of several sites sends the one whose `site` it is) |
-| `POST /api/v1/pair` | `PairRequest {code?, clientName, browser?, launcher?, oriel?}` (`launcher`: a Vesper Launcher's machine ID, see [Updates](#updates)) → `PairResponse` (a named site API key, the PC's id and role; a Launcher's carries the PC's Oriel key too), or `202 PairPending` waiting for an admin's approval (a Launcher's carries `checkCode`: 6 random digits made for that request, which it shows while it waits and `GET /site/pairings` lists with the request as `checkCode`, so the person approving can compare) |
+| `POST /api/v1/pair` | `PairRequest {code?, clientName, browser?, launcher?, appKeys?}` (`launcher`: a Vesper Launcher's machine ID, see [Updates](#updates)) → `PairResponse` (a named site API key, the PC's id and role; a Launcher's carries the PC's Oriel key too), or `202 PairPending` waiting for an admin's approval (a Launcher's carries `checkCode`: 6 random digits made for that request, which it shows while it waits and `GET /site/pairings` lists with the request as `checkCode`, so the person approving can compare) |
 | `GET /api/v1/pair/{pairingId}` | a waiting pairing: `202 PairPending`, `200 PairResponse` (once), `403` refused, `404` ended |
 | `DELETE /api/v1/pair/{pairingId}` | the client takes a waiting pairing back: `204`; `404` unknown or answered |
 | `GET /api/v1/state` | `StateSnapshot`: `{revision, state}` |
@@ -173,6 +173,11 @@ Without a valid key, everything except `GET /api/v1/server`, `POST /api/v1/pair`
 | `translate` | offline machine translation of slides into a second language: the box's models and previews (`/api/v1/translate/…`, [Machine translation](#machine-translation)) |
 | `exports` | a presentation's slides as a PDF or pictures, a playlist's order of service as JSON or a PDF ([Exports and printouts](#exports-and-printouts)) |
 | `transept` | Vesper Transept's switcher engine in this server and its PTZ cameras (`/api/v1/transept/…`, [Transept](#transept)) |
+| `transeptVideo` | Transept's preview video socket, `GET /api/v1/transept/video` ([Transept](#transept-video)) |
+| `transeptStreams` | Transept's streams and recording (`/api/v1/transept/streams…`, `…/recording…`, [Transept](#transept-streams)) |
+| `transeptLibrary` | Transept's inputs, scenes made here, layers, global layers and titles (`/api/v1/transept/…`, [Transept](#transept-library)) |
+| `transeptRundowns` | Transept's rundowns: the service's items in order, the active rundown and stepping through it (`/api/v1/transept/rundowns…`, `/api/v1/transept/rundown…`, [Transept](#transept-rundowns)) |
+| `transeptCaptions` | Transept's captions: closed captions in the stream's and recordings' video, a band in the picture, from Vesper's live captions or typed (`/api/v1/transept/captions…`, [Transept](#transept-captions)) |
 | `ping` | the WebSocket heartbeat (`ping` / `pong` messages) |
 | `screenConfig` | screens and output bindings over REST ([Screen configuration](#screen-configuration)) |
 | `identifyScreens` | `identifyScreens` |
@@ -230,7 +235,7 @@ client                                                     server
   ◄── {"type":"result","id":1,"ok":true,"revision":8}       (to the sender)
 ```
 
-- **Events only.** `?stream=events` (a web admin panel, which has no show state): the server sends no `state` messages at all (not on connect, not before a `result`), and none of the operator's live meters (`audioLevels`, `timerTick`): `hello`, the events (`siteChanged`, `siteEvent`, `codexChanged`, `documentChanged`, notices, `presenceChanged`, `sourcesChanged`, `transeptChanged`) and the replies. Commands still work; their results carry the revision as usual.
+- **Events only.** `?stream=events` (a web admin panel, which has no show state): the server sends no `state` messages at all (not on connect, not before a `result`), and none of the operator's live meters (`audioLevels`, `timerTick`, `transeptSoundLevels`): `hello`, the events (`siteChanged`, `siteEvent`, `codexChanged`, `documentChanged`, notices, `presenceChanged`, `sourcesChanged`, `transeptChanged`) and the replies. Commands still work; their results carry the revision as usual.
 - **Version check.** Send `protocolVersion` in the URL, or as the first message: `{"type":"hello","protocolVersion":1,"clientName":"Booth"}`. If the major differs, the server sends `{"type":"error","error":{"code":"incompatibleProtocol",…}}` and closes the socket with close code **4001**.
 - **State.** The server sends the full `ShowState` on connect and again after every change, with a `revision` that only ever goes up. A slow client may skip revisions: only the newest state matters, and there are no diffs in v1. Screen frame counters and measured fps are refreshed with every state, and at least every 10 s while they change.
 - **Results.** Every command gets a `result` with the same `id`, even one the server cannot read: a command `type` it does not know (a newer client) is answered `notImplemented`, bad fields `badRequest`. Only a message that is not a command with an `id` gets an id-less `{"type":"error",…}`. A successful result carries the `revision` of the state that includes the command's effect. That state is always sent *before* the result, so when the client reads a result, its state is already current. A command that changes nothing (e.g. `next` at the very end) returns the current revision.
@@ -919,8 +924,8 @@ A site keeps **one row per PC** (`SitePc`) with the keys its apps hold, its **ro
 |---|---|---|
 | **Trusted local** | A request from the server machine: loopback, a local `Host`, not a web page from elsewhere (see [Authentication and pairing](#authentication-and-pairing)); off with `--no-trust-localhost` | Everything, always as `admin`. It may always finish the setup, reset the admin password and uninstall the server through its Launcher |
 | **Machine request** | The same request under `--no-trust-localhost` (`MachineRequest`) | Naming a site that was never named (as today), and the admin password reset (`PUT /site/admin-password` without `current`). Nothing else |
-| **Oriel key** | A named site key for `app:vesper`, scope `control`, **bound to a PC row** | Every route, with the PC's [effective role](#effective-role). At the site's server a key of the site for `app:vesper` that isn't bound to a PC row (a key from before PCs, or one made in IDN's own panel) answers `401`: that client pairs again. The site's other servers don't keep the PCs: there a key acts as `admin` (`open`), `operator` (`operatorPcs`) or a viewer (`users`), and site changes are made at the site's server |
-| **Launcher key** | A PC's machine key, `app:vesper-launcher`, bound to the PC's machine id | Only `GET /updates/packages` and the package files, `PUT /updates/launchers/{its machineId}`, `POST /updates/launchers/{its machineId}/join-code` and `POST /updates/launchers/{its machineId}/oriel-key`. It never acts on the site's routes |
+| **App key** (Oriel's, Transept's) | A named site key for `app:vesper`, scope `control`, **bound to a PC row**, one per app (`PcApp`: `oriel`, `transept`), named `<App> – <PC>` | Every route, with the PC's [effective role](#effective-role). At the site's server a key of the site for `app:vesper` that isn't bound to a PC row (a key from before PCs, or one made in IDN's own panel) answers `401`: that client pairs again. The site's other servers don't keep the PCs: there a key acts as `admin` (`open`), `operator` (`operatorPcs`) or a viewer (`users`), and site changes are made at the site's server |
+| **Launcher key** | A PC's machine key, `app:vesper-launcher`, bound to the PC's machine id | Only `GET /updates/packages` and the package files, `PUT /updates/launchers/{its machineId}`, `POST /updates/launchers/{its machineId}/join-code` and `POST /updates/launchers/{its machineId}/app-key/{app}`. It never acts on the site's routes |
 | **Unpaired** | No valid key | `GET /api/v1/server`, `POST /api/v1/pair`, `GET` and `DELETE /api/v1/pair/{pairingId}` |
 
 ### Effective role
@@ -947,12 +952,12 @@ All paths are under `/api/v1`. Errors are the usual `ErrorResponse`. Every chang
 
 | Route | Body → answer | Who | Errors |
 |---|---|---|---|
-| `POST /pair` | `PairRequest {code?, clientName, browser?, launcher?, oriel?}` → `200 PairResponse` (paired), `202 PairPending` (waits for an admin) | unpaired | `401` wrong or used code (at the site's server), `429` 5 tries a minute per address / 3 waiting per address / 64 waiting, `400` bad `launcher`, `409` a Launcher at a relay, `503` no site |
+| `POST /pair` | `PairRequest {code?, clientName, browser?, launcher?, appKeys?}` → `200 PairResponse` (paired), `202 PairPending` (waits for an admin) | unpaired | `401` wrong or used code (at the site's server), `429` 5 tries a minute per address / 3 waiting per address / 64 waiting, `400` bad `launcher`, `409` a Launcher at a relay, `503` no site |
 | `GET /pair/{pairingId}` | → `200 PairResponse`, `202 PairPending` | unpaired (the id is secret) | `403` denied (says why), `404` ended or fetched |
 | `DELETE /pair/{pairingId}` | → `204` | unpaired | `404` |
 
 - `code` is the rolling code or a minted one. The role that code gives becomes the PC's role (`PairResponse.role`).
-- `launcher: <machineId>`: a Vesper Launcher pairs its PC. The PC row's id is the machine id. Paired, the answer holds the **Launcher key** (`token`, `clientId`) and, unless `oriel: false` (a display box sends it), the PC's **Oriel key** (`PairResponse.oriel`). The Launcher keeps the Oriel key in its own state (`site.json`, readable by the Launcher's account only) and hands it over to Oriel on the PC once Oriel is installed. That hand-over is local to the PC (the Launcher's API). A machine id that already has a row pairs again: its keys from before are revoked, and its row keeps its id and takes the new name and the new code's (or approval's) role.
+- `launcher: <machineId>`: a Vesper Launcher pairs its PC. The PC row's id is the machine id. Paired, the answer holds the **Launcher key** (`token`, `clientId`) and, unless `appKeys: false` (a display box sends it), the PC's **app keys**, one per app (`PairResponse.appKeys: PairedAppKey[]`, `{app, key: {token, keyId}}`; today Oriel's and Transept's, each at the PC's role). The Launcher keeps them in its own state (`site.json`, readable by the Launcher's account only) and hands each over to its app on the PC once the app is installed (`GET /launcher/v1/app-key/{app}` → `AppKeyHandoff`). That hand-over is local to the PC (the Launcher's API). A Launcher that holds no key for an app yet (the app is newer than the PC's join) has one made when the app first asks. A machine id that already has a row pairs again: its keys from before are revoked, and its row keeps its id and takes the new name and the new code's (or approval's) role.
 - Without `launcher`: Oriel (or a browser) pairs by itself. The row gets a new id (`pc-` and 16 hex digits) with the Oriel key only. The key lives 10 years, or a year with `browser: true`.
 - At a relay (another server of the site) only the relay's own code is checked, by the site's Site Manager. A minted code is checked only at the site's server, so at a relay it counts as wrong: the pairing waits for an admin (`codeWrong`). The relay's code gives the rolling code's role. The PC row is made at the site's server when the relayed key is approved (`SitePc.via`: the relay's name).
 
@@ -971,7 +976,7 @@ The rolling code is readable remotely now. `siteChanged pairingCodes` is sent ea
 
 | Route | Body → answer | Who | Errors |
 |---|---|---|---|
-| `GET /site/pairings` | → `PairingRequest[]`, with `oriel` for a Launcher that asks for the PC's Oriel key too | paired | |
+| `GET /site/pairings` | → `PairingRequest[]`, with `appKeys` for a Launcher that asks for the PC's app keys too | paired | |
 | `POST /site/pairings/{id}/approve` | `ApprovePairing {role?}` (absent: `admin` while the site isn't set up, else `operator`) → `204` | `admin` | `404` no longer waiting, `400` bad role |
 | `POST /site/pairings/{id}/deny` | `DenyPairing {reason?}` → `204` | `admin` | `404` |
 
@@ -979,14 +984,14 @@ The rolling code is readable remotely now. `siteChanged pairingCodes` is sent ea
 
 | Route | Body → answer | Who | Errors |
 |---|---|---|---|
-| `GET /site/pcs` | → `SitePc[]`, by name | paired | |
+| `GET /site/pcs` | → `SitePc[]`, by name: each with its Launcher key and `apps: SitePcApp[]` (`{app, key, state: notInstalled \| inUse}`; empty for a display box) | paired | |
 | `PUT /site/pcs/{id}` | `PutPc {name?, role?}` → `SitePc` (1–40 characters; its keys keep the name they were made with: IDN can't rename a key) | `admin` | `400` name, `404` |
-| `DELETE /site/pcs/{id}` | → `204`: **Remove** revokes every key of the row (Launcher and Oriel), ends its sessions, and releases the setup if it held it (its Launcher's queued actions stay listed, but its key no longer fetches them) | `admin` | `404`; `503` when a key couldn't be revoked (the row is gone anyway) |
+| `DELETE /site/pcs/{id}` | → `204`: **Remove** revokes every key of the row (the Launcher's and every app's), ends its sessions, and releases the setup if it held it (its Launcher's queued actions stay listed, but its key no longer fetches them) | `admin` | `404`; `503` when a key couldn't be revoked (the row is gone anyway) |
 | `DELETE /site/pcs/me` | → `204`: the calling PC's own row goes (Oriel that received the PC's key from its Launcher drops the Oriel-only row it paired by itself before) | Oriel key of a row **without** a Launcher key | `409` the row has a Launcher key |
-| `POST /updates/launchers/{machineId}/oriel-key` | `{}` → `201 PairedKey`: the PC's Oriel key, made or **re-issued** (the one before is revoked). The PC's role stays | that machine's Launcher key only | `403` any other key, `503` the Site Manager isn't running |
+| `POST /updates/launchers/{machineId}/app-key/{app}` | `{}` → `201 PairedKey`: the PC's key for `app` (`oriel`, `transept`), made or **re-issued** (the one before is revoked; the other apps' keys stay). The PC's role stays | that machine's Launcher key only | `404` another app, `403` any other key, `503` the Site Manager isn't running |
 
 - `GET /site/api-keys` still lists every key of the site. `SiteApiKey.pc` names the row a key belongs to. Revoking a PC's key there takes it off its row, and a row left with no key goes.
-- The unused-key sweep (24 hours) is unchanged for keys handed to a client, with one exception: an Oriel key held by a Launcher (`orielState: notInstalled`) is never swept while its row's Launcher key lives.
+- The unused-key sweep (24 hours) is unchanged for keys handed to a client, with one exception: an app key held by a Launcher (`SitePcApp.state: notInstalled`) is never swept while its row's Launcher key lives.
 
 **Access, unlock and sign-in**
 
@@ -1073,14 +1078,14 @@ Wrong codes count against the rolling code only. A minted code isn't burnt by th
 **A PC row**
 
 ```text
-(none) ──paired with a code / approved──► row(role; Launcher key and Oriel key | Launcher key | Oriel key)
+(none) ──paired with a code / approved──► row(role; Launcher key and app keys | Launcher key | Oriel key)
 row ──PUT /site/pcs/{id}──► renamed / new role
-row ──…/oriel-key (Launcher key)──► Oriel key re-issued (the one before revoked)
+row ──…/app-key/{app} (Launcher key)──► that app's key made or re-issued (the one before revoked)
 row ──same machine id pairs again──► keys replaced, new role
 row ──DELETE /site/pcs/{id}, or its last key revoked or swept──► (none): every key revoked, unlock and sign-in ended, setup released
 ```
 
-**A key**: issued → in use (first use) → revoked (Remove, re-issue, the machine pairing again, Site ▸ API keys, the unused sweep). The Oriel key of a Launcher's row is `notInstalled` until Oriel first uses it.
+**A key**: issued → in use (first use) → revoked (Remove, re-issue, the machine pairing again, Site ▸ API keys, the unused sweep). An app key of a Launcher's row is `notInstalled` until its app first uses it.
 
 **An unlock** (`operatorPcs`, per PC): `locked` → `unlocked` (right password) → `locked` on `DELETE /site/unlock` or `/site/session`, 30 minutes without an admin action, a restart, a new admin password (other PCs), a change of the access setup, or the PC removed.
 
@@ -1112,6 +1117,25 @@ not set up, held      ──POST /site/setup (holder or trusted local)──► 
 | `SiteUnlock {pin}` | **Removed** (now `AdminUnlock {password}`) |
 | `PairingCode` | **Removed** (now `SitePairingCode`) |
 | `UpgradeCredential`, `ClientInfo` | **Removed** |
+
+### App keys per app (0.5.6)
+
+The PC's Oriel key became one key per app (`PcApp`: `oriel`, `transept`; another app is added to the enum). No compatibility with the names before:
+
+| Before | Now |
+|---|---|
+| `PairRequest.oriel?` | `appKeys?` |
+| `PairResponse.oriel?: PairedKey` | `appKeys?: PairedAppKey[]` (`{app, key}`) |
+| `PairingRequest.oriel` | `appKeys` |
+| `SitePc.oriel?`, `orielState: none \| notInstalled \| inUse` (`OrielKeyState`) | `apps: SitePcApp[]` (`{app, key: PcKey, state: AppKeyState}`; `notInstalled \| inUse`) |
+| `OrielKeyHandoff` | `AppKeyHandoff` (`+ app`) |
+| `LauncherSiteInfo.orielKey?` | `appKeys: LauncherAppKey[]` (`{app, keyId}`) |
+| `POST /api/v1/updates/launchers/{machineId}/oriel-key` | `POST …/app-key/{app}` |
+| Launcher: `GET /launcher/v1/oriel-key`, `POST …/oriel-key/reissue` | `GET /launcher/v1/app-key/{app}`, `POST …/app-key/{app}/reissue` |
+| `site.json` (server) PC row `orielKey` | `appKeys: {app: keyId}` |
+| `site.json` (Launcher) `oriel` | `appKeys: {app: {token, keyId}}` |
+
+Upgrading: the server forgets the PC rows' Oriel keys (they no longer count at the site's server). A PC with a Launcher gets new keys by itself: Oriel's refused key makes it ask its Launcher again, which holds none now and has one made with its Launcher key. A PC paired by Oriel alone (no Launcher) loses its row and pairs again once.
 
 ### Removed
 
@@ -1173,8 +1197,8 @@ Every server with this module announces the capability `codex` in `GET /api/v1/s
 <a id="settings-backups"></a>
 ### Settings backups and restore
 
-- **Settings backups** (kept on the box that holds the Codex; on a show box the backup routes answer `409 codexElsewhere` naming the Codex box, but `POST …/backups/snapshots`, which offers the show box's own settings, see [Show boxes](#show-boxes)). The Codex keeps **backup sets**, one per product and machine: Vesper's per box (`product: "vesper"`, `machine`: its server ID), Oriel's per paired client (`"oriel"`, its key's id; `local` for the server machine's own clients). A set (`BackupSet {id, product, machine, name, fingerprint?, createdAt}`) holds **snapshots** (`SnapshotSummary {id, set, seq, takenAt, reason, by, digest, items, bytes}`; `reason`: `scheduled`, `change`, `manual`, `beforeRestore`, `upload`), each a list of items (`SnapshotItem {key, kind, id?, name?, schemaVersion, sha256, size}`) whose bytes are kept once by their SHA-256; every item carries its own `schemaVersion`. A snapshot holding the same items as the set's newest isn't made again: that one is answered (`SnapshotTaken {snapshot, created: false}`). A Vesper box's snapshot holds its own settings: screens, looks, show settings, masks, video and audio inputs (`portable/<kind>/<id>.json`), its output, input and media root bindings, audio device and font substitutions (`machine/<kind>/<id>.json`) and its name and server ID (`machine/server.json`); **never** device identities (`machine/site-member/`, `machine/codex-member/`, the Site Manager's folder), `machine/site.json` (the PIN hash), `clients.json`, tokens, keys, `cache/`, `machine/codex.json` (the box's Codex role and assignment), fonts, media or collection content. This box's settings are snapshotted daily, about 10 minutes after they last changed (looked at every minute), and on demand (`POST /api/v1/codex/backups/snapshots`, admins, audited as `codex.backupNow` → `201 SnapshotTaken`, `200` when nothing changed). Kept per set: the newest 10, plus the newest of each of the 14 most recent days that have snapshots and of each of the 8 most recent weeks; blobs no snapshot names go. A show box offers its own settings to the site's Codex over the box-to-Codex link on the same schedule (and on demand: `POST …/backups/snapshots` on the show box is sent there); the Codex takes an offer only for the device it came from (never the Codex box's server ID, nor a server ID whose set another device of the site offered, unless the site lists that device as removed). `GET /api/v1/codex/backups` (`BackupSetSummary[] {set, snapshots, latest?, thisBox, yours}`) and `GET …/backups/{set}/snapshots` (newest first) are for every paired client; a snapshot's contents (`GET …/snapshots/{snapshot}` → `SnapshotContents {snapshot, items: [{item, content}]}`) are the site's admin actions, as are the preview and restore.
-- **Restore** (admins). `GET …/backups/{set}/snapshots/{snapshot}/preview` → `RestorePreview {snapshot, currentAsOf?, changes, unchanged, summary, restart}`: per item what restoring would do to the box (`RestoreChange {key, kind, id?, name?, change: added|changed|removed, restart?}`; `removed`: the box has it, the snapshot doesn't), compared with the box it would be restored onto: `?target=<server ID>` as in `RestoreRequest.target` (absent: the set's own box). Onto this box: its settings now; onto a show box: that box's newest snapshot here (`currentAsOf`; `409` for a box that never offered its settings). And in words (`"3 screens, 2 looks changed; 1 output binding added"`). `POST …/snapshots/{snapshot}/restore` (`RestoreRequest {items?, adoptServerId?}`, audited as `codex.restore`) restores every item (what the snapshot doesn't hold is removed) or the chosen ones by `key` (`400` with `field: items` for a key neither side has). All of it or nothing: should a file fail to be written, those written before are put back (`409`). First a `beforeRestore` snapshot of the box's settings is taken (or the newest is answered when it is the same): restoring it is the undo. The files are written (never over a document from a newer schema) and the data reloaded as `reloadData` does: screens, looks, outputs, show settings and the audio device apply at once, without a restart; the server's name and font substitutions only after a restart (`RestoreResult {beforeRestore, applied, summary, restart, serverIdAdopted?}`, `restart` names them). The server ID stays; a restore never touches device identities. `RestoreRequest.target` names the box to restore onto by its server ID (absent: the set's own box). Onto the Codex box itself the restore runs at once (`200 RestoreResult`). Onto a **show box** it is **queued**: `202 QueuedRestore {id, set, snapshot, target, targetName, items?, adoptServerId?, state, queuedAt, updatedAt, expiresAt, by, error?, result?}`; the Codex tells the box at once and the box takes it (it also asks at each poll, every 30 s), offers its `beforeRestore` snapshot (the undo), writes the files and reloads, and reports back. `state`: `queued`, `applying`, `applied` (`result` is the `RestoreResult`, `serverIdAdopted` for a replacement box), `failed` (`error` says why), `expired` (the box didn't ask within 24 hours), `cancelled`. `GET /api/v1/codex/backups/restores` lists them (newest first), `GET …/restores/{id}` reads one (both: any paired client, not audited), `DELETE …/restores/{id}` cancels one still `queued` (admins; audited as `codex.cancelRestore`); `codexChanged {restores}` when one moves on. One restore per box waits at a time (`409` for a second); the snapshot a queued restore waits to restore is never pruned meanwhile; a box that never offered its settings (no set with its site fingerprint) can't be a target (`409`). A **replacement box** restoring an old box's set may take over the old box's server ID (`adoptServerId: true`), only once the site lists the old box as removed (`409` otherwise, also for a box that wasn't a machine of the site); the IDN device identity is always the new box's own. Oriel's sets are restored by Oriel (`409`).
+- **Settings backups** (kept on the box that holds the Codex; on a show box the backup routes answer `409 codexElsewhere` naming the Codex box, but `POST …/backups/snapshots`, which offers the show box's own settings, see [Show boxes](#show-boxes)). The Codex keeps **backup sets**, one per product and machine: Vesper's per box (`product: "vesper"`, `machine`: its server ID), Oriel's per paired client (`"oriel"`, its key's id; `local` for the server machine's own clients). A set (`BackupSet {id, product, machine, name, fingerprint?, createdAt}`) holds **snapshots** (`SnapshotSummary {id, set, seq, takenAt, reason, by, digest, items, bytes}`; `reason`: `scheduled`, `change`, `manual`, `beforeRestore`, `upload`), each a list of items (`SnapshotItem {key, kind, id?, name?, schemaVersion, sha256, size}`) whose bytes are kept once by their SHA-256; every item carries its own `schemaVersion`. A snapshot holding the same items as the set's newest isn't made again: that one is answered (`SnapshotTaken {snapshot, created: false}`). A Vesper box's snapshot holds its own settings: screens, looks, show settings, masks, video and audio inputs (`portable/<kind>/<id>.json`), its output, input and media root bindings, audio device and font substitutions (`machine/<kind>/<id>.json`), its name and server ID (`machine/server.json`) and Vesper Transept's settings (`machine/transept.json`, kind `transept`: the setting, program format, cameras and their presets, scenes, the buses and the transition; its secrets never, such as the streaming destinations' keys when they come: a restore keeps the box's own); **never** device identities (`machine/site-member/`, `machine/codex-member/`, the Site Manager's folder), `machine/site.json` (the PIN hash), `clients.json`, tokens, keys, `cache/`, `machine/codex.json` (the box's Codex role and assignment), fonts, media or collection content. This box's settings are snapshotted daily, about 10 minutes after they last changed (looked at every minute), and on demand (`POST /api/v1/codex/backups/snapshots`, admins, audited as `codex.backupNow` → `201 SnapshotTaken`, `200` when nothing changed). Kept per set: the newest 10, plus the newest of each of the 14 most recent days that have snapshots and of each of the 8 most recent weeks; blobs no snapshot names go. A show box offers its own settings to the site's Codex over the box-to-Codex link on the same schedule (and on demand: `POST …/backups/snapshots` on the show box is sent there); the Codex takes an offer only for the device it came from (never the Codex box's server ID, nor a server ID whose set another device of the site offered, unless the site lists that device as removed). `GET /api/v1/codex/backups` (`BackupSetSummary[] {set, snapshots, latest?, thisBox, yours}`) and `GET …/backups/{set}/snapshots` (newest first) are for every paired client; a snapshot's contents (`GET …/snapshots/{snapshot}` → `SnapshotContents {snapshot, items: [{item, content}]}`) are the site's admin actions, as are the preview and restore.
+- **Restore** (admins). `GET …/backups/{set}/snapshots/{snapshot}/preview` → `RestorePreview {snapshot, currentAsOf?, changes, unchanged, summary, restart}`: per item what restoring would do to the box (`RestoreChange {key, kind, id?, name?, change: added|changed|removed, restart?}`; `removed`: the box has it, the snapshot doesn't), compared with the box it would be restored onto: `?target=<server ID>` as in `RestoreRequest.target` (absent: the set's own box). Onto this box: its settings now; onto a show box: that box's newest snapshot here (`currentAsOf`; `409` for a box that never offered its settings). And in words (`"3 screens, 2 looks changed; 1 output binding added"`). `POST …/snapshots/{snapshot}/restore` (`RestoreRequest {items?, adoptServerId?}`, audited as `codex.restore`) restores every item (what the snapshot doesn't hold is removed) or the chosen ones by `key` (`400` with `field: items` for a key neither side has). All of it or nothing: should a file fail to be written, those written before are put back (`409`). First a `beforeRestore` snapshot of the box's settings is taken (or the newest is answered when it is the same): restoring it is the undo. The files are written (never over a document from a newer schema) and the data reloaded as `reloadData` does: screens, looks, outputs, show settings and the audio device apply at once, without a restart, and so do Transept's settings (its engine restarted with them, or stopped when they are off: video clients are told why, see [the video socket](#transept-video)); the server's name and font substitutions only after a restart (`RestoreResult {beforeRestore, applied, summary, restart, serverIdAdopted?}`, `restart` names them). The server ID stays; a restore never touches device identities. `RestoreRequest.target` names the box to restore onto by its server ID (absent: the set's own box). Onto the Codex box itself the restore runs at once (`200 RestoreResult`). Onto a **show box** it is **queued**: `202 QueuedRestore {id, set, snapshot, target, targetName, items?, adoptServerId?, state, queuedAt, updatedAt, expiresAt, by, error?, result?}`; the Codex tells the box at once and the box takes it (it also asks at each poll, every 30 s), offers its `beforeRestore` snapshot (the undo), writes the files and reloads, and reports back. `state`: `queued`, `applying`, `applied` (`result` is the `RestoreResult`, `serverIdAdopted` for a replacement box), `failed` (`error` says why), `expired` (the box didn't ask within 24 hours), `cancelled`. `GET /api/v1/codex/backups/restores` lists them (newest first), `GET …/restores/{id}` reads one (both: any paired client, not audited), `DELETE …/restores/{id}` cancels one still `queued` (admins; audited as `codex.cancelRestore`); `codexChanged {restores}` when one moves on. One restore per box waits at a time (`409` for a second); the snapshot a queued restore waits to restore is never pruned meanwhile; a box that never offered its settings (no set with its site fingerprint) can't be a target (`409`). A **replacement box** restoring an old box's set may take over the old box's server ID (`adoptServerId: true`), only once the site lists the old box as removed (`409` otherwise, also for a box that wasn't a machine of the site); the IDN device identity is always the new box's own. Oriel's sets are restored by Oriel (`409`).
 - **Oriel's preferences** (each client its own, any paired client): `PUT /api/v1/codex/backups/oriel` with `OrielPreferences {schemaVersion, preferences}` (a JSON object, at most 1 MiB; `400` with `field: preferences` otherwise) → `201 SnapshotTaken` (`200` when unchanged); `GET /api/v1/codex/backups/oriel[?snapshot=]` → `OrielPreferencesBackup {schemaVersion, preferences, snapshot}`, the newest or the given snapshot's (`404` none). **Taking over another computer's preferences:** `GET /api/v1/codex/backups/oriel?set=<set>[&snapshot=]` answers another Oriel set's (any paired client, no admin needed; `404` for a set that isn't Oriel's: a box's settings stay the admins').
 
 <a id="codex-export"></a>
@@ -1438,7 +1462,7 @@ of `A-Z a-z 0-9 - _ .` is `400`). What it gets is its machine's **Launcher key**
 key for the audience `app:vesper-launcher` (not `app:vesper`), scope `control`, bound at the site's
 server to that machine ID (`site.json`). With it a Launcher reaches only `GET
 /api/v1/updates/packages`, the package files and signatures, `PUT
-/api/v1/updates/launchers/{its own machineId}` its `POST …/join-code` and `POST …/oriel-key` (the PC's Oriel key, made or re-issued: `201 PairedKey`, the one before revoked); every other route answers `401`, and a report as
+/api/v1/updates/launchers/{its own machineId}` its `POST …/join-code` and `POST …/app-key/{app}` (the PC's key for an app, made or re-issued: `201 PairedKey`, the one before revoked); every other route answers `401`, and a report as
 another machine `403`. A machine joining again gets a new key and its key from before is revoked.
 Revoke one in Site ▸ API keys like any key; one still unused a day after it was made is revoked
 as an Oriel pairing's is.
@@ -1794,24 +1818,29 @@ JSON) or the slides' thumbnails for paper and opens the system's print dialog.
 
 <a id="transept"></a>**Vesper Transept**, the livestream switcher (capability `transept`;
 `docs/TRANSEPT-PLAN.md`). Its engine, IDN's `idn-switcher`, runs inside the Vesper server while
-the box's Transept setting is on. This first part covers **PTZ cameras** only; program and
-preview, scenes, transitions, streams and recording come later. The setting and the cameras are
-machine-local, kept in `<data>/machine/transept.json` and kept across restarts.
+the box's Transept setting is on. It covers **PTZ cameras** and the **switcher core**: scenes,
+program and preview, cut, take, the T-bar, transitions, fade to black and the program format,
+and the **library** ([Inputs, scenes and layers](#transept-library)). Streams and recording are
+[below](#transept-streams). The setting, the cameras, the inputs, the scenes, the global layers, the
+transition, the format and the scenes last on program and preview are machine-local, kept in
+`<data>/machine/transept.json` and kept across restarts.
 
-While the engine runs, its program output (`Transept`) is not announced on the network
-(`programPublished: false`): nothing is put on program yet. It will be offered as
-`HOST (Transept)` once program and preview come.
+While the engine runs and has a scene, its program output is announced on the network as
+`HOST (Transept)` (`programPublished: true`); with no scene (no camera) it isn't. The preview and
+the multiview aren't sent on the network.
 
-Reads need any paired client; moving cameras, recalling, storing and naming presets need an
-**operator**; the setting, a restart and adding, changing or removing cameras need an **admin**
-(as in [Site access](#site-access-and-pairing): with access `open` every paired PC is the site's
-admin). Refusals (`403`) and changes are audited as `transept.settings`, `transept.restart`,
-`transept.camera.add|update|remove`, `transept.preset.store|rename`; moves and recalls aren't (a
-pan pad sends many a second).
+Reads need any paired client; moving cameras, recalling, storing and naming presets, switching
+(preview, program, cut, take, the T-bar, fade to black) and the transition need an
+**operator**; the setting, a restart, the program format and adding, changing or removing
+cameras need an **admin** (as in [Site access](#site-access-and-pairing): with access `open`
+every paired PC is the site's admin). Refusals (`403`) and changes are audited as
+`transept.settings`, `transept.restart`, `transept.format`, `transept.transition`,
+`transept.camera.add|update|remove`, `transept.preset.store|rename`; moves, recalls and
+switching aren't (a pan pad sends many a second, and a show many cuts).
 
 | Route | |
 |---|---|
-| `GET /api/v1/transept` | `TranseptStatus {enabled, running, problem?, programName?, programPublished, cameras: TranseptCameraEntry[]}` (`problem`: why the engine doesn't run while enabled; `programName`: `Transept` while it runs; `programPublished`: the program announced on the network, `false` for now) |
+| `GET /api/v1/transept` | `TranseptStatus {enabled, running, problem?, programName?, programPublished, cameras: TranseptCameraEntry[], scenes: TranseptScene[], rundowns: TranseptRundown[], rundown: RundownState, switcher?: SwitcherStatus, format, runningFormat?, compositor?}` (`problem`: why the engine doesn't run while enabled; `programName`: `Transept` while it runs; `programPublished`: the program announced on the network; `switcher`, `runningFormat`, `compositor`: while the engine runs, see [Switching](#transept-switching)) |
 | `PUT /api/v1/transept` | `PutTransept {enabled}` (admins): saved; the engine starts or stops → `TranseptStatus` (a failed start is `problem`, `running: false`) |
 | `POST /api/v1/transept/restart` | (admins) the engine stopped and started again with the kept cameras → `TranseptStatus`; `409` while the setting is off |
 | `GET /api/v1/transept/cameras` | `TranseptCameraEntry[]`, in the order they were added |
@@ -1823,6 +1852,15 @@ pan pad sends many a second).
 | `POST /api/v1/transept/cameras/{id}/presets/{n}/recall` | optional `RecallPreset {speed? (0–1, 1)}` (operators): moves to preset `n` (1–16) → `TranseptCameraEntry` with `status.movingTo: n` |
 | `POST /api/v1/transept/cameras/{id}/presets/{n}/store` | (operators): where the camera is now becomes preset `n` → `TranseptCameraEntry` |
 | `PUT /api/v1/transept/cameras/{id}/presets/{n}` | `RenamePreset {name}` (operators; 0–32 characters, `""` clears it) → `TranseptCameraEntry` |
+| `GET /api/v1/transept/scenes` | `TranseptScene[]`, in order |
+| `POST /api/v1/transept/preview` | `PutBus {scene}` (operators): the scene on preview → `SwitcherStatus` |
+| `POST /api/v1/transept/program` | `PutBus {scene}` (operators): the scene straight on program, a cut (preview stays, unless it was that scene: then the old program goes to preview) → `SwitcherStatus` |
+| `POST /api/v1/transept/cut` | (operators) program and preview swapped at once → `SwitcherStatus` |
+| `POST /api/v1/transept/take` | (operators) the transition run from where it is to its end → `SwitcherStatus` |
+| `POST /api/v1/transept/tbar` | `TbarMove {position (0–1), release?}` (operators): the T-bar; 1 completes the transition. `release: true` (the operator let go): from 0.5 on the transition runs to its end, short of it the T-bar goes back to 0 (program unchanged) → `SwitcherStatus` |
+| `POST /api/v1/transept/ftb` | optional `FadeToBlack {on?}` (operators): fade to black on or off; absent, the other way from now (the UI's hold before it is the UI's) → `SwitcherStatus` |
+| `PUT /api/v1/transept/transition` | `TranseptTransition {kind, durationMs, soft?, pattern?, invert?}` (operators): the next transition, saved → `TranseptTransition`; `400` with `field` (`durationMs` outside 100–10000, `soft` outside 0–0.2, or 0–1 for `luma`; `pattern` missing or not an input for `luma`) |
+| `PUT /api/v1/transept/format` | `PutTranseptFormat {format?: TranseptFormat}` (admins): the program format, saved; a running engine at another format is restarted in it → `TranseptStatus`; `{}`: the default |
 
 A camera (`TranseptCamera`) is `{id, name (1–64 characters), model, source?, control, presets}`:
 
@@ -1872,10 +1910,480 @@ preset being recalled: it clears when a VISCA camera's reply says `done`, at the
 after 5 seconds (a backstop, and the only end for a camera moved over its network connection);
 `lastPreset` is the preset last recalled or stored (a drive, zoom or home clears it).
 
+<a id="transept-switching"></a>**Switching.** Only scenes go on program and preview. Every
+camera has a scene of its own (`TranseptScene {id, name, camera?, layers}`), made when the
+camera is added, named as the camera (renamed with it, keeping its ID) and removed with it; it
+shows the camera's picture full frame (one layer, `{id: 1, source: {kind: "camera", camera},
+…}`; black while the camera has no `source`). Scenes made here are in
+[Inputs, scenes and layers](#transept-library). A camera changed stays on program through its scene. The
+engine fills program and preview with the first scenes; the scenes last on program and preview
+are put back when the engine starts again (a restart, a format change, a server restart).
+
+`SwitcherStatus {program?, preview?, transition, inTransition, position, ftb, ftbLevel}`:
+`program` and `preview` are scene IDs; `transition` the next one; `inTransition` a take running
+or the T-bar off its ends, `position` where the transition is (0–1); `ftb` fade to black on,
+`ftbLevel` how far (0–1). Errors of switching: `404` no such scene, `400` a bad body, `409`
+Transept off or the engine refused (its reason in `message`).
+
+`TranseptTransition {kind, durationMs, soft?, pattern?, invert?}`: `kind` is `cut`, `mix` (the
+default, 1000 ms), `fade` (through black), `wipeLeft`, `wipeRight`, `wipeUp`, `wipeDown`,
+`wipeCircle` or `luma`; `soft` a wipe's soft edge (0–0.2 of the frame, absent: hard), a luma
+wipe's 0–1. A **luma wipe** shows the new scene where its `pattern` input's picture (an input's
+ID, usually a greyscale still) is darker than the transition's position, lighter first with
+`invert: true`; `pattern` and `invert` are dropped for the other kinds. Stingers come later
+(the engine takes a stinger's clip as a file input, which Vesper doesn't add yet).
+
+`TranseptFormat {resolution, fps}`: `resolution` `"1280x720"`, `"1920x1080"`, `"2560x1440"`,
+`"3840x2160"`, `"1080x1920"` (a vertical program) or `"1080x1080"` (square; neither has a
+vertical version); `fps` `"25"`, `"29.97"`, `"30"`, `"50"`, `"59.94"` or `"60"`. `format` is the one
+set (absent from the file: the default, 1920 × 1080 at 30 where the engine composites on the
+GPU, 1280 × 720 at 30 on the CPU); `runningFormat` the one the engine runs at. `compositor` is
+the engine's `gpu` or `cpu` (with its reason when it fell back to the CPU): the engine composites
+on the server renderer's GPU device when that is a hardware GPU.
+
 **Event.** `transeptChanged {transept: TranseptStatus}` on the WebSocket (also with
 `?stream=events`) whenever the status differs from the last one sent: the setting, the engine, a
 camera added, changed or removed, a camera's state, `lastError`, `reply`, `movingTo` or
-`lastPreset`.
+`lastPreset`, the scenes, the inputs (and their problems), the global layers, the multiview's
+layout, the switcher (buses, transition, the T-bar's position while a transition runs, at most
+about 25 a second, fade to black), the format and the compositor.
+
+### Inputs, scenes and layers
+
+<a id="transept-library"></a>Capability `transeptLibrary`. Besides the cameras, Transept keeps
+**inputs**, **scenes made here** and **global layers**; `TranseptStatus` carries them as
+`inputs: TranseptInputEntry[]`, `scenes` (the cameras' and these, in order) and
+`globalLayers: SceneLayer[]`, plus `multiview: MultiviewTile[]`. Reads need any paired client;
+setting them up needs an **admin**; showing and hiding layers and changing a title's text need
+an **operator**. Changes and refusals are audited as `transept.input.add|update|remove`,
+`transept.scene.add|update|remove|order`, `transept.global.add|update|remove` and
+`transept.title.text`; showing and hiding layers isn't (a refusal is).
+
+| Route | |
+|---|---|
+| `GET /api/v1/transept/inputs` | `TranseptInputEntry[]`, in the order they were added |
+| `POST /api/v1/transept/inputs` | `PutTranseptInput {name, source}` (admins) → `201 TranseptInputEntry`; `400` with `field`, `409` a name taken (ignoring case) or 64 inputs already |
+| `GET /api/v1/transept/inputs/{id}` | one `TranseptInputEntry`; `404` |
+| `PUT /api/v1/transept/inputs/{id}` | `PutTranseptInput`, whole (admins) → `TranseptInputEntry`; a new name or a title's text is changed in place, anything else sets the input up again (every scene showing it follows) |
+| `DELETE /api/v1/transept/inputs/{id}` | (admins) → `204`; `409` while a layer, a global layer or the luma wipe uses it (`message` names them) |
+| `PUT /api/v1/transept/inputs/{id}/text` | `PutTitleText {text, subtext?}` (operators): a title's lines, live (`subtext` absent: kept) → `TranseptInputEntry`; `409` not a title |
+| `GET /api/v1/transept/fonts` | the font families titles can use (`409` Transept off) |
+| `POST /api/v1/transept/scenes` | `PutTranseptScene {name, layers}` (admins) → `201 TranseptScene`; `400` with `field` (`name`, `layers`, `layers[n].source`, `…rect`, `…crop`, `…opacity`, `…fade`, `…name`), `409` a name taken or 64 scenes already |
+| `GET /api/v1/transept/scenes/{id}` | one `TranseptScene`; `404` |
+| `PUT /api/v1/transept/scenes/{id}` | `PutTranseptScene`, whole (admins) → `TranseptScene`; `409` a camera's own scene |
+| `DELETE /api/v1/transept/scenes/{id}` | (admins) → `204` (off the buses with it); `409` a camera's own scene, or one another scene shows |
+| `POST /api/v1/transept/scenes/{id}/duplicate` | (admins) a copy made here, named `<name> copy` (a camera's scene too: that is how it becomes editable) → `201 TranseptScene` |
+| `PUT /api/v1/transept/scene-order` | `SceneOrder {scenes}` (admins): every scene's ID once, in the new order → `TranseptScene[]`; `400` otherwise |
+| `POST /api/v1/transept/scenes/{id}/layers/{layer}/visible` | `LayerVisible {on}` (operators): the layer shown or hidden, fading over its `fade`; kept → `TranseptScene`; `404` no such layer |
+| `GET /api/v1/transept/global-layers` | `SceneLayer[]`, bottom to top |
+| `POST /api/v1/transept/global-layers` | `SceneLayer` (admins; `id` ignored) → `201 SceneLayer` (numbered from 1); `409` 8 already, or a scene with no room left |
+| `PUT /api/v1/transept/global-layers/{id}` | `SceneLayer`, whole (admins) → `SceneLayer` |
+| `DELETE /api/v1/transept/global-layers/{id}` | (admins) → `204`: out of every scene |
+| `POST /api/v1/transept/global-layers/{id}/visible` | `LayerVisible {on}` (operators): shown or hidden in every scene, each fading over the layer's `fade`; kept → `SceneLayer` |
+
+**Inputs.** `TranseptInput {id, name, source: TranseptInputSource}`; `TranseptInputEntry` adds
+`problem?`, why it shows nothing while the engine runs (a still that can't be read, the engine's
+refusal). `TranseptInputSource` by `kind`:
+
+- `network {source}`: an IDN or NDI®-compatible source, `HOST (name)` or `host:port`, received
+  only while it is in use;
+- `still {media}`: an image from Vesper's media library (a media asset's ID; `400` on
+  `source.media` when there is no such image), read once when the engine starts or the input is
+  set, fitted within the program, its transparency keyed;
+- `colour {colour}`: `#rrggbb`;
+- `screen {screen}`: one of this server's **Vesper screens** (a screen's ID; `400` on
+  `source.screen` otherwise), rendered here and handed to the switcher with no network hop at
+  up to the program's rate whenever its picture changes, its transparency keyed (a lower-third
+  screen with alpha keys over a camera). A screen that is off shows nothing;
+- `title {title: TranseptTitle}`: text drawn by the switcher. `TranseptTitle {style, text,
+  subtext, font, colour?, background?}`: `style` `lowerThird` (a band lower left; the default),
+  `centre` or `top` (a band across the top); `text` and `subtext` at most 200 characters each
+  (`subtext` `""`: one line); `font` an installed family (`GET …/fonts`; `""` the default sans
+  serif); `colour` the text's `#rrggbb` (white), `background` the band's `#rrggbb[aa]` (a
+  translucent dark band; `#00000000` none);
+- `preset {camera, preset}`: a camera's preset 1–16: shows the camera, and the engine moves it to
+  the preset when a scene showing this input goes to preview (not while the camera is on air
+  through another input) or straight to program. Its camera isn't removed while it exists.
+
+**Scenes and layers.** A camera's own scene (`camera` set) follows its camera and isn't edited;
+duplicate it to make an editable one. A scene made here holds up to 16 layers, the global layers
+counted (`layers.length + globalLayers.length ≤ 16`). `SceneLayer {id, name, source, rect, crop,
+opacity, visible, fade}`: `id` the layer's number in its scene, kept while it stays (`0` or
+absent in a request: a new layer, numbered by the server; the numbers of a scene sent back are
+kept); `source` a `LayerSource` (`camera {camera}`, `input {input}`, `scene {scene}` — another
+scene, nested at most 4 deep and never itself — or `colour {colour}`); `rect` `[x, y, w, h]` as
+fractions of the frame (absent: `[0, 0, 1, 1]`; may reach past the frame); `crop` `[x0, y0, x1,
+y1]` of the source (absent: all of it); `opacity` 0–1 (1); `visible` (true); `fade` seconds it
+fades in or out over when shown or hidden, 0–10 (0.5). Layers are drawn bottom to top, then the
+global layers on top. A global layer is a `SceneLayer` too (its `id` its number among the global
+layers), drawn over every scene; it shows a camera, an input or a colour, not a scene.
+
+**Multiview.** `multiview: MultiviewTile[]` is the engine's multiview as laid out now (the
+`inputs` stream of the [preview video](#transept-video) is its picture): each tile's `kind`
+(`program`, `preview`, `camera`, `input`, `scene` or `other`), `id` (the camera's, input's or
+scene's), `rect` `[x, y, w, h]` as fractions of the picture and `label` (its label strip, along
+its bottom). A client crops the stream's picture by these to show a live thumbnail per scene or
+input. Empty while the engine isn't running; it changes as inputs and scenes come and go.
+
+### Rundowns
+
+<a id="transept-rundowns"></a>Capability `transeptRundowns`. Transept keeps its own **rundowns**
+(not Oriel's playlists): a service's items in order, each with the scene it uses. They are kept
+in `machine/transept.json` with the rest of Transept's settings (so the settings backups carry
+them). Admins write them (audited as `transept.rundown.add`, `.update`, `.remove`, `.order`);
+operators pick the active rundown and step through it (not audited). The status carries them:
+`TranseptStatus.rundowns: TranseptRundown[]` (in the order they were made) and
+`TranseptStatus.rundown: RundownState` (where the show is), in `transeptChanged` too.
+
+| Route | |
+|---|---|
+| `GET /api/v1/transept/rundowns` | `TranseptRundown[]` |
+| `POST /api/v1/transept/rundowns` | `PutTranseptRundown {name, date?, items}` (admins) → `201 TranseptRundown`; `400` with `field` (`name`, `date`, `items`, `items[n].title`, `items[n].scene`, `items[n].notes`, `items[n].length`, `items[n].transition.<field>`), `409` 64 rundowns already |
+| `GET /api/v1/transept/rundowns/{id}` | one `TranseptRundown`; `404` |
+| `PUT /api/v1/transept/rundowns/{id}` | `PutTranseptRundown`, whole (admins) → `TranseptRundown`; an item's `id` is kept when it is one of the rundown's (any other, absent or given twice: a new item) |
+| `DELETE /api/v1/transept/rundowns/{id}` | (admins) → `204`; the active rundown is no longer active |
+| `POST /api/v1/transept/rundowns/{id}/duplicate` | (admins) a copy named "<name> copy", its items with new IDs → `201 TranseptRundown` |
+| `PUT /api/v1/transept/rundowns/{id}/item-order` | `RundownItemOrder {items}` (admins): every item's ID once, in the new order → `TranseptRundown`; `400` otherwise |
+| `GET /api/v1/transept/rundown` | `RundownState` |
+| `PUT /api/v1/transept/rundown` | `PutActiveRundown {rundown?}` (operators): the active rundown (absent: none) → `RundownState`; the same one again keeps where the show is, another starts at its top with nothing cued; `404` no such rundown |
+| `POST /api/v1/transept/rundown/go` | `GoToItem {item}` (operators): the item's scene on preview → `RundownState`; `404` not an item of the active rundown, `409` no rundown active or Transept off |
+| `POST /api/v1/transept/rundown/next`, `…/previous` | (operators) goes to the item after (before) the one gone to last, else the one on air; with neither, `next` goes to the first → `RundownState`; `409` past the end (the start), no rundown active or Transept off |
+
+`TranseptRundown {id, name (1–64 characters), date? (YYYY-MM-DD), items: RundownItem[]}` (at most
+64 rundowns, 200 items each). `RundownItem {id, title (1–100 characters), scene (a scene's ID),
+notes (at most 2000 characters, `""`), length? (planned seconds, 1–43200), transition?
+(TranseptTransition, checked as `PUT …/transition` checks one)}`.
+
+**Going to an item** puts its scene on **preview**, never straight to program: Take (or Cut, or
+the T-bar) stays the operator's. An item with its own `transition` makes it the next transition;
+going to an item without one puts back the transition from before, unless the operator changed
+it meanwhile.
+
+`RundownState {rundown?, cued?, onAir?, onAirSince?, held?, next?}` (all absent: no rundown
+active; not kept, so a server restart starts with none):
+
+- `cued`: the item gone to last (its scene was put on preview); steps go from it.
+- `onAir`: the item on air. The cued item goes on air when its scene goes to program (the program
+  bus changing to it, or a cut, take or completed T-bar while its scene is on preview or already
+  on program, so two items in a row on one scene work too). `onAirSince`: when, in ms since the
+  Unix epoch by the server's clock; the elapsed time is `now − onAirSince` and with the item's
+  `length` the time left (a client on another machine relies on both clocks being set).
+- `held: true`: program has left the on-air item's scene (a scene picked by hand went to
+  program); it clears when that scene is back on program or the next item goes on air.
+- `next`: the item `next` would go to (absent: the end).
+
+**In use:** a scene a rundown item uses isn't removed, nor a camera whose own scene one uses, nor
+an input an item's luma wipe uses as its pattern (`409` naming the rundown). An item whose scene
+was taken away otherwise (a settings restore) answers `404` when gone to.
+
+### Captions
+
+<a id="transept-captions"></a>Capability `transeptCaptions`. Transept puts caption lines into the
+**stream's and the recordings' video** as CEA-608 closed captions (roll-up, two rows, what YouTube
+and players show; A/53 in the H.264 stream of every live destination and the program's
+recording, not ISO camera recordings), draws them **in the picture** as a band at the bottom over
+every scene, or both. The lines come from **Vesper's live captions** (their final lines, the
+transcription the screens show; drafts never) and from an **operator typing one** (the fallback,
+taken whatever the source). The setup and whether they are on are kept in
+`machine/transept.json` (so settings backups carry them). Admins set them up (audited as
+`transept.captions.set`); operators turn them on and off (audited, `transept.captions.on`) and
+type lines (not audited; the text never is). The status carries them:
+`TranseptStatus.captions: TranseptCaptionsStatus`, in `transeptChanged` too.
+
+| Route | |
+|---|---|
+| `GET /api/v1/transept/captions` | `TranseptCaptionsStatus` |
+| `PUT /api/v1/transept/captions` | `TranseptCaptions {mode, source, lines, clearAfterS}` (admins), whole → `TranseptCaptionsStatus`; `400` with `field` (`lines`, `clearAfterS`) |
+| `PUT /api/v1/transept/captions/on` | `PutTranseptCaptionsOn {on}` (operators) → `TranseptCaptionsStatus`; `409` turning them on while `mode` is `off` |
+| `POST /api/v1/transept/captions/line` | `TranseptCaptionLine {text}` (operators): a line now → `TranseptCaptionsStatus`; `400` (`text`: 1–200 characters after spaces are collapsed, no control characters), `409` captions off, not set up, or Transept not running |
+
+`TranseptCaptions`: `mode` `off` (not set up; the default), `closed` (closed captions),
+`picture` (in the picture) or `both`; `source` `vesper` (Vesper's live captions and typed lines;
+the default) or `manual` (typed lines only); `lines` the roll-up lines shown in the picture (1–3,
+default 2; the closed captions are always the engine's two rows); `clearAfterS` the quiet
+seconds before the lines clear, in the picture and the closed captions (0–60, 0 never, default
+6).
+
+`TranseptCaptionsStatus {settings, on, lines, lastLine?, problem?}`: `lines` the lines on now,
+oldest first (empty after `clearAfterS` quiet seconds, while off or while Transept isn't
+running); `lastLine` the last line sent (kept after the lines clear, not across a restart);
+`problem` why the picture's band couldn't be made (the engine refused its layer).
+
+**In the picture** the band is a global layer of its own on top of every scene's layers and the
+library's global layers (it isn't one of `globalLayers`; in a scene with all 16 layers it takes
+the top one's place). Vesper's live captions reach Transept only while they run on this server
+(`/api/v1/captions/config` `enabled`, any source, including an external captioner's
+`POST /api/v1/captions/lines`).
+
+### Streams
+
+<a id="transept-streams"></a>Capability `transeptStreams`. Transept's **program** (with the
+stream's sound) is sent live to RTMP, RTMPS and SRT destinations and recorded to the server's
+disk through IDN's FFmpeg gateway, in this process. Streams and recordings take the program's
+size and frame rate; their bit rate is the quality preset's, scaled to the format. They ride
+out a bad connection: each ingest reconnects by itself, an `adaptive` one lowers its bit rate
+while the upload can't keep up (never under 1.5 Mbit/s) and raises it again after a good minute,
+and a destination may send to a **backup ingest** at the same time. While anything streams or
+records, `PUT /api/v1/transept/format` answers `409`. Turning Transept off stops every stream
+and the recording; an engine restart keeps them (a short gap, the same file). Vesper's screen
+recording and streaming (`/api/v1/streaming`, capability `streaming`) are separate: other
+targets, settings and keys.
+
+Reads need any paired client. Going live, stopping, recording and pausing need an
+**operator**; destinations (and their keys) and the recording settings an **admin**. Changes
+and refusals are audited as `transept.stream.*` and `transept.recording.*`, never with a URL or
+key.
+
+| Route | |
+|---|---|
+| `GET  /api/v1/transept/streams` | `TranseptStreamsSettings {destinations, recording, recordingsFolder, encoder?}` |
+| `GET  /api/v1/transept/streams/status` | `TranseptStreamsStatus` (below) |
+| `POST /api/v1/transept/streams/destinations` | `PutTranseptDestination` (admins) → `201 TranseptDestination`; at most 16 |
+| `PUT  /api/v1/transept/streams/destinations/{id}` | `PutTranseptDestination`, whole (admins) → `TranseptDestination`; `409` while it is live |
+| `DELETE /api/v1/transept/streams/destinations/{id}` | (admins) → `204`; `409` while it is live |
+| `POST /api/v1/transept/streams/live` | optional `{destinations?: [id]}` (operators): those, or every `selected` one, live → `TranseptStreamsStatus` |
+| `POST /api/v1/transept/streams/stop` | optional `{destinations?: [id]}` (operators): those, or every live one, stopped → `TranseptStreamsStatus` |
+
+`PutTranseptDestination {name, service, url?, backup, backupUrl?, key?, quality, adaptive,
+selected}`: `service` is `custom` (the default: `url` needed, `rtmp://`, `rtmps://` or
+`srt://`), `youTube` (`url` defaults to `rtmps://a.rtmps.youtube.com:443/live2`, and with
+`backup` the backup ingest `rtmps://b.rtmps.youtube.com:443/live2?backup=1`) or `facebook`
+(`rtmps://live-api-s.facebook.com:443/rtmp`; a backup needs `backupUrl`). `quality` is `low`,
+`standard` (the default), `high` or `best`: 3, 4.5, 6 or 9 Mbit/s at 1920 × 1080 and 30 fps,
+scaled by the picture's size and by 1.5 above 30 fps (at most 50). `adaptive` and `selected`
+default to `true`; `selected` destinations are what **Go live** starts. `mix` (capability
+`transeptVertical`) is `main` (the default, left out) or `vertical`: the destination sends the
+vertical version instead (below); going live with one while the vertical version isn't made
+answers `409`. Its bit rate is worked out for 1080 × 1920 at the program's rate. A vertical
+stream (and the vertical recording) carries the stream mix, as program does (see "Stream mix").
+
+**Stream keys are secrets.** `key` is written, never read: absent keeps the kept key (while the
+URL names the same server), `""` removes it. RTMP(S) sends to `url/KEY`; SRT adds the key as the
+URL's `streamid`. A `TranseptDestination` says only `keySet` and `keyHint` (the last 4
+characters of a key longer than 8); an SRT URL's query values (passphrase, stream ID) read as
+`***` (send the URL back unchanged to keep them). Keys are kept in
+`<data>/machine/transept-streams.json`, readable by the server's account only, never in
+settings backups, never logged. A YouTube or Facebook destination without a key can't go live
+(`400`).
+
+`TranseptStreamsStatus {streams, recording?, disk, alerts, busy}`: each live destination's
+`TranseptStreamStatus {destination, name, startedMs, durationS, state, error?, health, problem?,
+sentKbps, videoKbps, targetKbps, dropped, skippedPictures, reconnects, bytes, backup?, encoder, mix?}`
+(the backup ingest's numbers in `backup`). `state` is `connecting`, `live`, `reconnecting` (a
+connection failed, and until one works again, also while it tries; `error` while it waits) or
+`failed`; `health` is `ok`, `warning` (live but struggling: a lowered bit rate, a
+slow upload, skipped pictures, dropped packets; `problem` says which) or `error` (not sending).
+`encoder` names the H.264 encoder ("VA-API", "NVENC", "OpenH264 (CPU)"): the GPU's, else the
+CPU's; a GPU encoder failing at run time is replaced by the CPU's inside the engine's library,
+which this doesn't show. A problem lasting 5 s becomes a `TranseptAlert {level, about, text,
+sinceMs}` (`about`: the destination's ID or `recording`). `busy`: something streams or records.
+
+**Event.** `transeptStreamsChanged {streams: TranseptStreamsStatus}` whenever it changes: a
+start or stop at once, and while anything runs at most once a second (its numbers).
+
+### Recording
+
+| Route | |
+|---|---|
+| `PUT  /api/v1/transept/recording/settings` | `TranseptRecordingSettings` (admins) → `TranseptStreamsSettings`; from the next recording |
+| `POST /api/v1/transept/recording/start` | (operators) → `TranseptStreamsStatus`; `409` already recording or Transept off, `507` too little free space |
+| `POST /api/v1/transept/recording/stop` | (operators) the files finished → `TranseptStreamsStatus`; `409` not recording |
+| `POST /api/v1/transept/recording/pause` | `{paused}` (operators): pauses or resumes, one file without the paused part → `TranseptStreamsStatus` |
+| `GET  /api/v1/transept/recordings` | `TranseptRecordingFile[] {name, bytes, modifiedMs, durationS?, recording}`: the folder's MP4 and MKV files, newest first (at most 500) |
+
+`TranseptRecordingSettings {container, quality, folder?, name, splitMinutes, splitMb, iso,
+autoRecord, minFreeGb}`: `container` `mp4` (fragmented: a crash loses at most the last
+fragment) or `mkv`; `quality` 8, 12, 20 or 40 Mbit/s at 1080p30 (`high` by default), scaled as
+for streams; `folder` an absolute folder on the server (absent: `<data>/recordings/transept`);
+files are named `NAME YYYY-MM-DD HH-MM-SS.mp4` (`name` defaults to `Transept`); `splitMinutes` /
+`splitMb` start a new part (`…-2.mp4`, …) at the next keyframe after that long or that much
+(`0`: never); `iso` records each camera on its own beside the program (`… - Cam 1.mp4`, every
+program frame with the program's time stamps, so the files line up in an editor); `autoRecord`
+starts the recording when going live and none runs (if it can't, the streams still go live and
+an alert says why); `vertical` (default `false`) records the vertical version beside the program
+while it is made (`… - Vertical.mp4`, its own encode, lined up with the program). A recording doesn't start with less free space than `minFreeGb` (default 5)
+or than 15 minutes of it would take, and stops (an alert) when the disk falls under half of
+`minFreeGb`.
+
+`TranseptRecordingStatus {folder, file, state, error?, health, problem?, paused, startedMs,
+durationS, bytes, videoKbps, skippedPictures, encoder, isos, vertical?}`: `durationS` doesn't count paused
+time; each ISO is `{camera, name, file, state, error?, bytes}`, and `vertical` the vertical
+version's file in the same shape (`camera` empty). `disk` in the status is
+`TranseptDiskStatus {folder, freeBytes?, bytesPerHour, neededBytes}`: what an hour takes with
+the settings (the program, and each camera with `iso`) and the least free space a recording
+starts with.
+
+### Vertical version
+
+<a id="transept-vertical"></a>Capability `transeptVertical`. A **second mix** of the engine,
+1080 × 1920, made beside the program for Shorts and Reels while the setting is on and the program
+is landscape (a `1080x1920` or `1080x1080` program has none; the setting stays). It is on the
+network as `HOST (Transept Vertical)`. Its **mode** (`VerticalMode`) is `follow` (the default) or
+`separate`. **Following program** (the engine's `add_following_mix`), it takes program's scenes
+and transitions, the centre of each bus's program-size picture cropped to 9:16 by the engine: no
+second operator. Its own preview, program, cut and take answer `409`, its `switcher` in the status
+is program's, `vertPreview` says it has no preview of its own, and the scenes' vertical framing
+isn't used (the engine crops program's pictures; it draws no scene for the tall frame). **Switched
+on its own** (`separate`, `add_mix`) it has **its own buses, transition, cut and take** (no
+T-bar, no stingers; fade to black is the program's) and **its own framing of every scene**: the
+engine draws a scene at the mix's size from fractions of the frame, so each scene has a second
+engine scene, the same layers placed for the tall frame. By default that is a **centre crop**
+of the scene (the middle 9:16 of the program's frame: a layer cut where that window cuts it,
+its crop narrowed by as much, one wholly outside it not drawn); an admin places layers by hand
+per scene. Global layers keep their size in pixels (shrunk only to fit the width) and their
+distance to the nearer top or bottom edge. Layers shown and hidden by operators follow in the
+vertical framing. Its setting, transition and buses are kept in `machine/transept.json` and put
+back at the engine's next start (without kept buses it starts on the program's scenes).
+
+| Route | |
+|---|---|
+| `GET  /api/v1/transept/vertical` | `VerticalStatus` |
+| `PUT  /api/v1/transept/vertical` | `PutTranseptVertical {enabled, mode?}` (admins, audited `transept.vertical`; `mode` absent: as it is; a new mode makes it again) → `VerticalStatus`; `409` while anything streams or records and it would change (the format lock) |
+| `PUT  /api/v1/transept/vertical/transition` | `TranseptTransition` (operators, audited), checked as the program's → `TranseptTransition` |
+| `POST /api/v1/transept/vertical/preview`, `…/program` | `PutBus {scene}` (operators): the scene's vertical framing on that bus → `VerticalStatus`; `404` no such scene, `409` not made |
+| `POST /api/v1/transept/vertical/cut`, `…/take` | (operators) swap at once, or run its transition → `VerticalStatus`; `409` not made |
+| `PUT  /api/v1/transept/scenes/{id}/vertical` | `PutVerticalFraming {layers?}` (admins, audited `transept.scene.vertical`): the layers placed by hand, the others centre-cropped (absent or empty: all) → `TranseptScene`; a camera's own scene too; `400` with `field` (`layers[n].layer`: not a layer of the scene or listed twice, `layers[n].rect`, `layers[n].crop`) |
+
+`VerticalStatus {enabled, mode, running, problem?, width, height, transition, switcher?}` is also
+`TranseptStatus.vertical` (in `transeptChanged`): `running` while it is made, `problem` why not
+while enabled (a vertical or square program, the engine refused), `switcher` its buses as a
+`SwitcherStatus` (scene IDs; `ftb` always off) while made. A scene's hand placings are
+`TranseptScene.vertical?: VerticalFrame[]`, each `{layer, rect: [x, y, w, h] (fractions of the
+tall frame; x, y in −4–4, w, h over 0 and at most 4), crop: [x0, y0, x1, y1] (fractions of the
+layer's source, x1 past x0, y1 past y0)}`; a layer removed from the scene loses its placing.
+Program sizes now include `1080x1920` (vertical) and `1080x1080` (square).
+
+### Stream mix
+
+<a id="transept-sound"></a>Capability `transeptSound`. The **sound of the streams and the
+program's recordings** is a simple mix made in the server: a list of sources, each with a
+fader, mute and solo, and a master. The room's mix (Vesper's sound card) isn't affected. A full
+mixer (EQ, dynamics, routing) comes later with Vesper Cantor.
+
+Sources (`TranseptSoundKind`): `vesper`, Vesper's own show sound (the program audio bus as
+the room hears it, before its sound card: videos, audio cues, audio inputs; usually what a
+church streams); `camera` and `input`, a camera's or a network input's embedded sound
+(`target`: its ID; at most 7 of them carry sound); `card`, a sound card input of the box
+(`device` from `GET /api/v1/audio-input-devices`, absent the default; `firstChannel` and the
+next as left and right; at most one). A card that one of Vesper's audio inputs keeps open may
+not open twice. The mix starts with `vesper` at 0 dB.
+
+Reads need any paired client. Faders, mutes and solos need an **operator** (not audited);
+which sources are in the mix an **admin** (audited as `transept.sound.sources`).
+
+| Route | |
+|---|---|
+| `GET   /api/v1/transept/sound` | `TranseptStreamMix {sources, masterDb, masterMuted}` |
+| `PUT   /api/v1/transept/sound/sources` | `{sources: [{kind, target?, device?, firstChannel}]}` (admins), in order, at most 8, each once → `TranseptStreamMix`; a source already in the mix keeps its level, mute and solo; `400` with the field |
+| `PATCH /api/v1/transept/sound/sources/{id}` | `{levelDb?, muted?, solo?}` (operators) → `TranseptStreamMix`; `404` no such source |
+| `PATCH /api/v1/transept/sound/master` | `{levelDb?, muted?}` (operators) → `TranseptStreamMix`; `400` with `solo` |
+
+`TranseptSoundSource {id, kind, target?, device?, firstChannel, levelDb, muted, solo,
+problem?}`: `id` is `vesper`, `card`, `camera:<id>` or `input:<id>`; `levelDb` −60 (silent) to
++12, clamped; `muted` takes it out of the stream (its meter still moves); `solo` is for
+**monitoring only** (the monitor hears the soloed sources, or the stream mix when none is;
+the stream never changes); `problem` (status only) says why it carries no sound now (Transept
+isn't running, the camera or input was removed, more than 7). The mix is in the status
+(`TranseptStatus.streamMix`, so `transeptChanged` carries changes) and kept in
+`machine/transept.json` (settings backups carry it).
+
+How: the engine's multi-track sound tap gives, every program frame, the card (as the engine's
+own stream sound) and each camera's and input's own sound lined up with the program; Vesper's
+bus is queued 20–150 ms ahead and taken a frame at a time. Each source × its fader (ramped over
+the frame), unless muted, summed, × the master, goes to the program's gateway as the sound of
+every stream and the recording; the program's pictures go without the engine's own sound. ISO
+recordings keep each camera's own sound. While the mix can't run (the engine refused its tap),
+the streams carry the engine's own sound.
+
+**Monitor (headphones).** `GET /api/v1/transept/sound/monitor` is a WebSocket for an
+operator's headphones, signed in as the [preview video socket](#transept-video) is (`?token=`
+or `Authorization`, a site session as `?session=`; operators and admins, a viewer `403`,
+audited as `transept.monitor`; a key revoked while connected closes it with `4003`). While the
+mix runs the server sends one binary message per program frame: a 16-byte little-endian header
+(`TranseptMonitorHeader`: version `1`, flags with bit 0 set when the chunk is the soloed
+sources, channels `2`, a reserved byte, the rate `u32` 48000, the chunk's first frame `u64`,
+counted from the mix's start), then 16-bit little-endian PCM, interleaved. What it carries:
+the **soloed sources** after their faders (muted ones too: a solo checks a source before it
+goes into the stream), or the **stream mix** (after the master) when nothing is soloed. A
+client too slow for it loses chunks (the frame count jumps); the client sends nothing but
+pings. About 1.5 Mbit/s: meant for the LAN.
+
+**Event.** `transeptSoundLevels {levels: [{id, peak, rms}]}`: each source's meter (after its
+fader, before mute), then `master` (what the stream carries) and `monitor`, dBFS rounded to
+whole dB over the last 100 ms (`-60`: silence). At most 10 a second, only while a level changes
+and only while Transept runs. Not sent to `?stream=events` connections.
+
+### Preview video
+
+<a id="transept-video"></a>`GET /api/v1/transept/video` (capability `transeptVideo`) is a
+**WebSocket of its own** beside `/api/v1/ws`, on the same port and TLS with the same sign-in
+(`?token=<key>` or `Authorization: Bearer`), so a 100–200 KB keyframe never queues a cut or an
+event behind it. A site session (with access `users`, the signed-in user's role) comes as
+`?session=<session token>`, since a browser's WebSocket can't send headers, or as the
+`X-Vesper-Session` header; neither is logged. It is for **operators and admins**: a viewer
+is refused `403` before the upgrade (audited as `transept.video`), an unpaired client `401`; a
+key revoked while connected closes it with `4003`. The server pings it like `/ws` and drops a
+client that stops answering. Design and measurements: `docs/TRANSEPT-PLAN.md`, "Preview video
+in the app".
+
+The client sends JSON text messages (`TranseptVideoRequest`):
+
+| Message | |
+|---|---|
+| `{"type": "subscribe", "streams": ["program", "preview", "inputs", "vertProgram", "vertPreview"], "format"?: "h264" \| "jpeg"}` | starts those streams (others stay as they are) in that format (`h264` when absent); a stream subscribed again switches to the format given |
+| `{"type": "unsubscribe", "streams": [...]}` | stops them |
+
+`program` is the engine's program, `preview` the scene on preview (following it when preview
+changes), `inputs` the engine's multiview (960 × 540: preview and program across the top, every
+camera and scene below, at most 15 pictures a second), which the client crops into tiles.
+`vertProgram` and `vertPreview` (capability `transeptVertical`) are the vertical version's
+program and the vertical framing of the scene on its preview (1080 × 1920); while it isn't made
+they say `the vertical version is off`. While
+Transept is off each stream says so (`streamError`). When a stream's pictures stop after it had
+some, every subscriber is told why, once per reason (`streamError`: `Transept was turned off`,
+`the engine is restarting`, `the engine stopped: <problem>`, `the server is stopping`, or for
+`preview` `nothing is on preview`; a client subscribing meanwhile gets it too); when they come back
+the stream's `stream` message is sent again (a new `generation` when the engine started again)
+followed by a keyframe. The server answers
+with text messages (`TranseptVideoMessage`) and binary pictures:
+
+| Message | |
+|---|---|
+| `{"type": "stream", "stream", "generation", "codec", "width", "height", "fps"}` | what the stream's pictures are from here on, sent before its first picture after each subscribe and each new generation; `codec` is `avc1.` plus the SPS's profile, constraint flags and level in hex (e.g. `avc1.4D401F`, what WebCodecs' `VideoDecoder.configure` takes), or `jpeg`. A new `generation` (size, rate or layout changed, the engine started again) or `codec` means configuring the decoder again |
+| `{"type": "streamError", "stream", "message", "code"?}` | the stream has no pictures for now and why: no picture source (Transept isn't running), its pictures stopped (above), or no H.264 encoder opened on this machine (`code: "noEncoder"`: the `jpeg` format still works, and the app subscribes in it). A `stream` message and a keyframe come with its pictures when they do |
+| `{"type": "error", "message"}` | a message that couldn't be read |
+
+Each binary message is a 24-byte little-endian header (`TranseptVideoHeader`;
+`TRANSEPT_VIDEO_HEADER_LEN` in the bindings) and one picture:
+
+```text
+offset  size  field
+     0     1  header version (1)
+     1     1  stream: 0 program, 1 preview, 2 inputs, 3 vertProgram, 4 vertPreview
+     2     1  flags: bit 0 keyframe (IDR; every JPEG), bit 1 discontinuity (frames of this
+              stream were dropped for this client before this one)
+     3     1  reserved (0)
+     4     4  generation, u32 (the stream's last `stream` message's)
+     8     8  frame sequence, u64 (one more per encoded frame of the stream)
+    16     8  the engine's frame time in µs, u64 (for a latency readout)
+    24     …  one H.264 access unit in Annex B (start codes), or one JPEG
+```
+
+- **H.264:** no B-frames, low-latency settings, a steady bit rate (3.5 Mb/s at 720p30, scaled
+  by pixels a second, 0.5–12 Mb/s), a keyframe at least every 2 s and one forced on the next
+  frame when a client subscribes or resumes after a drop (at most one per 250 ms), so a
+  subscriber's first picture is a keyframe within a frame or two. **SPS and PPS precede every
+  IDR**, so any keyframe starts a decoder (WebCodecs without a `description`). Encoded by the
+  machine's GPU (VA-API on Linux; NVENC, Quick Sync or AMF on Windows) through the system
+  FFmpeg, else OpenH264 on the CPU; libx264 is never used. The profile is the encoder's (the
+  codec string says which).
+- **JPEG** (`format: "jpeg"`, for a client without an H.264 decoder): every picture a keyframe,
+  at most 15 a second.
+- **One encode per stream and format** is shared by every subscriber; nothing is encoded while a
+  stream has none.
+- **Slow clients:** a client whose queue holds 3 pictures of a stream gets none of that stream
+  until its next keyframe (forced at once), which carries the discontinuity flag. The queue
+  never grows.
 
 ## TypeScript bindings
 

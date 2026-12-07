@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PresentationOp, TranslateJob } from "$protocol";
-import type { Connection } from "../server";
+import type { Connection } from "@vesper/client";
 import { TranslatePreview } from "./translatePreview.svelte";
 
 const job = (over: Partial<TranslateJob> = {}): TranslateJob => ({

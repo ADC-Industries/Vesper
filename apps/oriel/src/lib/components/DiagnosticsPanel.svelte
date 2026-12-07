@@ -5,10 +5,10 @@
   // then IDN's network checks on the server's machine (IdnDoctorSection).
   import { onMount } from "svelte";
   import type { DiagnosticsReport } from "$protocol";
-  import Dialog from "../ui/Dialog.svelte";
-  import Badge from "../ui/Badge.svelte";
+  import Dialog from "@vesper/ui/Dialog.svelte";
+  import Badge from "@vesper/ui/Badge.svelte";
   import IdnDoctorSection from "./IdnDoctorSection.svelte";
-  import type { Connection } from "../server";
+  import type { Connection } from "@vesper/client";
   import { shell } from "../state/shell.svelte";
 
   let { conn }: { conn: Connection } = $props();

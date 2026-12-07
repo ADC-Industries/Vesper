@@ -19,7 +19,7 @@ import type {
   PutMosaicPowerSchedule,
   PutMosaicWall,
 } from "$protocol";
-import type { RestClient } from "./rest";
+import type { RestClient } from "@vesper/client";
 import { raw, type RawAuth } from "./codexBackups";
 
 const enc = encodeURIComponent;

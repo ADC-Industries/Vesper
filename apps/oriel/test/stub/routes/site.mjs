@@ -72,11 +72,11 @@ function initial() {
     sessionSeq: 0,
     adminPasswordSet: true,
     pcs: [
-      { id: THIS_PC.id, name: THIS_PC.name, role: "operator", launcher: pcKey("k20", 30 * 1440), oriel: pcKey("k1", 30 * 1440), orielState: "inUse", pairedAt: at(30 * 1440), lastSeen: at(0.2) },
-      { id: "pc-1a2b3c4d5e6f7a8b", name: "Stage Laptop", role: "operator", oriel: pcKey("k7", 20 * 1440, 2 * 1440), orielState: "inUse", via: "Chapel Box", pairedAt: at(20 * 1440), lastSeen: at(2 * 1440) },
-      { id: "6d6f636b-0000-4000-8000-000000000003", name: "Chapel Box", role: "operator", launcher: pcKey("k21", 60 * 1440), oriel: pcKey("k22", 60 * 1440, null), orielState: "notInstalled", pairedAt: at(60 * 1440), lastSeen: at(1) },
-      { id: "6d6f636b-0000-4000-8000-000000000004", name: "Lobby Display", role: "operator", launcher: pcKey("k23", 40 * 1440), orielState: "none", pairedAt: at(40 * 1440), lastSeen: at(3) },
-      { id: "pc-99aa88bb77cc66dd", name: "Office Browser", role: "operator", oriel: pcKey("k24", 12 * 1440, 300), orielState: "inUse", browser: true, pairedAt: at(12 * 1440), lastSeen: at(300) },
+      { id: THIS_PC.id, name: THIS_PC.name, role: "operator", launcher: pcKey("k20", 30 * 1440), apps: [{ app: "oriel", key: pcKey("k1", 30 * 1440), state: "inUse" }, { app: "transept", key: pcKey("k25", 30 * 1440, null), state: "notInstalled" }], pairedAt: at(30 * 1440), lastSeen: at(0.2) },
+      { id: "pc-1a2b3c4d5e6f7a8b", name: "Stage Laptop", role: "operator", apps: [{ app: "oriel", key: pcKey("k7", 20 * 1440, 2 * 1440), state: "inUse" }], via: "Chapel Box", pairedAt: at(20 * 1440), lastSeen: at(2 * 1440) },
+      { id: "6d6f636b-0000-4000-8000-000000000003", name: "Chapel Box", role: "operator", launcher: pcKey("k21", 60 * 1440), apps: [{ app: "oriel", key: pcKey("k22", 60 * 1440, null), state: "notInstalled" }, { app: "transept", key: pcKey("k26", 60 * 1440, 1), state: "inUse" }], pairedAt: at(60 * 1440), lastSeen: at(1) },
+      { id: "6d6f636b-0000-4000-8000-000000000004", name: "Lobby Display", role: "operator", launcher: pcKey("k23", 40 * 1440), apps: [], pairedAt: at(40 * 1440), lastSeen: at(3) },
+      { id: "pc-99aa88bb77cc66dd", name: "Office Browser", role: "operator", apps: [{ app: "oriel", key: pcKey("k24", 12 * 1440, 300), state: "inUse" }], browser: true, pairedAt: at(12 * 1440), lastSeen: at(300) },
     ],
     rollingCode: { code: "604217", role: "operator", kind: "rolling", expiresInSeconds: 412 },
     codesAt: Date.now(),
@@ -164,7 +164,7 @@ function initial() {
     joinRequests: [{ id: 7, name: "node-7f3a", kind: "output", fingerprint: "fp-7f3a", code: "527180", address: "192.0.2.71", byCode: false, askedAt: at(2) }],
     pairings: [
       { id: "p3", client: "Youth Laptop", via: "Booth A", address: "192.0.2.88", relayed: false, askedAt: at(4) },
-      { id: "p4", client: "Choir Room PC", via: "Booth A", address: "192.0.2.89", relayed: false, askedAt: at(3), launcher: "6d6f636b-0000-4000-8000-000000000001", oriel: true, checkCode: "305718" },
+      { id: "p4", client: "Choir Room PC", via: "Booth A", address: "192.0.2.89", relayed: false, askedAt: at(3), launcher: "6d6f636b-0000-4000-8000-000000000001", appKeys: true, checkCode: "305718" },
     ],
     joinCode: { id: 12, code: "482913", expiresAt: later(9.7), expiresInSeconds: 581, triesLeft: 5, issuer: "Oriel – Booth PC" },
     events: [
@@ -622,7 +622,7 @@ export default function siteRoutes(ctx) {
           const k = (kid) => ({ keyId: kid, createdAt: new Date().toISOString() });
           site.pcs = [
             ...site.pcs,
-            { id, name: p.client, role: b.role ?? "operator", ...(p.launcher ? { launcher: k("k12l") } : {}), ...(p.launcher && !p.oriel ? {} : { oriel: k("k12") }), orielState: p.launcher ? (p.oriel ? "notInstalled" : "none") : "inUse", pairedAt: new Date().toISOString() },
+            { id, name: p.client, role: b.role ?? "operator", ...(p.launcher ? { launcher: k("k12l") } : {}), apps: p.launcher ? (p.appKeys ? [{ app: "oriel", key: k("k12"), state: "notInstalled" }, { app: "transept", key: k("k12t"), state: "notInstalled" }] : []) : [{ app: "oriel", key: k("k12"), state: "inUse" }], pairedAt: new Date().toISOString() },
           ];
           site.apiKeys = [{ id: "k12", name: `Oriel – ${p.client}`, engine: "app:vesper", machine: "*", scope: "control", createdAt: new Date().toISOString(), by: "admin", expiresAt: later(3650 * 1440), revoked: false, pc: id }, ...site.apiKeys];
         }

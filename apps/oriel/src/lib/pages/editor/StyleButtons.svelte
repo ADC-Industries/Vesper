@@ -2,7 +2,7 @@
   // Copy Style / Paste Style (Text tab): the text box's look onto other text objects, as one
   // undo step for all the selected ones.
   import type { EditState } from "../../edit/editState.svelte";
-  import Button from "../../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   import { styleClipboard } from "./clipboard.svelte";
   import { copyTextStyle, pasteTextStyleOps } from "./styleClip";
 

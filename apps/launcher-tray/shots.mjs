@@ -6,14 +6,14 @@
 //
 //   node apps/launcher-tray/shots.mjs [<output folder>]
 //
-// Uses Oriel's Playwright (apps/oriel: `npm ci` there first) and the same headless Chromium
+// Uses Oriel's Playwright (`npm ci` at the repository's root first) and the same headless Chromium
 // (ORIEL_CHROMIUM overrides it). The PNGs are never committed.
 
 import { mkdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "../oriel/node_modules/playwright-core/index.mjs";
+import { chromium } from "../../node_modules/playwright-core/index.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const UI = join(ROOT, "apps/oriel/dist");

@@ -88,7 +88,7 @@ async fn pairing_gives_a_site_key_and_revoking_it_stops_it() {
     let pc_id = r.json()["pcId"].as_str().unwrap().to_string();
     assert!(pc_id.starts_with("pc-"), "{pc_id}");
     assert!(
-        r.json().get("oriel").is_none(),
+        r.json().get("appKeys").is_none(),
         "Oriel's own pairing: one key"
     );
     let claims = idn_open_protocol::trust::token::peek(&key).unwrap();
@@ -130,7 +130,12 @@ async fn pairing_gives_a_site_key_and_revoking_it_stops_it() {
         .json();
     assert_eq!(pcs[0]["id"], pc_id.as_str());
     assert_eq!(pcs[0]["name"], "Tablet");
-    assert_eq!(pcs[0]["oriel"]["keyId"], key_id.as_str());
+    assert_eq!(
+        pcs[0]["apps"],
+        json!([{"app": "oriel", "key": pcs[0]["apps"][0]["key"], "state": "inUse"}]),
+        "Oriel paired by itself: its Oriel key only"
+    );
+    assert_eq!(pcs[0]["apps"][0]["key"]["keyId"], key_id.as_str());
     assert_eq!(pcs[0]["setupHolder"], true, "the first PC holds the setup");
     // The credentials from before site keys are gone, with their routes.
     for (method, path) in [

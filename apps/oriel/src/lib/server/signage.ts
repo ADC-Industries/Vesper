@@ -2,7 +2,7 @@
 // playlists, feeds, settings, the place search and the override.
 
 import type { PutSignageChannel, SignageChannel, SignageFeed, SignageFeedPreview, SignageOverride, SignagePlaces, SignagePlaylist, SignageSettings, SignageState } from "$protocol";
-import type { RestClient } from "./rest";
+import type { RestClient } from "@vesper/client";
 
 const enc = encodeURIComponent;
 

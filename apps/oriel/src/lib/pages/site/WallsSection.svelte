@@ -9,7 +9,7 @@
   // (H08-6: the wall's screens show the whole picture again at once). A cell's screen that no
   // box lists now stays in its cell, "(not listed now)", and Save keeps it (R1-5).
   import type { MosaicChannel, MosaicWall } from "$protocol";
-  import { Button, Select, StatusDot } from "../../ui";
+  import { Button, Select, StatusDot } from "@vesper/ui";
   import { mosaicPage } from "../../state/mosaic.svelte";
   import {
     cellChoices,

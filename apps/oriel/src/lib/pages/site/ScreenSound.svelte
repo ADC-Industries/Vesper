@@ -4,7 +4,7 @@
   // site's server: HDMI 1 told from HDMI 2), at a volume (dB, a mark at 0 dB) and muted or not.
   // Part of the screen's settings draft: saved with "Save settings".
   import type { MosaicSound, MosaicSoundDevice } from "$protocol";
-  import { Select, Slider, Switch } from "../../ui";
+  import { Select, Slider, Switch } from "@vesper/ui";
   import { mosaicPage } from "../../state/mosaic.svelte";
   import { dbLabel, newSound, soundDeviceChoices, SOUND_DB } from "./mosaic";
 

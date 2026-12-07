@@ -5,7 +5,7 @@
 
 import type { TimerEntry, TimerKind } from "$protocol";
 import { nextTimerName } from "../pages/timers/timers";
-import { errorText } from "./errors";
+import { errorText } from "@vesper/client";
 import { changes } from "./events";
 import { creds } from "./prefs";
 import { session } from "./session.svelte";

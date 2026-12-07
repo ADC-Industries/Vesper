@@ -1215,7 +1215,14 @@ async fn pairing_keys_never_used_are_revoked_after_a_day() {
         "a Launcher pairs",
     );
     let launcher_key = r["token"].as_str().unwrap().to_string();
-    let held = r["oriel"]["keyId"].as_str().unwrap().to_string();
+    let held = r["appKeys"][0]["key"]["keyId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let held_t = r["appKeys"][1]["key"]["keyId"]
+        .as_str()
+        .unwrap()
+        .to_string();
     ok(
         &call(
             addr,
@@ -1271,7 +1278,7 @@ async fn pairing_keys_never_used_are_revoked_after_a_day() {
         assert!(Instant::now() < deadline, "no audit entry: {audit}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    // Later sweeps leave the others alone, and the Oriel key a Launcher holds.
+    // Later sweeps leave the others alone, and the app keys a Launcher holds.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let keys = get_json_auth(addr, "/api/v1/site/api-keys", k).await;
     assert_eq!(find(&keys, &hand)["revoked"], false);
@@ -1279,6 +1286,11 @@ async fn pairing_keys_never_used_are_revoked_after_a_day() {
     assert_eq!(find(&keys, &key_id(&used))["revoked"], false);
     assert_eq!(find(&keys, &held)["revoked"], false, "held by the Launcher");
     assert_eq!(find(&keys, &held)["pc"], "m-held");
+    assert_eq!(
+        find(&keys, &held_t)["revoked"],
+        false,
+        "held by the Launcher"
+    );
     // The swept key's PC row went with it; the Launcher's row says Oriel isn't installed yet.
     let pcs = get_json_auth(addr, "/api/v1/site/pcs", k).await;
     let names: Vec<&str> = pcs
@@ -1288,7 +1300,17 @@ async fn pairing_keys_never_used_are_revoked_after_a_day() {
         .map(|p| p["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["Booth", "Lobby PC"], "{pcs}");
-    assert_eq!(pcs[1]["orielState"], "notInstalled", "{pcs}");
+    let states: Vec<(&str, &str)> = pcs[1]["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["app"].as_str().unwrap(), a["state"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        states,
+        [("oriel", "notInstalled"), ("transept", "notInstalled")],
+        "{pcs}"
+    );
     server.shutdown().await.unwrap();
     std::fs::remove_dir_all(&fx.dir).ok();
 }

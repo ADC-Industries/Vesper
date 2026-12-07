@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiRequestError, RestClient } from "../rest";
+import { ApiRequestError, RestClient } from "@vesper/client";
 import { defaultPaper, exportSlides, fileNameFrom, orderKey, orderOfService, orderParams, sizeLabel } from "../exports";
 
 afterEach(() => vi.unstubAllGlobals());

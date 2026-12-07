@@ -238,7 +238,7 @@ by physical key, as today, and checked on Windows layouts where Ctrl+Alt is AltG
 - **Codex unreachable on a show box** (`GET /codex`'s `sync.reachable: false`): an amber line in
   the Library and editors: "Editing needs the site's server (*name*). The show keeps playing."
   Editing controls go read-only until it is back.
-- **Pairing**: the connect screen (`ConnectScreen.svelte`) keeps its flows (server list from
+- **Pairing**: the connect screen (`ConnectScreen.svelte`, in `@vesper/ui` since Transept) keeps its flows (server list from
   mDNS, address, code, waiting for an admin's approval, wrong code at a relay, try again, take
   the request back) and is restyled in the new look with the Oriel logo. The canvas has no
   connect screen, so it follows the canvas's dialogs and cards.

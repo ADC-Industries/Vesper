@@ -28,8 +28,8 @@
   import { cssColor } from "../../model";
   import type { MenuItem } from "../../shell/menu";
   import { drag, type DragPayload, type DropHandlers } from "../../dnd.svelte";
-  import Chip from "../../ui/Chip.svelte";
-  import Splitter from "../../ui/Splitter.svelte";
+  import Chip from "@vesper/ui/Chip.svelte";
+  import Splitter from "@vesper/ui/Splitter.svelte";
   import { withoutAudioPlaylists } from "./audio";
   import { KIND_DOT, nodePlace, summaryMeta, treeMove } from "./sections";
   import { moveNode } from "./slideActions";

@@ -1,11 +1,11 @@
 <script lang="ts">
-  import Button from "../../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   // Inspector, Shape tab (an object is selected; under Arrange for several): geometry, opacity,
   // fill, stroke, shadow, feather. Decoration changes apply to every selected object.
   import Link2 from "lucide-svelte/icons/link-2";
   import Unlink2 from "lucide-svelte/icons/unlink-2";
   import type { Element, ElementPatch, Fill, FillKind, MediaBinItemInfo, ScaleMode, Shadow, Stroke, StrokeStyle, Feather } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import type { EditState } from "../../edit/editState.svelte";
   import { boundsOf, elementName, fillDrawn, fillKindPatch, mediaFillWith } from "../../edit/elements";
   import { DEFAULT_FEATHER, DEFAULT_SHADOW, DEFAULT_STROKE, geometryPatch, setElements } from "../../edit/ops";

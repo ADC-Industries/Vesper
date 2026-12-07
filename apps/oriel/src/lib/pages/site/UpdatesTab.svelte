@@ -9,7 +9,7 @@
   // channel by itself (its last check, errors, the channel and the off switch).
   import { onDestroy, onMount } from "svelte";
   import type { LauncherEntry, LauncherProduct, ReleaseChannel } from "$protocol";
-  import { Button, Select, StatusDot, Switch } from "../../ui";
+  import { Button, Select, StatusDot, Switch } from "@vesper/ui";
   import { useSite } from "../../site/host";
   import { formatWhen } from "./logic";
   import { addVersion, broughtIn, byProduct, bytes, failedAdds, githubLine, packageSource, productName, queuedAdds, roleLabel, canAct, healthLine, outcomeText, pendingFor, platformLabel, seenAgo, sourcesText, stateLabel, stateTone, updateFor } from "./updates";

@@ -11,7 +11,7 @@
 // - cancel stops the upload and tells the server to drop it.
 
 import type { CreateUpload, UploadFinished, UploadInfo } from "$protocol";
-import { ApiRequestError } from "../../server/rest";
+import { ApiRequestError } from "@vesper/client";
 
 /** What an upload needs from the server (the Codex box's REST connection). */
 export interface UploadTransport {

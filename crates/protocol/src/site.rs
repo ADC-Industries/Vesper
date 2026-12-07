@@ -1191,10 +1191,10 @@ pub struct PairingRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub launcher: Option<String>,
-    /// A Vesper Launcher asking for the PC's Oriel key too (`PairRequest.oriel`).
+    /// A Vesper Launcher asking for the PC's app keys too (`PairRequest.appKeys`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
-    pub oriel: bool,
+    pub app_keys: bool,
     /// A Vesper Launcher's request: the check code made for it (6 digits, `PairPending.checkCode`),
     /// which that machine shows while it waits. Approve only when the two match.
     #[serde(default, skip_serializing_if = "Option::is_none")]

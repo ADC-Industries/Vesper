@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RestClient } from "../rest";
+import { RestClient } from "@vesper/client";
 import { ScriptureClient } from "../scripture";
 
 describe("ScriptureClient", () => {

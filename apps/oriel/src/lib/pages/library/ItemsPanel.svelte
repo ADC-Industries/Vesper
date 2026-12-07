@@ -13,9 +13,9 @@
   import ArrowUp from "lucide-svelte/icons/arrow-up";
   import ArrowDown from "lucide-svelte/icons/arrow-down";
   import type { SnippetPart } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { CodexClient, assetBlob } from "../../server/codex";
-  import { Button, Segmented, nextSort, sortRows, type SortValue } from "../../ui";
+  import { Button, Segmented, nextSort, sortRows, type SortValue, Select } from "@vesper/ui";
   import { libraryPage, libraryState, type SearchScope } from "../../state/library.svelte";
   import { session } from "../../state/session.svelte";
   import { mediaPrep } from "../../state/mediaPrep.svelte";
@@ -31,7 +31,6 @@
   import { KIND_DOT } from "../show/sections";
   import BinItems from "./BinItems.svelte";
   import GroupsList from "./GroupsList.svelte";
-  import { Select } from "../../ui";
   import { binsPage, type BinTarget } from "../../state/bins.svelte";
   import { binLabel, mediaPlaylists } from "./bins";
   import { binDrag } from "./binDrag.svelte";

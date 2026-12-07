@@ -4,7 +4,7 @@
   // Commands are never queued (a slide must not fire late), so the banner says they wait.
   import { onDestroy } from "svelte";
   import Alert from "lucide-svelte/icons/triangle-alert";
-  import type { Connection } from "../server";
+  import type { Connection } from "@vesper/client";
 
   let { conn }: { conn: Connection } = $props();
   // svelte-ignore state_referenced_locally

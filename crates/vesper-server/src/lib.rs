@@ -86,6 +86,9 @@
 //!
 //! [`start`] wires everything together and returns a [`RunningServer`]; `vesper` (the
 //! binary) and the integration tests both use it.
+// Proving wgpu's types `Send` and `Sync` (Transept's engine is handed the renderer's device,
+// and idn-switcher's GPU compositor is built in) goes deeper than the default limit of 128.
+#![recursion_limit = "256"]
 
 pub mod actor;
 pub mod api;
@@ -128,6 +131,9 @@ pub mod themes;
 pub mod thumbs;
 pub mod timers;
 pub mod transept;
+pub mod transept_sound;
+pub mod transept_streams;
+pub mod transept_video;
 pub mod translate;
 pub mod updates;
 pub mod ws;
@@ -267,6 +273,46 @@ impl ServerConfig {
             idn_doctor: None,
             launcher_api: format!("http://{}", vesper_launcher::config::DEFAULT_LISTEN),
         }
+    }
+}
+
+/// What Transept's library borrows of this server: its screens' pictures and the media
+/// library's images (see [`transept::Host`]).
+struct TranseptHost(std::sync::Weak<Shared>);
+
+impl transept::Host for TranseptHost {
+    fn screen_frame(&self, screen: &str) -> Option<Arc<RenderedFrame>> {
+        let sh = self.0.upgrade()?;
+        let id: model::ScreenId = screen.parse().ok()?;
+        let rt = sh.screen(id)?;
+        lock(&rt.latest).clone()
+    }
+
+    fn has_screen(&self, screen: &str) -> bool {
+        let Some(sh) = self.0.upgrade() else {
+            return false;
+        };
+        let Ok(id) = screen.parse::<model::ScreenId>() else {
+            return false;
+        };
+        sh.data().screens.iter().any(|s| s.id == id)
+    }
+
+    fn still_path(&self, media: &str) -> Result<std::path::PathBuf, String> {
+        let sh = self.0.upgrade().ok_or("the server is stopping")?;
+        let id: model::MediaAssetId = media
+            .parse()
+            .map_err(|_| "a still is a media asset's ID".to_string())?;
+        let d = sh.data();
+        let asset = d
+            .content
+            .assets
+            .get(&id)
+            .ok_or_else(|| format!("no media asset {media}"))?;
+        if asset.kind != model::MediaKind::Image {
+            return Err(format!("{} isn't a picture", asset.name));
+        }
+        d.content.asset_path(id)
     }
 }
 
@@ -452,6 +498,13 @@ pub struct Shared {
     pub launcher_api: String,
     /// Vesper Transept: the switcher engine and its cameras (see [`transept`]).
     pub transept: Arc<transept::Transept>,
+    /// Transept's preview video: the streams and their subscribers (see [`transept_video`]).
+    pub transept_video: Arc<transept_video::VideoHub>,
+    /// Transept's streams and recording (see [`transept_streams`]).
+    pub transept_streams: Arc<transept_streams::TranseptStreams>,
+    /// Transept's stream mix: the sound of the streams and recordings (see
+    /// [`transept_sound`]).
+    pub transept_sound: Arc<transept_sound::TranseptSound>,
 }
 
 impl Shared {
@@ -478,11 +531,18 @@ impl Shared {
         }
     }
 
-    /// Where Transept's engine finds and announces sources (see [`transept::Discovery`]).
+    /// What Transept's engine is handed at a start: where it finds and announces sources, the
+    /// renderer's GPU device and the machine's IDN Node (see [`transept::Discovery`]).
     pub fn transept_discovery(&self) -> transept::Discovery {
         transept::Discovery {
             mdns: self.mdns_on.load(Ordering::Relaxed),
             server: live_sources::discovery_server(self),
+            // The renderer's device, when it is a hardware GPU (a software adapter composites
+            // slower than the engine's CPU path).
+            gpu: render::process_device()
+                .filter(|(_, _, a)| !a.is_software)
+                .map(|(d, q, _)| (d, q)),
+            node: self.mosaic.machine_node(),
         }
     }
 
@@ -973,6 +1033,8 @@ impl RunningServer {
             sh.library.stop();
             sh.live_sources.shutdown();
             sh.captions.stop();
+            sh.transept_streams.shutdown();
+            sh.transept_sound.shutdown();
             sh.transept.stop();
         })
         .await?;
@@ -1021,6 +1083,8 @@ impl Drop for RunningServer {
             sh.codex_member.stop();
             sh.live_sources.shutdown();
             sh.captions.stop();
+            sh.transept_streams.shutdown();
+            sh.transept_sound.shutdown();
             sh.transept.stop();
         };
         if let Err(e) = std::thread::Builder::new()
@@ -1180,6 +1244,17 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
 
     let (tx, rx) = std::sync::mpsc::channel();
     let initial = ShowState::initial(&data, show::load_live_look(&data.root));
+    let transept = Arc::new(transept::Transept::load(&config.data_dir, events.clone()));
+    let transept_sound = Arc::new(transept_sound::TranseptSound::new(
+        transept.clone(),
+        events.clone(),
+    ));
+    let transept_streams = Arc::new(transept_streams::TranseptStreams::load(
+        &config.data_dir,
+        transept.clone(),
+        transept_sound.clone(),
+        events.clone(),
+    ));
     let shared = Arc::new(Shared {
         decoder: std::sync::OnceLock::new(),
         show: Mutex::new(initial.clone()),
@@ -1218,7 +1293,10 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             config.github_api.clone(),
         )),
         mosaic: mosaic::Mosaic::load(&config.data_dir, config.mosaic_poll, mosaic_nodes.clone()),
-        transept: Arc::new(transept::Transept::load(&config.data_dir, events.clone())),
+        transept,
+        transept_streams,
+        transept_sound,
+        transept_video: Arc::new(transept_video::VideoHub::new()),
         signage: Arc::new(signage::Signage::load(
             &config.data_dir,
             config.open_meteo.clone(),
@@ -1546,7 +1624,18 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         }
     });
 
-    // Vesper Transept: its switcher engine, when the setting is on.
+    // Vesper Transept: its preview video from the engine's pictures, and the engine itself
+    // when the setting is on.
+    shared
+        .transept_video
+        .set_source(Arc::new(transept_video::TranseptSource::new(
+            &shared.transept,
+        )));
+    shared.transept_streams.start();
+    shared.transept_sound.start(shared.sound.engine.tap());
+    shared
+        .transept
+        .set_host(Arc::new(TranseptHost(Arc::downgrade(&shared))));
     let sh = shared.clone();
     tokio::task::spawn_blocking(move || {
         let discovery = sh.transept_discovery();

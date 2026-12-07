@@ -1,8 +1,8 @@
 <script lang="ts">
   // Notices as toasts, bottom centre (rules in toasts.ts). "N more" opens Diagnostics, which
   // keeps the full picture.
-  import type { Connection } from "../server";
-  import Toast from "../ui/Toast.svelte";
+  import type { Connection } from "@vesper/client";
+  import Toast from "@vesper/ui/Toast.svelte";
   import { shell } from "../state/shell.svelte";
   import { toastLifetime, visibleToasts } from "./toasts";
 

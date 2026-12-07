@@ -4,10 +4,9 @@
   // settings backups and the site's identity, then apply. "Restart needed" once the site's
   // identity was staged.
   import type { ImportPreview, ImportResult, ImportUpload } from "$protocol";
-  import { Button, Chip } from "../../ui";
+  import { Button, Chip } from "@vesper/ui";
   import { useSite } from "../../site/host";
-  import { ApiRequestError } from "../../server/rest";
-  import { errorText } from "../../state/errors";
+  import { ApiRequestError, errorText } from "@vesper/client";
   import { formatBytes } from "../library/logic";
   import { CHOICE_LABEL, COMPARISON, defaultChoices, formatWhen, importNote, importOptions, importRequest, type ImportChoice } from "./logic";
 

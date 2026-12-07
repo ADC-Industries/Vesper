@@ -6,7 +6,7 @@
   // is on. Saved whole with "Save playlist".
   import { untrack } from "svelte";
   import type { SignageContent, SignageFeed, SignageItem, SignagePlaylist, Transition } from "$protocol";
-  import { Button, Select } from "../../ui";
+  import { Button, Select } from "@vesper/ui";
   import { signagePage } from "../../state/signage.svelte";
   import { shell } from "../../state/shell.svelte";
   import { contentKind, contentLabel, playlistLength, type Names } from "./signage";

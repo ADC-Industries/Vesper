@@ -4,8 +4,8 @@
   // screen's editor (name, colour, arrangement, role, a stage screen's mask, size, rate, alpha,
   // outputs with Hardware / Color / Corner Pin / Alpha Key tabs). Changes are staged and go live
   // on Apply (the page toolbar, through `screensState.editor`); conflicts and validation as before.
-  import Switch from "../../ui/Switch.svelte";
-  import Chip from "../../ui/Chip.svelte";
+  import Switch from "@vesper/ui/Switch.svelte";
+  import Chip from "@vesper/ui/Chip.svelte";
   import Plus from "lucide-svelte/icons/plus";
   import Ellipsis from "lucide-svelte/icons/ellipsis";
   import Trash2 from "lucide-svelte/icons/trash-2";
@@ -16,12 +16,12 @@
   import { screensState } from "../../state/screens.svelte";
   import { shell } from "../../state/shell.svelte";
   import { useLive } from "../../live";
-  import { ApiRequestError } from "../../server";
+  import { ApiRequestError } from "@vesper/client";
   import { windowCentre } from "../../tauri";
   import ColorTab from "./ColorTab.svelte";
   import CornerPinTab from "./CornerPinTab.svelte";
   import ChunkError from "../../components/ChunkError.svelte";
-  import { Dialog, Menu, Popover } from "../../ui";
+  import { Dialog, Menu, Popover } from "@vesper/ui";
   import { untrack } from "svelte";
   // The mask editor loads on first use (its own chunk, shared with the Looks tab).
   const maskEditorModule = () => import("./MaskEditor.svelte");

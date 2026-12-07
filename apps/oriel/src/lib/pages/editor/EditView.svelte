@@ -3,12 +3,12 @@
   // the canvas and the text field in the centre; the inspector (with the objects docked) on the
   // right. Owns the editor state (the page's toolbar gets it through `st`) and the editing keys.
   import { onDestroy, untrack } from "svelte";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { useLive } from "../../live";
   import type { EditState } from "../../edit/editState.svelte";
   import { allSlides } from "../../edit/ops";
-  import Splitter from "../../ui/Splitter.svelte";
+  import Splitter from "@vesper/ui/Splitter.svelte";
   import EditSlides from "./EditSlides.svelte";
   import EditCanvas from "./EditCanvas.svelte";
   import EditInspector from "./EditInspector.svelte";

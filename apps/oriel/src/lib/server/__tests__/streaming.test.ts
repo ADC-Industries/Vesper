@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StreamingStatus } from "$protocol";
-import { RestClient } from "../rest";
+import { RestClient } from "@vesper/client";
 import { StreamingClient, formatBytes, formatDuration, hasHiddenValue, indicator, serverKey, serverOf } from "../streaming";
 
 describe("StreamingClient", () => {

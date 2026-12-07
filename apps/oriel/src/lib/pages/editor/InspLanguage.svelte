@@ -6,7 +6,7 @@
   // to another slide discards it.
   import Sparkles from "lucide-svelte/icons/sparkles";
   import type { Slide } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import type { EditState } from "../../edit/editState.svelte";
   import { isMachineTranslation, MACHINE_NOTICE, presentationLanguage, proposedText, secondText, slideLanguage } from "../../edit/language";
   import { primaryTextIndex } from "../../edit/reflow";

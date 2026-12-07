@@ -6,7 +6,7 @@
 // tested.
 
 import type { SiteCodex, SiteCodexes } from "$protocol";
-import { RestClient } from "./rest";
+import { RestClient } from "@vesper/client";
 
 /** The preference holding this computer's choice (a server ID). */
 export const CODEX_PREF = "libraryCodex";

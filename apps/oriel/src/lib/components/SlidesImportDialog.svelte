@@ -6,7 +6,7 @@
   import FileUp from "lucide-svelte/icons/file-up";
   import Info from "lucide-svelte/icons/info";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
-  import { Button, Dialog, Field, Select } from "../ui";
+  import { Button, Dialog, Field, Select } from "@vesper/ui";
   import { EXPORT_HINT, PPTX_ENDINGS, progressFraction, progressText, slideNotes, slideStatus, summary } from "../server/slidesImport";
   import { DEFAULT_LIBRARY, slidesImport as s } from "../state/slidesImport.svelte";
   import { libraryState } from "../state/library.svelte";

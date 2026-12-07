@@ -69,7 +69,7 @@ if [[ $build == 1 ]]; then
   # YouVersion Platform's app key from this machine's private file, if any (never printed).
   source "$root/packaging/youversion-key.sh"
   (cd "$root" && cargo build --release --locked --target "$target" -p vesper-server --bin vesper)
-  (cd "$root/apps/oriel" && { [[ -d node_modules ]] || npm ci --prefer-offline; } && npm run build)
+  { [[ -d "$root/node_modules" ]] || (cd "$root" && npm ci --prefer-offline); } && (cd "$root/apps/oriel" && npm run build)
   [[ -n "${VESPER_SCRIPTURE_DIR:-}" ]] || "$root/scripts/fetch-scripture.sh"
 fi
 exe="$target_dir/$target/release/vesper.exe"

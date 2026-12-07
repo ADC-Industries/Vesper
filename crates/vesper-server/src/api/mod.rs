@@ -58,7 +58,13 @@
 //! | `GET /api/v1/streaming`, `PUT …/recording`, `POST …/targets`, `PUT/DELETE …/targets/{id}`, `POST …/targets/{id}/start`, `…/stop`; `GET /api/v1/streaming/status`; `POST /api/v1/recording/start`, `/stop`, `/split` | recording and streaming a screen ([`crate::gateways`]) |
 //! | `POST /api/v1/chordpro/parse`, `GET /api/v1/presentations/{id}/chordpro` | ChordPro → a new presentation; a presentation as ChordPro ([`chordpro`]) |
 //! | `POST /api/v1/songselect/parse` | a SongSelect file (lyrics `.txt`, `.usr`, ChordPro) or pasted SongSelect lyrics → a new presentation with its song metadata ([`songselect`]) |
-//! | `/api/v1/transept/...` | Vesper Transept: the switcher engine in this server and its PTZ cameras ([`transept`]) |
+//! | `/api/v1/transept/...` | Vesper Transept: the switcher engine in this server, its PTZ cameras, scenes, buses, transition and format ([`transept`]) |
+//! | `/api/v1/transept/sound…` | Vesper Transept's stream mix ([`transept_sound`]) |
+//! | `/api/v1/transept/streams…`, `…/recording…`, `…/recordings` | Vesper Transept's streams and recording ([`transept_streams`]) |
+//! | `GET  /api/v1/transept/video` | WebSocket: Transept's preview video, H.264 or JPEG ([`transept_video`]) |
+//! | `/api/v1/transept/rundowns…`, `…/rundown…` | Vesper Transept's rundowns and stepping through the active one ([`transept_rundowns`]) |
+//! | `/api/v1/transept/vertical…`, `…/scenes/{id}/vertical` | Vesper Transept's vertical version: on or off, its buses, transition and each scene's vertical framing ([`transept_vertical`]) |
+//! | `/api/v1/transept/captions…` | Vesper Transept's captions: closed captions in the stream, a band in the picture ([`transept_captions`]) |
 //! | `/api/v1/scripture/...` | Bible translations, references, passages, search ([`vesper_scripture::api`]); slides, previews and presentations from a passage ([`scripture`]) |
 //!
 //! Every route except the first two needs a trusted local request or a paired token
@@ -100,6 +106,13 @@ mod streaming;
 mod themes;
 mod thumbnails;
 mod transept;
+mod transept_captions;
+mod transept_library;
+mod transept_rundowns;
+mod transept_sound;
+mod transept_streams;
+mod transept_vertical;
+mod transept_video;
 mod translate;
 mod updates;
 mod usage;
@@ -225,6 +238,13 @@ pub const CAPABILITIES: &[&str] = &[
     "translate",
     "exports",
     "transept",
+    "transeptVideo",
+    "transeptStreams",
+    "transeptLibrary",
+    "transeptSound",
+    "transeptRundowns",
+    "transeptVertical",
+    "transeptCaptions",
 ];
 
 /// Builds the router.
@@ -294,6 +314,13 @@ pub fn router(app: AppState) -> Router {
         .merge(chordpro::routes())
         .merge(translate::routes())
         .merge(transept::routes())
+        .merge(transept_streams::routes())
+        .merge(transept_sound::routes())
+        .merge(transept_library::routes())
+        .merge(transept_rundowns::routes())
+        .merge(transept_vertical::routes())
+        .merge(transept_captions::routes())
+        .merge(transept_video::routes())
         .merge(songselect::routes())
         .fallback(not_found_route)
         // A show box forwards content writes to the site's Codex (write-through).

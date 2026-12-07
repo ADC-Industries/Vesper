@@ -8,7 +8,7 @@
   import type { Build, BuildStart, Direction, Slide, TransitionKind } from "$protocol";
   import type { EditState } from "../../edit/editState.svelte";
   import { elementName } from "../../edit/elements";
-  import Button from "../../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   import Num from "./Num.svelte";
   import { EFFECTS, TRIGGERS, buildSteps, effectOf, moveBuild, newBuild, paragraphBuilds, paragraphCount, stepCount, withEffect, type BuildEffect } from "./builds";
   import { DIRECTIONS } from "./transitions";

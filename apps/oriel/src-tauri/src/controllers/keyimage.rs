@@ -13,9 +13,9 @@ use super::streamdeck::{ImageFormat, Model};
 
 /// Inter, Latin and Latin Extended (the subsets Oriel's web build ships).
 const INTER_LATIN: &[u8] =
-    include_bytes!("../../../src/assets/fonts/inter-latin-wght-normal.woff2");
+    include_bytes!("../../../../../packages/ui/src/fonts/inter-latin-wght-normal.woff2");
 const INTER_LATIN_EXT: &[u8] =
-    include_bytes!("../../../src/assets/fonts/inter-latin-ext-wght-normal.woff2");
+    include_bytes!("../../../../../packages/ui/src/fonts/inter-latin-ext-wght-normal.woff2");
 
 /// How a key is highlighted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]

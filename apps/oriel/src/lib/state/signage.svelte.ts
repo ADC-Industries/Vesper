@@ -8,7 +8,7 @@ import type { MediaBinNode, PresentationSummary, PutSignageChannel, SignageFeed,
 import { changes } from "./events";
 import { session } from "./session.svelte";
 import { sitePage } from "./site.svelte";
-import { errorText } from "./errors";
+import { errorText } from "@vesper/client";
 import { SignageClient } from "../server/signage";
 import { setSignageSources } from "../pages/site/signage";
 

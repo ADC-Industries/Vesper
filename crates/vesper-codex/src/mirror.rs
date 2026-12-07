@@ -1618,7 +1618,9 @@ impl Mirror {
             channel,
             codex,
             &job.id,
-            applied.map(|a| a.restart).map_err(|e| e.message),
+            applied
+                .map(|a| (a.restart, a.not_restored))
+                .map_err(|e| e.message),
         );
     }
 
@@ -1627,12 +1629,12 @@ impl Mirror {
         channel: &Channel,
         codex: &str,
         id: &str,
-        r: Result<Vec<String>, String>,
+        r: Result<(Vec<String>, Vec<String>), String>,
     ) {
         use super::backups::remote;
-        let (ok, error, restart) = match r {
-            Ok(restart) => (true, None, restart),
-            Err(e) => (false, Some(e), Vec::new()),
+        let (ok, error, (restart, not_restored)) = match r {
+            Ok(r) => (true, None, r),
+            Err(e) => (false, Some(e), Default::default()),
         };
         let report = remote::ResultRequest {
             v: link::VERSION,
@@ -1640,6 +1642,7 @@ impl Mirror {
             ok,
             error,
             restart,
+            not_restored,
         };
         if let Err(e) =
             ask_api::<serde_json::Value>(channel, codex, remote::RESTORE_RESULT, &report, ASK)

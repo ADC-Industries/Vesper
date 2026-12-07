@@ -2,7 +2,7 @@
   // A full-screen page: its toolbar row (name, controls, Done or Close, back to where the
   // operator came from) over the page's content. Used by every page but Show.
   import type { Snippet } from "svelte";
-  import PageToolbar from "../ui/PageToolbar.svelte";
+  import PageToolbar from "@vesper/ui/PageToolbar.svelte";
   import { shell } from "../state/shell.svelte";
   import { pageDef, type PageId } from "../shell/pages";
 

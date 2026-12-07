@@ -7,6 +7,9 @@
 //!
 //! Run one file's tests with a module filter, for example
 //! `sg render -c "cargo test -p vesper-server --test server site::"`.
+// Proving wgpu's types `Send` and `Sync` (idn-switcher's GPU compositor is built into the
+// server) goes deeper than the default limit of 128.
+#![recursion_limit = "256"]
 
 mod common;
 
@@ -69,6 +72,13 @@ mod stage;
 mod streaming;
 mod themes;
 mod transept;
+mod transept_captions;
+mod transept_rundowns;
+mod transept_scenes;
+mod transept_sound;
+mod transept_streams;
+mod transept_vertical;
+mod transept_video;
 mod translate;
 mod updates;
 mod video;

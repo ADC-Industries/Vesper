@@ -15,7 +15,9 @@ import type { ShowState } from "./ShowState";
 import type { SiteEvent } from "./SiteEvent";
 import type { SitePart } from "./SitePart";
 import type { TimerTick } from "./TimerTick";
+import type { TranseptSoundLevel } from "./TranseptSoundLevel";
 import type { TranseptStatus } from "./TranseptStatus";
+import type { TranseptStreamsStatus } from "./TranseptStreamsStatus";
 
 /**
  * A message from the server.
@@ -122,7 +124,15 @@ sources: Array<LiveSource>, } | { "type": "transeptChanged",
 /**
  * The status.
  */
-transept: TranseptStatus, } | { "type": "pong", 
+transept: TranseptStatus, } | { "type": "transeptStreamsChanged", 
+/**
+ * The status.
+ */
+streams: TranseptStreamsStatus, } | { "type": "transeptSoundLevels", 
+/**
+ * The sources' meters (after their fader, before mute), then `master` and `monitor`.
+ */
+levels: Array<TranseptSoundLevel>, } | { "type": "pong", 
 /**
  * The ping's `id`.
  */

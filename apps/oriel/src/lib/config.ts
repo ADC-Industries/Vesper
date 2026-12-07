@@ -1,15 +1,14 @@
 /**
  * Product naming lives here and only here. "Vesper" is the product family: the server is
  * Vesper and this control app is Vesper Oriel. Window title and first menu use the short
- * `APP_NAME`; the About box, the browser tab and the client name use `APP_FULL_NAME`.
+ * `APP_NAME`; the About box, the browser tab and the client name use `APP_FULL_NAME`. The family's
+ * name and the server's port are the shared client's (`@vesper/client`).
  */
-export const FAMILY_NAME = "Vesper";
+import { FAMILY_NAME } from "@vesper/client";
+
+export { DEFAULT_PORT, FAMILY_NAME, SERVER_NAME } from "@vesper/client";
 export const APP_NAME = "Oriel";
 export const APP_FULL_NAME = `${FAMILY_NAME} ${APP_NAME}`;
-export const SERVER_NAME = FAMILY_NAME;
-
-/** Default API port of the server (see crates/protocol/README.md, Discovery). */
-export const DEFAULT_PORT = 5555;
 
 /** localStorage key prefix. */
 export const STORAGE_PREFIX = "oriel.";

@@ -6,8 +6,8 @@
   import type { SecondLanguageStyle } from "$protocol";
   import { session } from "../../state/session.svelte";
   import { fromHex, toHex } from "../../edit/color";
-  import ColorWell from "../../ui/ColorWell.svelte";
-  import Switch from "../../ui/Switch.svelte";
+  import ColorWell from "@vesper/ui/ColorWell.svelte";
+  import Switch from "@vesper/ui/Switch.svelte";
   import { errorText, SerialSaves } from "./secondLanguageStyle";
   import { untrack } from "svelte";
 

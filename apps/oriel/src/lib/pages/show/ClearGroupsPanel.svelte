@@ -11,12 +11,11 @@
   import Trash from "lucide-svelte/icons/trash-2";
   import X from "lucide-svelte/icons/x";
   import type { ClearGroupEntry, ClearTarget, Color } from "$protocol";
-  import type { Connection } from "../../server";
-  import { withoutRevision } from "../../server/rest";
+  import { type Connection, withoutRevision } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { shell } from "../../state/shell.svelte";
   import { cssColor } from "../../model";
-  import { Button, EmptyState } from "../../ui";
+  import { Button, EmptyState } from "@vesper/ui";
   import ClearGroupIcon from "../../components/ClearGroupIcon.svelte";
   import { addTarget, freeName, freeOptions, ICONS, movedKey, moveTarget, removeTarget, sameTint, targetKey, targetLabel, TINTS } from "./clearGroups";
 

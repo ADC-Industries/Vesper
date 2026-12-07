@@ -5,7 +5,7 @@
   // give it an action. MIDI messages are learned the same way. Mappings stay on this computer
   // (Export… / Import… carry them to another). In a browser: a note that this needs the app.
   import { onMount } from "svelte";
-  import { Button, Segmented, Slider, StatusDot } from "../../ui";
+  import { Button, Segmented, Slider, StatusDot } from "@vesper/ui";
   import ControllerAction from "./ControllerAction.svelte";
   import { controllers } from "../../state/controllers.svelte";
   import {

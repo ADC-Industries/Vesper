@@ -33,7 +33,7 @@ import type {
   Screen,
   ServerInfo,
 } from "$protocol";
-import { groupServers, type ListedServer } from "../connectList";
+import { groupServers, type ListedServer, RestClient, errorText } from "@vesper/client";
 import { applyChoices, collisionState, settled, type CollisionState } from "../server/collisions";
 import { PackagesClient } from "../server/packages";
 import {
@@ -60,7 +60,6 @@ import {
   type LaterParts,
   type LookRefs,
 } from "../server/ppImport";
-import { RestClient } from "../server/rest";
 import { readRemembered, REMEMBERED_PREF, sendTargets, type SendTarget } from "../server/sendTo";
 import {
   discoverServers,
@@ -77,7 +76,6 @@ import {
   type PpServerDocs,
   type PpTarget,
 } from "../tauri";
-import { errorText } from "./errors";
 import { libraryPage } from "./library.svelte";
 import { creds } from "./prefs";
 import { session } from "./session.svelte";

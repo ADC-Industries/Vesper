@@ -5,11 +5,9 @@
 // after each write here (the `documentChanged` that follows does the same for other Oriels).
 
 import type { CollectionMedia, GlobalGroup, MediaBinDetail, PlaylistDetail } from "$protocol";
-import type { Connection } from "../server";
-import { ApiRequestError, type RestClient } from "../server/rest";
+import { type Connection, ApiRequestError, type RestClient, errorText } from "@vesper/client";
 import { addToBinOps, addToPlaylistOps, binLabel, binMove, groupMove, mediaBinRows, nameOk, type BinRow } from "../pages/library/bins";
 import { mediaKind } from "../pages/library/logic";
-import { errorText } from "./errors";
 import { changes } from "./events";
 import { libraryPage } from "./library.svelte";
 import { mediaState } from "./media.svelte";

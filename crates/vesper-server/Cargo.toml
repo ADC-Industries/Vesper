@@ -1,6 +1,6 @@
 [package]
 name = "vesper-server"
-version = "0.5.5"
+version = "0.5.6"
 edition.workspace = true
 license.workspace = true
 description = "Vesper, the headless render/playout server: show state, render loops, outputs, control API (REST + WebSocket), pairing, mDNS"
@@ -51,9 +51,13 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # Signage's data feeds (`signage::feeds`): IDN's feed reader (Google Sheets, CSV/TSV, JSON,
 # XML/RSS); it turns on the IDN library's HTTP client, which also reads the weather.
 idn-feeds = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.7-Beta46" }
-# Vesper Transept's switcher engine (`transept`): IDN's `idn-switcher` library. Its default
-# features (FFmpeg streams, the GPU compositor, a sound card) aren't used yet: cameras only.
-idn-switcher = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.7-Beta46", default-features = false }
+# Vesper Transept's switcher engine (`transept`): IDN's `idn-switcher` library with its GPU
+# compositor (`gpu`), which composites on the renderer's wgpu device (one device per process).
+# Its `ffmpeg` feature too (FFmpeg-backed inputs; Transept's streams use idn-ffmpeg's gateway,
+# `transept_streams`); its sound card feature isn't used yet.
+idn-switcher = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.7-Beta46", default-features = false, features = ["gpu", "ffmpeg"] }
+# The renderer's wgpu device handed to Transept's engine (the version `render` uses).
+wgpu = "30.0.1"
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

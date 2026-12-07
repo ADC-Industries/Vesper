@@ -4,7 +4,7 @@
   // letter jumps, Enter / Space choose, Esc / Tab close. It takes the focus when it opens; the
   // page puts it back in the slide's text when it closes.
   import Check from "lucide-svelte/icons/check";
-  import { menuMove, menuTypeahead } from "../../ui/logic";
+  import { menuMove, menuTypeahead } from "@vesper/ui";
   import { cssColor } from "../../model";
   import { entryFocusable, type SlideMenuEntry } from "./slideMenu";
 

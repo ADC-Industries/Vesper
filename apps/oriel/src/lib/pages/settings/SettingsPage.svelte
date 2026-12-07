@@ -13,7 +13,7 @@
   import { onMount } from "svelte";
   import type { OutputTransportInfo } from "$protocol";
   import { PROTOCOL_VERSION } from "$protocol";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import PageFrame from "../PageFrame.svelte";
   import { APP_FULL_NAME } from "../../config";
   import { isTauri } from "../../tauri";

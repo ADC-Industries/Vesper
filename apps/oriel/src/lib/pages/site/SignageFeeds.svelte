@@ -7,7 +7,7 @@
   // as its own setting says (°F by default); a status line with the last update or why reads
   // fail, and the weather now with its icon) and the weekly service times the countdown counts to.
   import type { SignageFeed, SignageFeedPreview, SignagePlace, SignageServiceTime, SignageSettings, SignageWeather, SignageWeatherStatus } from "$protocol";
-  import { Button, Segmented, Select, StatusDot, Switch } from "../../ui";
+  import { Button, Segmented, Select, StatusDot, Switch } from "@vesper/ui";
   import { signagePage } from "../../state/signage.svelte";
   import { DAYS, feedStatus, hhmm, parseHhmm } from "./signage";
   import { weatherIconSvg, weatherStatus } from "./weather";

@@ -792,12 +792,14 @@ async fn a_launcher_joins_the_site_and_reports_only_as_its_own_machine() {
     server.shutdown().await.unwrap();
 }
 
-/// K2: a Launcher's pairing brings the PC's Oriel key, which the Launcher holds for Oriel with
-/// the site's server and site, and has re-issued with its own Launcher key: the PC's row then
-/// holds the new key.
+/// K2: a Launcher's pairing brings the PC's app keys (Oriel's and Transept's, named after the
+/// PC and the app), which the Launcher holds for each app with the site's server and site, and
+/// has re-issued one app at a time with its own Launcher key: the PC's row then holds the new
+/// key, the other app's untouched.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_launcher_holds_its_pcs_oriel_key_and_has_it_reissued() {
-    let fx = fixture("updates-launcher-oriel-key");
+async fn a_launcher_holds_its_pcs_app_keys_and_has_them_reissued() {
+    use protocol::PcApp;
+    let fx = fixture("updates-launcher-app-keys");
     let server = start_with_site(&fx, true, vesper_server::site::SiteConfig::loopback()).await;
     let addr = server.addr;
     let url = format!("http://{addr}");
@@ -805,13 +807,17 @@ async fn a_launcher_holds_its_pcs_oriel_key_and_has_it_reissued() {
     a.join(&url, Some(server.pairing_code()), None)
         .await
         .unwrap();
-    let h = a.oriel_handoff().expect("the PC's Oriel key");
+    let h = a.handoff(PcApp::Oriel).expect("the PC's Oriel key");
+    let t = a.handoff(PcApp::Transept).expect("the PC's Transept key");
+    assert_eq!((h.app, t.app), (PcApp::Oriel, PcApp::Transept));
+    assert_ne!(h.key.key_id, t.key.key_id);
     let info = get_json(addr, "/api/v1/server").await;
     assert_eq!(h.server_id, info["id"].as_str().unwrap());
     assert_eq!(Some(h.site_id.as_str()), info["siteId"].as_str());
     assert_eq!(h.base_url, url);
     assert_eq!(h.pc_id, a.machine_id());
     assert!(h.key.token.starts_with("idn1."), "{h:?}");
+    assert!(t.key.token.starts_with("idn1."), "{t:?}");
     let row = |pcs: &Value| {
         pcs.as_array()
             .unwrap()
@@ -820,14 +826,55 @@ async fn a_launcher_holds_its_pcs_oriel_key_and_has_it_reissued() {
             .cloned()
             .unwrap_or_else(|| panic!("the PC's row: {pcs}"))
     };
+    let app = |pc: &Value, name: &str| {
+        pc["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["app"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} in {pc}"))
+    };
     let pc = row(&get_json(addr, "/api/v1/site/pcs").await);
-    assert_eq!(pc["oriel"]["keyId"], h.key.key_id.as_str(), "{pc}");
-    assert_eq!(pc["orielState"], "notInstalled", "{pc}");
-    let again = a.reissue_oriel_key().await.unwrap();
-    assert_ne!(again.key.key_id, h.key.key_id);
+    assert_eq!(
+        app(&pc, "oriel")["key"]["keyId"],
+        h.key.key_id.as_str(),
+        "{pc}"
+    );
+    assert_eq!(app(&pc, "oriel")["state"], "notInstalled", "{pc}");
+    assert_eq!(
+        app(&pc, "transept")["key"]["keyId"],
+        t.key.key_id.as_str(),
+        "{pc}"
+    );
+    assert_eq!(app(&pc, "transept")["state"], "notInstalled", "{pc}");
+    // Named after the PC and the app.
+    let keys = get_json(addr, "/api/v1/site/api-keys").await;
+    let name = |id: &str| {
+        keys.as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["id"] == id)
+            .map(|k| k["name"].as_str().unwrap().to_string())
+    };
+    assert_eq!(name(&h.key.key_id).as_deref(), Some("Oriel – Booth PC"));
+    assert_eq!(name(&t.key.key_id).as_deref(), Some("Transept – Booth PC"));
+
+    let again = a.reissue_app_key(PcApp::Transept).await.unwrap();
+    assert_ne!(again.key.key_id, t.key.key_id);
     let pc = row(&get_json(addr, "/api/v1/site/pcs").await);
-    assert_eq!(pc["oriel"]["keyId"], again.key.key_id.as_str(), "{pc}");
-    assert_eq!(a.oriel_handoff().unwrap(), again);
+    assert_eq!(
+        app(&pc, "transept")["key"]["keyId"],
+        again.key.key_id.as_str(),
+        "{pc}"
+    );
+    assert_eq!(
+        app(&pc, "oriel")["key"]["keyId"],
+        h.key.key_id.as_str(),
+        "untouched: {pc}"
+    );
+    assert_eq!(a.handoff(PcApp::Transept).unwrap(), again);
+    assert_eq!(a.handoff(PcApp::Oriel).unwrap(), h);
 }
 
 /// Round 3: a display box's Launcher gets a join code from the site's server with its own
@@ -879,7 +926,7 @@ async fn a_launcher_gets_a_join_code_for_its_own_machine_only() {
     // Chapel Box's key can't ask for Lobby Box; no key (the server machine) or a client's key
     // gets none either.
     let bearer_b = format!("Bearer {}", b.site().unwrap().token);
-    for name in ["join-code", "oriel-key"] {
+    for name in ["join-code", "app-key/oriel", "app-key/transept"] {
         let path = format!("/api/v1/updates/launchers/{}/{name}", a.machine_id());
         let r = http(
             addr,
@@ -905,8 +952,32 @@ async fn a_launcher_gets_a_join_code_for_its_own_machine_only() {
     .await;
     assert_eq!(r.status, 401, "{}", String::from_utf8_lossy(&r.body));
 
+    // Another app: 404 (with the right Launcher key).
+    let r = http(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/updates/launchers/{}/app-key/cantor",
+            a.machine_id()
+        ),
+        &[("Authorization", bearer_a.as_str())],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.status, 404, "{}", String::from_utf8_lossy(&r.body));
+    // The route before 0.5.6 is gone.
+    let r = http(
+        addr,
+        "POST",
+        &format!("/api/v1/updates/launchers/{}/oriel-key", a.machine_id()),
+        &[("Authorization", bearer_a.as_str())],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.status, 401, "{}", String::from_utf8_lossy(&r.body));
+
     // The PC's Oriel key, re-issued with the Launcher key: the one before stops.
-    let path = format!("/api/v1/updates/launchers/{}/oriel-key", a.machine_id());
+    let path = format!("/api/v1/updates/launchers/{}/app-key/oriel", a.machine_id());
     let reissue = || async {
         http(
             addr,
@@ -961,7 +1032,14 @@ async fn a_launcher_gets_a_join_code_for_its_own_machine_only() {
         .find(|p| p["id"] == a.machine_id())
         .unwrap()
         .clone();
-    assert_eq!(row["oriel"]["keyId"], second["keyId"], "{row}");
+    let oriel = row["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["app"] == "oriel")
+        .cloned()
+        .unwrap();
+    assert_eq!(oriel["key"]["keyId"], second["keyId"], "{row}");
     assert_eq!(
         row["launcher"]["keyId"].as_str(),
         Some(a.site().unwrap().key_id.as_str())
@@ -971,7 +1049,7 @@ async fn a_launcher_gets_a_join_code_for_its_own_machine_only() {
 
 /// `vesper-launcher leave`: a machine's Launcher takes its own PC out of the site with its
 /// Launcher key (`DELETE /api/v1/updates/launchers/{machineId}`): the row goes with every key
-/// (the Launcher key and the PC's Oriel key revoked), and the Launcher forgets its keys. Only
+/// (the Launcher key and the PC's app keys revoked), and the Launcher forgets its keys. Only
 /// for its own machine: another machine's Launcher key, no key or a client's key can't.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_launcher_leaves_the_site_with_its_own_key() {
@@ -988,7 +1066,11 @@ async fn a_launcher_leaves_the_site_with_its_own_key() {
         .await
         .unwrap();
     let (key_a, key_b) = (a.site().unwrap(), b.site().unwrap());
-    let oriel_a = key_a.oriel.clone().expect("the PC's Oriel key");
+    let oriel_a = key_a
+        .app_keys
+        .get(&protocol::PcApp::Oriel)
+        .cloned()
+        .expect("the PC's Oriel key");
     let rows = || async {
         get_json(addr, "/api/v1/site/pcs")
             .await
@@ -1039,6 +1121,8 @@ async fn a_launcher_leaves_the_site_with_its_own_key() {
     };
     assert_eq!(revoked(&key_a.key_id), Some(json!(true)), "{keys}");
     assert_eq!(revoked(&oriel_a.key_id), Some(json!(true)), "{keys}");
+    let transept_a = &key_a.app_keys[&protocol::PcApp::Transept];
+    assert_eq!(revoked(&transept_a.key_id), Some(json!(true)), "{keys}");
     assert_eq!(revoked(&key_b.key_id), Some(json!(false)), "{keys}");
     // Once more with the revoked key: nothing to take out (refused).
     let r = http(

@@ -6,7 +6,7 @@
   // and Cancel. Reusable: it gets the codes and says what was asked.
   import type { PcRole, SitePairingCode } from "$protocol";
   import { onDestroy } from "svelte";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { PC_ROLE_NAME, codesStale, rollingRoleText, secondsLeft } from "./access";
   import { mmss, spacedCode } from "./logic";
 

@@ -78,11 +78,11 @@ pub struct PairRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub launcher: Option<String>,
-    /// With `launcher`: make the PC's Oriel key too (`PairResponse.oriel`), which the Launcher
-    /// holds until Oriel is installed. Absent: yes; a display box sends `false`.
+    /// With `launcher`: make the PC's app keys too, one per app (`PairResponse.appKeys`), which
+    /// the Launcher holds until each app is installed. Absent: yes; a display box sends `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub oriel: Option<bool>,
+    pub app_keys: Option<bool>,
 }
 
 /// `202` answer to `POST /api/v1/pair` (and `GET /api/v1/pair/{pairingId}` while it waits):
@@ -130,11 +130,11 @@ pub struct PairResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub role: Option<crate::PcRole>,
-    /// A Launcher's pairing: the PC's Oriel key, for the Launcher to hold and hand over to
-    /// Oriel on the PC (absent with `oriel: false`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub oriel: Option<crate::PairedKey>,
+    /// A Launcher's pairing: the PC's app keys, one per app ([`crate::PcApp`]), for the
+    /// Launcher to hold and hand over to each app on the PC (empty with `appKeys: false`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<crate::PairedAppKey>>")]
+    pub app_keys: Vec<crate::PairedAppKey>,
 }
 
 /// `GET /api/v1/state`: the current state, for scripts that do not keep a WebSocket open.

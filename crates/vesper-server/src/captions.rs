@@ -42,6 +42,9 @@
 //!   whisper pass of the running engine aren't stopped; they take a few seconds at most.
 //! - **Network.** With `network` on, each line is sent on an IDN text-only source called
 //!   "Captions" (`text/1`).
+//! - **Transept.** Each final line also goes to Transept's captions
+//!   ([`crate::transept::Transept::vesper_caption`]), which put it in the stream when they
+//!   are on and take Vesper's lines.
 
 use crate::{Shared, lock};
 use model::{CaptionPosition, CaptionProcessor, CaptionSource, CaptionsConfig};
@@ -467,6 +470,13 @@ impl Hub {
         }
         l.at = Some(Instant::now());
         drop(l);
+        // Transept's stream takes the final lines too (closed captions, the picture's band).
+        if is_final
+            && !text.is_empty()
+            && let Some(sh) = self.shared.get().and_then(Weak::upgrade)
+        {
+            sh.transept.vesper_caption(&text);
+        }
         if let Some(net) = lock(&self.network).as_ref() {
             let lang = lock(&self.config).language.clone();
             net.send_caption(&idn_open_protocol::text::CaptionLine {

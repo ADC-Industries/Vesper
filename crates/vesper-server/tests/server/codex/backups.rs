@@ -1144,3 +1144,253 @@ async fn a_daily_snapshot_that_failed_is_tried_again() {
     server.shutdown().await.unwrap();
     std::fs::remove_dir_all(&fx.dir).ok();
 }
+
+/// `GET /api/v1/transept` until `pred` holds.
+async fn transept_until(addr: SocketAddr, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let st = get_json(addr, "/api/v1/transept").await;
+        if pred(&st) {
+            return st;
+        }
+        assert!(Instant::now() < deadline, "{what}: {st}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Transept's settings (`machine/transept.json`) are in this box's snapshot; restoring it
+/// brings the cameras, scenes and format back and restarts the engine with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transept_settings_are_backed_up_and_restored() {
+    let fx = fixture("codex-backups-transept");
+    let server = start_with(&fx, quiet(), SiteConfig::off()).await;
+    let addr = server.addr;
+    let cams = "/api/v1/transept/cameras";
+    let a = ok(
+        &call(addr, "POST", cams, None, Some(json!({"name": "Cam A"}))).await,
+        201,
+        "camera A",
+    )["id"]
+        .clone();
+    let b = ok(
+        &call(addr, "POST", cams, None, Some(json!({"name": "Cam B"}))).await,
+        201,
+        "camera B",
+    )["id"]
+        .clone();
+    let hd720 = json!({"resolution": "1280x720", "fps": "30"});
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/transept/format",
+            None,
+            Some(json!({"format": hd720})),
+        )
+        .await,
+        200,
+        "format",
+    );
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/transept",
+            None,
+            Some(json!({"enabled": true})),
+        )
+        .await,
+        200,
+        "on",
+    );
+    let before = transept_until(addr, "the engine runs at 720p", |t| {
+        t["running"] == true && t["runningFormat"] == hd720
+    })
+    .await;
+    let scenes = before["scenes"].clone();
+    assert_eq!(scenes.as_array().unwrap().len(), 2, "{before}");
+
+    // The snapshot holds Transept's settings.
+    let snap = ok(
+        &call(addr, "POST", "/api/v1/codex/backups/snapshots", None, None).await,
+        201,
+        "snapshot",
+    );
+    let snap = snap["snapshot"]["id"].as_str().unwrap().to_string();
+    let set = own_set(addr).await["set"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let c = get_json(
+        addr,
+        &format!("/api/v1/codex/backups/{set}/snapshots/{snap}"),
+    )
+    .await;
+    let item = c["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["item"]["key"] == "machine/transept.json")
+        .unwrap_or_else(|| panic!("Transept in the snapshot: {c}"))
+        .clone();
+    assert_eq!(item["item"]["kind"], "transept");
+    assert_eq!(item["content"]["enabled"], true);
+    assert_eq!(item["content"]["format"], hd720);
+    assert_eq!(item["content"]["cameras"].as_array().unwrap().len(), 2);
+
+    // Changed since: camera B gone (and its scene), another format, Transept off.
+    let r = call(
+        addr,
+        "DELETE",
+        &format!("{cams}/{}", b.as_str().unwrap()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(r.status, 204);
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/transept/format",
+            None,
+            Some(json!({"format": {"resolution": "1920x1080", "fps": "25"}})),
+        )
+        .await,
+        200,
+        "format",
+    );
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/transept",
+            None,
+            Some(json!({"enabled": false})),
+        )
+        .await,
+        200,
+        "off",
+    );
+    let p = get_json(
+        addr,
+        &format!("/api/v1/codex/backups/{set}/snapshots/{snap}/preview"),
+    )
+    .await;
+    assert_eq!(p["summary"], "1 Transept settings changed", "{p}");
+    assert_eq!(p["restart"], json!([]), "no server restart");
+
+    // Restored: the cameras, scenes and format back, the engine running with them at once.
+    let r = ok(
+        &call(
+            addr,
+            "POST",
+            &format!("/api/v1/codex/backups/{set}/snapshots/{snap}/restore"),
+            None,
+            Some(json!({"items": ["machine/transept.json"]})),
+        )
+        .await,
+        200,
+        "restore",
+    );
+    assert_eq!(r["restart"], json!([]));
+    let after = transept_until(
+        addr,
+        "the engine runs again with the restored settings",
+        |t| t["enabled"] == true && t["running"] == true && t["runningFormat"] == hd720,
+    )
+    .await;
+    let names: Vec<&str> = after["cameras"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Cam A", "Cam B"], "{after}");
+    assert_eq!(after["format"], hd720);
+    assert_eq!(after["scenes"], scenes, "the scenes back with their IDs");
+    assert!(
+        after["cameras"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == a)
+    );
+
+    // While it records, a restore leaves Transept's settings as they are and says why; the
+    // rest of the restore still applies.
+    let undo = r["beforeRestore"]["id"].as_str().unwrap().to_string();
+    let folder = fx.dir.join("recordings");
+    std::fs::create_dir_all(&folder).unwrap();
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/transept/recording/settings",
+            None,
+            Some(json!({
+                "folder": folder.display().to_string(),
+                "name": "Restore",
+                "minFreeGb": 0.0,
+                "quality": "low",
+            })),
+        )
+        .await,
+        200,
+        "recording settings",
+    );
+    ok(
+        &call(addr, "POST", "/api/v1/transept/recording/start", None, None).await,
+        200,
+        "recording",
+    );
+    let held = ok(
+        &call(
+            addr,
+            "POST",
+            &format!("/api/v1/codex/backups/{set}/snapshots/{undo}/restore"),
+            None,
+            Some(json!({"items": ["machine/transept.json"]})),
+        )
+        .await,
+        200,
+        "restore while recording",
+    );
+    let why = held["notRestored"].as_array().cloned().unwrap_or_default();
+    assert_eq!(why.len(), 1, "{held}");
+    assert!(
+        why[0].as_str().unwrap().contains("recording"),
+        "names what is live: {held}"
+    );
+    let st = get_json(addr, "/api/v1/transept").await;
+    assert_eq!(st["enabled"], true, "{st}");
+    assert_eq!(st["running"], true, "{st}");
+    assert_eq!(st["cameras"].as_array().unwrap().len(), 2, "{st}");
+    let rec = get_json(addr, "/api/v1/transept/streams/status").await;
+    assert_eq!(rec["busy"], true, "still recording: {rec}");
+    ok(
+        &call(addr, "POST", "/api/v1/transept/recording/stop", None, None).await,
+        200,
+        "stop recording",
+    );
+
+    // Restoring onto a running engine restarts it: the undo (Transept off) stops it.
+    ok(
+        &call(
+            addr,
+            "POST",
+            &format!("/api/v1/codex/backups/{set}/snapshots/{undo}/restore"),
+            None,
+            Some(json!({"items": ["machine/transept.json"]})),
+        )
+        .await,
+        200,
+        "undo",
+    );
+    let st = transept_until(addr, "off again, one camera", |t| {
+        t["enabled"] == false && t["running"] == false
+    })
+    .await;
+    assert_eq!(st["cameras"].as_array().unwrap().len(), 1, "{st}");
+    server.shutdown().await.unwrap();
+}

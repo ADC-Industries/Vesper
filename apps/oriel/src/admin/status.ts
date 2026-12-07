@@ -4,8 +4,8 @@
 // `GET /server-machine/log`). README, "The server's machine (for a web admin panel)".
 
 import type { GpuDetails, ListenPort, LogTail, MachineDetails, NetInterface, OutputReport, VolumeInfo } from "$protocol";
-import type { RestClient } from "../lib/server/rest";
-import type { Status } from "../lib/ui/types";
+import type { RestClient } from "@vesper/client";
+import type { Status } from "@vesper/ui";
 import { formatBytes } from "../lib/pages/library/logic";
 import { rateLabel } from "../lib/pages/show/transport";
 

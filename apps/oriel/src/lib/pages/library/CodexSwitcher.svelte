@@ -7,7 +7,7 @@
   import { onMount } from "svelte";
   import Database from "lucide-svelte/icons/database";
   import Download from "lucide-svelte/icons/download";
-  import { StatusDot } from "../../ui";
+  import { StatusDot } from "@vesper/ui";
   import { codexes } from "../../state/codexes.svelte";
   import { openFrom } from "../../state/openFrom.svelte";
   import { codexLine } from "../../server/siteCodexes";

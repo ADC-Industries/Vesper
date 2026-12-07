@@ -6,11 +6,11 @@
   import Plus from "lucide-svelte/icons/plus";
   import Layers from "lucide-svelte/icons/layers";
   import PanelBottomClose from "lucide-svelte/icons/panel-bottom-close";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { mediaState } from "../../state/media.svelte";
   import { showDocsState } from "../../state/showDocs.svelte";
   import { showView, type BinTab } from "../../state/show.svelte";
-  import Tabs from "../../ui/Tabs.svelte";
+  import Tabs from "@vesper/ui/Tabs.svelte";
   import MediaTree from "./MediaTree.svelte";
   import MediaBinPanel from "./MediaBinPanel.svelte";
   import AudioSources from "./AudioSources.svelte";

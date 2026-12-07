@@ -7,7 +7,7 @@
   import type { DocumentKind } from "$protocol";
   import { presence } from "../state/presence.svelte";
   import { personLabel } from "../state/presenceLogic";
-  import { Button } from "../ui";
+  import { Button } from "@vesper/ui";
 
   let {
     kind,

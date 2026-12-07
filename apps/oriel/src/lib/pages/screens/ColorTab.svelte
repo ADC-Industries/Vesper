@@ -4,7 +4,7 @@
   // Changes apply live (PUT /screens/{id}/color, throttled while dragging) to the whole
   // screen, so every output of the screen gets them.
   import type { ColorCorrection, ScreenEntry } from "$protocol";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
   import { COLOR_FIELDS, IDENTITY_COLOR, clampField, colorOf, fieldNumber, isIdentityColor, throttle, type ColorField } from "./adjust";
 

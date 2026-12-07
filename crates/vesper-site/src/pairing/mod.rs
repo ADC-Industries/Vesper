@@ -64,7 +64,7 @@ pub const BROWSER_KEY_DAYS: u32 = 365;
 pub const RELAYED_KEY_DAYS: Option<u32> = None;
 /// A PC's key that is still unused this long after it was made is revoked (owner,
 /// 2026-11-22): it most likely never reached anyone who uses it. Only PCs' keys, never by
-/// name (owner, 2026-11-23); never an Oriel key a Launcher holds while the PC's Launcher key
+/// name (owner, 2026-11-23); never an app key a Launcher holds while the PC's Launcher key
 /// lives.
 pub const UNUSED_KEY_LIFE: Duration = Duration::from_secs(24 * 3600);
 
@@ -84,8 +84,8 @@ enum Wait {
         /// A Vesper Launcher's pairing: its machine ID (it gets that machine's Launcher key,
         /// [`crate::launchers`]).
         launcher: Option<String>,
-        /// A Launcher's pairing that asks for the PC's Oriel key too.
-        oriel: bool,
+        /// A Launcher's pairing that asks for the PC's app keys too.
+        app_keys: bool,
         /// A Launcher's pairing: its check code ([`check_code`]), given to the asker and
         /// listed with the request.
         check_code: Option<String>,
@@ -200,7 +200,7 @@ fn granted(token: String, id: String) -> PairResponse {
         client_id: id,
         pc_id: None,
         role: None,
-        oriel: None,
+        app_keys: Vec::new(),
     }
 }
 
@@ -213,8 +213,8 @@ pub struct PairAsk {
     pub browser: bool,
     /// A Launcher's pairing: its machine ID.
     pub launcher: Option<String>,
-    /// A Launcher's pairing: make the PC's Oriel key too.
-    pub oriel: bool,
+    /// A Launcher's pairing: make the PC's app keys too (one per [`protocol::PcApp`]).
+    pub app_keys: bool,
 }
 
 impl PairAsk {
@@ -235,8 +235,9 @@ impl PairAsk {
 
 impl Site {
     /// Makes a PC's keys and records its row, as `user` for `caller` (the Site Manager's
-    /// audit): a Launcher's pairing gets its Launcher key and (`oriel`) the PC's Oriel key; any
-    /// other its Oriel key. A key made before a later one failed is revoked again.
+    /// audit): a Launcher's pairing gets its Launcher key and (`app_keys`) one key per app
+    /// ([`protocol::PcApp::ALL`]); any other its Oriel key. Keys made before a later one failed
+    /// are revoked again.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn issue_pairing(
         &self,
@@ -247,9 +248,8 @@ impl Site {
         role: PcRole,
         browser: bool,
         launcher: Option<&str>,
-        oriel: bool,
+        app_keys: bool,
     ) -> Result<PairResponse, ApiError> {
-        let oriel_name = crate::auth::key_name(pc_name, ip);
         match launcher {
             Some(machine) => {
                 let (lk, lid) = self.make_launcher_key(
@@ -257,44 +257,51 @@ impl Site {
                     caller,
                     &launchers::launcher_key_name(pc_name, ip),
                 )?;
-                let ok = if oriel {
-                    match self.make_key(user, caller, &oriel_name, app_audience(), None) {
-                        Ok(k) => Some(k),
-                        Err(e) => {
-                            let _ = self.revoke_key_as_server(&lid);
-                            return Err(e);
+                let mut made: Vec<protocol::PairedAppKey> = Vec::new();
+                if app_keys {
+                    for app in protocol::PcApp::ALL {
+                        let name = crate::auth::app_key_name(app, pc_name, ip);
+                        match self.make_key(user, caller, &name, app_audience(), None) {
+                            Ok((token, key_id)) => made.push(protocol::PairedAppKey {
+                                app,
+                                key: protocol::PairedKey { token, key_id },
+                            }),
+                            Err(e) => {
+                                for k in made
+                                    .iter()
+                                    .map(|m| m.key.key_id.as_str())
+                                    .chain([lid.as_str()])
+                                {
+                                    let _ = self.revoke_key_as_server(k);
+                                }
+                                return Err(e);
+                            }
                         }
                     }
-                } else {
-                    None
-                };
-                let pc = self.add_pc(
-                    Some(machine),
-                    pc_name,
-                    role,
-                    Some(&lid),
-                    ok.as_ref().map(|(_, id)| id.as_str()),
-                    false,
-                    None,
-                );
+                }
+                let ids: BTreeMap<protocol::PcApp, String> =
+                    made.iter().map(|m| (m.app, m.key.key_id.clone())).collect();
+                let pc = self.add_pc(Some(machine), pc_name, role, Some(&lid), &ids, false, None);
                 Ok(PairResponse {
                     token: lk,
                     client_id: lid,
                     pc_id: Some(pc),
                     role: Some(role),
-                    oriel: ok.map(|(token, key_id)| protocol::PairedKey { token, key_id }),
+                    app_keys: made,
                 })
             }
             None => {
+                let name = crate::auth::key_name(pc_name, ip);
                 let (ok, oid) =
-                    self.make_key(user, caller, &oriel_name, app_audience(), key_days(browser))?;
-                let pc = self.add_pc(None, pc_name, role, None, Some(&oid), browser, None);
+                    self.make_key(user, caller, &name, app_audience(), key_days(browser))?;
+                let ids = [(protocol::PcApp::Oriel, oid.clone())].into();
+                let pc = self.add_pc(None, pc_name, role, None, &ids, browser, None);
                 Ok(PairResponse {
                     token: ok,
                     client_id: oid,
                     pc_id: Some(pc),
                     role: Some(role),
-                    oriel: None,
+                    app_keys: Vec::new(),
                 })
             }
         }

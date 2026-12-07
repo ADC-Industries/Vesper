@@ -3,8 +3,8 @@
   // Translate dialog's default source), transition, copyright (with the song's artwork, which
   // Song Artwork links show).
   import type { MediaBinItemInfo, Presentation, SongInfo } from "$protocol";
-  import type { Connection } from "../../server";
-  import Button from "../../ui/Button.svelte";
+  import type { Connection } from "@vesper/client";
+  import Button from "@vesper/ui/Button.svelte";
   import MediaPicker from "./MediaPicker.svelte";
   import type { EditState } from "../../edit/editState.svelte";
   import { allSlides, presentationBackground, presentationBackgroundOps, songInfoOp, transitionLabel } from "../../edit/ops";

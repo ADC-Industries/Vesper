@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { CreateUpload, UploadFinished, UploadInfo } from "$protocol";
-import { ApiRequestError } from "../../server/rest";
+import { ApiRequestError } from "@vesper/client";
 import { Sha256, hashBlob } from "./sha256";
 import { UploadQueue, contentRange, uploadDoneText, mediaFiles, nextChunk, overallProgress, retryDelay, uploadErrorKind, type UploadTransport, type UploadView } from "./upload";
 

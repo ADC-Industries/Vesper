@@ -3,7 +3,7 @@
   // often a browser tab left open across a server upgrade, whose old chunk names are gone. Says
   // so and offers a reload, instead of an empty page.
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
-  import { Button } from "../ui";
+  import { Button } from "@vesper/ui";
 
   let { error, what = "This page" }: { error: unknown; what?: string } = $props();
   let detail = $derived(error instanceof Error ? error.message : String(error));

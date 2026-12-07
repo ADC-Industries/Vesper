@@ -1,11 +1,13 @@
-//! The PC's Oriel key from the Vesper Launcher on this machine (its local API on loopback,
-//! `127.0.0.1:5556`): `GET /launcher/v1/oriel-key` hands it over (`protocol::OrielKeyHandoff`),
-//! `POST /launcher/v1/oriel-key/reissue` asks the site for a fresh one after the site refused
-//! it. That API refuses requests a browser makes for a web page, so Oriel asks from here, not
+//! The PC's app keys from the Vesper Launcher on this machine (its local API on loopback,
+//! `127.0.0.1:5556`): `GET /launcher/v1/app-key/{app}` hands one over
+//! (`protocol::AppKeyHandoff`), `POST /launcher/v1/app-key/{app}/reissue` asks the site for a
+//! fresh one after the site refused it. Generic over the app (`protocol::PcApp`: `oriel`,
+//! `transept`), so every Vesper desktop app carries the same two commands
+//! (`launcher_app_key`, `launcher_app_key_reissue`, each with `{app}`). That API refuses requests a browser makes for a web page, so Oriel asks from here, not
 //! from its webview: a plain HTTP/1.1 request over loopback, without `Origin` or `Referer`,
 //! addressed to `127.0.0.1`, with `Content-Type: application/json` on the `POST`.
 //!
-//! `Ok(None)`: the Launcher answered `404` (this PC isn't in a site, or has no Oriel key).
+//! `Ok(None)`: the Launcher answered `404` (this PC isn't in a site, or has no key for the app).
 //! `Err`: no Launcher answered, or it answered something else (the frontend treats it as "no
 //! key from the Launcher" and pairs as before).
 
@@ -13,13 +15,15 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-use protocol::OrielKeyHandoff;
+use protocol::{AppKeyHandoff, PcApp};
 
 /// The Launcher's local API.
 pub const LAUNCHER_API: &str = "127.0.0.1:5556";
 
-/// The handoff route.
-const ORIEL_KEY: &str = "/launcher/v1/oriel-key";
+/// The handoff route of `app`.
+fn key_route(app: PcApp) -> String {
+    format!("/launcher/v1/app-key/{app}")
+}
 
 /// How long to wait for the Launcher to accept the connection (it is on this machine).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
@@ -127,24 +131,40 @@ fn dechunk(mut raw: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// The PC's Oriel key from the Launcher at `addr`: handed over, or (`reissue`) made afresh.
-pub fn oriel_key(addr: SocketAddr, reissue: bool) -> Result<Option<OrielKeyHandoff>, String> {
+/// The PC's key for `app` from the Launcher at `addr`: handed over, or (`reissue`) made
+/// afresh.
+pub fn app_key(
+    addr: SocketAddr,
+    app: PcApp,
+    reissue: bool,
+) -> Result<Option<AppKeyHandoff>, String> {
+    let route = key_route(app);
+    // The Launcher may ask the site's server for it (a re-issue, or a first key for an app
+    // newer than the PC's join): give it time.
     let answer = if reissue {
-        // The Launcher asks the site's server for it: give it time.
         request(
             addr,
             "POST",
-            &format!("{ORIEL_KEY}/reissue"),
+            &format!("{route}/reissue"),
             Some("{}"),
             Duration::from_secs(20),
         )?
     } else {
-        request(addr, "GET", ORIEL_KEY, None, Duration::from_secs(5))?
+        request(addr, "GET", &route, None, Duration::from_secs(20))?
     };
     match answer.status {
-        200 | 201 => serde_json::from_slice(&answer.body)
-            .map(Some)
-            .map_err(|e| format!("the Vesper Launcher's key isn't readable: {e}")),
+        200 | 201 => {
+            let h: AppKeyHandoff = serde_json::from_slice(&answer.body)
+                .map_err(|e| format!("the Vesper Launcher's key isn't readable: {e}"))?;
+            if h.app != app {
+                return Err(format!(
+                    "the Vesper Launcher handed over a {} key, not a {} key",
+                    h.app.name(),
+                    app.name()
+                ));
+            }
+            Ok(Some(h))
+        }
         404 => Ok(None),
         s => Err(format!(
             "the Vesper Launcher answered {s}: {}",
@@ -161,18 +181,20 @@ fn launcher_addr() -> SocketAddr {
     LAUNCHER_API.parse().expect("a socket address")
 }
 
-/// The PC's Oriel key as this machine's Launcher hands it over (`None`: it has none).
+/// The PC's key for `app` as this machine's Launcher hands it over (`None`: it has none).
+/// From the frontend: `invoke("launcher_app_key", { app: "oriel" })`.
 #[tauri::command]
-pub async fn launcher_oriel_key() -> Result<Option<OrielKeyHandoff>, String> {
-    tauri::async_runtime::spawn_blocking(|| oriel_key(launcher_addr(), false))
+pub async fn launcher_app_key(app: PcApp) -> Result<Option<AppKeyHandoff>, String> {
+    tauri::async_runtime::spawn_blocking(move || app_key(launcher_addr(), app, false))
         .await
         .map_err(|e| e.to_string())?
 }
 
-/// A fresh Oriel key for this PC, through its Launcher (the site refused the one before).
+/// A fresh key for `app` on this PC, through its Launcher (the site refused the one before).
+/// From the frontend: `invoke("launcher_app_key_reissue", { app: "oriel" })`.
 #[tauri::command]
-pub async fn launcher_oriel_key_reissue() -> Result<Option<OrielKeyHandoff>, String> {
-    tauri::async_runtime::spawn_blocking(|| oriel_key(launcher_addr(), true))
+pub async fn launcher_app_key_reissue(app: PcApp) -> Result<Option<AppKeyHandoff>, String> {
+    tauri::async_runtime::spawn_blocking(move || app_key(launcher_addr(), app, true))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -183,7 +205,7 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
-    const HANDOFF: &str = r#"{"siteId":"3f9a0c12d4e5b6a7","siteName":"Grace Fellowship","serverId":"ef405d09-d621-4bc9-8846-beefcf530b86","baseUrl":"http://192.0.2.10:5555","pcId":"6d6f636b-0000-4000-8000-000000000001","key":{"token":"idn1.e30.c2ln","keyId":"k42"}}"#;
+    const HANDOFF: &str = r#"{"app":"oriel","siteId":"3f9a0c12d4e5b6a7","siteName":"Grace Fellowship","serverId":"ef405d09-d621-4bc9-8846-beefcf530b86","baseUrl":"http://192.0.2.10:5555","pcId":"6d6f636b-0000-4000-8000-000000000001","key":{"token":"idn1.e30.c2ln","keyId":"k42"}}"#;
 
     /// A fake Launcher API: answers one request with `answer`, and hands back what it got.
     fn fake(answer: String) -> (SocketAddr, thread::JoinHandle<String>) {
@@ -228,12 +250,12 @@ mod tests {
     #[test]
     fn the_handoff_is_asked_like_a_program_on_the_machine_not_a_web_page() {
         let (addr, h) = fake(http("200 OK", HANDOFF));
-        let got = oriel_key(addr, false).unwrap().unwrap();
+        let got = app_key(addr, PcApp::Oriel, false).unwrap().unwrap();
         assert_eq!(got.site_id, "3f9a0c12d4e5b6a7");
         assert_eq!(got.key.key_id, "k42");
         assert_eq!(got.base_url, "http://192.0.2.10:5555");
         let req = h.join().unwrap();
-        assert!(req.starts_with("GET /launcher/v1/oriel-key HTTP/1.1\r\n"));
+        assert!(req.starts_with("GET /launcher/v1/app-key/oriel HTTP/1.1\r\n"));
         assert!(req.contains(&format!("\r\nHost: 127.0.0.1:{}\r\n", addr.port())));
         let lower = req.to_ascii_lowercase();
         assert!(!lower.contains("\r\norigin:") && !lower.contains("\r\nreferer:"));
@@ -242,11 +264,13 @@ mod tests {
 
     #[test]
     fn a_reissue_is_a_json_post() {
-        let (addr, h) = fake(http("201 Created", HANDOFF));
-        let got = oriel_key(addr, true).unwrap().unwrap();
+        let transept = HANDOFF.replace(r#""app":"oriel""#, r#""app":"transept""#);
+        let (addr, h) = fake(http("201 Created", &transept));
+        let got = app_key(addr, PcApp::Transept, true).unwrap().unwrap();
         assert_eq!(got.pc_id, "6d6f636b-0000-4000-8000-000000000001");
+        assert_eq!(got.app, PcApp::Transept);
         let req = h.join().unwrap();
-        assert!(req.starts_with("POST /launcher/v1/oriel-key/reissue HTTP/1.1\r\n"));
+        assert!(req.starts_with("POST /launcher/v1/app-key/transept/reissue HTTP/1.1\r\n"));
         assert!(req.contains("\r\nContent-Type: application/json\r\n"));
         assert!(req.ends_with("\r\n\r\n{}"));
     }
@@ -257,14 +281,14 @@ mod tests {
             "404 Not Found",
             r#"{"error":{"code":"notFound","message":"not in a site"}}"#,
         ));
-        assert_eq!(oriel_key(addr, false).unwrap(), None);
+        assert_eq!(app_key(addr, PcApp::Oriel, false).unwrap(), None);
         h.join().unwrap();
 
         let (addr, h) = fake(http(
             "403 Forbidden",
             r#"{"error":{"code":"forbidden","message":"no"}}"#,
         ));
-        let e = oriel_key(addr, false).unwrap_err();
+        let e = app_key(addr, PcApp::Oriel, false).unwrap_err();
         assert!(e.contains("403"), "{e}");
         h.join().unwrap();
 
@@ -273,7 +297,13 @@ mod tests {
             .unwrap()
             .local_addr()
             .unwrap();
-        assert!(oriel_key(free, false)
+        // Another app's key handed over by mistake: refused.
+        let (addr, h) = fake(http("200 OK", HANDOFF));
+        let e = app_key(addr, PcApp::Transept, false).unwrap_err();
+        assert!(e.contains("not a Transept key"), "{e}");
+        h.join().unwrap();
+
+        assert!(app_key(free, PcApp::Oriel, false)
             .unwrap_err()
             .contains("doesn't answer"));
     }

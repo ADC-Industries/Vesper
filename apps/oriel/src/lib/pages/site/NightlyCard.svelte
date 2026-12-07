@@ -3,7 +3,7 @@
   // 7 nightly + 4 weekly, the stored passphrase (set / clear, never shown), last and next, the
   // problem in words, and the export files.
   import type { UpdateExportSettings } from "$protocol";
-  import { Button, Switch } from "../../ui";
+  import { Button, Switch } from "@vesper/ui";
   import { useSite } from "../../site/host";
   import { formatBytes } from "../library/logic";
   import { formatWhen, passphraseProblem } from "./logic";

@@ -3,7 +3,7 @@
 // write-only), the live status, and starting / stopping the recording and each target.
 
 import type { RecordingSettings, StartGateway, StreamTarget, StreamingSettings, StreamingStatus } from "$protocol";
-import type { RestClient } from "./rest";
+import type { RestClient } from "@vesper/client";
 
 const enc = encodeURIComponent;
 

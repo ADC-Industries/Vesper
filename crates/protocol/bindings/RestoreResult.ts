@@ -23,6 +23,11 @@ summary: string,
  */
 restart: Array<string>, 
 /**
+ * Items left as they were, each with why (Transept's settings while it streams or
+ * records).
+ */
+notRestored?: Array<string>, 
+/**
  * The box took over the old box's server ID (after a restart).
  */
 serverIdAdopted?: boolean, };

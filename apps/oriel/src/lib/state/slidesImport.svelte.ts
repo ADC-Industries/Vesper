@@ -4,9 +4,8 @@
 
 import type { PptxImportJob } from "$protocol";
 import { CodexBoxError } from "../server/codexBox";
-import type { RestClient } from "../server/rest";
+import { type RestClient, errorText } from "@vesper/client";
 import { fileProblem, finished, importJob, nameFromFile, pollFailure, startImport } from "../server/slidesImport";
-import { errorText } from "./errors";
 import { libraryPage, libraryState } from "./library.svelte";
 import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";

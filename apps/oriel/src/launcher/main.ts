@@ -3,7 +3,7 @@
 // `GET /tray` the flyout) from the folder its package installs. Only the page asked for is
 // loaded.
 import { mount } from "svelte";
-import "../app.css";
+import "@vesper/ui/theme.css";
 
 const target = document.getElementById("app")!;
 if (location.pathname.replace(/\/+$/, "") === "/tray") {

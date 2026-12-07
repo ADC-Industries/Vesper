@@ -6,10 +6,10 @@
   import type { OrderOfService, OrderOfServiceQuery, SlideExportFormat } from "$protocol";
   import Info from "lucide-svelte/icons/info";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
-  import { Button, Dialog, Field, Segmented, Select } from "../ui";
+  import { Button, Dialog, Field, Segmented, Select } from "@vesper/ui";
   import { DEFAULT_EXPORT_WIDTH, EXPORT_WIDTHS, defaultPaper, exportSlides, orderKey, orderOfService, orderOfServicePdf, saveBlob, sizeLabel } from "../server/exports";
   import { SLIDES_PER_PAGE, orderHtml, printHtml, slidesHtml, type SlidesPerPage } from "../print/printDoc";
-  import { errorText } from "../state/errors";
+  import { errorText } from "@vesper/client";
   import { session } from "../state/session.svelte";
   import { shell, type ExportDialogKind } from "../state/shell.svelte";
 

@@ -5,13 +5,14 @@
 import type { ErrorSite, LauncherProduct, MachineHealth } from "$protocol";
 import { ADMIN_PASSWORD_MIN } from "../lib/pages/site/access";
 import { ago } from "../lib/pages/site/logic";
-import { siteRunHereText } from "../lib/state/siteRunHere";
+import { siteRunHereText } from "@vesper/client";
 import { LauncherError } from "./api";
 import type { CheckView, FoundSite, IdnSitesView, MachineProduct, Overview, ProductProgress, ReleaseChannel, RoleOffer, RunView, SiteChoice } from "./types";
 
 /** The products' tiles in the window and the flyout: letter and colour, by package ID. */
 export const TILES: Record<string, [string, string]> = {
   "vesper-oriel": ["O", "#6E5CE6"],
+  "vesper-transept": ["T", "#8B4FD1"],
   vesper: ["V", "#4C5BD4"],
   "vesper-mosaic-display": ["M", "#2F6FB8"],
   "vesper-launcher": ["L", "#3A3D46"],
@@ -117,6 +118,7 @@ export const codexHere = (lib: string): boolean => lib === "here" || lib === "co
 
 export interface Ticked {
   oriel: boolean;
+  transept: boolean;
   server: boolean;
   codex: boolean;
   display: boolean;
@@ -142,7 +144,7 @@ export const ticked = (
   // Codex follows the library choice wherever the server is ticked (also a server added to
   // another role); the API refuses it without the server: it is the server's library.
   const codex = server && (over?.codex ?? codexHere(lib));
-  return { ticked: { oriel: on("oriel"), server, codex, display: on("display") }, defaults };
+  return { ticked: { oriel: on("oriel"), transept: on("transept"), server, codex, display: on("display") }, defaults };
 };
 
 /** The `products` overrides to send: only those that differ from the role's defaults. */
@@ -594,6 +596,8 @@ export const howToOpen = (key: string, { linux, role, site, library }: { linux: 
   switch (key) {
     case "oriel":
       return `In the ${linux ? "app menu" : "Start menu"} under Vesper, or from the tray icon. It connects to ${role === "both" ? "the server on this PC" : (site || "your church") + "'s server"} by itself.`;
+    case "transept":
+      return `In the ${linux ? "app menu" : "Start menu"} under Vesper. It connects to ${role === "both" ? "the server on this PC" : (site || "your church") + "'s server"} and runs its switcher there.`;
     case "server":
       return "Runs by itself whenever this PC is on. There is nothing to open.";
     case "codex":

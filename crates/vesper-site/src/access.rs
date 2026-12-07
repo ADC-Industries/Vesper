@@ -19,6 +19,16 @@ impl Site {
     /// Who makes a request (see [`Actor`]). A sign-in session named by the request is
     /// active again (its idle time starts again).
     pub fn actor(&self, access: &Access, peer: IpAddr) -> Actor {
+        self.actor_of(access, peer, true)
+    }
+
+    /// Who an open connection acts as now, as [`Site::actor`] but leaving the session's idle
+    /// time alone: a check made while a socket stays open is not activity.
+    pub fn actor_now(&self, access: &Access, peer: IpAddr) -> Actor {
+        self.actor_of(access, peer, false)
+    }
+
+    fn actor_of(&self, access: &Access, peer: IpAddr, touch: bool) -> Actor {
         let mut actor = Actor {
             access: AccessSetup::Open,
             user: None,
@@ -61,7 +71,8 @@ impl Site {
                         .get(token)
                         .filter(|s| s.pc == *pc_id && s.last.elapsed() < idle)
                         .cloned();
-                    if let Some(s) = &live
+                    if touch
+                        && let Some(s) = &live
                         && s.user.is_some()
                         && let Some(s) = st.sessions.get_mut(token)
                     {

@@ -3,7 +3,7 @@
 // a time, on or off), and the boxes a schedule can be set for (Vesper Mosaic Display boxes).
 
 import type { MosaicBox, MosaicPower, MosaicPowerEvent, MosaicPowerNext, MosaicScreenPower, MosaicState } from "$protocol";
-import type { Status } from "../../ui/types";
+import type { Status } from "@vesper/ui";
 
 /** Monday = 0 … Sunday = 6, as the server counts. */
 export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;

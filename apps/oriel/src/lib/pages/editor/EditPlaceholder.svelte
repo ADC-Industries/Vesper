@@ -1,6 +1,6 @@
 <script lang="ts">
   import Pencil from "lucide-svelte/icons/pencil";
-  import PageToolbar from "../../ui/PageToolbar.svelte";
+  import PageToolbar from "@vesper/ui/PageToolbar.svelte";
   import { session } from "../../state/session.svelte";
   import { shell } from "../../state/shell.svelte";
 </script>

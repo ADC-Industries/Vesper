@@ -9,7 +9,7 @@ import { changes } from "./events";
 import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";
 import { creds } from "./prefs";
-import { errorText } from "./errors";
+import { errorText } from "@vesper/client";
 import { boxName } from "../server/codexBox";
 import { SitePageState } from "../site/sitePage.svelte";
 import type { SiteHost } from "../site/host";

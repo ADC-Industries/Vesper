@@ -27,8 +27,7 @@ import type {
   ServerInfo,
 } from "$protocol";
 import { get } from "svelte/store";
-import { ApiRequestError, CommandError, Connection } from "../server";
-import { ServerLink, windowSessions, type PairingNeeded } from "../connection";
+import { ApiRequestError, CommandError, Connection, LauncherKeys, ServerLink, windowSessions, type PairingNeeded, type DocumentChangedMessage, errorText } from "@vesper/client";
 import { followLink } from "../link";
 import { boxName } from "../server/codexBox";
 import { flattenSlides, type GridSlide } from "../model";
@@ -37,8 +36,7 @@ import { Editor } from "../edit/editor";
 import { uuid } from "../edit/ids";
 import { openFailure } from "../edit/open";
 import type { UndoState } from "../edit/undo";
-import type { DocumentChangedMessage } from "../server";
-import { errorText } from "./errors";
+import { APP_NAME, CLIENT_NAME } from "../config";
 import { changes } from "./events";
 import { creds } from "./prefs";
 import { flatPlaylists, libraryState } from "./library.svelte";
@@ -57,7 +55,7 @@ import { audioInputsState } from "./audioInputs.svelte";
 
 export type View = "connect" | "main";
 
-export { REVOKED_TEXT, type PairingNeeded } from "../connection";
+export { REVOKED_TEXT, type PairingNeeded } from "@vesper/client";
 
 /** What the centre grid shows. */
 export interface OpenPresentation {
@@ -108,10 +106,14 @@ class Session {
 
   /** The link to the server (connecting, pairing, keys, who the server is): the connection
    *  module's, with this session's show state opened and closed around it. */
-  readonly link = new ServerLink({
-    open: (baseUrl, info, token) => this.begin(baseUrl, info, token),
-    close: () => this.disconnect(),
-  });
+  readonly link = new ServerLink(
+    {
+      open: (baseUrl, info, token) => this.begin(baseUrl, info, token),
+      close: () => this.disconnect(),
+    },
+    creds,
+    new LauncherKeys("oriel"),
+  );
 
   get server(): ServerInfo | null {
     return this.link.server;
@@ -293,7 +295,7 @@ class Session {
   private begin(baseUrl: string, info: ServerInfo, token: string | null) {
     this.disconnect();
     // This window's site session at this server (an unlock or a sign-in), sent with the key.
-    const conn = new Connection({ baseUrl, token, session: () => windowSessions.get(info.id) });
+    const conn = new Connection({ baseUrl, clientName: CLIENT_NAME, appName: APP_NAME, token, session: () => windowSessions.get(info.id) });
     this.conn = conn;
     const editor = new Editor(conn.rest);
     this.editor = editor;

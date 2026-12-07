@@ -5,7 +5,7 @@
   // can be undone the same way). state/packages (versionHistory), server/packages.
   import History from "lucide-svelte/icons/history";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
-  import { Button, Dialog } from "../ui";
+  import { Button, Dialog } from "@vesper/ui";
   import { bytesText, versionBy, versionTime } from "../server/packages";
   import { versionHistory as h } from "../state/packages.svelte";
 

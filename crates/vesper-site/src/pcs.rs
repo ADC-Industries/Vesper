@@ -3,8 +3,8 @@
 //!
 //! - **One row per PC** (`site.json` `pcs`, at the site's server): its name, its role, and the
 //!   ids of its app keys: its Vesper Launcher's machine key ([`crate::launchers`]; the row's id
-//!   is then the Launcher's machine id) and its Oriel key (shared by everyone using Oriel on
-//!   the PC). A PC paired by Oriel alone gets an id of its own (`pc-` and 16 hex digits).
+//!   is then the Launcher's machine id) and one key per app ([`protocol::PcApp`]: Oriel,
+//!   Transept; each shared by everyone using that app on the PC). A PC paired by Oriel alone gets an id of its own (`pc-` and 16 hex digits).
 //!   Remove revokes every key of the row. A key revoked elsewhere (Site ▸ API keys, the
 //!   unused-key sweep) leaves its row, and a row left without keys goes
 //!   ([`Site::prune_pcs`]). At the site's server a named key for `app:vesper` counts only
@@ -19,8 +19,8 @@
 
 use super::*;
 use protocol::{
-    FinishSetup, OrielKeyState, PairedKey, PairingCodeKind, PcKey, PutPc, SetupHolder,
-    SitePairingCode, SitePc, SiteSetupState,
+    AppKeyState, FinishSetup, PairedKey, PairingCodeKind, PcApp, PcKey, PutPc, SetupHolder,
+    SitePairingCode, SitePc, SitePcApp, SiteSetupState,
 };
 
 /// Who holds the setup of a site not set up yet.
@@ -44,9 +44,9 @@ pub(crate) struct Pc {
     /// Its Launcher's machine key (id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) launcher_key: Option<String>,
-    /// Its Oriel key (id).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) oriel_key: Option<String>,
+    /// Its app keys (ids), one per app at most.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) app_keys: BTreeMap<PcApp, String>,
     /// Oriel in a web browser.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) browser: bool,
@@ -59,7 +59,7 @@ pub(crate) struct Pc {
 
 impl Pc {
     fn keys(&self) -> impl Iterator<Item = &String> {
-        self.launcher_key.iter().chain(self.oriel_key.iter())
+        self.launcher_key.iter().chain(self.app_keys.values())
     }
 }
 
@@ -127,10 +127,10 @@ fn prune(pcs: &mut BTreeMap<String, Pc>, bound: &BTreeSet<String>, live: &BTreeS
             pc.launcher_key = None;
             changed = true;
         }
-        if gone(&pc.oriel_key) {
-            pc.oriel_key = None;
-            changed = true;
-        }
+        let before = pc.app_keys.len();
+        pc.app_keys
+            .retain(|_, k| !(bound.contains(k) && !live.contains(k.as_str())));
+        changed |= pc.app_keys.len() != before;
     }
     let before = pcs.len();
     pcs.retain(|_, pc| pc.keys().next().is_some());
@@ -173,7 +173,7 @@ impl Site {
         name: &str,
         role: PcRole,
         launcher_key: Option<&str>,
-        oriel_key: Option<&str>,
+        app_keys: &BTreeMap<PcApp, String>,
         browser: bool,
         via: Option<&str>,
     ) -> String {
@@ -188,7 +188,7 @@ impl Site {
                     name: name.to_string(),
                     role,
                     launcher_key: launcher_key.map(str::to_string),
-                    oriel_key: oriel_key.map(str::to_string),
+                    app_keys: app_keys.clone(),
                     browser,
                     via: via.map(str::to_string),
                     paired_at,
@@ -203,7 +203,7 @@ impl Site {
                 .map(|b| {
                     b.keys()
                         .filter(|k| {
-                            Some(k.as_str()) != launcher_key && Some(k.as_str()) != oriel_key
+                            Some(k.as_str()) != launcher_key && !app_keys.values().any(|a| a == *k)
                         })
                         .cloned()
                         .collect()
@@ -264,17 +264,26 @@ impl Site {
             .iter()
             .map(|(id, pc)| {
                 let launcher = key(&pc.launcher_key);
-                let oriel = key(&pc.oriel_key);
-                let oriel_state = match &oriel {
-                    None => OrielKeyState::None,
-                    Some(k) if k.last_used.is_none() && launcher.is_some() => {
-                        OrielKeyState::NotInstalled
-                    }
-                    Some(_) => OrielKeyState::InUse,
-                };
-                let last_seen = [&launcher, &oriel]
-                    .into_iter()
-                    .flatten()
+                let apps: Vec<SitePcApp> = pc
+                    .app_keys
+                    .iter()
+                    .filter_map(|(app, id)| {
+                        let k = key(&Some(id.clone()))?;
+                        let state = if k.last_used.is_none() && launcher.is_some() {
+                            AppKeyState::NotInstalled
+                        } else {
+                            AppKeyState::InUse
+                        };
+                        Some(SitePcApp {
+                            app: *app,
+                            key: k,
+                            state,
+                        })
+                    })
+                    .collect();
+                let last_seen = launcher
+                    .iter()
+                    .chain(apps.iter().map(|a| &a.key))
                     .filter_map(|k| k.last_used.clone())
                     .max();
                 SitePc {
@@ -282,8 +291,7 @@ impl Site {
                     name: pc.name.clone(),
                     role: pc.role,
                     launcher,
-                    oriel,
-                    oriel_state,
+                    apps,
                     browser: pc.browser,
                     via: pc.via.clone(),
                     paired_at: rfc3339(pc.paired_at),
@@ -529,12 +537,13 @@ impl Site {
         self.prune_pcs(&bound, &[]);
     }
 
-    /// `POST /api/v1/updates/launchers/{machineId}/oriel-key` (that machine's Launcher key):
-    /// the PC's Oriel key, made or re-issued (the one before is revoked). Made as the site's
-    /// administrator for the Launcher (`client`, `peer`) in the Site Manager's audit.
-    pub fn reissue_oriel_key(
+    /// `POST /api/v1/updates/launchers/{machineId}/app-key/{app}` (that machine's Launcher
+    /// key): the PC's key for `app`, made or re-issued (the one before is revoked). Made as the
+    /// site's administrator for the Launcher (`client`, `peer`) in the Site Manager's audit.
+    pub fn reissue_app_key(
         &self,
         key: &launchers::LauncherKey,
+        app: PcApp,
         client: &str,
         peer: IpAddr,
     ) -> Result<PairedKey, ApiError> {
@@ -551,7 +560,7 @@ impl Site {
             let (token, id) = self.make_key(
                 idn_users::ADMIN,
                 &actor.caller(),
-                &crate::auth::key_name(&pc.name, peer),
+                &crate::auth::app_key_name(app, &pc.name, peer),
                 app_audience(),
                 None,
             )?;
@@ -559,7 +568,7 @@ impl Site {
                 let mut st = lock(&self.state);
                 match st.stored.pcs.get_mut(&key.machine_id) {
                     Some(p) => {
-                        let old = p.oriel_key.replace(id.clone());
+                        let old = p.app_keys.insert(app, id.clone());
                         self.save(&st);
                         old
                     }
@@ -573,14 +582,14 @@ impl Site {
             if let Some(old) = old
                 && let Err(e) = self.revoke_key_as_server(&old)
             {
-                tracing::warn!(key = %old, "revoking the PC's Oriel key from before: {}", e.message);
+                tracing::warn!(key = %old, %app, "revoking the PC's app key from before: {}", e.message);
             }
             Ok(PairedKey { token, key_id: id })
         })();
         self.audit(
             &actor,
-            "pc/oriel_key",
-            &json!({"pc": key.machine_id, "key": r.as_ref().ok().map(|k| k.key_id.clone())}),
+            "pc/app_key",
+            &json!({"pc": key.machine_id, "app": app, "key": r.as_ref().ok().map(|k| k.key_id.clone())}),
             r.as_ref().err().map(|e| e.message.as_str()),
         );
         self.changed([SitePart::Pcs, SitePart::ApiKeys]);
@@ -914,7 +923,10 @@ mod tests {
             name: "Booth".into(),
             role: PcRole::Operator,
             launcher_key: l.map(str::to_string),
-            oriel_key: o.map(str::to_string),
+            app_keys: o
+                .map(|o| (PcApp::Oriel, o.to_string()))
+                .into_iter()
+                .collect(),
             browser: false,
             via: None,
             paired_at: 0,
@@ -933,12 +945,19 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
-        let bound: BTreeSet<String> = ["l1", "o1", "o2", "l3"].map(String::from).into();
+        // m-1's Transept key lives on while its Oriel key went.
+        pcs.get_mut("m-1")
+            .unwrap()
+            .app_keys
+            .insert(PcApp::Transept, "t1".into());
+        let bound: BTreeSet<String> = ["l1", "o1", "t1", "o2", "l3"].map(String::from).into();
         // Bound meanwhile: not in the list.
         pcs.insert("m-4".into(), row(Some("l4"), Some("o4")));
-        let live: BTreeSet<&str> = ["l1", "l3"].into();
+        let live: BTreeSet<&str> = ["l1", "t1", "l3"].into();
         assert!(prune(&mut pcs, &bound, &live));
-        assert_eq!(pcs["m-1"], row(Some("l1"), None));
+        let mut m1 = row(Some("l1"), None);
+        m1.app_keys.insert(PcApp::Transept, "t1".into());
+        assert_eq!(pcs["m-1"], m1);
         assert!(!pcs.contains_key("pc-a"), "no key left");
         assert_eq!(pcs["m-3"], row(Some("l3"), None));
         assert_eq!(pcs["m-4"], row(Some("l4"), Some("o4")));
@@ -975,6 +994,10 @@ mod tests {
         )
     }
 
+    fn oriel(key: &str) -> BTreeMap<PcApp, String> {
+        [(PcApp::Oriel, key.to_string())].into()
+    }
+
     fn pc_access(key: &str, session: Option<&str>) -> Access {
         Access::Paired(crate::auth::Client {
             id: key.into(),
@@ -995,7 +1018,7 @@ mod tests {
             "Operator PC",
             PcRole::Operator,
             None,
-            Some("k-op"),
+            &oriel("k-op"),
             false,
             None,
         );
@@ -1004,7 +1027,7 @@ mod tests {
             "Admin PC",
             PcRole::Admin,
             None,
-            Some("k-adm"),
+            &oriel("k-adm"),
             false,
             None,
         );

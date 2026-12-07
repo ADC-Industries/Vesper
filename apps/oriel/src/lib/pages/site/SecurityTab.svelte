@@ -6,7 +6,7 @@
   // Revoke, this server's membership of another site (join, leave) and the audit list. The PCs
   // and their keys are on Site ▸ PCs.
   import type { AccessSetup, SiteApiKey } from "$protocol";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { useSite } from "../../site/host";
   import { SITE_NAME_MAX, ago, formatWhen, inOtherSite, membershipText, siteNameProblem, spacedCode } from "./logic";
   import AccessSetupCard from "./AccessSetupCard.svelte";

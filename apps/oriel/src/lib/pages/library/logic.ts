@@ -3,7 +3,7 @@
 // small formatters.
 
 import type { CodexStatus, MediaAsset, MediaKind, MediaMatchReport, Presentation, RelinkReport, ShowState, Slide } from "$protocol";
-import type { Status } from "../../ui";
+import type { Status } from "@vesper/ui";
 
 /** A media asset's kind: the server leaves `kind` out for images (the default). */
 export function mediaKind(a: Pick<MediaAsset, "kind">): MediaKind {

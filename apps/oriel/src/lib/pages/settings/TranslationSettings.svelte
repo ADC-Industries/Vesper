@@ -7,7 +7,7 @@
   // checked (SHA-256); they are never part of an installer.
   import { onDestroy, onMount } from "svelte";
   import type { TranslationModel, TranslationModels } from "$protocol";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
   import { sitePage } from "../../state/site.svelte";
   import { COMMON_LANGUAGES } from "../../edit/language";

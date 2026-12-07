@@ -12,8 +12,8 @@
 
 import type { CodexStatus, LogTail, MachineDetails, OutputReport, ServerDetails, ServerInfo } from "$protocol";
 import { PROTOCOL_VERSION } from "$protocol";
-import { ServerLink, windowSessions } from "../lib/connection";
-import { RestClient } from "../lib/server/rest";
+import { LauncherKeys, ServerLink, windowSessions, RestClient, errorText, type SocketLike } from "@vesper/client";
+import { creds } from "../lib/connection/creds";
 import type { NoticeLevel, SiteHost } from "../lib/site/host";
 import { SitePageState } from "../lib/site/sitePage.svelte";
 import { UpdatesState } from "../lib/site/updatesPage.svelte";
@@ -22,9 +22,7 @@ import { MachineState, serverMachineSource } from "../lib/site/machine.svelte";
 import { pageFromPath, pathOf, polled, startPage, type AdminPageId } from "./nav";
 import { AdminEvents } from "./events";
 import { LOG_DOWNLOAD, LOG_SHOWN, logFileName, statusApi, type LogChoice } from "./status";
-import { errorText } from "../lib/state/errors";
 import { saveBlob } from "../lib/server/exports";
-import type { SocketLike } from "../lib/server/socket";
 
 export type AdminPhase = "connecting" | "pair" | "ready" | "unreachable";
 
@@ -91,7 +89,7 @@ export class AdminState implements SiteHost {
     openSocket: (url: string) => SocketLike = (u) => new WebSocket(u) as unknown as SocketLike,
   ) {
     // (On the server machine itself, the trusted local connection, not a key saved there.)
-    this.link = new ServerLink({ open: (b, i, t) => this.opened(b, i, t), close: () => this.closed() }, undefined, { preferLocal: true });
+    this.link = new ServerLink({ open: (b, i, t) => this.opened(b, i, t), close: () => this.closed() }, creds, new LauncherKeys("oriel"), { preferLocal: true });
     this.site = new SitePageState(this);
     this.updates = new UpdatesState(this, this.site);
     const site = this.site;

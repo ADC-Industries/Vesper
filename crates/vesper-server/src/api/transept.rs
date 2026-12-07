@@ -1,8 +1,9 @@
-//! `/transept/…`: Vesper Transept, the livestream switcher's engine in this server, and its PTZ
-//! cameras ([`crate::transept`]). Reads: any paired client. Moving cameras, recalling, storing
-//! and naming presets: operators. The setting, a restart, adding, changing and removing
-//! cameras: admins. Refusals and every change but the moves and recalls themselves are
-//! audited (`transept.*`).
+//! `/transept/…`: Vesper Transept, the livestream switcher's engine in this server, its PTZ
+//! cameras and its buses ([`crate::transept`]). Reads: any paired client. Moving cameras,
+//! recalling, storing and naming presets, switching (preview, program, cut, take, the T-bar,
+//! fade to black) and the transition: operators. The setting, a restart, the program format,
+//! adding, changing and removing cameras: admins. Refusals and every change but the moves,
+//! recalls and switching themselves are audited (`transept.*`).
 //!
 //! | Route | |
 //! |---|---|
@@ -14,12 +15,22 @@
 //! | `POST /transept/cameras/{id}/move` | `CameraMove` (operators) → `TranseptCameraEntry` |
 //! | `POST /transept/cameras/{id}/presets/{n}/recall`, `…/store` | (operators; recall takes an optional `RecallPreset {speed}`) → `TranseptCameraEntry` |
 //! | `PUT  /transept/cameras/{id}/presets/{n}` | `RenamePreset {name}` (operators) → `TranseptCameraEntry` |
+//! | `GET  /transept/scenes` | `TranseptScene[]` |
+//! | `POST /transept/preview`, `…/program` | `PutBus {scene}` (operators) → `SwitcherStatus` |
+//! | `POST /transept/cut`, `…/take` | (operators) → `SwitcherStatus` |
+//! | `POST /transept/tbar` | `TbarMove {position, release}` (operators) → `SwitcherStatus` |
+//! | `POST /transept/ftb` | optional `FadeToBlack {on?}` (operators) → `SwitcherStatus` |
+//! | `PUT  /transept/transition` | `TranseptTransition` (operators) → `TranseptTransition` |
+//! | `PUT  /transept/format` | `PutTranseptFormat {format?}` (admins): saved, the engine restarted in it → `TranseptStatus`; `409` while live or recording |
+//!
+//! Inputs, scenes made here, layers, global layers and titles: `api/transept_library.rs`.
 
 use super::*;
 use crate::transept::Transept;
 use protocol::{
-    CameraMove, PutTransept, PutTranseptCamera, RecallPreset, RenamePreset, SiteRole,
-    TranseptCameraEntry, TranseptStatus,
+    CameraMove, FadeToBlack, PutBus, PutTransept, PutTranseptCamera, PutTranseptFormat,
+    RecallPreset, RenamePreset, SiteRole, SwitcherStatus, TbarMove, TranseptCameraEntry,
+    TranseptScene, TranseptStatus, TranseptTransition,
 };
 use serde_json::{Value, json};
 
@@ -45,11 +56,20 @@ pub(super) fn routes() -> Router<AppState> {
             "/transept/cameras/{id}/presets/{n}/store",
             post(store_preset),
         )
+        .route("/transept/scenes", get(scenes))
+        .route("/transept/preview", post(preview))
+        .route("/transept/program", post(program))
+        .route("/transept/cut", post(cut))
+        .route("/transept/take", post(take))
+        .route("/transept/tbar", post(tbar))
+        .route("/transept/ftb", post(ftb))
+        .route("/transept/transition", axum::routing::put(put_transition))
+        .route("/transept/format", axum::routing::put(put_format))
 }
 
 /// Who may do what (see the module docs).
 #[derive(Clone, Copy)]
-enum Who {
+pub(super) enum Who {
     Operator,
     Admin,
 }
@@ -57,7 +77,7 @@ enum Who {
 /// Checks the role (a refusal is audited), runs `f` off the async threads and audits the
 /// outcome when `audited`.
 #[allow(clippy::too_many_arguments)]
-async fn run<T: Send + 'static>(
+pub(super) async fn run<T: Send + 'static>(
     app: &AppState,
     access: &Access,
     peer: SocketAddr,
@@ -338,4 +358,161 @@ async fn rename_preset(
 /// What the audit keeps of a camera change (its settings; no secrets in them).
 fn camera_detail(id: &str, b: &PutTranseptCamera) -> Value {
     json!({"camera": id, "name": b.name, "model": b.model, "source": b.source, "control": b.control})
+}
+
+async fn scenes(State(app): State<AppState>) -> ApiResult<Vec<TranseptScene>> {
+    ok(app.shared.transept.status().scenes)
+}
+
+/// A switching command (operators; not audited, as moves aren't: a refusal is).
+async fn switch(
+    app: &AppState,
+    access: &Access,
+    peer: SocketAddr,
+    action: &str,
+    detail: Value,
+    f: impl FnOnce(&Arc<Transept>) -> Result<SwitcherStatus, ApiError> + Send + 'static,
+) -> ApiResult<SwitcherStatus> {
+    let r = run(
+        app,
+        access,
+        peer,
+        Who::Operator,
+        action,
+        detail,
+        false,
+        move |t, _| f(t),
+    )
+    .await?;
+    ok(r)
+}
+
+async fn preview(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> ApiResult<SwitcherStatus> {
+    let b: PutBus = parse_body(&body)?;
+    let detail = json!({"scene": b.scene});
+    switch(&app, &access, peer, "transept.preview", detail, move |t| {
+        t.set_preview(&b.scene)
+    })
+    .await
+}
+
+async fn program(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> ApiResult<SwitcherStatus> {
+    let b: PutBus = parse_body(&body)?;
+    let detail = json!({"scene": b.scene});
+    switch(&app, &access, peer, "transept.program", detail, move |t| {
+        t.set_program(&b.scene)
+    })
+    .await
+}
+
+async fn cut(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+) -> ApiResult<SwitcherStatus> {
+    switch(&app, &access, peer, "transept.cut", json!({}), |t| t.cut()).await
+}
+
+async fn take(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+) -> ApiResult<SwitcherStatus> {
+    switch(&app, &access, peer, "transept.take", json!({}), |t| {
+        t.take()
+    })
+    .await
+}
+
+async fn tbar(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> ApiResult<SwitcherStatus> {
+    let b: TbarMove = parse_body(&body)?;
+    let detail = json!({"position": b.position, "release": b.release});
+    switch(&app, &access, peer, "transept.tbar", detail, move |t| {
+        t.tbar(b.position, b.release)
+    })
+    .await
+}
+
+async fn ftb(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> ApiResult<SwitcherStatus> {
+    let b: FadeToBlack = if body.is_empty() {
+        FadeToBlack::default()
+    } else {
+        parse_body(&body)?
+    };
+    let detail = json!({"on": b.on});
+    switch(&app, &access, peer, "transept.ftb", detail, move |t| {
+        t.ftb(b.on)
+    })
+    .await
+}
+
+async fn put_transition(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> ApiResult<TranseptTransition> {
+    let b: TranseptTransition = parse_body(&body)?;
+    let r = run(
+        &app,
+        &access,
+        peer,
+        Who::Operator,
+        "transept.transition",
+        json!(b),
+        true,
+        move |t, _| t.set_transition(b),
+    )
+    .await?;
+    ok(r)
+}
+
+async fn put_format(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> ApiResult<TranseptStatus> {
+    let b: PutTranseptFormat = parse_body(&body)?;
+    let r = run(
+        &app,
+        &access,
+        peer,
+        Who::Admin,
+        "transept.format",
+        json!(b),
+        true,
+        move |t, sh| {
+            // Never under a stream or a recording (their encoders follow the format).
+            if sh.transept_streams.busy() {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "Transept is live or recording: stop the streams and the recording before changing the format",
+                ));
+            }
+            t.set_format(b.format, &sh.transept_discovery())
+        },
+    )
+    .await?;
+    ok(r)
 }

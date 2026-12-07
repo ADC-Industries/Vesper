@@ -1,14 +1,15 @@
 //! The stored site keys: what a Vesper Launcher keeps of the site it joined (`site.json` in
 //! its state folder): the site's server, this PC's row, the Launcher's own machine key, and the
-//! PC's Oriel key it holds until Oriel takes it ([`SiteKeys::oriel_handoff`]).
+//! PC's app keys it holds, one per app, until each app takes its own ([`SiteKeys::handoff`]).
 //!
 //! The file holds bearer keys: it is written readable by its owner only (mode `0600` on Unix).
 //! On Windows the folder's rights keep it private: the Launcher's state folder is SYSTEM's and
 //! the Administrators' only (its installer sets them).
 
 use crate::Client;
-use protocol::{OrielKeyHandoff, PairedKey, PcRole};
+use protocol::{AppKeyHandoff, PairedKey, PcApp, PcRole};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// A site joined, with its keys.
@@ -42,9 +43,9 @@ pub struct SiteKeys {
     pub key_id: String,
     /// When it joined (RFC 3339).
     pub joined_at: String,
-    /// The PC's Oriel key, held for Oriel (`PairResponse.oriel`; none for a display box).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oriel: Option<PairedKey>,
+    /// The PC's app keys, held for the apps (`PairResponse.appKeys`; none for a display box).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub app_keys: BTreeMap<PcApp, PairedKey>,
 }
 
 impl SiteKeys {
@@ -63,11 +64,12 @@ impl SiteKeys {
         Client::new(&self.server).with_key(&self.token)
     }
 
-    /// The held Oriel key as Oriel takes it (`None`: none held). `machine_id`: this PC's row
-    /// when the pairing didn't name one.
-    pub fn oriel_handoff(&self, machine_id: &str) -> Option<OrielKeyHandoff> {
-        let key = self.oriel.clone()?;
-        Some(OrielKeyHandoff {
+    /// The held key for `app` as the app takes it (`None`: none held). `machine_id`: this
+    /// PC's row when the pairing didn't name one.
+    pub fn handoff(&self, app: PcApp, machine_id: &str) -> Option<AppKeyHandoff> {
+        let key = self.app_keys.get(&app)?.clone();
+        Some(AppKeyHandoff {
+            app,
             site_id: self.site_id.clone(),
             site_name: if self.site_name.is_empty() {
                 self.server_name.clone()
@@ -131,10 +133,23 @@ mod tests {
             token: "idn1.launcher".into(),
             key_id: "k-launcher".into(),
             joined_at: "2026-12-01T10:00:00Z".into(),
-            oriel: Some(PairedKey {
-                token: "idn1.oriel".into(),
-                key_id: "k-oriel".into(),
-            }),
+            app_keys: [
+                (
+                    PcApp::Oriel,
+                    PairedKey {
+                        token: "idn1.oriel".into(),
+                        key_id: "k-oriel".into(),
+                    },
+                ),
+                (
+                    PcApp::Transept,
+                    PairedKey {
+                        token: "idn1.transept".into(),
+                        key_id: "k-transept".into(),
+                    },
+                ),
+            ]
+            .into(),
         }
     }
 
@@ -153,15 +168,16 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(v["oriel"]["keyId"], "k-oriel");
+        assert_eq!(v["appKeys"]["oriel"]["keyId"], "k-oriel");
+        assert_eq!(v["appKeys"]["transept"]["keyId"], "k-transept");
         assert_eq!(v["pcId"], "m-1");
         assert_eq!(v["role"], "admin");
-        // A display box holds no Oriel key: nothing is written for it.
+        // A display box holds no app key: nothing is written for it.
         let mut d = k.clone();
-        d.oriel = None;
+        d.app_keys.clear();
         d.write(&path).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert!(v.get("oriel").is_none(), "{v}");
+        assert!(v.get("appKeys").is_none(), "{v}");
         // A damaged file says which.
         std::fs::write(&path, b"{").unwrap();
         let e = SiteKeys::read(&path).unwrap_err().to_string();
@@ -169,12 +185,13 @@ mod tests {
     }
 
     #[test]
-    fn the_oriel_key_is_handed_over_with_its_site() {
+    fn each_app_key_is_handed_over_with_its_site() {
         let k = keys();
-        let h = k.oriel_handoff("ignored").unwrap();
+        let h = k.handoff(PcApp::Oriel, "ignored").unwrap();
         assert_eq!(
             serde_json::to_value(&h).unwrap(),
             serde_json::json!({
+                "app": "oriel",
                 "siteId": "0123456789abcdef",
                 "siteName": "Example Church",
                 "serverId": "srv-1",
@@ -187,13 +204,21 @@ mod tests {
         let mut k2 = k.clone();
         k2.pc_id = None;
         k2.site_name.clear();
-        let h = k2.oriel_handoff("m-9").unwrap();
+        let h = k2.handoff(PcApp::Transept, "m-9").unwrap();
+        assert_eq!(
+            (h.app, h.key.token.as_str()),
+            (PcApp::Transept, "idn1.transept")
+        );
         assert_eq!(
             (h.pc_id.as_str(), h.site_name.as_str()),
             ("m-9", "Main Server")
         );
-        k2.oriel = None;
-        assert!(k2.oriel_handoff("m-9").is_none());
+        k2.app_keys.remove(&PcApp::Transept);
+        assert!(k2.handoff(PcApp::Transept, "m-9").is_none());
+        assert!(
+            k2.handoff(PcApp::Oriel, "m-9").is_some(),
+            "each app's on its own"
+        );
         assert_eq!(k.client().auth_headers()[0].1, "Bearer idn1.launcher");
     }
 }

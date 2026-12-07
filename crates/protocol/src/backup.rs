@@ -177,6 +177,11 @@ pub struct RestoreResult {
     pub summary: String,
     /// What takes effect only after a restart of the server (the rest applied at once).
     pub restart: Vec<String>,
+    /// Items left as they were, each with why (Transept's settings while it streams or
+    /// records).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub not_restored: Vec<String>,
     /// The box took over the old box's server ID (after a restart).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]

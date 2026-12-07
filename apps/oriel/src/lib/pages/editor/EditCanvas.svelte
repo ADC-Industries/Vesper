@@ -19,7 +19,7 @@
   import ChevronRight from "lucide-svelte/icons/chevron-right";
   import type { Element, MediaBinItemInfo } from "$protocol";
   import { onDestroy, tick } from "svelte";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { timersState } from "../../state/timers.svelte";
   import { useLive } from "../../live";

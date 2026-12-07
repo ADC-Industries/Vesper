@@ -3,9 +3,9 @@
   // over the bottom bin in the centre, the output, layers, transport and compact tabs on the
   // right, all resizable; the status bar below.
   import PanelBottomOpen from "lucide-svelte/icons/panel-bottom-open";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { DEFAULT_LAYOUT, showView } from "../../state/show.svelte";
-  import Splitter from "../../ui/Splitter.svelte";
+  import Splitter from "@vesper/ui/Splitter.svelte";
   import StatusBar from "../../shell/StatusBar.svelte";
   import LibraryPanel from "./LibraryPanel.svelte";
   import SlideArea from "./SlideArea.svelte";

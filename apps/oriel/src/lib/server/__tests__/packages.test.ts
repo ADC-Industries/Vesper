@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PackageImported, PackagePreview } from "$protocol";
 import { bytesText, classCounts, classCountsText, importedSummary, PackagesClient, sentSummary, packageProblem, packageRefusal, packageRuleText, previewGroups, previewSummary, versionTime } from "../packages";
-import type { RestClient } from "../rest";
+import type { RestClient } from "@vesper/client";
 
 function preview(kind: "playlist" | "collection"): PackagePreview {
   const doc = (k: PackagePreview["items"][number]["kind"], id: string, name: string) => ({ kind: k, id, name, path: `documents/${k}/${id}.json`, sha256: "a", size: 1 });

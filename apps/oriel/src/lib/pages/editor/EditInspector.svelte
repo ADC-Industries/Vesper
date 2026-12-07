@@ -3,10 +3,10 @@
   // Slide / Actions / Build; one object, Shape (with its live data and visibility conditions) /
   // Text (a text object) / Build; several, Arrange / Build. Build edits the slide's object
   // builds (plan G18). The slide's objects are docked underneath.
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import type { EditState, InspectorTab } from "../../edit/editState.svelte";
-  import Tabs from "../../ui/Tabs.svelte";
+  import Tabs from "@vesper/ui/Tabs.svelte";
   import InspPanel from "./InspPanel.svelte";
   import InspPresentation from "./InspPresentation.svelte";
   import InspSlide from "./InspSlide.svelte";

@@ -1,6 +1,6 @@
 // Settings ▸ Network & IDN ▸ Control surfaces: what the Remote API compatibility card says.
 import type { RemoteCompatStatus } from "$protocol";
-import type { Status } from "../../ui";
+import type { Status } from "@vesper/ui";
 
 /** The status line of the Remote API compatibility layer. */
 export function remoteCompatLine(s: RemoteCompatStatus | null): { status: Status; text: string } {

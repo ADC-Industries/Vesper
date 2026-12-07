@@ -1,10 +1,10 @@
 <script lang="ts">
-  import Button from "../../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   // New / edit message: name, text with `${token}` placeholders, template (the built-in
   // lower third or a theme's template slide), and the tokens the text uses (text tokens with a
   // default value, or a timer / the clock).
   import type { MessageToken, TemplateRef } from "$protocol";
-  import Dialog from "../../ui/Dialog.svelte";
+  import Dialog from "@vesper/ui/Dialog.svelte";
   import { session } from "../../state/session.svelte";
   import { showDocsState } from "../../state/showDocs.svelte";
   import { timersState } from "../../state/timers.svelte";

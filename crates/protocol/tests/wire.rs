@@ -1137,7 +1137,7 @@ fn json_field_names_match_typescript() {
             client_id: "c".into(),
             pc_id: None,
             role: None,
-            oriel: None,
+            app_keys: Vec::new(),
         },
     );
     agree(
@@ -1147,12 +1147,72 @@ fn json_field_names_match_typescript() {
             client_id: "c".into(),
             pc_id: Some("6d6f636b-0000-4000-8000-000000000001".into()),
             role: Some(PcRole::Operator),
-            oriel: Some(PairedKey {
-                token: "o".into(),
-                key_id: "k".into(),
-            }),
+            app_keys: vec![
+                PairedAppKey {
+                    app: PcApp::Oriel,
+                    key: PairedKey {
+                        token: "o".into(),
+                        key_id: "k".into(),
+                    },
+                },
+                PairedAppKey {
+                    app: PcApp::Transept,
+                    key: PairedKey {
+                        token: "t".into(),
+                        key_id: "k2".into(),
+                    },
+                },
+            ],
         },
     );
+    let key = PcKey {
+        key_id: "k1".into(),
+        created_at: "2026-12-01T10:00:00Z".into(),
+        last_used: None,
+    };
+    agree(
+        "SitePc",
+        &SitePc {
+            id: "6d6f636b-0000-4000-8000-000000000001".into(),
+            name: "Booth PC".into(),
+            role: PcRole::Operator,
+            launcher: Some(key.clone()),
+            apps: vec![
+                SitePcApp {
+                    app: PcApp::Oriel,
+                    key: PcKey {
+                        last_used: Some("2026-12-02T10:00:00Z".into()),
+                        ..key.clone()
+                    },
+                    state: AppKeyState::InUse,
+                },
+                SitePcApp {
+                    app: PcApp::Transept,
+                    key: key.clone(),
+                    state: AppKeyState::NotInstalled,
+                },
+            ],
+            browser: false,
+            via: None,
+            paired_at: "2026-12-01T10:00:00Z".into(),
+            last_seen: Some("2026-12-02T10:00:00Z".into()),
+            setup_holder: false,
+        },
+    );
+    let h = AppKeyHandoff {
+        app: PcApp::Transept,
+        site_id: "00112233aabbccdd".into(),
+        site_name: "Example Church".into(),
+        server_id: "srv-1".into(),
+        base_url: "http://192.0.2.10:5555".into(),
+        pc_id: "6d6f636b-0000-4000-8000-000000000001".into(),
+        key: PairedKey {
+            token: "idn1.t".into(),
+            key_id: "k2".into(),
+        },
+    };
+    agree("AppKeyHandoff", &h);
+    assert_eq!(round_trip(&h)["app"], "transept");
     agree(
         "IssueCount",
         &IssueCount {
@@ -1580,7 +1640,7 @@ fn site_wire_shapes() {
             relayed: true,
             asked_at: "2026-11-20T09:30:00Z".into(),
             launcher: None,
-            oriel: false,
+            app_keys: false,
             check_code: None,
         },
     );
@@ -1595,7 +1655,7 @@ fn site_wire_shapes() {
             relayed: false,
             asked_at: "2026-11-20T09:31:00Z".into(),
             launcher: Some("6d6f636b-0000-4000-8000-000000000001".into()),
-            oriel: true,
+            app_keys: true,
             check_code: Some("305718".into()),
         },
     );
@@ -1648,7 +1708,7 @@ fn site_wire_shapes() {
             client_name: "Booth laptop".into(),
             browser: Some(true),
             launcher: None,
-            oriel: None,
+            app_keys: None,
         },
     );
     agree(
@@ -1658,7 +1718,7 @@ fn site_wire_shapes() {
             client_name: "Chapel Box".into(),
             browser: None,
             launcher: Some("6d6f636b-0000-4000-8000-000000000001".into()),
-            oriel: Some(false),
+            app_keys: Some(false),
         },
     );
     assert_eq!(

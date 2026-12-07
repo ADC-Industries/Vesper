@@ -41,5 +41,5 @@
 <PcList pcs={sitePage.pcs} thisPc={you?.pc?.id ?? null} {canAdmin} {now} onrename={rename} onrole={setRole} onremove={remove} />
 <p class="st-note">
   An Operator PC runs the show; an Admin PC may also do the site's admin actions (how much that means depends on the access setup, in Security). A PC whose Vesper Launcher paired
-  holds its Oriel key there until Oriel is installed.
+  holds its app keys there (Oriel's, Transept's) until each app is installed.
 </p>

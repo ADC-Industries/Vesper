@@ -4,7 +4,7 @@
 // RestClient, unit tested.
 
 import type { CcliReport, MediaPrepSettings, MediaPrepStatus, PrepareMedia, RelinkedAsset, SetMediaTrim } from "$protocol";
-import type { RestClient } from "./rest";
+import type { RestClient } from "@vesper/client";
 
 const enc = encodeURIComponent;
 

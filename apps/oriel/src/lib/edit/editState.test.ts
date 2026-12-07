@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Presentation } from "$protocol";
 import { EditState } from "./editState.svelte";
 import { session } from "../state/session.svelte";
-import { ApiRequestError } from "../server/rest";
+import { ApiRequestError } from "@vesper/client";
 
 const pres = (...ids: string[]) => ({ id: "p", sections: [{ id: "s", slides: ids.map((id) => ({ id })) }] }) as unknown as Presentation;
 

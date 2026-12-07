@@ -8,7 +8,7 @@
 
 import type { ScriptureBook, ScriptureParse, ScriptureSearch, ScriptureSlides, ScriptureTranslation, ScriptureVerse, ThemeSummary, YouVersionStatus } from "$protocol";
 import { ScriptureClient } from "../../server/scripture";
-import { errorText } from "../../state/errors";
+import { errorText } from "@vesper/client";
 import { creds } from "../../state/prefs";
 import { session } from "../../state/session.svelte";
 import {

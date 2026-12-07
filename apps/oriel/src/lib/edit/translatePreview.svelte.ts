@@ -7,7 +7,7 @@
 // cancelled on the server, so it never holds the server's one translation slot.
 
 import type { PresentationOp, TranslateJob, TranslatePreview as TranslateRequest, TranslatedSlide } from "$protocol";
-import type { Connection } from "../server";
+import type { Connection } from "@vesper/client";
 import { keepTranslationOps } from "./language";
 
 export class TranslatePreview {

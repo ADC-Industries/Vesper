@@ -21,11 +21,10 @@ native shell.
 ```
 src/
   main.ts, App.svelte          entry; connect screen or main view
-  app.css                      design tokens (CSS custom properties) and base styles
-  assets/fonts/                Inter (variable woff2, bundled) and its OFL licence
-  lib/config.ts                product name, default port, storage prefix
-  lib/server/                  connection layer (plain TS, unit tested)
-    rest.ts                    typed REST client over /api/v1
+  lib/config.ts                product name, storage prefix (the family name and default port are
+                               `@vesper/client`'s)
+  lib/connection/creds.ts      Oriel's store of servers, keys and preferences (`Credentials`, "oriel.")
+  lib/server/                  Oriel's REST clients on top of `@vesper/client` (plain TS, unit tested)
     codex.ts                   Codex REST client (status, collections, assignment, trash, media,
                                search, blobs, storage) and its error mapping (liveShow, 403, …)
     codexBox.ts                side connection to the Codex box on `409 codexElsewhere`
@@ -35,12 +34,6 @@ src/
                                identify, test pattern, channels)
     codexBackups.ts            the Codex's protection: settings backups and restores, Oriel's
                                preferences, export download, nightly exports, import
-    socket.ts                  WebSocket: backoff reconnect, command/result promises, resync, ping,
-                               4003 (key revoked), codexChanged / siteChanged
-    state.ts                   ShowState store ordered by revision, fine-grained selectors
-    preview.ts                 binary preview frame parser and blob-URL decoder
-    connection.ts              ties them together: status, notices (merged by key), heartbeat
-    storage.ts                 remembered server, pairing tokens and UI preferences (localStorage)
   lib/state/                   UI state (Svelte 5 runes), one module per area
     session.svelte.ts          the core: connection and pairing, server info, the first load and the
                                core's refetches, editor and undo, playlists, the open presentation,
@@ -104,7 +97,6 @@ src/
                                Keyboard, About); prefsBackup.ts (what is backed up, the watcher
                                and its debounce, restore merge; unit tested)
     PageFrame.svelte           a page's toolbar row (name, controls, Done / Close) and content
-  lib/ui/                      shared components (Button, Chip, Dialog, Menu, Tabs, …; see below)
   lib/components/              shared dialogs: connect screen, prompts, context menu, About,
                                Diagnostics, conflicts, the logo
 scripts/shots.mjs              screenshots of every screen against the stub server
@@ -113,6 +105,23 @@ scripts/shots/<page>.mjs       each page's own screenshots (picked up by shots.m
 test/stub/                     stub server (REST fixtures, scripted WebSocket) and its fixture capture;
                                per-area fixtures in fixtures/<area>/, per-area routes in routes/<area>.mjs
 src-tauri/                     Tauri v2 shell (mDNS discovery command); icons from icons/source.svg
+```
+
+The look and the server client are shared with the other Vesper apps (npm workspaces: the
+repository's root `package.json`; the packages are built from source with the app):
+
+```
+packages/ui/                   @vesper/ui: the components (Button, Chip, Dialog, Menu, Tabs, …; see
+                               below), theme.css (tokens, base styles) and fonts/ (Inter)
+packages/client/               @vesper/client: rest.ts (typed REST client over /api/v1), socket.ts
+                               (WebSocket: backoff reconnect, command/result promises, resync, ping,
+                               4003), state.ts (ShowState store), preview.ts (preview frames),
+                               connection.ts (status, notices, heartbeat), storage.ts (servers, keys,
+                               preferences), link.svelte.ts (connecting, keys, pairing), pairing.ts,
+                               siteKey.ts, siteSession.ts, launcher.ts (the Launcher's key),
+                               connectList.ts (the connect screen's groups), computerName.ts,
+                               address.ts (where to connect first), errors.ts, tauri.ts (isTauri,
+                               discoverServers)
 ```
 
 ## Shell, pages and routing
@@ -171,10 +180,10 @@ and its own state, shot and stub files:
 needs another field or action there asks the owner, or adds it in a shared commit.
 
 **Shared files** change only in a short, separately merged commit announced to the other lanes:
-`lib/ui/`, `src/app.css`, `lib/shell/shortcuts.ts` (the shortcut table), `lib/shell/menu.ts` and
+`packages/ui/` and `packages/client/` (shared with the other apps), `lib/shell/shortcuts.ts` (the shortcut table), `lib/shell/menu.ts` and
 `lib/shell/orielMenu.ts` (the menu model), `lib/shell/pages.ts` (the page registry), the rest of
 `lib/shell/`, `lib/state/session.svelte.ts` (the core), `lib/state/shell.svelte.ts`,
-`lib/state/events.ts`, `lib/state/errors.ts`, `lib/state/prefs.ts`, `lib/server/` (existing files),
+`lib/state/events.ts`, `lib/state/prefs.ts`, `lib/server/` (existing files),
 `scripts/shots.mjs`, `test/stub/server.mjs` and `capture.mjs`, and the captured fixtures
 (`test/stub/fixtures/*.json`). A lane that needs a new shared piece adds it there in such a commit
 first.
@@ -202,7 +211,8 @@ needs a change to the shared script or server.
 
 The look follows the owner's design canvas (`docs/ORIEL-REDESIGN-PLAN.md`, section 2.4).
 
-- **Tokens** live in `src/app.css` as CSS custom properties: surfaces (`--surface-well` …
+- **Tokens** live in `packages/ui/src/theme.css` (imported first by each page's `main.ts` as
+  `@vesper/ui/theme.css`) as CSS custom properties: surfaces (`--surface-well` …
   `--surface-overlay`), lines, text (`--text`, `--text-2`, `--text-label`, `--text-meta`), the
   violet accent (`--accent`, `--accent-sel`, `--accent-ring`, `--accent-link`), live amber
   (`--live`, `--live-ink`), status colours, layer and group colours, radii (`--r` 6 px, `--r-card`
@@ -211,15 +221,16 @@ The look follows the owner's design canvas (`docs/ORIEL-REDESIGN-PLAN.md`, secti
   `--bg-1`, …) are aliases kept until the pages that use them are rebuilt.
 - **Status colours:** violet for selection, amber for live and warnings, red only for errors and
   offline, green for "on / healthy", grey for "off", blue for information only.
-- **Inter** is bundled (`src/assets/fonts/`, from `@fontsource-variable/inter` 5.2.8, SIL Open
+- **Inter** is bundled (`packages/ui/src/fonts/`, from `@fontsource-variable/inter` 5.2.8, SIL Open
   Font License in `OFL.txt`). Nothing is fetched from the internet at runtime: no CDN, no web
   fonts.
-- **`src/lib/ui/`**: Button (primary, secondary, outline, danger, live, ghost), NewButton (dashed
+- **`@vesper/ui`** (`packages/ui/src/`; `import { Button } from "@vesper/ui"`, or one component
+  as `import Button from "@vesper/ui/Button.svelte"`): Button (primary, secondary, outline, danger, live, ghost), NewButton (dashed
   "+ New …"), Chip (LIVE, NEXT, DISABLED, EDITED, TEST, IN SET), Badge, StatusDot, SectionLabel,
   Card, Switch, Segmented, Tabs, Field, Select, ColorWell, Slider, DataTable (sortable, sticky
   header), Menu and Popover, Dialog, Toast, Splitter (arrow keys, Shift for 50 px, double-click
   resets), EmptyState, PageToolbar, SlideTile. Icons are `lucide-svelte` at 16 px, stroke 1.8.
-  Their keyboard and sorting logic is in `lib/ui/logic.ts` (unit tested).
+  Their keyboard and sorting logic is in `packages/ui/src/logic.ts` (unit tested).
 
 ## Screenshots and the stub server
 
@@ -252,8 +263,8 @@ cargo build --release -p vesper-server
 ./target/release/vesper --data <data dir> --listen 127.0.0.1:5555
 
 # 2. the UI
+npm ci                           # at the repository's root: every app and the shared packages
 cd apps/oriel
-npm ci
 npm run dev                      # http://localhost:5173, proxies /api (HTTP + WebSocket)
 VESPER_SERVER=http://10.0.0.5:5555 npm run dev  # proxy to another server
 ```
@@ -265,8 +276,8 @@ can tell pairing requests and keys apart (`Oriel – Windows · Chrome`).
 
 | command | |
 |---|---|
-| `npm run check` | svelte-check, TypeScript strict, warnings fail |
-| `npm test` | vitest: connection layer, notices, heartbeat, preview frames, revisions, the shortcut table and key matching, menus, routing, toasts, status bar, change events, undo stack, edit queue, Reflow text ↔ ops, the shared components' keys and sorting, the pages' logic (Show sections, Library, Stage, Site: device summaries, export form, import choices), the preferences backup's debounce and merge |
+| `npm run check` | svelte-check, TypeScript strict, warnings fail; then the shared packages' checks |
+| `npm test` | vitest (the app's tests and `packages/*/src`'s): connection layer, notices, heartbeat, preview frames, revisions, the shortcut table and key matching, menus, routing, toasts, status bar, change events, undo stack, edit queue, Reflow text ↔ ops, the shared components' keys and sorting, the pages' logic (Show sections, Library, Stage, Site: device summaries, export form, import choices), the preferences backup's debounce and merge |
 | `npm run build` | static files in `dist/` (relative paths, so the server can serve them from any URL) |
 | `npm run preview` | serves `dist/` with the same `/api` proxy |
 | `npm run shots` | screenshots of every screen against the stub server (see above) |
@@ -282,8 +293,8 @@ sudo apt install -y build-essential curl wget file pkg-config \
   libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
   libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
 
+npm ci                           # at the repository's root: every app and the shared packages
 cd apps/oriel
-npm ci
 npm run tauri dev       # runs `npm run dev` and opens the window
 npm run tauri build     # release build plus .deb / .AppImage in src-tauri/target/release/bundle/
 ```
@@ -299,7 +310,7 @@ The shell adds one command, `discover_servers`, which browses `_vesper._tcp` ove
 connect screen shows only the address field.
 
 **Start and the connect screen (desktop):** the desktop app never connects by itself at start; it
-opens on the connect screen, whose list has three groups (`src/lib/connectList.ts`): **This PC**
+opens on the connect screen, whose list has three groups (`packages/client/src/connectList.ts`): **This PC**
 (a server answering at `127.0.0.1:5555`; it trusts its own machine, so one click connects without
 pairing), **Linked with this computer** (servers it holds a key for, its own or its site's, and
 the last server used) and **On this network** (servers seen over mDNS it isn't linked with yet:

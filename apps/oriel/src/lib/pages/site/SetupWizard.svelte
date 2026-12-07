@@ -6,7 +6,7 @@
   // setup sees who does, and an admin may take it over. Reusable: everything comes as props.
   import type { SiteSession, SiteSetupState, SiteUser } from "$protocol";
   import { untrack } from "svelte";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import AccessSetupCard from "./AccessSetupCard.svelte";
   import { ADMIN_PASSWORD_MIN } from "./access";
   import { SetupWizard, canTakeOver, heldText, setupView, type ImportProPresenter, type SetupActions } from "../../site/setup.svelte";

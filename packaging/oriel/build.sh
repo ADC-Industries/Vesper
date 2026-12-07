@@ -19,8 +19,10 @@ target_dir="${ORIEL_TARGET_DIR:-${CARGO_TARGET_DIR:-$root/target}/oriel}"
 export CARGO_TARGET_DIR="$target_dir"
 
 "$root/scripts/fetch-propresenter-proto.sh"
+# npm workspaces (the root package.json): one install at the repository's root for every app and
+# the shared packages (packages/).
+[[ -d "$root/node_modules" ]] || (cd "$root" && npm ci --prefer-offline)
 cd "$app"
-[[ -d node_modules ]] || npm ci --prefer-offline
 mkdir -p "$out"
 
 case "${1:-}" in

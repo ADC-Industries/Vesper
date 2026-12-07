@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PptxImportJob, PptxImportReport, PptxSlideReport } from "$protocol";
-import { ApiRequestError, RestClient } from "../rest";
+import { ApiRequestError, RestClient } from "@vesper/client";
 import { fileProblem, finished, importJob, nameFromFile, progressFraction, progressText, slideNotes, slideStatus, startImport, summary } from "../slidesImport";
 
 const job = (over: Partial<PptxImportJob> = {}): PptxImportJob => ({

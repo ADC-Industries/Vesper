@@ -37,7 +37,7 @@ import type {
   SiteStatus,
   SiteUser,
 } from "$protocol";
-import type { RestClient } from "./rest";
+import type { RestClient } from "@vesper/client";
 
 const enc = encodeURIComponent;
 

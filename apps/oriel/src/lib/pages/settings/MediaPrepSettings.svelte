@@ -6,7 +6,7 @@
   // once; the converter found, and the jobs running now. On a show box: where it runs.
   import { onMount } from "svelte";
   import type { MediaPrepSettings } from "$protocol";
-  import { Button, Select, Switch } from "../../ui";
+  import { Button, Select, Switch } from "@vesper/ui";
   import { mediaPrep } from "../../state/mediaPrep.svelte";
   import {
     CODEC_CHOICES,

@@ -27,8 +27,7 @@
   import CodexSwitcher from "./CodexSwitcher.svelte";
   import SyncPanel from "./SyncPanel.svelte";
   import { codexes } from "../../state/codexes.svelte";
-  import { StatusDot } from "../../ui";
-  import type { IconComponent } from "../../ui";
+  import { StatusDot, type IconComponent } from "@vesper/ui";
   import { libraryPage, libraryState, type LibraryView } from "../../state/library.svelte";
   import { siteState } from "../../state/site.svelte";
   import { session } from "../../state/session.svelte";

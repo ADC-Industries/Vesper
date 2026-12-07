@@ -11,9 +11,9 @@
   import Ellipsis from "lucide-svelte/icons/ellipsis";
   import Loader from "lucide-svelte/icons/loader-circle";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import type { SlidePosition } from "$protocol";
-  import Chip from "../../ui/Chip.svelte";
+  import Chip from "@vesper/ui/Chip.svelte";
   import { session } from "../../state/session.svelte";
   import { useLive } from "../../live";
   import { showView, type SlideView } from "../../state/show.svelte";

@@ -7,9 +7,10 @@
 //! Pairings), and the Launcher asks for the answer every two seconds. The key it gets is its
 //! machine's own (audience `app:vesper-launcher`, bound to the machine ID at the site's server):
 //! it reports only as this machine and picks up only this machine's actions; it controls
-//! nothing else. Unless this PC is a display box (`oriel: false`), the pairing also brings the
-//! PC's **Oriel key**, which the Launcher holds in `site.json` and hands over to Oriel on this
-//! PC (`GET /launcher/v1/oriel-key`, [`crate::api`]).
+//! nothing else. Unless this PC is a display box (`appKeys: false`), the pairing also brings the
+//! PC's **app keys**, one per app (Oriel, Transept: `protocol::PcApp`), which the Launcher
+//! holds in `site.json` and hands over to each app on this PC
+//! (`GET /launcher/v1/app-key/{app}`, [`crate::api`]).
 //!
 //! State folder:
 //!
@@ -17,7 +18,7 @@
 //! |---|---|
 //! | `setup.json` | what this PC does (`role`, `products` ticked or unticked, `site`, `source`: [`crate::machine`]), the roles of earlier Launchers (`roles`), the wizard finished, the name for this PC (`machineName`) |
 //! | `settings.json` | [`crate::settings`] |
-//! | `site.json` | [`SiteKeys`]: the site's server and site, this PC's row and role, this machine's Launcher key and the PC's Oriel key held for Oriel (readable by the Launcher's account only) |
+//! | `site.json` | [`SiteKeys`]: the site's server and site, this PC's row and role, this machine's Launcher key and the PC's app keys held for its apps (readable by the Launcher's account only) |
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -120,9 +121,9 @@ pub enum JoinState {
         /// This PC's role in the site, as paired (absent: not told).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<protocol::PcRole>,
-        /// The Launcher holds the PC's Oriel key for Oriel (none for a display box).
+        /// The apps whose PC keys the Launcher holds (none for a display box).
         #[serde(default)]
-        oriel_key: bool,
+        app_keys: Vec<protocol::PcApp>,
     },
 }
 
@@ -148,7 +149,7 @@ pub struct JoinRequest {
     #[serde(default)]
     pub code: Option<String>,
     /// The site's name as the site search listed it (`GET /launcher/v1/sites`' `site`): kept
-    /// with the site's keys for Oriel's hand-over.
+    /// with the site's keys for the apps' hand-over.
     #[serde(default)]
     pub site_name: Option<String>,
 }

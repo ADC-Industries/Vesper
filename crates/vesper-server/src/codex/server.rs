@@ -116,6 +116,12 @@ impl Server for Shared {
             .map(|a| a.ip)
             .collect()
     }
+    fn reload_transept(&self) {
+        self.transept.reload_restored(&self.transept_discovery());
+    }
+    fn transept_busy(&self) -> Option<String> {
+        self.transept_streams.busy_with()
+    }
 }
 
 impl Show for ShowHandle {

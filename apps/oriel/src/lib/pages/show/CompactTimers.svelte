@@ -5,7 +5,7 @@
   import Pause from "lucide-svelte/icons/pause";
   import RotateCcw from "lucide-svelte/icons/rotate-ccw";
   import type { TimerEntry } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { shell } from "../../state/shell.svelte";
   import { timersState } from "../../state/timers.svelte";

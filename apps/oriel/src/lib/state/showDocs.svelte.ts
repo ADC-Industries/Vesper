@@ -3,8 +3,7 @@
 // session's first lists (`load`) and refetched here on `documentChanged` (`attach`).
 
 import type { MessageEntry, PropEntry, SlideRef, ThemeSummary } from "$protocol";
-import type { Connection, DocumentChangedMessage } from "../server";
-import { errorText } from "./errors";
+import { type Connection, type DocumentChangedMessage, errorText } from "@vesper/client";
 import { changes } from "./events";
 import { session } from "./session.svelte";
 

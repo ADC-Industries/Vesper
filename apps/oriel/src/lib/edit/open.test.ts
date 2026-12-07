@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ApiRequestError } from "../server";
+import { ApiRequestError } from "@vesper/client";
 import { openFailure } from "./open";
 
 describe("opening a presentation that fails", () => {

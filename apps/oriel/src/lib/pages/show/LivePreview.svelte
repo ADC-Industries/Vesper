@@ -2,7 +2,7 @@
   // The live picture of the picked screen (`subscribePreview`), with LIVE / STAND-BY in the
   // corner (amber ring while it is on air) and the caller's overlays (the stereo meter).
   import { onDestroy, type Snippet } from "svelte";
-  import type { Connection, PreviewImage } from "../../server";
+  import type { Connection, PreviewImage } from "@vesper/client";
   import { screensState } from "../../state/screens.svelte";
   import { useLive } from "../../live";
 

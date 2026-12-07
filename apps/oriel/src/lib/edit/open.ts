@@ -3,7 +3,7 @@
 // not an error: the selection is cleared quietly, with at most an info line when the operator
 // asked for it. Anything else (offline, server error) is a real error.
 
-import { ApiRequestError } from "../server";
+import { ApiRequestError } from "@vesper/client";
 
 export interface OpenFailure {
   /** The presentation is gone: clear the selection / open state that points at it. */

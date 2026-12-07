@@ -13,10 +13,9 @@
 // the product's card).
 
 import type { CatalogueProduct, LauncherReport, ServerMachineAction, ServerMachineStatus, UpdateOutcome } from "$protocol";
-import { ApiRequestError, type RestClient } from "../server/rest";
+import { ApiRequestError, type RestClient, errorText } from "@vesper/client";
 import { UpdatesClient } from "../server/updates";
 import { updateFor } from "../pages/site/updates";
-import { errorText } from "../state/errors";
 import type { NoticeLevel } from "./host";
 import { ServerMachineClient, actionProblem, installActions, productActions, type MachineAction } from "./serverMachine";
 

@@ -6,7 +6,7 @@
 // request): elsewhere it is shown, disabled, with why. Plain TypeScript, unit tested.
 
 import type { CatalogueProduct, LauncherProduct, ServerMachineAction, ServerMachineStatus } from "$protocol";
-import type { RestClient } from "../server/rest";
+import type { RestClient } from "@vesper/client";
 import { addVersion, productName } from "../pages/site/updates";
 
 export class ServerMachineClient {

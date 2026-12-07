@@ -135,7 +135,7 @@ const LEAVE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// `vesper-launcher leave`: leaves the site through the running service
 /// (`POST /launcher/v1/leave`): the site's server is told (the PC's row and its keys go), the
-/// machine's keys are forgotten (the Launcher's and the Oriel key it holds) and what needs a
+/// machine's keys are forgotten (the Launcher's and the app keys it holds) and what needs a
 /// site stops. On a terminal (`interactive`) it asks first unless `yes`; a script gives
 /// `--yes`. Not in a site: a join waiting for approval is taken back, else nothing happens.
 /// On the PC whose own Vesper server runs the site it refuses, saying why (nothing changes).
@@ -173,7 +173,7 @@ pub fn leave(
         );
         write!(
             out,
-            "Leave the site \"{}\" (server {} at {})? This machine forgets its keys (the Launcher's and the Oriel key it holds), the site's server removes this PC, and what needs a site stops. [y/N] ",
+            "Leave the site \"{}\" (server {} at {})? This machine forgets its keys (the Launcher's and the app keys it holds), the site's server removes this PC, and what needs a site stops. [y/N] ",
             site.site_name, site.server_name, site.address
         )?;
         out.flush()?;
@@ -481,8 +481,8 @@ pub fn site_info(a: &SiteInfoArgs, out: &mut dyn Write) -> anyhow::Result<SiteIn
                 pc_role_name(s.role)
             )?;
             let mut keys = vec![format!("Launcher ({})", s.launcher_key)];
-            if let Some(k) = &s.oriel_key {
-                keys.push(format!("Oriel ({k})"));
+            for k in &s.app_keys {
+                keys.push(format!("{} ({})", k.app.name(), k.key_id));
             }
             writeln!(out, "Keys held:     {}", keys.join(", "))?;
             writeln!(out, "Joined:        {}", s.joined_at)?;

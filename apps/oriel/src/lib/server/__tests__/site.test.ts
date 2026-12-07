@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RestClient } from "../rest";
+import { RestClient } from "@vesper/client";
 import { SiteClient } from "../site";
 
 type Call = { url: string; method: string; body: unknown; headers: Record<string, string> };

@@ -6,10 +6,9 @@
 
 import type { CollectionSummary, DocumentKind, DocumentVersions, PackageImported, PackageInfo, PackagePreview, PackageSettings } from "$protocol";
 import { CodexBoxError } from "../server/codexBox";
-import { ApiRequestError } from "../server/rest";
+import { ApiRequestError, errorText } from "@vesper/client";
 import { PackagesClient, packageProblem, packageRefusal } from "../server/packages";
 import { applyChoices, collisionState, settled, type CollisionState } from "../server/collisions";
-import { errorText } from "./errors";
 import { libraryPage } from "./library.svelte";
 import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";

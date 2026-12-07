@@ -133,6 +133,17 @@ pub use decode::{
 pub use fonts::{FontIssue, FontMatch};
 pub use geom::RectF;
 pub use gpu::{AdapterPreference, AdapterSummary};
+
+/// The wgpu device and queue the process renders with, and its adapter, for another library
+/// that composites on the GPU in this process (Vesper Transept's switcher engine) so the
+/// process keeps its one device (see "One GPU device per process"). `None` until a renderer
+/// made one; never makes one. The device has the default limits but the adapter's own
+/// storage-buffer and buffer-size limits, and `SHADER_F64` (plus `MAPPABLE_PRIMARY_BUFFERS`
+/// on an integrated GPU) where the adapter has them.
+pub fn process_device() -> Option<(wgpu::Device, wgpu::Queue, AdapterSummary)> {
+    let g = gpu::Gpu::existing()?;
+    Some((g.device.clone(), g.queue.clone(), g.summary.clone()))
+}
 pub use media::{ImageSource, MAX_IMAGE_SIDE, MediaResolver};
 pub use report::{MediaIssue, RenderReport};
 pub use screen::{RenderedFrame, ScreenConfig, ScreenTarget};

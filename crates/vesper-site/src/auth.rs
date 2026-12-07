@@ -41,7 +41,8 @@ pub const PAIR_ATTEMPTS_PER_MINUTE: usize = 5;
 /// Wrong codes (from any addresses) after which the code changes.
 pub const WRONG_CODES_PER_CODE: usize = 10;
 /// A paired client's key name: this, then the client's name (at most [`KEY_NAME_MAX`]
-/// characters in all, IDN's limit).
+/// characters in all, IDN's limit). An app key a Launcher's pairing makes is named after its
+/// app instead ([`app_key_name`]).
 pub const KEY_NAME_PREFIX: &str = "Oriel – ";
 /// The longest key name IDN takes.
 pub const KEY_NAME_MAX: usize = 60;
@@ -285,11 +286,17 @@ pub fn local_host(host: &str) -> bool {
 /// The site key name for a client named `client` (`Oriel – Booth laptop`), within IDN's
 /// 60 characters. An empty name becomes `client at <ip>`.
 pub fn key_name(client: &str, ip: IpAddr) -> String {
+    app_key_name(protocol::PcApp::Oriel, client, ip)
+}
+
+/// The name of PC `client`'s key for `app` (`Transept – Booth laptop`), within IDN's 60
+/// characters. An empty name becomes `client at <ip>`.
+pub fn app_key_name(app: protocol::PcApp, client: &str, ip: IpAddr) -> String {
     let client = match client.trim() {
         "" => format!("client at {ip}"),
         n => n.chars().filter(|c| !c.is_control()).collect(),
     };
-    format!("{KEY_NAME_PREFIX}{client}")
+    format!("{} – {client}", app.name())
         .chars()
         .take(KEY_NAME_MAX)
         .collect::<String>()
@@ -594,6 +601,11 @@ mod tests {
         let ip = "192.0.2.7".parse().unwrap();
         assert_eq!(key_name(" Booth laptop ", ip), "Oriel – Booth laptop");
         assert_eq!(key_name("", ip), "Oriel – client at 192.0.2.7");
+        assert!(key_name("x", ip).starts_with(KEY_NAME_PREFIX));
+        assert_eq!(
+            app_key_name(protocol::PcApp::Transept, " Booth laptop ", ip),
+            "Transept – Booth laptop"
+        );
         let long = key_name(&"x".repeat(100), ip);
         assert_eq!(long.chars().count(), KEY_NAME_MAX);
     }

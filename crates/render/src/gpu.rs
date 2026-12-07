@@ -334,6 +334,17 @@ impl Gpu {
         }
     }
 
+    /// The device the process already renders with (the first one made that is not lost),
+    /// never a new one.
+    pub fn existing() -> Option<Arc<Gpu>> {
+        let process = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+        process
+            .gpus
+            .iter()
+            .find(|(_, g)| !g.lost.load(Ordering::Acquire))
+            .map(|(_, g)| g.clone())
+    }
+
     /// One instance with the primary native backends (WGPU_BACKEND etc. are honoured), or
     /// with every backend (GL) when the primary ones have no adapter at all.
     async fn create_instance() -> wgpu::Instance {
@@ -424,10 +435,22 @@ impl Gpu {
             wgpu::Limits::downlevel_defaults()
         };
         limits.max_texture_dimension_2d = alimits.max_texture_dimension_2d.min(16384);
+        // Vesper Transept's compositor (IDN's idn-switcher) composites on this device, the
+        // process's one: it needs storage buffers for six 2160p pictures, and uses f64
+        // shaders and, on an integrated GPU, mappable primary buffers where the adapter has
+        // them. The adapter's own buffer limits, never less than the defaults.
+        limits.max_storage_buffer_binding_size = limits
+            .max_storage_buffer_binding_size
+            .max(alimits.max_storage_buffer_binding_size);
+        limits.max_buffer_size = limits.max_buffer_size.max(alimits.max_buffer_size);
+        let mut wanted = wgpu::Features::SHADER_F64;
+        if info.device_type == wgpu::DeviceType::IntegratedGpu {
+            wanted |= wgpu::Features::MAPPABLE_PRIMARY_BUFFERS;
+        }
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("render"),
-                required_features: wgpu::Features::empty(),
+                required_features: adapter.features() & wanted,
                 required_limits: limits.clone(),
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 memory_hints: wgpu::MemoryHints::Performance,

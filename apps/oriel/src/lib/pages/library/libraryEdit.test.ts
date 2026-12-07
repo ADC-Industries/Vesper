@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CodexStatus, CollectionSummary } from "$protocol";
-import type { Connection } from "../../server";
+import type { Connection } from "@vesper/client";
 import { libraryPage } from "../../state/library.svelte";
 import { session, type OpenPresentation } from "../../state/session.svelte";
 import { shell } from "../../state/shell.svelte";

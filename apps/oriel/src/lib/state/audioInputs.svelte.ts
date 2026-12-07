@@ -6,7 +6,7 @@
 
 import type { AudioInputDeviceInfo, AudioInputEntry, AudioInputMode } from "$protocol";
 import { session } from "./session.svelte";
-import { errorText } from "./errors";
+import { errorText } from "@vesper/client";
 import { changes } from "./events";
 import { routesFor } from "../pages/settings/audioInputs";
 

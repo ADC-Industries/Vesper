@@ -9,7 +9,7 @@
   import Music from "lucide-svelte/icons/music";
   import ImageIcon from "lucide-svelte/icons/image";
   import type { MediaBinItemInfo } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { mediaState } from "../../state/media.svelte";
   import { showView } from "../../state/show.svelte";

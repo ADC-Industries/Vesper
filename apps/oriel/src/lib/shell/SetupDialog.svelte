@@ -2,7 +2,7 @@
   // Oriel's setup wizard (pages/site/SetupWizard.svelte) in a dialog: shown on connecting to a
   // site that isn't set up while this window holds its setup (`SiteStatus.setup.youHold`).
   // "Finish later" closes it for this connection; Site ▸ Security offers it again.
-  import { Dialog } from "../ui";
+  import { Dialog } from "@vesper/ui";
   import SetupWizard from "../pages/site/SetupWizard.svelte";
   import { siteState, sitePage } from "../state/site.svelte";
   import { session } from "../state/session.svelte";

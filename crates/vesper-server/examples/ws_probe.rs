@@ -22,6 +22,9 @@
 //! then prints the `codexChanged` and `documentChanged` events as they come (with their
 //! collection), refetching the status when it changes, for `--watch-seconds` (default: until
 //! the socket closes or Ctrl-C; `0`: not at all). `--codex-search` alone implies `--codex`.
+// Proving wgpu's types `Send` and `Sync` (idn-switcher's GPU compositor is built into the
+// server) goes deeper than the default limit of 128.
+#![recursion_limit = "256"]
 
 use futures_util::{SinkExt, StreamExt};
 use protocol::PreviewFrameHeader;

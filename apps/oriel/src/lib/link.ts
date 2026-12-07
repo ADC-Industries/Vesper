@@ -12,17 +12,11 @@
 // opens after the operator connects. Browser build: the page's URL hash, e.g.
 // `http://<server>:5555/#/site`.
 
-import { DEFAULT_PORT } from "./config";
+import { LOCAL_ADDRESS } from "@vesper/client";
 import { parseRoute, routeHash, type Route } from "./shell/pages";
 
 /** The URL scheme of Oriel's links. */
 export const LINK_SCHEME = "vesper-oriel";
-
-/** The server on this PC. */
-export const LOCAL_ADDRESS = `127.0.0.1:${DEFAULT_PORT}`;
-
-/** The host the desktop app's own page is served from on Windows (WebView2); never a server. */
-const APP_HOSTS = ["tauri.localhost"];
 
 export interface OrielLink {
   /** The page to open; null: only bring Oriel to the front (`open`). */
@@ -63,33 +57,4 @@ export async function followLink(url: string, t: LinkTarget): Promise<boolean> {
   t.setHash(routeHash(link.route));
   if (!t.connected() && !t.busy()) await t.connect(link.server ?? LOCAL_ADDRESS);
   return true;
-}
-
-/** Where the page is served from, for `startAddress`. */
-export interface PageLocation {
-  protocol: string;
-  hostname: string;
-  origin: string;
-}
-
-/** True for the desktop app's own page origin (`http://tauri.localhost`): never a server. */
-export function isAppOrigin(urlOrHost: string): boolean {
-  let host = urlOrHost;
-  try {
-    host = new URL(/^[a-z]+:\/\//i.test(urlOrHost) ? urlOrHost : `http://${urlOrHost}`).hostname;
-  } catch {
-    /* not a URL: taken as a host name */
-  }
-  return APP_HOSTS.includes(host.toLowerCase());
-}
-
-/**
- * The address the connect screen starts with: the last server, else (browser build) the server
- * the page came from, else the server on this PC. The desktop app's page origin is never a
- * server (`http://tauri.localhost` on Windows, a custom scheme on Linux).
- */
-export function startAddress(last: string | null, page: PageLocation | null, desktop: boolean): string {
-  if (last && !isAppOrigin(last)) return last;
-  if (!desktop && page && /^https?:$/.test(page.protocol) && !isAppOrigin(page.hostname)) return page.origin;
-  return LOCAL_ADDRESS;
 }

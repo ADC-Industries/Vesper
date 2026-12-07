@@ -6,7 +6,7 @@
 // connection through a `SiteHost`).
 
 import type { CatalogueProduct, GithubReleases, GithubSettings, LauncherAction, LauncherEntry, UpdatePackage } from "$protocol";
-import { errorText } from "../state/errors";
+import { errorText } from "@vesper/client";
 import { UpdatesClient } from "../server/updates";
 import type { SiteHost } from "./host";
 import type { SitePageState } from "./sitePage.svelte";

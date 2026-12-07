@@ -3,7 +3,7 @@ name = "vesper-client"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Vesper's shared Rust client for a site's Vesper server: pairing (with approval polling), a typed REST client over the protocol types, error mapping, and the stored site keys (a Launcher's own key and the PC's Oriel key it holds)"
+description = "Vesper's shared Rust client for a site's Vesper server: pairing (with approval polling), a typed REST client over the protocol types, error mapping, and the stored site keys (a Launcher's own key and the PC's app keys it holds)"
 
 [dependencies]
 protocol = { path = "../protocol" }

@@ -7,7 +7,7 @@
   import ImageIcon from "lucide-svelte/icons/image";
   import X from "lucide-svelte/icons/x";
   import Ellipsis from "lucide-svelte/icons/ellipsis";
-  import Chip from "../../ui/Chip.svelte";
+  import Chip from "@vesper/ui/Chip.svelte";
   import type { GridSlide } from "../../model";
   import type { LazyObserver } from "../../lazy";
   import { slideContextKey, type MediaCue } from "./sections";

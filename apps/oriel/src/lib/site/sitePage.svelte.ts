@@ -37,9 +37,7 @@ import type {
   SiteStatus,
   SiteUser,
 } from "$protocol";
-import { windowSessions } from "../connection/siteSession";
-import { errorText } from "../state/errors";
-import { ApiRequestError, type RestClient } from "../server/rest";
+import { windowSessions, errorText, ApiRequestError, type RestClient } from "@vesper/client";
 import { SiteClient } from "../server/site";
 import { CodexBackupsClient } from "../server/codexBackups";
 import { CodexClient } from "../server/codex";

@@ -73,6 +73,10 @@ pub const LINES: &[Line] = &[
         products: &["vesper-oriel"],
     },
     Line {
+        prefix: "transept",
+        products: &["vesper-transept"],
+    },
+    Line {
         prefix: "mosaic-display",
         products: &["vesper-mosaic-display"],
     },
@@ -105,6 +109,7 @@ pub fn product_name(product: &str) -> String {
         "vesper-launcher-tray" => "Vesper Launcher tray (retired)".into(),
         "vesper-idn-node" => "IDN Node (retired)".into(),
         "vesper-oriel" => "Vesper Oriel".into(),
+        "vesper-transept" => "Vesper Transept".into(),
         "vesper-mosaic-display" => "Vesper Mosaic Display".into(),
         p => p.to_string(),
     }
@@ -1121,6 +1126,10 @@ mod tests {
         assert_eq!((l.prefix, v.as_str()), ("server", "0.2.0"));
         let (l, v) = parse_tag("oriel-v0.3.8-beta18").unwrap();
         assert_eq!((l.prefix, v.as_str()), ("oriel", "0.3.8-beta18"));
+        let (l, v) = parse_tag("transept-v0.1.0").unwrap();
+        assert_eq!((l.prefix, v.as_str()), ("transept", "0.1.0"));
+        assert_eq!(l.products, ["vesper-transept"]);
+        assert_eq!(product_name("vesper-transept"), "Vesper Transept");
         let (l, v) = parse_tag("mosaic-display-v0.1.0").unwrap();
         assert_eq!((l.prefix, v.as_str()), ("mosaic-display", "0.1.0"));
         assert_eq!(l.products, ["vesper-mosaic-display"]);

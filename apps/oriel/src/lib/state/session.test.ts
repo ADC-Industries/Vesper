@@ -10,8 +10,7 @@ import { mediaState } from "./media.svelte";
 import { showDocsState } from "./showDocs.svelte";
 import { stageState } from "./stage.svelte";
 import { timersState } from "./timers.svelte";
-import type { Connection } from "../server";
-import { ApiRequestError } from "../server";
+import { type Connection, ApiRequestError } from "@vesper/client";
 
 const BASE = "http://192.0.2.5:5555";
 const SERVER: ServerInfo = { id: "srv", name: "Booth", version: "0.1.0", protocolVersion: 1, capabilities: [], auth: "unpaired" };

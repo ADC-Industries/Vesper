@@ -5,11 +5,10 @@
 
 import type { CollectionSummary, SiteCodex, SyncLinkInfo } from "$protocol";
 import { CodexClient } from "../server/codex";
-import { RestClient } from "../server/rest";
+import { RestClient, errorText } from "@vesper/client";
 import { answeringAddress } from "../server/siteCodexes";
 import { canSync, runSummary } from "../server/syncLinks";
 import { codexes } from "./codexes.svelte";
-import { errorText } from "./errors";
 import { libraryPage } from "./library.svelte";
 import { session } from "./session.svelte";
 

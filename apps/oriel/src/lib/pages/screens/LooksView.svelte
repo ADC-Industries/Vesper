@@ -15,10 +15,10 @@
   import Plus from "lucide-svelte/icons/plus";
   import Trash from "lucide-svelte/icons/trash-2";
   import { untrack } from "svelte";
-  import { Button, Chip, Dialog, Menu, Popover, SectionLabel } from "../../ui";
+  import { Button, Chip, Dialog, Menu, Popover, SectionLabel } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
   import { useLive } from "../../live";
-  import { ApiRequestError } from "../../server/rest";
+  import { ApiRequestError } from "@vesper/client";
   import TransitionGrid from "../editor/TransitionGrid.svelte";
   import ChunkError from "../../components/ChunkError.svelte";
   import StageThemeDialog from "./StageThemeDialog.svelte";

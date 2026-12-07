@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import ConnectScreen from "./lib/components/ConnectScreen.svelte";
+  import ConnectScreen from "@vesper/ui/ConnectScreen.svelte";
+  import Logo from "./lib/components/Logo.svelte";
+  import { APP_FULL_NAME } from "./lib/config";
+  import { creds } from "./lib/state/prefs";
   import MainView from "./lib/shell/MainView.svelte";
   import { session } from "./lib/state/session.svelte";
   import { isTauri, launchLink, onLink } from "./lib/tauri";
@@ -41,5 +44,7 @@
     <MainView conn={session.conn} />
   {/key}
 {:else}
-  <ConnectScreen {booted} />
+  <ConnectScreen {booted} link={session.link} {creds} appName={APP_FULL_NAME}>
+    {#snippet logo()}<Logo size={40} />{/snippet}
+  </ConnectScreen>
 {/if}

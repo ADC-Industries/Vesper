@@ -2,7 +2,7 @@
   // Site ▸ Codex, on the box that holds the Codex (G14): which Vespers show which collection,
   // and how far behind they are. The Codex learns it from the show boxes' requests (they ask
   // every 30 s, and at once after a change); a box not heard from for 10 minutes is greyed.
-  import { StatusDot } from "../../ui";
+  import { StatusDot } from "@vesper/ui";
   import { siteState } from "../../state/site.svelte";
   import { libraryPage } from "../../state/library.svelte";
   import { session } from "../../state/session.svelte";

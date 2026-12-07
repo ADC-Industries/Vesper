@@ -7,9 +7,9 @@
   import Upload from "lucide-svelte/icons/upload";
   import SearchCheck from "lucide-svelte/icons/search-check";
   import type { CollectionMedia, LibraryItem } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { CodexClient, assetBlob } from "../../server/codex";
-  import { Button, Dialog } from "../../ui";
+  import { Button, Dialog } from "@vesper/ui";
   import { libraryPage } from "../../state/library.svelte";
   import { matchesFilter, mediaKind } from "./logic";
 

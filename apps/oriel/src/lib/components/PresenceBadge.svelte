@@ -5,7 +5,7 @@
   import type { DocumentKind } from "$protocol";
   import { presence } from "../state/presence.svelte";
   import { othersSummary } from "../state/presenceLogic";
-  import { Popover, StatusDot } from "../ui";
+  import { Popover, StatusDot } from "@vesper/ui";
 
   let { kind, id }: { kind: DocumentKind; id: string | null | undefined } = $props();
 

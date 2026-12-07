@@ -22,10 +22,10 @@
   import { copyTyping, presence } from "../../state/presence.svelte";
   import { personLabel } from "../../state/presenceLogic";
   import type { DocumentUse, Presentation } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { CodexClient, assetBlob } from "../../server/codex";
   import { ScriptureClient } from "../../server/scripture";
-  import { Button, EmptyState, Segmented, SlideTile } from "../../ui";
+  import { Button, EmptyState, Segmented, SlideTile } from "@vesper/ui";
   import { flattenSlides, cssColor } from "../../model";
   import { flatPlaylists, libraryPage, libraryState } from "../../state/library.svelte";
   import { session } from "../../state/session.svelte";

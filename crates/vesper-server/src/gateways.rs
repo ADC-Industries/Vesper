@@ -196,7 +196,7 @@ fn stream_codec(c: Codec) -> StreamCodec {
 
 /// The machine's FFmpeg encoding `codec`: its GPU's encoder, else its CPU's; `None` when
 /// neither takes it. With the encoder's name for people.
-fn encoder_for(codec: Codec) -> Option<(Arc<Ffmpeg>, String)> {
+pub(crate) fn encoder_for(codec: Codec) -> Option<(Arc<Ffmpeg>, String)> {
     let ff = media::machine_ffmpeg();
     if let Some((_, b)) = ff.encoders().iter().find(|e| e.0 == codec) {
         return Some((
@@ -243,7 +243,7 @@ pub fn redact_srt(url: &str) -> String {
 }
 
 /// An SRT URL with a query value that is the hidden marker `***` (see [`redact_srt`]).
-fn srt_has_hidden_value(url: &str) -> bool {
+pub(crate) fn srt_has_hidden_value(url: &str) -> bool {
     url.split_once('?').is_some_and(|(_, q)| {
         q.split('&')
             .any(|kv| kv.split_once('=').is_some_and(|(_, v)| v == "***"))
@@ -254,7 +254,7 @@ fn srt_has_hidden_value(url: &str) -> bool {
 const HIDDEN: &str = "***";
 
 /// `url` with its hidden query values (`k=***`) taken from `saved`'s (where `saved` has `k`).
-fn unredact_srt(url: &str, saved: &str) -> String {
+pub(crate) fn unredact_srt(url: &str, saved: &str) -> String {
     let Some((base, q)) = url.split_once('?') else {
         return url.to_string();
     };
@@ -278,7 +278,7 @@ fn unredact_srt(url: &str, saved: &str) -> String {
 
 /// The server a URL names: its scheme, host and port (lowercase), without user info, path or
 /// query. A saved secret is kept only for the same server.
-fn server_of(url: &str) -> String {
+pub(crate) fn server_of(url: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
@@ -380,7 +380,7 @@ fn map_state(s: &State) -> (GatewayState, Option<String>) {
 }
 
 /// A file name part made of the screen's name (letters, digits, spaces, `-`, `_`).
-fn file_safe(name: &str) -> String {
+pub(crate) fn file_safe(name: &str) -> String {
     let s: String = name
         .chars()
         .map(|c| {
@@ -397,7 +397,7 @@ fn file_safe(name: &str) -> String {
 
 /// Local date and time for file names (`2026-11-25 14-03-07`), UTC where the offset is
 /// unknown.
-fn stamp() -> String {
+pub(crate) fn stamp() -> String {
     chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string()
 }
 

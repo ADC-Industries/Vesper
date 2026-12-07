@@ -3,7 +3,7 @@
   // picker). Levels arrive up to 10 times a second (`Connection.onAudioLevels`); the bars are
   // drawn straight into the DOM in animation frames so nothing else re-renders.
   import { onDestroy } from "svelte";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { useLive } from "../../live";
   import { MeterBallistics, formatDb, meterFraction, meterZone } from "./audio";
 

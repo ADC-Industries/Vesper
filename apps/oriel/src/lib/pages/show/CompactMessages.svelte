@@ -5,15 +5,15 @@
   import Plus from "lucide-svelte/icons/plus";
   import Pencil from "lucide-svelte/icons/pencil";
   import type { MessageEntry, MessageToken } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { showDocsState } from "../../state/showDocs.svelte";
   import { timersState } from "../../state/timers.svelte";
   import { shell } from "../../state/shell.svelte";
   import { useLive } from "../../live";
   import type { MenuItem } from "../../shell/menu";
-  import Button from "../../ui/Button.svelte";
-  import Chip from "../../ui/Chip.svelte";
+  import Button from "@vesper/ui/Button.svelte";
+  import Chip from "@vesper/ui/Chip.svelte";
   import { defaultValue, preview, syncTokens, tokenValues } from "./messages";
 
   let { conn }: { conn: Connection } = $props();

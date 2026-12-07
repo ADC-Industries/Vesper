@@ -353,7 +353,7 @@ async fn keep_package(l: &Arc<Launcher>, product: &str, version: &str) {
 /// One report to the channel `c`, then its package list, each on its own: a report the
 /// server refuses (one of an earlier release that doesn't know a value in it) is noted as the
 /// report's problem, and the channel's newer versions are still offered. A Launcher key the
-/// server refuses (`401`: the PC was removed) forgets the Oriel key held
+/// server refuses (`401`: the PC was removed) forgets the app keys held
 /// ([`Launcher::launcher_key_refused`]). The actions queued for this machine, or why the report
 /// failed.
 pub fn report_once(c: &Channel, l: &Launcher) -> anyhow::Result<Vec<LauncherAction>> {

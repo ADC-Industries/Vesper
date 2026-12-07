@@ -10,7 +10,7 @@
   import BookOpen from "lucide-svelte/icons/book-open";
   import Search from "lucide-svelte/icons/search";
   import PageFrame from "../PageFrame.svelte";
-  import { Button, EmptyState, Segmented, SectionLabel, Select, Switch } from "../../ui";
+  import { Button, EmptyState, Segmented, SectionLabel, Select, Switch } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
   import { siteState } from "../../state/site.svelte";
   import { ScriptureClient } from "../../server/scripture";

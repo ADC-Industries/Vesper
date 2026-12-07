@@ -4,8 +4,8 @@
   // or lines from another captioner; the language, the model, the processor, words to spell
   // right, the box's style and where captions go. Stored on the server and applied at once.
   import type { CaptionGpu, CaptionModel, CaptionsConfig, CaptionPosition, Color } from "$protocol";
-  import Button from "../../ui/Button.svelte";
-  import { ApiRequestError } from "../../server";
+  import Button from "@vesper/ui/Button.svelte";
+  import { ApiRequestError } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { sourcesState } from "../../state/sources.svelte";
   import { useLive } from "../../live";

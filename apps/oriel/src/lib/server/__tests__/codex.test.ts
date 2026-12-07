@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CodexBox } from "$protocol";
 import { CodexClient, assetBlob, codexFailure, forbiddenText } from "../codex";
 import { CodexBoxError, CodexBoxLink, boxName } from "../codexBox";
-import { ApiRequestError, RestClient } from "../rest";
+import { ApiRequestError, RestClient } from "@vesper/client";
 
 type Call = { url: string; method: string; body: unknown; headers: Record<string, string> };
 

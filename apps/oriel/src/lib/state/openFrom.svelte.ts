@@ -9,11 +9,10 @@ import { applyChoices, collisionState, settled, type CollisionState } from "../s
 import { CodexClient } from "../server/codex";
 import { openSources, openedSummary, pickKey, pickedRefs, pickedText } from "../server/openFrom";
 import { PackagesClient } from "../server/packages";
-import { RestClient } from "../server/rest";
+import { RestClient, errorText } from "@vesper/client";
 import { isCancel, sendPackage, xhrTransport, type SendProgress, type Transport } from "../server/sendTo";
 import { answeringAddress } from "../server/siteCodexes";
 import { codexes } from "./codexes.svelte";
-import { errorText } from "./errors";
 import { libraryPage } from "./library.svelte";
 import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";

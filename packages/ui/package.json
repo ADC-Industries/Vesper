@@ -1,0 +1,30 @@
+{
+  "name": "@vesper/ui",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "The Vesper apps' look: Svelte 5 components, colour tokens, fonts and base styles (used from source)",
+  "svelte": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "svelte": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./theme.css": "./src/theme.css",
+    "./*.svelte": {
+      "types": "./src/*.svelte",
+      "svelte": "./src/*.svelte",
+      "default": "./src/*.svelte"
+    }
+  },
+  "scripts": {
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@vesper/client": "0.0.0",
+    "lucide-svelte": "^1.0.1",
+    "svelte": "^5.57.2"
+  }
+}

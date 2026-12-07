@@ -6,7 +6,7 @@
 
 import type { RecordingSettings, StreamTarget, StreamingSettings, StreamingStatus } from "$protocol";
 import { StreamingClient } from "../server/streaming";
-import { errorText } from "./errors";
+import { errorText } from "@vesper/client";
 import { session } from "./session.svelte";
 
 const POLL_MS = 2000;

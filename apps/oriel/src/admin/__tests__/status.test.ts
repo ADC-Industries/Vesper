@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GpuDetails, LogTail, OutputReport, OutputState, ServerInfo, VolumeInfo } from "$protocol";
-import type { SocketLike } from "../../lib/server/socket";
+import type { SocketLike } from "@vesper/client";
 import { AdminState } from "../admin.svelte";
 import { AdminEvents, eventsUrl, retryDelay } from "../events";
 import { EVENT_PAGES, polled } from "../nav";

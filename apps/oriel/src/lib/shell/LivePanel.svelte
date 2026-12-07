@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import type { Connection, PreviewImage } from "../server";
+  import type { Connection, PreviewImage } from "@vesper/client";
   import { screensState } from "../state/screens.svelte";
   import { useLive } from "../live";
 

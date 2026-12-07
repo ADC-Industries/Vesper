@@ -4,7 +4,7 @@
 // go after 2.6 s, errors stay until dismissed, at most three on screen: older ones fold into
 // "N more", which opens Diagnostics.
 
-import type { Notice } from "../server";
+import type { Notice } from "@vesper/client";
 
 export const TOAST_MS = 2600;
 export const MAX_TOASTS = 3;

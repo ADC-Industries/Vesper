@@ -25,7 +25,7 @@ import type {
   SnapshotTaken,
   UpdateExportSettings,
 } from "$protocol";
-import { ApiRequestError, type RestClient } from "./rest";
+import { ApiRequestError, type RestClient } from "@vesper/client";
 
 const enc = encodeURIComponent;
 

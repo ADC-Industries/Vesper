@@ -16,6 +16,9 @@
 //!
 //! Logs go to stderr (or `--log-file`); set `RUST_LOG` (e.g. `RUST_LOG=vesper_server=debug,info`) to change the level.
 //! Stops cleanly on Ctrl-C / SIGTERM.
+// Proving wgpu's types `Send` and `Sync` (idn-switcher's GPU compositor is built into the
+// server) goes deeper than the default limit of 128.
+#![recursion_limit = "256"]
 
 use clap::Parser;
 

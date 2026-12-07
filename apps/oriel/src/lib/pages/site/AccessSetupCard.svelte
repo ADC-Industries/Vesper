@@ -4,7 +4,7 @@
   // and after damaged site settings "Keep" the setup it started with. Reusable: it gets the
   // site's state and says what was chosen. The setup wizard uses it too (`value`, `withPassword`).
   import type { AccessSetup, SiteSession, SiteUser } from "$protocol";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { ACCESS_SETUPS, accessName, setupSwitchProblem } from "./access";
 
   let {

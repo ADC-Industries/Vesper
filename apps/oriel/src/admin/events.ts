@@ -4,7 +4,7 @@
 // polled. It reconnects with a growing pause (1 s … 15 s) until stopped. Plain TypeScript.
 
 import type { ServerMessage } from "$protocol";
-import type { SocketLike } from "../lib/server/socket";
+import type { SocketLike } from "@vesper/client";
 
 export interface AdminEventHandlers {
   siteChanged(parts: string[]): void;

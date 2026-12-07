@@ -5,7 +5,11 @@
 //! Sony publishes; the cameras answer ACK and completion as real ones do, so they read
 //! `online` and a recalled preset's `movingTo` clears on `done`; a camera that doesn't answer
 //! reads `unreachable` within its reply timeout; `transeptChanged` on the WebSocket; an
-//! unreachable camera's status; who may do what; everything kept across a restart.
+//! unreachable camera's status; who may do what; everything kept across a restart. The
+//! switcher core: a scene per camera, preview, program, cut, take, the T-bar, fade to black and
+//! transitions, on the engine's synthetic black inputs; the program announced while there is a
+//! scene; the program format applied by a restart; the buses, scenes and transition kept
+//! across a server restart; who may switch and who may set the format.
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -343,8 +347,12 @@ async fn cameras_reach_fake_visca_cameras() {
     let st = enable(addr, true).await;
     assert_eq!(st["running"], true, "the engine runs: {st}");
     assert_eq!(st["programName"], "Transept");
-    // The program isn't announced (no black `HOST (Transept)` source on the network).
-    assert_eq!(st["programPublished"], false, "{st}");
+    // The camera's scene is there to put on program: the program is announced.
+    assert_eq!(st["scenes"][0]["camera"], cam.as_str(), "{st}");
+    status_until(addr, "the program announced", |t| {
+        t["programPublished"] == true
+    })
+    .await;
     assert_eq!(st["cameras"][0]["status"]["state"], "idle", "{st}");
     transept_event(&mut ws, "running", |t| t["running"] == true).await;
 
@@ -925,5 +933,498 @@ async fn operators_move_cameras_and_admins_set_them_up() {
         .find(|e| e["action"] == "transept.camera.add" && e["ok"] == true)
         .unwrap_or_else(|| panic!("no add: {text}"));
     assert_eq!(added["detail"]["camera"], cam.as_str(), "{added}");
+    server.shutdown().await.unwrap();
+}
+
+/// Waits for the Transept status to match `pred` (within 20 s); the status then.
+async fn status_until(addr: SocketAddr, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let st = get_json(addr, "/api/v1/transept").await;
+        if pred(&st) {
+            return st;
+        }
+        assert!(Instant::now() < deadline, "{what}: {st}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A switcher command answered `200`: the switcher then.
+async fn switched(addr: SocketAddr, path: &str, body: Value) -> Value {
+    ok(
+        &post(addr, &format!("/api/v1/transept/{path}"), body.clone()).await,
+        200,
+        &format!("{path} {body}"),
+    )
+}
+
+/// The scene ID of the camera `camera`.
+fn scene_of(st: &Value, camera: &str) -> String {
+    st["scenes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["camera"] == camera)
+        .unwrap_or_else(|| panic!("no scene for {camera}: {st}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_switcher_cuts_takes_and_fades_between_camera_scenes() {
+    let fx = fixture("transept-switcher");
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    let mut ws = Client::connect(addr, "protocolVersion=1").await;
+
+    // Off: no switcher, and no switching.
+    let st = get_json(addr, "/api/v1/transept").await;
+    assert!(st.get("switcher").is_none(), "{st}");
+    assert_eq!(st["scenes"], json!([]));
+    ok(
+        &post(addr, "/api/v1/transept/cut", json!({})).await,
+        409,
+        "cut while off",
+    );
+
+    // Cameras without a picture (black inputs): a scene each, named as the camera.
+    let a = add(addr, json!({"name": "Cam A"})).await;
+    let b = add(addr, json!({"name": "Cam B"})).await;
+    let st = get_json(addr, "/api/v1/transept").await;
+    assert_eq!(st["scenes"].as_array().unwrap().len(), 2, "{st}");
+    assert_eq!(st["scenes"][0]["name"], "Cam A");
+    assert_eq!(st["scenes"][0]["layers"][0]["source"]["camera"], a.as_str());
+    let (sa, sb) = (scene_of(&st, &a), scene_of(&st, &b));
+    let scenes = get_json(addr, "/api/v1/transept/scenes").await;
+    assert_eq!(scenes, st["scenes"]);
+
+    let st = enable(addr, true).await;
+    assert!(st["switcher"].is_object(), "{st}");
+    assert_eq!(st["format"], st["runningFormat"], "{st}");
+    let st = status_until(addr, "announced, the compositor known", |t| {
+        t["programPublished"] == true && t["compositor"].is_string()
+    })
+    .await;
+    assert_eq!(
+        st["switcher"]["transition"]["kind"], "mix",
+        "the default: {st}"
+    );
+    assert_eq!(st["switcher"]["transition"]["durationMs"], 1000);
+
+    // Preview, program, cut.
+    let sw = switched(addr, "program", json!({"scene": sa})).await;
+    assert_eq!(sw["program"], sa.as_str(), "{sw}");
+    let sw = switched(addr, "preview", json!({"scene": sb})).await;
+    assert_eq!(sw["preview"], sb.as_str(), "{sw}");
+    assert_eq!(sw["program"], sa.as_str(), "{sw}");
+    let sw = switched(addr, "cut", json!({})).await;
+    assert_eq!(sw["program"], sb.as_str(), "a cut swaps: {sw}");
+    assert_eq!(sw["preview"], sa.as_str(), "{sw}");
+    transept_event(&mut ws, "program B", |t| {
+        t["switcher"]["program"] == sb.as_str()
+    })
+    .await;
+
+    // A take runs the transition (a short mix): under way, then swapped.
+    let t = ok(
+        &http(
+            addr,
+            "PUT",
+            "/api/v1/transept/transition",
+            &[],
+            Some(json!({"kind": "mix", "durationMs": 600})),
+        )
+        .await,
+        200,
+        "the transition",
+    );
+    assert_eq!(t["durationMs"], 600, "{t}");
+    switched(addr, "take", json!({})).await;
+    transept_event(&mut ws, "a take under way", |t| {
+        t["switcher"]["inTransition"] == true
+    })
+    .await;
+    let st = status_until(addr, "the take done", |t| {
+        t["switcher"]["program"] == sa.as_str() && t["switcher"]["inTransition"] == false
+    })
+    .await;
+    assert_eq!(st["switcher"]["preview"], sb.as_str(), "{st}");
+
+    // The T-bar: part way is a transition under way; let go short of halfway, it goes
+    // back (program unchanged); let go past halfway, it completes.
+    let sw = switched(addr, "tbar", json!({"position": 0.3})).await;
+    assert_eq!(sw["inTransition"], true, "{sw}");
+    assert!(
+        (sw["position"].as_f64().unwrap() - 0.3).abs() < 0.05,
+        "{sw}"
+    );
+    switched(addr, "tbar", json!({"position": 0.3, "release": true})).await;
+    let st = status_until(addr, "back at 0", |t| {
+        t["switcher"]["inTransition"] == false
+    })
+    .await;
+    assert_eq!(st["switcher"]["program"], sa.as_str(), "unchanged: {st}");
+    switched(addr, "tbar", json!({"position": 0.7})).await;
+    switched(addr, "tbar", json!({"position": 0.7, "release": true})).await;
+    let st = status_until(addr, "the T-bar's transition done", |t| {
+        t["switcher"]["program"] == sb.as_str() && t["switcher"]["inTransition"] == false
+    })
+    .await;
+    assert_eq!(st["switcher"]["preview"], sa.as_str(), "{st}");
+
+    // A drag that reaches the end completes the transition; letting go there afterwards
+    // runs no second one (the scene that just went to air stays on program).
+    switched(addr, "tbar", json!({"position": 1.0})).await;
+    status_until(addr, "the drag's transition done", |t| {
+        t["switcher"]["program"] == sa.as_str() && t["switcher"]["inTransition"] == false
+    })
+    .await;
+    switched(addr, "tbar", json!({"position": 1.0, "release": true})).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let st = status_until(addr, "settled", |t| t["switcher"]["inTransition"] == false).await;
+    assert_eq!(
+        st["switcher"]["program"],
+        sa.as_str(),
+        "no second take: {st}"
+    );
+    assert_eq!(st["switcher"]["preview"], sb.as_str(), "{st}");
+    // Back as the steps below expect it (B on program).
+    switched(addr, "cut", json!({})).await;
+    status_until(addr, "B back on program", |t| {
+        t["switcher"]["program"] == sb.as_str() && t["switcher"]["inTransition"] == false
+    })
+    .await;
+    // A control surface's single post, a release at the end from a resting bar, still takes.
+    switched(addr, "tbar", json!({"position": 1.0, "release": true})).await;
+    status_until(addr, "the single-post take done", |t| {
+        t["switcher"]["program"] == sa.as_str() && t["switcher"]["inTransition"] == false
+    })
+    .await;
+    switched(addr, "cut", json!({})).await;
+    status_until(addr, "B back on program again", |t| {
+        t["switcher"]["program"] == sb.as_str() && t["switcher"]["inTransition"] == false
+    })
+    .await;
+
+    // Fade to black: toggled, set, and set to what it is (nothing changes).
+    let sw = switched(addr, "ftb", json!({})).await;
+    assert_eq!(sw["ftb"], true, "{sw}");
+    let sw = switched(addr, "ftb", json!({"on": true})).await;
+    assert_eq!(sw["ftb"], true, "still on: {sw}");
+    status_until(addr, "faded to black", |t| t["switcher"]["ftbLevel"] == 1.0).await;
+    let sw = switched(addr, "ftb", json!({"on": false})).await;
+    assert_eq!(sw["ftb"], false, "{sw}");
+
+    // Every kind of transition is taken; bad lengths and soft edges aren't.
+    for kind in [
+        "cut",
+        "mix",
+        "fade",
+        "wipeLeft",
+        "wipeRight",
+        "wipeUp",
+        "wipeDown",
+        "wipeCircle",
+    ] {
+        let r = http(
+            addr,
+            "PUT",
+            "/api/v1/transept/transition",
+            &[],
+            Some(json!({"kind": kind, "durationMs": 500, "soft": 0.05})),
+        )
+        .await;
+        ok(&r, 200, kind);
+    }
+    for (body, field) in [
+        (json!({"kind": "mix", "durationMs": 50}), "durationMs"),
+        (json!({"kind": "mix", "durationMs": 10001}), "durationMs"),
+        (
+            json!({"kind": "wipeLeft", "durationMs": 500, "soft": 0.5}),
+            "soft",
+        ),
+    ] {
+        let r = http(addr, "PUT", "/api/v1/transept/transition", &[], Some(body)).await;
+        assert_eq!(ok(&r, 400, field)["error"]["field"], field);
+    }
+    let r = http(
+        addr,
+        "PUT",
+        "/api/v1/transept/transition",
+        &[],
+        Some(json!({"kind": "stinger", "durationMs": 500})),
+    )
+    .await;
+    assert_eq!(r.status, 400, "no stingers yet");
+
+    // Unknown scenes; a bad T-bar.
+    ok(
+        &post(addr, "/api/v1/transept/preview", json!({"scene": "nope"})).await,
+        404,
+        "no scene",
+    );
+    let r = post(addr, "/api/v1/transept/tbar", json!({"position": "half"})).await;
+    assert_eq!(r.status, 400);
+
+    // A camera renamed: its scene follows (same ID, still on program). Removed: its scene
+    // goes.
+    ok(
+        &http(
+            addr,
+            "PUT",
+            &format!("/api/v1/transept/cameras/{b}"),
+            &[],
+            Some(json!({"name": "Pulpit"})),
+        )
+        .await,
+        200,
+        "rename",
+    );
+    let st = get_json(addr, "/api/v1/transept").await;
+    assert_eq!(scene_of(&st, &b), sb, "{st}");
+    assert_eq!(st["scenes"][1]["name"], "Pulpit", "{st}");
+    let st = status_until(addr, "still on program", |t| {
+        t["switcher"]["program"] == sb.as_str()
+    })
+    .await;
+    assert_eq!(st["switcher"]["preview"], sa.as_str());
+    ok(
+        &http(
+            addr,
+            "DELETE",
+            &format!("/api/v1/transept/cameras/{a}"),
+            &[],
+            None,
+        )
+        .await,
+        204,
+        "remove",
+    );
+    let st = get_json(addr, "/api/v1/transept").await;
+    assert_eq!(st["scenes"].as_array().unwrap().len(), 1, "{st}");
+    assert_eq!(st["scenes"][0]["id"], sb.as_str());
+    ok(
+        &post(addr, "/api/v1/transept/preview", json!({"scene": sa})).await,
+        404,
+        "gone",
+    );
+    // The last camera gone: no scene, the program out of the source lists.
+    ok(
+        &http(
+            addr,
+            "DELETE",
+            &format!("/api/v1/transept/cameras/{b}"),
+            &[],
+            None,
+        )
+        .await,
+        204,
+        "remove the last",
+    );
+    status_until(addr, "not announced", |t| t["programPublished"] == false).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn buses_scenes_transition_and_format_are_kept_across_a_restart() {
+    let fx = fixture("transept-switcher-kept");
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    enable(addr, true).await;
+    let a = add(addr, json!({"name": "Wide"})).await;
+    let b = add(addr, json!({"name": "Close"})).await;
+    let st = get_json(addr, "/api/v1/transept").await;
+    let (sa, sb) = (scene_of(&st, &a), scene_of(&st, &b));
+    switched(addr, "program", json!({"scene": sb})).await;
+    switched(addr, "preview", json!({"scene": sa})).await;
+    ok(
+        &http(
+            addr,
+            "PUT",
+            "/api/v1/transept/transition",
+            &[],
+            Some(json!({"kind": "wipeCircle", "durationMs": 750, "soft": 0.1})),
+        )
+        .await,
+        200,
+        "the transition",
+    );
+
+    // The format: applied by restarting the engine.
+    let before = server.shared.transept.generation();
+    let st = ok(
+        &http(
+            addr,
+            "PUT",
+            "/api/v1/transept/format",
+            &[],
+            Some(json!({"format": {"resolution": "1920x1080", "fps": "25"}})),
+        )
+        .await,
+        200,
+        "the format",
+    );
+    let want = json!({"resolution": "1920x1080", "fps": "25"});
+    assert_eq!(st["format"], want, "{st}");
+    assert_eq!(st["runningFormat"], want, "{st}");
+    assert_eq!(st["running"], true);
+    assert!(server.shared.transept.generation() > before, "restarted");
+    // The buses came back on the new engine.
+    status_until(addr, "the buses back after the format change", |t| {
+        t["switcher"]["program"] == sb.as_str() && t["switcher"]["preview"] == sa.as_str()
+    })
+    .await;
+    // The same format again: no restart.
+    let same = server.shared.transept.generation();
+    http(
+        addr,
+        "PUT",
+        "/api/v1/transept/format",
+        &[],
+        Some(json!({"format": want})),
+    )
+    .await;
+    assert_eq!(server.shared.transept.generation(), same, "not restarted");
+    // Bad formats.
+    for f in [
+        json!({"format": {"resolution": "1920x1200", "fps": "30"}}),
+        json!({"format": {"resolution": "1920x1080", "fps": "24"}}),
+    ] {
+        let r = http(addr, "PUT", "/api/v1/transept/format", &[], Some(f.clone())).await;
+        assert_eq!(r.status, 400, "{f}");
+    }
+    server.shutdown().await.unwrap();
+
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    let st = status_until(addr, "the buses back after a server restart", |t| {
+        t["switcher"]["program"] == sb.as_str() && t["switcher"]["preview"] == sa.as_str()
+    })
+    .await;
+    assert_eq!(scene_of(&st, &a), sa, "scene IDs kept: {st}");
+    assert_eq!(scene_of(&st, &b), sb);
+    assert_eq!(
+        st["switcher"]["transition"],
+        json!({"kind": "wipeCircle", "durationMs": 750, "soft": 0.1})
+    );
+    assert_eq!(st["runningFormat"], want, "{st}");
+    // Back to the default.
+    let st = ok(
+        &http(addr, "PUT", "/api/v1/transept/format", &[], Some(json!({}))).await,
+        200,
+        "the default format",
+    );
+    assert_eq!(st["format"], st["runningFormat"], "{st}");
+    assert_eq!(st["format"]["fps"], "30", "{st}");
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn operators_switch_and_admins_set_the_format() {
+    use crate::site::{call, operator_pcs, unlocked};
+    let fx = fixture("transept-switcher-roles");
+    let server = start(ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        trust_localhost: false,
+        mdns: false,
+        site: SiteConfig::loopback(),
+        ..ServerConfig::new(&fx.dir)
+    })
+    .await
+    .expect("server starts");
+    let addr = server.addr;
+    let a = pair(&server, "Booth").await;
+    let b = pair(&server, "Tablet").await;
+    let (a_key, b) = (a.as_str(), Some(b.as_str()));
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/transept",
+            Some(a_key),
+            Some(json!({"enabled": true})),
+        )
+        .await,
+        200,
+        "turn it on",
+    );
+    for name in ["Cam 1", "Cam 2"] {
+        ok(
+            &call(
+                addr,
+                "POST",
+                "/api/v1/transept/cameras",
+                Some(a_key),
+                Some(json!({"name": name})),
+            )
+            .await,
+            201,
+            "add",
+        );
+    }
+    let st = ok(
+        &call(addr, "GET", "/api/v1/transept", b, None).await,
+        200,
+        "read",
+    );
+    let scene = st["scenes"][1]["id"].as_str().unwrap().to_string();
+
+    // Unpaired: nothing.
+    assert_eq!(
+        call(addr, "POST", "/api/v1/transept/cut", None, Some(json!({})))
+            .await
+            .status,
+        401
+    );
+    // Every PC an operator: switching and the transition, but not the format.
+    operator_pcs(addr, Some(a_key)).await;
+    for (method, path, body) in [
+        ("POST", "/api/v1/transept/preview", json!({"scene": scene})),
+        ("POST", "/api/v1/transept/program", json!({"scene": scene})),
+        ("POST", "/api/v1/transept/cut", json!({})),
+        ("POST", "/api/v1/transept/take", json!({})),
+        ("POST", "/api/v1/transept/tbar", json!({"position": 0.2})),
+        (
+            "POST",
+            "/api/v1/transept/tbar",
+            json!({"position": 0.2, "release": true}),
+        ),
+        ("POST", "/api/v1/transept/ftb", json!({"on": false})),
+        (
+            "PUT",
+            "/api/v1/transept/transition",
+            json!({"kind": "fade", "durationMs": 400}),
+        ),
+    ] {
+        let r = call(addr, method, path, b, Some(body)).await;
+        ok(&r, 200, &format!("an operator {method} {path}"));
+    }
+    let f = json!({"format": {"resolution": "1280x720", "fps": "50"}});
+    let r = call(addr, "PUT", "/api/v1/transept/format", b, Some(f.clone())).await;
+    assert_eq!(r.status, 403, "an operator may not set the format");
+    // An admin may.
+    let admin = unlocked(addr, a_key).await;
+    let st = ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/transept/format",
+            Some(&admin),
+            Some(f),
+        )
+        .await,
+        200,
+        "an admin sets the format",
+    );
+    assert_eq!(st["runningFormat"]["fps"], "50", "{st}");
+    let audit = ok(
+        &call(addr, "GET", "/api/v1/site/audit", Some(&admin), None).await,
+        200,
+        "audit",
+    );
+    let text = audit.to_string();
+    assert!(text.contains("transept.format"), "{text}");
+    assert!(text.contains("transept.transition"), "{text}");
     server.shutdown().await.unwrap();
 }

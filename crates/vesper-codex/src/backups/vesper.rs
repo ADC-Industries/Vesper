@@ -11,6 +11,10 @@
 //! - `machine/server.json` ([`SERVER_KEY`]): the server's name and ID. A restore writes the
 //!   name; the ID only when a replacement box takes over the old box's (see
 //!   [`RestorePackage::adopt_server_id`]).
+//! - `machine/transept.json` ([`TRANSEPT_KEY`]): Vesper Transept's settings (the setting, the
+//!   program format, cameras and their presets, scenes, the buses and the transition), less
+//!   its secrets ([`TRANSEPT_SECRETS`]). A restore has the server take it at once: its engine
+//!   restarts ([`Applied::transept`]).
 //!
 //! **Never**: the collections (they are the Codex itself), `machine/codex.json` (this box's
 //! Codex role and assignment), `machine/site-member/`, `machine/codex-member/`,
@@ -48,6 +52,17 @@ pub const MACHINE_KINDS: &[DocumentKind] = &[
 pub const SERVER_KEY: &str = "machine/server.json";
 /// The kind of [`SERVER_KEY`]'s item.
 pub const SERVER_KIND: &str = "server";
+
+/// Vesper Transept's settings file.
+pub const TRANSEPT_KEY: &str = "machine/transept.json";
+/// The kind of [`TRANSEPT_KEY`]'s item.
+pub const TRANSEPT_KIND: &str = "transept";
+
+/// Secrets in Transept's settings (JSON pointers, e.g. `/stream/key`): **never in a backup**.
+/// Left out of the snapshot's item when it is collected, and on a restore the box's own values
+/// are kept (a restored file never wipes them, nor brings another box's). None yet: the
+/// streaming destinations' keys, when they come, are listed here.
+pub const TRANSEPT_SECRETS: &[&str] = &[];
 
 /// A collected item with its bytes.
 #[derive(Clone, Debug)]
@@ -96,6 +111,9 @@ pub struct ServerIdentity {
 pub fn key_kind(key: &str) -> Option<String> {
     if key == SERVER_KEY {
         return Some(SERVER_KIND.into());
+    }
+    if key == TRANSEPT_KEY {
+        return Some(TRANSEPT_KIND.into());
     }
     let mut parts = key.split('/');
     let (section, kind, file) = (parts.next()?, parts.next()?, parts.next()?);
@@ -174,6 +192,35 @@ pub fn collect(data: &Path) -> anyhow::Result<Vec<OfferedItem>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => anyhow::bail!("reading {}: {e}", path.display()),
     }
+    let path = data.join(TRANSEPT_KEY);
+    match std::fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(mut doc @ Value::Object(_)) => {
+                let schema = doc
+                    .get("schemaVersion")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1) as u32;
+                let bytes = if strip_secrets(&mut doc) {
+                    serde_json::to_vec_pretty(&doc)?
+                } else {
+                    bytes
+                };
+                out.push(OfferedItem::new(
+                    TRANSEPT_KEY.into(),
+                    TRANSEPT_KIND.into(),
+                    None,
+                    Some("Transept".into()),
+                    schema,
+                    bytes,
+                ));
+            }
+            _ => {
+                tracing::warn!(file = %path.display(), "settings backup: not a JSON document, left out");
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => anyhow::bail!("reading {}: {e}", path.display()),
+    }
     out.sort_by(|a, b| a.item.key.cmp(&b.item.key));
     Ok(out)
 }
@@ -208,6 +255,59 @@ pub struct Applied {
     /// What takes effect only after a restart: `server name`, `server ID`, `font
     /// substitutions`.
     pub restart: Vec<String>,
+    /// Transept's settings were written or removed: the server takes them and restarts its
+    /// engine ([`crate::Server::reload_transept`]).
+    pub transept: bool,
+    /// Items left as they were, each with why (Transept's settings while it streams or
+    /// records).
+    pub not_restored: Vec<String>,
+}
+
+/// Takes [`TRANSEPT_SECRETS`] out of Transept's settings; whether any was there.
+pub fn strip_secrets(doc: &mut Value) -> bool {
+    strip(doc, TRANSEPT_SECRETS)
+}
+
+/// Takes the `secrets` (JSON pointers) out of `doc`; whether any was there.
+fn strip(doc: &mut Value, secrets: &[&str]) -> bool {
+    let mut any = false;
+    for pointer in secrets {
+        let Some((parent, last)) = pointer.rsplit_once('/') else {
+            continue;
+        };
+        if let Some(Value::Object(m)) = doc.pointer_mut(parent) {
+            any |= m.remove(last).is_some();
+        }
+    }
+    any
+}
+
+/// Puts the box's own `secrets` ([`TRANSEPT_SECRETS`]; from `own`, its settings now) into
+/// restored ones (`doc`), never the snapshot's; whether `doc` changed.
+fn keep_secrets(doc: &mut Value, own: Option<&Value>, secrets: &[&str]) -> bool {
+    let mut changed = strip(doc, secrets);
+    let Some(own) = own else { return changed };
+    for pointer in secrets {
+        let (Some(v), Some((parent, last))) = (own.pointer(pointer), pointer.rsplit_once('/'))
+        else {
+            continue;
+        };
+        // The parents made where the restored settings lack them.
+        let mut at = &mut *doc;
+        for part in parent.split('/').skip(1) {
+            at = match at {
+                Value::Object(m) => m
+                    .entry(part.to_string())
+                    .or_insert_with(|| Value::Object(Default::default())),
+                other => other,
+            };
+        }
+        if let Value::Object(m) = at {
+            m.insert(last.to_string(), v.clone());
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Writes a restore into the data folder `data`: every key is checked first (only the box's
@@ -239,16 +339,28 @@ pub fn apply(data: &Path, package: &RestorePackage) -> anyhow::Result<Applied> {
         if let Err(e) = crate::store::check_writable(&path) {
             anyhow::bail!("{e}");
         }
-        if let Some(b) = &w.bytes {
-            serde_json::from_slice::<serde_json::Map<String, Value>>(b)
+        let mut bytes = w.bytes.clone();
+        if let Some(b) = &bytes {
+            let doc = serde_json::from_slice::<serde_json::Map<String, Value>>(b)
                 .map_err(|e| anyhow::anyhow!("{} in the snapshot is not valid: {e}", w.key))?;
+            if w.key == TRANSEPT_KEY {
+                let mut doc = Value::Object(doc);
+                let own: Option<Value> = std::fs::read(&path)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok());
+                if keep_secrets(&mut doc, own.as_ref(), TRANSEPT_SECRETS) {
+                    bytes = Some(serde_json::to_vec_pretty(&doc)?);
+                }
+            }
         }
-        if kind == kind_dir(DocumentKind::FontSubstitutionTable) {
+        if w.key == TRANSEPT_KEY {
+            applied.transept = true;
+        } else if kind == kind_dir(DocumentKind::FontSubstitutionTable) {
             push_once(&mut applied.restart, "font substitutions");
         } else {
             applied.reload = true;
         }
-        planned.push((path, w.bytes.clone()));
+        planned.push((path, bytes));
     }
     // The server's identity: the snapshot's name, this box's own ID unless one is adopted.
     if server.is_some() || package.adopt_server_id.is_some() {
@@ -310,6 +422,13 @@ pub fn apply(data: &Path, package: &RestorePackage) -> anyhow::Result<Applied> {
 /// hold the snapshot's settings, the rest the box's own.
 #[derive(Debug)]
 pub struct PartlyRestored(pub Vec<String>);
+
+impl PartlyRestored {
+    /// Transept's settings ([`TRANSEPT_KEY`]) are among the files left with the snapshot's.
+    pub fn holds_transept(&self) -> bool {
+        self.0.iter().any(|p| Path::new(p).ends_with(TRANSEPT_KEY))
+    }
+}
 
 impl std::fmt::Display for PartlyRestored {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -379,6 +498,12 @@ mod tests {
             "machine/server.json",
             json!({"id": uuid::Uuid::new_v4(), "name": "Booth"}),
         );
+        put(
+            &d,
+            TRANSEPT_KEY,
+            json!({"enabled": true, "cameras": [{"id": "c1", "name": "Cam A"}],
+                   "format": {"resolution": "1280x720", "fps": "30"}}),
+        );
         put(&d, "machine/codex.json", json!({"role": "host"}));
         put(&d, "machine/clients.json", json!({"clients": []}));
         put(&d, "machine/site.json", json!({"pin": "hash"}));
@@ -394,7 +519,13 @@ mod tests {
         let d = data();
         let items = collect(&d).unwrap();
         let keys: Vec<&str> = items.iter().map(|i| i.item.key.as_str()).collect();
-        assert_eq!(keys.len(), 4, "{keys:?}");
+        assert_eq!(keys.len(), 5, "{keys:?}");
+        assert!(keys.contains(&TRANSEPT_KEY));
+        let transept = items.iter().find(|i| i.item.key == TRANSEPT_KEY).unwrap();
+        assert_eq!(transept.item.kind, TRANSEPT_KIND);
+        assert_eq!(transept.item.name.as_deref(), Some("Transept"));
+        let doc: Value = serde_json::from_slice(&transept.bytes).unwrap();
+        assert_eq!(doc["cameras"][0]["name"], "Cam A");
         assert!(keys.iter().any(|k| k.starts_with("portable/screen/")));
         assert!(keys.contains(&"portable/showSettings/00000000-0000-0000-0000-000000000000.json"));
         assert!(keys.contains(&"machine/outputBinding/o1.json"));
@@ -412,6 +543,7 @@ mod tests {
     fn keys_are_checked() {
         assert_eq!(key_kind("portable/look/abc.json").as_deref(), Some("look"));
         assert_eq!(key_kind(SERVER_KEY).as_deref(), Some("server"));
+        assert_eq!(key_kind(TRANSEPT_KEY).as_deref(), Some("transept"));
         for bad in [
             "portable/presentation/abc.json",
             "machine/codex.json",
@@ -513,6 +645,76 @@ mod tests {
         );
         assert!(r.is_err());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_partial_restore_says_whether_transept_was_left() {
+        let d = Path::new("/data");
+        let screen = d.join("screens/s.json").display().to_string();
+        let transept = d.join(TRANSEPT_KEY).display().to_string();
+        assert!(!PartlyRestored(vec![screen.clone()]).holds_transept());
+        assert!(PartlyRestored(vec![screen, transept]).holds_transept());
+    }
+
+    #[test]
+    fn transept_settings_are_restored_and_say_so() {
+        let d = data();
+        let restored = json!({"enabled": false, "cameras": [], "format": {"resolution": "1920x1080", "fps": "25"}});
+        let a = apply(
+            &d,
+            &RestorePackage {
+                writes: vec![RestoreWrite {
+                    key: TRANSEPT_KEY.into(),
+                    bytes: Some(serde_json::to_vec(&restored).unwrap()),
+                }],
+                adopt_server_id: None,
+            },
+        )
+        .unwrap();
+        assert!(a.transept, "the server takes them");
+        assert!(!a.reload, "no reloadData for Transept alone");
+        assert!(a.restart.is_empty(), "no server restart");
+        let on_disk: Value =
+            serde_json::from_slice(&std::fs::read(d.join(TRANSEPT_KEY)).unwrap()).unwrap();
+        assert_eq!(on_disk, restored);
+        // Removed (the snapshot has none): the server takes that too.
+        let a = apply(
+            &d,
+            &RestorePackage {
+                writes: vec![RestoreWrite {
+                    key: TRANSEPT_KEY.into(),
+                    bytes: None,
+                }],
+                adopt_server_id: None,
+            },
+        )
+        .unwrap();
+        assert!(a.transept);
+        assert!(!d.join(TRANSEPT_KEY).exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn secrets_never_leave_and_the_box_keeps_its_own() {
+        let secrets = &["/stream/key", "/token"];
+        let mut doc = json!({"enabled": true, "token": "t", "stream": {"url": "rtmp://example.invalid", "key": "abc"}});
+        assert!(strip(&mut doc, secrets));
+        assert_eq!(
+            doc,
+            json!({"enabled": true, "stream": {"url": "rtmp://example.invalid"}})
+        );
+        assert!(!strip(&mut doc, secrets), "nothing left to take");
+        // A restore: the snapshot's (another box's) secrets never written, the box's own kept.
+        let own = json!({"token": "mine", "stream": {"key": "my-key"}});
+        let mut restored = json!({"enabled": false, "token": "theirs"});
+        assert!(keep_secrets(&mut restored, Some(&own), secrets));
+        assert_eq!(
+            restored,
+            json!({"enabled": false, "token": "mine", "stream": {"key": "my-key"}})
+        );
+        let mut restored = json!({"enabled": false, "stream": {"key": "theirs"}});
+        keep_secrets(&mut restored, None, secrets);
+        assert_eq!(restored, json!({"enabled": false, "stream": {}}));
     }
 
     #[cfg(unix)]

@@ -8,8 +8,8 @@
   import ArrowDown from "lucide-svelte/icons/arrow-down";
   import Trash2 from "lucide-svelte/icons/trash-2";
   import X from "lucide-svelte/icons/x";
-  import type { Connection } from "../../server";
-  import { Button } from "../../ui";
+  import type { Connection } from "@vesper/client";
+  import { Button } from "@vesper/ui";
   import { binsPage } from "../../state/bins.svelte";
   import { libraryPage } from "../../state/library.svelte";
   import { session } from "../../state/session.svelte";

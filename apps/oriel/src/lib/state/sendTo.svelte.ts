@@ -4,14 +4,12 @@
 // (each conflict asked, Replace highlighted) and the apply; a toast says what came of it.
 
 import type { CollectionSummary, PackageImported, PackagePreview, ServerInfo } from "$protocol";
-import { groupServers, type ListedServer } from "../connectList";
+import { groupServers, type ListedServer, normaliseBaseUrl, RestClient, errorText } from "@vesper/client";
 import { DEFAULT_PORT } from "../config";
 import { applyChoices, collisionState, settled, type CollisionState } from "../server/collisions";
 import { PackagesClient, sentSummary } from "../server/packages";
-import { normaliseBaseUrl, RestClient } from "../server/rest";
 import { isCancel, readRemembered, remember, REMEMBERED_PREF, sendPackage, sendTargets, xhrTransport, type SendProgress, type SendTarget, type Transport } from "../server/sendTo";
 import { discoverServers } from "../tauri";
-import { errorText } from "./errors";
 import { libraryPage } from "./library.svelte";
 import { creds } from "./prefs";
 import { session } from "./session.svelte";

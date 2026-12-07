@@ -1,0 +1,11 @@
+{
+  "name": "vesper-apps",
+  "private": true,
+  "description": "The Vesper desktop and web apps (npm workspaces): each app in apps/, the code they share in packages/",
+  "workspaces": [
+    "packages/ui",
+    "packages/client",
+    "apps/oriel",
+    "apps/transept"
+  ]
+}

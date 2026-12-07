@@ -9,7 +9,7 @@
   import Trash2 from "lucide-svelte/icons/trash-2";
   import Plus from "lucide-svelte/icons/plus";
   import type { Color } from "$protocol";
-  import { Button, EmptyState } from "../../ui";
+  import { Button, EmptyState } from "@vesper/ui";
   import { cssColor } from "../../model";
   import { libraryPage } from "../../state/library.svelte";
   import { formatBytes, plural, shortTime } from "./logic";

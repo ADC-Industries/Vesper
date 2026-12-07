@@ -2,7 +2,7 @@
   // The Library's offer to upload this show box's own, dormant collection to the site's Codex
   // (G15), its progress, and "Show it here" once it is in.
   import Upload from "lucide-svelte/icons/upload";
-  import { StatusDot } from "../../ui";
+  import { StatusDot } from "@vesper/ui";
   import { dormantState } from "../../state/dormant.svelte";
   import { siteState } from "../../state/site.svelte";
   import { dormantCard, progressText } from "./dormant";

@@ -6,8 +6,8 @@
   // had beside its layout list.
   import type { Accidentals, ChordView, DataLink, StageLayoutEntry } from "$protocol";
   import { chordViewText } from "../../edit/chords";
-  import { Button, Dialog, SectionLabel, Slider } from "../../ui";
-  import type { Connection } from "../../server";
+  import { Button, Dialog, SectionLabel, Slider } from "@vesper/ui";
+  import type { Connection } from "@vesper/client";
   import { shell } from "../../state/shell.svelte";
   import { stageState } from "../../state/stage.svelte";
   import { timersState } from "../../state/timers.svelte";

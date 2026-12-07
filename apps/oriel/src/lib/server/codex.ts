@@ -41,7 +41,7 @@ import type {
   UploadFinished,
   UploadInfo,
 } from "$protocol";
-import { ApiRequestError, type RestClient } from "./rest";
+import { ApiRequestError, type RestClient } from "@vesper/client";
 
 /** `GET /codex/collections/{id}/media?status=` filters. */
 export type MediaStatusFilter = "online" | "missing" | "unsupported" | "all";

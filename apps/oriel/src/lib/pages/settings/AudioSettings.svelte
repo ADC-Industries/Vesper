@@ -1,10 +1,10 @@
 <script lang="ts">
-  import Button from "../../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   // Settings ▸ Audio: the machine's audio device and master gain (stored on the server and
   // applied live), the bus's state, and a test tone.
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import type { AudioDeviceConfig, AudioDeviceInfo } from "$protocol";
-  import { ApiRequestError } from "../../server";
+  import { ApiRequestError } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { shell } from "../../state/shell.svelte";
   import { useLive } from "../../live";

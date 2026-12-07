@@ -1,6 +1,6 @@
 <script lang="ts">
   // The "?" dialog: the shortcut table (shortcuts.ts), grouped as in the canvas.
-  import Dialog from "../ui/Dialog.svelte";
+  import Dialog from "@vesper/ui/Dialog.svelte";
   import { isTauri } from "../tauri";
   import { shell } from "../state/shell.svelte";
   import { SHORTCUT_GROUPS, rowsOf } from "./shortcuts";

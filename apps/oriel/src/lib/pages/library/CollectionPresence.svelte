@@ -8,7 +8,7 @@
   import { collectionSummary } from "../../state/presenceLogic";
   import { libraryPage } from "../../state/library.svelte";
   import { timersState } from "../../state/timers.svelte";
-  import { Popover, StatusDot } from "../../ui";
+  import { Popover, StatusDot } from "@vesper/ui";
 
   let { collection }: { collection: string | null } = $props();
 

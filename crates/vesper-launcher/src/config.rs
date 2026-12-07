@@ -213,6 +213,10 @@ fn default_uninstallers() -> std::collections::BTreeMap<String, PathBuf> {
             pf.join("Vesper Oriel").join("uninstall.exe"),
         ),
         (
+            "vesper-transept",
+            pf.join("Vesper Transept").join("uninstall.exe"),
+        ),
+        (
             "vesper-mosaic-display",
             pf.join("Vesper Mosaic Display").join("uninstall.exe"),
         ),

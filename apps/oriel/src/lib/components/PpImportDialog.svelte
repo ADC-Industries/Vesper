@@ -15,7 +15,7 @@
   import Search from "lucide-svelte/icons/search";
   import Server from "lucide-svelte/icons/server";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
-  import { Button, Dialog } from "../ui";
+  import { Button, Dialog } from "@vesper/ui";
   import { classCounts, classCountsText } from "../server/packages";
   import {
     audienceScreens,

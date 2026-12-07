@@ -14,7 +14,7 @@
   // Reusable (Oriel's Site page, the web admin panel's Machines online): "This Vesper" and
   // Mosaic's boxes come as props.
   import type { DeviceService, SiteDevice } from "$protocol";
-  import { Button, StatusDot } from "../../ui";
+  import { Button, StatusDot } from "@vesper/ui";
   import { useSite } from "../../site/host";
   import { HEALTH, canRestartService, connectionText, deviceKindLine, deviceName, deviceSummary, healthText, idnCompatBadge, relayToggle, serviceState } from "./logic";
   import type { MosaicBox, MosaicChannel } from "$protocol";

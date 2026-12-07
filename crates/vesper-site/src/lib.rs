@@ -15,7 +15,8 @@
 //! machines can't join another. (`vesper --no-site-manager` keeps it off, for tests.)
 //!
 //! - **Paired PCs' keys:** pairing makes named site API keys per PC with the Site Manager
-//!   (its Oriel key: `app:vesper`, scope `control`; its Launcher's: [`launchers`]), and records
+//!   (its app keys, Oriel's and Transept's: `app:vesper`, scope `control`; its Launcher's:
+//!   [`launchers`]), and records
 //!   the PC's row ([`pcs`]); every server checks
 //!   keys locally ([`Site::verify`]): the site's server with `Handle::verify_token`, the
 //!   others with `TokenCheck::from_enrollment`, which also reports each key's use to the site.

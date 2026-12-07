@@ -69,6 +69,7 @@ fn noun(kind: &str) -> (String, String) {
         "fontSubstitutionTable" => fixed("font substitution table", "font substitution tables"),
         "server" => fixed("server name", "server names"),
         "orielPreferences" => fixed("preferences", "preferences"),
+        "transept" => fixed("Transept settings", "Transept settings"),
         other => {
             // camelCase → words: `outputBinding` → `output binding`.
             let mut words = String::new();
@@ -191,5 +192,19 @@ mod tests {
         assert_eq!(summary(&changes), "1 server name changed");
         assert_eq!(restart_list(&changes), vec!["server name".to_string()]);
         assert_eq!(summary(&[]), "nothing would change");
+
+        // Transept's settings: applied at once (its engine restarts), no server restart.
+        let t = |sha| {
+            vec![item(
+                "machine/transept.json",
+                "transept",
+                sha,
+                Some("Transept"),
+            )]
+        };
+        let (changes, _) = diff(&t("1"), &t("2"));
+        assert!(!changes[0].restart);
+        assert_eq!(summary(&changes), "1 Transept settings changed");
+        assert!(restart_list(&changes).is_empty());
     }
 }

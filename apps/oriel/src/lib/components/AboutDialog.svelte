@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Dialog from "../ui/Dialog.svelte";
+  import Dialog from "@vesper/ui/Dialog.svelte";
   import Logo from "./Logo.svelte";
   import { APP_FULL_NAME } from "../config";
   import { PROTOCOL_VERSION } from "$protocol";

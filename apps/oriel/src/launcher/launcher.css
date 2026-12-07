@@ -1,6 +1,6 @@
 /* The Vesper Launcher's window and the tray's flyout (a straight port of the hand-written
    window's styles; the design is the owner's "Vesper Launcher" page). Everything is under `.vl`,
-   the page's root, so Oriel's base styles (app.css: its fonts and tokens) stay beneath it. */
+   the page's root, so the shared base styles (@vesper/ui's theme.css: fonts and tokens) stay beneath it. */
 .vl {
   --bg: #121317; --panel: #1a1c21; --sunk: #15161a; --raised: #22252b; --overlay: #2a2d35; --well: #0b0c0f;
   --line: #2c2f37; --line-2: #3a3d46; --line-3: #4a4e58;

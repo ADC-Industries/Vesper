@@ -402,6 +402,31 @@ pub(crate) fn frequency(x: &[f32], ch: usize) -> f64 {
     (c.len() - 1) as f64 * 48_000.0 / (c[c.len() - 1] - c[0])
 }
 
+/// A sine's pitch (Hz at 48 kHz) from the median cycle between upward zero crossings: unlike
+/// [`frequency`], a few samples dropped or a short gap (sound kept in sync with pictures on a
+/// loaded machine) moves one cycle, not the answer. A crossing counts only after the signal
+/// went under −0.05, so the codec's noise around a silent gap adds no tiny cycles.
+pub(crate) fn pitch(x: &[f32], ch: usize) -> f64 {
+    let s: Vec<f32> = x.iter().step_by(ch).copied().collect();
+    let mut c = Vec::new();
+    let mut armed = false;
+    for i in 1..s.len() {
+        if s[i] < -0.05 {
+            armed = true;
+        }
+        if armed && s[i - 1] < 0.0 && s[i] >= 0.0 {
+            c.push(i as f64 - s[i] as f64 / (s[i] - s[i - 1]) as f64);
+            armed = false;
+        }
+    }
+    let mut cycles: Vec<f64> = c.windows(2).map(|w| w[1] - w[0]).collect();
+    if cycles.len() < 3 {
+        return 0.0;
+    }
+    cycles.sort_by(f64::total_cmp);
+    48_000.0 / cycles[cycles.len() / 2]
+}
+
 /// The master bus for `dur` (interleaved).
 pub(crate) fn record(server: &RunningServer, dur: Duration) -> Vec<f32> {
     let tap = server.shared.sound.engine.tap();

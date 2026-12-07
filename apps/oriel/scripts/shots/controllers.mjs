@@ -79,7 +79,7 @@ export default async function ({ page, stub, settle, shot, step, shotOf }) {
         invoke: async (cmd, args) => {
           if (cmd === "discover_servers") return [];
           if (cmd === "launch_link") return null;
-          if (cmd === "launcher_oriel_key") return null;
+          if (cmd === "launcher_app_key") return null;
           if (cmd === "downloads_list") return [];
           if (cmd === "plugin:event|listen") {
             listeners.push({ event: args.event, handler: args.handler });

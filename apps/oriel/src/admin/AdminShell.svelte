@@ -4,8 +4,8 @@
   // Maintenance & status) and the page. The Site pages are Oriel's own tabs.
   import Logo from "../lib/components/Logo.svelte";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
-  import { ICON_SIZE, ICON_STROKE } from "../lib/ui/types";
-  import { roleText } from "../lib/connection/siteSession";
+  import { ICON_SIZE, ICON_STROKE } from "@vesper/ui";
+  import { roleText } from "@vesper/client";
   import { apiWarning, damagedWarning } from "../lib/pages/site/logic";
   import { detailsLines } from "../lib/shell/details";
   import { setupView } from "../lib/site/setup.svelte";

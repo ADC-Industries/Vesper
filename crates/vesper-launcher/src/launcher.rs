@@ -17,7 +17,8 @@ use crate::package::{self, Verified};
 use crate::setup::{JoinState, ServerAt, SetupFile, SiteKeys};
 use crate::sign::{self, Hasher, PublicKey};
 use protocol::{
-    FailedInstall, LauncherProduct, LauncherReport, ProductState, UpdateOutcome, UpdateResult,
+    FailedInstall, LauncherProduct, LauncherReport, PcApp, ProductState, UpdateOutcome,
+    UpdateResult,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -100,10 +101,10 @@ impl std::fmt::Display for LauncherError {
 
 impl std::error::Error for LauncherError {}
 
-/// Why the PC's Oriel key can't be handed over or re-issued.
+/// Why one of the PC's app keys can't be handed over or re-issued.
 #[derive(Debug)]
-pub enum OrielKeyError {
-    /// Not in a site, or a display box (no Oriel key): `404`.
+pub enum AppKeyError {
+    /// Not in a site, or a display box (no app keys): `404`.
     NotHere(String),
     /// The site's server refused (or the PC left meanwhile): `409`.
     Refused(String),
@@ -113,13 +114,13 @@ pub enum OrielKeyError {
     Io(String),
 }
 
-impl std::fmt::Display for OrielKeyError {
+impl std::fmt::Display for AppKeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            OrielKeyError::NotHere(m)
-            | OrielKeyError::Refused(m)
-            | OrielKeyError::Unavailable(m)
-            | OrielKeyError::Io(m) => f.write_str(m),
+            AppKeyError::NotHere(m)
+            | AppKeyError::Refused(m)
+            | AppKeyError::Unavailable(m)
+            | AppKeyError::Io(m) => f.write_str(m),
         }
     }
 }
@@ -160,8 +161,8 @@ pub struct Launcher {
     busy: tokio::sync::Mutex<()>,
     /// `setup.json` ([`crate::setup`]).
     setup: Mutex<SetupFile>,
-    /// `site.json`: the site joined, this machine's Launcher key and the PC's Oriel key held
-    /// for Oriel.
+    /// `site.json`: the site joined, this machine's Launcher key and the PC's app keys held
+    /// for its apps.
     site: Mutex<Option<SiteKeys>>,
     /// A join waiting for approval, or why the last one ended (when not joined).
     joining: Mutex<JoinState>,
@@ -209,6 +210,9 @@ pub struct Launcher {
     /// Updates installed by themselves ([`crate::settings::UpdateWhen`]): one pass at a time,
     /// the versions tried (each once), the night they last ran.
     pub(crate) auto_busy: tokio::sync::Mutex<()>,
+    /// One app-key get-or-reissue at a time per app: two at once would each make a key and
+    /// revoke the other's.
+    app_key_busy: Mutex<BTreeMap<PcApp, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) auto_tried: Mutex<std::collections::BTreeSet<(String, String)>>,
     pub(crate) auto_night: Mutex<Option<chrono::NaiveDate>>,
 }
@@ -485,6 +489,7 @@ impl Launcher {
             last_check: Mutex::new(None),
             check_now_at: Mutex::new(None),
             auto_busy: tokio::sync::Mutex::new(()),
+            app_key_busy: Mutex::new(BTreeMap::new()),
             auto_tried: Mutex::new(std::collections::BTreeSet::new()),
             auto_night: Mutex::new(None),
         });
@@ -639,7 +644,7 @@ impl Launcher {
                 key_id: s.key_id.clone(),
                 joined_at: s.joined_at.clone(),
                 role: s.role,
-                oriel_key: s.oriel.is_some(),
+                app_keys: s.app_keys.keys().copied().collect(),
             },
             None => lock(&self.joining).clone(),
         }
@@ -733,8 +738,8 @@ impl Launcher {
             client_name: self.machine_name(),
             browser: None,
             launcher: Some(self.machine_id.clone()),
-            // A display box gets no Oriel key.
-            oriel: self.is_display_box().then_some(false),
+            // A display box gets no app keys.
+            app_keys: self.is_display_box().then_some(false),
         };
         let site_name = site_name
             .map(|n| n.trim().to_string())
@@ -766,8 +771,8 @@ impl Launcher {
         Ok(self.join_state())
     }
 
-    /// This PC is a display box (its role, or its services' roles): it pairs without an
-    /// Oriel key.
+    /// This PC is a display box (its role, or its services' roles): it pairs without app
+    /// keys.
     pub fn is_display_box(&self) -> bool {
         self.machine_role().0.as_deref() == Some("display")
             || self.roles().iter().any(|r| r == "display")
@@ -794,11 +799,11 @@ impl Launcher {
                     token: r.token,
                     key_id: r.client_id,
                     joined_at: now(),
-                    oriel: r.oriel,
+                    app_keys: r.app_keys.into_iter().map(|k| (k.app, k.key)).collect(),
                 };
                 site.write(&crate::setup::site_path(&self.cfg.state_dir))
                     .map_err(io)?;
-                tracing::info!(server = %url, key = %site.key_id, oriel = site.oriel.is_some(), "joined the site: this machine's Launcher key is stored");
+                tracing::info!(server = %url, key = %site.key_id, app_keys = site.app_keys.len(), "joined the site: this machine's Launcher key is stored");
                 *lock(&self.reached_at) = Some(site.joined_at.clone());
                 *lock(&self.site) = Some(site);
                 *lock(&self.joining) = JoinState::NotJoined { problem: None };
@@ -877,7 +882,7 @@ impl Launcher {
         }
     }
 
-    /// Leaves the site here: forgets its keys, the Launcher's and the Oriel key it held (an
+    /// Leaves the site here: forgets its keys, the Launcher's and the app keys it held (an
     /// admin removes the PC in Site ▸ PCs; a new join replaces them). A waiting join is taken
     /// back.
     pub fn leave(&self) -> Result<(), LauncherError> {
@@ -943,42 +948,84 @@ impl Launcher {
             pc_id: s.pc_id.unwrap_or_else(|| self.machine_id.clone()),
             role: s.role,
             launcher_key: s.key_id,
-            oriel_key: s.oriel.map(|k| k.key_id),
+            app_keys: s
+                .app_keys
+                .into_iter()
+                .map(|(app, k)| protocol::LauncherAppKey {
+                    app,
+                    key_id: k.key_id,
+                })
+                .collect(),
             joined_at: s.joined_at,
             last_reached: lock(&self.reached_at).clone(),
         })
     }
 
-    /// The PC's Oriel key as Oriel takes it (`GET /launcher/v1/oriel-key`): `None` when this
-    /// PC isn't in a site or holds no Oriel key (a display box).
-    pub fn oriel_handoff(&self) -> Option<protocol::OrielKeyHandoff> {
-        lock(&self.site).as_ref()?.oriel_handoff(&self.machine_id)
+    /// The PC's key for `app` as the app takes it (`GET /launcher/v1/app-key/{app}`): `None`
+    /// when this PC isn't in a site or holds no key for it (a display box).
+    pub fn handoff(&self, app: PcApp) -> Option<protocol::AppKeyHandoff> {
+        lock(&self.site).as_ref()?.handoff(app, &self.machine_id)
     }
 
-    /// Asks the site's server for a new Oriel key for this PC (the one before is revoked:
-    /// `POST /api/v1/updates/launchers/{machineId}/oriel-key` with this machine's Launcher
+    /// The PC's key for `app` as `GET /launcher/v1/app-key/{app}` hands it over: the key held,
+    /// or, when none is held for it (the app is newer than this PC's join, or the Launcher's
+    /// keys were stored before the app had one), one made now as [`Launcher::reissue_app_key`]
+    /// makes it. `NotHere` when this PC isn't in a site or is a display box.
+    ///
+    /// Requests at once for an app with no key make one key between them.
+    pub async fn app_key(&self, app: PcApp) -> Result<protocol::AppKeyHandoff, AppKeyError> {
+        if let Some(h) = self.handoff(app) {
+            return Ok(h);
+        }
+        let busy = self.app_key_lock(app);
+        let _g = busy.lock().await;
+        // Made by the request that held the lock before this one.
+        match self.handoff(app) {
+            Some(h) => Ok(h),
+            None => self.make_app_key(app).await,
+        }
+    }
+
+    /// The lock that serializes `app`'s key requests.
+    fn app_key_lock(&self, app: PcApp) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.app_key_busy).entry(app).or_default().clone()
+    }
+
+    /// Asks the site's server for a new key for `app` on this PC (the one before is revoked:
+    /// `POST /api/v1/updates/launchers/{machineId}/app-key/{app}` with this machine's Launcher
     /// key), stores it and hands it over. A Launcher key the server no longer takes (the PC
-    /// was removed, the site reset) forgets the Oriel key held.
-    pub async fn reissue_oriel_key(&self) -> Result<protocol::OrielKeyHandoff, OrielKeyError> {
+    /// was removed, the site reset) forgets the app keys held.
+    pub async fn reissue_app_key(
+        &self,
+        app: PcApp,
+    ) -> Result<protocol::AppKeyHandoff, AppKeyError> {
+        let busy = self.app_key_lock(app);
+        let _g = busy.lock().await;
+        self.make_app_key(app).await
+    }
+
+    /// [`Launcher::reissue_app_key`] with `app`'s lock held.
+    async fn make_app_key(&self, app: PcApp) -> Result<protocol::AppKeyHandoff, AppKeyError> {
         let Some(site) = self.site() else {
-            return Err(OrielKeyError::NotHere(
+            return Err(AppKeyError::NotHere(
                 "this PC isn't in a site: join one first".into(),
             ));
         };
         if self.is_display_box() {
-            return Err(OrielKeyError::NotHere(
-                "this PC is a display box: it has no Oriel key".into(),
-            ));
+            return Err(AppKeyError::NotHere(format!(
+                "this PC is a display box: it has no {} key",
+                app.name()
+            )));
         }
         let (c, machine) = (site.client(), self.machine_id.clone());
-        let r = tokio::task::spawn_blocking(move || c.oriel_key(&machine))
+        let r = tokio::task::spawn_blocking(move || c.app_key(&machine, app))
             .await
-            .map_err(|e| OrielKeyError::Io(e.to_string()))?;
+            .map_err(|e| AppKeyError::Io(e.to_string()))?;
         let key = match r {
             Ok(k) => k,
             Err(e) if e.is_unauthorized() => {
                 self.launcher_key_refused();
-                return Err(OrielKeyError::Refused(
+                return Err(AppKeyError::Refused(
                     "the site's server no longer accepts this PC's Launcher key (the PC was removed from the site, or the site was reset): join the site again".into(),
                 ));
             }
@@ -987,57 +1034,60 @@ impl Launcher {
                 message,
                 ..
             }) => {
-                return Err(OrielKeyError::Unavailable(format!(
-                    "the site's server can't make an Oriel key now: {message}"
+                return Err(AppKeyError::Unavailable(format!(
+                    "the site's server can't make a {} key now: {message}",
+                    app.name()
                 )));
             }
             Err(e @ vesper_client::ClientError::Unreachable(_)) => {
-                return Err(OrielKeyError::Unavailable(format!(
+                return Err(AppKeyError::Unavailable(format!(
                     "the site's server can't be reached: {}",
                     e.message()
                 )));
             }
             Err(e) => {
-                return Err(OrielKeyError::Refused(format!(
-                    "the site's server didn't make an Oriel key: {e}"
+                return Err(AppKeyError::Refused(format!(
+                    "the site's server didn't make a {} key: {e}",
+                    app.name()
                 )));
             }
         };
         let mut g = lock(&self.site);
         // Left (or joined again) meanwhile: not this site's key any more.
         let Some(cur) = g.as_mut().filter(|s| s.key_id == site.key_id) else {
-            return Err(OrielKeyError::Refused(
+            return Err(AppKeyError::Refused(
                 "this PC left the site meanwhile".into(),
             ));
         };
         let mut next = cur.clone();
-        next.oriel = Some(key);
+        let id = key.key_id.clone();
+        next.app_keys.insert(app, key);
         next.write(&crate::setup::site_path(&self.cfg.state_dir))
-            .map_err(|e| OrielKeyError::Io(e.to_string()))?;
-        tracing::info!(key = %next.oriel.as_ref().map_or("", |k| k.key_id.as_str()), "the PC's Oriel key was re-issued");
+            .map_err(|e| AppKeyError::Io(e.to_string()))?;
+        tracing::info!(key = %id, %app, "the PC's app key was re-issued");
         *cur = next;
-        cur.oriel_handoff(&self.machine_id)
-            .ok_or_else(|| OrielKeyError::Io("the new key wasn't kept".into()))
+        cur.handoff(app, &self.machine_id)
+            .ok_or_else(|| AppKeyError::Io("the new key wasn't kept".into()))
     }
 
     /// The site's server refused this machine's Launcher key (`401`): the PC was removed (or
-    /// the site reset), so the Oriel key held went with it and is forgotten. The Launcher key
+    /// the site reset), so the app keys held went with it and are forgotten. The Launcher key
     /// stays until the PC leaves or joins again (the report's problem says so).
     pub fn launcher_key_refused(&self) {
         let mut g = lock(&self.site);
-        let Some(cur) = g.as_mut().filter(|s| s.oriel.is_some()) else {
+        let Some(cur) = g.as_mut().filter(|s| !s.app_keys.is_empty()) else {
             return;
         };
         let mut next = cur.clone();
-        next.oriel = None;
+        next.app_keys.clear();
         match next.write(&crate::setup::site_path(&self.cfg.state_dir)) {
             Ok(()) => {
                 tracing::warn!(
-                    "the site's server refused this machine's Launcher key: the Oriel key held is forgotten"
+                    "the site's server refused this machine's Launcher key: the app keys held are forgotten"
                 );
                 *cur = next;
             }
-            Err(e) => tracing::error!("can't forget the Oriel key held in site.json: {e}"),
+            Err(e) => tracing::error!("can't forget the app keys held in site.json: {e}"),
         }
     }
 

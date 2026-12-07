@@ -3,7 +3,7 @@
 // typing.
 
 import type { Element, MediaBinItemInfo } from "$protocol";
-import type { Connection } from "../../server";
+import type { Connection } from "@vesper/client";
 import type { EditState } from "../../edit/editState.svelte";
 import { SHAPE_CHOICES, newDataLinkElement, newImageElement, newScrollingTextElement, newShapeElement, newTextElement, newVideoElement, prevailingStyle, type ShapeChoice } from "../../edit/elements";
 import { uuid } from "../../edit/ids";

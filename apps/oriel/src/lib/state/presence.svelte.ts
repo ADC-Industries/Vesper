@@ -9,7 +9,7 @@ import type { DocumentKind, DocumentLock, OpenDocument, PresenceList } from "$pr
 import { untrack } from "svelte";
 import { session } from "./session.svelte";
 import { siteState } from "./site.svelte";
-import { errorText } from "./errors";
+import { errorText } from "@vesper/client";
 import {
   EMPTY_PRESENCE,
   collectionViewers,

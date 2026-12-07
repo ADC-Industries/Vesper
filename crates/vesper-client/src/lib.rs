@@ -1,7 +1,7 @@
 //! # Vesper client
 //!
 //! Vesper's shared Rust client for a site's Vesper server, used by the Vesper Launcher (its
-//! pairing, the update channel, the PC's Oriel key it holds) and meant for Oriel's native side
+//! pairing, the update channel, the PC's app keys it holds) and meant for Oriel's native side
 //! and Vesper Mosaic Display:
 //!
 //! - [`pairing`]: `POST /api/v1/pair` and waiting for an admin's approval, answers in words for
@@ -9,8 +9,8 @@
 //! - [`Client`]: a typed REST client over the `protocol` types, with the bearer key and a
 //!   session's token (`X-Vesper-Session`); errors mapped from the server's `ErrorResponse`
 //!   ([`ClientError`]);
-//! - [`keys`]: the stored site keys ([`SiteKeys`]: a Launcher's own key and the PC's Oriel key
-//!   it holds) and private JSON files;
+//! - [`keys`]: the stored site keys ([`SiteKeys`]: a Launcher's own key and the PC's app keys
+//!   it holds, one per app) and private JSON files;
 //! - [`http`]: the minimal blocking HTTP/1.0 client underneath (plain `http://` on the LAN).
 //!
 //! Every call blocks: from async code, run it in `spawn_blocking`.
@@ -25,7 +25,7 @@
 //!     client_name: "Booth PC".into(),
 //!     browser: None,
 //!     launcher: None,
-//!     oriel: None,
+//!     app_keys: None,
 //! };
 //! let answer = match pairing::pair(&server, &req) {
 //!     PairAnswer::Waiting(p) => {
@@ -127,7 +127,7 @@ mod tests {
             ("POST", "/api/v1/pair") => {
                 let req: protocol::PairRequest = serde_json::from_str(body).unwrap();
                 assert_eq!(req.launcher.as_deref(), Some("m-1"));
-                assert_eq!(req.oriel, Some(false));
+                assert_eq!(req.app_keys, Some(false));
                 (
                     "202 Accepted",
                     r#"{"pairingId":"p-1","expiresInSeconds":600,"checkCode":"305718"}"#.into(),
@@ -157,7 +157,7 @@ mod tests {
             client_name: "Lobby Box".into(),
             browser: None,
             launcher: Some("m-1".into()),
-            oriel: Some(false),
+            app_keys: Some(false),
         };
         let PairAnswer::Waiting(p) = pairing::pair(&c, &req) else {
             panic!("waiting")
@@ -179,7 +179,7 @@ mod tests {
         };
         assert_eq!((r.token.as_str(), r.client_id.as_str()), ("idn1.t", "k-1"));
         assert_eq!(r.role, Some(protocol::PcRole::Operator));
-        assert!(r.oriel.is_none());
+        assert!(r.app_keys.is_empty());
         assert_eq!(heard, 3);
         assert_eq!(asked.lock().unwrap().len(), 4);
     }
@@ -240,7 +240,7 @@ mod tests {
                 client_name: "x".into(),
                 browser: None,
                 launcher: None,
-                oriel: None,
+                app_keys: None,
             },
         );
         assert!(
@@ -263,7 +263,7 @@ mod tests {
                     "200 OK",
                     r#"{"code":"482913","role":"admin","kind":"rolling","expiresInSeconds":540}"#.into(),
                 ),
-                ("POST", "/api/v1/updates/launchers/m-1/oriel-key") if authed => (
+                ("POST", "/api/v1/updates/launchers/m-1/app-key/transept") if authed => (
                     "201 Created",
                     r#"{"token":"idn1.o2","keyId":"k-o2"}"#.into(),
                 ),
@@ -295,7 +295,10 @@ mod tests {
             (code.code.as_str(), code.role),
             ("482913", protocol::PcRole::Admin)
         );
-        assert_eq!(k.oriel_key("m-1").unwrap().key_id, "k-o2");
+        assert_eq!(
+            k.app_key("m-1", protocol::PcApp::Transept).unwrap().key_id,
+            "k-o2"
+        );
         c.set_admin_password(&protocol::SetAdminPassword {
             current: None,
             password: "correct horse".into(),

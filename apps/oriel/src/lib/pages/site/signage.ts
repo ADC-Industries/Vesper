@@ -3,7 +3,7 @@
 // picker gives signage channels' sources.
 
 import type { SignageChannel, SignageContent, SignageFeed, SignageItem, SignageLayout, SignageNow, SignagePlaylist, SignageSlot } from "$protocol";
-import type { Status } from "../../ui/types";
+import type { Status } from "@vesper/ui";
 
 export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
 export const DAY_MINUTES = 1440;

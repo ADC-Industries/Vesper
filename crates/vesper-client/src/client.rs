@@ -277,11 +277,15 @@ impl Client {
         self.act::<()>("DELETE", &format!("/updates/launchers/{machine}"), None)
     }
 
-    /// `POST /updates/launchers/{machineId}/oriel-key`: the PC's Oriel key, made or re-issued
-    /// (the one before is revoked; its Launcher key).
-    pub fn oriel_key(&self, machine: &str) -> Result<protocol::PairedKey, ClientError> {
+    /// `POST /updates/launchers/{machineId}/app-key/{app}`: the PC's key for `app`, made or
+    /// re-issued (the one before is revoked; its Launcher key).
+    pub fn app_key(
+        &self,
+        machine: &str,
+        app: protocol::PcApp,
+    ) -> Result<protocol::PairedKey, ClientError> {
         self.post(
-            &format!("/updates/launchers/{machine}/oriel-key"),
+            &format!("/updates/launchers/{machine}/app-key/{app}"),
             &serde_json::json!({}),
         )
     }

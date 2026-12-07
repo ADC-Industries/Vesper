@@ -179,10 +179,28 @@ async fn a_launchers_pc_gets_its_keys_and_remove_revokes_them_all() {
     let got = ok(&r, 200, "a Launcher pairs");
     assert_eq!(got["pcId"], machine);
     let launcher = got["token"].as_str().unwrap().to_string();
-    let oriel = got["oriel"]["token"].as_str().unwrap().to_string();
+    let app_key = |app: &str, what: &str| {
+        got["appKeys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["app"] == app)
+            .unwrap_or_else(|| panic!("{app} in {got}"))["key"][what]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let oriel = app_key("oriel", "token");
+    let transept = app_key("transept", "token");
     let claims = idn_open_protocol::trust::token::peek(&oriel).unwrap();
     assert_eq!(claims.engine, "app:vesper");
-    assert_eq!(claims.name, "Oriel – Lobby PC", "keys named per PC");
+    assert_eq!(claims.name, "Oriel – Lobby PC", "keys named per PC and app");
+    let claims = idn_open_protocol::trust::token::peek(&transept).unwrap();
+    assert_eq!(claims.engine, "app:vesper");
+    assert_eq!(
+        claims.name, "Transept – Lobby PC",
+        "keys named per PC and app"
+    );
     assert_eq!(
         idn_open_protocol::trust::token::peek(&launcher)
             .unwrap()
@@ -201,19 +219,29 @@ async fn a_launchers_pc_gets_its_keys_and_remove_revokes_them_all() {
         .collect();
     assert_eq!(rows.len(), 1, "one row for the PC: {pcs}");
     assert_eq!(rows[0]["launcher"]["keyId"], got["clientId"]);
-    assert_eq!(rows[0]["oriel"]["keyId"], got["oriel"]["keyId"]);
-    assert_eq!(rows[0]["orielState"], "inUse", "Oriel used it just now");
+    let apps = rows[0]["apps"].as_array().unwrap();
+    assert_eq!(apps.len(), 2, "{pcs}");
+    assert_eq!(
+        (&apps[0]["app"], &apps[0]["key"]["keyId"]),
+        (&json!("oriel"), &json!(app_key("oriel", "keyId")))
+    );
+    assert_eq!(apps[0]["state"], "inUse", "Oriel used it just now");
+    assert_eq!(
+        (&apps[1]["app"], &apps[1]["key"]["keyId"]),
+        (&json!("transept"), &json!(app_key("transept", "keyId")))
+    );
+    assert_eq!(apps[1]["state"], "notInstalled", "Transept never used it");
 
     // A display box: its machine key only.
     let r = pair_with(
         addr,
         "Chapel Box",
         &server.pairing_code(),
-        json!({"launcher": "box-1", "oriel": false}),
+        json!({"launcher": "box-1", "appKeys": false}),
     )
     .await;
     let boxed = ok(&r, 200, "a display box pairs");
-    assert!(boxed.get("oriel").is_none(), "{boxed}");
+    assert!(boxed.get("appKeys").is_none(), "{boxed}");
     let pcs = get_json_auth(addr, "/api/v1/site/pcs", adm).await;
     let row = pcs
         .as_array()
@@ -221,7 +249,7 @@ async fn a_launchers_pc_gets_its_keys_and_remove_revokes_them_all() {
         .iter()
         .find(|p| p["id"] == "box-1")
         .unwrap();
-    assert_eq!(row["orielState"], "none", "{row}");
+    assert!(row.get("apps").is_none_or(|a| a == &json!([])), "{row}");
 
     // The Oriel key names its PC in the site's key list and its session.
     let keys = get_json_auth(addr, "/api/v1/site/api-keys", adm).await;
@@ -231,7 +259,7 @@ async fn a_launchers_pc_gets_its_keys_and_remove_revokes_them_all() {
             .iter()
             .filter(|k| k["pc"] == machine)
             .count()
-            == 2,
+            == 3,
         "{keys}"
     );
     let s = get_json_auth(addr, "/api/v1/site/session", Some(&oriel)).await;
@@ -286,6 +314,11 @@ async fn a_launchers_pc_gets_its_keys_and_remove_revokes_them_all() {
         "Remove",
     );
     assert_eq!(status_of(addr, &oriel).await, 401, "its Oriel key stopped");
+    assert_eq!(
+        status_of(addr, &transept).await,
+        401,
+        "its Transept key stopped"
+    );
     let r = http(
         addr,
         "GET",

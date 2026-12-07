@@ -55,7 +55,7 @@ test("Add or remove products changes one product and keeps the others as they ar
   assert.deepEqual(VL.manageOver(undefined, "oriel", true), { oriel: true });
   // The ticks it gives: only the one product changes.
   const { ticked } = VL.ticked(ROLES, "server", VL.siteLibrary({ mode: "new" }), VL.manageOver(products, "server", false));
-  assert.deepEqual(ticked, { oriel: true, server: false, codex: false, display: false });
+  assert.deepEqual(ticked, { oriel: true, transept: false, server: false, codex: false, display: false });
   // The library this PC's site has: its choice, else its mode's default.
   assert.equal(VL.siteLibrary({ mode: "new" }), "here");
   assert.equal(VL.siteLibrary({ mode: "join" }), "site");
@@ -67,10 +67,10 @@ test("the library follows the site; Codex is ticked with it and never without th
   assert.equal(VL.library("new", true), "here");
   assert.equal(VL.library("join", false), "site");
   let { ticked, defaults } = VL.ticked(ROLES, "both", "here", {});
-  assert.deepEqual(ticked, { oriel: true, server: true, codex: true, display: false });
+  assert.deepEqual(ticked, { oriel: true, transept: false, server: true, codex: true, display: false });
   assert.ok(defaults.has("codex"));
   ({ ticked } = VL.ticked(ROLES, "server", "site", {}));
-  assert.deepEqual(ticked, { oriel: false, server: true, codex: false, display: false });
+  assert.deepEqual(ticked, { oriel: false, transept: false, server: true, codex: false, display: false });
   // Unticking the server takes Codex with it; a product not available here is never ticked.
   ({ ticked } = VL.ticked(ROLES, "both", "here", { server: false }));
   assert.equal(ticked.codex, false);
@@ -85,6 +85,10 @@ test("only the ticks that differ from the role's defaults are sent", () => {
   assert.deepEqual(VL.overrides(ticked, defaults), { server: true, codex: true });
   const d = VL.ticked(ROLES, "operator", "here", {});
   assert.deepEqual(VL.overrides(d.ticked, d.defaults), {});
+  // Transept: ticked by no role, sent when the person ticks it.
+  const t = VL.ticked(ROLES, "operator", "here", { transept: true });
+  assert.equal(t.ticked.transept, true);
+  assert.deepEqual(VL.overrides(t.ticked, t.defaults), { transept: true });
 });
 
 test("a pairing code has six digits", () => {

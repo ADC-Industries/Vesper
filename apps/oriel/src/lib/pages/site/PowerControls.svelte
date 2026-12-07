@@ -4,7 +4,7 @@
   // (until the box's next scheduled change), HDMI-CEC for the screen where the box has a CEC
   // device for it, and what holds the box's power now (the schedule, or a command by hand).
   import type { MosaicBox, MosaicScreen } from "$protocol";
-  import { Button, StatusDot } from "../../ui";
+  import { Button, StatusDot } from "@vesper/ui";
   import { mosaicPage } from "../../state/mosaic.svelte";
   import { boxPowerNote, powerStatus } from "./power";
 

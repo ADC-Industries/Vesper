@@ -4,9 +4,9 @@
   // songs without a CCLI number flagged; Export CSV in the columns CCLI's reporting asks for.
   // Reporting itself is done on CCLI's site.
   import type { CcliReport } from "$protocol";
-  import { Button, Select } from "../../ui";
+  import { Button, Select } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
-  import { errorText } from "../../state/errors";
+  import { errorText } from "@vesper/client";
   import { ReportsClient } from "../../server/mediaPrep";
   import { RANGES, ccliCsv, rangeOf, totals, type RangeName } from "./ccli";
 

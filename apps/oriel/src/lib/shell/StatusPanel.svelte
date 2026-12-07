@@ -1,7 +1,7 @@
 <script lang="ts">
-  import Button from "../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   import type { ClearGroup } from "$protocol";
-  import type { Connection } from "../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../state/session.svelte";
   import { shell } from "../state/shell.svelte";
   import { useLive } from "../live";

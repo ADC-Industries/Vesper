@@ -7,7 +7,7 @@
   import { onMount } from "svelte";
   import Circle from "lucide-svelte/icons/circle";
   import Radio from "lucide-svelte/icons/radio";
-  import { Button, Popover } from "../../ui";
+  import { Button, Popover } from "@vesper/ui";
   import { streaming } from "../../state/streaming.svelte";
   import { shell } from "../../state/shell.svelte";
   import { formatBytes, formatDuration, indicator } from "../../server/streaming";

@@ -8,7 +8,7 @@
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
   import type { PresentationOp, Section } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { shell } from "../../state/shell.svelte";
   import { aspectRatio, cssColor, thumbWidthFor } from "../../model";

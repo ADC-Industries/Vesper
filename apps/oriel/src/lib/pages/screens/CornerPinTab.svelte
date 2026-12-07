@@ -4,7 +4,7 @@
   // from the centre, as the board says) and Reset. Changes apply live
   // (PUT /screens/{id}/corner-pin, throttled while dragging) to the whole screen.
   import type { CornerPin, ScreenEntry } from "$protocol";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
   import { CORNERS, cornerPoint, fieldNumber, isConvex, offsetFor, pinOf, quadOf, throttle, type Corner } from "./adjust";
 

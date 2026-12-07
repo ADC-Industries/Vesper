@@ -184,9 +184,9 @@ pub fn template(product: &str, platform: &str) -> Option<ProductConfig> {
             "http://127.0.0.1:5555/api/v1/server",
         ),
         // (No `vesper-idn-node`: retired in 0.2.0, never added to a machine any more.)
-        "vesper-oriel" if linux => (InstallKind::Deb { units: Vec::new() }, ""),
-        // Its installer installs for the whole machine (`perMachine`), silently with `/S`.
-        "vesper-oriel" if windows => (
+        "vesper-oriel" | "vesper-transept" if linux => (InstallKind::Deb { units: Vec::new() }, ""),
+        // Their installers install for the whole machine (`perMachine`), silently with `/S`.
+        "vesper-oriel" | "vesper-transept" if windows => (
             InstallKind::Nsis {
                 args: Vec::new(),
                 task: None,
@@ -541,6 +541,18 @@ mod tests {
         );
         assert!(matches!(
             template("vesper-oriel", "windows-x86_64").unwrap().install,
+            InstallKind::Nsis { task: None, .. }
+        ));
+        // Vesper Transept: an app, as Oriel.
+        let p = template("vesper-transept", "linux-x86_64").unwrap();
+        assert!(matches!(&p.install, InstallKind::Deb { units } if units.is_empty()));
+        assert_eq!(p.health_url, "");
+        assert_eq!(p.name, "Vesper Transept");
+        assert!(p.is_app());
+        assert!(matches!(
+            template("vesper-transept", "windows-x86_64")
+                .unwrap()
+                .install,
             InstallKind::Nsis { task: None, .. }
         ));
         assert!(template("vesper-launcher", "linux-x86_64").is_none());

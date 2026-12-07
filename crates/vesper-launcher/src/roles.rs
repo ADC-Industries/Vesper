@@ -13,6 +13,7 @@
 //! | Product | Installed | Removed |
 //! |---|---|---|
 //! | Oriel | `orielInstall` (from the site's channel, else GitHub, or the packages given) | `orielRemove` (apt remove; Windows: its uninstaller, silent) |
+//! | Transept | `transeptInstall` (as Oriel) | `transeptRemove` (as Oriel) |
 //! | Vesper server | `serverInstall`, then `serverOn`; for a server joining a site `siteJoin` (the server joins it, `POST /api/v1/site/join` on this PC); `ownJoin` (the Launcher joins its own server's site with that server's code) | `serverOff`, `serverBackup` (its library and settings copied into the Launcher's `backups/`), `serverRemove` |
 //! | Codex | `library`: the server's library here or the site's (recorded; the server keeps a library by itself while it runs its own site) | the same step |
 //! | Mosaic Display | as the display box role above | `mosaicOff`, then `mosaicRemove` |
@@ -149,7 +150,7 @@ pub struct RoleStep {
     /// A failure's technical details (the plain words are in `message`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
-    /// The product it installs or removes (`oriel`, `server`, `display`).
+    /// The product it installs or removes (`oriel`, `transept`, `server`, `display`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product: Option<String>,
 }
@@ -184,6 +185,10 @@ pub enum Step {
     OrielInstall,
     /// Oriel uninstalled.
     OrielRemove,
+    /// Vesper Transept installed.
+    TranseptInstall,
+    /// Vesper Transept uninstalled.
+    TranseptRemove,
     /// The Vesper server installed.
     ServerInstall,
     /// The server's library and settings copied into the Launcher's `backups/`.
@@ -211,6 +216,8 @@ impl Step {
             Step::MosaicOff => "mosaicOff",
             Step::OrielInstall => "orielInstall",
             Step::OrielRemove => "orielRemove",
+            Step::TranseptInstall => "transeptInstall",
+            Step::TranseptRemove => "transeptRemove",
             Step::ServerInstall => "serverInstall",
             Step::ServerBackup => "serverBackup",
             Step::ServerRemove => "serverRemove",
@@ -225,6 +232,7 @@ impl Step {
     pub fn product(self) -> Option<&'static str> {
         match self {
             Step::OrielInstall | Step::OrielRemove => Some("oriel"),
+            Step::TranseptInstall | Step::TranseptRemove => Some("transept"),
             Step::ServerInstall | Step::ServerRemove | Step::ServerBackup => Some("server"),
             Step::MosaicInstall | Step::MosaicRemove => Some("display"),
             _ => None,
@@ -244,6 +252,8 @@ impl Step {
             Step::MosaicOff => "Stop Vesper Mosaic Display (it stays installed)",
             Step::OrielInstall => "Install Oriel",
             Step::OrielRemove => "Remove Oriel",
+            Step::TranseptInstall => "Install Transept",
+            Step::TranseptRemove => "Remove Transept",
             Step::ServerInstall => "Install the Vesper server",
             Step::ServerBackup => "Back up the server's library and settings",
             Step::ServerRemove => "Remove the Vesper server",
@@ -340,6 +350,12 @@ pub fn plan_machine(h: &MachineHave, want: &MachineWant) -> Vec<Step> {
     }
     if w.oriel && !h.have.oriel {
         steps.push(Step::OrielInstall);
+    }
+    if !w.transept && h.have.transept {
+        steps.push(Step::TranseptRemove);
+    }
+    if w.transept && !h.have.transept {
+        steps.push(Step::TranseptInstall);
     }
     if w.server && !h.have.server {
         steps.push(Step::ServerInstall);
@@ -830,7 +846,10 @@ impl Launcher {
             {
                 let remove = matches!(
                     s,
-                    Step::OrielRemove | Step::ServerRemove | Step::MosaicRemove
+                    Step::OrielRemove
+                        | Step::TranseptRemove
+                        | Step::ServerRemove
+                        | Step::MosaicRemove
                 );
                 self.progress_plan(k, if remove { "remove" } else { "install" });
             }
@@ -982,10 +1001,10 @@ impl Launcher {
                 }
                 self.mosaic_join().await
             }
-            Step::OrielInstall | Step::ServerInstall => {
+            Step::OrielInstall | Step::TranseptInstall | Step::ServerInstall => {
                 self.install_product(s.product().unwrap_or_default()).await
             }
-            Step::OrielRemove | Step::ServerRemove | Step::MosaicRemove => {
+            Step::OrielRemove | Step::TranseptRemove | Step::ServerRemove | Step::MosaicRemove => {
                 self.remove_product(s.product().unwrap_or_default()).await
             }
             Step::ServerBackup => self.backup_server().await,
@@ -1587,7 +1606,7 @@ mod tests {
         }
     }
 
-    /// A machine with `products` installed (`oriel`, `server`, `display`), the services of
+    /// A machine with `products` installed (`oriel`, `transept`, `server`, `display`), the services of
     /// `applied` made true, in a site or not.
     fn have(products: &[&str], applied: &[&str], joined: bool) -> MachineHave {
         use crate::machine::Library;
@@ -1599,6 +1618,7 @@ mod tests {
             }),
             have: crate::machine::Have {
                 oriel: products.contains(&"oriel"),
+                transept: products.contains(&"transept"),
                 server,
                 codex: server,
                 display: products.contains(&"display"),
@@ -1650,7 +1670,20 @@ mod tests {
             plan_machine(&bare, &want("server", &[("oriel", true)], new.clone())),
             vec![OrielInstall, ServerInstall, ServerOn, Library, OwnJoin]
         );
-        assert!(plan_machine(&bare, &want("operator", &[("oriel", false)], new)).is_empty());
+        assert!(
+            plan_machine(&bare, &want("operator", &[("oriel", false)], new.clone())).is_empty()
+        );
+        // Transept ticked: installed after Oriel, as Oriel is; unticked: removed.
+        assert_eq!(
+            plan_machine(&bare, &want("operator", &[("transept", true)], new.clone())),
+            vec![OrielInstall, TranseptInstall]
+        );
+        let with = have(&["oriel", "transept"], &[], true);
+        assert_eq!(
+            plan_machine(&with, &want("operator", &[], new)),
+            vec![TranseptRemove]
+        );
+        assert_eq!(TranseptInstall.product(), Some("transept"));
     }
 
     /// Products removed and added (Add or remove products, or a first setup on a PC that has

@@ -33,9 +33,7 @@ impl Site {
     /// their PC's row (which goes, left without keys).
     pub(crate) fn revoke_unreached(&self, r: &PairResponse) {
         let mut ids = vec![r.client_id.as_str()];
-        if let Some(o) = &r.oriel {
-            ids.push(o.key_id.as_str());
-        }
+        ids.extend(r.app_keys.iter().map(|k| k.key.key_id.as_str()));
         for id in &ids {
             self.revoke_unreached_key(id);
         }
@@ -45,8 +43,8 @@ impl Site {
     /// At the site's server, every [`SiteConfig::unused_key_sweep`]: the PCs' keys
     /// ([`crate::pcs`]) still unused [`SiteConfig::unused_key_life`] after they were made are
     /// revoked as the server machine (each audited here, `api_key/revoke_unused`, and by the
-    /// Site Manager), except an Oriel key its PC's Launcher holds (not used yet, while the
-    /// Launcher key lives: Oriel isn't installed yet). Only PCs' keys (owner, 2026-11-23): a
+    /// Site Manager), except an app key its PC's Launcher holds (not used yet, while the
+    /// Launcher key lives: the app isn't installed yet). Only PCs' keys (owner, 2026-11-23): a
     /// key an admin made in the Site Manager is never touched, whatever its name. Then the
     /// keys gone or revoked come off their rows.
     pub(crate) fn revoke_unused_keys(&self) {
@@ -69,19 +67,19 @@ impl Site {
                 .pcs
                 .values()
                 .filter(|p| p.launcher_key.is_some())
-                .filter_map(|p| p.oriel_key.clone())
+                .flat_map(|p| p.app_keys.values().cloned())
                 .collect()
         };
         let now = unix_now();
         let life = self.cfg.unused_key_life.as_secs();
         let keys = h.api_keys();
         let live = |id: &str| keys.iter().any(|k| k.id == id && !k.revoked);
-        let launcher_of = |oriel: &str| {
+        let launcher_of = |app_key: &str| {
             lock(&self.state)
                 .stored
                 .pcs
                 .values()
-                .find(|p| p.oriel_key.as_deref() == Some(oriel))
+                .find(|p| p.app_keys.values().any(|k| k == app_key))
                 .and_then(|p| p.launcher_key.clone())
         };
         let mut revoked = false;

@@ -16,8 +16,7 @@
   import Tv from "lucide-svelte/icons/tv";
   import { onDestroy, onMount } from "svelte";
   import PageFrame from "../PageFrame.svelte";
-  import { Button } from "../../ui";
-  import { ICON_SIZE, ICON_STROKE } from "../../ui/types";
+  import { Button, ICON_SIZE, ICON_STROKE } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
   import { shell } from "../../state/shell.svelte";
   import { siteState, sitePage } from "../../state/site.svelte";

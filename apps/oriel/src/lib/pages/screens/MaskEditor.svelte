@@ -9,9 +9,9 @@
   import Copy from "lucide-svelte/icons/copy";
   import Plus from "lucide-svelte/icons/plus";
   import Trash from "lucide-svelte/icons/trash-2";
-  import { Button, ColorWell, Dialog, Segmented } from "../../ui";
+  import { Button, ColorWell, Dialog, Segmented } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
-  import { ApiRequestError } from "../../server/rest";
+  import { ApiRequestError } from "@vesper/client";
   import { colorToHex, hexToColor } from "../../state/screens";
   import Num from "../editor/Num.svelte";
   import { useLive } from "../../live";

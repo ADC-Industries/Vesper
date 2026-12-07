@@ -14,12 +14,11 @@
   import FolderOpen from "lucide-svelte/icons/folder-open";
   import { tick } from "svelte";
   import type { ActionKind, Color, MacroEntry, SlideAction } from "$protocol";
-  import type { Connection } from "../../server";
-  import { withoutRevision } from "../../server/rest";
+  import { type Connection, withoutRevision } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { shell } from "../../state/shell.svelte";
   import { cssColor } from "../../model";
-  import { Button, EmptyState, Switch } from "../../ui";
+  import { Button, EmptyState, Switch } from "@vesper/ui";
   import type { MenuItem } from "../../shell/menu";
   import { uuid } from "../../edit/ids";
   import { actionMenu, KIND_LABELS, makeAction } from "../../edit/actions";

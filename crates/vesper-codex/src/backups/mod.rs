@@ -23,8 +23,9 @@
 //!   ([`preview::diff`]); [`Backups::restore_here`] restores onto this box: a `beforeRestore`
 //!   snapshot first (the undo), then the files ([`vesper::apply`]) and a `reloadData`, which
 //!   applies screens, looks, outputs, show settings and the audio device at once (the server's
-//!   name and font substitutions need a restart). Device identities are never in a snapshot
-//!   and never written.
+//!   name and font substitutions need a restart); Transept's settings are taken at once too,
+//!   its engine restarted ([`Server::reload_transept`](crate::Server::reload_transept)).
+//!   Device identities are never in a snapshot and never written.
 //!
 //! **Show boxes** (over the box-to-Codex link, [`remote`]; the show box always asks):
 //! - a show box runs the same schedule ([`Backups::tick`]) and offers its settings
@@ -258,8 +259,18 @@ pub fn this_box_offer(
 pub async fn apply_here(
     sh: &Arc<Shared>,
     show: &dyn Show,
-    package: RestorePackage,
+    mut package: RestorePackage,
 ) -> Result<vesper::Applied, ApiError> {
+    // Transept's settings (its format among them) never change under a live stream or a
+    // recording: they stay as they are, the rest is restored.
+    let mut not_restored = Vec::new();
+    if package.writes.iter().any(|w| w.key == vesper::TRANSEPT_KEY)
+        && let Some(what) = sh.transept_busy()
+    {
+        package.writes.retain(|w| w.key != vesper::TRANSEPT_KEY);
+        tracing::info!("settings restore: Transept's settings left as they are ({what})");
+        not_restored.push(transept_not_restored(&what));
+    }
     let root = sh.data().root.clone();
     let applied = match tokio::task::spawn_blocking(move || vesper::apply(&root, &package))
         .await
@@ -268,11 +279,15 @@ pub async fn apply_here(
         Ok(a) => a,
         Err(e) => {
             // The files were put back. Should some not have been, the running box takes what
-            // is on disk, so it and the next start agree.
-            if e.downcast_ref::<vesper::PartlyRestored>().is_some()
-                && let Err(r) = sh.codex_writer().reload(sh, show).await
-            {
-                tracing::warn!("reloading after a failed restore: {}", r.message);
+            // is on disk, so it and the next start agree (Transept only when its settings are
+            // among them: taking them restarts its engine).
+            if let Some(p) = e.downcast_ref::<vesper::PartlyRestored>() {
+                if let Err(r) = sh.codex_writer().reload(sh, show).await {
+                    tracing::warn!("reloading after a failed restore: {}", r.message);
+                }
+                if p.holds_transept() {
+                    reload_transept(sh).await;
+                }
             }
             return Err(api(ErrorCode::Conflict, format!("restoring failed: {e:#}")));
         }
@@ -280,7 +295,29 @@ pub async fn apply_here(
     if applied.reload {
         sh.codex_writer().reload(sh, show).await?;
     }
+    if applied.transept {
+        reload_transept(sh).await;
+    }
+    let mut applied = applied;
+    applied.not_restored = not_restored;
     Ok(applied)
+}
+
+/// Why Transept's settings weren't restored: `what` streams or records.
+fn transept_not_restored(what: &str) -> String {
+    format!(
+        "Transept's settings: not restored while Transept is {what} (restore again once it \
+         stops)"
+    )
+}
+
+/// Has the server take Transept's settings as written (its engine restarted; on a blocking
+/// thread). Its failures are Transept's status, not the restore's.
+async fn reload_transept(sh: &Arc<Shared>) {
+    let sh = sh.clone();
+    if let Err(e) = tokio::task::spawn_blocking(move || sh.reload_transept()).await {
+        tracing::warn!("Transept after a restore: {e}");
+    }
 }
 
 impl Backups {
@@ -1285,6 +1322,7 @@ impl Backups {
                 summary: preview::summary(&job.changes),
                 applied: job.changes.clone(),
                 restart: report.restart,
+                not_restored: report.not_restored,
                 server_id_adopted: job.adopt.is_some(),
             });
             tracing::info!(restore = %job.restore.id, target = %job.restore.target_name, "settings restored on a show box");
@@ -1366,6 +1404,7 @@ impl Backups {
             before_restore: before.snapshot,
             summary,
             restart: applied.restart,
+            not_restored: applied.not_restored,
             applied: prepared.changes,
             server_id_adopted: adopted,
         })

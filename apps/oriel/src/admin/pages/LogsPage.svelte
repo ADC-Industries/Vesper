@@ -5,7 +5,7 @@
   // as the Site Manager keeps them (`…/devices/{fp}/logs`, the same as Site ▸ Devices ▸ Logs
   // in Oriel), for the machines that run an IDN Node.
   import type { SiteDevice } from "$protocol";
-  import { Button } from "../../lib/ui";
+  import { Button } from "@vesper/ui";
   import { useSite } from "../../lib/site/host";
   import { deviceName } from "../../lib/pages/site/logic";
   import DeviceLogs from "../../lib/pages/site/DeviceLogs.svelte";

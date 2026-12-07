@@ -11,9 +11,10 @@
 //!   ([`crate::pcs`], whose id is the machine ID), so the key only reports as that machine and
 //!   only picks up that machine's queued actions ([`Site::verify_launcher`]). A new key for the
 //!   same machine (the wizard run again) revokes the one before.
-//! - with it, unless the machine is a display box, the PC's **Oriel key** (`PairResponse.oriel`),
-//!   which the Launcher holds until Oriel is installed, and re-issues with its Launcher key
-//!   ([`Site::reissue_oriel_key`]).
+//! - with it, unless the machine is a display box, the PC's **app keys**, one per app
+//!   ([`protocol::PcApp`]: Oriel, Transept; `PairResponse.appKeys`), which the Launcher holds
+//!   until each app is installed, and re-issues one at a time with its Launcher key
+//!   ([`Site::reissue_app_key`]).
 //!
 //! IDN offers an audience per program (`app:<name>`), not a binding of a key to the machine
 //! holding it (a token's `aud.machine` is where it may be *used*), hence the binding here.

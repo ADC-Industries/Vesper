@@ -2,7 +2,7 @@
   // Protect the Codex ▸ Download an export now: the passphrase twice (8 characters at least),
   // the note that media files aren't in it, "Include the site's identity" (off by default, only
   // on the site's server), then the download.
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { useSite } from "../../site/host";
   import { MIN_PASSPHRASE, passphraseProblem } from "./logic";
 

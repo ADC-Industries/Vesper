@@ -6,7 +6,7 @@
 
 import type { LiveSource, VideoInputEntry } from "$protocol";
 import { session } from "./session.svelte";
-import { errorText } from "./errors";
+import { errorText } from "@vesper/client";
 import { changes } from "./events";
 import { bindingFor } from "../pages/show/sources";
 

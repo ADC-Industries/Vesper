@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PackageInfo, PackagePreview } from "$protocol";
-import type { ListedServer } from "../../connectList";
+import { type ListedServer, ApiRequestError, type RestClient } from "@vesper/client";
 import { PackagesClient } from "../packages";
-import { ApiRequestError, type RestClient } from "../rest";
 import { hostOf, isCancel, progressFraction, readRemembered, remember, sendPackage, sendTargets, stageText, type SendProgress, type Transport } from "../sendTo";
 
 const A = "a".repeat(64);

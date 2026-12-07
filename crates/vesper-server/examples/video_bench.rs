@@ -10,6 +10,9 @@
 //!
 //! The server itself has one media layer (every screen shows the same background), so this
 //! harness is how "four screens, four different 1080p backgrounds" is measured.
+// Proving wgpu's types `Send` and `Sync` (idn-switcher's GPU compositor is built into the
+// server) goes deeper than the default limit of 128.
+#![recursion_limit = "256"]
 
 use anyhow::{Context, bail};
 use media::{Loops, Player, PlayerOptions};

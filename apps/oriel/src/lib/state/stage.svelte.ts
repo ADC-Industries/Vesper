@@ -4,9 +4,8 @@
 // refetched here on `documentChanged` (`attach`).
 
 import type { PresentationOp, StageLayoutEntry, StageLayoutTemplate } from "$protocol";
-import type { Connection, DocumentChangedMessage } from "../server";
+import { type Connection, type DocumentChangedMessage, errorText } from "@vesper/client";
 import { parsePresets } from "../pages/stage/stage";
-import { errorText } from "./errors";
 import { changes } from "./events";
 import { creds } from "./prefs";
 import { session } from "./session.svelte";

@@ -7,7 +7,7 @@
   import ArrowUp from "lucide-svelte/icons/arrow-up";
   import ArrowDown from "lucide-svelte/icons/arrow-down";
   import Trash2 from "lucide-svelte/icons/trash-2";
-  import { Button, ColorWell } from "../../ui";
+  import { Button, ColorWell } from "@vesper/ui";
   import { binsPage } from "../../state/bins.svelte";
   import { session } from "../../state/session.svelte";
   import { colorFromHex, groupMove, hexOf } from "./bins";

@@ -5,7 +5,7 @@
   // (plan question 11). On a show box these go to the Codex box over the side connection.
   // Reusable (Oriel's Site page, the web admin panel): the Library's parts come as props.
   import type { Snippet } from "svelte";
-  import { Button, StatusDot } from "../../ui";
+  import { Button, StatusDot } from "@vesper/ui";
   import { useSite } from "../../site/host";
   import { formatBytes } from "../library/logic";
   import { boxName } from "../../server/codexBox";

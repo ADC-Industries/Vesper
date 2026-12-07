@@ -95,7 +95,7 @@ async fn pair(
         let ask = crate::site::pairing::PairAsk {
             name: req.client_name.clone(),
             browser: req.browser.unwrap_or(false),
-            oriel: req.oriel.unwrap_or(true),
+            app_keys: req.app_keys.unwrap_or(true),
             launcher: req.launcher.clone(),
         };
         sh.site.pair(&ask, ip, role, typed.filter(|_| relay))

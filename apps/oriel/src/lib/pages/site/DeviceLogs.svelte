@@ -4,9 +4,9 @@
   // snapshot from its IDN Node, operators), and a file's text. Reusable: the device comes as a
   // prop, the site state from `useSite`.
   import type { LogSnapshot, SiteDevice } from "$protocol";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { useSite } from "../../site/host";
-  import { errorText } from "../../state/errors";
+  import { errorText } from "@vesper/client";
 
   let { device: d, height = 260 }: { device: SiteDevice; height?: number } = $props();
   const { page: sitePage } = useSite();

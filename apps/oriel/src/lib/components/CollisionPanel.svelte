@@ -6,7 +6,7 @@
   // re-import's program ("ProPresenter"): its words, and the suffix of a document kept both.
   // `suffix`: the suffix alone (a server's look import: no re-import, no history).
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
-  import { Button, Select } from "../ui";
+  import { Button, Select } from "@vesper/ui";
   import {
     answeredText,
     back,

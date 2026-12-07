@@ -1,7 +1,7 @@
 <script lang="ts">
   // Settings ▸ Controllers: the editor of one Stream Deck key's or MIDI message's action (its
   // kind, what it names, and the key's label and colour).
-  import { Button, ColorWell, Select } from "../../ui";
+  import { Button, ColorWell, Select } from "@vesper/ui";
   import {
     ACTION_KINDS,
     CLEAR_LAYERS,

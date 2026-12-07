@@ -7,7 +7,7 @@
   // by typing the whole URL again (an edited copy would save `***` as the passphrase).
   import { onMount, tick } from "svelte";
   import type { RecordingSettings, StreamCodec, StreamKind, StreamTarget, RecordingContainer } from "$protocol";
-  import { Button, NewButton, Select } from "../../ui";
+  import { Button, NewButton, Select } from "@vesper/ui";
   import { streaming } from "../../state/streaming.svelte";
   import { useLive } from "../../live";
   import { formatBytes, formatDuration, hasHiddenValue, serverKey } from "../../server/streaming";

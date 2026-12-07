@@ -9,7 +9,7 @@
   import Loader from "lucide-svelte/icons/loader-circle";
   import Info from "lucide-svelte/icons/info";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
-  import { Button, Dialog } from "../ui";
+  import { Button, Dialog } from "@vesper/ui";
   import { bytesText, classCounts, classCountsText } from "../server/packages";
   import { hostOf, progressFraction, stageText } from "../server/sendTo";
   import { NEW_COLLECTION, sendTo as s } from "../state/sendTo.svelte";

@@ -7,10 +7,10 @@
   // the show's CCLI line is on). The list previews every song before anything is created; a song
   // whose CCLI number is already in the library is flagged: skip it, replace that song (same ID,
   // so playlists keep it) or keep both. Vesper never contacts CCLI (edit/songselect.ts).
-  import Button from "../ui/Button.svelte";
-  import Dialog from "../ui/Dialog.svelte";
-  import Field from "../ui/Field.svelte";
-  import Segmented from "../ui/Segmented.svelte";
+  import Button from "@vesper/ui/Button.svelte";
+  import Dialog from "@vesper/ui/Dialog.svelte";
+  import Field from "@vesper/ui/Field.svelte";
+  import Segmented from "@vesper/ui/Segmented.svelte";
   import Upload from "lucide-svelte/icons/upload";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import { shell } from "../state/shell.svelte";

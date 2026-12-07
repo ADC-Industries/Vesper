@@ -3,7 +3,7 @@
   // (shell.page / shell.mode, mirrored in the URL hash), dialogs and toasts. Every keydown goes
   // through the shortcut table (keyboard.ts).
   import { onMount, setContext } from "svelte";
-  import type { Connection } from "../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../state/session.svelte";
   import { shell } from "../state/shell.svelte";
   import { createLive, LIVE_KEY } from "../live";
@@ -15,7 +15,7 @@
   import Toasts from "./Toasts.svelte";
   import ShortcutHelp from "./ShortcutHelp.svelte";
   import LivePanel from "./LivePanel.svelte";
-  import Dialog from "../ui/Dialog.svelte";
+  import Dialog from "@vesper/ui/Dialog.svelte";
   import DiagnosticsPanel from "../components/DiagnosticsPanel.svelte";
   import AboutDialog from "../components/AboutDialog.svelte";
   import SlidesImportDialog from "../components/SlidesImportDialog.svelte";

@@ -6,7 +6,7 @@
   import Pencil from "lucide-svelte/icons/pencil";
   import ListFilter from "lucide-svelte/icons/list-filter";
   import type { PropEntry } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { showDocsState } from "../../state/showDocs.svelte";
   import { shell } from "../../state/shell.svelte";

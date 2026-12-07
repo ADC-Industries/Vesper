@@ -5,7 +5,7 @@
   // apply. A box's Off / On by hand holds until its next scheduled change; applying a schedule
   // ends those.
   import type { MosaicBox } from "$protocol";
-  import { Button, Select, StatusDot } from "../../ui";
+  import { Button, Select, StatusDot } from "@vesper/ui";
   import { mosaicPage } from "../../state/mosaic.svelte";
   import { DAYS, boxPowerNote, eventsOf, rowsOf, sampleRows, scheduleText, toggleDay, type PowerRow } from "./power";
 

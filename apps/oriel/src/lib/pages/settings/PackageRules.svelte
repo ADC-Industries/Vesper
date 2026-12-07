@@ -6,8 +6,8 @@
   // package stays anyone's. On a show box they're kept on the Codex box.
   import { onMount } from "svelte";
   import type { PackageSettings, SiteRole } from "$protocol";
-  import { Select } from "../../ui";
-  import { ApiRequestError } from "../../server/rest";
+  import { Select } from "@vesper/ui";
+  import { ApiRequestError } from "@vesper/client";
   import { PACKAGE_ROLE_CHOICES, PackagesClient } from "../../server/packages";
   import { boxName } from "../../server/codexBox";
   import { session } from "../../state/session.svelte";

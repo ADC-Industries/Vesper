@@ -11,6 +11,10 @@ const server = process.env.VESPER_SERVER ?? process.env.STAGE_SERVER ?? "http://
 /** The build's pages: Oriel, the web admin panel and the Vesper Launcher's window. */
 const PAGES: Record<string, string> = { main: "./index.html", admin: "./admin.html", launcher: "./launcher.html" };
 const bindings = fileURLToPath(new URL("../../crates/protocol/bindings", import.meta.url));
+/** The shared packages (`@vesper/ui`, `@vesper/client`), built from source with the app. */
+const packages = fileURLToPath(new URL("../../packages", import.meta.url));
+/** The workspace's dependencies (npm workspaces install them at the repository's root). */
+const modules = fileURLToPath(new URL("../../node_modules", import.meta.url));
 
 export default defineConfig({
   plugins: [svelte()],
@@ -23,7 +27,7 @@ export default defineConfig({
   server: {
     port: Number(process.env.PORT ?? 5173),
     strictPort: true,
-    fs: { allow: [".", bindings] },
+    fs: { allow: [".", bindings, packages, modules] },
     proxy: {
       "/api": { target: server, ws: true, changeOrigin: false },
     },
@@ -49,7 +53,8 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["src/**/*.test.ts"],
+    // The app's tests and the shared packages' (packages/*/src).
+    include: ["src/**/*.test.ts", "../../packages/*/src/**/*.test.ts"],
     environment: "node",
   },
 });

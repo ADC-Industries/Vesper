@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FinishSetup, SiteSetupState, SiteStatus } from "$protocol";
-import { RestClient } from "../server/rest";
+import { RestClient } from "@vesper/client";
 import { SetupWizard, canTakeOver, finishBody, heldText, setupView, type SetupActions } from "./setup.svelte";
 import { SitePageState } from "./sitePage.svelte";
 import type { SiteHost } from "./host";

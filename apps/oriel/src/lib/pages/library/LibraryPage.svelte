@@ -5,14 +5,14 @@
   // the all-collections view (its own right part, CollectionPanel) and a song in Edit.
   import { onMount } from "svelte";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import PageFrame from "../PageFrame.svelte";
   import WherePanel from "./WherePanel.svelte";
   import ItemsPanel from "./ItemsPanel.svelte";
   import ItemPanel from "./ItemPanel.svelte";
   import CollectionPanel from "./CollectionPanel.svelte";
   import RelinkDialog from "./RelinkDialog.svelte";
-  import { Select } from "../../ui";
+  import { Select } from "@vesper/ui";
   import { flatPlaylists, libraryPage } from "../../state/library.svelte";
   import { session } from "../../state/session.svelte";
   import { siteState } from "../../state/site.svelte";

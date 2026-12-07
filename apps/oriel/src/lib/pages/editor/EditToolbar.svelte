@@ -14,14 +14,14 @@
   import Timer from "lucide-svelte/icons/timer";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import type { MediaBinItemInfo } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import type { EditState } from "../../edit/editState.svelte";
   import { SHAPE_CHOICES, type ShapeChoice } from "../../edit/elements";
   import { session } from "../../state/session.svelte";
   import { shell } from "../../state/shell.svelte";
   import { timersState } from "../../state/timers.svelte";
   import { DATA_LINKS, timerLink } from "../stage/stage";
-  import { Button, Menu, PageToolbar, Popover } from "../../ui";
+  import { Button, Menu, PageToolbar, Popover } from "@vesper/ui";
   import MediaPicker from "./MediaPicker.svelte";
   import PresenceBadge from "../../components/PresenceBadge.svelte";
   import type { DocumentKind } from "$protocol";

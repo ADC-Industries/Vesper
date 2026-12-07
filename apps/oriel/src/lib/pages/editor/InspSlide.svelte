@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Button from "../../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   // Inspector, Slide tab: label and colour, group, enabled, background, transition override
   // (the transitions grid), hotkey, notes; slide actions too where the editor has no Actions tab.
   import type { Slide } from "$protocol";

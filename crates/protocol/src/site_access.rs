@@ -4,10 +4,11 @@
 //! server machine's Vesper Launcher.
 //!
 //! - **PCs** ([`SitePc`]): one row per PC in the site, with the keys its apps hold (its Vesper
-//!   Launcher's machine key, its Oriel key), its role ([`PcRole`]) and when it was last seen.
-//!   Approving a Launcher's pairing makes both keys at once; the Launcher holds the Oriel key
-//!   until Oriel is installed. A display box gets its Launcher key only. Oriel paired by itself
-//!   (no Launcher) is a row with its Oriel key only. Remove revokes every key of the row.
+//!   Launcher's machine key, and one key per app ([`PcApp`]: Oriel, Transept)), its role
+//!   ([`PcRole`]) and when it was last seen. Approving a Launcher's pairing makes them all at
+//!   once; the Launcher holds the app keys until each app is installed and takes its own. A
+//!   display box gets its Launcher key only. Oriel paired by itself (no Launcher) is a row with
+//!   its Oriel key only. Remove revokes every key of the row.
 //! - **Codes carry a role** ([`SitePairingCode`]): the server's rolling code (Admin until the
 //!   site is set up, Operator after) and one-time codes an admin mints with a role.
 //! - **Effective role**: [`AccessSetup`] decides it from the PC's role, an unlock with the
@@ -104,17 +105,71 @@ pub struct PcKey {
     pub last_used: Option<String>,
 }
 
-/// Where a PC's Oriel key stands ([`SitePc::oriel_state`]).
+/// A Vesper app that holds a key of its own on each PC (`Oriel – <PC>`, `Transept – <PC>`): made
+/// with the PC's Launcher pairing, held by the Launcher and handed to the app on that PC
+/// (`GET /launcher/v1/app-key/{app}`). Spelled `oriel`, `transept` on the wire and in paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PcApp {
+    /// Vesper Oriel, the control app.
+    Oriel,
+    /// Vesper Transept, the livestream switcher's app.
+    Transept,
+}
+
+impl PcApp {
+    /// Every app, in the order they are listed.
+    pub const ALL: [PcApp; 2] = [PcApp::Oriel, PcApp::Transept];
+
+    /// Its id, as on the wire and in paths (`oriel`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PcApp::Oriel => "oriel",
+            PcApp::Transept => "transept",
+        }
+    }
+
+    /// Its name for people (`Oriel`); its keys are named `<name> – <PC>`.
+    pub fn name(self) -> &'static str {
+        match self {
+            PcApp::Oriel => "Oriel",
+            PcApp::Transept => "Transept",
+        }
+    }
+
+    /// The app with id `id` (`None`: no such app).
+    pub fn parse(id: &str) -> Option<PcApp> {
+        PcApp::ALL.into_iter().find(|a| a.as_str() == id)
+    }
+}
+
+impl std::fmt::Display for PcApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Where one of a PC's app keys stands ([`SitePcApp::state`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub enum OrielKeyState {
-    /// No Oriel key (a display box).
-    None,
-    /// Made with the Launcher's pairing, held by the Launcher and never used yet: "Oriel not
+pub enum AppKeyState {
+    /// Made with the Launcher's pairing, held by the Launcher and never used yet: "not
     /// installed yet". Never revoked as unused while the PC's Launcher key lives.
     NotInstalled,
-    /// Oriel uses it (or it was made for Oriel itself).
+    /// The app uses it (or it was made for the app itself).
     InUse,
+}
+
+/// One of a PC's app keys ([`SitePc::apps`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SitePcApp {
+    /// The app.
+    pub app: PcApp,
+    /// Its key, shared by everyone who uses the app on the PC.
+    pub key: PcKey,
+    /// Where it stands.
+    pub state: AppKeyState,
 }
 
 /// A PC of the site (`GET /api/v1/site/pcs`): one row per PC, whichever of its apps paired.
@@ -125,21 +180,19 @@ pub struct SitePc {
     /// Launcher; `pc-` and 16 hex digits for one paired by Oriel alone (or a browser).
     pub id: String,
     /// Its name (the Launcher's machine name, or the name Oriel paired with). Its keys are named
-    /// after it: `Vesper Launcher – <name>`, `Oriel – <name>`.
+    /// after it: `Vesper Launcher – <name>`, `Oriel – <name>`, `Transept – <name>`.
     pub name: String,
     /// Its role.
     pub role: PcRole,
-    /// Its Vesper Launcher's machine key (update reports, packages, its join code and its Oriel
-    /// key; nothing else).
+    /// Its Vesper Launcher's machine key (update reports, packages, its join code and its app
+    /// keys; nothing else).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub launcher: Option<PcKey>,
-    /// Its Oriel key, shared by everyone who uses Oriel on the PC.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub oriel: Option<PcKey>,
-    /// Where its Oriel key stands.
-    pub oriel_state: OrielKeyState,
+    /// Its app keys, in [`PcApp::ALL`]'s order (empty: a display box). A PC paired by Oriel
+    /// alone has its Oriel key only.
+    #[serde(default)]
+    pub apps: Vec<SitePcApp>,
     /// Oriel in a web browser (its key lives a year).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
@@ -226,9 +279,9 @@ pub struct ApprovePairing {
     pub role: Option<PcRole>,
 }
 
-/// A key handed over with a pairing besides the caller's own: the PC's Oriel key, made with its
-/// Launcher's pairing (`PairResponse.oriel`) and re-issued with
-/// `POST /api/v1/updates/launchers/{machineId}/oriel-key`. Shown once.
+/// A key handed over besides the caller's own: one of the PC's app keys, made with its
+/// Launcher's pairing ([`PairedAppKey`] in `PairResponse.appKeys`) and re-issued with
+/// `POST /api/v1/updates/launchers/{machineId}/app-key/{app}`. Shown once.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PairedKey {
@@ -238,13 +291,25 @@ pub struct PairedKey {
     pub key_id: String,
 }
 
-/// The PC's Oriel key as the Launcher on that PC hands it to Oriel (the Launcher's local API,
-/// `GET /launcher/v1/oriel-key`, and `POST /launcher/v1/oriel-key/reissue` after the site
-/// refused it). Only for this machine's programs; `404` when this PC isn't in a site or has no
-/// Oriel key (a display box).
+/// One of the PC's app keys made with its Launcher's pairing (`PairResponse.appKeys`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct OrielKeyHandoff {
+pub struct PairedAppKey {
+    /// The app.
+    pub app: PcApp,
+    /// Its key.
+    pub key: PairedKey,
+}
+
+/// One of the PC's app keys as the Launcher on that PC hands it to the app (the Launcher's
+/// local API, `GET /launcher/v1/app-key/{app}`, and `POST /launcher/v1/app-key/{app}/reissue`
+/// after the site refused it). Only for this machine's programs; `404` when this PC isn't in a
+/// site or holds no key for the app (a display box).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AppKeyHandoff {
+    /// The app the key is for.
+    pub app: PcApp,
     /// The site's id.
     pub site_id: String,
     /// The site's name.
@@ -401,7 +466,14 @@ mod tests {
     fn wire_spelling() {
         assert_eq!(s(&AccessSetup::OperatorPcs), "\"operatorPcs\"");
         assert_eq!(s(&PcRole::Admin), "\"admin\"");
-        assert_eq!(s(&OrielKeyState::NotInstalled), "\"notInstalled\"");
+        assert_eq!(s(&AppKeyState::NotInstalled), "\"notInstalled\"");
+        for a in PcApp::ALL {
+            assert_eq!(s(&a), format!("\"{a}\""));
+            assert_eq!(PcApp::parse(a.as_str()), Some(a));
+        }
+        assert_eq!(PcApp::parse("cantor"), None);
+        let keys: std::collections::BTreeMap<PcApp, u8> = [(PcApp::Transept, 2)].into();
+        assert_eq!(s(&keys), r#"{"transept":2}"#, "an app is a map key too");
         assert_eq!(
             s(&ServerMachineAction::Uninstall {
                 product: "vesper".into()

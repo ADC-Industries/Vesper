@@ -3,7 +3,7 @@
   // server's (the default for a newly joined box), its own, or another box's own. Only for the
   // boxes the site's server has heard from; nothing for other machines, or off the site's server.
   import { onMount } from "svelte";
-  import { Select } from "../../ui";
+  import { Select } from "@vesper/ui";
   import { useSite } from "../../site/host";
   import { boxCodexOf } from "../../site/boxCodex.svelte";
   import { boxCodexState, codexOptions } from "../../site/boxCodex";

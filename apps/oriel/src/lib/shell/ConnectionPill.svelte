@@ -2,9 +2,9 @@
   // The header's connection pill: a dot and "Connected" / "Reconnecting…". Its popover shows
   // the server, the Codex role and collection, Reconnect, and the server's status (the old
   // toolbar's Status popover).
-  import Popover from "../ui/Popover.svelte";
-  import Button from "../ui/Button.svelte";
-  import type { Connection } from "../server";
+  import Popover from "@vesper/ui/Popover.svelte";
+  import Button from "@vesper/ui/Button.svelte";
+  import type { Connection } from "@vesper/client";
   import { session } from "../state/session.svelte";
   import { shell } from "../state/shell.svelte";
   import { siteState } from "../state/site.svelte";

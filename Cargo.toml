@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # The Tauri shell needs WebKitGTK to build; it has its own build (apps/oriel/README.md).
-exclude = ["apps/oriel/src-tauri", "apps/launcher-tray/src-tauri"]
+exclude = ["apps/oriel/src-tauri", "apps/transept/src-tauri", "apps/launcher-tray/src-tauri"]
 
 [workspace.package]
 edition = "2024"

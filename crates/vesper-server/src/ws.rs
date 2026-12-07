@@ -41,7 +41,7 @@ pub const CLOSE_INCOMPATIBLE: u16 = 4001;
 /// Close code for a client whose key was revoked (or credential dropped) while connected.
 pub const CLOSE_UNAUTHORIZED: u16 = 4003;
 /// How often a paired client's key is checked again while its WebSocket is open.
-const RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
 enum Out {
     Msg(Box<ServerMessage>),
@@ -58,16 +58,7 @@ pub async fn handler(
     let declared = crate::api::query_param(req.uri().query(), "protocolVersion")
         .map(|v| v.parse::<u32>().unwrap_or(0));
     // A paired client's key, checked again while it stays connected.
-    let token = matches!(access, Access::Paired(_))
-        .then(|| {
-            req.headers()
-                .get(axum::http::header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.strip_prefix("Bearer "))
-                .map(|t| t.trim().to_string())
-                .or_else(|| crate::api::query_param(req.uri().query(), "token").map(str::to_owned))
-        })
-        .flatten();
+    let token = paired_token(&access, &req);
     // Who the client is, for presence: its key's name and the site user it signed in as.
     let peer = req
         .extensions()
@@ -84,8 +75,23 @@ pub async fn handler(
     ws.on_upgrade(move |socket| connection(app, socket, declared, access, token, who, events_only))
 }
 
+/// A paired client's key (`Authorization: Bearer` or `?token=`), to check again while its
+/// socket stays open ([`still_paired`]); `None` for other callers.
+pub(crate) fn paired_token(access: &Access, req: &Request) -> Option<String> {
+    matches!(access, Access::Paired(_))
+        .then(|| {
+            req.headers()
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .map(|t| t.trim().to_string())
+                .or_else(|| crate::api::query_param(req.uri().query(), "token").map(str::to_owned))
+        })
+        .flatten()
+}
+
 /// The paired client's key still holds (not revoked, not expired, its site the same).
-fn still_paired(app: &AppState, token: &str) -> bool {
+pub(crate) fn still_paired(app: &AppState, token: &str) -> bool {
     // Not from this machine: only the key counts.
     let nowhere = std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
     matches!(app.shared.classify(nowhere, Some(token)), Access::Paired(_))
@@ -450,7 +456,12 @@ async fn writer(
             }
             e = events.recv() => match e {
                 Ok(m) if events_only
-                    && matches!(*m, ServerMessage::AudioLevels { .. } | ServerMessage::TimerTick { .. }) =>
+                    && matches!(
+                        *m,
+                        ServerMessage::AudioLevels { .. }
+                            | ServerMessage::TimerTick { .. }
+                            | ServerMessage::TranseptSoundLevels { .. }
+                    ) =>
                 {
                     continue
                 }

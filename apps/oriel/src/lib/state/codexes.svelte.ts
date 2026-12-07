@@ -6,7 +6,7 @@
 import type { SiteCodex, SiteCodexes } from "$protocol";
 import { CodexClient } from "../server/codex";
 import { CODEX_PREF, answeringAddress, currentCodex, orderCodexes, rememberedElsewhere } from "../server/siteCodexes";
-import { errorText } from "./errors";
+import { errorText } from "@vesper/client";
 import { creds } from "./prefs";
 import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";

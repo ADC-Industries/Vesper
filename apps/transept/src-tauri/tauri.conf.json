@@ -1,0 +1,60 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Vesper Transept",
+  "mainBinaryName": "vesper-transept",
+  "version": "0.1.0",
+  "identifier": "org.vesper.transept",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:5174",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Transept",
+        "width": 1600,
+        "height": 960,
+        "minWidth": 1100,
+        "minHeight": 680,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Video",
+    "shortDescription": "Livestream switcher",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "publisher": "Vesper",
+    "copyright": "Copyright (c) 2026 ADC Industries",
+    "license": "MIT OR Apache-2.0",
+    "longDescription": "Vesper Transept is the livestream switcher's control app for the Vesper server: cameras, scenes, program and preview, and the stream, over the network.",
+    "linux": {
+      "deb": {
+        "section": "video",
+        "desktopTemplate": "linux/vesper-transept.desktop",
+        "depends": ["gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good", "gstreamer1.0-libav"],
+        "recommends": ["gstreamer1.0-plugins-bad"]
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

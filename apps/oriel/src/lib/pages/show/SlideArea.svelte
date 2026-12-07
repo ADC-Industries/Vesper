@@ -7,10 +7,10 @@
   import List from "lucide-svelte/icons/list";
   import ImageSmall from "lucide-svelte/icons/image-minus";
   import ImageLarge from "lucide-svelte/icons/image-plus";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import type { PlaylistItemDetail } from "$protocol";
-  import Segmented from "../../ui/Segmented.svelte";
-  import Button from "../../ui/Button.svelte";
+  import Segmented from "@vesper/ui/Segmented.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   import { session } from "../../state/session.svelte";
   import { libraryState } from "../../state/library.svelte";
   import { showView, type SlideView } from "../../state/show.svelte";

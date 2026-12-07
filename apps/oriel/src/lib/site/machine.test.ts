@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LauncherEntry, LauncherProduct, ServerMachineStatus } from "$protocol";
-import { RestClient } from "../server/rest";
+import { RestClient } from "@vesper/client";
 import { MachineState, serverMachineSource } from "./machine.svelte";
 
 const BASE = "http://192.0.2.10:5555";

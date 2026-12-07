@@ -1,7 +1,7 @@
 <script lang="ts">
   // The admin panel's questions: a confirmation, or a line of text.
   import { untrack } from "svelte";
-  import { Button, Dialog } from "../lib/ui";
+  import { Button, Dialog } from "@vesper/ui";
   import type { AdminState } from "./admin.svelte";
 
   let { admin }: { admin: AdminState } = $props();

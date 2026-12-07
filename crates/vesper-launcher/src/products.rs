@@ -36,7 +36,7 @@ pub struct RoleOption {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductView {
-    /// Its key: `oriel`, `server`, `codex`, `display`.
+    /// Its key: `oriel`, `transept`, `server`, `codex`, `display`.
     pub key: &'static str,
     /// Its packages' product ID (none for Codex, the server's library).
     #[serde(skip_serializing_if = "str::is_empty")]
@@ -304,6 +304,7 @@ impl Launcher {
             display: Some(display),
             have: Have {
                 oriel: self.product_installed("vesper-oriel"),
+                transept: self.product_installed("vesper-transept"),
                 server,
                 codex: server && f.library.unwrap_or_default().here(),
                 display: mosaic,
@@ -508,6 +509,7 @@ impl Launcher {
         // in hand that run finishes the install before a new choice stops it, so a choice
         // without it removes it, and removing the server needs the person's word (R11 B4-2).
         h.have.oriel |= self.run_installing("oriel");
+        h.have.transept |= self.run_installing("transept");
         h.have.server |= self.run_installing("server");
         h.have.display |= self.run_installing("display");
         let want: Vec<&'static str> = machine::PRODUCTS

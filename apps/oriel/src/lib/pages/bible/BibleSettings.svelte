@@ -4,7 +4,7 @@
   // Online Bibles: YouVersion Platform's status on the server (which key, the key's Bibles, the
   // last error) and the church's own app key, write-only (sent to the server, never shown again).
   import { onMount } from "svelte";
-  import { Button, Segmented, Select, Switch } from "../../ui";
+  import { Button, Segmented, Select, Switch } from "@vesper/ui";
   import { bible } from "./bibleState.svelte";
   import { SPLITS, translationLabel, youVersionLine, type Split } from "./bible";
 

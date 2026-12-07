@@ -4,7 +4,7 @@
   // SongSelect import preview with the file; Not now forgets it. It never blocks anything and
   // never imports by itself. Bottom left, clear of the status bar and of the media bin's
   // bottom bar (its zoom slider and filter sit bottom right and centre; toasts bottom centre).
-  import Button from "../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   import Music from "lucide-svelte/icons/music";
   import { songSelectWatch } from "../state/songselectWatch.svelte";
 

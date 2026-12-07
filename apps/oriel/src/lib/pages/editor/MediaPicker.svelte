@@ -1,7 +1,7 @@
 <script lang="ts">
   // Picks an image (or a video, or either: `kind`) from the media bins (insert toolbar, media fills).
   import type { MediaBinDetail, MediaBinItemInfo } from "$protocol";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { flattenBins, mediaState } from "../../state/media.svelte";
 
   let {

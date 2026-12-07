@@ -10,6 +10,8 @@ Everything is built on Linux (Ubuntu LTS, amd64); the Windows packages are cross
 | Vesper Launcher (with its tray), Windows | `packaging/windows/build-launcher.sh` | `vesper-launcher-<version>-setup.exe` |
 | Vesper Oriel, Linux | `packaging/oriel/build.sh linux` | `Vesper Oriel_<version>_amd64.deb`, `Vesper Oriel_<version>_amd64.AppImage` |
 | Vesper Oriel, Windows | `packaging/oriel/build.sh windows` | `Vesper Oriel_<version>_x64-setup.exe` |
+| Vesper Transept, Linux | `packaging/transept/build.sh linux` | `Vesper Transept_<version>_amd64.deb`, `Vesper Transept_<version>_amd64.AppImage` |
+| Vesper Transept, Windows | `packaging/transept/build.sh windows` | `Vesper Transept_<version>_x64-setup.exe` |
 
 **No IDN Node package** (0.2.0 and later; owner, 2026-11-28): the server hosts the machine's IDN
 Node in its own process (`docs/MOSAIC-DISPLAY-PLAN.md` §6a), so no installer or package of
@@ -43,6 +45,11 @@ builds, run one at a time. The ones that build the server first run
 not in the repository; the script downloads them at a pinned commit, checks every file's SHA-256,
 and puts them in `target/propresenter-proto/` (or `$PROPRESENTER_PROTO_DIR`), downloading nothing
 when they are already there (`crates/pro-import/PROTO.md`).
+
+The scripts that build a web frontend (Oriel's, the server's `/admin`, the Launcher's window)
+install the npm dependencies once at the repository's root (`npm ci`: npm workspaces, one
+`package-lock.json` for every app in `apps/` and the shared packages in `packages/`) when the root
+`node_modules/` isn't there yet.
 
 ## Vesper server for Linux (`.deb`)
 
@@ -472,6 +479,24 @@ for `x86_64-pc-windows-gnu` like the server, so it carries `WebView2Loader.dll` 
 library is built as an `rlib` only: the template's `cdylib` (for Android/iOS) can't link for
 the GNU target (too many exports).
 
+## Vesper Transept
+
+```sh
+packaging/transept/build.sh linux      # .deb + .AppImage (needs the WebKitGTK dev packages)
+packaging/transept/build.sh windows    # NSIS installer, cross-built (MinGW-w64 + nsis)
+```
+
+The livestream switcher's control app (`apps/transept`), built as Oriel is. Product name "Vesper
+Transept", identifier `org.vesper.transept`, program `vesper-transept`, its own version (0.1.0 to
+start). The Linux `.deb` depends on WebKitGTK (added by Tauri's bundler) and on GStreamer's
+`gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good` and `gstreamer1.0-libav` (WebKitGTK
+decodes the switcher's H.264 video with them; owner-approved libav), and recommends
+`gstreamer1.0-plugins-bad`. The Windows installer installs per machine
+(`C:\Program Files\Vesper Transept`), without hooks (Transept had no per-user test builds); it
+carries `WebView2Loader.dll` beside `vesper-transept.exe` as Oriel's does. The Launcher installs,
+updates and removes it as it does Oriel (product `vesper-transept`, the setup's "Transept"
+product, ticked by no role by default).
+
 ### Stream Decks and MIDI controllers (Settings ▸ Controllers)
 
 Oriel drives Stream Decks itself over USB HID (the `hidapi` crate, pure Rust: hidraw on Linux,
@@ -799,6 +824,7 @@ per product told apart by the tag's prefix:
 | Vesper server | `server-v<version>` | `vesper_<version>-<rev>_amd64.deb` (`vesper`, `linux-x86_64`), `vesper-server-<version>-setup.exe` (`vesper`, `windows-x86_64`) |
 | Vesper Launcher | `launcher-v<version>` | `vesper-launcher_…deb` (`vesper-launcher`, `linux-x86_64`; with the tray since 0.2.0's `vesper-launcher-tray_…deb`, a retired product: listed, never offered), `vesper-launcher-<version>-setup.exe` (`vesper-launcher`, `windows-x86_64`) |
 | Vesper Oriel | `oriel-v<version>` | `vesper-oriel_<version>_amd64.deb` (`vesper-oriel`, `linux-x86_64`), `…_amd64.AppImage` (`linux-x86_64-appimage`, to download by hand), `…_x64-setup.exe` (`windows-x86_64`) |
+| Vesper Transept | `transept-v<version>` | `vesper-transept_<version>_amd64.deb` (`vesper-transept`, `linux-x86_64`), `…_amd64.AppImage` (`linux-x86_64-appimage`, to download by hand), `…_x64-setup.exe` (`windows-x86_64`) |
 | Vesper Mosaic Display | `mosaic-display-v<version>` | `vesper-mosaic-display_<version>-<rev>_amd64.deb` (`vesper-mosaic-display`, `linux-x86_64`), `vesper-mosaic-display-<version>-setup.exe` (`vesper-mosaic-display`, `windows-x86_64`) |
 
 A normal release is the **stable** channel, a GitHub pre-release the **beta** channel. Every asset

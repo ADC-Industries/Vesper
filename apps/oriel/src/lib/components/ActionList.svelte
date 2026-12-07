@@ -14,13 +14,13 @@
   import Clock from "lucide-svelte/icons/clock";
   import Num from "../pages/editor/Num.svelte";
   import type { ActionKind, CaptureOperation, ClearLayer, CommProtocol, HttpMethod, SlideAction, TimerOperation } from "$protocol";
-  import type { Connection } from "../server";
+  import type { Connection } from "@vesper/client";
   import { shell } from "../state/shell.svelte";
   import { showDocsState } from "../state/showDocs.svelte";
   import { uuid } from "../edit/ids";
   import type { MenuItem } from "../shell/menu";
   import { formatDuration, parseDuration } from "../pages/timers/timers";
-  import Button from "../ui/Button.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   import {
     actionMenu,
     actionSummary,

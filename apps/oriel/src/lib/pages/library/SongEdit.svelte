@@ -6,11 +6,11 @@
   // save as they happen (edit ops); Undo / Redo are in the item's header. The slide editor's
   // components, keys and inspector look are the slide editor's own (one editor, two places).
   import { untrack } from "svelte";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import type { EditState } from "../../edit/editState.svelte";
   import { allSlides } from "../../edit/ops";
   import { session } from "../../state/session.svelte";
-  import { Tabs } from "../../ui";
+  import { Tabs } from "@vesper/ui";
   import { editorTarget, handleEditorKey, type CanvasHandle } from "../editor/keys";
   import { editTarget } from "../../shell/editTargets.svelte";
   import InspPanel from "../editor/InspPanel.svelte";

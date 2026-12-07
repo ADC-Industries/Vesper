@@ -3,7 +3,7 @@
 // as ops (one batch = one undo step); the view then shows the server's document and render.
 
 import type { Element, FontList, Presentation, PresentationOp, Slide, TextBox, TextRange } from "$protocol";
-import { ApiRequestError } from "../server";
+import { ApiRequestError } from "@vesper/client";
 import { session } from "../state/session.svelte";
 import { lockedTypingNotice } from "../state/presenceLogic";
 import type { Guide, Rect, View } from "./geometry";

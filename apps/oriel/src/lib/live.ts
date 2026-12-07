@@ -6,8 +6,7 @@ import type { AudioState, BuildProgress, CaptionsState, ClockFormatState, Diagno
 import { getContext } from "svelte";
 import type { Readable } from "svelte/store";
 import { layerActivity, type LayerActivity } from "./model";
-import type { Connection } from "./server";
-import { jsonEqual, select } from "./server";
+import { type Connection, jsonEqual, select } from "@vesper/client";
 
 export interface Live {
   /** What is on the slide layer. */

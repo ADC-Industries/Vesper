@@ -6,9 +6,9 @@
   // another machine's report instead (a display box's, Site ▸ Displays).
   import { onMount } from "svelte";
   import type { IdnDoctorReport } from "$protocol";
-  import type { Connection } from "../server";
-  import SectionLabel from "../ui/SectionLabel.svelte";
-  import Button from "../ui/Button.svelte";
+  import type { Connection } from "@vesper/client";
+  import SectionLabel from "@vesper/ui/SectionLabel.svelte";
+  import Button from "@vesper/ui/Button.svelte";
   import { errorText, groupState, startsOpen, summary, tone, type Tone } from "./idnDoctor";
 
   let { conn, load }: { conn?: Connection; load?: () => Promise<IdnDoctorReport> } = $props();

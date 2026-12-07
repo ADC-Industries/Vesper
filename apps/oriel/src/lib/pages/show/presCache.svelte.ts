@@ -7,7 +7,7 @@
 import { SvelteMap } from "svelte/reactivity";
 import type { Presentation } from "$protocol";
 import { flattenSlides, type GridSlide } from "../../model";
-import type { Connection } from "../../server";
+import type { Connection } from "@vesper/client";
 import { cuesBySlide, thumbVersions, type MediaCue } from "./sections";
 import { changes } from "../../state/events";
 

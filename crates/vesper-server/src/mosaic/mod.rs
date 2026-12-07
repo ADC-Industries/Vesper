@@ -1182,6 +1182,12 @@ impl Mosaic {
         self.nodes.own()
     }
 
+    /// The connection to this machine's IDN Node (`None`: no Node here, or not reached), for
+    /// Transept's engine.
+    pub fn machine_node(&self) -> Option<Arc<idn_open_protocol::node::Node>> {
+        self.nodes.doctor_node()
+    }
+
     /// Vesper box `from` (its fingerprint, checked by the Codex link) said which IDN Node is
     /// its machine's: that machine isn't a display box while the box keeps reporting
     /// ([`VESPER_GONE`]). One Node per box: a new one replaces the box's last.

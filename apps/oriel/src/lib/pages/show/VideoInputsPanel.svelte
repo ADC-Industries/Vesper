@@ -11,14 +11,14 @@
   import MoreHorizontal from "lucide-svelte/icons/more-horizontal";
   import type { LiveSource, LiveSourceStatus, VideoInputEntry } from "$protocol";
   import type { MenuItem } from "../../shell/menu";
-  import type { Connection } from "../../server";
+  import type { Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
   import { sourcesState } from "../../state/sources.svelte";
   import { shell } from "../../state/shell.svelte";
   import { useLive } from "../../live";
-  import StatusDot from "../../ui/StatusDot.svelte";
-  import EmptyState from "../../ui/EmptyState.svelte";
-  import type { Status } from "../../ui/types";
+  import StatusDot from "@vesper/ui/StatusDot.svelte";
+  import EmptyState from "@vesper/ui/EmptyState.svelte";
+  import type { Status } from "@vesper/ui";
   import { inputLine, inputSource, inputStatus, manualSource, sourceHost, sourceName, statusLine, transportTag, visibleSources } from "./sources";
 
   let { conn }: { conn: Connection } = $props();

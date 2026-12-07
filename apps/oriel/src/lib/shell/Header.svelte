@@ -7,9 +7,9 @@
   import Timer from "lucide-svelte/icons/timer";
   import Monitor from "lucide-svelte/icons/monitor";
   import Network from "lucide-svelte/icons/network";
-  import Segmented from "../ui/Segmented.svelte";
-  import type { IconComponent } from "../ui/types";
-  import type { Connection } from "../server";
+  import Segmented from "@vesper/ui/Segmented.svelte";
+  import type { IconComponent } from "@vesper/ui";
+  import type { Connection } from "@vesper/client";
   import { isTauri } from "../tauri";
   import { shell } from "../state/shell.svelte";
   import OrielMenu from "./OrielMenu.svelte";

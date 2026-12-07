@@ -5,10 +5,10 @@
   // queued for show boxes with their state and Cancel. The schedule is fixed on the server:
   // shown read-only (plan question 11).
   import type { BackupSetSummary, RestorePreview, RestoreResult, SnapshotSummary } from "$protocol";
-  import { Button, StatusDot } from "../../ui";
+  import { Button, StatusDot } from "@vesper/ui";
   import { useSite } from "../../site/host";
   import { CodexBackupsClient, isQueued } from "../../server/codexBackups";
-  import { errorText } from "../../state/errors";
+  import { errorText } from "@vesper/client";
   import { boxName } from "../../server/codexBox";
   import { RESTORE_STATE, formatWhen, isThisBox } from "./logic";
 
@@ -144,6 +144,7 @@
     <div class="result" role="status">
       <span>Restored: {result.r.summary}.</span>
       {#if result.r.restart.length}<span class="restart">Restart needed for {result.r.restart.join(", ")}.</span>{/if}
+      {#each result.r.notRestored ?? [] as why (why)}<span class="restart">{why}.</span>{/each}
       <span class="st-meta">Restoring the “before restore” backup taken {formatWhen(result.r.beforeRestore.takenAt)} undoes it.</span>
     </div>
   {/if}

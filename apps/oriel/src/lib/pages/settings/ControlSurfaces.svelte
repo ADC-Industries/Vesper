@@ -3,7 +3,7 @@
   // Stream Deck / Companion button profiles call, on a port of their own; capability
   // `remoteCompat`) and a pointer to the Companion module.
   import type { RemoteCompatStatus, UpdateRemoteCompat } from "$protocol";
-  import { Button, StatusDot, Switch } from "../../ui";
+  import { Button, StatusDot, Switch } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
   import { parsePort, remoteCompatLine } from "./controlSurfaces";
 

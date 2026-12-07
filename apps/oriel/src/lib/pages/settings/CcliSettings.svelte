@@ -6,7 +6,7 @@
   // Downloads watcher (desktop app, off by default; state/songselectWatch.svelte.ts).
   import { onMount } from "svelte";
   import type { CcliDisplay, CcliLicense, CcliLicenseStatus } from "$protocol";
-  import { Button, Select, Switch } from "../../ui";
+  import { Button, Select, Switch } from "@vesper/ui";
   import { session } from "../../state/session.svelte";
   import { sitePage } from "../../state/site.svelte";
   import { songSelectWatch } from "../../state/songselectWatch.svelte";

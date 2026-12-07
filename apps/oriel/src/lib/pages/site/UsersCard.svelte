@@ -3,7 +3,7 @@
   // at the Full users setup, and can be added at any setup, ready for it. Shown in Site ▸
   // Security (Oriel) and on the admin panel's Users page; the site state from `useSite`.
   import type { SiteRole } from "$protocol";
-  import { Button } from "../../ui";
+  import { Button } from "@vesper/ui";
   import { useSite } from "../../site/host";
 
   const { page: sitePage } = useSite();

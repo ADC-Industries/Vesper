@@ -11,7 +11,7 @@ import type {
   PresentationEditResult,
   PresentationOp,
 } from "$protocol";
-import type { RestClient } from "../server";
+import type { RestClient } from "@vesper/client";
 import { uuid } from "./ids";
 import { UndoStack, type UndoEntry } from "./undo";
 

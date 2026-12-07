@@ -195,6 +195,21 @@ pub enum ServerMessage {
         /// The status.
         transept: crate::transept::TranseptStatus,
     },
+    /// Vesper Transept's streams or recording changed: started, stopped, their state, or
+    /// (at most once a second while anything runs) their numbers. The whole status, as `GET
+    /// /api/v1/transept/streams/status` answers it.
+    TranseptStreamsChanged {
+        /// The status.
+        streams: crate::transept_streams::TranseptStreamsStatus,
+    },
+    /// Live meters of Vesper Transept's stream mix: each source's, the master's (what the
+    /// stream carries) and the monitor's (the soloed sources, else the master). At most
+    /// [`crate::TRANSEPT_SOUND_LEVELS_PER_SECOND`] a second, and only while a level changes
+    /// (whole dB); only while the stream mix runs (Transept running).
+    TranseptSoundLevels {
+        /// The sources' meters (after their fader, before mute), then `master` and `monitor`.
+        levels: Vec<crate::transept_sound::TranseptSoundLevel>,
+    },
     /// The answer to a client's `ping`.
     Pong {
         /// The ping's `id`.
