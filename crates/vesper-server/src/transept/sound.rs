@@ -10,13 +10,17 @@
 //!   `Switcher::tap_sound_tracks` with the cameras' and inputs' engine inputs: every program
 //!   frame, channels 1–2 the engine's stream sound (the card), then two per input, lined up
 //!   with the program. The answer says which channels belong to which source.
+//! - **Mixed in Cantor.** While Vesper Cantor runs, [`crate::transept_sound`] shows the
+//!   desk's stream bus here ([`Transept::set_cantor_mix`]: the status's `streamMix.cantor`);
+//!   the kept mix stays as it is for when Cantor stops. The desk bus the vertical version
+//!   takes in its separate mode is kept with the mix (`cantorVerticalBus`).
 
 use super::*;
 use idn_switcher::{AudioSource, TracksTap};
 use protocol::{
-    PatchTranseptSoundLevel, PutTranseptSoundSources, TRANSEPT_MAX_SOUND_SOURCES,
-    TRANSEPT_SOUND_MAX_DB, TRANSEPT_SOUND_MIN_DB, TranseptSoundKind, TranseptSoundSource,
-    TranseptStreamMix,
+    PatchTranseptSoundLevel, PutTranseptSoundSources, TRANSEPT_CANTOR_VERTICAL_BUS,
+    TRANSEPT_MAX_SOUND_SOURCES, TRANSEPT_SOUND_MAX_DB, TRANSEPT_SOUND_MIN_DB, TranseptSoundKind,
+    TranseptSoundSource, TranseptStreamMix,
 };
 
 /// Where a source's sound comes from in a tap ([`SoundTap::routes`]).
@@ -215,6 +219,61 @@ impl Transept {
         Ok(self.status().stream_mix)
     }
 
+    /// Shows the stream mix as Vesper Cantor mixes it (`None`: Transept's own again); sends
+    /// `transeptChanged` when that changes what the status shows.
+    pub fn set_cantor_mix(&self, mix: Option<protocol::TranseptCantorMix>) {
+        {
+            let mut inner = lock(&self.inner);
+            if inner.cantor_mix == mix {
+                return;
+            }
+            inner.cantor_mix = mix;
+        }
+        self.publish();
+    }
+
+    /// The stream mix as Vesper Cantor mixes it, while it does.
+    pub fn cantor_mix(&self) -> Option<protocol::TranseptCantorMix> {
+        lock(&self.inner).cantor_mix.clone()
+    }
+
+    /// `PUT /transept/sound/cantor-vertical-bus` (admins; blocking): the desk bus the
+    /// vertical version's sound comes from while Cantor mixes the stream and the vertical
+    /// version is switched on its own (`None`: [`TRANSEPT_CANTOR_VERTICAL_BUS`]). `400` with
+    /// the field for a bus that isn't one.
+    pub fn set_cantor_vertical_bus(
+        &self,
+        bus: Option<String>,
+    ) -> Result<TranseptStreamMix, ApiError> {
+        if let Some(b) = &bus
+            && !protocol::transept_cantor_bus_ok(b)
+        {
+            return Err(ApiError::invalid(
+                "bus",
+                "the bus is main, aux:1–16, group:1–8 or matrix:1–8",
+            ));
+        }
+        let bus = bus.filter(|b| b != TRANSEPT_CANTOR_VERTICAL_BUS);
+        let _c = lock(&self.config);
+        let mut doc = lock(&self.inner).doc.clone();
+        doc.stream_mix.cantor_vertical_bus = bus;
+        self.save(&doc)?;
+        lock(&self.inner).doc = doc;
+        self.publish();
+        Ok(self.status().stream_mix)
+    }
+
+    /// The desk bus the vertical version's sound comes from while Cantor mixes the stream
+    /// and the vertical version is switched on its own.
+    pub fn cantor_vertical_bus(&self) -> String {
+        lock(&self.inner)
+            .doc
+            .stream_mix
+            .cantor_vertical_bus
+            .clone()
+            .unwrap_or_else(|| TRANSEPT_CANTOR_VERTICAL_BUS.to_string())
+    }
+
     /// What a stream sound tap of the running engine would be made of (`None`: no engine).
     pub fn sound_plan(&self) -> Option<SoundPlan> {
         let inner = lock(&self.inner);
@@ -302,6 +361,7 @@ fn kind_word(kind: TranseptSoundKind) -> &'static str {
 /// The stream mix for the status: each source with why it carries no sound, if so.
 pub(super) fn mix_status(inner: &Inner) -> TranseptStreamMix {
     let mut mix = inner.doc.stream_mix.clone();
+    mix.cantor = inner.cantor_mix.clone();
     let mut tapped = 0;
     for s in &mut mix.sources {
         s.problem = match s.kind {

@@ -464,6 +464,34 @@ dependency) and the previous version is put back. Not covered here: the first re
   a request made with another machine's ID now gets a code of its own. A server before 0.3.0
   makes none: the Launcher then shows no code.
 
+## Off-site join (a PC away from the site's network)
+
+An admin makes an **off-site join token** in Oriel ▸ Site ▸ Pairing codes (`IDNJ1-…`, one machine
+may ask with it, 1–168 hours, needs remote access's public address; always IDN's token that waits,
+never a plain one). In the Launcher's join step the token goes where the server's address goes
+(pasted, or the text of its QR code); the field says "Off-site join"
+(`crates/vesper-launcher/src/offsite.rs`):
+
+- **It only asks.** The Launcher's own IDN Node joins with the token, from any network, at the
+  addresses the token carries; the join is a request: no certificate, nothing of the site
+  reachable. Refused in plain words: used already, ran out, taken back, the site not reachable
+  (remote access, the router or firewall), not a whole token, a pairing code typed as an address
+  or typed with the token. A failed join keeps nothing; the token is never logged nor written
+  anywhere.
+- Site ▸ Pairings lists it as asking to join from off site, marked with the token's name (from
+  IDN's `join_waiting` event). A person approves it with a role: IDN admits it and it joins within
+  seconds. Denied, its token taken back, or unanswered for an hour (the Launcher keeps asking that
+  long), it is refused: the Launcher stops at once with a plain message and keeps nothing. Cancel
+  stops asking. A restart while asking takes the request up again.
+- **Admitted: onto the link and nothing more**: the site lets such a machine open only its pairing
+  service (`vesper.pairing`: `GET /server`, `POST /pair`, `GET`/`DELETE /pair/{id}`); every other
+  request is refused before it reaches a route, whatever key it shows. The Launcher pairs over it
+  and, approved already, is paired at once with the role chosen (should the site have lost that
+  approval, a restart say, it waits in Pairings "joined off site with token …" with its check code).
+- Paired: the PC's keys as for any PC; its link machine becomes the PC's (`vesper-pc`), its proxy
+  opens the Vesper API, and `site.json` names the proxy as the site's server (`viaLink`).
+- Not on a PC whose IDN Node is a Vesper server's or Mosaic Display's (refused, plainly).
+
 ## Deferred (said so in Oriel where it matters)
 
 Windows install tested on a real PC (the Launcher's installer, its self-update through the

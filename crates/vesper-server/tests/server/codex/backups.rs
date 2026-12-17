@@ -828,7 +828,6 @@ async fn show_box_offers_and_replacement_takeover() {
         name: "BOX-1 (Test)".into(),
         role: DeviceRole::App,
         passphrase: None,
-        admin_code: None,
     })
     .unwrap();
     one.join_with_code(&code).unwrap();

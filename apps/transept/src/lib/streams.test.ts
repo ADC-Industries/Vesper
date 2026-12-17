@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TranseptDestination, TranseptRecordingSettings, TranseptRecordingStatus, TranseptStreamStatus, TranseptStreamsStatus } from "$protocol";
+import type { TranseptDestination, TranseptDiskStatus, TranseptRecordingSettings, TranseptRecordingStatus, TranseptStreamStatus, TranseptStreamsStatus } from "$protocol";
 import {
   YOUTUBE_BACKUP_INGEST,
   YOUTUBE_INGEST,
@@ -12,6 +12,7 @@ import {
   destFormFrom,
   destPayload,
   destWhere,
+  DISK_LOW_S,
   diskLeft,
   fileLength,
   fileNameExample,
@@ -84,7 +85,7 @@ const rec = (over: Partial<TranseptRecordingStatus> = {}): TranseptRecordingStat
 
 const status = (over: Partial<TranseptStreamsStatus> = {}): TranseptStreamsStatus => ({
   streams: [],
-  disk: { folder: "/rec", freeBytes: 412e9, bytesPerHour: 9e9, neededBytes: 5e9 },
+  disk: { folder: "/rec", freeBytes: 412e9, bytesPerHour: 9e9, neededBytes: 5e9, secondsLeft: Math.round((410 / 9) * 3600), atCurrentRate: false, low: false },
   alerts: [],
   busy: false,
   ...over,
@@ -187,26 +188,38 @@ describe("going live", () => {
 });
 
 describe("the disk", () => {
-  it("lasts at the settings' rate before recording, keeping half the free space minimum", () => {
-    const d = diskLeft(status().disk, undefined, 4)!;
+  const disk = (over: Partial<TranseptDiskStatus> = {}): TranseptDiskStatus => ({ folder: "/rec", freeBytes: 36e9, bytesPerHour: 1e9, neededBytes: 5e9, secondsLeft: 7200, atCurrentRate: false, low: false, ...over });
+
+  it("says the server's time left, at the settings' rate before recording", () => {
+    const d = diskLeft(status().disk)!;
     // (412 GB - 2 GB) / 9 GB an hour
     expect(d.hours).toBeCloseTo(410 / 9);
     expect(d.text).toBe("412 GB free · about 45 h of recording at these settings");
     expect(d.low).toBe(false);
+    expect(d.warn).toBeNull();
   });
 
-  it("uses the recording's real rate once it has run half a minute (ISOs included)", () => {
-    const r = rec({ durationS: 3600, bytes: 9e9, isos: [{ camera: "c", name: "Cam 1", file: "f", state: "live", bytes: 9e9 }] });
-    const d = diskLeft({ folder: "/rec", freeBytes: 36e9, bytesPerHour: 1e9, neededBytes: 5e9 }, r)!;
+  it("says when it is at the recording's own rate", () => {
+    const d = diskLeft(disk({ atCurrentRate: true }))!;
     expect(d.hours).toBeCloseTo(2);
     expect(d.current).toBe(true);
-    expect(d.text).toContain("at the current rate");
-    expect(diskLeft({ folder: "/rec", freeBytes: 36e9, bytesPerHour: 1e9, neededBytes: 5e9 }, rec({ durationS: 10, bytes: 1e6 }))!.current).toBe(false);
+    expect(d.text).toBe("36.0 GB free · about 2 h of recording at the current rate");
+  });
+
+  it("warns under ten minutes", () => {
+    const d = diskLeft(disk({ freeBytes: 6e9, secondsLeft: 540, atCurrentRate: true, low: true }))!;
+    expect(d.low).toBe(true);
+    expect(d.tooLittle).toBe(false);
+    expect(d.warn).toBe("Under 10 minutes of recording left on this disk");
+    expect(d.text).toBe("6.0 GB free · about 9 min of recording at the current rate");
+    expect(diskLeft(disk({ secondsLeft: DISK_LOW_S }))!.warn).toBeNull();
   });
 
   it("says when the space is too little or unknown", () => {
-    expect(diskLeft({ folder: "/rec", freeBytes: 1e9, bytesPerHour: 9e9, neededBytes: 5e9 })!.low).toBe(true);
-    expect(diskLeft({ folder: "/rec", bytesPerHour: 9e9, neededBytes: 5e9 })!.text).toBe("Free space unknown");
+    const d = diskLeft(disk({ freeBytes: 1e9, secondsLeft: 0, low: true }))!;
+    expect(d.low).toBe(true);
+    expect(d.tooLittle).toBe(true);
+    expect(diskLeft(disk({ freeBytes: undefined, secondsLeft: undefined }))!.text).toBe("Free space unknown");
     expect(diskLeft(null)).toBeNull();
   });
 });

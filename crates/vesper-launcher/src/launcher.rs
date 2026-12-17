@@ -125,7 +125,7 @@ impl std::fmt::Display for AppKeyError {
     }
 }
 
-fn io(e: impl std::fmt::Display) -> LauncherError {
+pub(crate) fn io(e: impl std::fmt::Display) -> LauncherError {
     LauncherError::Io(e.to_string())
 }
 
@@ -163,9 +163,11 @@ pub struct Launcher {
     setup: Mutex<SetupFile>,
     /// `site.json`: the site joined, this machine's Launcher key and the PC's app keys held
     /// for its apps.
-    site: Mutex<Option<SiteKeys>>,
+    pub(crate) site: Mutex<Option<SiteKeys>>,
     /// A join waiting for approval, or why the last one ended (when not joined).
-    joining: Mutex<JoinState>,
+    pub(crate) joining: Mutex<JoinState>,
+    /// The PC's link to its site and its local proxy ([`crate::link`]).
+    pub(crate) link: crate::link::LinkSlot,
     /// Newer versions the site's channel has for this machine, by product (as of the last
     /// report).
     pub(crate) available: Mutex<BTreeMap<String, String>>,
@@ -296,6 +298,9 @@ pub struct Overview {
     /// The site this machine is in, when the Vesper server on this PC runs it
     /// ([`Launcher::site_here`]): the window offers no Leave then, and says why.
     pub site_here: Option<protocol::ErrorSite>,
+    /// The PC's link to its site and the apps' proxy (`GET /launcher/v1/link`): the window
+    /// says "Pair this PC again" for a PC paired before the link existed.
+    pub link: protocol::LauncherLink,
     /// The tray icon's colour: `ok`, `updating` (an update, a rollback or a start under way)
     /// or `attention` (a product failed, the channel can't be reached, the join failed, setting
     /// up the machine's roles failed).
@@ -469,6 +474,7 @@ impl Launcher {
             setup: Mutex::new(setup),
             site: Mutex::new(site),
             joining: Mutex::new(JoinState::NotJoined { problem: None }),
+            link: crate::link::LinkSlot::default(),
             available: Mutex::new(BTreeMap::new()),
             last_report: Mutex::new(None),
             reached_at: Mutex::new(None),
@@ -636,7 +642,19 @@ impl Launcher {
         lock(&self.site).clone()
     }
 
-    fn join_state(&self) -> JoinState {
+    /// The pairing's link token is used (the PC joined with it, or it was refused): it is
+    /// removed from the keys' file.
+    pub(crate) fn link_token_used(&self) {
+        let mut site = lock(&self.site);
+        if let Some(s) = site.as_mut().filter(|s| s.link_token.is_some()) {
+            s.link_token = None;
+            if let Err(e) = s.write(&crate::setup::site_path(&self.cfg.state_dir)) {
+                tracing::warn!("the PC's link: removing the used token from the keys' file: {e}");
+            }
+        }
+    }
+
+    pub(crate) fn join_state(&self) -> JoinState {
         match &*lock(&self.site) {
             Some(s) => JoinState::Joined {
                 server: s.server.clone(),
@@ -726,6 +744,18 @@ impl Launcher {
         code: Option<String>,
         site_name: Option<String>,
     ) -> Result<JoinState, LauncherError> {
+        // An off-site join token pasted (or read off its QR code) where the address goes, or
+        // where the code goes: this PC joins the site's link with it first.
+        let token = vesper_link_client::as_join_token(server).or_else(|| {
+            code.as_deref()
+                .filter(|_| server.trim().is_empty())
+                .and_then(vesper_link_client::as_join_token)
+        });
+        if let Some(token) = token {
+            let code = code.filter(|c| vesper_link_client::as_join_token(c).is_none());
+            return self.join_off_site(token, code).await;
+        }
+        crate::offsite::not_a_code(server)?;
         let url = crate::setup::server_url(server).map_err(LauncherError::Invalid)?;
         if lock(&self.site).is_some() {
             return Err(LauncherError::Invalid(
@@ -763,7 +793,7 @@ impl Launcher {
             site_id: who.site_id.unwrap_or_default(),
             site_name,
         };
-        self.took_answer(&url, &who.name, &at, answer)?;
+        self.took_answer(&url, &who.name, &at, answer, false)?;
         if let JoinState::Waiting { .. } = self.join_state() {
             let l = self.clone();
             tokio::spawn(async move { l.wait_for_approval().await });
@@ -779,12 +809,13 @@ impl Launcher {
     }
 
     /// Takes the site's answer to the pairing.
-    fn took_answer(
+    pub(crate) fn took_answer(
         &self,
         url: &str,
         server_name: &str,
         at: &ServerAt,
         a: PairAnswer,
+        via_link: bool,
     ) -> Result<(), LauncherError> {
         match a {
             PairAnswer::Paired(r) => {
@@ -800,6 +831,11 @@ impl Launcher {
                     key_id: r.client_id,
                     joined_at: now(),
                     app_keys: r.app_keys.into_iter().map(|k| (k.app, k.key)).collect(),
+                    // The PC joins its site over the link with it ([`crate::link`]); kept
+                    // with the keys until used, so a restart before joining still joins.
+                    // (None for a PC on the link already: joined off site.)
+                    link_token: r.link_token.filter(|_| !via_link),
+                    via_link,
                 };
                 site.write(&crate::setup::site_path(&self.cfg.state_dir))
                     .map_err(io)?;
@@ -813,6 +849,17 @@ impl Launcher {
             }
             PairAnswer::Waiting(p) => {
                 tracing::info!(server = %url, "joining the site: waiting for an admin's approval");
+                // An off-site join's note that its code wasn't right stays while it waits.
+                let note = match &*lock(&self.joining) {
+                    JoinState::Waiting {
+                        off_site: true,
+                        note: Some(n),
+                        ..
+                    } if via_link && n.starts_with(crate::offsite::CODE_WRONG_NOTE) => {
+                        Some(n.clone())
+                    }
+                    _ => None,
+                };
                 *lock(&self.joining) = JoinState::Waiting {
                     server: url.to_string(),
                     server_name: server_name.to_string(),
@@ -820,6 +867,9 @@ impl Launcher {
                     expires_in_seconds: p.expires_in_seconds,
                     check_code: p.check_code,
                     identity: at.clone(),
+                    off_site: via_link,
+                    asking: false,
+                    note,
                 };
             }
             PairAnswer::No(why) => {
@@ -839,6 +889,7 @@ impl Launcher {
                 server_name,
                 pairing_id,
                 identity,
+                off_site: false,
                 ..
             } = lock(&self.joining).clone()
             else {
@@ -857,7 +908,7 @@ impl Launcher {
             {
                 return;
             }
-            if let Err(e) = self.took_answer(&server, &server_name, &identity, a) {
+            if let Err(e) = self.took_answer(&server, &server_name, &identity, a, false) {
                 tracing::error!("joining the site: {e}");
                 *lock(&self.joining) = JoinState::NotJoined {
                     problem: Some(e.to_string()),
@@ -872,13 +923,22 @@ impl Launcher {
             &mut *lock(&self.joining),
             JoinState::NotJoined { problem: None },
         );
+        // An off-site join not paired yet: its pairing is taken back, then the site's link left
+        // (asking to join still: it stops asking).
+        let off_site = self.off_site_cancelled();
         if let JoinState::Waiting {
             server, pairing_id, ..
         } = prev
+            && !pairing_id.is_empty()
         {
             std::thread::spawn(move || {
-                vesper_client::pairing::withdraw(&vesper_client::Client::new(&server), &pairing_id)
+                vesper_client::pairing::withdraw(&vesper_client::Client::new(&server), &pairing_id);
+                if let Some(leave) = off_site {
+                    leave();
+                }
             });
+        } else if let Some(leave) = off_site {
+            std::thread::spawn(leave);
         }
     }
 
@@ -1206,6 +1266,7 @@ impl Launcher {
             settings: lock(&self.settings).clone(),
             last_check: lock(&self.last_check).clone(),
             site_here: self.site_here(),
+            link: self.link_view(),
         }
     }
 

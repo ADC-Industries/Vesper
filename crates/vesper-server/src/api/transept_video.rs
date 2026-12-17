@@ -11,6 +11,11 @@
 //! `TranseptVideoMessage` text messages and binary pictures (`TranseptVideoHeader` + an H.264
 //! access unit or a JPEG). Each stream's `stream` message precedes its first picture of each
 //! generation and format on this socket.
+//!
+//! A stream subscribed as `idn` gets no pictures here: it is answered with `idnSource`, the
+//! switcher engine's IDN source to receive it from ([`crate::transept::Transept::media_source`]),
+//! held while it stays subscribed so on this socket (the multiview is sent only while held), or
+//! with `streamError` saying why there is none.
 
 use super::*;
 use crate::transept_video::{ClientRx, ClientTx, Ctl, VideoHub};
@@ -20,7 +25,8 @@ use protocol::{
     SiteRole, TranseptVideoFormat, TranseptVideoMessage, TranseptVideoRequest, TranseptVideoStream,
 };
 use serde_json::json;
-use std::time::Instant;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -117,10 +123,21 @@ async fn connection(
     let mut recheck_due = false;
     // A paired caller (with a key, a session or both) is checked again while connected.
     let recheck_on = token.is_some() || matches!(access, Access::Paired(_));
+    // The streams subscribed as IDN media: the engine's sources held for this client.
+    let mut held: HashMap<TranseptVideoStream, crate::transept::MediaHold> = HashMap::new();
+    // The held sources looked at: one gone (the engine stopped or started again, Transept
+    // turned off) is let go and told as `streamError`, so the app asks again.
+    let mut media_check = tokio::time::interval(MEDIA_CHECK);
+    media_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut media_due = false;
     loop {
         let msg = tokio::select! {
             m = stream.next() => m,
             _ = shutdown.wait_for(|s| *s) => break,
+            _ = media_check.tick(), if !held.is_empty() => {
+                media_due = true;
+                None
+            }
             _ = alive.tick() => {
                 if last_heard.elapsed() >= app.ws_ping * 3 {
                     tracing::info!("Transept video client stopped answering: dropped");
@@ -134,6 +151,19 @@ async fn connection(
             }
             // (`shutdown.wait_for` holds a `watch::Ref`: nothing awaits inside the select.)
         };
+        if std::mem::take(&mut media_due) {
+            let mut closed = false;
+            for m in media_gone(&app, &mut held) {
+                if out_tx.send(text(&m)).await.is_err() {
+                    closed = true;
+                    break;
+                }
+            }
+            if closed {
+                break;
+            }
+            continue;
+        }
         if std::mem::take(&mut recheck_due) {
             if !still_allowed(&app, &access, peer, token.as_deref()).await {
                 tracing::info!(
@@ -151,44 +181,133 @@ async fn connection(
         }
         let Some(Ok(msg)) = msg else { break };
         last_heard = Instant::now();
-        let reply = match msg {
-            Message::Text(t) => handle(&hub, &client, t.as_str()),
-            Message::Binary(_) => Some("binary messages are not accepted".to_string()),
+        let replies = match msg {
+            Message::Text(t) => handle(&app, &hub, &client, &mut held, t.as_str()).await,
+            Message::Binary(_) => vec![TranseptVideoMessage::Error {
+                message: "binary messages are not accepted".to_string(),
+            }],
             Message::Close(_) => break,
-            _ => None,
+            _ => Vec::new(),
         };
-        if let Some(message) = reply
-            && out_tx
-                .send(text(&TranseptVideoMessage::Error { message }))
-                .await
-                .is_err()
-        {
+        let mut closed = false;
+        for m in replies {
+            if out_tx.send(text(&m)).await.is_err() {
+                closed = true;
+                break;
+            }
+        }
+        if closed {
             break;
         }
     }
+    // The IDN sources let go before the pictures (the multiview stops with its last hold).
+    drop(held);
     hub.leave(&client);
     drop(out_tx);
     let _ = writer.await;
 }
 
-/// Runs a client's message; an error to send back.
-fn handle(hub: &VideoHub, client: &ClientTx, text: &str) -> Option<String> {
+/// How often the IDN sources a client holds are looked at ([`media_gone`]).
+const MEDIA_CHECK: Duration = Duration::from_secs(1);
+
+/// The held IDN sources that are gone, let go: a `streamError` for each saying why.
+fn media_gone(
+    app: &AppState,
+    held: &mut HashMap<TranseptVideoStream, crate::transept::MediaHold>,
+) -> Vec<TranseptVideoMessage> {
+    let transept = &app.shared.transept;
+    let gone: Vec<(TranseptVideoStream, String)> = held
+        .iter()
+        .filter_map(|(s, h)| transept.media_gone(h).map(|why| (*s, why)))
+        .collect();
+    gone.into_iter()
+        .map(|(stream, message)| {
+            held.remove(&stream);
+            TranseptVideoMessage::StreamError {
+                stream,
+                message,
+                code: None,
+            }
+        })
+        .collect()
+}
+
+/// Runs a client's message; what to send back (an error, the IDN sources asked for).
+async fn handle(
+    app: &AppState,
+    hub: &VideoHub,
+    client: &ClientTx,
+    held: &mut HashMap<TranseptVideoStream, crate::transept::MediaHold>,
+    text: &str,
+) -> Vec<TranseptVideoMessage> {
     match serde_json::from_str::<TranseptVideoRequest>(text) {
         Ok(TranseptVideoRequest::Subscribe { streams, format }) => {
             let format = format.unwrap_or(TranseptVideoFormat::H264);
+            if format == TranseptVideoFormat::Idn {
+                return idn_sources(app, hub, client, held, streams).await;
+            }
             for s in streams {
+                held.remove(&s);
                 hub.subscribe(client, s, format);
             }
-            None
+            Vec::new()
         }
         Ok(TranseptVideoRequest::Unsubscribe { streams }) => {
             for s in streams {
+                held.remove(&s);
                 hub.unsubscribe(client, s);
             }
-            None
+            Vec::new()
         }
-        Err(e) => Some(format!("invalid message: {e}")),
+        Err(e) => vec![TranseptVideoMessage::Error {
+            message: format!("invalid message: {e}"),
+        }],
     }
+}
+
+/// `streams` subscribed as IDN media: their pictures on this socket stop, and each is
+/// answered with its IDN source (held from now on) or why there is none.
+async fn idn_sources(
+    app: &AppState,
+    hub: &VideoHub,
+    client: &ClientTx,
+    held: &mut HashMap<TranseptVideoStream, crate::transept::MediaHold>,
+    streams: Vec<TranseptVideoStream>,
+) -> Vec<TranseptVideoMessage> {
+    for &s in &streams {
+        hub.unsubscribe(client, s);
+    }
+    let transept = app.shared.transept.clone();
+    // A hold already there is kept while the new one is taken (the multiview stays on).
+    let found = tokio::task::spawn_blocking(move || {
+        streams
+            .into_iter()
+            .map(|s| (s, transept.media_source(s)))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    found
+        .into_iter()
+        .map(|(stream, r)| match r {
+            Ok((source, hold)) => {
+                held.insert(stream, hold);
+                TranseptVideoMessage::IdnSource {
+                    stream,
+                    source: source.source,
+                    port: source.port,
+                }
+            }
+            Err(message) => {
+                held.remove(&stream);
+                TranseptVideoMessage::StreamError {
+                    stream,
+                    message,
+                    code: None,
+                }
+            }
+        })
+        .collect()
 }
 
 /// Owns the socket's sending half: pictures (each stream's `stream` message first when it

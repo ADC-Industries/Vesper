@@ -11,7 +11,7 @@
 //! | `POST /updates/launchers/{machineId}/actions` | a `LauncherAction` (admins) → `202 LauncherEntry` |
 //! | `POST /updates/launchers/{machineId}/join-code` | (that machine's Launcher key only) → `LauncherJoinCode`: a join code for its display box (Vesper Mosaic Display's embedded IDN Node, or an earlier release's IDN Node) ([`join_code`]) |
 //! | `DELETE /updates/launchers/{machineId}` | (that machine's Launcher key only) → `204`: the machine leaves the site, its PC row removed with every key ([`leave`]) |
-//! | `POST /updates/launchers/{machineId}/app-key/{app}` | (that machine's Launcher key only) → `201 PairedKey`: the PC's key for `app` (`oriel`, `transept`; another is `404`), made or re-issued (the one before revoked) ([`app_key`]) |
+//! | `POST /updates/launchers/{machineId}/app-key/{app}` | (that machine's Launcher key only) → `201 PairedKey`: the PC's key for `app` (`oriel`, `transept`, `cantor`; another is `404`), made or re-issued (the one before revoked) ([`app_key`]) |
 //! | `GET  /updates/github` | `GithubReleases`: checking Vesper's releases on GitHub (settings, last check, errors, what it brought in) |
 //! | `PUT  /updates/github` | `GithubSettings` (admins) → `GithubReleases`; checks at once when on |
 //! | `POST /updates/github/check` | (admins) → `202 GithubReleases`: checks now; `409` when off |
@@ -449,7 +449,7 @@ async fn app_key(
     let Some(pc_app) = protocol::PcApp::parse(&which) else {
         return Err(err(
             ErrorCode::NotFound,
-            format!("no app {which:?} holds a PC key (oriel, transept)"),
+            format!("no app {which:?} holds a PC key (oriel, transept, cantor)"),
         ));
     };
     let Some(axum::Extension(k)) = launcher else {

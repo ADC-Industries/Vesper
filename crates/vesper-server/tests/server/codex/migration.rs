@@ -687,14 +687,22 @@ async fn a_library_that_cannot_be_opened_is_reported_and_left_alone() {
         .clone();
     let st = get_json(server.addr, "/api/v1/codex").await;
     assert_eq!(
-        st["mediaLibrary"],
-        json!({"available": true, "served": false}),
+        (
+            &st["mediaLibrary"]["available"],
+            &st["mediaLibrary"]["served"]
+        ),
+        (&json!(true), &json!(false)),
         "{st}"
     );
+    assert!(st["mediaLibrary"].get("problem").is_none(), "{st}");
+    // Open: its preview copies are told (codex::previews).
+    assert!(st["mediaLibrary"]["previews"].is_object(), "{st}");
     server.shutdown().await.unwrap();
-    let index = fx.dir.join("codex/library/.library/index.json");
+    // The index's snapshot (IDN Beta65: `.library/index.cbor`, records framed with their
+    // length and a CRC-32), made unreadable.
+    let index = fx.dir.join("codex/library/.library/index.cbor");
     let good = std::fs::read(&index).unwrap();
-    std::fs::write(&index, b"{ not json").unwrap();
+    std::fs::write(&index, b"not an index snapshot").unwrap();
     let lib_tree = || -> Vec<(String, Vec<u8>)> { tree(&fx.dir.join("codex/library")) };
     let untouched = lib_tree();
 

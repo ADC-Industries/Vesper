@@ -28,4 +28,13 @@ role?: PcRole,
  * A Launcher's pairing: the PC's app keys, one per app ([`crate::PcApp`]), for the
  * Launcher to hold and hand over to each app on the PC (empty with `appKeys: false`).
  */
-appKeys?: Array<PairedAppKey>, };
+appKeys?: Array<PairedAppKey>, 
+/**
+ * A Launcher's pairing: an enrolment token (`IDNJ1-…`, single use, valid one hour) with
+ * which the PC joins the site as a machine over IDN's link, tagged
+ * [`crate::LINK_PC_TAG`] so it may open the Vesper API there
+ * ([`crate::LINK_API_SERVICE`]). Its addresses are the site's public ones; the Launcher
+ * puts the server's LAN address first. Absent for other clients, through a relay, and
+ * while the site's link isn't running.
+ */
+linkToken?: string, };

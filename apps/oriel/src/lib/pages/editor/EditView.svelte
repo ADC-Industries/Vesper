@@ -2,6 +2,7 @@
   // The Edit page's body (the canvas's slide editor): slides on the left; the formatting bar,
   // the canvas and the text field in the centre; the inspector (with the objects docked) on the
   // right. Owns the editor state (the page's toolbar gets it through `st`) and the editing keys.
+  import { onFontAdded } from "../../edit/fonts";
   import { onDestroy, untrack } from "svelte";
   import type { Connection } from "@vesper/client";
   import { session } from "../../state/session.svelte";
@@ -47,10 +48,19 @@
 
   // Fonts for the font picker.
   $effect(() => {
-    conn.rest
-      .fonts()
-      .then((f) => (st.fonts = f))
-      .catch(() => {});
+    const load = () =>
+      conn.rest
+        .fonts()
+        .then((f) => (st.fonts = f))
+        .catch(() => {});
+    void load();
+    // A font added to the media library: the server takes it in within a moment.
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const off = onFontAdded(() => timers.push(setTimeout(load, 1500), setTimeout(load, 5000)));
+    return () => {
+      off();
+      timers.forEach(clearTimeout);
+    };
   });
 
   // The first slide shown: the live one when it belongs to this presentation. Another

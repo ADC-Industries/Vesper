@@ -4,7 +4,7 @@
 //! the reuse window; operators and admins only (a locked PIN client is a viewer: `403`).
 
 use super::*;
-use idn_open_protocol::doctor::{Check, Facts, Group, Report, SCHEMA, Status, ids};
+use ::idn_doctor::{Check, Facts, Group, Report, SCHEMA, Status, ids};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use vesper_server::idn_doctor::DoctorRun;
 

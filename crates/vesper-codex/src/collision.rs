@@ -702,6 +702,8 @@ fn typed(kind: DocumentKind, v: &Value) -> Option<Value> {
         DocumentKind::StageLayout => r::<model::StageLayout>(v),
         DocumentKind::ClearGroup => r::<model::ClearGroup>(v),
         DocumentKind::Macro => r::<model::Macro>(v),
+        DocumentKind::TranseptScene => r::<protocol::TranseptSceneDoc>(v),
+        DocumentKind::TranseptTitle => r::<protocol::TranseptTitleDoc>(v),
         DocumentKind::Look => r::<model::Look>(v),
         DocumentKind::Mask => r::<model::Mask>(v),
         DocumentKind::AudioInput => r::<model::AudioInput>(v),
@@ -740,6 +742,16 @@ pub fn current_value(c: &CollectionContent, kind: DocumentKind, id: uuid::Uuid) 
         DocumentKind::StageLayout => c.stage_layouts.iter().find(|d| d.id.0 == id).and_then(v),
         DocumentKind::ClearGroup => c.clear_groups.iter().find(|d| d.id.0 == id).and_then(v),
         DocumentKind::Macro => c.macros.iter().find(|d| d.id.0 == id).and_then(v),
+        DocumentKind::TranseptScene => c
+            .transept_scenes
+            .iter()
+            .find(|d| model::Document::id(*d) == id)
+            .and_then(v),
+        DocumentKind::TranseptTitle => c
+            .transept_titles
+            .iter()
+            .find(|d| model::Document::id(*d) == id)
+            .and_then(v),
         _ => None,
     }
 }

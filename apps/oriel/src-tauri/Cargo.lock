@@ -2851,12 +2851,8 @@ dependencies = [
 
 [[package]]
 name = "oriel"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
- "ab_glyph",
- "hidapi",
- "image",
- "midir",
  "model",
  "pro-import",
  "protocol",
@@ -2869,8 +2865,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "uuid",
  "vesper-client",
+ "vesper-controllers",
  "vesper-package",
- "wuff",
 ]
 
 [[package]]
@@ -4944,6 +4940,19 @@ dependencies = [
  "protocol",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "vesper-controllers"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "hidapi",
+ "image",
+ "midir",
+ "serde",
+ "serde_json",
+ "wuff",
 ]
 
 [[package]]

@@ -9,6 +9,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./controllers": {
+      "types": "./src/controllers/index.ts",
+      "default": "./src/controllers/index.ts"
     }
   },
   "scripts": {

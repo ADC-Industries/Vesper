@@ -189,27 +189,35 @@ export function alertAbout(a: Pick<TranseptAlert, "about">, names: ReadonlyMap<s
 
 // ---------------------------------------------------------------- disk
 
+/** Under this much recording time left the panel warns (the server's `TRANSEPT_DISK_LOW_S`). */
+export const DISK_LOW_S = 600;
+
 /**
- * The recordings disk's free space and how long it lasts: at the recording's real rate while one
- * runs (after its first half minute), else at what the settings take (`bytesPerHour`). The
- * recording stops when the disk falls under half of `minFreeGb`, so that part doesn't count.
+ * The recordings disk's free space and how long it lasts, as the server works it out
+ * (`secondsLeft`: at the recording's own rate once it has run half a minute, else at what the
+ * settings take, less the half of `minFreeGb` where a recording stops). `low`: the server's
+ * (under ten minutes, or too little to start); `tooLittle`: less free than a recording needs to
+ * start; `warn`: the words for under ten minutes.
  */
 export function diskLeft(
   disk: TranseptDiskStatus | null | undefined,
-  rec?: TranseptRecordingStatus,
-  minFreeGb?: number,
-): { text: string; hours: number | null; low: boolean; current: boolean } | null {
+): { text: string; hours: number | null; low: boolean; tooLittle: boolean; warn: string | null; current: boolean } | null {
   if (!disk) return null;
-  if (disk.freeBytes === undefined) return { text: "Free space unknown", hours: null, low: false, current: false };
-  const written = rec ? rec.bytes + rec.isos.reduce((n, i) => n + i.bytes, 0) : 0;
-  const current = !!rec && !rec.paused && rec.durationS >= 30 && written > 0;
-  const perHour = current ? (written / rec!.durationS) * 3600 : disk.bytesPerHour;
-  const reserve = ((minFreeGb ?? 0) * 1e9) / 2;
-  const usable = Math.max(0, disk.freeBytes - reserve);
-  const hours = perHour > 0 ? usable / perHour : Infinity;
-  const low = disk.freeBytes < disk.neededBytes;
+  if (disk.freeBytes === undefined) return { text: "Free space unknown", hours: null, low: false, tooLittle: false, warn: null, current: false };
+  const current = disk.atCurrentRate;
+  const hours = disk.secondsLeft === undefined ? Infinity : disk.secondsLeft / 3600;
   const when = current ? "at the current rate" : "at these settings";
-  return { text: `${bytesText(disk.freeBytes)} free · ${hoursText(hours)} of recording ${when}`, hours: Number.isFinite(hours) ? hours : null, low, current };
+  const tooLittle = disk.freeBytes < disk.neededBytes;
+  const short = disk.secondsLeft !== undefined && disk.secondsLeft < DISK_LOW_S;
+  const warn = short ? `Under ${DISK_LOW_S / 60} minutes of recording left on this disk` : null;
+  return {
+    text: `${bytesText(disk.freeBytes)} free · ${hoursText(hours)} of recording ${when}`,
+    hours: Number.isFinite(hours) ? hours : null,
+    low: disk.low,
+    tooLittle,
+    warn,
+    current,
+  };
 }
 
 // ---------------------------------------------------------------- the stream key

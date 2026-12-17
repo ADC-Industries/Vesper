@@ -42,6 +42,13 @@ use protocol::{
 use serde_json::Value;
 use std::sync::Arc;
 
+/// A manual bin as an edit leaves it, within the media library's limits for its set
+/// (`codex::bin_sets`): refused plainly beyond them.
+fn bin_limits(data: &CollectionContent, b: &MediaBin, new: bool) -> Result<(), ConfigError> {
+    crate::codex::bin_sets::check_bin(b, new, data.library.sets_in_use())
+        .map_err(|e| ApiError::new(ErrorCode::BadRequest, e).into())
+}
+
 /// Longest library / presentation / playlist name, characters.
 pub const MAX_NAME: usize = 200;
 
@@ -66,6 +73,9 @@ pub enum ContentOp {
     MovePresentation(PresentationId, MovePresentation, Option<String>),
     /// `DELETE /presentations/{id}`.
     DeletePresentation(PresentationId, Option<String>),
+    /// `DELETE /codex/collections/{c}/presentations/{id}/original` (admins): the presentation
+    /// no longer keeps the file it was imported from (`originalFile`).
+    RemoveOriginal(PresentationId),
     /// `POST /playlists`.
     CreatePlaylist(Box<CreatePlaylistNode>),
     /// `PUT /playlists/{id}`.
@@ -168,6 +178,23 @@ pub fn copy_name(name: &str) -> String {
         "Copy".to_string()
     } else {
         format!("{base}{SUFFIX}")
+    }
+}
+
+/// The name of a presentation or playlist sent whole (an undo of a delete, an import): a
+/// blank one becomes "Untitled", control characters spaces, and it is cut to [`MAX_NAME`]
+/// characters; creating and renaming by name refuse instead ([`clean_name`]).
+fn whole_name(name: &str) -> String {
+    let t: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let t: String = t.trim().chars().take(MAX_NAME).collect();
+    let t = t.trim_end();
+    if t.is_empty() {
+        crate::codex::writer::NO_NAME.to_string()
+    } else {
+        t.to_string()
     }
 }
 
@@ -700,6 +727,9 @@ pub fn plan_with(
                     if let Some(l) = p.library {
                         library_exists(data, l)?;
                     }
+                    // A presentation always has a name (one from before the rule, back from
+                    // the trash, gets one).
+                    p.name = whole_name(&p.name);
                     // New actions are checked; one this presentation stored before (its trash
                     // entry: an undo of its delete) comes back as it was.
                     let stored = crate::showdocs::Stored::of(
@@ -767,6 +797,23 @@ pub fn plan_with(
             change.presentations.push((id, Some(Arc::new(p))));
             r
         }
+        ContentOp::RemoveOriginal(id) => {
+            let cur = presentation(data, id)?;
+            if cur.original_file.is_none() {
+                return Err(err(
+                    ErrorCode::NotFound,
+                    "this presentation keeps no original file",
+                ));
+            }
+            let mut p = cur.clone();
+            p.original_file = None;
+            p.modified_at = Some(now());
+            writes.push(put(&p)?);
+            events.push(event(&p, DocumentChange::Changed, None));
+            let r = doc_rev(&p, false);
+            change.presentations.push((id, Some(Arc::new(p))));
+            r
+        }
         ContentOp::DeletePresentation(id, if_match) => {
             let cur = presentation(data, id)?;
             check_rev(cur, &if_match, "this presentation")?;
@@ -789,6 +836,7 @@ pub fn plan_with(
                         ));
                     }
                     check_parent(data, n.parent, Some(n.id))?;
+                    n.name = whole_name(&n.name);
                     n.schema_version = model::SCHEMA_VERSION;
                     (n, false)
                 }
@@ -1093,6 +1141,7 @@ pub fn plan_with(
                     b.schema_version = model::SCHEMA_VERSION;
                     b.name = clean_name(&b.name, "document.name")?;
                     b.folder = clean_folder(&b.folder, "document.folder")?;
+                    bin_limits(data, &b, true)?;
                     put_bin(
                         b.clone(),
                         Vec::new(),
@@ -1112,6 +1161,7 @@ pub fn plan_with(
                         browser,
                         ..MediaBin::default()
                     };
+                    bin_limits(data, &b, true)?;
                     let sibs = bin_siblings(data, &b.folder, browser, b.id);
                     let ids: Vec<uuid::Uuid> = sibs.iter().map(|s| s.id.0).collect();
                     let at = match body.after {
@@ -1144,6 +1194,7 @@ pub fn plan_with(
             if let Some(folder) = &body.folder {
                 b.folder = clean_folder(folder, "folder")?;
             }
+            bin_limits(data, &b, false)?;
             let mut renumbered = Vec::new();
             if body.folder.is_some() || body.after.is_some() {
                 let sibs = bin_siblings(data, &b.folder, b.browser, id);
@@ -1209,6 +1260,7 @@ pub fn plan_with(
                 })
                 .ok(),
             })?;
+            bin_limits(data, &b, false)?;
             if b != *cur {
                 writes.push(put(&b)?);
                 events.push(event(&b, DocumentChange::Changed, None));

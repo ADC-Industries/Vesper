@@ -25,6 +25,12 @@
 //   {"local": true|false}           the requests come from the server machine itself (no PC:
 //                                    always the site's admin; the web admin panel's trusted
 //                                    local browser)
+//   {"remote": "off"|"ddns"|"cgnat"|"tunnel"} remote access as in ../remoteAccess.mjs's presets
+//   {"cloud": "empty"|"missing"|"s3"|"warning"|"failing"|"late"|"checking"|"goodReport"|"badReport"} cloud backup as in ../cloudBackup.mjs's presets
+//   {"revoked": "Name"}             a machine of that name was just removed from the site (an event)
+
+import { remotePublic, remoteReset, remoteRoute } from "../remoteAccess.mjs";
+import { cloudReset, cloudRoute } from "../cloudBackup.mjs";
 
 // Times count back from the moment the stub (or a reset) set the site up.
 let NOW = Date.now();
@@ -72,9 +78,9 @@ function initial() {
     sessionSeq: 0,
     adminPasswordSet: true,
     pcs: [
-      { id: THIS_PC.id, name: THIS_PC.name, role: "operator", launcher: pcKey("k20", 30 * 1440), apps: [{ app: "oriel", key: pcKey("k1", 30 * 1440), state: "inUse" }, { app: "transept", key: pcKey("k25", 30 * 1440, null), state: "notInstalled" }], pairedAt: at(30 * 1440), lastSeen: at(0.2) },
+      { id: THIS_PC.id, name: THIS_PC.name, role: "operator", launcher: pcKey("k20", 30 * 1440), apps: [{ app: "oriel", key: pcKey("k1", 30 * 1440), state: "inUse" }, { app: "transept", key: pcKey("k25", 30 * 1440, null), state: "notInstalled" }, { app: "cantor", key: pcKey("k27", 30 * 1440, null), state: "notInstalled" }], pairedAt: at(30 * 1440), lastSeen: at(0.2) },
       { id: "pc-1a2b3c4d5e6f7a8b", name: "Stage Laptop", role: "operator", apps: [{ app: "oriel", key: pcKey("k7", 20 * 1440, 2 * 1440), state: "inUse" }], via: "Chapel Box", pairedAt: at(20 * 1440), lastSeen: at(2 * 1440) },
-      { id: "6d6f636b-0000-4000-8000-000000000003", name: "Chapel Box", role: "operator", launcher: pcKey("k21", 60 * 1440), apps: [{ app: "oriel", key: pcKey("k22", 60 * 1440, null), state: "notInstalled" }, { app: "transept", key: pcKey("k26", 60 * 1440, 1), state: "inUse" }], pairedAt: at(60 * 1440), lastSeen: at(1) },
+      { id: "6d6f636b-0000-4000-8000-000000000003", name: "Chapel Box", role: "operator", launcher: pcKey("k21", 60 * 1440), apps: [{ app: "oriel", key: pcKey("k22", 60 * 1440, null), state: "notInstalled" }, { app: "transept", key: pcKey("k26", 60 * 1440, 1), state: "inUse" }, { app: "cantor", key: pcKey("k28", 60 * 1440, 2), state: "inUse" }], pairedAt: at(60 * 1440), lastSeen: at(1) },
       { id: "6d6f636b-0000-4000-8000-000000000004", name: "Lobby Display", role: "operator", launcher: pcKey("k23", 40 * 1440), apps: [], pairedAt: at(40 * 1440), lastSeen: at(3) },
       { id: "pc-99aa88bb77cc66dd", name: "Office Browser", role: "operator", apps: [{ app: "oriel", key: pcKey("k24", 12 * 1440, 300), state: "inUse" }], browser: true, pairedAt: at(12 * 1440), lastSeen: at(300) },
     ],
@@ -91,6 +97,15 @@ function initial() {
     revision: "r12",
     // The site's name (synthetic); not set: the server's name.
     name: null,
+    // What the site needs of a machine's link (IDN's defaults).
+    linkNeed: { upKbps: 0, downKbps: 0, rttMs: 500, lossPct: 5 },
+    // Off-site join tokens (never the token in the list): one a machine asks with, one used,
+    // one ran out.
+    offSiteJoins: [
+      { id: "t3", name: "Home Office PC", createdAt: at(60), expiresAt: later(1380), state: "asking", usedBy: "fp-home" },
+      { id: "t2", name: "Mission Campus Box", createdAt: at(3 * 1440), expiresAt: at(2 * 1440), state: "used", usedBy: "fp-mission" },
+      { id: "t1", createdAt: at(9 * 1440), expiresAt: at(8 * 1440), state: "expired" },
+    ],
     devices: [
       { fingerprint: "fp-codex", name: "Codex", kind: "app", admin: false, health: "online", problems: [], restarting: [], services: [], node: false, builtIn: true, connections: ["lan"] },
       {
@@ -165,6 +180,8 @@ function initial() {
     pairings: [
       { id: "p3", client: "Youth Laptop", via: "Booth A", address: "192.0.2.88", relayed: false, askedAt: at(4) },
       { id: "p4", client: "Choir Room PC", via: "Booth A", address: "192.0.2.89", relayed: false, askedAt: at(3), launcher: "6d6f636b-0000-4000-8000-000000000001", appKeys: true, checkCode: "305718" },
+      // A machine asking off site to join with an off-site join token: not on the site yet.
+      { id: "j6", client: "Home Office PC", via: "Booth A", relayed: false, askedAt: at(2), appKeys: false, offSiteJoin: "Home Office PC", askingToJoin: true },
     ],
     joinCode: { id: 12, code: "482913", expiresAt: later(9.7), expiresInSeconds: 581, triesLeft: 5, issuer: "Oriel – Booth PC" },
     events: [
@@ -221,6 +238,66 @@ function initial() {
 }
 
 let site = initial();
+
+/** The "link" preset: two machines reached over the site's link (a PC at the youth room, a box
+ *  at another campus whose link is slow and busy), and a site that needs 4 Mbit/s each way. */
+function linkPreset() {
+  const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+  site.linkNeed = { upKbps: 4000, downKbps: 4000, rttMs: 500, lossPct: 5 };
+  site.devices = [
+    ...site.devices.filter((d) => d.fingerprint !== "fp-youth" && d.fingerprint !== "fp-mission"),
+    {
+      fingerprint: "fp-youth",
+      name: "Youth Room PC",
+      kind: "app",
+      admin: false,
+      health: "online",
+      problems: [],
+      version: "0.4.32-Beta67",
+      connections: ["link"],
+      idnCompat: "ok",
+      restarting: [],
+      services: [],
+      node: true,
+      link: {
+        machine: "fp-youth",
+        transport: "quic",
+        rttMs: 38.4,
+        upKbps: 180,
+        downKbps: 1450,
+        upLossPct: 0.2,
+        sampledAt: ago(0.1),
+        test: { state: "done", startedAt: ago(122), endedAt: ago(121.9), maxBytes: 16 * 1048576, maxMs: 5000, needUpKbps: 4000, needDownKbps: 4000, down: { kbps: 41_200, bytes: 16 * 1048576, ms: 3260, limitedBy: "bytes" }, up: { kbps: 11_800, bytes: 7_375_000, ms: 5000, limitedBy: "time" }, enough: true },
+      },
+    },
+    {
+      fingerprint: "fp-mission",
+      name: "Mission Campus Box (Vesper)",
+      kind: "app",
+      admin: false,
+      health: "needsAttention",
+      reason: "Its link to the site counts as slow",
+      problems: [{ problem: "site_link_slow", level: "warning", text: "Its link to the site counts as slow", fields: {} }],
+      version: "0.4.32-Beta67",
+      connections: ["link"],
+      idnCompat: "ok",
+      restarting: [],
+      services: [],
+      node: true,
+      link: {
+        machine: "fp-mission",
+        transport: "websocket",
+        rttMs: 640,
+        upKbps: 420,
+        downKbps: 3100,
+        sampledAt: ago(0.1),
+        slow: ["rtt", "test_up"],
+        slowSince: ago(35),
+        test: { state: "done", startedAt: ago(41), endedAt: ago(40.9), maxBytes: 16 * 1048576, maxMs: 5000, needUpKbps: 4000, needDownKbps: 4000, down: { kbps: 6_900, bytes: 4_312_000, ms: 5000, limitedBy: "time" }, up: { kbps: 1_850, bytes: 1_156_000, ms: 5000, limitedBy: "time" }, enough: false },
+      },
+    },
+  ];
+}
 
 /** The stub site's state now (for the other stub routes: the admin panel's). */
 export const stubSite = () => site;
@@ -303,9 +380,9 @@ function importPreview(id) {
   };
 }
 
-const ADMIN_WRITES = /^\/site\/(name|settings|join-requests|pairing|join-code|join-codes|devices|pairings|pcs|pairing-codes|admin-password|api-keys|users|password|join|leave)|^\/codex\/(backups\/.+\/restore|backups\/restores|backups\/snapshots$|export)/;
+const ADMIN_WRITES = /^\/site\/(name|settings|join-requests|pairing|join-code|join-codes|devices|pairings|pcs|pairing-codes|admin-password|api-keys|users|password|join|leave|remote-access|cloud-backup|link-need|off-site-joins)|^\/codex\/(backups\/.+\/restore|backups\/restores|backups\/snapshots$|export)/;
 /** Reads only an admin may make. */
-const ADMIN_READS = /^\/site\/(settings|pairing-code|pairing-codes)$/;
+const ADMIN_READS = /^\/site\/(settings|pairing-code|pairing-codes|cloud-backup|off-site-joins)$/;
 
 export default function siteRoutes(ctx) {
   const { json, apiError } = ctx;
@@ -391,6 +468,8 @@ export default function siteRoutes(ctx) {
       readBody(req, (b) => {
         if (b.reset) {
           site = initial();
+          remoteReset();
+          cloudReset();
           ctx.push({ type: "siteChanged", parts: ["status"] });
         }
         if (b.access) {
@@ -407,6 +486,19 @@ export default function siteRoutes(ctx) {
           ctx.push({ type: "siteChanged", parts: ["status"] });
         }
         if (b.local !== undefined) site.local = b.local;
+        if (b.remote) {
+          remoteReset(b.remote);
+          ctx.push({ type: "siteChanged", parts: ["remoteAccess"] });
+        }
+        if (b.cloud) {
+          cloudReset(b.cloud);
+          ctx.push({ type: "siteChanged", parts: ["cloudBackup"] });
+        }
+        if (b.link) {
+          linkPreset();
+          ctx.push({ type: "siteChanged", parts: ["devices"] });
+        }
+        if (b.revoked) site.events = [{ name: "device_revoked", level: "info", text: `${b.revoked} was removed from the site`, at: new Date().toISOString(), machine: b.revoked, fingerprint: "d4c3b2a1", detail: {} }, ...site.events];
         json(res, 200, { ok: true });
       });
       return true;
@@ -415,12 +507,16 @@ export default function siteRoutes(ctx) {
 
     // Admin actions (and admin reads) of a window that isn't an admin: 403 (the unlock itself
     // and `DELETE /site/pcs/me` never are).
-    const adminNeeded = (m !== "GET" && ADMIN_WRITES.test(path) && path !== "/site/unlock" && path !== "/site/pcs/me") || (m === "GET" && ADMIN_READS.test(path));
+    const adminNeeded =
+      (m !== "GET" && ADMIN_WRITES.test(path) && path !== "/site/unlock" && path !== "/site/pcs/me" && !path.endsWith("/link-test")) || (m === "GET" && ADMIN_READS.test(path));
     if (adminNeeded && !isAdmin(req)) {
       apiError(res, 403, "forbidden", "This PC isn't an admin: unlock admin with the admin password first.");
       return true;
     }
     const settings = () => ({ enabled: true, joinMode: site.joinMode, access: site.access, adminPasswordSet: site.adminPasswordSet, revision: site.revision });
+
+    if (path === "/site/remote-access") return remoteRoute(req, res, { json, apiError, readBody, push: (e) => ctx.push(e) });
+    if (path.startsWith("/site/cloud-backup") && cloudRoute(req, res, path, { json, apiError, readBody, push: (e) => ctx.push(e) })) return true;
 
     // ---------------------------------------------------------------- site access
     if (path === "/site/pcs" && m === "GET") return json(res, 200, [...site.pcs].sort((a, b) => a.name.localeCompare(b.name))), true;
@@ -553,6 +649,69 @@ export default function siteRoutes(ctx) {
       return true;
     }
     if (path === "/site/devices" && m === "GET") return json(res, 200, site.devices), true;
+    if (path === "/site/off-site-joins" && m === "GET") return json(res, 200, site.offSiteJoins), true;
+    if (path === "/site/off-site-joins" && m === "POST") {
+      readBody(req, (b) => {
+        if (!remotePublic()) return apiError(res, 409, "conflict", "Set up remote access first (Site ▸ Remote access: a public address): without one, a machine outside the site's network can't reach the site with the token");
+        const hours = b.hours ?? 24;
+        if (hours < 1 || hours > 168) return json(res, 400, { error: { code: "badRequest", message: "an off-site join token lasts 1 to 168 hours", field: "hours" } });
+        const id = `t${site.offSiteJoins.length + 1}`;
+        const join = { id, ...(b.name ? { name: b.name } : {}), createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + hours * 3600_000).toISOString(), state: "waiting" };
+        site.offSiteJoins = [join, ...site.offSiteJoins];
+        // A synthetic token (not a real one) and its QR code: a fixed pattern of squares.
+        const token = "IDNJ1-eyJ2IjoxLCJzaXRlIjoic3ludGhldGljLWV4YW1wbGUiLCJ1cmxzIjpbImlkbjovL2dyYWNlLWNoYXBlbC10ZXN0LmR1Y2tkbnMub3JnOjI5MjA2Il0sInNlY3JldCI6IkVYQU1QTEUtT05MWS0wMDAwIn0";
+        let path = "";
+        for (let y = 0; y < 29; y++) for (let x = 0; x < 29; x++) if ((x * 7 + y * 13 + x * y) % 3 === 0 || (x < 7 && y < 7) || (x > 21 && y < 7) || (x < 7 && y > 21)) path += `M${x + 4},${y + 4}h1v1h-1z`;
+        const qrSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 37 37" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
+        json(res, 201, { join, token, qrSvg });
+      });
+      return true;
+    }
+    if (parts[1] === "off-site-joins" && parts[2] && m === "DELETE") {
+      const j = site.offSiteJoins.find((x) => x.id === parts[2]);
+      if (!j) return apiError(res, 404, "notFound", `no off-site join token ${parts[2]}`), true;
+      if (j.state === "used") return apiError(res, 409, "conflict", "that token was used: a machine joined with it"), true;
+      if (j.state === "refused") return apiError(res, 409, "conflict", "the machine that asked with that token was refused already"), true;
+      if (j.state === "asking") {
+        // Taken back while a machine asks with it: that machine is refused.
+        j.state = "refused";
+        site.pairings = site.pairings.filter((x) => !(x.askingToJoin && x.offSiteJoin === (j.name ?? j.id)));
+        return ok(res);
+      }
+      site.offSiteJoins = site.offSiteJoins.filter((x) => x !== j);
+      return ok(res);
+    }
+    if (path === "/site/link-need" && m === "GET") return json(res, 200, site.linkNeed), true;
+    if (path === "/site/link-need" && m === "PUT") {
+      readBody(req, (b) => {
+        site.linkNeed = { ...site.linkNeed, ...b };
+        json(res, 200, site.linkNeed);
+      });
+      return true;
+    }
+    if (parts[1] === "devices" && parts[3] === "link-test" && m === "POST") {
+      const d = site.devices.find((x) => x.fingerprint === parts[2]);
+      if (!d) return apiError(res, 404, "notFound", "No such device"), true;
+      if (!d.link) return apiError(res, 409, "conflict", `${d.name} isn't connected over the site's link now: the test measures that link`), true;
+      // The campus box's link carries a stream: IDN refuses a test over 2 Mbit/s.
+      if (d.fingerprint === "fp-mission") return apiError(res, 409, "conflict", "Busy: try when it is idle (the link carries 3100 kbit/s down, over the 2000 kbit/s a test allows)"), true;
+      if (d.link.test?.state === "running") return apiError(res, 409, "conflict", "Busy: try when it is idle (a test of this machine runs)"), true;
+      const started = new Date().toISOString();
+      d.link.test = { state: "running", startedAt: started, maxBytes: 16 * 1048576, maxMs: 5000, needUpKbps: site.linkNeed.upKbps, needDownKbps: site.linkNeed.downKbps };
+      setTimeout(() => {
+        d.link.test = {
+          ...d.link.test,
+          state: "done",
+          endedAt: new Date().toISOString(),
+          down: { kbps: 38_400, bytes: 16 * 1048576, ms: 3495, limitedBy: "bytes" },
+          up: { kbps: 9_350, bytes: 5_843_000, ms: 5000, limitedBy: "time" },
+          enough: true,
+        };
+        site.events = [{ name: "site_link_tested", level: "info", text: `Link test of ${d.name}: 38.4 Mbit/s down, 9.4 Mbit/s up`, at: new Date().toISOString(), fingerprint: d.fingerprint, machine: d.name, detail: {} }, ...site.events];
+        ctx.push({ type: "siteChanged", parts: ["devices"] });
+      }, 3000);
+      return json(res, 200, d), true;
+    }
     if (parts[1] === "devices" && parts[2]) {
       const d = site.devices.find((x) => x.fingerprint === parts[2]);
       if (!d) return apiError(res, 404, "notFound", "No such device"), true;
@@ -622,7 +781,7 @@ export default function siteRoutes(ctx) {
           const k = (kid) => ({ keyId: kid, createdAt: new Date().toISOString() });
           site.pcs = [
             ...site.pcs,
-            { id, name: p.client, role: b.role ?? "operator", ...(p.launcher ? { launcher: k("k12l") } : {}), apps: p.launcher ? (p.appKeys ? [{ app: "oriel", key: k("k12"), state: "notInstalled" }, { app: "transept", key: k("k12t"), state: "notInstalled" }] : []) : [{ app: "oriel", key: k("k12"), state: "inUse" }], pairedAt: new Date().toISOString() },
+            { id, name: p.client, role: b.role ?? "operator", ...(p.launcher ? { launcher: k("k12l") } : {}), apps: p.launcher ? (p.appKeys ? [{ app: "oriel", key: k("k12"), state: "notInstalled" }, { app: "transept", key: k("k12t"), state: "notInstalled" }, { app: "cantor", key: k("k12c"), state: "notInstalled" }] : []) : [{ app: "oriel", key: k("k12"), state: "inUse" }], pairedAt: new Date().toISOString() },
           ];
           site.apiKeys = [{ id: "k12", name: `Oriel – ${p.client}`, engine: "app:vesper", machine: "*", scope: "control", createdAt: new Date().toISOString(), by: "admin", expiresAt: later(3650 * 1440), revoked: false, pc: id }, ...site.apiKeys];
         }

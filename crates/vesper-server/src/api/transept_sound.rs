@@ -9,6 +9,11 @@
 //! | `PUT   /transept/sound/sources` | `PutTranseptSoundSources` (admins) → `TranseptStreamMix`; `400` with the field |
 //! | `PATCH /transept/sound/sources/{id}` | `PatchTranseptSoundLevel` (operators) → `TranseptStreamMix`; `404` no such source |
 //! | `PATCH /transept/sound/master` | `PatchTranseptSoundLevel` without `solo` (operators) → `TranseptStreamMix` |
+//! | `PUT   /transept/sound/cantor-vertical-bus` | `PutTranseptCantorVerticalBus` (admins) → `TranseptStreamMix`; `400` not a desk bus |
+//!
+//! While Vesper Cantor mixes the stream (`streamMix.cantor`), the strip's `PATCH`es move the
+//! desk: `desk:N` a channel's send into the stream bus, the master the stream bus's fader
+//! (operators, as on the desk); a solo is `409` (solo on the desk).
 //! | `GET   /transept/sound/monitor` | WebSocket (operators, the video socket's sign-in): the monitor as binary `TranseptMonitorHeader` + 16-bit PCM chunks |
 
 use super::transept::{Who, run};
@@ -16,7 +21,10 @@ use super::*;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use futures_util::{SinkExt, StreamExt};
 use protocol::SiteRole;
-use protocol::{PatchTranseptSoundLevel, PutTranseptSoundSources, TranseptStreamMix};
+use protocol::{
+    PatchTranseptSoundLevel, PutTranseptCantorVerticalBus, PutTranseptSoundSources,
+    TranseptStreamMix,
+};
 use serde_json::json;
 use std::time::Instant;
 use tokio::sync::broadcast::error::RecvError;
@@ -30,6 +38,10 @@ pub(super) fn routes() -> Router<AppState> {
             axum::routing::patch(patch_source),
         )
         .route("/transept/sound/master", axum::routing::patch(patch_master))
+        .route(
+            "/transept/sound/cantor-vertical-bus",
+            axum::routing::put(put_cantor_vertical_bus),
+        )
         .route("/transept/sound/monitor", get(monitor))
 }
 
@@ -59,6 +71,32 @@ async fn put_sources(
             let mix = t.set_sound_sources(b)?;
             sh.transept_sound.apply(&mix);
             Ok(mix)
+        },
+    )
+    .await?;
+    ok(r)
+}
+
+async fn put_cantor_vertical_bus(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> ApiResult<TranseptStreamMix> {
+    let b: PutTranseptCantorVerticalBus = parse_body(&body)?;
+    let detail = json!({"bus": b.bus});
+    let r = run(
+        &app,
+        &access,
+        peer,
+        Who::Admin,
+        "transept.sound.cantorVerticalBus",
+        detail,
+        true,
+        move |t, sh| {
+            t.set_cantor_vertical_bus(b.bus)?;
+            sh.transept_sound.follow_cantor(true);
+            Ok(t.status().stream_mix)
         },
     )
     .await?;
@@ -103,6 +141,12 @@ async fn level(
         detail,
         false,
         move |t, sh| {
+            if sh.transept_sound.in_cantor() {
+                // Mixed in Cantor: the strip moves the desk.
+                sh.cantor.stream_level(id.as_deref(), &b)?;
+                sh.transept_sound.follow_cantor(true);
+                return Ok(t.status().stream_mix);
+            }
             let mix = t.set_sound_level(id.as_deref(), b)?;
             sh.transept_sound.apply(&mix);
             Ok(mix)

@@ -2865,7 +2865,7 @@ async fn a_tags_version_finds_the_package_signed_with_a_tilde() {
 /// checks, the facts and no keys.
 #[tokio::test(flavor = "multi_thread")]
 async fn diagnostics_show_idns_doctor_report() {
-    use idn_open_protocol::doctor::{Check, Facts, Group, Report, SCHEMA, Status, ids};
+    use ::idn_doctor::{Check, Facts, Group, Report, SCHEMA, Status, ids};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let report = Report {
@@ -2963,7 +2963,7 @@ async fn diagnostics_show_idns_doctor_report() {
 /// "not used by this machine yet" (R9 A3-2).
 #[tokio::test(flavor = "multi_thread")]
 async fn diagnostics_count_a_hosted_idn_node() {
-    use idn_open_protocol::doctor::{Check, Facts, Group, Report, SCHEMA, Status, ids};
+    use ::idn_doctor::{Check, Facts, Group, Report, SCHEMA, Status, ids};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let report = Report {
@@ -3075,7 +3075,7 @@ fn fake_http(answers: Vec<(&'static str, String)>) -> std::net::SocketAddr {
 /// than "no IDN Node runs here" (R10 B6-1).
 #[tokio::test(flavor = "multi_thread")]
 async fn diagnostics_report_a_node_the_box_or_server_failed_to_host() {
-    use idn_open_protocol::doctor::{Check, Facts, Group, Report, SCHEMA, Status, ids};
+    use ::idn_doctor::{Check, Facts, Group, Report, SCHEMA, Status, ids};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let report = Report {
@@ -4521,8 +4521,8 @@ async fn the_pcs_app_keys_are_held_handed_over_and_reissued() {
     );
     // Another app: 404, whatever the method.
     for (m, p) in [
-        ("GET", "/launcher/v1/app-key/cantor"),
-        ("POST", "/launcher/v1/app-key/cantor/reissue"),
+        ("GET", "/launcher/v1/app-key/mosaic"),
+        ("POST", "/launcher/v1/app-key/mosaic/reissue"),
         ("GET", "/launcher/v1/app-key/Oriel"),
     ] {
         let (s, v) = api_json(api, m, p, if m == "GET" { "" } else { "{}" }).await;
@@ -5787,4 +5787,66 @@ async fn leaving_when_the_sites_server_has_no_row_for_the_pc_any_more() {
     let left = a.leave_site().await.unwrap();
     assert!(left.server_told, "{left:?}");
     assert!(a.site().is_none());
+}
+
+/// Bug run 3 (W1-2): an app added with "Add app" (the `install` action) on a PC whose role was
+/// chosen in the Launcher's wizard is ticked in that choice, so the roles pass (every check)
+/// keeps it. Vesper Transept is ticked by no role: before, the next pass removed it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_added_app_is_ticked_so_the_chosen_role_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("station");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("manifest.json"),
+        r#"{"products":{"vesper-oriel":{"version":"1.0.0"},"vesper-transept":{"version":"0.1.0"}}}"#,
+    )
+    .unwrap();
+    // The wizard's saved choice: an operator station (Oriel), nothing else ticked.
+    std::fs::write(
+        state.join("setup.json"),
+        serde_json::json!({"role": "operator", "done": true, "roles": ["presentation"]})
+            .to_string(),
+    )
+    .unwrap();
+    let cfg: Config = serde_json::from_value(serde_json::json!({
+        "stateDir": state, "keyDir": null, "machineName": "station",
+        "github": {"enabled": false},
+        "products": [
+            {"product": "vesper-oriel", "name": "Oriel", "install": {"kind": "dir"}, "healthUrl": ""},
+            {"product": "vesper-transept", "name": "Vesper Transept", "install": {"kind": "dir"}, "healthUrl": ""},
+        ],
+    }))
+    .unwrap();
+    let l = Launcher::open(cfg).unwrap();
+    let (api, _) = serve_api(&l);
+    // "Add app" of Transept (here already installed: the action's quick path, which ticks it
+    // as a finished install does).
+    let (s, v) = api_json(
+        api,
+        "POST",
+        "/launcher/v1/actions",
+        r#"{"type":"install","product":"vesper-transept","version":"0.1.0"}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["result"], "installed", "{v}");
+    let setup: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(state.join("setup.json")).unwrap()).unwrap();
+    assert_eq!(setup["products"]["transept"], true, "{setup}");
+    assert_eq!(setup["role"], "operator", "{setup}");
+    // The roles pass keeps it.
+    l.act_on_roles().await;
+    assert_eq!(
+        l.installed("vesper-transept").version.as_deref(),
+        Some("0.1.0"),
+        "the roles pass removed the added app"
+    );
+    let run: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(state.join("roles.json")).unwrap_or_default())
+            .unwrap_or_default();
+    assert!(
+        !run.to_string().contains("transeptRemove"),
+        "no removal planned: {run}"
+    );
 }

@@ -36,9 +36,9 @@ const close = (a: number[], b: number[]) => a.forEach((v, i) => expect(v).toBeCl
 
 describe("roles", () => {
   it("lets admins edit, operators show and hide, viewers nothing", () => {
-    expect(libraryRights("admin")).toEqual({ edit: true, live: true });
-    expect(libraryRights("operator")).toEqual({ edit: false, live: true });
-    expect(libraryRights("viewer")).toEqual({ edit: false, live: false });
+    expect(libraryRights("admin")).toEqual({ edit: true, scenes: true, live: true });
+    expect(libraryRights("operator")).toEqual({ edit: false, scenes: true, live: true });
+    expect(libraryRights("viewer")).toEqual({ edit: false, scenes: false, live: false });
   });
 });
 

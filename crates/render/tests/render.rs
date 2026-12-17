@@ -1650,3 +1650,96 @@ fn a_part_faded_paragraphs_outline_does_not_show_through_its_glyphs() {
     let blue = |p: [u8; 4]| p[2] > 60 && p[1] < 40;
     assert!(bbox(&outlined, blue).is_some(), "the outline is drawn");
 }
+
+/// Text in a font only the media library holds renders with it once the library's files are
+/// set and taken in (`poll_fonts`): before, it falls back (reported); after, the same frame is
+/// drawn in the library's face (no issue, other pixels), and the family is marked as the
+/// library's. Dropped from the library, it falls back again. The library's file is the
+/// system's DejaVu Serif copied at test time (nothing third-party in the repository); skipped
+/// where DejaVu isn't installed in the usual Linux place.
+#[test]
+fn text_in_a_library_only_font_renders_with_it() {
+    let dejavu = std::path::Path::new("/usr/share/fonts/truetype/dejavu");
+    let (sans, serif) = (
+        dejavu.join("DejaVuSans.ttf"),
+        dejavu.join("DejaVuSerif.ttf"),
+    );
+    if !sans.is_file() || !serif.is_file() {
+        eprintln!("DejaVu isn't installed: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("render-library-font-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib_serif = dir.join("Library Serif.ttf");
+    std::fs::copy(&serif, &lib_serif).unwrap();
+
+    let library = render::LibraryFonts::new();
+    let mut r = Renderer::new(RendererOptions {
+        system_fonts: false,
+        font_dirs: vec![sans],
+        library_fonts: Some(library.clone()),
+        ..RendererOptions::default()
+    })
+    .unwrap();
+    let mut tb = text_box("Grace", 60.0);
+    tb.default_style.font_family = Some("DejaVu Serif".into());
+    tb.default_style.font_weight = Some(400);
+    let slide = slide_with(vec![Element::text(Rect::new(0.0, 0.0, 960.0, 300.0), tb)]);
+    let draw = |r: &mut Renderer| {
+        let f = r
+            .render_layers(
+                ScreenConfig::opaque(W, H),
+                &[LayerContent::slide(&slide, canvas())],
+            )
+            .unwrap();
+        (f.data, r.take_report())
+    };
+    let took_in = |r: &mut Renderer| {
+        for _ in 0..1000 {
+            if r.poll_fonts() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the library's fonts were never taken in");
+    };
+    let serif_issue = |report: &render::RenderReport| {
+        report
+            .fonts
+            .iter()
+            .find(|i| i.requested.family == "DejaVu Serif")
+            .map(|i| i.matched)
+    };
+
+    let (fallback, report) = draw(&mut r);
+    assert_eq!(serif_issue(&report), Some(FontMatch::Fallback));
+    assert!(!r.font_families().iter().any(|f| f.family == "DejaVu Serif"));
+
+    assert!(library.set(vec![lib_serif.clone()]));
+    let generation = r.font_generation();
+    took_in(&mut r);
+    assert_eq!(r.font_generation(), generation + 1);
+    let fam = r
+        .font_families()
+        .into_iter()
+        .find(|f| f.family == "DejaVu Serif")
+        .expect("the library's family is listed");
+    assert!(fam.library);
+    assert!(
+        !r.font_families()
+            .iter()
+            .find(|f| f.family == "DejaVu Sans")
+            .unwrap()
+            .library
+    );
+    let (with_library, report) = draw(&mut r);
+    assert_eq!(serif_issue(&report), None, "{report}");
+    assert_ne!(fallback, with_library, "drawn in another face");
+
+    assert!(library.set(Vec::new()));
+    took_in(&mut r);
+    let (again, report) = draw(&mut r);
+    assert_eq!(serif_issue(&report), Some(FontMatch::Fallback));
+    assert_eq!(again, fallback, "the fallback again, pixel for pixel");
+    let _ = std::fs::remove_dir_all(dir);
+}

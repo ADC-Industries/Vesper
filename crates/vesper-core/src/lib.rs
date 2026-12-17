@@ -9,10 +9,12 @@
 //! - [`change`]: document revisions and a refused change ([`change::ConfigError`]).
 //! - [`fs`]: files written atomically and durably (flushed before and after the rename).
 //! - [`lock`]: locks a mutex, ignoring poisoning.
+//! - [`qr`]: a text as a QR code (SVG).
 
 pub mod change;
 pub mod fs;
 pub mod http;
+pub mod qr;
 
 use std::sync::Mutex;
 

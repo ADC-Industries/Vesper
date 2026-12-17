@@ -2,10 +2,14 @@
 //! `127.0.0.1:5556`): `GET /launcher/v1/app-key/{app}` hands one over
 //! (`protocol::AppKeyHandoff`), `POST /launcher/v1/app-key/{app}/reissue` asks the site for a
 //! fresh one after the site refused it. Generic over the app (`protocol::PcApp`: `oriel`,
-//! `transept`), so every Vesper desktop app carries the same two commands
+//! `transept`, `cantor`), so every Vesper desktop app carries the same two commands
 //! (`launcher_app_key`, `launcher_app_key_reissue`, each with `{app}`). That API refuses requests a browser makes for a web page, so Oriel asks from here, not
 //! from its webview: a plain HTTP/1.1 request over loopback, without `Origin` or `Referer`,
 //! addressed to `127.0.0.1`, with `Content-Type: application/json` on the `POST`.
+//!
+//! The PC's link (`GET /launcher/v1/link`, `protocol::LauncherLink`, the command
+//! `launcher_link`): the apps reach the site's server through the Launcher's local proxy on
+//! loopback (all app traffic goes through IDN's link, the LAN included).
 //!
 //! `Ok(None)`: the Launcher answered `404` (this PC isn't in a site, or has no key for the app).
 //! `Err`: no Launcher answered, or it answered something else (the frontend treats it as "no
@@ -15,7 +19,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-use protocol::{AppKeyHandoff, PcApp};
+use protocol::{AppKeyHandoff, LauncherLink, PcApp};
 
 /// The Launcher's local API.
 pub const LAUNCHER_API: &str = "127.0.0.1:5556";
@@ -176,6 +180,22 @@ pub fn app_key(
     }
 }
 
+/// The PC's link and the apps' proxy from the Launcher at `addr` (`GET /launcher/v1/link`).
+pub fn link(addr: SocketAddr) -> Result<LauncherLink, String> {
+    let answer = request(
+        addr,
+        "GET",
+        "/launcher/v1/link",
+        None,
+        Duration::from_secs(5),
+    )?;
+    match answer.status {
+        200 => serde_json::from_slice(&answer.body)
+            .map_err(|e| format!("the Vesper Launcher's link isn't readable: {e}")),
+        s => Err(format!("the Vesper Launcher answered {s} for its link")),
+    }
+}
+
 /// The Launcher's address on this machine.
 fn launcher_addr() -> SocketAddr {
     LAUNCHER_API.parse().expect("a socket address")
@@ -195,6 +215,15 @@ pub async fn launcher_app_key(app: PcApp) -> Result<Option<AppKeyHandoff>, Strin
 #[tauri::command]
 pub async fn launcher_app_key_reissue(app: PcApp) -> Result<Option<AppKeyHandoff>, String> {
     tauri::async_runtime::spawn_blocking(move || app_key(launcher_addr(), app, true))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The PC's link to its site as this machine's Launcher keeps it: where the apps' proxy
+/// is, and whether the link is up. From the frontend: `invoke("launcher_link")`.
+#[tauri::command]
+pub async fn launcher_link() -> Result<LauncherLink, String> {
+    tauri::async_runtime::spawn_blocking(move || link(launcher_addr()))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -306,6 +335,28 @@ mod tests {
         assert!(app_key(free, PcApp::Oriel, false)
             .unwrap_err()
             .contains("doesn't answer"));
+    }
+
+    #[test]
+    fn the_link_is_asked_for_its_proxy() {
+        let (addr, h) = fake(http(
+            "200 OK",
+            r#"{"proxy":"http://127.0.0.1:5559","enrolled":true,"connected":true,"transport":"quic","site":"Example Church","serverId":"ef405d09-d621-4bc9-8846-beefcf530b86","pairAgain":false}"#,
+        ));
+        let l = link(addr).unwrap();
+        assert_eq!(l.proxy.as_deref(), Some("http://127.0.0.1:5559"));
+        assert!(l.connected && !l.pair_again);
+        assert_eq!(l.site.as_deref(), Some("Example Church"));
+        assert!(h
+            .join()
+            .unwrap()
+            .starts_with("GET /launcher/v1/link HTTP/1.1\r\n"));
+        let (addr, h) = fake(http(
+            "404 Not Found",
+            r#"{"error":{"code":"notFound","message":"no"}}"#,
+        ));
+        assert!(link(addr).unwrap_err().contains("404"));
+        h.join().unwrap();
     }
 
     #[test]

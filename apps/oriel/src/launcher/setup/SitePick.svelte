@@ -1,6 +1,7 @@
 <script lang="ts">
   // The sites found on the network to pick from (`list`), and "My site isn't listed" with the
   // field for a server's name or address (`toggle`).
+  import * as L from "../logic";
   import type { LauncherState } from "../state.svelte";
 
   let { st, list = true, toggle = true }: { st: LauncherState; list?: boolean; toggle?: boolean } = $props();
@@ -29,7 +30,7 @@
   {/if}
   {#if open}
     <label class="lab"
-      >Server's name or address<input
+      >Server's name or address, or an off-site join token{#if L.isJoinToken(wz.typed)}<span class="offsite-tag" data-testid="offsite-pill">Off-site join</span>{/if}<input
         class="field"
         id="typed"
         type="text"
@@ -41,7 +42,25 @@
           wz.typed = e.currentTarget.value;
           wz.error = "";
         }}
-      /><span class="hint">Whoever set up the server can find this in its Launcher under This PC.</span></label
+      /><span class="hint"
+        >{L.isJoinToken(wz.typed)
+          ? "This PC joins the site's link over the internet with this token, then asks to join: it is not on the site until someone there approves it in Oriel. The token works once."
+          : "Whoever set up the server can find this in its Launcher under This PC. Away from the site's network? Paste the off-site join token an admin made in Oriel › Site."}</span
+      ></label
     >
   {/if}
 {/if}
+
+<style>
+  .offsite-tag {
+    align-self: flex-start;
+    margin: 2px 0;
+    padding: 1px 8px;
+    border-radius: 10px;
+    background: var(--info-bg);
+    border: 1px solid var(--info-line);
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 700;
+  }
+</style>

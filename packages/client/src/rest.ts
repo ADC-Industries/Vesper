@@ -244,7 +244,9 @@ export class RestClient {
     const t = this.token();
     if (t) headers.Authorization = `Bearer ${t}`;
     Object.assign(headers, this.sessionHeader());
-    if (body !== undefined) headers["Content-Type"] = "application/json";
+    // A Blob (a file being uploaded) goes as it is; anything else as JSON.
+    const raw = typeof Blob !== "undefined" && body instanceof Blob;
+    if (body !== undefined) headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? this.timeoutMs);
     let res: Response;
@@ -253,7 +255,7 @@ export class RestClient {
       res = await this.fetchImpl(this.url(path, params), {
         method,
         headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: body === undefined ? undefined : raw ? (body as Blob) : JSON.stringify(body),
         signal: ctrl.signal,
       });
       // The body too: the link can drop (or stall) after the headers came.

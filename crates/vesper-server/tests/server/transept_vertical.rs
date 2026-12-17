@@ -464,28 +464,24 @@ async fn operators_switch_the_vertical_version_and_admins_set_it_up() {
             t("/vertical"),
             json!({"enabled": true, "mode": "follow"}),
         ),
-        (
-            "PUT",
-            t(&format!("/scenes/{scene}/vertical")),
-            framing.clone(),
-        ),
     ] {
         let r = call(addr, method, &path, b, Some(body)).await;
         assert_eq!(r.status, 403, "an operator may not {method} {path}");
     }
-    let admin = unlocked(addr, a_key).await;
+    // A scene's framing is the scene's: operators change scenes.
     ok(
         &call(
             addr,
             "PUT",
             &t(&format!("/scenes/{scene}/vertical")),
-            Some(&admin),
+            b,
             Some(framing),
         )
         .await,
         200,
-        "an admin frames the scene",
+        "an operator frames the scene",
     );
+    let admin = unlocked(addr, a_key).await;
     let audit = ok(
         &call(addr, "GET", "/api/v1/site/audit", Some(&admin), None).await,
         200,

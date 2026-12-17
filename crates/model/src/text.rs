@@ -58,6 +58,11 @@ default_fns! {
     default_outline_width, is_default_outline_width: f64 = 3.0;
 }
 
+/// The largest font file the media library takes (the Codex refuses a bigger upload) and a
+/// renderer reads (it skips a bigger library file): every render box reads each library font
+/// whole into memory. Real fonts are far smaller (a large CJK family is about 20 MiB).
+pub const MAX_FONT_BYTES: u64 = 50 << 20;
+
 /// A font description: family + weight + italic, with an optional exact PostScript face.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

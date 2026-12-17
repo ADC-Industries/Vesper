@@ -36,7 +36,7 @@
 
   const names = $derived({ cameras, inputs, scenes });
   let main = $derived(sizeOf(resolution));
-  let readonly = $derived(!rights.edit);
+  let readonly = $derived(!rights.scenes);
 
   /** The frames placed by hand, as being edited. */
   let frames = $state.raw<VerticalFrame[]>(untrack(() => scene.vertical ?? []));
@@ -119,7 +119,7 @@
     <div class="head">
       <h1>{scene.name} <span class="sub">· vertical framing</span></h1>
       <span class="spacer"></span>
-      {#if rights.edit}
+      {#if rights.scenes}
         <Button size="sm" icon={RotateCcw} disabled={!frames.length || busy} onclick={() => (frames = [])} title="Every layer back to the centre crop">All to the centre</Button>
         <Button size="sm" icon={Undo} iconOnly aria-label="Revert" title="Revert: drop the changes not saved" disabled={!dirty || busy} onclick={() => (frames = JSON.parse(shown))} />
         <Button size="sm" variant="primary" disabled={!dirty || busy} onclick={() => void save()} data-testid="save-framing">
@@ -128,7 +128,7 @@
         </Button>
       {/if}
     </div>
-    {#if !rights.edit}<p class="note" role="status">Only admins frame scenes for the vertical version.</p>{/if}
+    {#if !rights.scenes}<p class="note" role="status">Only operators and admins frame scenes for the vertical version.</p>{/if}
     {#if follows}
       <p class="note follow" role="status" data-testid="framing-follow-note">
         The vertical version follows program now: it shows the centre of program, not this framing. The framing is used when it's switched on its own (Config ▸ Output).
@@ -193,7 +193,7 @@
         <input type="range" min="50" max="1000" value={Math.round(width * 1000)} disabled={readonly} oninput={(e) => setCrop(null, Number(e.currentTarget.value) / 1000)} />
       </label>
       <p class="nums">Shows {Math.round(picked.crop[0] * 100)}–{Math.round(picked.crop[2] * 100)}% across its picture.</p>
-      {#if rights.edit}
+      {#if rights.scenes}
         <Button size="sm" disabled={!placed(draft, picked.layer)} onclick={() => (frames = withoutFrame(frames, picked!.layer))}>Back to the centre</Button>
       {/if}
     {:else}

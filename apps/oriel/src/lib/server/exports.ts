@@ -2,7 +2,7 @@
 // slides as a PDF or a zip of images, a playlist's order of service as JSON or a PDF. Files come
 // back as downloads with their name in Content-Disposition.
 
-import type { OrderOfService, OrderOfServiceQuery, SlideExportFormat } from "$protocol";
+import type { CodexBox, OrderOfService, OrderOfServiceQuery, SlideExportFormat } from "$protocol";
 import { ApiRequestError, type RestClient } from "@vesper/client";
 
 /** The slide widths offered (720p, 1080p, 4K for a 16:9 canvas). */
@@ -57,14 +57,17 @@ export async function fetchFile(rest: RestClient, path: string, params: Record<s
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     let code: ApiRequestError["code"] = "internal";
+    let codex: CodexBox | null = null;
     try {
-      const j = (await res.json()) as { error?: { code?: string; message?: string } };
+      const j = (await res.json()) as { error?: { code?: string; message?: string }; codex?: CodexBox };
       if (j.error?.message) msg = j.error.message;
       if (j.error?.code) code = j.error.code as ApiRequestError["code"];
+      // (A show box's `409 codexElsewhere` names the box holding the file.)
+      codex = j.codex ?? null;
     } catch {
       /* not JSON */
     }
-    throw new ApiRequestError(code, msg, res.status);
+    throw new ApiRequestError(code, msg, res.status, null, undefined, codex);
   }
   return { blob: await res.blob(), fileName: fileNameFrom(res.headers.get("Content-Disposition"), fallback) };
 }

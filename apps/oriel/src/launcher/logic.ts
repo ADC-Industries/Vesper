@@ -2,7 +2,7 @@
 // flyout use it; logic.test.ts tests it). Everything here is a pure function of what the
 // Launcher's local API answered.
 
-import type { ErrorSite, LauncherProduct, MachineHealth } from "$protocol";
+import type { ErrorSite, LauncherLink, LauncherProduct, MachineHealth } from "$protocol";
 import { ADMIN_PASSWORD_MIN } from "../lib/pages/site/access";
 import { ago } from "../lib/pages/site/logic";
 import { siteRunHereText } from "@vesper/client";
@@ -13,6 +13,7 @@ import type { CheckView, FoundSite, IdnSitesView, MachineProduct, Overview, Prod
 export const TILES: Record<string, [string, string]> = {
   "vesper-oriel": ["O", "#6E5CE6"],
   "vesper-transept": ["T", "#8B4FD1"],
+  "vesper-cantor": ["C", "#B0558F"],
   vesper: ["V", "#4C5BD4"],
   "vesper-mosaic-display": ["M", "#2F6FB8"],
   "vesper-launcher": ["L", "#3A3D46"],
@@ -119,6 +120,7 @@ export const codexHere = (lib: string): boolean => lib === "here" || lib === "co
 export interface Ticked {
   oriel: boolean;
   transept: boolean;
+  cantor: boolean;
   server: boolean;
   codex: boolean;
   display: boolean;
@@ -144,7 +146,7 @@ export const ticked = (
   // Codex follows the library choice wherever the server is ticked (also a server added to
   // another role); the API refuses it without the server: it is the server's library.
   const codex = server && (over?.codex ?? codexHere(lib));
-  return { ticked: { oriel: on("oriel"), transept: on("transept"), server, codex, display: on("display") }, defaults };
+  return { ticked: { oriel: on("oriel"), transept: on("transept"), cantor: on("cantor"), server, codex, display: on("display") }, defaults };
 };
 
 /** The `products` overrides to send: only those that differ from the role's defaults. */
@@ -158,6 +160,9 @@ export const overrides = (t: Ticked, defaults: Set<string>): Record<string, bool
 export const mb = (bytes: number | null | undefined): string => (bytes == null ? "" : Math.max(1, Math.ceil(bytes / (1 << 20))) + " MB");
 
 /** The digits of a typed pairing code. */
+/** An off-site join token (`IDNJ1-…`, pasted or read off its QR code) rather than a server's address. */
+export const isJoinToken = (s: string | null | undefined): boolean => /^\s*idnj1-/i.test(String(s ?? ""));
+
 export const codeDigits = (code: string | null | undefined): string => String(code ?? "").replace(/\D/g, "");
 
 /** What the pairing code field says under it. */
@@ -457,6 +462,28 @@ export const leaveCard = (ov: (OvJoin & { siteHere?: ErrorSite | null }) | null 
   return { kind: "leave", title: `Leave ${siteName(ov)}`, text: "This PC stops being part of the site. Vesper stays installed." };
 };
 
+/** The PC's link to its site as the Site card says it: `again` (paired before the link
+ *  existed: nothing reaches the server until the PC pairs again), `waiting` (the link isn't up
+ *  yet or is down: the apps wait for it), `ok`; null outside a site. */
+export type LinkLine = { kind: "ok" | "waiting" | "again"; text: string } | null;
+
+export const linkLine = (ov: (OvJoin & { link?: LauncherLink | null }) | null | undefined): LinkLine => {
+  if (ov?.setup?.join?.state !== "joined" || !ov.link) return null;
+  const l = ov.link;
+  const site = l.site || siteName(ov) || "the site";
+  if (l.pairAgain) {
+    return {
+      kind: "again",
+      text: `Pair this PC again to connect: it was paired with ${site} before the site's link existed, so its apps can't reach the server. Leave the site below, then join it again.`,
+    };
+  }
+  if (l.proxy && l.connected) {
+    const how = l.transport === "quic" ? "QUIC" : l.transport === "websocket" ? "WebSocket" : "";
+    return { kind: "ok", text: `Connected to ${site}${how ? ` (${how})` : ""}. Oriel, Transept and Cantor | Live reach the server through this connection.` };
+  }
+  return { kind: "waiting", text: `Connecting to ${site}…${l.error ? ` ${l.error}` : ""} The apps wait for this connection.` };
+};
+
 /** A refused window action in plain words: a `409 siteRunHere` as Oriel says it, else the Launcher's message. */
 export const errorWords = (e: unknown): string => {
   if (e instanceof LauncherError && e.code === "siteRunHere") return siteRunHereText((e.data as { site?: ErrorSite } | null)?.site, e.message);
@@ -598,6 +625,8 @@ export const howToOpen = (key: string, { linux, role, site, library }: { linux: 
       return `In the ${linux ? "app menu" : "Start menu"} under Vesper, or from the tray icon. It connects to ${role === "both" ? "the server on this PC" : (site || "your church") + "'s server"} by itself.`;
     case "transept":
       return `In the ${linux ? "app menu" : "Start menu"} under Vesper. It connects to ${role === "both" ? "the server on this PC" : (site || "your church") + "'s server"} and runs its switcher there.`;
+    case "cantor":
+      return `In the ${linux ? "app menu" : "Start menu"} under Vesper. It connects to ${role === "both" ? "the server on this PC" : (site || "your church") + "'s server"} and mixes on its sound desk there.`;
     case "server":
       return "Runs by itself whenever this PC is on. There is nothing to open.";
     case "codex":

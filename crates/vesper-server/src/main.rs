@@ -158,6 +158,11 @@ struct Args {
     /// PowerPoint imports make no slide pictures (what isn't editable is approximated).
     #[arg(long)]
     no_slide_pictures: bool,
+    /// IDN's programs folder: where IDN finds its helper programs (`idn-codec`, `ffmpeg`,
+    /// `ffprobe`). Default: `VESPER_IDN_PROGRAMS`, else the package's `/usr/lib/vesper/idn/bin`
+    /// (Linux), else this program's own folder.
+    #[arg(long, value_name = "DIR")]
+    idn_programs: Option<PathBuf>,
 }
 
 async fn shutdown_signal() {
@@ -272,6 +277,9 @@ async fn run() -> anyhow::Result<()> {
     if let Some(tuned) = vesper_server::heap::glibc_tuning() {
         tracing::info!("glibc malloc for the C libraries: {tuned}");
     }
+    // IDN's programs folder, before anything of IDN starts (IDN Voice looks for `idn-codec`
+    // once, when the site starts); each helper missing is said with what stops working.
+    vesper_server::idn_doctor::log_helpers(vesper_idn_host::programs::init(a.idn_programs.clone()));
     let mut renderer = render::RendererOptions {
         font_dirs: a.fonts.clone(),
         ..render::RendererOptions::default()
@@ -360,6 +368,8 @@ async fn run() -> anyhow::Result<()> {
         // IDN's network checks on this machine (`GET /api/v1/diagnostics/idn`).
         idn_doctor: None,
         launcher_api: format!("http://{}", vesper_launcher::config::DEFAULT_LISTEN),
+        // Cantor's in-ear phones (IDN's desk network port, 29215).
+        cantor_phone_port: protocol::CANTOR_PHONE_PORT,
         slide_pictures: match (a.no_slide_pictures, a.soffice) {
             (true, _) => pptx_import::render::Renderer::Off,
             (_, Some(p)) => pptx_import::render::Renderer::Program(p),
@@ -381,6 +391,8 @@ async fn run() -> anyhow::Result<()> {
             // Always IDN's standard port (5959): nothing moves the site's discovery server.
             api_port: a.site_api_port,
             announce: !a.no_mdns,
+            // The LAN addresses linked machines are given (the link runs on the LAN too).
+            lan_hosts: vesper_server::machine::lan_ipv4(),
             ..Default::default()
         },
         // whisper in a worker process of this program (`vesper --idn-captions-worker`).

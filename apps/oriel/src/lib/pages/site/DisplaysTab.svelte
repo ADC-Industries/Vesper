@@ -18,7 +18,7 @@
   import { mosaicPage } from "../../state/mosaic.svelte";
   import { sitePage } from "../../state/site.svelte";
   import { shell } from "../../state/shell.svelte";
-  import { boxProduct, boxSiteText, hasSound, modeChoices, modeValue, parseMode, addressNote, boxLogoNote, idnNodeNote, logoNote, boxesWithoutScreens, displaySources, displayTiles, editableSettings, feedChoices, feedLabel, feedValue, ownDisplays, parseFeed, sameSettings, SCREEN_DRAG, screenLabel, screenStatus, settingsToSave, WAITING_TEXT, slideshowNote, offlineMarkNote, type DisplayTile } from "./mosaic";
+  import { boxProduct, boxSiteText, hasSound, modeChoices, modeValue, parseMode, addressNote, boxLogoNote, idnNodeNote, logoNote, boxesWithoutScreens, displaySources, displayTiles, editableSettings, feedChoices, feedLabel, feedValue, ownDisplays, parseFeed, sameSettings, SCREEN_DRAG, screenLabel, screenStatus, settingsToSave, WAITING_TEXT, slideshowNote, offlineMarkNote, stepInfo, withStepGroup, type DisplayTile } from "./mosaic";
   import WallsSection from "./WallsSection.svelte";
   import BoxDiagnostics from "./BoxDiagnostics.svelte";
   import ScreenSound from "./ScreenSound.svelte";
@@ -50,6 +50,7 @@
 
   let selKey = $state<string | null>(null);
   let sel = $derived<DisplayTile | null>(tiles.find((t) => t.key === selKey) ?? null);
+  let step = $derived(sel ? stepInfo(sel, tiles, channels) : null);
   // A test pattern is up on any screen of the picked screen's box.
   let boxPattern = $derived(!!sel?.box.screens.some((s) => s.testPattern));
   /** The settings being edited, and the server's settings they were copied from (H08-1): a
@@ -219,8 +220,16 @@
       <label>Overscan %<input type="number" min="0" max="20" step="0.5" bind:value={draft.overscan} /></label>
       <label>When the feed goes<Select label="When the feed goes" options={FALLBACK} bind:value={draft.fallback} /></label>
       <label>After (s)<input type="number" min="0" max="3600" bind:value={draft.fallbackAfterSeconds} /></label>
+      <label title="Screens with the same group show their pictures in step (within one refresh, no genlock), even with different feeds, when the feeds come from one Vesper server whose IDN outputs have the same group (Configure Screens). A wall's tiles keep their wall's.">Keep in step<input type="text" maxlength="48" placeholder="No group" disabled={!!sel.screen.wall} value={draft.stepGroup ?? ""} onchange={(e) => draft && (draft = withStepGroup(draft, e.currentTarget.value))} data-testid="mosaic-step-group" /></label>
       <Button size="sm" variant="primary" onclick={saveSettings}>Save settings</Button>
     </div>
+    {#if step}
+      <div class="st-row" data-testid="mosaic-step">
+        <span class="lbl">In step</span>
+        <StatusDot status={step.status} label={step.text} />
+        <span class="st-meta">{step.others.length ? `with ${step.others.join(", ")}` : "No other screen in this group yet"}</span>
+      </div>
+    {/if}
     <PowerControls box={sel.box} screen={sel.screen} />
     <div class="st-row" data-testid="mosaic-screen-mode">
       <span class="lbl">Mode</span>

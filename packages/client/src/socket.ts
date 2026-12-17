@@ -97,6 +97,8 @@ export interface SocketEvents {
   onTranseptSoundLevels?(msg: Extract<ServerMessage, { type: "transeptSoundLevels" }>): void;
   /** `transeptStreamsChanged`: Transept's streams and recording, whole. */
   onTranseptStreamsChanged?(msg: Extract<ServerMessage, { type: "transeptStreamsChanged" }>): void;
+  /** `cantorChanged`: Cantor's status (the setting, the engine, the desk's state version), whole. */
+  onCantorChanged?(msg: Extract<ServerMessage, { type: "cantorChanged" }>): void;
   /** Called after every (re)connect once the first state arrived. */
   onSynced?(reconnect: boolean): void;
 }
@@ -477,6 +479,9 @@ export class ShowSocket {
         break;
       case "transeptStreamsChanged":
         this.o.events.onTranseptStreamsChanged?.(msg);
+        break;
+      case "cantorChanged":
+        this.o.events.onCantorChanged?.(msg);
         break;
       case "error":
         this.setStatus({ lastError: msg.error.message });

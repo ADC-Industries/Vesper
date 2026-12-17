@@ -3,8 +3,9 @@ import type { FontFamilyInfo } from "./FontFamilyInfo";
 import type { FontSubstitutionInfo } from "./FontSubstitutionInfo";
 
 /**
- * `GET /api/v1/fonts`: the font families the server can render (system fonts plus
- * `<data>/fonts`), and the machine's substitution table. Font pickers offer these families;
+ * `GET /api/v1/fonts`: the font families the server can render (system fonts,
+ * `<data>/fonts` and the media library's fonts on this box), and the machine's substitution
+ * table. Font pickers offer these families;
  * anything else renders through a substitution or the fallback family.
  */
 export type FontList = { 

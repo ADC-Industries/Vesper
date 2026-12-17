@@ -152,8 +152,18 @@ enum AdminPasswordCommand {
     },
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // The Launcher hosts the PC's Node for days: glibc's allocator kept from holding on to freed
+    // memory, before any thread starts (IDN's docs/HOSTING.md, "Memory over days"), so before
+    // the runtime.
+    idn_common::memory::tune();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(launcher_main())
+}
+
+async fn launcher_main() -> anyhow::Result<()> {
     let args = Args::parse();
     let filter =
         || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
@@ -332,11 +342,17 @@ async fn run(args: Args) -> anyhow::Result<()> {
         vesper_launcher::channel::run(l).await
     });
     let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    // cloudflared for the server's Cloudflare Tunnel, while it is on.
+    let cloudflared = tokio::spawn(vesper_launcher::cloudflared::run(launcher.clone()));
+    // The PC's link to its site and the apps' local proxy.
+    let link = tokio::spawn(vesper_launcher::link::run(launcher.clone()));
     let serve = axum::serve(listener, app).with_graceful_shutdown(async {
         shutdown_signal().await;
     });
     serve.await?;
     reporter.abort();
+    cloudflared.abort();
+    link.abort();
     launcher.shutdown().await;
     Ok(())
 }

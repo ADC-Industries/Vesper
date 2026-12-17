@@ -159,6 +159,11 @@ pub enum DocumentKind {
     Message,
     /// [`Macro`].
     Macro,
+    /// A Vesper Transept scene made in Transept's library (the protocol's
+    /// `TranseptSceneDoc`; a collection document, so the Codex carries it).
+    TranseptScene,
+    /// A Vesper Transept title (the protocol's `TranseptTitleDoc`; a collection document).
+    TranseptTitle,
     /// [`ShowSettings`] (singleton).
     ShowSettings,
     /// [`OutputBinding`] (machine-local).

@@ -2,7 +2,9 @@
 //!
 //! **References.** A library item is in use while a document refers to it: a media asset of a
 //! collection, of a collection in the collection trash, or a document in the item trash (a
-//! `library` location in it; a relink's record of an earlier location doesn't count).
+//! `library` location in it; a relink's record of an earlier location doesn't count); and the
+//! original file a presentation was imported from (its `originalFile`, [`original_in_json`]),
+//! in a collection, a deleted collection or the item trash.
 //!
 //! **In use marks** ([`refresh_marks`]): the Codex marks every item in use in the media library
 //! (holder [`super::library::HOLDER`], `set`: all of them at once), at start and after writes
@@ -43,6 +45,54 @@ pub fn library_in_json(v: &Value, out: &mut HashSet<String>) {
         Value::Array(a) => a.iter().for_each(|v| library_in_json(v, out)),
         _ => {}
     }
+}
+
+/// The library item a presentation document names as the file it was imported from
+/// (`originalFile.item`), if any.
+pub fn original_in_json(v: &Value, out: &mut HashSet<String>) {
+    if let Some(id) = v
+        .get("originalFile")
+        .and_then(|o| o.get("item"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
+        out.insert(id.to_string());
+    }
+}
+
+/// The original files a collection's presentations name ([`original_in_json`]).
+pub fn collection_originals(c: &crate::data::CollectionContent) -> HashSet<String> {
+    c.presentations
+        .iter()
+        .filter_map(|p| p.original_file.as_ref())
+        .map(|o| o.item.clone())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// The original files named by the presentation files of a collection folder, read raw (a
+/// deleted collection's).
+pub fn scan_originals(collection_dir: &Path) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let dir = collection_dir
+        .join("portable")
+        .join(crate::data::kind_dir(model::DocumentKind::Presentation));
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        if let Some(v) = std::fs::read(&p)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        {
+            original_in_json(&v, &mut out);
+        }
+    }
+    out
 }
 
 /// Every managed media file of the old store named in a JSON document (`{"type": "managed",
@@ -141,17 +191,19 @@ pub fn references(sh: &Shared, entries: &[TrashEntry]) -> References {
         let mut set = scan_assets(&codex.layout.collection(id));
         if let Some(content) = sh.collection_content(id) {
             set.extend(collection_items(&content));
+            set.extend(collection_originals(&content));
         }
         r.collections.insert(id, set);
     }
     for d in &codex.deleted {
-        r.trashed.extend(scan_assets(
-            &codex.layout.deleted_collection(d.collection.id),
-        ));
+        let dir = codex.layout.deleted_collection(d.collection.id);
+        r.trashed.extend(scan_assets(&dir));
+        r.trashed.extend(scan_originals(&dir));
     }
     for e in entries {
         for doc in e.document.iter().chain(e.subtree.iter()) {
             library_in_json(doc, &mut r.trashed);
+            original_in_json(doc, &mut r.trashed);
         }
     }
     r
@@ -376,5 +428,22 @@ mod tests {
         let mut v: Vec<_> = out.into_iter().collect();
         v.sort();
         assert_eq!(v, ["0011223344556677", "1111222233334444"]);
+    }
+
+    #[test]
+    fn a_presentations_original_file() {
+        let mut out = HashSet::new();
+        original_in_json(
+            &json!({"id": "p", "originalFile": {"item": "00aa11bb22cc33dd", "name": "Deck.pptx", "size": 5}}),
+            &mut out,
+        );
+        // (Not one: no item, an empty one, or nested elsewhere.)
+        original_in_json(&json!({"originalFile": {"item": ""}}), &mut out);
+        original_in_json(&json!({"originalFile": {"name": "x"}}), &mut out);
+        original_in_json(
+            &json!({"slides": [{"originalFile": {"item": "ffff"}}]}),
+            &mut out,
+        );
+        assert_eq!(out.into_iter().collect::<Vec<_>>(), ["00aa11bb22cc33dd"]);
     }
 }

@@ -35,10 +35,16 @@
 //! - **Tokens:** one per box, issued by the Site Manager this server hosts (audience
 //!   `app:vesper-mosaic-display`, the box's fingerprint, scope `control`, an hour), renewed ten
 //!   minutes before they end.
-//! - **Addresses:** a box is reached at the address its embedded Node reports to the site, else
-//!   its Launcher's or the Site Manager's for its Node (an admin's address overrides them), over
-//!   HTTPS accepting only its own LAN certificate (`Authority::lan_client_config` with its
-//!   fingerprint), at any address ([`client`]).
+//! - **Over the site's link** (`docs/REMOTE-ACCESS-PLAN.md`, L3c): every call to a box goes
+//!   to its link service `vesper.mosaic` through the Site Manager ([`client::SiteLink`]),
+//!   control calls in the normal class, files in bulk. A box not on the link yet reads as
+//!   unreachable with the plain reason ([`client::NOT_ON_LINK`]) and is handed its link token
+//!   ([`Mosaic::link_box`]).
+//! - **Addresses** are for that token alone (`POST link`, the one call straight to a box): the
+//!   address its embedded Node reports to the site, else its Launcher's or the Site Manager's
+//!   for its Node (an admin's address overrides them), over HTTPS accepting only its own LAN
+//!   certificate (`Authority::lan_client_config` with its fingerprint), at any address
+//!   ([`client`]); one that doesn't answer moves on to the next.
 //! - **The logo** goes to each box that keeps media (`PUT media/logo.png`).
 //!
 //! Only the site's server (the one running the Site Manager) manages displays.
@@ -171,6 +177,38 @@ struct StoredWall {
 
 /// The longest sync group a box takes, bytes.
 const GROUP_MAX: usize = 64;
+
+/// The tile a "Keep in step" screen (`stepGroup`, not in a wall) gets on its box: a 1×1 wall
+/// whose sync group is `step:` and the group's name (IDN: different feeds from one sender stay
+/// in step when every screen has the same explicit group; a lone screen uses a 1×1 wall).
+/// `None`: no group.
+pub fn step_tile(s: &MosaicScreenSettings) -> Option<MosaicTile> {
+    let g = s.step_group.as_deref()?.trim();
+    (!g.is_empty()).then(|| MosaicTile {
+        rows: 1,
+        columns: 1,
+        row: 0,
+        column: 0,
+        bezel_mm: [0.0, 0.0],
+        screen_mm: None,
+        group: Some(format!("{}{g}", protocol::STEP_PREFIX)),
+    })
+}
+
+/// A screen's "Keep in step" group as people may give it: trimmed (empty: none), at most
+/// [`model::STEP_GROUP_MAX`] bytes, no control characters.
+pub fn check_step_group(g: Option<&str>) -> Result<Option<String>, String> {
+    let Some(g) = g.map(str::trim).filter(|g| !g.is_empty()) else {
+        return Ok(None);
+    };
+    if g.len() > model::STEP_GROUP_MAX || g.chars().any(char::is_control) {
+        return Err(format!(
+            "stepGroup: at most {} bytes, without control characters",
+            model::STEP_GROUP_MAX
+        ));
+    }
+    Ok(Some(g.to_string()))
+}
 
 impl StoredWall {
     /// Its sync group: one per wall, named after it (cut to [`GROUP_MAX`] bytes for a wall named
@@ -526,7 +564,11 @@ impl Store {
                 s.tile = Some(w.tile(cell));
                 Some(s)
             }
-            None => own,
+            // A lone screen kept in step: a 1×1 wall in its group.
+            None => own.map(|mut s| {
+                s.tile = step_tile(&s);
+                s
+            }),
         }
     }
 
@@ -614,9 +656,12 @@ struct Live {
     other_machine: Option<String>,
 }
 
-/// Where a box is reached ([`Mosaic::target`]).
-struct Target {
-    base: String,
+/// Where a box is reached ([`Mosaic::target`]): over the site's link, and its address for
+/// the token it joins the link with.
+struct Target<'s> {
+    link: client::SiteLink<'s>,
+    /// Its direct address (`POST link` alone), when known.
+    base: Option<String>,
     token: String,
     tls: Option<Arc<rustls::ClientConfig>>,
     /// What the box said it is, last time.
@@ -627,10 +672,11 @@ struct Target {
     tried: Option<(String, MosaicAddressFrom)>,
 }
 
-impl Target {
+impl Target<'_> {
     fn client(&self) -> client::VesperClient<'_> {
         client::VesperClient {
-            base: &self.base,
+            over: &self.link,
+            base: self.base.as_deref().unwrap_or_default(),
             token: &self.token,
             tls: self.tls.as_ref(),
             info: self.info.as_ref(),
@@ -648,6 +694,12 @@ pub struct Mosaic {
     candidates: Mutex<Vec<Candidate>>,
     live: Mutex<HashMap<String, Live>>,
     tokens: Mutex<HashMap<String, (String, Instant)>>,
+    /// Link tokens handed out but not delivered yet (the box didn't answer at its address):
+    /// sent again each round until it does, or [`PENDING_LINK_TOKEN`] has passed.
+    link_tokens: Mutex<HashMap<String, (String, Instant)>>,
+    /// When each box last took a link token (`POST link` answered): it isn't sent again; while
+    /// the box isn't on the link, its `GET link` says how the join went.
+    link_taken: Mutex<HashMap<String, Instant>>,
     last: Mutex<Option<MosaicState>>,
     /// Wakes the poll loop (a box added, its address changed).
     pub kick: tokio::sync::Notify,
@@ -678,11 +730,48 @@ pub struct Mosaic {
     probed: Mutex<HashMap<String, Instant>>,
     /// The boxes' fallback slideshows ([`slideshow`]).
     slideshows: Mutex<slideshow::Pushes>,
+    /// The boxes being read or waiting for a reader ([`Mosaic::read_boxes`]).
+    reads: Mutex<BoxReads>,
+    /// Told each time a box's read ends.
+    read_done: std::sync::Condvar,
 }
+
+/// The poll's box reads ([`Mosaic::read_boxes`]): the boxes queued or being read, the queue,
+/// and how many reader threads run.
+#[derive(Default)]
+struct BoxReads {
+    busy: std::collections::HashSet<String>,
+    queue: std::collections::VecDeque<String>,
+    readers: usize,
+}
+
+/// At most this many boxes are read at once, each on a reader thread of its own.
+pub const READ_AT_ONCE: usize = 8;
+/// How long a round waits for its boxes' reads before it goes on (a read still going on, a
+/// box that doesn't answer, ends on its own: the box is read again in the first round after).
+const ROUND_WAIT: Duration = Duration::from_secs(2);
 
 /// How often a claim the box hasn't confirmed and that can't drive it is read
 /// ([`Mosaic::probe_claims`]).
 const PROBE_EVERY: Duration = Duration::from_secs(30);
+/// A link token a box didn't answer for is sent again for this long (it lives an hour), then
+/// a new one is asked for.
+const PENDING_LINK_TOKEN: Duration = Duration::from_secs(1800);
+
+/// Why a display box whose link state is `st` isn't on the site's link (`None`: it joined;
+/// its link is connecting).
+fn link_why(st: &protocol::mosaic_box::BoxLinkState) -> Option<String> {
+    if st.enrolled {
+        None
+    } else if st.joining {
+        Some("it is joining the site's link".into())
+    } else {
+        Some(format!(
+            "it didn't join: {}",
+            st.error.as_deref().unwrap_or("no reason given")
+        ))
+    }
+}
 
 /// How long a Launcher's claim on a box that said it is another machine's comes after the
 /// other claims on that box (the box may have been set up again since).
@@ -986,6 +1075,8 @@ impl Mosaic {
             candidates: Mutex::new(Vec::new()),
             live: Mutex::new(HashMap::new()),
             tokens: Mutex::new(HashMap::new()),
+            link_tokens: Mutex::new(HashMap::new()),
+            link_taken: Mutex::new(HashMap::new()),
             last: Mutex::new(None),
             kick: tokio::sync::Notify::new(),
             nodes,
@@ -999,6 +1090,8 @@ impl Mosaic {
             probes: Mutex::new(Vec::new()),
             probed: Mutex::new(HashMap::new()),
             slideshows: Mutex::new(slideshow::Pushes::default()),
+            reads: Mutex::new(BoxReads::default()),
+            read_done: std::sync::Condvar::new(),
         }
         .with_logo()
     }
@@ -1180,6 +1273,40 @@ impl Mosaic {
     /// This machine's IDN Node's fingerprint (blocking: connects to it the first time).
     pub fn own_node(&self) -> Option<String> {
         self.nodes.own()
+    }
+
+    /// The site's media library over this machine's IDN Node's link, the one the server hosts
+    /// ([`Nodes::link_library`]; blocking).
+    pub fn link_library(&self, timeout: Duration) -> std::io::Result<idn_library::Library> {
+        self.nodes.link_library(timeout)
+    }
+
+    /// Opens a stream to the site's Codex over this machine's IDN Node's link
+    /// ([`Nodes::open_codex_stream`]).
+    pub fn open_codex_stream(&self, bulk: bool) -> vesper_codex::link_stream::LinkOpening {
+        self.nodes.open_codex_stream(bulk)
+    }
+
+    /// Serves `library` to the site over this machine's IDN Node's link
+    /// ([`Nodes::serve_library_on_link`]; blocking).
+    pub fn serve_library_on_link(
+        &self,
+        library: &Arc<idn_library::server::LibraryServer>,
+    ) -> std::io::Result<()> {
+        self.nodes.serve_library_on_link(library)
+    }
+
+    /// Offers link service `name` (bulk) from this machine's IDN Node, the one the server
+    /// hosts ([`Nodes::serve_link`]; blocking).
+    pub fn serve_link(&self, name: &'static str, handler: node::LinkService) -> Result<(), String> {
+        self.nodes
+            .serve_link(name, vesper_idn_host::StreamClass::Bulk, handler)
+    }
+
+    /// This machine's IDN Node (the one the server hosts) joins its site's link with enrolment
+    /// token `token`, handed over by the site's server ([`Nodes::enrol_link`]; blocking).
+    pub fn enrol_link(&self, token: &str) -> Result<(), String> {
+        self.nodes.enrol_link(token)
     }
 
     /// The connection to this machine's IDN Node (`None`: no Node here, or not reached), for
@@ -1615,9 +1742,10 @@ impl Mosaic {
         lock(&self.tokens).retain(|k, _| !k.ends_with(&suffix));
     }
 
-    /// Where a managed box is reached, its token and how its certificate is checked (only its
-    /// own LAN certificate, `lan_client_config`), or why not (blocking).
-    fn target(&self, site: &Site, machine: &str) -> Result<Target, String> {
+    /// Where a managed box is reached (over the site's link), its token, and for its link token
+    /// its address and how its certificate is checked (only its own LAN certificate,
+    /// `lan_client_config`), or why not (blocking).
+    fn target<'s>(&self, site: &'s Site, machine: &str) -> Result<Target<'s>, String> {
         let c = lock(&self.candidates)
             .iter()
             .find(|c| c.device.fingerprint == machine)
@@ -1631,22 +1759,27 @@ impl Mosaic {
             let l = live.get(machine);
             (l.and_then(|l| l.info.clone()), reported_of(&c, l))
         };
-        let (address, from) = {
+        let addressed = {
             let s = lock(&self.store);
             address_of(s.boxes.get(machine), reported)
-        }
-        .ok_or("its address isn't known yet: set it (Site ▸ Displays)")?;
+        };
         let tls = site
             .handle()
             .and_then(|h| h.authority().lan_client_config(machine).ok())
             .map(Arc::new);
         Ok(Target {
-            base: client::base_url_on(&address, c.launcher.1.port),
+            link: client::SiteLink {
+                site,
+                machine: machine.to_string(),
+            },
+            base: addressed
+                .as_ref()
+                .map(|(a, _)| client::base_url_on(a, c.launcher.1.port)),
             token: self.token(site, machine)?,
             tls,
             info,
             launcher_machine: c.launcher.0.clone(),
-            tried: (from != MosaicAddressFrom::Admin).then(|| (address.clone(), from)),
+            tried: addressed.filter(|(_, from)| *from != MosaicAddressFrom::Admin),
         })
     }
 
@@ -1771,9 +1904,116 @@ impl Mosaic {
         Ok(true)
     }
 
-    /// Reads one box and sets what isn't as Vesper wants it (blocking). What it found is merged
-    /// into the box's live entry at the end: a change made through the API meanwhile keeps its
-    /// outcome.
+    /// Hands display box `machine`, not on the site's link yet, the token its IDN Node joins
+    /// the link with (`docs/REMOTE-ACCESS-PLAN.md`, L3b): `POST link`, the one call straight
+    /// to the box's address (it can't be reached over the link before it has joined it). A
+    /// token the box didn't answer for is sent again each round (the next address tried) for
+    /// [`PENDING_LINK_TOKEN`]; else a new one from [`Site::machine_link_token`] (none within
+    /// its retry time). A token the box took (`202`: it joins in the background) isn't sent
+    /// again: until the next one, the box's `GET link` says how its join went. Whether the box
+    /// answered at its address (`None`: nothing was asked), and why it isn't on the link, if
+    /// it said or didn't answer (blocking).
+    fn link_box(
+        &self,
+        site: &Site,
+        machine: &str,
+        t: &Target<'_>,
+    ) -> (Option<bool>, Option<String>) {
+        let pending = lock(&self.link_tokens)
+            .get(machine)
+            .filter(|(_, at)| at.elapsed() < PENDING_LINK_TOKEN)
+            .map(|(tk, _)| tk.clone());
+        let token = match pending {
+            Some(tk) => Some(tk),
+            None => {
+                let name = lock(&self.candidates)
+                    .iter()
+                    .find(|x| x.device.fingerprint == machine)
+                    .map(|x| x.device.name.clone())
+                    .unwrap_or_else(|| machine.chars().take(12).collect());
+                match site.machine_link_token(machine, &name, None) {
+                    Some(tk) => {
+                        lock(&self.link_tokens)
+                            .insert(machine.to_string(), (tk.clone(), Instant::now()));
+                        Some(tk)
+                    }
+                    None => {
+                        lock(&self.link_tokens).remove(machine);
+                        None
+                    }
+                }
+            }
+        };
+        let Some(token) = token else {
+            // No token to send: one the box took lately is still joining, or its join failed.
+            let taken = lock(&self.link_taken)
+                .get(machine)
+                .is_some_and(|at| at.elapsed() < PENDING_LINK_TOKEN);
+            if !taken || t.base.is_none() {
+                return (None, None);
+            }
+            return match t.client().link_state() {
+                Ok(st) => (Some(true), link_why(&st)),
+                // An older box (no `GET link`), or not answering now: nothing more to say.
+                Err(e) => {
+                    tracing::debug!(machine, "Mosaic: the display box's link state: {e}");
+                    (None, None)
+                }
+            };
+        };
+        if t.base.is_none() {
+            return (
+                None,
+                Some("its address isn't known yet: set it (Site ▸ Displays)".into()),
+            );
+        }
+        match t.client().link(&token) {
+            Ok(st) => {
+                // Taken (`202`, or an older box's `200` after its join): never sent again.
+                lock(&self.link_tokens).remove(machine);
+                lock(&self.link_taken).insert(machine.to_string(), Instant::now());
+                let why = link_why(&st);
+                match &why {
+                    None => tracing::info!(
+                        machine,
+                        connected = st.connected,
+                        "Mosaic: the display box joined the site's link"
+                    ),
+                    Some(why) => tracing::info!(
+                        machine,
+                        "Mosaic: the display box took its link token: {why}"
+                    ),
+                }
+                (Some(true), why)
+            }
+            Err(client::LinkRefusal::NoAnswer(e)) => {
+                tracing::warn!(
+                    machine,
+                    "Mosaic: the display box's link token didn't reach it: {e}"
+                );
+                (
+                    Some(false),
+                    Some(format!("its link token didn't reach it: {e}")),
+                )
+            }
+            Err(client::LinkRefusal::Refused(e)) => {
+                lock(&self.link_tokens).remove(machine);
+                tracing::warn!(
+                    machine,
+                    "Mosaic: the display box didn't take its link token: {e}"
+                );
+                (
+                    Some(true),
+                    Some(format!("it didn't take its link token: {e}")),
+                )
+            }
+        }
+    }
+
+    /// Reads one box over the site's link and sets what isn't as Vesper wants it; a box not on
+    /// the link yet is handed its link token ([`Mosaic::link_box`]) (blocking). What it found
+    /// is merged into the box's live entry at the end: a change made through the API
+    /// meanwhile keeps its outcome.
     fn sync_box(&self, site: &Site, machine: &str) {
         let started = Instant::now();
         let mut reachable = false;
@@ -1797,8 +2037,18 @@ impl Mosaic {
         match self.target(site, machine) {
             Err(e) => problem = Some(e),
             Ok(mut t) => {
-                let first = t.client().state();
-                tried = t.tried.take().map(|a| (a, first.is_ok()));
+                let mut first = t.client().state();
+                // Not on the site's link yet: its link token, straight to its address (the
+                // address tried is the one noted).
+                if let Err(e) = &mut first
+                    && e.not_on_link
+                {
+                    let (answered, why) = self.link_box(site, machine, &t);
+                    tried = t.tried.take().zip(answered);
+                    if let Some(why) = why {
+                        e.message = format!("{}: {why}", e.message);
+                    }
+                }
                 // A box read for the first time: what it can do decides what is sent.
                 let state = match first {
                     Ok(st) if t.info.is_none() && st.info.is_some() => {
@@ -1971,8 +2221,8 @@ impl Mosaic {
     }
 
     /// Reads each box whose Launcher's claim can't drive it yet ([`Mosaic::refresh`]: it is
-    /// bound to another machine) through that claim, at most every [`PROBE_EVERY`]: `GET box` only,
-    /// over the box's own pinned certificate at the claim's port. A box that says it is the
+    /// bound to another machine), at most every [`PROBE_EVERY`]: `GET box` only, over the
+    /// site's link to the box's own machine (IDN authenticates it). A box that says it is the
     /// claiming machine's confirms the claim ([`Mosaic::confirm_claim`]), and is then driven
     /// through it (R10 B4-1). Nothing is sent to it here (blocking).
     fn probe_claims(&self, site: &Site) {
@@ -1981,8 +2231,7 @@ impl Mosaic {
             let mut p = lock(&self.probed);
             p.retain(|fp, t| t.elapsed() < PROBE_EVERY && probes.iter().any(|(f, _, _)| f == fp));
         }
-        let reported = site.node_addresses();
-        for (fp, machine, l) in probes {
+        for (fp, machine, _) in probes {
             if lock(&self.probed).contains_key(&fp) {
                 continue;
             }
@@ -1990,67 +2239,129 @@ impl Mosaic {
             let Ok(token) = self.token(site, &fp) else {
                 continue;
             };
-            let tls = site
-                .handle()
-                .and_then(|h| h.authority().lan_client_config(&fp).ok())
-                .map(Arc::new);
-            let mut addresses: Vec<String> = Vec::new();
-            let admin = lock(&self.store)
-                .boxes
-                .get(&fp)
-                .and_then(|b| b.address.clone());
-            for a in [
-                admin,
-                l.address.clone(),
-                reported.get(&fp).map(|a| a.to_string()),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if !addresses.contains(&a) {
-                    addresses.push(a);
-                }
-            }
-            for a in addresses {
-                let base = client::base_url_on(&a, l.port);
-                let c = client::VesperClient {
-                    base: &base,
-                    token: &token,
-                    tls: tls.as_ref(),
-                    info: None,
-                };
-                let Ok(info) = c.info() else { continue };
-                if info.machine.trim() == machine {
-                    tracing::info!(machine = %machine, box = %fp, "mosaic: a display box confirmed its Launcher's claim");
-                    self.confirm_claim(site, &fp, &machine, &info.machine);
-                    self.kick.notify_one();
-                }
-                break;
+            let link = client::SiteLink {
+                site,
+                machine: fp.clone(),
+            };
+            let c = client::VesperClient {
+                over: &link,
+                base: "",
+                token: &token,
+                tls: None,
+                info: None,
+            };
+            let Ok(info) = c.info() else { continue };
+            if info.machine.trim() == machine {
+                tracing::info!(machine = %machine, box = %fp, "mosaic: a display box confirmed its Launcher's claim");
+                self.confirm_claim(site, &fp, &machine, &info.machine);
+                self.kick.notify_one();
             }
         }
     }
 
-    /// One round: the devices again, then every box (blocking). Announces a change.
-    pub fn tick(&self, site: &Site, own_name: &str) {
-        self.refresh(site, own_name);
-        if self.managed() {
-            self.approve_vesper_nodes(site);
-            self.sync_routers(site);
+    /// One round: the devices again, then every box ([`Mosaic::read_boxes`]) (blocking).
+    /// Announces a change.
+    pub fn tick(sh: &Arc<Shared>, own_name: &str) {
+        let (m, site) = (&sh.mosaic, &sh.site);
+        m.refresh(site, own_name);
+        if m.managed() {
+            m.approve_vesper_nodes(site);
+            m.sync_routers(site);
         }
-        let boxes: Vec<String> = lock(&self.candidates)
+        let boxes: Vec<String> = lock(&m.candidates)
             .iter()
             .map(|c| c.device.fingerprint.clone())
             .collect();
-        lock(&self.live).retain(|k, _| boxes.contains(k));
-        self.probe_claims(site);
-        for m in &boxes {
-            self.sync_box(site, m);
-        }
-        self.push_logo(site);
-        self.announce(site);
+        lock(&m.live).retain(|k, _| boxes.contains(k));
+        m.probe_claims(site);
+        Self::read_boxes(sh, boxes);
+        m.push_logo(site);
+        m.announce(site);
     }
 
-    /// Lets this server's own hosted IDN Node into the site (its fingerprint from the Node
+    /// Reads `boxes` ([`Mosaic::sync_box`]) on up to [`READ_AT_ONCE`] reader threads and waits
+    /// up to [`ROUND_WAIT`] for them, so a box that doesn't answer (each call waits up to
+    /// [`client::CALL_WITHIN`]) holds up only its own read: a box still queued or being read
+    /// from an earlier round isn't queued again, and its read announces what it found when it
+    /// ends after the round. One read per box at a time (blocking).
+    fn read_boxes(sh: &Arc<Shared>, boxes: Vec<String>) {
+        let m = &sh.mosaic;
+        let mut r = lock(&m.reads);
+        let mine: Vec<String> = boxes
+            .into_iter()
+            .filter(|b| r.busy.insert(b.clone()))
+            .collect();
+        r.queue.extend(mine.iter().cloned());
+        while r.readers < READ_AT_ONCE.min(r.queue.len()) {
+            let sh = sh.clone();
+            let spawned = std::thread::Builder::new()
+                .name("mosaic-box".into())
+                .spawn(move || Self::reader(&sh));
+            match spawned {
+                Ok(_) => r.readers += 1,
+                Err(e) => {
+                    tracing::warn!("Mosaic: no thread to read display boxes: {e}");
+                    break;
+                }
+            }
+        }
+        if r.readers == 0 {
+            // No reader could start: this round reads them itself.
+            let left: Vec<String> = r.queue.drain(..).collect();
+            drop(r);
+            for b in left {
+                m.sync_box(&sh.site, &b);
+                lock(&m.reads).busy.remove(&b);
+            }
+            return;
+        }
+        let deadline = Instant::now() + ROUND_WAIT;
+        while mine.iter().any(|b| r.busy.contains(b)) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            r = m
+                .read_done
+                .wait_timeout(r, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// A reader thread of [`Mosaic::read_boxes`]: reads queued boxes until the queue is empty.
+    /// A read that ends after its round has gone on announces what it found.
+    fn reader(sh: &Arc<Shared>) {
+        let m = &sh.mosaic;
+        loop {
+            let next = {
+                let mut r = lock(&m.reads);
+                match r.queue.pop_front() {
+                    Some(b) => b,
+                    None => {
+                        r.readers -= 1;
+                        return;
+                    }
+                }
+            };
+            let started = Instant::now();
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                m.sync_box(&sh.site, &next)
+            }));
+            if read.is_err() {
+                tracing::error!(machine = %next, "Mosaic: reading a display box panicked");
+            }
+            lock(&m.reads).busy.remove(&next);
+            m.read_done.notify_all();
+            if started.elapsed() >= ROUND_WAIT {
+                m.announce(&sh.site);
+            }
+        }
+    }
+
+    /// Lets this server's own hosted IDN Node into the site unless it was told the Site
+    /// Manager beside it is its own ([`Site::own_node_told`]: in the site with no code or
+    /// approval) (its fingerprint from the Node
     /// itself: its enrollment, else its connection's; [`Site::admit_own_node`], which opens the
     /// approval window for it while it isn't in, or gives it a join code through
     /// [`Nodes::join_own_site`] on a site whose join mode needs one) and approves the join requests of the hosted
@@ -2069,7 +2380,12 @@ impl Mosaic {
             if member {
                 self.nodes.own_site_back(site);
             }
-            site.admit_own_node(&own, &|code| self.nodes.join_own_site(site, code));
+            // A hosted Node told the Site Manager beside it is its own is in the site without
+            // a code or approval (IDN's `set_own_site_manager`); the server's join steps are
+            // for a Node it couldn't tell so.
+            if !site.own_node_told() {
+                site.admit_own_node(&own, &|code| self.nodes.join_own_site(site, code));
+            }
         }
         let mut nodes: Vec<String> = Vec::new();
         let now = unix_now();
@@ -2438,6 +2754,8 @@ impl Mosaic {
             // neither checked nor kept (a screen in a wall keeps its wall's).
             let mut settings = settings;
             settings.tile = None;
+            settings.step_group = check_step_group(settings.step_group.as_deref())
+                .map_err(|e| api(ErrorCode::BadRequest, e))?;
             client::check_settings(&settings).map_err(|e| api(ErrorCode::BadRequest, e))?;
             let sc = s.screen_mut(machine, n);
             sc.settings = Some(settings);
@@ -3371,7 +3689,7 @@ pub fn start(shared: &Arc<Shared>, mut stop: tokio::sync::watch::Receiver<bool>)
         loop {
             let s = sh.clone();
             let own = sh.auth.identity().name.clone();
-            if tokio::task::spawn_blocking(move || s.mosaic.tick(&s.site, &own))
+            if tokio::task::spawn_blocking(move || Mosaic::tick(&s, &own))
                 .await
                 .is_err()
             {
@@ -3396,7 +3714,6 @@ mod tests {
             fingerprint: format!("fp-{name}"),
             name: name.into(),
             kind: kind.into(),
-            admin: false,
             health: DeviceHealth::Online,
             reason: None,
             problems: vec![],
@@ -3420,6 +3737,7 @@ mod tests {
             relay: false,
             connections: vec![],
             idn_compat: None,
+            link: None,
         }
     }
 
@@ -4077,5 +4395,52 @@ mod tests {
         let gone = wall_state(&wall, &[]);
         assert_eq!(gone.status, MosaicScreenStatus::Offline);
         assert!(!gone.synced);
+    }
+
+    #[test]
+    fn a_lone_screen_kept_in_step_gets_a_one_by_one_wall_in_its_group() {
+        let mut s = MosaicScreenSettings {
+            step_group: Some(" Front ".into()),
+            ..Default::default()
+        };
+        let t = step_tile(&s).expect("a tile");
+        assert_eq!((t.rows, t.columns, t.row, t.column), (1, 1, 0, 0));
+        assert_eq!(t.group.as_deref(), Some("step:Front"));
+        assert_eq!(t.bezel_mm, [0.0, 0.0]);
+        // As the box is told it, and as it reads back (the group too).
+        s.tile = Some(t);
+        let body = client::settings_body(2, &s);
+        assert_eq!(
+            body["wall"],
+            serde_json::json!({"rows": 1, "cols": 1, "row": 0, "col": 0,
+                               "bezel_mm": {"h": 0.0, "v": 0.0}, "group": "step:Front"})
+        );
+        let back = client::read_settings(&body);
+        assert_eq!(back.step_group.as_deref(), Some("Front"));
+        assert_eq!(back.tile, s.tile);
+        assert!(client::check_settings(&back).is_ok());
+        // No group, an empty one: no tile.
+        s.step_group = Some("  ".into());
+        assert_eq!(step_tile(&s), None);
+        s.step_group = None;
+        assert_eq!(step_tile(&s), None);
+        // A wall's group isn't a step group.
+        let wall = serde_json::json!({"wall": {"rows": 1, "cols": 2, "row": 0, "col": 1,
+                                               "group": "wall:Side"}});
+        assert_eq!(client::read_settings(&wall).step_group, None);
+    }
+
+    #[test]
+    fn step_groups_are_checked_as_people_give_them() {
+        assert_eq!(check_step_group(None), Ok(None));
+        assert_eq!(check_step_group(Some("   ")), Ok(None));
+        assert_eq!(
+            check_step_group(Some(" Stage left ")),
+            Ok(Some("Stage left".into()))
+        );
+        assert!(check_step_group(Some(&"x".repeat(model::STEP_GROUP_MAX + 1))).is_err());
+        assert!(check_step_group(Some("a\nb")).is_err());
+        // `step:` and the longest name fit IDN's 64-character sync group.
+        assert!(protocol::STEP_PREFIX.len() + model::STEP_GROUP_MAX <= 64);
     }
 }

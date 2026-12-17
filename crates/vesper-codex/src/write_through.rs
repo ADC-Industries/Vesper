@@ -6,7 +6,8 @@
 //! `codex::api::write_through`, a middleware of the REST routes; every other request is
 //! answered by the box itself):
 //! - **Forwarded** ([`FORWARDED`]): content writes (libraries, presentations, playlists,
-//!   timers, messages, props, stage layouts, clear groups, themes, media bins, global groups), the item trash (its list and restoring from it), the version history (lists, versions, restores)
+//!   timers, messages, props, stage layouts, clear groups, macros, themes, media bins, global
+//!   groups, Transept's scenes and titles), the item trash (its list and restoring from it), the version history (lists, versions, restores)
 //!   and the media relinks that need no disk search here. The box sends [`WRITE`] with the
 //!   request as it came (method, path, query, the `If-Match`, `Content-Type` and `X-Client-Id`
 //!   headers, the body), the client that made it (its key's id and name, or the box's own
@@ -30,6 +31,19 @@
 //! Search ([`SEARCH`]): a show box searches its copy of its collection itself; `collection=all`
 //! or another collection is forwarded (`503` while the Codex can't be reached).
 //!
+//! **Each write once** (bug run 4, X2-4): the box gives every forwarded write an id (the
+//! client's `Idempotency-Key` header when it sends one, else a new one) and how long it will
+//! still wait for the answer (`validMs`, measured on the box as it sends), and tries a write
+//! whose answer it never got once more with the same id
+//! ([`Mirror::forward`](super::mirror::Mirror::forward)). The Codex answers a repeated id with
+//! the first answer instead of applying it again ([`Applied`], for [`REMEMBER`], at most
+//! [`REMEMBER_MAX`] ids). It counts the validity from when the request arrived, on its own
+//! monotonic clock, cuts its writer wait to it, and refuses a write when less than
+//! [`ANSWER_MARGIN`] of it is left. The validity is relative, never a time of day: a box whose
+//! clock is off still writes. The transit time is lost (on a slow uplink a write may land a
+//! little after the box gave up); the box's retry with the same id then gets the first answer
+//! instead of applying it again.
+//!
 //! The Codex trusts the show box for who the client is: the box is a machine of the site (the
 //! link refuses others) and checked the client's site key itself. A forwarded request runs
 //! only the routes in [`FORWARDED`].
@@ -43,9 +57,10 @@ use axum::response::{IntoResponse, Response};
 use model::CollectionId;
 use protocol::{ApiError, ErrorCode, ErrorResponse};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tower::ServiceExt;
 use vesper_core::http::{Error, err};
 
@@ -62,6 +77,15 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 /// failed, and may try again) is never applied later. A long import or export holds the
 /// writer for minutes.
 pub const WRITER_WAIT: Duration = Duration::from_secs(20);
+/// How long the Codex keeps a write's answer by its id ([`Applied`]).
+pub const REMEMBER: Duration = Duration::from_secs(600);
+/// The most write ids the Codex keeps at once (the oldest go first).
+pub const REMEMBER_MAX: usize = 2048;
+/// The time the Codex keeps for applying a write and sending its answer back before the box's
+/// deadline: a write that can't take the writer by then is refused.
+pub const ANSWER_MARGIN: Duration = Duration::from_secs(5);
+/// The client's header naming a write once for all its tries (used as the write's id).
+pub const IDEMPOTENCY_HEADER: &str = "idempotency-key";
 /// The request headers forwarded.
 const HEADERS: &[&str] = &["if-match", "content-type", "x-client-id"];
 /// The answer's headers passed back to the client.
@@ -103,6 +127,12 @@ pub const FORWARDED: &[(&str, &str)] = &[
     ("POST", "/macros"),
     ("PUT", "/macros/*"),
     ("DELETE", "/macros/*"),
+    ("POST", "/transept-scenes"),
+    ("PUT", "/transept-scenes/*"),
+    ("DELETE", "/transept-scenes/*"),
+    ("POST", "/transept-titles"),
+    ("PUT", "/transept-titles/*"),
+    ("DELETE", "/transept-titles/*"),
     ("POST", "/themes"),
     ("PUT", "/themes/*"),
     ("DELETE", "/themes/*"),
@@ -151,10 +181,21 @@ pub const CODEX_BOX: &[(&str, &str)] = &[
     ("DELETE", "/codex/trash"),
     ("POST", "/codex/collections/*/media/search"),
     ("GET", "/codex/library"),
+    ("GET", "/codex/library/*"),
+    ("GET", "/codex/library/*/versions"),
+    ("POST", "/codex/library/versions/*/restore"),
+    ("POST", "/codex/library/merge"),
+    ("POST", "/codex/library/*/choose"),
+    // Campuses: sharing, readiness and "Fetch now" are the Codex box's.
+    ("*", "/codex/library/sharing"),
+    ("*", "/codex/library/sharing/attach"),
+    ("POST", "/codex/library/fetch"),
+    ("POST", "/codex/library/pin"),
     // Several Codexes in one site: the boxes' choice is the site server's; Open from picks
     // in the Codex's collections.
     ("*", "/codex/box-codex"),
     ("*", "/codex/box-codex/*"),
+    ("*", "/codex/link-library"),
     ("GET", "/codex/collections/*/items"),
     // Settings backups (a show box offers its own snapshot with `POST
     // /codex/backups/snapshots`, answered here).
@@ -171,11 +212,15 @@ pub const CODEX_BOX: &[(&str, &str)] = &[
     ("*", "/codex/export/*"),
     ("*", "/codex/export/imports/*"),
     ("*", "/codex/export/imports/*/*"),
-    // Media preparation runs where the library is.
+    // Media preparation runs where the library is, and so does the making of preview copies
+    // (a show box serves a copy itself, fetched from the library: `GET …/library/*/preview`).
     ("*", "/codex/media-prep"),
-    // PowerPoint import (the server's `codex::pptx`).
+    ("*", "/codex/previews"),
+    // PowerPoint import (the server's `codex::pptx`), and an imported presentation's original
+    // file (downloaded from, and removed on, the box hosting the library).
     ("*", "/codex/imports/pptx"),
     ("*", "/codex/imports/pptx/*"),
+    ("*", "/codex/collections/*/presentations/*/original"),
 ];
 
 /// What a show box does with a request.
@@ -275,6 +320,18 @@ pub struct WriteRequest {
     /// The body (JSON text).
     #[serde(default)]
     pub body: String,
+    /// The write's id, the same for every try of it: a repeat is answered with the first
+    /// answer, never applied again.
+    pub id: String,
+    /// How long the box will still wait for the answer, in ms, measured on the box when it
+    /// sends (relative, not a time of day, so the two machines' clocks don't matter): the Codex
+    /// counts it from the request's arrival and refuses when too little of it is left.
+    pub valid_ms: u64,
+}
+
+/// A write's validity `within` (ms; [`WriteRequest::valid_ms`]).
+pub fn valid_for(within: Duration) -> u64 {
+    within.as_millis() as u64
 }
 
 /// [`WRITE`]'s answer: the Codex's REST answer.
@@ -415,8 +472,19 @@ pub async fn forward(sh: &Arc<Shared>, req: Request) -> Response {
             Some((h.to_string(), v.to_string()))
         })
         .collect();
+    // (Several boxes' clients may pick the same key: each box's ids are its own.)
+    let id = parts
+        .headers
+        .get(IDEMPOTENCY_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && k.len() <= 200)
+        .map(|k| format!("key:{k}"))
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let write = WriteRequest {
         v: super::link::VERSION,
+        id,
+        valid_ms: valid_for(TIMEOUT),
         collection: sh.codex().active,
         machine: sh.auth().identity().id.to_string(),
         client,
@@ -474,12 +542,84 @@ pub async fn search(sh: &Arc<Shared>, p: super::search::Params) -> Response {
 
 // ---- the Codex ------------------------------------------------------------------------------
 
+/// The answers of the writes the Codex ran lately, by the box and the write's id: a repeat (the
+/// box tried again, its answer lost on the way) gets the first answer; one arriving while the
+/// first still runs waits for it. A write refused before it ran (late, busy) isn't kept: a
+/// later try runs.
+#[derive(Default)]
+pub struct Applied {
+    ids: Mutex<HashMap<(String, String), (Instant, AnswerCell)>>,
+}
+
+/// A write's answer once it ran (those that wait for it share it).
+type AnswerCell = Arc<tokio::sync::OnceCell<WriteAnswer>>;
+
+impl Applied {
+    fn cell(&self, machine: &str, id: &str) -> AnswerCell {
+        let mut m = crate::lock(&self.ids);
+        m.retain(|_, (at, _)| at.elapsed() < REMEMBER);
+        let key = (machine.to_string(), id.to_string());
+        if !m.contains_key(&key) && m.len() >= REMEMBER_MAX {
+            let oldest = m
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest {
+                m.remove(&k);
+            }
+        }
+        m.entry(key)
+            .or_insert_with(|| (Instant::now(), Arc::new(tokio::sync::OnceCell::new())))
+            .1
+            .clone()
+    }
+
+    /// How many write ids are kept now.
+    pub fn len(&self) -> usize {
+        crate::lock(&self.ids).len()
+    }
+
+    /// None kept.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// A show box's forwarded write that arrived at `arrived`, run once per id ([`Applied`];
+/// [`execute`]).
+pub async fn execute_once(
+    sh: Arc<Shared>,
+    router: axum::Router,
+    applied: &Applied,
+    req: WriteRequest,
+    arrived: tokio::time::Instant,
+) -> Result<WriteAnswer, ApiError> {
+    if req.id.trim().is_empty() {
+        return Err(ApiError::invalid("id", "a forwarded write has an id"));
+    }
+    let cell = applied.cell(&req.machine, &req.id);
+    cell.get_or_try_init(|| execute(sh, router, req, arrived))
+        .await
+        .cloned()
+}
+
+/// The Codex refuses a write the box stopped waiting for (or nearly has).
+fn late() -> ApiError {
+    ApiError::new(
+        ErrorCode::Unavailable,
+        "the show box stopped waiting for this write before the site's server could apply it: nothing was changed, try again",
+    )
+}
+
 /// Runs a forwarded request through the Codex's own REST routes (`router`) as the show box's
-/// client, on the collection the box shows: only the routes of [`FORWARDED`].
+/// client, on the collection the box shows: only the routes of [`FORWARDED`]. `arrived`: when
+/// the request reached this server (its validity counts from then); refused when less than
+/// [`ANSWER_MARGIN`] of it is left.
 pub async fn execute(
     sh: Arc<Shared>,
     router: axum::Router,
     req: WriteRequest,
+    arrived: tokio::time::Instant,
 ) -> Result<WriteAnswer, ApiError> {
     if route(&req.method, &req.path) != Route::Forward || !req.path.starts_with('/') {
         return Err(ApiError::new(
@@ -492,9 +632,21 @@ pub async fn execute(
     }
     let method = Method::from_bytes(req.method.as_bytes())
         .map_err(|_| ApiError::invalid("method", "not an HTTP method"))?;
-    // The route must take the writer within WRITER_WAIT, or it refuses (`busy`): never
-    // applied after the box gave up.
-    let deadline = tokio::time::Instant::now() + WRITER_WAIT;
+    // The route must take the writer within WRITER_WAIT, and ANSWER_MARGIN before the box
+    // stops waiting, or it refuses. The box's validity is relative (its clock and ours may
+    // differ: a time of day would refuse every write of a box whose clock is off), counted
+    // here from the request's arrival on our monotonic clock; the transit before it is not
+    // seen, so a write may still land a little after the box gave up, and its retry with the
+    // same id then gets this answer ([`Applied`]), never a second apply.
+    let until = arrived + Duration::from_millis(req.valid_ms);
+    let Some(left) = until
+        .checked_duration_since(tokio::time::Instant::now())
+        .and_then(|l| l.checked_sub(ANSWER_MARGIN))
+        .filter(|l| !l.is_zero())
+    else {
+        return Err(late());
+    };
+    let deadline = tokio::time::Instant::now() + WRITER_WAIT.min(left);
     let uri = match req.query.as_deref().filter(|q| !q.is_empty()) {
         Some(q) => format!("{}{}?{q}", protocol::API_PREFIX, req.path),
         None => format!("{}{}", protocol::API_PREFIX, req.path),
@@ -586,6 +738,18 @@ mod tests {
             ("PUT", "/api/v1/codex/assignment", Local),
             ("GET", "/api/v1/codex/search", Local),
             ("GET", "/api/v1/codex/library", CodexBox),
+            ("GET", "/api/v1/codex/previews", CodexBox),
+            ("PUT", "/api/v1/codex/previews", CodexBox),
+            ("GET", "/api/v1/codex/library/i/preview", Local),
+            ("HEAD", "/api/v1/codex/library/i/preview", Local),
+            ("GET", "/api/v1/codex/library/duplicates", CodexBox),
+            ("POST", "/api/v1/codex/library/merge", CodexBox),
+            ("POST", "/api/v1/codex/library/i/choose", CodexBox),
+            ("PUT", "/api/v1/codex/library/sharing", CodexBox),
+            ("POST", "/api/v1/codex/library/sharing/attach", CodexBox),
+            ("GET", "/api/v1/codex/library/ready", CodexBox),
+            ("POST", "/api/v1/codex/library/fetch", CodexBox),
+            ("POST", "/api/v1/codex/library/pin", CodexBox),
             ("POST", "/api/v1/codex/uploads", CodexBox),
             ("PUT", "/api/v1/codex/uploads/u", CodexBox),
             ("GET", "/api/v1/codex/uploads", CodexBox),
@@ -620,6 +784,17 @@ mod tests {
             ("POST", "/api/v1/codex/export/imports/i/apply", CodexBox),
             ("POST", "/api/v1/codex/imports/pptx", CodexBox),
             ("GET", "/api/v1/codex/imports/pptx/j", CodexBox),
+            (
+                "GET",
+                "/api/v1/codex/collections/c/presentations/p/original",
+                CodexBox,
+            ),
+            (
+                "DELETE",
+                "/api/v1/codex/collections/c/presentations/p/original",
+                CodexBox,
+            ),
+            ("GET", "/api/v1/presentations/p/original", Local),
             ("PUT", "/api/v1/clear-groups/g", Forward),
             ("POST", "/api/v1/clear-groups", Forward),
             ("PUT", "/api/v1/macros/m", Forward),

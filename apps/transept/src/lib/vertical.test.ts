@@ -51,7 +51,7 @@ describe("the toggle and the pair", () => {
     const base = { enabled: true, mode: "follow" as const, running: true, width: 1080, height: 1920, transition: { kind: "mix" as const, durationMs: 1000 } };
     expect(verticalOn(null)).toBe(false);
     expect(verticalOn({ vertical: base })).toBe(false);
-    expect(verticalOn({ vertical: { ...base, switcher: { program: "a", transition: base.transition, inTransition: false, position: 0, ftb: false, ftbLevel: 0 } } })).toBe(true);
+    expect(verticalOn({ vertical: { ...base, switcher: { program: "a", transition: base.transition, inTransition: false, position: 0, ftb: false, ftbLevel: 0, tally: { program: [], preview: [] } } } })).toBe(true);
   });
 });
 

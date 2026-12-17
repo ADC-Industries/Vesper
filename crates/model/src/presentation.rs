@@ -152,6 +152,30 @@ pub struct Presentation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub import: Option<ImportInfo>,
+    /// The file it was imported from (a PowerPoint deck), kept in the media library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub original_file: Option<OriginalFile>,
+}
+
+/// The file a presentation was imported from, kept in the Codex's media library (its folder
+/// `Originals`, attached to the import's first new picture with the role `original`): the
+/// library item it is, and its name and size when imported, for people.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct OriginalFile {
+    /// The library item's lasting ID.
+    pub item: String,
+    /// The file's name ("Notices.pptx").
+    pub name: String,
+    /// Its size in bytes.
+    #[serde(default)]
+    pub size: u64,
+    /// Its SHA-256 (64 hex digits), when the library had worked it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sha256: Option<String>,
 }
 
 impl Default for Presentation {
@@ -179,6 +203,7 @@ impl Default for Presentation {
             modified_at: None,
             last_used_at: None,
             import: None,
+            original_file: None,
         }
     }
 }

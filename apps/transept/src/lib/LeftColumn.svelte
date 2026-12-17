@@ -2,7 +2,8 @@
   // The left column (the owner's canvas): Rundown (RundownPanel) / Scenes over Layers. Scenes lists every scene
   // as a tile with its number (the 1–9 keys), its camera and the bus it is on; a click puts it
   // on preview, a double click on program; each has its live thumbnail (its multiview tile, as
-  // in the Library). Layers shows what program and preview hold.
+  // in the Library) with its tally (red on program, green on preview, a camera's scene also
+  // when its camera is in the scene there). Layers shows what program and preview hold.
   import type { RundownState, SwitcherStatus, TranseptCameraEntry, TranseptRundown, TranseptScene } from "$protocol";
   import Tabs from "@vesper/ui/Tabs.svelte";
   import Camera from "lucide-svelte/icons/camera";
@@ -12,10 +13,11 @@
   import RundownPanel from "./RundownPanel.svelte";
   import * as lib from "./libraryActions";
   import { layerName, sourceText, tileFor } from "./library";
+  import { sceneLook } from "./sceneThumb";
   import Thumb from "./Thumb.svelte";
   import type { VideoClient } from "./videoClient.svelte";
   import { session } from "./session.svelte";
-  import { sceneBus, sceneCamera, sceneName } from "./switcher";
+  import { sceneBus, sceneCamera, sceneName, sceneTally } from "./switcher";
 
   let {
     scenes,
@@ -108,7 +110,7 @@
               ondblclick={() => void act.toProgram(sc.id)}
             >
               <span class="thumb">
-                <Thumb {client} tile={tileFor("scene", sc.id, multiview, sc)} label={sc.name}>
+                <Thumb {client} tile={tileFor("scene", sc.id, multiview, sc)} label={sc.name} still={{ id: sc.id, look: sceneLook(sc, globals) }} tally={sceneTally(sc, sw)}>
                   <Camera size={14} strokeWidth={1.8} aria-hidden="true" />
                 </Thumb>
                 {#if i < 9}<span class="num">{i + 1}</span>{/if}

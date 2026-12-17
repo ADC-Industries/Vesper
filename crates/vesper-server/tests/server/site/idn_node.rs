@@ -46,8 +46,8 @@ async fn start_reporting(fx: &Fixture, status: protocol::IdnNodeStatus) -> Runni
     start(ServerConfig {
         // IDN's checks replaced: a report with no checks, nothing listens on the network.
         idn_doctor: Some(vesper_server::idn_doctor::DoctorRun(Arc::new(|_| {
-            idn_open_protocol::doctor::Report {
-                schema: idn_open_protocol::doctor::SCHEMA,
+            ::idn_doctor::Report {
+                schema: ::idn_doctor::SCHEMA,
                 started_unix_ms: 0,
                 duration_ms: 0,
                 checks: Vec::new(),
@@ -213,4 +213,114 @@ async fn the_hosted_nodes_remembered_sites_are_reported() {
     assert_eq!(n["siteNotice"]["kind"], "revoked");
     assert_eq!(n["siteNotice"]["site"], "Old Hall");
     server.shutdown().await.unwrap();
+}
+
+/// A stand-in for a Node this server hosts: its key goes to the Site Manager as its host, and
+/// it notes what it is told about the Site Manager beside it and any join code handed to it.
+#[derive(Debug, Default)]
+struct OwnNodes {
+    spki: String,
+    told: std::sync::Mutex<Vec<Option<(std::path::PathBuf, String)>>>,
+    codes: std::sync::Mutex<Vec<String>>,
+}
+
+impl vesper_server::mosaic::Nodes for OwnNodes {
+    fn own(&self) -> Option<String> {
+        Some("fp-own-node".into())
+    }
+    fn source_name(&self, name: &str) -> String {
+        format!("SITEHOST ({name})")
+    }
+    fn apply(
+        &self,
+        _: &vesper_server::site::Site,
+        _: &str,
+        _: serde_json::Map<String, Value>,
+    ) -> Result<(), String> {
+        Err("no Node in this test".into())
+    }
+    fn report(
+        &self,
+        _: &vesper_server::site::Site,
+        _: &str,
+    ) -> Option<idn_open_protocol::xml::Element> {
+        None
+    }
+    fn host_identity(&self) -> Option<(String, String)> {
+        Some((self.spki.clone(), "Booth Node".into()))
+    }
+    fn own_site_manager(&self, sm: Option<(&std::path::Path, &str)>) -> Result<(), String> {
+        self.told
+            .lock()
+            .unwrap()
+            .push(sm.map(|(d, s)| (d.to_path_buf(), s.to_string())));
+        Ok(())
+    }
+    fn join_own_site(&self, _: &vesper_server::site::Site, code: &str) -> Result<(), String> {
+        self.codes.lock().unwrap().push(code.to_string());
+        Ok(())
+    }
+}
+
+/// IDN Beta64+: the Node the server hosts is named to the Site Manager as its host and, after
+/// the Site Manager's start, told that it is its own (`set_own_site_manager`: its folder and
+/// `127.0.0.1:<discovery port>`), so it is in the site with no code or approval: the server
+/// hands it no join code and opens no window for it. At the stop it is told there is none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hosted_node_is_told_the_site_manager_beside_it_is_its_own() {
+    let fx = fixture("site-idn-node-own-sm");
+    // A synthetic Ed25519 key's SubjectPublicKeyInfo, hex.
+    let spki: String = idn_open_protocol::trust::pki::spki(&[7u8; 32])
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let nodes = Arc::new(OwnNodes {
+        spki,
+        ..Default::default()
+    });
+    let server = start(ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        trust_localhost: true,
+        mdns: false,
+        site: SiteConfig::loopback(),
+        mosaic_nodes: Some(nodes.clone()),
+        ..ServerConfig::new(&fx.dir)
+    })
+    .await
+    .expect("server starts");
+    let st = get_json(server.addr, "/api/v1/site").await;
+    assert_eq!(st["running"], true, "{st}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let told = loop {
+        if let Some(t) = nodes.told.lock().unwrap().first().cloned() {
+            break t;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the hosted Node was never told its Site Manager"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let (dir, at) = told.expect("told a Site Manager, not none");
+    assert_eq!(dir, fx.dir.join("machine/site-manager"));
+    let port = at
+        .strip_prefix("127.0.0.1:")
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("the Discovery Server's address on this machine: {at}"));
+    assert_ne!(port, 0, "{at}");
+    // A few rounds: no join code for it, and no approval window opened for it.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        nodes.codes.lock().unwrap().is_empty(),
+        "a join code was handed to a Node in the site already"
+    );
+    let st = get_json(server.addr, "/api/v1/site").await;
+    assert_ne!(st["pairingOpen"], true, "{st}");
+    server.shutdown().await.unwrap();
+    assert_eq!(
+        nodes.told.lock().unwrap().last().cloned(),
+        Some(None),
+        "told at the stop that no Site Manager runs beside it"
+    );
+    std::fs::remove_dir_all(&fx.dir).ok();
 }

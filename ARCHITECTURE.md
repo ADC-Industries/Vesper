@@ -41,12 +41,14 @@ Rust workspace crates:
 | `displays`   | Physical displays, split out of the server for it and the planned display box program (`docs/MOSAIC-DISPLAY-PLAN.md`): display sources (`Kms` on Linux, borderless `WindowDisplays`, `FakeDisplays`, `NoDisplays`), Fill/Key flip pairs (`FlipPair`), the hot-plug `watch` and identify labels. Depends on `model`, `output` and `render` only; what it needs of the program (its outputs, what to rebuild on a change) comes through its `Host` trait. The server re-exports it as `displays` and keeps the `--displays` choice and the API around it. |
 | `pro-import` | Reads ProPresenter 7 files (`.pro`, playlists, `.probundle`) via protobuf (prost) and converts them into `model`; `pick` chooses what Oriel's Import ▸ ProPresenter Library… sends (sections, what the picked documents use, media files on the computer). |
 | `vesper-package` | The Vesper package format (a zip of `vesper-package.json`, documents and media): entry names, the writer, SHA-256 helpers. Light: used by `vesper-codex` and by Oriel's native side, which packages a ProPresenter library itself. |
+| `vesper-controllers` | Stream Decks (USB HID, key images drawn in Inter) and MIDI controllers (inputs, pad lights) for the desktop apps' Settings ▸ Controllers: device threads and a snapshot, events out through the shell's `emit`. No Tauri: Oriel's and Transept's shells wrap it in the same commands. |
 | `render`     | Headless wgpu renderer: layers, slides, still media and video frames (YUV → RGB on the GPU), per-layer transitions → premultiplied sRGB RGBA8 frames, with async readback per screen. |
 | `media`      | Video and sound decoding through IDN's `idn-ffmpeg` `media` module (system FFmpeg, GPU first): one player per video over IDN's decode-ahead `VideoReader` with nearest-frame selection, media clocks, video thumbnails; sound read through IDN's `AudioReader` (48 kHz float) into lock-free rings. |
-| `audio`      | The program audio bus: mixer (gain, equal-power fades, channel routing, soft clip, meters), one engine thread that drives the output (a sound card through IDN's `idn-audio`: ALSA over the system `libasound` on Linux, WASAPI on Windows; or a null output that keeps time), program-audio taps for network outputs, and live audio inputs (`capture`: a capture device through `idn-audio`'s `Capture`, kept open and reopened when it comes back, fed to the bus with a 15 ms cushion). |
+| `audio`      | The program audio bus: mixer (gain, equal-power fades, channel routing, soft clip, meters), one engine thread that drives the output (a sound card through IDN's `idn-audio`: ALSA over the system `libasound` on Linux, WASAPI on Windows; or a null output that keeps time), program-audio taps for network outputs, and live audio inputs (`capture`: a capture device through `idn-audio`'s `Capture`, kept open and reopened when it comes back, fed to the bus with a 15 ms cushion beyond the block being mixed). |
 | `apps/oriel` | Vesper Oriel: Tauri v2 app, Rust shell plus a Svelte 5 frontend. Talks to the server **only** through the public API. |
 | `apps/transept` | Vesper Transept: the livestream switcher's control app (Tauri v2, Svelte 5), a remote control for the switcher engine in the Vesper server (`/api/v1/transept`), in Oriel's look. Its own installers and version; a product in the Launcher. |
-| `packages/ui`, `packages/client` | What the Vesper apps share (npm workspaces, root `package.json`; built from source with each app): `@vesper/ui` (the look: components, tokens, fonts) and `@vesper/client` (REST, event socket, show state, previews, keys, pairing). |
+| `apps/cantor` | Vesper Cantor: the sound desk's control app (Tauri v2, Svelte 5), a remote control for the desk engine in the Vesper server (`/api/v1/cantor`), in Oriel's look. Its own installers and version; a product in the Launcher. |
+| `packages/ui`, `packages/client` | What the Vesper apps share (npm workspaces, root `package.json`; built from source with each app): `@vesper/ui` (the look: components, tokens, fonts) and `@vesper/client` (REST, event socket, show state, previews, keys, pairing; `@vesper/client/controllers`: the Stream Deck and MIDI mapping model). |
 
 The server's crates: `vesper-core` ← `vesper-site` ← `vesper-codex` ← `vesper-server`. Displays:
 `model`, `output`, `render` ← `displays` ← `vesper-server` (and the display box program to come).
@@ -91,6 +93,7 @@ The server is authoritative. It holds what is live on each layer of each screen,
 - A **screen** is a canvas with a fixed resolution and frame rate, for example Audience 1920×1080@30, Stage 1920×1080@30, or Lower Third key+fill.
 - Each screen is composited from **layers**, bottom to top: video input, media, slide, announcements, props, messages. A **look** decides which layers appear on which screen.
 - Compositing uses **wgpu**, offscreen and GPU-accelerated (Vulkan via Mesa RADV on the reference hardware). Text is laid out with `cosmic-text`. Glyph coverage and the vector text outline are rasterized with swash, then shadow blur and compositing run on the GPU. Blending is in linear light; output frames are premultiplied sRGB RGBA8 (see `crates/render`).
+- **Fonts**: the system's, `<data>/fonts`, and the fonts of the Codex's media library (IDN kind `font`, uploaded like media into its `Fonts` folder). Every box that renders takes the library's fonts in from the library's folder (the Codex box) or its cache, which keeps every font (show boxes, `pin_kinds`); nothing is installed into the operating system. A library face wins over a system face of the same family, weight and style, so every box renders a library font alike. When the library's fonts change, the font database is built again off the render thread and swapped in without a restart (`render::fonts`). `GET /api/v1/fonts/missing` tells, per box, the fonts a presentation or playlist uses that the box lacks (show boxes report theirs to the Codex box at each poll); Oriel marks them before a service.
 - Transitions (cut, dissolve and so on) run on the GPU per layer.
 - **Baseline hardware:** a Ryzen H-series iGPU (e.g. Radeon 680M/780M class). Many boxes will have a dedicated GPU. Without a GPU, wgpu falls back to a software renderer (lavapipe/WARP), which is for CI and testing only.
 
@@ -130,6 +133,18 @@ the engine that device). The Transept UI (`apps/transept`) and the later stages 
 preview, scenes, streams and recording, captions, a vertical mix) are planned in
 `docs/TRANSEPT-PLAN.md`.
 
+### Cantor (mixing desk)
+Vesper Cantor, the mixing desk, runs **inside the Vesper server** when the box's Cantor setting is
+on (`machine/cantor.json`, `PUT /api/v1/cantor`): the server owns IDN's mixing engine
+(`idn_mixer::Console`, a git dependency at the same tag) in `vesper-server/src/cantor/`, with its
+routes in `src/api/cantor.rs`. The desk's own files (its settings, snapshots, presets) are the
+engine's, in `machine/cantor/`; Vesper keeps the setting and each snapshot's recall fade. The
+engine's commands pass through a typed allow-list with the role each needs (operators mix,
+admins set up); `cantorChanged` events follow the engine's changes; meters go out on a binary
+socket. Vesper's program sound is fed into the desk in process (the pair "Vesper", channels
+31–32). Plugins run in IDN's `idn-plugin-host`, shipped beside `vesper`. The plan:
+`docs/CANTOR-PLAN.md`.
+
 ### Storage
 Everything lives in one data folder on the server. To back up a church, copy that folder.
 Storage is plain JSON: one file per document (`<kind>` is the camelCase document kind), each
@@ -145,7 +160,12 @@ data/
                               bindings, audio device, font substitutions
   machine/server.json         server ID + name; clients.json only while clients paired before
                               site keys haven't swapped their old credential (token hashes only)
-  machine/transept.json       Vesper Transept: the setting and the PTZ cameras
+  machine/transept.json       Vesper Transept: the setting, the PTZ cameras and the rest of
+                              the box's Transept setup (its scenes made in the library and
+                              its titles are collection documents)
+  machine/cantor.json         Vesper Cantor: the setting and the snapshots' recall fades
+  machine/cantor/             the Cantor desk's own files (the engine's settings, snapshots,
+                              presets); in a settings backup bundled into cantor.json's item
   machine/codex.json          this box's Codex role (host / client / dormant), its active
                               collection, the Codex it follows, and (on a show box) its own
                               Codex's dormant collection
@@ -165,7 +185,8 @@ data/
     collections/<id>/portable/<kind>/...    its documents: presentations, libraries (shelves),
                                             playlists, themes, media assets, bins, media roots,
                                             global groups, timers, messages, props, macros,
-                                            clear groups, stage layouts
+                                            clear groups, stage layouts, Transept scenes
+                                            and titles
     collections/<id>/history/<kind>/<id>/   earlier versions of presentations and playlists;
                                             a theme's or macro's last 20 copies (undo only)
     library/                  the Codex's media library: IDN's site media library (items with
@@ -204,7 +225,11 @@ screens and looks): import into a fresh folder. See `docs/CODEX-PLAN.md`.
 Media is uploaded through the API, so control machines never need shared drives. The media files
 themselves are hosted by IDN (owner, 2026-11-22): the Codex box runs IDN's site media library and
 the Codex refers to its items; IDN keeps the files, their SHA-256s, the probes and the trash, and
-the Codex marks the items its documents use so they can't be deleted by accident.
+the Codex marks the items its documents use so they can't be deleted by accident. An imported PowerPoint
+deck's own file is kept there too (folder `Originals`, IDN kind `document`, attached to the import's
+first new picture with the role `original`), named by the presentation's `originalFile`, marked in
+use like media, never listed as media; Oriel's Library shows it with Download (anyone) and Remove
+(admins).
 
 **Show boxes** (`codex::mirror`, `codex::link`): a server that joins a site whose server hosts the
 Codex puts its own Codex to sleep (kept intact; leaving the site wakes it) and shows a copy of one
@@ -241,7 +266,7 @@ The control protocol is specified for client authors in `crates/protocol/README.
 - **REST** (axum) for CRUD on library, playlists, media and configuration.
 - **WebSocket** for live state, commands, and low-res preview frames (JPEG at a few fps for preview/live monitors in the UI).
 - **mDNS** (`_vesper._tcp`) so control apps find servers on the LAN automatically.
-- **Auth:** pair a client to a server with a code shown on the server, or by a site admin's one-click approval (the same steps at every server; at a server that isn't the site's server the pairing is relayed to it, and the code it shows is one the site's Site Manager made for it, given only to a machine the site marked a pairing relay: the site's server marks its Vesper boxes itself, as they join and at its start, never other machines; see `crates/vesper-site/src/relays.rs`); the client gets a **named site API key** (audience `app:vesper`, scope `control`, 10 years, a browser's 1; revoking it in the site is the control) that works on every Vesper server of the site. A PC whose Vesper Launcher paired gets one key per app instead (`protocol::PcApp`: Oriel, Transept; named `Oriel – <PC>`, `Transept – <PC>`, each at the PC's role), which the Launcher holds and hands to each app on that PC through its local API (`GET /launcher/v1/app-key/{app}`; the desktop apps' shared Tauri commands `launcher_app_key` / `launcher_app_key_reissue`, `LauncherKeys` in `@vesper/client`); a display box gets only its Launcher key, and Site ▸ Pairings shows one row per PC with each app's key. A key Vesper recorded as made for a pairing that is still unused a day after it was made is revoked; only recorded keys, never by name (owner, 2026-11-23: a key an admin named `Oriel – …` by hand is never touched). Every server checks keys locally on each REST request and WebSocket: the site's server with its Site Manager (`Handle::verify_token`), the others with their site membership (`TokenCheck::from_enrollment`), to which the site pushes revocations, so they hold offline. The site's device list marks the Codex's own membership `builtIn` (owner, 2026-11-23): Oriel shows it as "Codex (built-in)", part of Vesper, with no remove button, and the server refuses removing it (`409`). People sign in only for the site's admin actions at access level `users`; running the show never needs a sign-in. Clients paired before keys swap their old credential for a key once, without pairing again. Church LANs aren't trusted networks.
+- **Auth:** pair a client to a server with a code shown on the server, or by a site admin's one-click approval (the same steps at every server; at a server that isn't the site's server the pairing is relayed to it, and the code it shows is one the site's Site Manager made for it, given only to a machine the site marked a pairing relay: the site's server marks its Vesper boxes itself, as they join and at its start, never other machines; see `crates/vesper-site/src/relays.rs`); the client gets a **named site API key** (audience `app:vesper`, scope `control`, 10 years, a browser's 1; revoking it in the site is the control) that works on every Vesper server of the site. A PC whose Vesper Launcher paired gets one key per app instead (`protocol::PcApp`: Oriel, Transept, Cantor; named `Oriel – <PC>`, `Transept – <PC>`, `Cantor – <PC>`, each at the PC's role), which the Launcher holds and hands to each app on that PC through its local API (`GET /launcher/v1/app-key/{app}`; the desktop apps' shared Tauri commands `launcher_app_key` / `launcher_app_key_reissue`, `LauncherKeys` in `@vesper/client`); a display box gets only its Launcher key, and Site ▸ Pairings shows one row per PC with each app's key. A key Vesper recorded as made for a pairing that is still unused a day after it was made is revoked; only recorded keys, never by name (owner, 2026-11-23: a key an admin named `Oriel – …` by hand is never touched). Every server checks keys locally on each REST request and WebSocket: the site's server with its Site Manager (`Handle::verify_token`), the others with their site membership (`TokenCheck::builder(..).membership(..)`), to which the site pushes revocations, so they hold offline. The site's device list marks the Codex's own membership `builtIn` (owner, 2026-11-23): Oriel shows it as "Codex (built-in)", part of Vesper, with no remove button, and the server refuses removing it (`409`). People sign in only for the site's admin actions at access level `users`; running the show never needs a sign-in. Clients paired before keys swap their old credential for a key once, without pairing again. Church LANs aren't trusted networks.
 - **Later:** a Bitfocus Companion module, and possibly a compatibility shim for the ProPresenter remote API so existing Stream Deck setups keep working.
 
 ## Control app (Vesper Oriel)
@@ -262,6 +287,15 @@ for all of them). Each app is in `apps/<name>`; what they share is in `packages/
   heartbeat), and the link to a server (`ServerLink`: finding it, this computer's keys, pairing,
   sessions) with the connect screen's grouping logic. The app passes its own name
   (`clientName`, `appName`) and its own storage (`new Credentials({ prefix })`).
+  **Through the site's link** (owner: all app traffic goes through IDN's link, the LAN
+  included): for the site's server this PC's Vesper Launcher is linked to, `ServerLink` sends
+  every request and socket to the Launcher's local proxy (`GET /launcher/v1/link`, the shell
+  command `launcher_link`; `127.0.0.1:5559`), each connection a `vesper.api` stream over the
+  Launcher's one link per PC (`crates/vesper-link-client`). `ServerLink.address` is the
+  server's own address (shown, remembered), `baseUrl` where requests go. While the link isn't
+  up the connect screen waits ("Waiting for the Launcher's connection to <site>"); a PC paired
+  before the link existed is asked to pair again. Other servers, the browser build and dev
+  builds (stub server) keep direct addresses (`docs/REMOTE-ACCESS-PLAN.md`).
 - The protocol types stay generated in `crates/protocol/bindings` (alias `$protocol` in each app's
   and package's Vite and TypeScript configs).
 
@@ -321,7 +355,7 @@ All rendering happens in the Vesper server; every UI is a remote front end. The 
 - **Vesper Cantor** (audio mixing console): product UI and workflow on IDN's `idn-mixer` engine (IDN roadmap R.16).
 - **Vesper Codex** (library): hosts the content for Vesper/Oriel and signage (presentations, songs, media, themes) as **collections**, e.g. per campus, ministry or room (the sidebar shelves of presentations stay **libraries**, as in ProPresenter). It also stores the **settings backups** for Vesper, Oriel, Mosaic, Cantor, Transept and Herald. Codex is a **module of the Vesper server**; **every Vesper server keeps its own Codex** and a site may have several (owner, 2026-12-05): the site server's (the Site Manager box), and those of the boxes set to show their own (Site ▸ Devices; a newly joined box shows the site server's). There is no main Codex: each Oriel picks the one its library works on; copies between Codexes are explicit (Send to, Open from). Other buildings reach the Codexes over the church VPN (routed, without NAT). A show box of the site server's Codex caches what it has scheduled and always plays from local disk, its edits are written through to that Codex, and a scheduled encrypted export protects it (documents and settings backups; the media folder needs its own backup). Machines move files over IDN's file channel between site machines. Plan: `docs/CODEX-PLAN.md`. Everything works on the LAN without the internet (internet outages are common); LAN outages are rare and are not a design priority, since the systems are remote-controlled anyway.
 - No IDN programs are bundled (owner, 2026-11-28): since 0.2.0 no installer or package of Vesper's installs the IDN Node or `idn-cli` (the `vesper-idn-node` package and the Launcher's Windows `idn-node\` folder are retired; nothing drives or updates them, and no display box was set up with them, owner 2026-11-29). The server and Vesper Mosaic Display host the machine's Node (`vesper-idn-host`). Since IDN v0.4.0-Beta39 IDN ships no installers or UI, only components for carrying applications' installers; Vesper ships none of them (`docs/PACKAGING.md`). A Node Vesper hosts is carried by it (`host::Config::product` `vesper` or `vesper-mosaic-display`, the program's version, Vesper's release key); a release the Site Manager offers is logged and refused, since Vesper's own updater (the Launcher, Site ▸ Updates) installs updates. No IDN module (health, Modbus, HTTP, SQL, the local MQTT endpoint, remote support; all off by default since 0.4) is used or turned on by Vesper.
-- IDN's network checks come from its doctor library (`idn_open_protocol::doctor`, IDN Beta24; the GPU's from `idn_ffmpeg::doctor`), not the `idn doctor` program: the Vesper Launcher's diagnostics page and the server's `GET /api/v1/diagnostics/idn` (Oriel's Diagnostics dialog) run it in their own process and map its report with `protocol::idn_doctor` (groups problems first, IDN's explanation and fix per check; without a Node running on the machine, hosted or installed, its Node checks read "not used by this machine yet").
+- IDN's network checks come from its doctor library (the `idn-doctor` crate, `idn_open_protocol::doctor` before IDN Beta61; the GPU's from `idn_ffmpeg::doctor`), not the `idn doctor` program: the Vesper Launcher's diagnostics page and the server's `GET /api/v1/diagnostics/idn` (Oriel's Diagnostics dialog) run it in their own process and map its report with `protocol::idn_doctor` (groups problems first, IDN's explanation and fix per check; without a Node running on the machine, hosted or installed, its Node checks read "not used by this machine yet").
 - **Vesper Herald** (intercom): product UI and workflow on IDN Voice (`idn-voice`).
 - **Vesper Launcher:** installs, launches, updates and monitors the Vesper apps on each machine. One package or installer per platform, with its tray (`apps/launcher-tray`; Linux: `vesper-launcher`, the tray's desktop libraries only recommended).
 - **IDN components Vesper adopts:**

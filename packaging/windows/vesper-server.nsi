@@ -1,7 +1,8 @@
 ; Vesper server for Windows: installer (NSIS, cross-built on Linux by build-server.sh).
 ;
-; Installs vesper.exe, FFmpeg's LGPL DLLs, the browser control UI and the licence texts into
-; Program Files\Vesper, creates the data folder %ProgramData%\Vesper, allows vesper.exe through
+; Installs vesper.exe, FFmpeg's LGPL DLLs, IDN's helper programs (idn-codec.exe, ffmpeg.exe,
+; ffprobe.exe: the install folder is IDN's programs folder), the browser control UI and the
+; licence texts into Program Files\Vesper, creates the data folder %ProgramData%\Vesper, allows vesper.exe through
 ; the Windows firewall, creates the local group "idn" for the IDN Node the server hosts (with the
 ; installing user in it) and registers the scheduled task "Vesper" that runs the server headless
 ; at boot as SYSTEM (vesper-task.ps1), or, with "Show screens on this PC's monitors" (the
@@ -80,6 +81,8 @@ Page custom ScreensPage ScreensLeave
 ; (%ProgramData%\Vesper\logs\install.log): upgrade-steps.nsh.
 !define PRODUCT_NAME "Vesper Server"
 !define PROGRAM "vesper.exe"
+; Vesper Cantor's plugin host, installed beside it (moved aside and back with it on an upgrade).
+!define HELPER_PROGRAM "idn-plugin-host.exe"
 !define TASK_SCRIPT "vesper-task.ps1"
 !define DATA_DIR "$APPDATA\Vesper"
 !include "upgrade-steps.nsh"
@@ -176,6 +179,30 @@ Function un.onInit
   SetShellVarContext all
 FunctionEnd
 
+; The person signed in at this PC's console (DOMAIN\name), else the installer's own account
+; unless that is SYSTEM's (a silent install by the Launcher), else "": on the stack.
+Function ConsoleUser
+  Push $0
+  Push $1
+  nsExec::ExecToStack '"${POWERSHELL}" -NoProfile -NonInteractive -Command "(Get-CimInstance Win32_ComputerSystem).UserName"'
+  Pop $0
+  Pop $1
+  ${TrimNewLines} $1 $1
+  ${If} $0 != 0
+    StrCpy $1 ""
+  ${EndIf}
+  ${If} $1 == ""
+    ReadEnvStr $1 USERNAME
+    StrCpy $0 $1 1 -1
+    ${If} $0 == "$$"
+    ${OrIf} $1 == "SYSTEM"
+      StrCpy $1 ""
+    ${EndIf}
+  ${EndIf}
+  Pop $0
+  Exch $1
+FunctionEnd
+
 Section "Vesper Server" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
@@ -190,6 +217,11 @@ Section "Vesper Server" SecMain
     Call StopRunning
     Call MoveOldProgram
     !insertmacro BackUpItem "vesper.ico"
+    !insertmacro BackUpItem "rclone.exe"
+    ; IDN's helper programs (ended with the server by vesper-task.ps1 -Stop).
+    !insertmacro BackUpItem "idn-codec.exe"
+    !insertmacro BackUpItem "ffmpeg.exe"
+    !insertmacro BackUpItem "ffprobe.exe"
     !insertmacro BackUpItem "vesper-task.ps1"
     !insertmacro BackUpItem "ui"
     !insertmacro BackUpItem "scripture"
@@ -199,11 +231,10 @@ Section "Vesper Server" SecMain
     Call InstallLog
   ${EndIf}
 
-  ; vesper.exe and FFmpeg's DLLs, one checked File each (listed by build-server.sh).
+  ; vesper.exe, its helpers, FFmpeg's DLLs and IDN's helper programs (idn-codec.exe,
+  ; ffmpeg.exe, ffprobe.exe, which IDN runs from this folder), one checked File each (listed
+  ; by build-server.sh).
   !include "${STAGE}\program-files.nsh"
-  ; FFmpeg's tools came with batch 16's media preparation; IDN converts in the server now.
-  Delete "$INSTDIR\ffmpeg.exe"
-  Delete "$INSTDIR\ffprobe.exe"
   !insertmacro InstallFile "vesper.ico"
   !insertmacro InstallFile "vesper-task.ps1"
   !insertmacro InstallTree "ui"
@@ -250,12 +281,18 @@ Section "Vesper Server" SecMain
   Pop $0
 
   ; The machine's IDN Node runs inside the server and shares its pipe and memory with the local
-  ; group "idn" (the group IDN's own installer uses): created when missing, with the installing
-  ; user and the account a desktop task runs for added when not in it yet (`net` refuses both
-  ; harmlessly when they are).
+  ; group "idn" (the group IDN's own installer uses): created when missing, with the person
+  ; signed in at this PC and the account a desktop task runs for added when not in it yet (`net`
+  ; refuses both harmlessly when they are). The person is the one at the console
+  ; (Win32_ComputerSystem.UserName, as vesper-task.ps1 finds them; IDN's WINDOWS-COMPONENTS.md
+  ; section 6), not %USERNAME%: that is the installer's own account, an administrator's under
+  ; UAC, SYSTEM's (NAME$) when the Launcher installs silently. Nobody at the console (a remote
+  ; session): the installer's account, unless it is SYSTEM's. Group membership counts from
+  ; that person's next sign-in.
   nsExec::ExecToLog 'net.exe localgroup idn /add /comment:"Programs that share the IDN Node"'
   Pop $0
-  ReadEnvStr $R3 USERNAME
+  Call ConsoleUser
+  Pop $R3
   ${If} $R3 != ""
     nsExec::ExecToLog 'net.exe localgroup idn "$R3" /add'
     Pop $0
@@ -313,6 +350,9 @@ Section "Uninstall"
   Pop $0
 
   Delete "$INSTDIR\vesper.exe"
+  Delete "$INSTDIR\idn-plugin-host.exe"
+  Delete "$INSTDIR\rclone.exe"
+  Delete "$INSTDIR\idn-codec.exe"
   Delete "$INSTDIR\*.dll"
   Delete "$INSTDIR\ffmpeg.exe"
   Delete "$INSTDIR\ffprobe.exe"

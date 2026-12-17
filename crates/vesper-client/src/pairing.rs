@@ -18,6 +18,31 @@ pub enum PairAnswer {
     No(String),
 }
 
+/// The words [`answer`] starts a refusal (`403`) with.
+pub const REFUSED: &str = "refused: ";
+/// The words [`answer`] starts a wrong code (`401`) with.
+pub const CODE_WRONG: &str = "that code isn't right";
+/// The words [`answer`] starts an ended pairing (`404`) with.
+pub const ENDED: &str = "the request ended without an answer";
+/// The words [`answer`] starts a conflict (`409`) with: as things stand the server can't do
+/// it (an off-site joined PC whose link machine is no longer on the site, at the hand-over).
+pub const CONFLICT: &str = "the site's server answered 409: ";
+
+/// A [`PairAnswer::No`] that is the site's refusal (`403`): asking again won't help.
+pub fn is_refusal(why: &str) -> bool {
+    why.starts_with(REFUSED)
+}
+
+/// A [`PairAnswer::No`] that is a conflict (`409`).
+pub fn is_conflict(why: &str) -> bool {
+    why.starts_with(CONFLICT)
+}
+
+/// A [`PairAnswer::No`] that is a wrong pairing code (`401`).
+pub fn is_code_wrong(why: &str) -> bool {
+    why.starts_with(CODE_WRONG)
+}
+
 /// The answer `status` with `body` to `POST /pair` or `GET /pair/{id}`.
 pub fn answer(status: u16, body: &[u8]) -> PairAnswer {
     let unexpected = || PairAnswer::No("the site's server answered something unexpected".into());
@@ -39,9 +64,12 @@ pub fn answer(status: u16, body: &[u8]) -> PairAnswer {
             let e = crate::ClientError::from_answer(status, body);
             let message = e.message();
             PairAnswer::No(match status {
-                401 => "that code isn't right (or it changed meanwhile): type the code the site's server shows now".into(),
-                403 => format!("refused: {message}"),
-                404 => "the request ended without an answer (after 10 minutes): pair again".into(),
+                401 => format!(
+                    "{CODE_WRONG} (or it changed meanwhile): type the code the site's server shows now"
+                ),
+                403 => format!("{REFUSED}{message}"),
+                404 => format!("{ENDED} (after 10 minutes): pair again"),
+                409 => format!("{CONFLICT}{message}"),
                 429 => message.trim().to_string(),
                 _ => format!("the site's server answered {status}: {message}"),
             })
@@ -137,6 +165,10 @@ mod tests {
             a => panic!("{a:?}"),
         };
         assert!(no(401, "{}").contains("code isn't right"));
+        assert!(is_code_wrong(&no(401, "{}")));
+        assert!(is_refusal(&no(403, "{}")));
+        assert!(!is_refusal(&no(404, "")) && !is_code_wrong(&no(404, "")));
+        assert!(no(404, "").starts_with(ENDED));
         assert_eq!(
             no(
                 403,
@@ -153,6 +185,18 @@ mod tests {
             "too many tries"
         );
         assert!(no(503, r#"{"error":{"message":"no site"}}"#).contains("503: no site"));
+        let gone = no(
+            409,
+            r#"{"error":{"code":"conflict","message":"no longer on the site"}}"#,
+        );
+        assert_eq!(
+            gone,
+            "the site's server answered 409: no longer on the site"
+        );
+        assert!(is_conflict(&gone) && !is_refusal(&gone));
+        // A passing fault is neither final kind: asked again.
+        let busy = no(503, r#"{"error":{"message":"the link can't be asked"}}"#);
+        assert!(!is_conflict(&busy) && !is_refusal(&busy));
         assert!(no(200, "{}").contains("unexpected"));
     }
 

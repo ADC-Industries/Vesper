@@ -41,29 +41,63 @@
 //! with [`MachineNode::token_check`], which follows the membership. A client says why not
 //! ([`NOT_HOSTED`]).
 //!
+//! **The machine's link** (`docs/REMOTE-ACCESS-PLAN.md`, owner: all machine traffic goes
+//! through IDN's link, the LAN included; one Node per machine): a Node hosted here runs IDN's
+//! link to the Site Manager ([`MachineNode::link`], in-process) and the Node's local API on
+//! [`LINK_API`] (loopback only, its bearer token in the Node's state folder,
+//! [`api_token_path`]), so the machine's other programs use this one Node's link instead of
+//! starting their own: the Vesper Launcher on a machine with a Vesper server or Mosaic Display
+//! joins the site with its pairing's enrolment token there (`POST /join`) and carries its
+//! apps over that link (`GET /streams/{service}`). One Node, one site clock, one listener.
+//!
+//! **IDN's programs folder** ([`programs`]): where IDN looks for the helper programs it runs
+//! (`idn-codec`, `ffmpeg`, `ffprobe`, rclone); a program sets it with [`programs::init`] before
+//! anything of IDN starts, and a Node hosted here is given the same folder.
+//!
 //! The decision runs over [`Backend`], so tests stand in for IDN ([`decide`]).
 //!
 //! Blocking: call from `spawn_blocking` or a thread of its own.
 
+/// The class a link stream is sent in (realtime before normal before bulk), for
+/// [`MachineNode::serve_link`].
+pub use idn_link::stream::Class as StreamClass;
 use idn_node::host::{self, Config, Handle, Place};
 /// The membership and site types a [`HostedNode`] speaks (re-exported, so programs need no
 /// `idn-node` of their own).
 pub use idn_node::host::{Notice, SiteStatus};
+/// A stream the site opened to a service the machine's Node offers ([`MachineNode::serve_link`]):
+/// its bytes, and for one relayed from another machine who opened it (`from_machine`).
+pub use idn_node::link::streams::Incoming as LinkIncoming;
 /// The sites the Node remembers (IDN's remembered sites, one active).
-pub use idn_node::server::{LinkConn, RememberedSite, SiteRole, SiteVia};
+pub use idn_node::server::{LinkConn, RememberedSite, SiteVia};
 pub use idn_open_protocol::discovery::site::SiteInfo;
 use idn_open_protocol::node::Node;
 use idn_open_protocol::node::clock::ClockInfo;
 use idn_open_protocol::node::sites as client_sites;
 use idn_open_protocol::trust::Enrollment;
-use idn_open_protocol::web::TokenCheck;
+use idn_web::TokenCheck;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+pub mod programs;
+
 /// The Node's state folder inside a program's data folder.
 pub const STATE_DIR: &str = "idn-node";
+
+/// Where a Node a Vesper program hosts offers its local API to the machine's programs (IDN's
+/// default, `127.0.0.1:29208`, `idn_common::ports::NODE_API`, idn-node.md §N.46): the link's
+/// enrolment, status and streams.
+pub const LINK_API: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), idn_common::ports::NODE_API);
+
+/// The local API's bearer token of the Node a Vesper program with data folder `data_dir`
+/// hosts (`<data>/idn-node/api.token`; IDN makes it at the Node's start, readable by the
+/// machine's administrators and the service only).
+pub fn api_token_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(STATE_DIR).join("api.token")
+}
 
 /// Whether a Vesper program may host the machine's Node (a setting; default [`Hosting::Host`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -193,11 +227,6 @@ pub fn remembered_of(r: &client_sites::RememberedSite) -> RememberedSite {
         name: r.name.clone(),
         server: r.server.clone(),
         last_address: r.last_address.clone(),
-        role: if r.admin {
-            SiteRole::Admin
-        } else {
-            SiteRole::Member
-        },
         active: r.active,
         found: r.found,
         locked: r.locked,
@@ -370,28 +399,35 @@ pub struct Idn {
     pub carrier: Option<Carrier>,
     /// The remembered sites' auto-switch while hosted here ([`Options::auto_switch`]).
     pub auto_switch: Option<bool>,
+    /// The local API's address while hosted here ([`Options::link_api`]).
+    pub link_api: Option<SocketAddr>,
 }
 
 impl From<&Options> for Idn {
-    /// The real backend for `opts`: its carrier and auto-switch.
+    /// The real backend for `opts`: its carrier, auto-switch and local API.
     fn from(opts: &Options) -> Idn {
         Idn {
             carrier: opts.carrier.clone(),
             auto_switch: opts.auto_switch,
+            link_api: opts.link_api,
         }
     }
 }
 
 impl Idn {
     /// The hosting configuration at `place`: [`Config::hosted`], the carrier and the
-    /// auto-switch given, and no link component (`Config::link` off, which `Config::hosted`
-    /// turns on) and no local API (`Config::local_api`): no link to a Site Manager, no IDN
-    /// modules and no local API port in a Node a Vesper program hosts. Machines reach a
-    /// Vesper site on the LAN only, and only Vesper's own commands join or leave sites.
+    /// auto-switch given, with the link (`Config::link`: the machine's one link to its site,
+    /// [`MachineNode::link`]) and the local API on [`Idn::link_api`] (`Config::local_api`),
+    /// so the machine's other programs (the Launcher) use this Node's link rather than
+    /// hosting a second Node. The IDN modules run only as turned on (none by Vesper). IDN's
+    /// programs folder is the process's ([`programs::dir`]).
     pub fn config(&self, place: Place) -> Config {
         let mut cfg = Config::hosted(place);
-        cfg.link = false;
-        cfg.local_api = None;
+        // The process's programs folder (set by `programs::init`, else the program's own):
+        // IDN refuses one that differs from the folder already set.
+        cfg.programs_dir = programs::dir();
+        cfg.link = true;
+        cfg.local_api = self.link_api;
         if let Some(c) = &self.carrier {
             cfg.product = Some(c.product.clone());
             cfg.product_version = Some(c.version.clone());
@@ -399,6 +435,18 @@ impl Idn {
         }
         cfg.auto_switch = self.auto_switch;
         cfg
+    }
+
+    /// Starts a Node as [`Idn::config`] has it, its state in `state` and its endpoint
+    /// `endpoint` (a place of the caller's own, not the machine's or a user's: tests that
+    /// run beside a machine's real Node). Blocks until it runs.
+    pub fn start_at(&self, state: &Path, endpoint: &str) -> io::Result<Handle> {
+        std::fs::create_dir_all(state)?;
+        host::start(self.config(Place {
+            state: state.to_path_buf(),
+            endpoint: endpoint.to_owned(),
+            system: false,
+        }))
     }
 }
 
@@ -456,6 +504,10 @@ pub struct Options {
     /// this program is only a client of keeps its own setting, its auto-switch held back while
     /// this program is connected when `Some(false)` ([`HOLD_REASON`]).
     pub auto_switch: Option<bool>,
+    /// The local API of a Node hosted here, for the machine's other programs' use of its
+    /// link ([`LINK_API`] by default; a loopback address only, IDN refuses any other; `None`:
+    /// none, only this program uses the link).
+    pub link_api: Option<SocketAddr>,
 }
 
 impl Options {
@@ -467,6 +519,7 @@ impl Options {
             product: None,
             carrier: None,
             auto_switch: None,
+            link_api: Some(LINK_API),
         }
     }
 
@@ -563,6 +616,15 @@ pub trait HostedNode {
     fn site_address(&self) -> Option<IpAddr>;
     fn site_status(&self) -> SiteStatus;
     fn enrollment(&self) -> Option<Arc<Enrollment>>;
+    /// This machine's device key (its SPKI, hex), for the Site Manager the program runs beside
+    /// the Node (`idn_site_manager::host::Config::host`); `None`: not known.
+    fn device_spki_hex(&self) -> Option<String> {
+        None
+    }
+    /// The Node's link in-process ([`Handle::link`]; `None`: none).
+    fn link(&self) -> Option<idn_node::link::handle::LinkHandle> {
+        None
+    }
     /// A token check for `engine` following the Node's membership ([`Handle::token_check`]).
     fn token_check(&self, engine: &str) -> Arc<TokenCheck>;
     /// [`Handle::set_site`].
@@ -581,6 +643,9 @@ pub trait HostedNode {
     fn switch_site(&self, which: &str) -> Result<(), String>;
     /// [`Handle::forget_site`].
     fn forget_site(&self, which: &str) -> Result<(), String>;
+    /// [`Handle::set_own_site_manager`]: the Site Manager this program runs beside the Node
+    /// (its folder and its Discovery Server's address; `None`: none).
+    fn set_own_site_manager(&self, sm: Option<(&Path, &str)>);
     /// The Node's notices after place `seq`, and the place to ask from next
     /// ([`host::notices_since`]).
     fn notices_since(&self, seq: u64) -> (Vec<Notice>, u64);
@@ -602,6 +667,12 @@ impl HostedNode for Handle {
     }
     fn enrollment(&self) -> Option<Arc<Enrollment>> {
         Handle::enrollment(self)
+    }
+    fn device_spki_hex(&self) -> Option<String> {
+        Some(self.core().device_spki_hex())
+    }
+    fn link(&self) -> Option<idn_node::link::handle::LinkHandle> {
+        Handle::link(self).cloned()
     }
     fn token_check(&self, engine: &str) -> Arc<TokenCheck> {
         Handle::token_check(self, engine)
@@ -629,6 +700,9 @@ impl HostedNode for Handle {
     }
     fn forget_site(&self, which: &str) -> Result<(), String> {
         Handle::forget_site(self, which)
+    }
+    fn set_own_site_manager(&self, sm: Option<(&Path, &str)>) {
+        Handle::set_own_site_manager(self, sm)
     }
     fn notices_since(&self, seq: u64) -> (Vec<Notice>, u64) {
         host::notices_since(self.core(), seq)
@@ -848,6 +922,60 @@ impl<B: Backend> MachineNode<B> {
         }
     }
 
+    /// The device key (SPKI, hex) of the Node hosted here, for the Site Manager this program
+    /// runs beside it (`idn_site_manager::host::Config::host`: after a restore of that site the
+    /// Node gets its certificate from the restored keys). `None` unless the Node is hosted here.
+    pub fn host_spki(&self) -> Option<String> {
+        match &*lock(&self.inner) {
+            Inner::Hosted(h) => h.device_spki_hex(),
+            _ => None,
+        }
+    }
+
+    /// Tells the Node hosted here which Site Manager this program runs beside it
+    /// ([`Handle::set_own_site_manager`]): its folder `dir` and its Discovery Server's address
+    /// `server` (`HOST[:PORT]`), after each start of that Site Manager, which names this Node
+    /// as its host (`idn_site_manager::host::Config::host`, [`MachineNode::host_spki`]). The
+    /// Node is then that site's own: in it with no join code or approval, never counted
+    /// against a restore, and in the restored site after one. `None`: no Site Manager beside
+    /// it (stopped). `Err` unless the Node is hosted here.
+    pub fn set_own_site_manager(&self, sm: Option<(&Path, &str)>) -> Result<(), String> {
+        self.hosted(|h| {
+            h.set_own_site_manager(sm);
+            Ok(())
+        })
+    }
+
+    /// The machine's link, in-process (hosted here; `None` otherwise: a client of another
+    /// program's Node reaches that Node's link through its local API, [`LINK_API`]).
+    pub fn link(&self) -> Option<idn_node::link::handle::LinkHandle> {
+        match &*lock(&self.inner) {
+            Inner::Hosted(h) => h.link(),
+            _ => None,
+        }
+    }
+
+    /// Offers link service `name` from the machine's Node (hosted here) to the site
+    /// (`docs/REMOTE-ACCESS-PLAN.md`, L3b): each stream the site opens to it (the site's server
+    /// itself, or another machine through a relayed site service) goes to `handler`, on the
+    /// link's runtime (spawn anything long), its side sent in `class`. Kept while the Node's
+    /// link runs; `NotConnected` until the link has started, `Unsupported` without a Node
+    /// hosted here (a client of another program's Node offers nothing).
+    pub fn serve_link(
+        &self,
+        name: &str,
+        class: StreamClass,
+        handler: impl Fn(LinkIncoming) + Send + Sync + 'static,
+    ) -> io::Result<()> {
+        let link = self.link().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the machine's IDN Node isn't hosted by this program",
+            )
+        })?;
+        link.serve_streams(name, class, handler)
+    }
+
     /// Runs `f` on the hosted Node, else says why this program can't (a client of another
     /// Node, or none).
     fn hosted<T>(&self, f: impl FnOnce(&B::Handle) -> Result<T, String>) -> Result<T, String> {
@@ -860,10 +988,29 @@ impl<B: Backend> MachineNode<B> {
     }
 
     /// A token check for `engine` that follows the hosted Node's membership (joined, left,
-    /// changed; [`Handle::token_check`]); `.pinned()` on it for tokens for this machine alone.
+    /// changed; [`Handle::token_check`]).
     /// `None` unless hosted: a client's process has no membership of its own to check with.
     pub fn token_check(&self, engine: &str) -> Option<Arc<TokenCheck>> {
         self.hosted(|h| Ok(h.token_check(engine))).ok()
+    }
+
+    /// A token check for `engine` that takes only tokens for this machine alone
+    /// (`TokenCheckBuilder::pinned`), reading the hosted Node's membership at every check
+    /// ([`MachineNode::enrollment`]), so it follows the site joined, left or changed.
+    /// `None` unless hosted.
+    pub fn token_check_pinned(self: &Arc<Self>, engine: &str) -> Option<Arc<TokenCheck>>
+    where
+        B: Send + Sync + 'static,
+        B::Handle: Send,
+    {
+        self.hosted(|_| Ok(())).ok()?;
+        let node = Arc::downgrade(self);
+        Some(
+            TokenCheck::builder(engine)
+                .membership(move || node.upgrade()?.enrollment())
+                .pinned()
+                .build(),
+        )
     }
 
     /// Sets the site's address (`HOST[:PORT]`; `None`: none, sites found by site search) on
@@ -1182,7 +1329,6 @@ pub fn site_to_wire(r: &RememberedSite) -> protocol::IdnSite {
         joined: r.joined,
         revoked: r.revoked,
         locked: r.locked,
-        admin: r.role == SiteRole::Admin,
     }
 }
 

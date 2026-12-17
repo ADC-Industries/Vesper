@@ -2,7 +2,7 @@
 # the WebKitGTK system libraries to build (see ../README.md, "Desktop app (Tauri)").
 [package]
 name = "oriel"
-version = "0.5.4"
+version = "0.5.5"
 description = "Operator control app (desktop shell)"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -38,14 +38,8 @@ pro-import = { path = "../../../crates/pro-import" }
 vesper-package = { path = "../../../crates/vesper-package" }
 vesper-client = { path = "../../../crates/vesper-client" }
 uuid = { version = "1", features = ["v4", "v5"] }
-# Settings ▸ Controllers: Stream Decks over USB HID, pure Rust on Linux (hidraw, no libudev) and
-# Windows; MIDI inputs (ALSA on Linux, WinMM on Windows). Key images are drawn here: Inter (the
-# font Oriel ships, decoded from its WOFF2 by wuff), JPEG or BMP as each model wants.
-hidapi = { version = "2.6", default-features = false, features = ["linux-native-basic-udev", "windows-native"] }
-midir = "0.11"
-ab_glyph = "0.2"
-wuff = { version = "0.2", default-features = false, features = ["brotli"] }
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# Settings ▸ Controllers: Stream Decks over USB HID and MIDI controllers (shared with Transept).
+vesper-controllers = { path = "../../../crates/vesper-controllers" }
 
 [profile.release]
 codegen-units = 1

@@ -53,6 +53,59 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use vesper_idn_host::{Hosting, MachineNode};
 
+/// How often the box's API is offered on its link again ([`offer_on_link`]).
+pub const LINK_OFFER_EVERY: Duration = Duration::from_secs(60);
+/// How soon it is tried again while it hasn't been offered yet (the box's link not started:
+/// just joined), so a new box is reachable within seconds of its join.
+pub const LINK_OFFER_RETRY: Duration = Duration::from_secs(2);
+
+/// Offers the box's API (`router`, the network one: site tokens) as the link service
+/// [`protocol::LINK_MOSAIC_SERVICE`] of the Node this program hosts, every
+/// [`LINK_OFFER_EVERY`] ([`LINK_OFFER_RETRY`] until the first time it is taken) until `stop`
+/// (`docs/REMOTE-ACCESS-PLAN.md`, L3b): each stream the
+/// site's server opens there is one HTTP/1.1 connection ([`serve::serve_link_stream`]).
+async fn offer_on_link(
+    node: Arc<MachineNode>,
+    router: axum::Router,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
+    let rt = tokio::runtime::Handle::current();
+    let mut said = false;
+    loop {
+        let n = node.clone();
+        let r = router.clone();
+        let on = rt.clone();
+        let offered = tokio::task::spawn_blocking(move || {
+            n.serve_link(
+                protocol::LINK_MOSAIC_SERVICE,
+                vesper_idn_host::StreamClass::Normal,
+                move |inc| {
+                    on.spawn(serve::serve_link_stream(Box::pin(inc.stream), r.clone()));
+                },
+            )
+        })
+        .await;
+        match offered {
+            Ok(Ok(())) if !said => {
+                said = true;
+                tracing::info!("box API offered on the site's link");
+            }
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::debug!("box API not offered on the link: {e}"),
+            Err(e) => tracing::debug!("box API not offered on the link: {e}"),
+        }
+        let again = if said {
+            LINK_OFFER_EVERY
+        } else {
+            LINK_OFFER_RETRY
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(again) => {}
+            _ = stop.changed() => return,
+        }
+    }
+}
+
 /// The product's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -135,6 +188,15 @@ pub trait Identity: Send + Sync + 'static {
     fn join_state(&self) -> Option<vesper_idn_host::SiteStatus> {
         None
     }
+    /// The hosted Node joins the site's link with enrolment token `token` (blocking: until
+    /// the site answered); its link just after.
+    fn enrol_link(&self, _token: &str) -> Result<mb::BoxLinkState, String> {
+        Err("this box's service has no IDN Node of its own to link with".into())
+    }
+    /// The hosted Node's link now (`None`: none hosted here, or not readable).
+    fn link_state(&self) -> Option<mb::BoxLinkState> {
+        None
+    }
     /// The sites the hosted Node remembers (one active) and its latest site notice (a switch,
     /// a revocation); empty and `None` when it hosts none.
     fn sites(&self) -> (Vec<protocol::IdnSite>, Option<protocol::IdnSiteNotice>) {
@@ -160,6 +222,27 @@ impl Identity for MachineNode {
     }
     fn join_state(&self) -> Option<vesper_idn_host::SiteStatus> {
         self.site_status()
+    }
+    fn enrol_link(&self, token: &str) -> Result<mb::BoxLinkState, String> {
+        let link = self
+            .link()
+            .ok_or("this box's IDN Node runs no link (it isn't hosted here)")?;
+        let st = link.enrol(token).map_err(|e| e.to_string())?;
+        Ok(mb::BoxLinkState {
+            enrolled: st.enrolled,
+            connected: st.connected,
+            joining: false,
+            error: st.last_error,
+        })
+    }
+    fn link_state(&self) -> Option<mb::BoxLinkState> {
+        let st = self.link()?.status().ok()?;
+        Some(mb::BoxLinkState {
+            enrolled: st.enrolled,
+            connected: st.connected,
+            joining: false,
+            error: st.last_error,
+        })
     }
     fn sites(&self) -> (Vec<protocol::IdnSite>, Option<protocol::IdnSiteNotice>) {
         self.sites_wire()
@@ -206,6 +289,29 @@ pub struct App {
     pub power: Arc<power::Power>,
     /// The screens' fallback slideshows (none: this box keeps none; capability `slideshow`).
     pub slideshows: Option<Arc<slideshow::Slideshows>>,
+    /// The site link's join (`POST link`), in the background.
+    pub link_join: Arc<LinkJoin>,
+}
+
+/// The box's join of the site's link with a token the site's server handed over (`POST link`):
+/// one at a time, on a thread of its own (the join waits up to half a minute for the site's
+/// answer; the site's server doesn't wait for it).
+#[derive(Debug, Default)]
+pub struct LinkJoin {
+    now: std::sync::Mutex<JoinNow>,
+}
+
+#[derive(Debug, Default)]
+struct JoinNow {
+    running: bool,
+    /// Why the last join failed (cleared when the next one starts).
+    failed: Option<String>,
+}
+
+impl LinkJoin {
+    fn now(&self) -> std::sync::MutexGuard<'_, JoinNow> {
+        self.now.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 impl App {
@@ -220,13 +326,17 @@ impl App {
 
 /// What this version can do beyond one source per screen: video wall tiles, in step across
 /// boxes; keep the site's logo (and other media); play a screen's sound on a sound card;
-/// switch displays off ([`mb::BoxCapability::Cec`] too while the box has a CEC device).
+/// switch displays off ([`mb::BoxCapability::Cec`] too while the box has a CEC device); ask
+/// its screens' TVs over HDMI-CEC, their power and their volume and mute keys (refused with
+/// why where the box has none: Windows, no adapter).
 pub const CAPABILITIES: &[mb::BoxCapability] = &[
     mb::BoxCapability::Walls,
     mb::BoxCapability::Sync,
     mb::BoxCapability::Media,
     mb::BoxCapability::Audio,
     mb::BoxCapability::Power,
+    mb::BoxCapability::Tv,
+    mb::BoxCapability::TvVolume,
 ];
 
 /// The box's name for people (the identify label): the machine's host name.
@@ -313,6 +423,10 @@ impl api::Backend for App {
         self.power.set(&self.screens, p)
     }
 
+    fn tv(&self, t: &mb::BoxTv) -> Result<(), ApiError> {
+        self.power.tv(&self.screens, t)
+    }
+
     fn identify(&self, i: &BoxIdentify) -> Result<(), ApiError> {
         self.screens
             .identify(i.screen, i.identify.seconds, &box_name())
@@ -395,6 +509,65 @@ impl api::Backend for App {
                 )
             })?;
         ss.set(&connector, show)
+    }
+
+    fn link(&self, req: &mb::BoxLink) -> Result<mb::BoxLinkState, ApiError> {
+        let start = {
+            let mut j = self.link_join.now();
+            let start = !j.running;
+            if start {
+                j.running = true;
+                j.failed = None;
+            }
+            start
+        };
+        if !start {
+            tracing::info!("a link token came while the box's join runs: not used");
+            return self.link_state();
+        }
+        let identity = self.identity.clone();
+        let join = self.link_join.clone();
+        let token = req.token.clone();
+        let spawned = std::thread::Builder::new()
+            .name("box-link-join".into())
+            .spawn(move || {
+                let failed = match identity.enrol_link(&token) {
+                    Ok(st) if st.enrolled => {
+                        tracing::info!(connected = st.connected, "the box joined the site's link");
+                        None
+                    }
+                    Ok(st) => Some(st.error.unwrap_or_else(|| "no reason given".into())),
+                    Err(e) => Some(e),
+                };
+                if let Some(e) = &failed {
+                    tracing::warn!("the box didn't join the site's link: {e}");
+                }
+                let mut j = join.now();
+                j.running = false;
+                j.failed = failed;
+            });
+        if let Err(e) = spawned {
+            let mut j = self.link_join.now();
+            j.running = false;
+            j.failed = Some(format!("the join didn't start: {e}"));
+        }
+        self.link_state()
+    }
+
+    fn link_state(&self) -> Result<mb::BoxLinkState, ApiError> {
+        let (joining, failed) = {
+            let j = self.link_join.now();
+            (j.running, j.failed.clone())
+        };
+        let mut st = self.identity.link_state().unwrap_or_default();
+        st.joining = joining;
+        if !st.enrolled
+            && !joining
+            && let Some(f) = failed
+        {
+            st.error = Some(f);
+        }
+        Ok(st)
     }
 
     fn join(&self, req: &api::JoinRequest) -> Result<api::JoinState, ApiError> {
@@ -512,6 +685,8 @@ pub fn run(opts: RunOptions) -> anyhow::Result<()> {
         // The Node's own setting (on by default): a box moved between churches follows the
         // site it finds.
         auto_switch: None,
+        // The machine's one link, offered to the machine's other programs (the Launcher).
+        link_api: Some(vesper_idn_host::LINK_API),
     }));
     // Temporary files a crash or power cut left during a save (older than a minute).
     state::clean_temp_all(&opts.state_dir, Duration::from_secs(60));
@@ -573,6 +748,7 @@ pub fn run(opts: RunOptions) -> anyhow::Result<()> {
         diag: diag.clone(),
         power: power.clone(),
         slideshows: Some(slideshows),
+        link_join: Default::default(),
     });
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -632,7 +808,7 @@ pub fn run(opts: RunOptions) -> anyhow::Result<()> {
         ));
 
         let n = node.clone();
-        let (tls, fingerprint) = idn_open_protocol::web::lan::server_config(
+        let (tls, fingerprint) = idn_web::lan::server_config(
             &opts.state_dir,
             mb::PRODUCT,
             Arc::new(move || n.enrollment()),
@@ -642,7 +818,7 @@ pub fn run(opts: RunOptions) -> anyhow::Result<()> {
         let n = node.clone();
         let tokens: Arc<dyn api::Tokens> = Arc::new(diag::Recorded {
             inner: Arc::new(node::SiteTokens::new(Arc::new(move || {
-                n.token_check(protocol::mosaic_box::AUDIENCE)
+                n.token_check_pinned(protocol::mosaic_box::AUDIENCE)
             }))),
             contact: diag.contact.clone(),
         });
@@ -657,12 +833,16 @@ pub fn run(opts: RunOptions) -> anyhow::Result<()> {
             .with_context(|| format!("HTTPS port {}", opts.https_port))?,
         };
         tracing::info!("box API on https://*:{}{}", opts.https_port, mb::API_BASE);
+        let net_router = api::network_router(app.clone(), tokens);
         tokio::spawn(serve_https(
             net_listener,
             tls,
-            api::network_router(app.clone(), tokens),
+            net_router.clone(),
             stop_rx.clone(),
         ));
+        // The same API to the site's server over the box's link (L3b), offered again now and
+        // then: the Node's link starts after the Node, and a Node hosted anew forgets it.
+        tokio::spawn(offer_on_link(node.clone(), net_router, stop_rx.clone()));
 
         shutdown_signal().await;
         tracing::info!("stopping");

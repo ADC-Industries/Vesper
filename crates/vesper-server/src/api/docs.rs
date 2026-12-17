@@ -1,4 +1,6 @@
-//! Timers, messages, props, clear groups and macros.
+//! Timers, messages, props, clear groups and macros; Transept's scene and title documents
+//! (`/transept-scenes`, `/transept-titles`: reads any paired client, writes operators; a sync,
+//! a show box's write-through and Transept's own routes write them here).
 
 use super::edit::client_header;
 use super::screens::json_body;
@@ -142,6 +144,94 @@ pub(super) fn routes() -> Router<AppState> {
                     },
                 ),
         )
+        .route(
+            "/transept-scenes",
+            get(transept_scenes_list).post(
+                |State(app): State<AppState>,
+                 axum::Extension(access): axum::Extension<Access>,
+                 axum::Extension(peer): axum::Extension<SocketAddr>,
+                 headers: HeaderMap,
+                 body: Bytes| async move {
+                    if let Err(e) = transept_editor(&app, &access, peer).await {
+                        return e.into_response();
+                    }
+                    create_doc(app, headers, body, DocKind::TranseptScene).await
+                },
+            ),
+        )
+        .route(
+            "/transept-scenes/{id}",
+            get(transept_scene_get)
+                .put(
+                    |State(app): State<AppState>,
+                     axum::Extension(access): axum::Extension<Access>,
+                     axum::Extension(peer): axum::Extension<SocketAddr>,
+                     Path(id): Path<String>,
+                     headers: HeaderMap,
+                     body: Bytes| async move {
+                        if let Err(e) = transept_editor(&app, &access, peer).await {
+                            return e.into_response();
+                        }
+                        update_doc(app, id, headers, body, DocKind::TranseptScene).await
+                    },
+                )
+                .delete(
+                    |State(app): State<AppState>,
+                     axum::Extension(access): axum::Extension<Access>,
+                     axum::Extension(peer): axum::Extension<SocketAddr>,
+                     Path(id): Path<String>,
+                     headers: HeaderMap| async move {
+                        if let Err(e) = transept_editor(&app, &access, peer).await {
+                            return e.into_response();
+                        }
+                        delete_doc(app, id, headers, DocKind::TranseptScene).await
+                    },
+                ),
+        )
+        .route(
+            "/transept-titles",
+            get(transept_titles_list).post(
+                |State(app): State<AppState>,
+                 axum::Extension(access): axum::Extension<Access>,
+                 axum::Extension(peer): axum::Extension<SocketAddr>,
+                 headers: HeaderMap,
+                 body: Bytes| async move {
+                    if let Err(e) = transept_editor(&app, &access, peer).await {
+                        return e.into_response();
+                    }
+                    create_doc(app, headers, body, DocKind::TranseptTitle).await
+                },
+            ),
+        )
+        .route(
+            "/transept-titles/{id}",
+            get(transept_title_get)
+                .put(
+                    |State(app): State<AppState>,
+                     axum::Extension(access): axum::Extension<Access>,
+                     axum::Extension(peer): axum::Extension<SocketAddr>,
+                     Path(id): Path<String>,
+                     headers: HeaderMap,
+                     body: Bytes| async move {
+                        if let Err(e) = transept_editor(&app, &access, peer).await {
+                            return e.into_response();
+                        }
+                        update_doc(app, id, headers, body, DocKind::TranseptTitle).await
+                    },
+                )
+                .delete(
+                    |State(app): State<AppState>,
+                     axum::Extension(access): axum::Extension<Access>,
+                     axum::Extension(peer): axum::Extension<SocketAddr>,
+                     Path(id): Path<String>,
+                     headers: HeaderMap| async move {
+                        if let Err(e) = transept_editor(&app, &access, peer).await {
+                            return e.into_response();
+                        }
+                        delete_doc(app, id, headers, DocKind::TranseptTitle).await
+                    },
+                ),
+        )
         .route("/props/{id}/document", get(prop_document))
         .route("/props/{id}/edits", post(edit_prop))
         .route("/props/{id}/thumbnail", get(prop_thumbnail))
@@ -161,6 +251,8 @@ fn doc_response(r: DocResult, created: bool) -> Response {
         DocResult::StageLayout(e) => with_etag(status, &e.revision.clone(), e),
         DocResult::ClearGroup(e) => with_etag(status, &e.revision.clone(), e),
         DocResult::Macro(e) => with_etag(status, &e.revision.clone(), e),
+        DocResult::TranseptScene(e) => with_etag(status, &e.revision.clone(), e),
+        DocResult::TranseptTitle(e) => with_etag(status, &e.revision.clone(), e),
         DocResult::PropEdit(r) => with_etag(StatusCode::OK, &r.revision.clone(), r),
         DocResult::Deleted => StatusCode::NO_CONTENT.into_response(),
     }
@@ -231,6 +323,79 @@ pub(super) async fn delete_doc(
         }
         Err(e) => e.into_response(),
     }
+}
+
+/// Transept's documents are changed by operators and admins (as Transept's own library
+/// routes); viewers only read them. A refusal is audited.
+async fn transept_editor(app: &AppState, access: &Access, peer: SocketAddr) -> Result<(), Error> {
+    crate::codex::api::at_least(
+        app,
+        access,
+        peer,
+        protocol::SiteRole::Operator,
+        "transept.document",
+        &serde_json::Value::Null,
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn transept_scenes_list(
+    State(app): State<AppState>,
+) -> ApiResult<Vec<protocol::TranseptSceneEntry>> {
+    ok(app
+        .shared
+        .data()
+        .content
+        .transept_scenes
+        .iter()
+        .map(crate::showdocs::transept_scene_entry)
+        .collect())
+}
+
+async fn transept_scene_get(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, Error> {
+    let id: uuid::Uuid = parse_id(&id, "scene id")?;
+    let s =
+        crate::showdocs::find(&app.shared.data().content.transept_scenes, id).ok_or_else(|| {
+            err(
+                ErrorCode::NotFound,
+                format!("Transept scene {id} not found"),
+            )
+        })?;
+    let e = crate::showdocs::transept_scene_entry(&s);
+    Ok(with_etag(StatusCode::OK, &e.revision.clone(), e))
+}
+
+async fn transept_titles_list(
+    State(app): State<AppState>,
+) -> ApiResult<Vec<protocol::TranseptTitleEntry>> {
+    ok(app
+        .shared
+        .data()
+        .content
+        .transept_titles
+        .iter()
+        .map(crate::showdocs::transept_title_entry)
+        .collect())
+}
+
+async fn transept_title_get(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, Error> {
+    let id: uuid::Uuid = parse_id(&id, "title id")?;
+    let t =
+        crate::showdocs::find(&app.shared.data().content.transept_titles, id).ok_or_else(|| {
+            err(
+                ErrorCode::NotFound,
+                format!("Transept title {id} not found"),
+            )
+        })?;
+    let e = crate::showdocs::transept_title_entry(&t);
+    Ok(with_etag(StatusCode::OK, &e.revision.clone(), e))
 }
 
 async fn timers_list(State(app): State<AppState>) -> ApiResult<Vec<protocol::TimerEntry>> {

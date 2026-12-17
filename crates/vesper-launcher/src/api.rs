@@ -27,12 +27,13 @@
 //! | `POST /launcher/v1/check` | check for updates now (the site's channel; GitHub without a church server) → `CheckView` `{at, source, problem?, found}`; `429 tooSoon` (with `last`) within a minute of the last |
 //! | `GET  /launcher/v1/pairing-code` | `SitePairingCode` `{code, role, kind, expiresInSeconds}`: a code for the next PC to join this site with, from the Vesper server on this PC (which answers it to its own machine only); `409` without a server here |
 //! | `POST /launcher/v1/site-join-code` | `JoinCodeInfo` `{id, code: "482 913", expiresInSeconds, …}` (`201`): a site join code for the next PC when it is another server, made by the Vesper server on this PC (`POST /api/v1/site/join-code`, as the server machine: loopback is the site's administrator there unless the server runs with `--no-trust-localhost`); earlier codes made there are taken back. `409` without a server here, or when the server refuses |
-//! | `POST /launcher/v1/setup/join` | `{server, code?, siteName?}`: join the site (its code, or an admin's approval; `siteName`: the site search's name for it, kept for Oriel's hand-over) → `SetupView`; `{onTv: true}`: a display box finishes on the TV (not joined here) |
+//! | `POST /launcher/v1/setup/join` | `{server, code?, siteName?}`: join the site (its code, or an admin's approval; `siteName`: the site search's name for it, kept for Oriel's hand-over) → `SetupView`; `server` an off-site join token (`IDNJ1-…`, [`crate::offsite`]): onto the site's link with it, then the same pairing over the link (`join.offSite`, `join.note`); `{onTv: true}`: a display box finishes on the TV (not joined here) |
 //! | `GET  /launcher/v1/setup/servers` | the Vesper servers on the network (mDNS, 1.5 s): as `sites` |
 //! | `DELETE /launcher/v1/setup/join` | take a waiting join back, or leave the site (as `POST /launcher/v1/leave`) → `SetupView` |
 //! | `GET  /launcher/v1/site` | `LauncherSiteInfo` `{siteId, siteName, serverName, serverId, server, address, pcId, role?, launcherKey, appKeys: [{app, keyId}], joinedAt, lastReached?}`: the site this machine is in, as the Launcher holds it (key ids only, never the keys); `404 notFound` when it isn't in one |
+//! | `GET  /launcher/v1/link` | `LauncherLink` `{proxy?, enrolled, connected, transport?, address?, error?, site?, serverId?, pairAgain}`: the PC's link to its site over IDN's link and the apps' local proxy (`proxy`: `http://127.0.0.1:5559`, or any free port when taken; the server's API over the link, HTTP and WebSocket); no `proxy` while there is no link; `pairAgain`: paired before the link existed |
 //! | `POST /launcher/v1/leave` | `{}` → `LauncherLeft` `{siteName?, serverTold, problem?, stopped}`: leave the site (`vesper-launcher leave`): the site's server is told with the Launcher key (`DELETE /api/v1/updates/launchers/{machineId}`: the PC's row and its keys go there), the keys are forgotten here (`site.json`: the Launcher key and the app keys held), and what needs a site stops (the display box role's Vesper Mosaic Display, set up again once the machine joins a site); a waiting join is taken back. Not told (the server unreachable), it still leaves here: `problem` says so |
-//! | `GET  /launcher/v1/app-key/{app}` | `AppKeyHandoff` `{app, siteId, siteName, serverId, baseUrl, pcId, key: {token, keyId}}`: the PC's key for `app` (`oriel`, `transept`) the Launcher holds, for that app on this PC. None held yet (the app is newer than the join): made now, as `…/reissue` makes it. `404 notFound` for another app, or when this PC isn't in a site or is a display box; `409`, `503` as `…/reissue` when one had to be made |
+//! | `GET  /launcher/v1/app-key/{app}` | `AppKeyHandoff` `{app, siteId, siteName, serverId, baseUrl, pcId, key: {token, keyId}}`: the PC's key for `app` (`oriel`, `transept`, `cantor`) the Launcher holds, for that app on this PC. None held yet (the app is newer than the join): made now, as `…/reissue` makes it. `404 notFound` for another app, or when this PC isn't in a site or is a display box; `409`, `503` as `…/reissue` when one had to be made |
 //! | `POST /launcher/v1/app-key/{app}/reissue` | `{}` → `AppKeyHandoff`: a new key for `app` from the site's server (the one before is revoked), stored and handed over; `404` as above, `409 conflict` refused (the PC was removed: join again), `503 unavailable` the site's server can't be reached or can't make one now |
 //! | `POST /launcher/v1/products/{product}/start`, `…/stop` | Launch, Stop (body `{}`) → `204` |
 //! | `POST /launcher/v1/products/{product}/uninstall` | `{}` → `202 {}`: uninstall it and stop managing it (the Vesper server, Oriel, Vesper Mosaic Display); it runs after the answer, the run's progress shows how it goes. `404` unknown product, `409` not installed or not one the Launcher uninstalls, `403` the Vesper server (`vesper`) from anything but a program on this PC itself |
@@ -99,6 +100,7 @@ pub fn router(l: Arc<Launcher>) -> Router {
         .route("/launcher/v1/setup/join", post(join).delete(leave))
         .route("/launcher/v1/setup/servers", get(servers))
         .route("/launcher/v1/site", get(site_info))
+        .route("/launcher/v1/link", get(link))
         .route("/launcher/v1/leave", post(leave_site))
         .route("/launcher/v1/settings", get(settings).put(set_settings))
         .route("/launcher/v1/check", post(check))
@@ -624,7 +626,7 @@ fn key_app(headers: &HeaderMap, app: &str) -> Result<protocol::PcApp, Box<Respon
         Box::new(error(
             StatusCode::NOT_FOUND,
             "notFound",
-            &format!("no app {app:?} holds a PC key (oriel, transept)"),
+            &format!("no app {app:?} holds a PC key (oriel, transept, cantor)"),
         ))
     })
 }
@@ -658,6 +660,12 @@ async fn app_key(
         Err(r) => return *r,
     };
     key_answer(async move { l.app_key(app).await }).await
+}
+
+/// `GET /launcher/v1/link`: the PC's link to its site and the apps' local proxy
+/// ([`protocol::LauncherLink`]).
+async fn link(State(l): State<Arc<Launcher>>) -> axum::Json<protocol::LauncherLink> {
+    axum::Json(l.link_view())
 }
 
 /// A new key for an app from the site's server, stored and handed over.

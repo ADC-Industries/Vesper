@@ -38,10 +38,34 @@ export function soundControl() {
 const MIN_DB = -60;
 const MAX_DB = 12;
 
-/** The stream mix as the status carries it (each source's problem, as the server says it). */
+/** Cantor's desk as the strip shows it while Cantor mixes the stream (set as `cantorMix` by a shot). */
+export function cantorMix() {
+  const ch = (n, name, levelDb = 0, muted = false) => ({ id: `desk:${n}`, n, name, levelDb, muted });
+  return {
+    channels: [ch(1, "Pulpit"), ch(2, "Lectern", -4), ch(3, "Choir", -10), ch(5, "Keys", -8), ch(7, "Band", -6, true), ch(31, "Vesper", -2)],
+    masterDb: 0,
+    masterMuted: false,
+    verticalBus: "stream",
+  };
+}
+
+/** Meters of `cantorMix()`'s channels. */
+export const cantorLevels = [
+  { id: "desk:1", peak: -10, rms: -16 },
+  { id: "desk:2", peak: -18, rms: -24 },
+  { id: "desk:3", peak: -22, rms: -29 },
+  { id: "desk:5", peak: -14, rms: -20 },
+  { id: "desk:7", peak: -26, rms: -33 },
+  { id: "desk:31", peak: -9, rms: -15 },
+  { id: "master", peak: -6, rms: -12 },
+  { id: "monitor", peak: -6, rms: -12 },
+];
+
+/** The stream mix as the status carries it (each source's problem, as the server says it; Cantor's desk while it mixes). */
 export function streamMixOf(c) {
   return {
     ...c.streamMix,
+    ...(c.cantorMix ? { cantor: c.cantorMix } : {}),
     sources: c.streamMix.sources.map((s) => {
       let problem;
       if (s.kind !== "vesper" && !c.enabled) problem = "Transept isn't running";
@@ -58,7 +82,7 @@ const timers = new WeakMap();
 function meters(c, ctx) {
   if (timers.has(ctx)) return;
   const t = setInterval(() => {
-    if (c.enabled) ctx.push({ type: "transeptSoundLevels", levels: c.soundLevels });
+    if (c.enabled) ctx.push({ type: "transeptSoundLevels", levels: c.cantorMix ? cantorLevels : c.soundLevels });
   }, 500);
   t.unref?.();
   timers.set(ctx, t);
@@ -117,10 +141,29 @@ export function soundRoute(c, ctx, req, res, path, changed) {
       changed();
       return ctx.json(res, 200, streamMixOf(c));
     }
+    if (path === "/transept/sound/cantor-vertical-bus" && req.method === "PUT") {
+      if (c.role !== "admin") return err(res, ctx, 403, "forbidden", "The vertical version's sound is for the site's admins");
+      if (b.bus === null || b.bus === "matrix:1") delete mix.cantorVerticalBus;
+      else if (/^(main|matrix:[1-8]|group:[1-8]|aux:([1-9]|1[0-6]))$/.test(b.bus ?? "")) mix.cantorVerticalBus = b.bus;
+      else return err(res, ctx, 400, "badRequest", "the bus is main, aux:1–16, group:1–8 or matrix:1–8", "bus");
+      changed();
+      return ctx.json(res, 200, streamMixOf(c));
+    }
     const m = path.match(/^\/transept\/sound\/(master|sources\/(.+))$/);
     if (!m || req.method !== "PATCH") return err(res, ctx, 404, "notFound", `no route ${req.method} ${path} in the stub`);
     if (c.role === "viewer") return err(res, ctx, 403, "forbidden", "The stream mix is for operators and admins");
     const level = b.levelDb === undefined ? undefined : Math.min(MAX_DB, Math.max(MIN_DB, b.levelDb));
+    if (c.cantorMix) {
+      // Mixed in Cantor: the desk's sends and stream bus.
+      if (b.solo !== undefined) return err(res, ctx, 409, "conflict", "the stream is mixed in Cantor: solo on the desk");
+      const d = c.cantorMix;
+      const t = m[1] === "master" ? d : d.channels.find((x) => x.id === decodeURIComponent(m[2]));
+      if (!t) return err(res, ctx, 404, "notFound", "no such source in the stream mix: it is mixed in Cantor");
+      if (level !== undefined) t[m[1] === "master" ? "masterDb" : "levelDb"] = level;
+      if (b.muted !== undefined) t[m[1] === "master" ? "masterMuted" : "muted"] = b.muted;
+      changed();
+      return ctx.json(res, 200, streamMixOf(c));
+    }
     if (m[1] === "master") {
       if (b.solo !== undefined) return err(res, ctx, 400, "badRequest", "the master has no solo", "solo");
       if (level !== undefined) mix.masterDb = level;

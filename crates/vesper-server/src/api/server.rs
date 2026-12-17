@@ -15,13 +15,20 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/diagnostics", get(diagnostics))
         .route("/diagnostics/idn", get(idn_diagnostics))
         .route("/fonts", get(fonts))
+        .route("/fonts/missing", get(fonts_missing))
 }
 
 async fn server_info(
     State(app): State<AppState>,
     axum::Extension(access): axum::Extension<Access>,
+    unchecked: Option<axum::Extension<super::KeyUnchecked>>,
 ) -> ApiResult<ServerInfo> {
     let id = app.shared.auth.identity();
+    // A key shown that can't be checked now: "keep it, try again", not "pair again".
+    let auth = match unchecked {
+        Some(axum::Extension(super::KeyUnchecked(true))) => protocol::AuthStatus::Unchecked,
+        _ => access.status(),
+    };
     ok(ServerInfo {
         id: id.id.to_string(),
         name: id.name,
@@ -40,7 +47,7 @@ async fn server_info(
             })
             .map(|c| c.to_string())
             .collect(),
-        auth: access.status(),
+        auth,
         site_id: app.shared.site.handle().map(|h| h.authority().site_id()),
     })
 }
@@ -61,8 +68,21 @@ fn pair_outcome(o: crate::site::pairing::PairOutcome) -> Response {
 async fn pair(
     State(app): State<AppState>,
     axum::Extension(peer): axum::Extension<SocketAddr>,
+    link: Option<axum::Extension<crate::site::remote::LinkPeer>>,
+    via_pairing: Option<axum::Extension<crate::site::remote::ViaPairingService>>,
     body: Bytes,
 ) -> Result<Response, Error> {
+    // Over the link's pairing service: a machine joined with an off-site join token.
+    let off_site_fp = match (link, via_pairing) {
+        (Some(axum::Extension(l)), Some(_)) => Some(l.machine),
+        (None, Some(_)) => {
+            return Err(err(
+                ErrorCode::Forbidden,
+                "a pairing over the link's pairing service names no machine",
+            ));
+        }
+        _ => None,
+    };
     let req: PairRequest = parse_body(&body)?;
     if let Some(m) = &req.launcher
         && !crate::site::launchers::valid_machine_id(m)
@@ -77,6 +97,14 @@ async fn pair(
         let ip = peer.ip();
         // Without a site no key can be made: say so before the code is used up.
         sh.site.can_pair()?;
+        // A machine joined with an off-site join token: a Launcher's pairing only, checked
+        // before the code is used up.
+        let off_site = off_site_fp
+            .map(|fp| {
+                sh.site
+                    .offsite_pairing(&fp, req.launcher.is_some(), req.browser.unwrap_or(false))
+            })
+            .transpose()?;
         let typed = req.code.as_deref().map(str::trim).filter(|c| !c.is_empty());
         // At a relay the site's server checks the code (the site's own, which it gave this
         // server): it is passed on, never judged here.
@@ -97,6 +125,7 @@ async fn pair(
             browser: req.browser.unwrap_or(false),
             app_keys: req.app_keys.unwrap_or(true),
             launcher: req.launcher.clone(),
+            off_site,
         };
         sh.site.pair(&ask, ip, role, typed.filter(|_| relay))
     })
@@ -180,6 +209,52 @@ async fn idn_diagnostics(
     ok(app.shared.idn_doctor.report().await)
 }
 
+/// `GET /fonts/missing?presentation=ID` or `?playlist=ID`: per box, the fonts it lacks
+/// ([`crate::fonts_missing`]).
+async fn fonts_missing(
+    State(app): State<AppState>,
+    query: Result<
+        axum::extract::Query<std::collections::HashMap<String, String>>,
+        axum::extract::rejection::QueryRejection,
+    >,
+) -> ApiResult<protocol::MissingFonts> {
+    use crate::fonts_missing::Subject;
+    let Ok(axum::extract::Query(q)) = query else {
+        return Err(err(ErrorCode::BadRequest, "the query string can't be read"));
+    };
+    let id = |key: &str| {
+        q.get(key)
+            .map(|v| {
+                uuid::Uuid::parse_str(v)
+                    .map_err(|_| Error(protocol::ApiError::invalid(key, "not an ID")))
+            })
+            .transpose()
+    };
+    let subject = match (id("presentation")?, id("playlist")?) {
+        (Some(p), None) => Subject::Presentation(model::PresentationId(p)),
+        (None, Some(p)) => Subject::Playlist(model::PlaylistId(p)),
+        _ => {
+            return Err(Error(protocol::ApiError::invalid(
+                "presentation",
+                "name one presentation or one playlist",
+            )));
+        }
+    };
+    let sh = app.shared.clone();
+    tokio::task::spawn_blocking(move || {
+        let uses = crate::fonts_missing::subject_fonts(&sh, &subject).ok_or_else(|| {
+            err(
+                ErrorCode::NotFound,
+                "no such presentation or playlist in the shown collection",
+            )
+        })?;
+        Ok(crate::fonts_missing::report(&sh, &uses))
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+    .and_then(ok)
+}
+
 async fn fonts(State(app): State<AppState>) -> ApiResult<protocol::FontList> {
     let (families, fallback) = crate::lock(&app.shared.fonts).clone();
     let installed = |name: &str| families.iter().any(|f| f.family.eq_ignore_ascii_case(name));
@@ -210,6 +285,7 @@ async fn fonts(State(app): State<AppState>) -> ApiResult<protocol::FontList> {
                         postscript_name: x.postscript_name.clone(),
                     })
                     .collect(),
+                library: f.library,
             })
             .collect(),
         substitutions,

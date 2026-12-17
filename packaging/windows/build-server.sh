@@ -22,31 +22,15 @@ for arg in "$@"; do
 done
 
 "$here/fetch-ffmpeg.sh"
+# rclone for cloud backup: rclone's official release, checked against the file IDN pins.
+rclone="$("$root/packaging/fetch-rclone.sh" windows-amd64)"
 ffmpeg="$root/packaging/downloads/ffmpeg-win64"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/vesper-server/Cargo.toml" | head -n1)"
 
 if [[ $build == 1 ]]; then
-  # FFmpeg: link the pinned build's import libraries (lib/), bindings from its headers.
-  export FFMPEG_DIR="$ffmpeg"
-  # C/C++ parts (cpal, wgpu's helpers, …): MinGW-w64 with POSIX threads.
-  export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc-posix
-  export CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++-posix
-  export AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
-  export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc-posix
-  # The C and C++ runtimes linked in statically: no libgcc/libstdc++/libwinpthread DLLs to ship.
-  # A crate that asks for the C++ runtime as a library (`-lstdc++`, e.g. whisper-rs-sys) would
-  # get MinGW's import library (libstdc++.dll.a) beside the static one: a folder holding only
-  # libstdc++.a, searched first, makes that link static too.
-  static_cxx="$target_dir/mingw-static-cxx"
-  mkdir -p "$static_cxx"
-  ln -sf "$(x86_64-w64-mingw32-g++-posix -print-file-name=libstdc++.a)" "$static_cxx/libstdc++.a"
-  export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$static_cxx -C link-arg=-static-libgcc -C link-arg=-static-libstdc++ -C link-arg=-Wl,-Bstatic -C link-arg=-lwinpthread -C link-arg=-Wl,-Bdynamic"
-  # Bindings: MinGW's <windows.h> pulls in clang's <immintrin.h>, whose AMX tile types
-  # (packed and 64-byte aligned) bindgen can't lay out in Rust. FFmpeg's API doesn't use
-  # them, so their headers are skipped by defining their include guards.
-  amx_guards="$(grep -l '_tile1024i' "$(clang -print-resource-dir)"/include/*.h \
-    | xargs -r grep -h -m1 -o '^#define __[A-Z0-9_]*_H\b' | sed 's/^#define /-D/' | tr '\n' ' ')"
-  export BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu="--target=x86_64-w64-mingw32 $amx_guards"
+  # FFmpeg, MinGW-w64's compilers and linker, the static C/C++ runtimes, bindgen's target
+  # (shared with IDN's helpers: packaging/idn-helpers.sh).
+  source "$here/cross-env.sh"
   # Live captions (whisper.cpp): ggml names its static libraries ggml.a on Windows, rustc
   # looks for libggml.a; this puts the prefix back (see the file).
   export CMAKE_PROJECT_ggml_INCLUDE="$here/ggml-lib-prefix.cmake"
@@ -68,15 +52,22 @@ if [[ $build == 1 ]]; then
   "$root/scripts/fetch-propresenter-proto.sh"
   # YouVersion Platform's app key from this machine's private file, if any (never printed).
   source "$root/packaging/youversion-key.sh"
-  (cd "$root" && cargo build --release --locked --target "$target" -p vesper-server --bin vesper)
+  # (idn-plugin-host.exe: Vesper Cantor's plugin helper, IDN's own program, beside vesper.exe.)
+  (cd "$root" && cargo build --release --locked --target "$target" -p vesper-server --bin vesper -p idn-plugin-host --bin idn-plugin-host)
+  # IDN's helper programs (idn-codec.exe built from the pinned IDN release against the same
+  # FFmpeg; ffmpeg.exe and ffprobe.exe from that FFmpeg build), in this environment.
+  helpers="$("$root/packaging/idn-helpers.sh" windows-x64)"
   { [[ -d "$root/node_modules" ]] || (cd "$root" && npm ci --prefer-offline); } && (cd "$root/apps/oriel" && npm run build)
   [[ -n "${VESPER_SCRIPTURE_DIR:-}" ]] || "$root/scripts/fetch-scripture.sh"
 fi
+[[ $build == 1 ]] || helpers="$("$root/packaging/idn-helpers.sh" windows-x64 --no-build)"
 exe="$target_dir/$target/release/vesper.exe"
+plugin_host="$target_dir/$target/release/idn-plugin-host.exe"
 ui="$root/apps/oriel/dist"
 # The bundled Bible translations (scripts/fetch-scripture.sh).
 scripture="${VESPER_SCRIPTURE_DIR:-$target_dir/scripture}"
 [[ -f "$exe" ]] || { echo "missing $exe (build first)" >&2; exit 1; }
+[[ -f "$plugin_host" ]] || { echo "missing $plugin_host (build first)" >&2; exit 1; }
 [[ -f "$ui/index.html" ]] || { echo "missing $ui (npm run build in apps/oriel)" >&2; exit 1; }
 compgen -G "$scripture/*.vbible" > /dev/null \
   || { echo "no Bible translations in $scripture (scripts/fetch-scripture.sh)" >&2; exit 1; }
@@ -87,9 +78,21 @@ rm -rf -- "$stage"
 mkdir -p "$stage/licenses"
 cp "$exe" "$stage/vesper.exe"
 x86_64-w64-mingw32-strip "$stage/vesper.exe"
+# Vesper Cantor's plugin host (CLAP/VST3 plugins run in it), where the desk looks for it.
+cp "$plugin_host" "$stage/idn-plugin-host.exe"
+x86_64-w64-mingw32-strip "$stage/idn-plugin-host.exe"
 # FFmpeg's libraries. Not its ffmpeg and ffprobe tools: media preparation probes and converts
 # in the server through IDN's FFmpeg adapter on these DLLs (IDN Beta14, docs/MEDIA-PREP-PLAN.md).
 cp "$ffmpeg"/bin/av*.dll "$ffmpeg"/bin/sw*.dll "$stage/"
+# rclone.exe beside vesper.exe, where IDN runs it (unchanged: IDN checks its SHA-256).
+cp "$rclone" "$stage/rclone.exe"
+# IDN's helper programs beside vesper.exe: its folder is IDN's programs folder on Windows, and
+# they use the same FFmpeg DLLs (idn-codec.exe: IDN Voice's talkback and in-ear feeds, site
+# media; ffmpeg.exe, ffprobe.exe: IDN's library, the offline desk's exports).
+for h in idn-codec.exe ffmpeg.exe ffprobe.exe; do
+  [[ -f "$helpers/$h" ]] || { echo "missing IDN helper $helpers/$h" >&2; exit 1; }
+  cp "$helpers/$h" "$stage/$h"
+done
 cp -r "$ui" "$stage/ui"
 # Next to ui\, where vesper.exe looks by default (--scripture-dir).
 mkdir -p "$stage/scripture"
@@ -106,13 +109,16 @@ cp "$root/LICENSE-APACHE" "$stage/licenses/LICENSE-APACHE.txt"
 cp "$root/crates/pro-import/PROTO.md" "$stage/licenses/PROPRESENTER-SCHEMAS.txt"
 cp "$ffmpeg/LICENSE.txt" "$stage/licenses/FFMPEG-LICENSE.txt"
 cp "$here/FFMPEG-NOTICE.txt" "$stage/licenses/FFMPEG-NOTICE.txt"
+cp "$root/packaging/RCLONE-NOTICE.txt" "$stage/licenses/RCLONE-NOTICE.txt"
 {
   cat "$root/COPYRIGHT"
   printf '\n\n'
   cat "$here/FFMPEG-NOTICE.txt"
+  printf '\n\n'
+  cat "$root/packaging/RCLONE-NOTICE.txt"
 } > "$stage/licenses/LICENSES.txt"
 
-# Every DLL vesper.exe imports must be Windows' own or shipped next to it.
+# Every DLL the programs import must be Windows' own or shipped next to them.
 missing=0
 while read -r dll; do
   lower="${dll,,}"
@@ -127,14 +133,16 @@ while read -r dll; do
     hid.dll|dbghelp.dll|psapi.dll|wtsapi32.dll|mfplat.dll|mf.dll|mfreadwrite.dll|ksuser.dll|\
     combase.dll|pdh.dll|newdev.dll|odbc32.dll)
       ;;
-    *) echo "vesper.exe imports $dll, which is neither shipped nor part of Windows" >&2; missing=1 ;;
+    *) echo "a program imports $dll, which is neither shipped nor part of Windows" >&2; missing=1 ;;
   esac
-done < <(x86_64-w64-mingw32-objdump -p "$stage/vesper.exe" | sed -n 's/^\s*DLL Name: //p' | sort -u)
+done < <(x86_64-w64-mingw32-objdump -p "$stage/vesper.exe" "$stage/idn-plugin-host.exe" \
+  "$stage/idn-codec.exe" "$stage/ffmpeg.exe" "$stage/ffprobe.exe" | sed -n 's/^\s*DLL Name: //p' | sort -u)
 [[ $missing == 0 ]] || exit 1
 
 # One checked File per program file (upgrade-steps.nsh's InstallFile): an installation that
 # can't write one of them fails, naming it, instead of keeping the old one.
-for f in "$stage/vesper.exe" "$stage"/*.dll; do
+for f in "$stage/vesper.exe" "$stage/idn-plugin-host.exe" "$stage/rclone.exe" \
+  "$stage/idn-codec.exe" "$stage/ffmpeg.exe" "$stage/ffprobe.exe" "$stage"/*.dll; do
   printf '!insertmacro InstallFile "%s"\n' "$(basename "$f")"
 done > "$stage/program-files.nsh"
 

@@ -2,14 +2,16 @@
   // Config ▸ Stream sound: which sources are in the stream mix (`PUT /api/v1/transept/sound/
   // sources`, admins; operators read it). Vesper's show sound, each camera's and network
   // input's own sound, and one sound card input of the box (device and first channel).
-  // Levels, mutes and solos are on the Switcher page's strip.
+  // Levels, mutes and solos are on the Switcher page's strip. While Vesper Cantor runs on the
+  // server the stream is mixed in Cantor (its Stream bus); these sources are the stream's sound
+  // when it doesn't. The vertical version's desk bus (when it's switched on its own) is here too.
   import Lock from "lucide-svelte/icons/lock";
   import Select from "@vesper/ui/Select.svelte";
   import Switch from "@vesper/ui/Switch.svelte";
   import type { AudioInputDeviceInfo, TranseptSoundKind } from "$protocol";
   import { session } from "./session.svelte";
   import { sound } from "./sound.svelte";
-  import { MAX_SOURCES, canTapMore, sourceChoices, toggledSources } from "./streamMix";
+  import { CANTOR_VERTICAL_BUS, MAX_SOURCES, canTapMore, deskBusOptions, sourceChoices, toggledSources } from "./streamMix";
 
   let t = $derived(session.transept);
   let mix = $derived(t?.streamMix);
@@ -60,6 +62,12 @@
     void sound.sources(toggledSources(mix.sources, c, on, { device: cardDevice || undefined, firstChannel: Number(cardFirst) }));
   }
 
+  const busOptions = deskBusOptions();
+  let vbus = $state(CANTOR_VERTICAL_BUS);
+  $effect(() => {
+    vbus = mix?.cantorVerticalBus ?? CANTOR_VERTICAL_BUS;
+  });
+
   function cardChanged() {
     if (card) set({ key: "card", kind: "card" }, true);
   }
@@ -70,6 +78,11 @@
     <span class="readonly" data-testid="sound-readonly"><Lock size={14} aria-hidden="true" /> Only a site admin chooses the stream's sound. You can see it here.</span>
   {/if}
   <p class="note">Levels, mutes and solos are on the Switcher page's Stream mix strip.</p>
+  {#if mix?.cantor}
+    <p class="cantor" role="status" data-testid="sound-in-cantor">
+      Mixed in Cantor: Vesper Cantor runs on this server, so the stream's sound is the desk's Stream bus. The sources below are the stream's sound when Cantor is off.
+    </p>
+  {/if}
   <ul class="list" aria-label="Sources for the stream">
     {#each choices as c (c.key)}
       {@const on = inMix.has(c.key)}
@@ -107,6 +120,15 @@
     </li>
   </ul>
   <p class="quiet">At most {MAX_SOURCES} sources; at most 7 cameras and inputs carry sound. A sound card one of Vesper's audio inputs uses may not open twice.</p>
+  <div class="vbus" data-testid="sound-cantor-vertical">
+    <div class="txt">
+      <span class="nm">The vertical version in Cantor</span>
+      <span class="detail">While Cantor mixes the stream, the vertical version follows the Stream bus when it follows program; switched on its own, it takes this desk bus.</span>
+    </div>
+    <div class="pick">
+      <Select options={busOptions} bind:value={vbus} label="Desk bus for the vertical version" disabled={!canEdit || sound.busy} onchange={(v) => void sound.verticalBus(v === CANTOR_VERTICAL_BUS ? null : v)} />
+    </div>
+  </div>
 </div>
 
 <style>
@@ -131,6 +153,27 @@
   }
   .quiet {
     color: var(--text-faint);
+  }
+  .cantor {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--r-sm);
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface-sunk));
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+    font-size: var(--fs-sm);
+  }
+  .vbus {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-card);
+    background: var(--surface-panel);
+  }
+  .pick {
+    flex: none;
+    width: 180px;
   }
   .list {
     list-style: none;

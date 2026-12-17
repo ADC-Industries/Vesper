@@ -26,12 +26,12 @@
 //! The library's rule is that **the same media moment gets the same timecode on video and
 //! audio**: a receiver then lines them up exactly, by construction. Its API lets the caller
 //! bring its own media timeline: `VideoFrame { timecode: Some(t), .. }` on video and
-//! `Output::send_audio(block, Some(t))` for audio, "both on the same timeline" (library
+//! `Output::send_audio(block, AudioOptions { timecode: Some(t), .. })` for audio, "both on the same timeline" (library
 //! README / `docs/INTEGRATION.md`, *Lip sync*). That is what this adapter does:
 //!
 //! - **Video**: every frame goes out with `timecode = Some(`[`Frame::timecode`]`)`.
 //! - **Audio**: every block the [`IdnAudioSender`] gets goes out at once with
-//!   `send_audio(block, Some(timecode))`, the timecode it was given. It is independent of
+//!   `send_audio` with `AudioOptions::timecode`, the timecode it was given. It is independent of
 //!   video: no queue, no attaching to frames, nothing waits for the other.
 //!
 //! Both timecodes come from the server's program clock (`audio::timecode`, 100 ns units
@@ -53,8 +53,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use idn_open_protocol::api::{
-    AudioBlock, Output, OutputConfig, OutputStats, Publisher, PublisherConfig, SendError,
-    VideoFrame,
+    AudioBlock, AudioOptions, Output, OutputConfig, OutputStats, Publisher, PublisherConfig,
+    SendError, VideoFrame,
 };
 use idn_open_protocol::color::AlphaMode as WireAlpha;
 use idn_open_protocol::discovery::{Browser, BrowserConfig};
@@ -189,11 +189,12 @@ impl AudioSink for IdnAudioSender {
                 p.push(*v);
             }
         }
-        let block = AudioBlock {
-            sample_rate,
-            channels: planes,
+        let block = AudioBlock::new(sample_rate, planes);
+        let options = AudioOptions {
+            timecode: Some(timecode),
+            ..AudioOptions::default()
         };
-        match out.send_audio(block, Some(timecode)) {
+        match out.send_audio(block, options) {
             Ok(()) => {
                 self.sent += n as u64;
                 Ok(())
@@ -592,7 +593,7 @@ impl IdnReceiver {
                         data,
                     })));
                 }
-                Some(InputEvent::Audio(a)) => {
+                Some(InputEvent::Audio(mut a)) => {
                     let samples = a.channels.first().map_or(0, Vec::len);
                     let channels = a.channels.len();
                     return Ok(Some(Received::Audio(ReceivedAudio {
@@ -600,7 +601,7 @@ impl IdnReceiver {
                         channels,
                         samples,
                         timecode: a.header.timecode,
-                        data: a.channels.into_iter().flatten().collect(),
+                        data: a.take_channels().into_iter().flatten().collect(),
                     })));
                 }
                 Some(InputEvent::Error(e)) => log::debug!("IDN input: {e}"),

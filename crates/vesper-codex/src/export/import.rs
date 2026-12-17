@@ -15,10 +15,13 @@
 //!   ID: show boxes that followed the exported Codex compare everything once (a resync).
 //! - **Collections in this Codex's collection trash** aren't imported (restore or delete them
 //!   for good first).
-//! - **The site** (`site: true`, the site's server only): the Site Manager's folder from the
-//!   file is staged with IDN's `backup::stage`; the Site Manager puts it in place at the
-//!   server's next start (IDN's `apply_staged`, which refuses it when machines joined since or
-//!   a week went by). A restart is needed.
+//! - **The site** (`site: true`, the site's server only, its Site Manager running): the site
+//!   part of the file is staged through the running Site Manager (IDN's
+//!   `host::Handle::stage_restore`) before anything else changes, and it takes the site's place
+//!   at the server's next start. IDN refuses it once machines other than this one have joined
+//!   the site (`409`), and doesn't put it in place when one joins before the start or a week
+//!   went by. The file's paired PCs' API keys and people's sign-ins stay valid
+//!   ([`KEEP_API_KEYS`], [`KEEP_LOGIN_TOKENS`]). A restart is needed.
 //! - **Media** aren't in the file: once the media folder is restored (or its files are added
 //!   to the library, or it is bound as a media root), the relink search finds them by
 //!   SHA-256.
@@ -44,6 +47,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 use tokio::io::AsyncWriteExt as _;
+
+/// A restored site keeps the file's named API keys: the PCs paired with it (their Oriel,
+/// Launcher and Transept keys) keep working without pairing again.
+pub const KEEP_API_KEYS: bool = true;
+/// A restored site keeps the people's sign-ins issued before it was put in place (no one is
+/// signed out by restoring the site onto its own server).
+pub const KEEP_LOGIN_TOKENS: bool = true;
 
 /// Uploaded imports waiting at most.
 const MAX_PENDING: usize = 4;
@@ -438,42 +448,45 @@ impl Exports {
                 ));
             }
         }
-        let site_files = if req.site {
+        // The site part goes first, as the last check before anything changes: IDN checks the
+        // passphrase, that it is a Site Manager's backup and that no other machine joined.
+        let site_staged = if req.site {
             let Some(inner) = opened.site.clone() else {
                 return Err(ApiError::invalid(
                     "site",
                     "the file holds no site (it was made on a box that isn't the site's server)",
                 ));
             };
-            if sh.site().handle().is_none() {
+            let Some(h) = sh.site().handle() else {
                 return Err(api(
                     ErrorCode::Conflict,
                     "the site is restored on the site's server: this box doesn't run its site's Site Manager now",
                 ));
-            }
+            };
             let pass = req.passphrase.clone();
-            let files =
-                tokio::task::spawn_blocking(move || idn_open_protocol::backup::open(&inner, &pass))
-                    .await
-                    .map_err(join_err)?
-                    .map_err(|e| {
-                        api(
-                            ErrorCode::BadRequest,
-                            format!("the file's site part can't be opened: {e}"),
-                        )
-                    })?;
-            if files.0.kind != super::SITE_KIND {
-                return Err(api(
+            let staged = tokio::task::spawn_blocking(move || {
+                h.stage_restore(&inner, &pass, KEEP_API_KEYS, KEEP_LOGIN_TOKENS)
+            })
+            .await
+            .map_err(join_err)?
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput => api(
                     ErrorCode::BadRequest,
-                    format!(
-                        "the file's site part is an IDN backup of kind “{}”",
-                        files.0.kind
-                    ),
-                ));
-            }
-            Some(files.1)
+                    format!("the file's site part can't be restored: {e}"),
+                ),
+                _ => api(
+                    ErrorCode::Conflict,
+                    format!("the site's restore can't be staged: {e}"),
+                ),
+            })?;
+            tracing::warn!(
+                created = %staged.created,
+                files = staged.files.len(),
+                "the site's Site Manager from a Codex export is staged: it takes the site's place at the server's next start"
+            );
+            true
         } else {
-            None
+            false
         };
 
         let mut result = ImportResult {
@@ -546,22 +559,9 @@ impl Exports {
             result.backup_sets = sets;
             result.snapshots = snaps;
         }
-        if let Some(files) = site_files {
-            let dir = sh.site().idn_dir().to_path_buf();
-            tokio::task::spawn_blocking(move || idn_open_protocol::backup::stage(&files, &dir))
-                .await
-                .map_err(join_err)?
-                .map_err(|e| {
-                    api(
-                        ErrorCode::Internal,
-                        format!("staging the site's restore: {e}"),
-                    )
-                })?;
+        if site_staged {
             result.site_staged = true;
             result.restart_needed = true;
-            tracing::warn!(
-                "the site's Site Manager folder from a Codex export is staged: it takes the site's place at the server's next start"
-            );
         }
         if let Some(p) = crate::lock(&self.state).imports.remove(id) {
             let _ = std::fs::remove_file(p.path);

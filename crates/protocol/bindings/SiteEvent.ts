@@ -9,7 +9,7 @@ export type SiteEvent = {
 /**
  * Its name: a [`SiteEventName`], or a newer one.
  */
-name: "join_requested" | "join_cancelled" | "device_joined" | "device_online" | "device_offline" | "join_denied" | "join_refused" | "join_withdrawn" | "device_revoked" | "join_code_issued" | "join_code_used" | "join_code_wrong" | "join_code_burned" | "join_code_expired" | "join_code_cancelled" | "already_in_site" | "site_manager_unreachable" | "revoked" | "two_sites" | "key_requested" | "key_request_cancelled" | "device_left" | (string & {}), 
+name: "join_requested" | "join_cancelled" | "device_joined" | "device_online" | "device_offline" | "join_denied" | "join_refused" | "join_withdrawn" | "device_revoked" | "join_code_issued" | "join_code_used" | "join_code_wrong" | "join_code_burned" | "join_code_expired" | "join_code_cancelled" | "already_in_site" | "site_manager_unreachable" | "revoked" | "two_sites" | "key_requested" | "key_request_cancelled" | "device_left" | "join_waiting" | "join_waiting_ended" | (string & {}), 
 /**
  * Level.
  */

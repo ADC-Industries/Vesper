@@ -70,6 +70,7 @@ fn noun(kind: &str) -> (String, String) {
         "server" => fixed("server name", "server names"),
         "orielPreferences" => fixed("preferences", "preferences"),
         "transept" => fixed("Transept settings", "Transept settings"),
+        "cantor" => fixed("Cantor settings", "Cantor settings"),
         other => {
             // camelCase → words: `outputBinding` → `output binding`.
             let mut words = String::new();

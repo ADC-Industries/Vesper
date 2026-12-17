@@ -222,10 +222,7 @@ impl Engine {
                     );
                 }
                 *lock(&sh.adapter) = Some(adapter);
-                *lock(&sh.fonts) = (
-                    renderer.font_families(),
-                    renderer.fallback_family().to_string(),
-                );
+                publish_fonts(&renderer, &sh);
                 let _ = sh.decoder.set(renderer.decoder().clone());
                 let _ = init_tx.send(Ok(()));
                 render_loop(renderer, &sh, rx);
@@ -340,7 +337,11 @@ fn clock_loop(shared: &Shared, rt: &ScreenRuntime) {
             // The instant this tick presents (the frame was rendered for it), on the scale
             // the program audio is stamped with: equal timecodes are presented together.
             let timecode = audio::timecode(next_due);
-            for o in rt.outputs().iter().filter(|o| !o.has_own_clock()) {
+            for o in rt
+                .outputs()
+                .iter()
+                .filter(|o| !o.has_own_clock() && !o.in_step())
+            {
                 o.offer(f, timecode, fr);
             }
         }
@@ -387,7 +388,13 @@ fn output_clock(rt: Arc<ScreenRuntime>, out: Arc<OutputRuntime>, stop: Arc<Atomi
     }
 }
 
-fn start_output_clock(rt: &Arc<ScreenRuntime>, out: &Arc<OutputRuntime>) {
+/// Starts what sends a new output's frames when the screen's clock doesn't: its "Keep in
+/// step" group's sender (it joins the group), or a clock of its own (frame rate override).
+fn start_output_clock(shared: &Shared, rt: &Arc<ScreenRuntime>, out: &Arc<OutputRuntime>) {
+    if out.in_step() {
+        out.join_step(&shared.step_groups, rt);
+        return;
+    }
     if !out.has_own_clock() || !out.active {
         return;
     }
@@ -444,7 +451,7 @@ pub fn retry_unavailable_displays(shared: &Arc<Shared>) {
             .collect();
         *lock(&rt.outputs) = next;
         for o in &created {
-            start_output_clock(rt, o);
+            start_output_clock(shared, rt, o);
         }
     }
 }
@@ -549,7 +556,7 @@ pub fn apply_config(shared: &Arc<Shared>, data: &ShowData) {
         // the runtime, its sink is identical.
         *lock(&rt.outputs) = next;
         for o in &created {
-            start_output_clock(&rt, o);
+            start_output_clock(shared, &rt, o);
         }
         if fresh {
             let (sh, r) = (shared.clone(), rt.clone());
@@ -919,6 +926,15 @@ impl Track {
 }
 
 /// Renders changed screens whenever the show state changes; renders thumbnails when idle.
+/// The renderer's font families as the server lists them ([`Shared::fonts`]).
+fn publish_fonts(renderer: &Renderer, shared: &Shared) {
+    *lock(&shared.fonts) = (
+        renderer.font_families(),
+        renderer.fallback_family().to_string(),
+    );
+    shared.fonts_generation.fetch_add(1, Ordering::Relaxed);
+}
+
 fn render_loop(mut renderer: Renderer, shared: &Shared, rx: Receiver<Cmd>) {
     let mut screens: HashMap<model::ScreenId, LiveScreen> = HashMap::new();
     // Slide pictures of stage layouts (rendered slides, by content).
@@ -1026,6 +1042,14 @@ fn render_loop(mut renderer: Renderer, shared: &Shared, rx: Receiver<Cmd>) {
         }
         if renderer.device_generation() != device_generation {
             device_generation = renderer.device_generation();
+            screens.values_mut().for_each(|ls| ls.fingerprint = None);
+            rendered_version = u64::MAX;
+            live_pending = true;
+        }
+        // The media library's fonts changed and are taken in (built off this thread): every
+        // screen is drawn again with them, and the font list follows.
+        if renderer.poll_fonts() {
+            publish_fonts(&renderer, shared);
             screens.values_mut().for_each(|ls| ls.fingerprint = None);
             rendered_version = u64::MAX;
             live_pending = true;

@@ -58,6 +58,7 @@ export interface UploadView {
  * (`existing`: no second tile appears), bytes the media library had already, or done.
  */
 export function uploadDoneText(r: UploadFinished | null): string {
+  if (r?.font) return r.deduplicated ? "Font already in the library" : "Font added";
   if (r?.relinked) return "Linked again";
   if (r?.existing) return "Already in this collection";
   if (r?.deduplicated) return "Already in the library";
@@ -98,6 +99,7 @@ export function uploadFailureText(e: unknown): string {
     if (e.code === "insufficientStorage" || e.status === 507) return "Not enough free space on the Codex box";
     if (e.field === "sha256") return "The file changed while it was sent. Send it again";
     if (e.field === "name") return "This kind of file can't go into the media library";
+    if (e.field === "replaces") return "A font can't replace a media file";
     if (e.field === "size") return "The file is larger than the Codex box takes";
     if (e.field === "bin") return "That bin can't take uploads";
     return e.message;

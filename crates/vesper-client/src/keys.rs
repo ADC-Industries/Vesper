@@ -46,6 +46,16 @@ pub struct SiteKeys {
     /// The PC's app keys, held for the apps (`PairResponse.appKeys`; none for a display box).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub app_keys: BTreeMap<PcApp, PairedKey>,
+    /// The pairing's enrolment token for the PC's link (`PairResponse.linkToken`), until the
+    /// PC has joined with it: kept here, with the keys (same protection), so a Launcher
+    /// restarted before joining still joins. Removed once used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_token: Option<String>,
+    /// The PC joined the site's link off site, with an off-site join token, before it paired:
+    /// it reaches the site's server only over the link, so [`SiteKeys::server`] is the Launcher's
+    /// local proxy (`http://127.0.0.1:<port>`), kept up to date when its port changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub via_link: bool,
 }
 
 impl SiteKeys {
@@ -133,6 +143,8 @@ mod tests {
             token: "idn1.launcher".into(),
             key_id: "k-launcher".into(),
             joined_at: "2026-12-01T10:00:00Z".into(),
+            link_token: None,
+            via_link: false,
             app_keys: [
                 (
                     PcApp::Oriel,
@@ -178,6 +190,16 @@ mod tests {
         d.write(&path).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(v.get("appKeys").is_none(), "{v}");
+        assert!(
+            v.get("linkToken").is_none(),
+            "no link token: nothing written"
+        );
+        // The pairing's link token is kept with the keys until it is used.
+        d.link_token = Some("IDNJ1-example".into());
+        d.write(&path).unwrap();
+        assert_eq!(SiteKeys::read(&path).unwrap(), Some(d.clone()));
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(v["linkToken"], "IDNJ1-example");
         // A damaged file says which.
         std::fs::write(&path, b"{").unwrap();
         let e = SiteKeys::read(&path).unwrap_err().to_string();

@@ -1,6 +1,6 @@
 [package]
 name = "vesper-mosaic-display"
-version = "0.4.6"
+version = "0.4.7"
 edition.workspace = true
 license.workspace = true
 description = "Vesper Mosaic Display: the program on a Mosaic display box (receives sources, shows them on the box's screens, managed by the site's server)"
@@ -18,7 +18,11 @@ output = { path = "../output" }
 protocol = { path = "../protocol", features = ["idn-doctor"] }
 render = { path = "../render" }
 vesper-idn-host = { path = "../vesper-idn-host" }
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.7-Beta46" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+idn-doctor = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+idn-web = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+# glibc's allocator set up first thing in `main` (the box hosts a Node for days).
+idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
 
 anyhow = "1.0.104"
 axum = "0.8.9"

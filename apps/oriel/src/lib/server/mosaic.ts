@@ -13,6 +13,7 @@ import type {
   MosaicState,
   MosaicTestPattern,
   MosaicWall,
+  PostMosaicTv,
   PutMosaicBox,
   PutMosaicChannel,
   PutMosaicPower,
@@ -62,6 +63,8 @@ export class MosaicClient {
    * HDMI-CEC (admins), one weekly schedule for a group of boxes (admins). */
   setBoxPower = (machine: string, body: PutMosaicPower) => this.rest.request<MosaicState>("POST", `/mosaic/boxes/${enc(machine)}/power`, body);
   setScreenPower = (machine: string, n: number, body: PutMosaicPower) => this.rest.request<MosaicState>("POST", this.screen(machine, n, "power"), body);
+  /** Asks a screen's TV over HDMI-CEC (operators): on, standby, or on and to this input. */
+  askTv = (machine: string, n: number, body: PostMosaicTv) => this.rest.request<MosaicState>("POST", this.screen(machine, n, "tv"), body);
   setPowerSchedule = (body: PutMosaicPowerSchedule) => this.rest.request<MosaicState>("PUT", "/mosaic/power-schedule", body);
   deleteLogo = () => this.rest.request<void>("DELETE", "/mosaic/logo");
   /** A Vesper Mosaic Display box's diagnostics, fetched from the box now (operators):

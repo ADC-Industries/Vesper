@@ -13,6 +13,8 @@
   import ExportCard from "./ExportCard.svelte";
   import NightlyCard from "./NightlyCard.svelte";
   import ImportCard from "./ImportCard.svelte";
+  import LinkLibraryCard from "./LinkLibraryCard.svelte";
+  import { codexViaText } from "../../site/codexVia";
 
   const { page: sitePage } = useSite();
 
@@ -57,8 +59,10 @@
   <span class="fig"><span class="st-meta">Last export</span><span>{formatWhen(sitePage.exportStatus?.last?.createdAt)}</span></span>
 </div>
 {#if codex?.sync?.problem}<p class="st-problem">{codex.sync.problem}</p>{/if}
+{#if codex?.sync && codexViaText(codex.sync)}<p class="st-meta" data-testid="codex-via">{codexViaText(codex.sync)}</p>{/if}
 <p class="st-note">This site has one Codex, and every collection lives on it. Other buildings reach it over the site VPN.</p>
 {#if host && boxes}{@render boxes()}{/if}
+{#if host && sitePage.status?.running}<LinkLibraryCard />{/if}
 
 <h2 class="st-section">Protect the Codex</h2>
 {#if !canExport}

@@ -5,4 +5,4 @@
  * events) and the ones this server derives from the site's state. A newer server or IDN
  * release may send names not listed here: show their `text`.
  */
-export type SiteEventName = "join_requested" | "join_cancelled" | "device_joined" | "device_online" | "device_offline" | "join_denied" | "join_refused" | "join_withdrawn" | "device_revoked" | "join_code_issued" | "join_code_used" | "join_code_wrong" | "join_code_burned" | "join_code_expired" | "join_code_cancelled" | "already_in_site" | "site_manager_unreachable" | "revoked" | "two_sites" | "key_requested" | "key_request_cancelled" | "device_left";
+export type SiteEventName = "join_requested" | "join_cancelled" | "device_joined" | "device_online" | "device_offline" | "join_denied" | "join_refused" | "join_withdrawn" | "device_revoked" | "join_code_issued" | "join_code_used" | "join_code_wrong" | "join_code_burned" | "join_code_expired" | "join_code_cancelled" | "already_in_site" | "site_manager_unreachable" | "revoked" | "two_sites" | "key_requested" | "key_request_cancelled" | "device_left" | "join_waiting" | "join_waiting_ended";

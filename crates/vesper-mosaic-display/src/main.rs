@@ -12,6 +12,9 @@ use vesper_mosaic_display::cli::{Cli, Command};
 use vesper_mosaic_display::node;
 
 fn main() -> ExitCode {
+    // The box hosts a Node for days: glibc's allocator kept from holding on to freed memory,
+    // before any thread starts (IDN's docs/HOSTING.md, "Memory over days").
+    idn_common::memory::tune();
     vesper_mosaic_display::win::attach_console();
     let cli = Cli::parse();
     let filter = || {

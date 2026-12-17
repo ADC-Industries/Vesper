@@ -139,6 +139,8 @@ export default function packagesRoutes(ctx) {
     });
   };
 
+  let linkLibrary = null;
+
   return function handle(req, res, { path, parts, query }) {
     const m = req.method;
     if (path === "/server" && m === "GET" && (req.headers.host ?? "").startsWith("localhost")) {
@@ -205,6 +207,25 @@ export default function packagesRoutes(ctx) {
         return json(res, 200, { link: l, toHere: 3, toThere: 2, trashedHere: 0, trashedThere: 1, failed: [] }), true;
       }
       if (m === "POST" && parts[3] === "dismiss") return (l.conflicts = []), json(res, 200, l), true;
+    }
+    // The site's media library over the link (Site ▸ Codex ▸ Media off site): this server's by
+    // default; the Chapel Box showing its own Codex is the other choice.
+    if (path === "/codex/link-library" && (m === "GET" || m === "PUT")) {
+      const self = ctx.fx.get("server");
+      const answer = () => ({
+        ...(linkLibrary ? { serverId: linkLibrary } : {}),
+        served: linkLibrary ?? self.id,
+        choices: [
+          { serverId: self.id, name: self.name, thisServer: true, online: true },
+          { serverId: "c0c1c2c3-2222-4222-8333-944455566677", name: "Chapel Box", thisServer: false, online: true },
+        ],
+      });
+      if (m === "GET") return json(res, 200, answer()), true;
+      body(req, (b) => {
+        linkLibrary = b.serverId ?? null;
+        json(res, 200, answer());
+      });
+      return true;
     }
     if (path === "/codex/box-codex" && m === "GET") {
       return json(res, 200, [{ fingerprint: "fp-chapel", name: "Chapel Box", serverId: "c0c1c2c3-2222-4222-8333-944455566677", codex: boxShows, shows: boxShows, online: true, lastSeen: "2026-12-05T11:59:00Z" }]), true;

@@ -6,7 +6,8 @@ import type { DocumentKind } from "./DocumentKind";
  */
 export type PackageItemRef = { 
 /**
- * `presentation` or `playlistNode` (a playlist, not a folder).
+ * `presentation`, `playlistNode` (a playlist, not a folder), `transeptScene` (with the
+ * titles and scenes it shows) or `transeptTitle`.
  */
 kind: DocumentKind, 
 /**

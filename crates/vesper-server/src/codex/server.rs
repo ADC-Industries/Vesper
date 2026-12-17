@@ -122,6 +122,27 @@ impl Server for Shared {
     fn transept_busy(&self) -> Option<String> {
         self.transept_streams.busy_with()
     }
+    fn reload_cantor(&self) {
+        self.cantor.reload_restored(&self.cantor_discovery());
+    }
+    fn library_over_link(
+        &self,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<idn_library::Library> {
+        self.mosaic.link_library(timeout)
+    }
+    fn serve_library_on_link(
+        &self,
+        library: &Arc<idn_library::server::LibraryServer>,
+    ) -> std::io::Result<()> {
+        self.mosaic.serve_library_on_link(library)
+    }
+    fn open_codex_stream(&self, bulk: bool) -> vesper_codex::link_stream::LinkOpening {
+        self.mosaic.open_codex_stream(bulk)
+    }
+    fn fonts_missing(&self) -> Vec<protocol::FontUse> {
+        crate::fonts_missing::collection_missing(self)
+    }
 }
 
 impl Show for ShowHandle {
@@ -313,6 +334,12 @@ pub async fn docs(
             })
             .collect();
         let update = match (plan.clear_groups, plan.macros) {
+            _ if plan.transept_scenes.is_some() || plan.transept_titles.is_some() => {
+                CollectionUpdate::Transept {
+                    scenes: plan.transept_scenes,
+                    titles: plan.transept_titles,
+                }
+            }
             (None, None) => CollectionUpdate::ShowDocs {
                 timers: plan.timers,
                 props: plan.props,
@@ -348,5 +375,7 @@ fn show_doc(content: &CollectionContent, kind: DocKind, id: uuid::Uuid) -> Optio
         DocKind::StageLayout => find(&content.stage_layouts, id),
         DocKind::ClearGroup => find(&content.clear_groups, id),
         DocKind::Macro => find(&content.macros, id),
+        DocKind::TranseptScene => find(&content.transept_scenes, id),
+        DocKind::TranseptTitle => find(&content.transept_titles, id),
     }
 }

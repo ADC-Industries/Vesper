@@ -20,4 +20,19 @@ bytesPerHour: number,
 /**
  * The least free space a recording starts with (the setting, or 15 minutes of it if more).
  */
-neededBytes: number, };
+neededBytes: number, 
+/**
+ * How long recording can go on (s): the free space, less the half of `minFreeGb` where a
+ * recording stops, at the running recording's own rate once it has run
+ * [`TRANSEPT_DISK_RATE_AFTER_S`] s (`atCurrentRate`), else at `bytesPerHour` (absent: the
+ * free space unknown).
+ */
+secondsLeft?: number, 
+/**
+ * `secondsLeft` is at the running recording's own rate.
+ */
+atCurrentRate: boolean, 
+/**
+ * Under [`TRANSEPT_DISK_LOW_S`] of recording left, or less free than `neededBytes`.
+ */
+low: boolean, };

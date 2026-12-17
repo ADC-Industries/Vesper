@@ -165,9 +165,20 @@ async fn audio_inputs_play_from_actions_until_turned_off_or_cleared() {
     let latency = heard.saturating_duration_since(sent);
     println!("audio input: heard {latency:?} after the command (null output)");
     assert!(latency < Duration::from_millis(150), "{latency:?}");
+    // Counted over every crossing: a gap in the sound (the capture held up on a busy machine
+    // and the cushion run dry) reads low, as it should.
     let x = record(&server, Duration::from_millis(400));
     let f = frequency(&x[x.len() / 2..], 2);
-    assert!((f - 440.0).abs() < 2.0, "{f} Hz");
+    let silent = x[x.len() / 2..]
+        .iter()
+        .step_by(2)
+        .filter(|v| v.abs() < 1e-4)
+        .count();
+    assert!(
+        (f - 440.0).abs() < 2.0,
+        "{f} Hz ({silent} silent of {} frames)",
+        x.len() / 4
+    );
     assert!((bus_db(&server).await + 6.0).abs() <= 1.0);
 
     // Level: −12 dB from now on.

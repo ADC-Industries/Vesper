@@ -260,7 +260,13 @@ impl VideoHub {
     }
 
     /// Starts `stream` for the client in `format` (again, in another format, when it had it).
+    /// IDN media (`Format::Idn`) sends no pictures here: the stream is stopped for the client
+    /// (the socket answers with the engine's IDN source, `api/transept_video.rs`).
     pub fn subscribe(&self, client: &ClientTx, stream: Stream, format: Format) {
+        if format == Format::Idn {
+            self.unsubscribe(client, stream);
+            return;
+        }
         self.streams[stream.wire() as usize].subscribe(client, format);
     }
 
@@ -1200,6 +1206,7 @@ mod tests {
                 data: annexb(&[&[0x09, 0xF0], SPS, PPS, &[0x65, 1]]),
                 keyframe: true,
                 extra: Vec::new(),
+                pts: None,
             })
             .unwrap();
         assert_eq!(nal_types(&first.data), vec![9, 7, 8, 5]);
@@ -1208,6 +1215,7 @@ mod tests {
                 data: annexb(&[&[0x09, 0xF0], &[0x41, 2]]),
                 keyframe: false,
                 extra: Vec::new(),
+                pts: None,
             })
             .unwrap();
         assert!(!delta.keyframe);
@@ -1217,6 +1225,7 @@ mod tests {
                 data: annexb(&[&[0x09, 0xF0], &[0x65, 3]]),
                 keyframe: true,
                 extra: Vec::new(),
+                pts: None,
             })
             .unwrap();
         assert_eq!(nal_types(&bare.data), vec![9, 7, 8, 5]);
@@ -1228,6 +1237,7 @@ mod tests {
                 data: annexb(&[&[0x65, 4]]),
                 keyframe: true,
                 extra: annexb(&[SPS, PPS]),
+                pts: None,
             })
             .unwrap();
         assert_eq!(nal_types(&au.data), vec![7, 8, 5]);

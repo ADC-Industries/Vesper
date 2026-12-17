@@ -1,6 +1,6 @@
 [package]
 name = "vesper-launcher"
-version = "0.5.5"
+version = "0.5.6"
 edition.workspace = true
 license.workspace = true
 description = "Vesper Launcher: installs, updates (signed, with automatic rollback), starts and monitors the Vesper products on a machine; its local API; minisign-compatible package signatures"
@@ -18,17 +18,28 @@ path = "src/main.rs"
 # `idn-doctor`: IDN's network checks as the diagnostics page shows them.
 protocol = { path = "../protocol", features = ["discover", "idn-doctor"] }
 # IDN's network checks (`doctor`), run by the diagnostics page.
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.7-Beta46" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+idn-doctor = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+# glibc's allocator set up first thing in `main` (the Launcher hosts a Node for days).
+idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
 # Signatures, packages and Vesper's releases on GitHub (the direct mode, "Add app").
 vesper-releases = { path = "../vesper-releases" }
 # The site's server: pairing, its REST API and update channel, the stored site keys.
 vesper-client = { path = "../vesper-client" }
+# The PC's link to its site (a hosted IDN Node) and the apps' local proxy.
+vesper-link-client = { path = "../vesper-link-client" }
+# The machine's one IDN Node (a Vesper server's or Mosaic Display's): its local API and token.
+vesper-idn-host = { path = "../vesper-idn-host" }
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "signal", "sync", "net", "time", "process", "io-util"] }
 axum = "0.8.9"
 tracing = "0.1.44"
+# cloudflared for remote access's tunnel (`cloudflared`): Cloudflare's release on GitHub,
+# checked against its published SHA-256.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+sha2 = "0.11.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 clap = { version = "4.6.7", features = ["derive"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
@@ -42,5 +53,7 @@ libc = "0.2.191"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# Synthetic enrolment tokens for the off-site join's tests.
+idn-link = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
 tower = { version = "0.5.3", features = ["util"] }
 vesper-releases = { path = "../vesper-releases", features = ["fake"] }

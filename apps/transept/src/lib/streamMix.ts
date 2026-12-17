@@ -113,6 +113,28 @@ export function sourceName(s: Pick<TranseptSoundSource, "kind" | "target" | "dev
   }
 }
 
+/** The desk bus the vertical version takes while Cantor mixes the stream, unless an admin chose another (the server's `TRANSEPT_CANTOR_VERTICAL_BUS`). */
+export const CANTOR_VERTICAL_BUS = "matrix:1";
+
+/** A desk bus for people: "Stream bus", "Main", "Matrix 2", "Group 3", "Aux 12". */
+export function deskBusName(bus: string): string {
+  if (bus === "stream") return "Stream bus";
+  if (bus === "main") return "Main";
+  const [family, n] = bus.split(":");
+  const word = family === "matrix" ? "Matrix" : family === "group" ? "Group" : family === "aux" ? "Aux" : null;
+  return word && n ? `${word} ${n}` : bus;
+}
+
+/** The desk buses the vertical version may take (Config ▸ Stream sound): the matrix mixes first, then main, the groups and the auxes. */
+export function deskBusOptions(): { value: string; label: string }[] {
+  const out: string[] = [];
+  for (let n = 1; n <= 8; n++) out.push(`matrix:${n}`);
+  out.push("main");
+  for (let n = 1; n <= 8; n++) out.push(`group:${n}`);
+  for (let n = 1; n <= 16; n++) out.push(`aux:${n}`);
+  return out.map((value) => ({ value, label: deskBusName(value) }));
+}
+
 /** The solo banner: "Vesper soloed", "2 soloed", or null when nothing is soloed. */
 export function soloText(sources: readonly TranseptSoundSource[], t: Named): string | null {
   const on = sources.filter((s) => s.solo);

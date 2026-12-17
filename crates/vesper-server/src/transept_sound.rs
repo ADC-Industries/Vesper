@@ -25,7 +25,19 @@
 //! - **Watcher** (a thread): every [`PLAN_EVERY`] it plans the tap again
 //!   ([`Transept::sound_plan`]) and taps again when the plan changed (another engine, the
 //!   sources changed, a camera added or removed), and every 100 ms it sends the meters.
+//! - **Mixed in Cantor.** While Vesper Cantor's desk runs on this server, the stream's sound
+//!   is the desk's stream bus instead ([`crate::cantor::stream`]: the desk's output tapped in
+//!   process, queued here as Vesper's sound is and taken a program frame's worth at a time).
+//!   The switch either way is a [`CANTOR_FADE`] crossfade between the two, with no restart;
+//!   Transept's own mix keeps running underneath, so it is there at once when the desk stops.
+//!   The vertical version takes the stream bus too while it follows program, else the desk bus
+//!   an admin chose ([`Transept::cantor_vertical_bus`]). The strip shows and moves the desk's
+//!   stream sends and the stream bus's fader ([`Transept::set_cantor_mix`]); its meters are
+//!   the desk's channels' and the stream as taken; the monitor is the stream (solos are the
+//!   desk's).
 
+use crate::cantor::Cantor;
+use crate::cantor::stream::{BusTap, STREAM_BUS};
 use crate::lock;
 use crate::transept::{SoundPlan, SoundRoute, SoundTap, Transept};
 use audio::TapReceiver;
@@ -53,6 +65,48 @@ const MONITOR_QUEUE: usize = 16;
 const PRIME: usize = RATE / 50;
 /// More than this queued beyond a frame is dropped (down to [`PRIME`]).
 const MAX_AHEAD: usize = RATE * 3 / 20;
+/// How long the crossfade between Transept's own mix and Cantor's takes.
+pub const CANTOR_FADE: Duration = Duration::from_millis(100);
+
+/// Stereo frames queued from a source that runs on its own clock (Cantor's desk), taken a
+/// program frame's worth at a time: as Vesper's sound is, kept [`PRIME`]–[`MAX_AHEAD`] ahead.
+#[derive(Default)]
+struct Fifo {
+    buf: VecDeque<[f32; 2]>,
+    primed: bool,
+}
+
+impl Fifo {
+    fn push(&mut self, l: &[f32], r: &[f32]) {
+        for (i, a) in l.iter().enumerate() {
+            self.buf.push_back([*a, r.get(i).copied().unwrap_or(*a)]);
+        }
+        let over = self.buf.len().saturating_sub(RATE);
+        self.buf.drain(..over);
+    }
+
+    /// `n` frames once enough is queued (`None`: not yet, or it ran dry).
+    fn take(&mut self, n: usize) -> Option<Vec<[f32; 2]>> {
+        let ahead = self.buf.len().saturating_sub(n);
+        if ahead > MAX_AHEAD {
+            self.buf.drain(..ahead - PRIME);
+        }
+        if self.buf.len() >= n + PRIME {
+            self.primed = true;
+        }
+        if self.primed && self.buf.len() >= n {
+            Some(self.buf.drain(..n).collect())
+        } else {
+            self.primed = false;
+            None
+        }
+    }
+
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.primed = false;
+    }
+}
 
 /// One source's place in the running mix.
 #[derive(Clone, Debug)]
@@ -127,6 +181,20 @@ struct Core {
     monitor: Option<broadcast::Sender<Arc<Vec<u8>>>>,
     /// The next monitor chunk's first frame.
     monitor_seq: u64,
+    /// The vertical version's gateways.
+    vsinks: Vec<Weak<Gateway>>,
+    /// Cantor's desk is tapped: the stream is its stream bus (faded to over [`CANTOR_FADE`]).
+    cantor_on: bool,
+    /// How far the crossfade is: 0 Transept's own mix, 1 Cantor's.
+    cantor_x: f32,
+    /// The desk's stream bus, queued.
+    desk: Fifo,
+    /// The vertical version takes its own desk bus ([`Core::desk_v`]), not the stream bus.
+    vertical_own: bool,
+    /// The desk bus the vertical version takes, queued.
+    desk_v: Fifo,
+    /// The desk's sound came at another rate than the bus's (logged once).
+    desk_rate_warned: bool,
 }
 
 /// Vesper Transept's stream mix (see the module docs).
@@ -142,6 +210,13 @@ pub struct TranseptSound {
     refused: Mutex<Option<SoundPlan>>,
     stop: Arc<AtomicBool>,
     started: OnceLock<()>,
+    /// Vesper Cantor on this server ([`TranseptSound::set_cantor`]).
+    cantor: OnceLock<Weak<Cantor>>,
+    /// The desk's buses tapped while the stream is mixed in Cantor.
+    bus_tap: Mutex<Option<BusTap>>,
+    /// What Cantor's side was last made from: the desk's version, the vertical version's
+    /// bus, and whether the last tap was refused (not tried again until one changes).
+    cantor_seen: Mutex<Option<(u64, String, bool)>>,
 }
 
 /// dB → gain (0 at or under the floor).
@@ -168,7 +243,134 @@ impl TranseptSound {
             refused: Mutex::new(None),
             stop: Arc::new(AtomicBool::new(false)),
             started: OnceLock::new(),
+            cantor: OnceLock::new(),
+            bus_tap: Mutex::new(None),
+            cantor_seen: Mutex::new(None),
         }
+    }
+
+    /// Lends the mix Vesper Cantor (the server's start; once): while its desk runs, the stream
+    /// is mixed there.
+    pub fn set_cantor(&self, cantor: &Arc<Cantor>) {
+        let _ = self.cantor.set(Arc::downgrade(cantor));
+    }
+
+    /// The stream is mixed in Cantor now (its desk tapped).
+    pub fn in_cantor(&self) -> bool {
+        lock(&self.bus_tap).as_ref().is_some_and(BusTap::alive)
+    }
+
+    /// Follows Cantor (watcher thread, and after a strip move with `force`): taps the desk's
+    /// buses while it runs (again when the desk, the vertical version's bus or the output
+    /// patch changed), lets go of them when it stops, and shows the desk's stream bus in the
+    /// status.
+    pub fn follow_cantor(&self, force: bool) {
+        let cantor = self.cantor.get().and_then(Weak::upgrade);
+        let Some(cantor) = cantor.filter(|c| c.running()) else {
+            if lock(&self.bus_tap).take().is_some() {
+                tracing::info!("Transept sound: Cantor's desk stopped: Transept's own mix again");
+            }
+            *lock(&self.cantor_seen) = None;
+            lock(&self.core).cantor_on = false;
+            self.transept.set_cantor_mix(None);
+            return;
+        };
+        // The vertical version takes the stream bus while it follows program (or isn't made).
+        let separate = self.transept.vertical_mix().is_some() && !self.transept.vertical_follows();
+        let vbus = if separate {
+            self.transept.cantor_vertical_bus()
+        } else {
+            STREAM_BUS.to_string()
+        };
+        let mut buses = vec![STREAM_BUS.to_string()];
+        if separate {
+            buses.push(vbus.clone());
+        }
+        let version = cantor.desk_version();
+        let seen = lock(&self.cantor_seen).clone();
+        let changed = seen
+            .as_ref()
+            .is_none_or(|(v, b, _)| *v != version || *b != vbus);
+        let refused_before = seen.as_ref().is_some_and(|(_, _, r)| *r) && !changed;
+        let retap = {
+            let t = lock(&self.bus_tap);
+            match t.as_ref() {
+                None => !refused_before,
+                Some(t) => {
+                    !t.alive()
+                        || t.buses != buses
+                        || (changed && cantor.bus_outputs(&buses).as_ref() != Some(&t.outputs))
+                }
+            }
+        };
+        let mut refused = refused_before;
+        if retap {
+            // (Taken out of the lock first: releasing reads the desk.)
+            let old = lock(&self.bus_tap).take();
+            if let Some(old) = old {
+                old.release();
+            }
+            {
+                let mut c = lock(&self.core);
+                c.desk.clear();
+                c.desk_v.clear();
+            }
+            let core = self.core.clone();
+            match cantor.tap_buses(&buses, move |pairs, rate| desk_block(&core, pairs, rate)) {
+                Ok(t) => {
+                    tracing::info!(buses = ?t.buses, outputs = ?t.outputs, "Transept sound: the stream is mixed in Cantor");
+                    *lock(&self.bus_tap) = Some(t);
+                    refused = false;
+                }
+                Err(e) => {
+                    if !refused_before {
+                        tracing::warn!(
+                            "Transept sound: Cantor's desk can't be taken for the stream: {}",
+                            e.message
+                        );
+                    }
+                    refused = true;
+                }
+            }
+        }
+        let on = self.in_cantor();
+        {
+            let mut c = lock(&self.core);
+            c.cantor_on = on;
+            c.vertical_own = on && separate;
+        }
+        // Re-read the desk once since this side last changed, when asked, or on a new tap.
+        // (A strip move refreshes with `force`; the desk's version moves with every change.)
+        *lock(&self.cantor_seen) = Some((version, vbus.clone(), refused));
+        if !on {
+            self.transept.set_cantor_mix(None);
+        } else if force || changed || retap {
+            self.transept.set_cantor_mix(cantor.stream_view(&vbus));
+        }
+    }
+
+    /// The desk's channels' meters for the strip (`desk:N`), while the stream is mixed in
+    /// Cantor.
+    fn desk_levels(&self) -> Vec<TranseptSoundLevel> {
+        let Some(cantor) = self.cantor.get().and_then(Weak::upgrade) else {
+            return Vec::new();
+        };
+        let db = |v: f64| {
+            if v.is_finite() {
+                v.round().max(TRANSEPT_SOUND_MIN_DB)
+            } else {
+                TRANSEPT_SOUND_MIN_DB
+            }
+        };
+        cantor
+            .stream_meters()
+            .into_iter()
+            .map(|(id, peak, rms)| TranseptSoundLevel {
+                id,
+                peak: db(peak),
+                rms: db(rms),
+            })
+            .collect()
     }
 
     /// The monitor's chunks (header + 16-bit PCM, one per program frame): the soloed sources,
@@ -206,11 +408,12 @@ impl TranseptSound {
         }
     }
 
-    /// Stops the watcher and the tap (the server's shutdown).
+    /// Stops the watcher and the taps (the server's shutdown).
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Relaxed);
         self.running.store(false, Ordering::Relaxed);
         lock(&self.tap).take();
+        lock(&self.bus_tap).take();
     }
 
     /// The mix runs: the program's gateways take their sound from it (sent with
@@ -224,6 +427,15 @@ impl TranseptSound {
         let mut core = lock(&self.core);
         core.sinks.retain(|w| w.strong_count() > 0);
         core.sinks.push(Arc::downgrade(gw));
+    }
+
+    /// Feeds the vertical version's `gw` its sound, every program frame, until it is dropped:
+    /// the stream mix, or while mixed in Cantor with the vertical version switched on its
+    /// own, the desk bus chosen for it.
+    pub fn attach_vertical(&self, gw: &Arc<Gateway>) {
+        let mut core = lock(&self.core);
+        core.vsinks.retain(|w| w.strong_count() > 0);
+        core.vsinks.push(Arc::downgrade(gw));
     }
 
     /// The program's frame for a gateway: the picture without the engine's own sound while
@@ -366,7 +578,16 @@ fn watch(me: &Weak<TranseptSound>, stop: &AtomicBool) {
             last_plan = Instant::now();
             me.replan();
         }
-        match me.levels() {
+        me.follow_cantor(false);
+        let levels = me.levels().map(|mut l| {
+            if me.in_cantor() {
+                // Transept's own sources aren't on the strip while it shows the desk.
+                l.retain(|x| x.id == "master" || x.id == "monitor");
+                l.extend(me.desk_levels());
+            }
+            l
+        });
+        match levels {
             Some(levels) if sent.as_ref() != Some(&levels) => {
                 sent = Some(levels.clone());
                 let _ = me
@@ -407,7 +628,7 @@ fn read_vesper(tap: &TapReceiver, core: &Mutex<Core>, stop: &AtomicBool, running
 
 /// Mixes one program frame's sound and sends it to the gateways (engine thread).
 fn mix_frame(core: &Mutex<Core>, f: &TappedFrame) {
-    let n = f.audio.first().map_or(0, Vec::len);
+    let n = f.audio.first().map_or(0, |c| c.len());
     if n == 0 {
         return;
     }
@@ -479,6 +700,55 @@ fn mix_frame(core: &Mutex<Core>, f: &TappedFrame) {
         let m = m0 + (m1 - m0) * t;
         out_l[i] = (out_l[i] * m).clamp(-1.0, 1.0);
         out_r[i] = (out_r[i] * m).clamp(-1.0, 1.0);
+    }
+    c.cur_master = m1;
+    // Cantor's desk: its stream bus (and the vertical version's bus), crossfaded in or out.
+    let desk_on = c.cantor_on;
+    let (desk, desk_v) = if desk_on && rate_ok {
+        let d = c.desk.take(n);
+        let v = if c.vertical_own {
+            c.desk_v.take(n)
+        } else {
+            None
+        };
+        (d, v)
+    } else {
+        (None, None)
+    };
+    let vertical_own = c.vertical_own;
+    // Solos are the desk's while it mixes: the monitor is the stream.
+    let any_solo = any_solo && !desk_on;
+    let mut v_out: Option<(Vec<f32>, Vec<f32>)> = None;
+    if desk_on || c.cantor_x > 0.0 {
+        let fade = 1.0 / (RATE as f32 * CANTOR_FADE.as_secs_f32());
+        let target = if desk_on { 1.0 } else { 0.0 };
+        let mut x = c.cantor_x;
+        let (own_l, own_r) = (out_l.clone(), out_r.clone());
+        let mut vl = vec![0f32; if vertical_own { n } else { 0 }];
+        let mut vr = vl.clone();
+        for i in 0..n {
+            x = if target > x {
+                (x + fade).min(target)
+            } else {
+                (x - fade).max(target)
+            };
+            // The desk's sound not here this frame (its queue ran dry, it stopped, another
+            // rate): Transept's own mix underneath, never silence.
+            let [dl, dr] = desk.as_ref().map_or([own_l[i], own_r[i]], |d| d[i]);
+            out_l[i] = (own_l[i] * (1.0 - x) + dl * x).clamp(-1.0, 1.0);
+            out_r[i] = (own_r[i] * (1.0 - x) + dr * x).clamp(-1.0, 1.0);
+            if vertical_own {
+                let [a, b] = desk_v.as_ref().map_or([own_l[i], own_r[i]], |d| d[i]);
+                vl[i] = (own_l[i] * (1.0 - x) + a * x).clamp(-1.0, 1.0);
+                vr[i] = (own_r[i] * (1.0 - x) + b * x).clamp(-1.0, 1.0);
+            }
+        }
+        c.cantor_x = x;
+        if vertical_own {
+            v_out = Some((vl, vr));
+        }
+    }
+    for i in 0..n {
         c.master_meter.add(out_l[i], out_r[i]);
         if any_solo {
             c.monitor_meter.add(solo_l[i], solo_r[i]);
@@ -486,7 +756,6 @@ fn mix_frame(core: &Mutex<Core>, f: &TappedFrame) {
             c.monitor_meter.add(out_l[i], out_r[i]);
         }
     }
-    c.cur_master = m1;
     c.mixed = true;
     let seq = c.monitor_seq;
     c.monitor_seq += n as u64;
@@ -499,20 +768,56 @@ fn mix_frame(core: &Mutex<Core>, f: &TappedFrame) {
         let _ = tx.send(Arc::new(monitor_chunk(any_solo, f.sample_rate, seq, l, r)));
     }
     c.sinks.retain(|w| w.strong_count() > 0);
-    if c.sinks.is_empty() {
+    c.vsinks.retain(|w| w.strong_count() > 0);
+    if c.sinks.is_empty() && c.vsinks.is_empty() {
         return;
     }
     let sinks: Vec<Arc<Gateway>> = c.sinks.iter().filter_map(Weak::upgrade).collect();
+    let vsinks: Vec<Arc<Gateway>> = c.vsinks.iter().filter_map(Weak::upgrade).collect();
     drop(guard);
-    let frame = TappedFrame::sound(
-        vec![out_l, out_r],
-        f.sample_rate,
-        f.frame_rate,
-        f.timecode,
-        f.timestamp,
-    );
+    let sound = |l: Vec<f32>, r: Vec<f32>| {
+        TappedFrame::sound(
+            vec![l, r],
+            f.sample_rate,
+            f.frame_rate,
+            f.timecode,
+            f.timestamp,
+        )
+    };
+    let frame = sound(out_l, out_r);
+    let vframe = v_out.map(|(l, r)| sound(l, r));
     for gw in sinks {
         gw.send(&frame);
+    }
+    for gw in vsinks {
+        gw.send(vframe.as_ref().unwrap_or(&frame));
+    }
+}
+
+/// Queues a block of the desk's buses (the desk's output thread): the stream bus, then the
+/// vertical version's bus when it has its own.
+fn desk_block(core: &Mutex<Core>, pairs: &[[&[f32]; 2]], rate: u32) {
+    let mut c = lock(core);
+    if rate as usize != RATE {
+        if !c.desk_rate_warned {
+            c.desk_rate_warned = true;
+            tracing::warn!(
+                rate,
+                "Transept sound: Cantor's desk isn't at Vesper's rate: left out"
+            );
+        }
+        return;
+    }
+    if !c.cantor_on {
+        // Not taken yet (the tap was just made) or no more: kept short.
+        c.desk.clear();
+        c.desk_v.clear();
+    }
+    if let Some([l, r]) = pairs.first() {
+        c.desk.push(l, r);
+    }
+    if let Some([l, r]) = pairs.get(1) {
+        c.desk_v.push(l, r);
     }
 }
 
@@ -600,6 +905,33 @@ mod tests {
         let c = rx.try_recv().unwrap();
         let (h, _) = TranseptMonitorHeader::decode(&c).unwrap();
         assert_eq!(h.rate, 44_100);
+    }
+
+    /// The stream mixed in Cantor, the desk's sound not there (its queue dry, the desk gone,
+    /// another rate): Transept's own mix, not silence.
+    #[test]
+    fn a_dry_desk_leaves_transept_s_own_mix() {
+        let n = 1600;
+        let core = Mutex::new(Core {
+            strips: vec![strip("card", SoundRoute::Channels(0), 0.0, false, false)],
+            master: 1.0,
+            cur_master: 1.0,
+            cantor_on: true,
+            cantor_x: 1.0,
+            vertical_own: true,
+            ..Core::default()
+        });
+        let card = vec![0.5f32; n];
+        mix_frame(&core, &frame(vec![card.clone(), card.clone()]));
+        assert_eq!(lock(&core).master_meter.take().0, -6.0, "the own mix");
+        // The desk's sound queued: the stream is the desk's.
+        {
+            let mut c = lock(&core);
+            let quiet = vec![0.25f32; n + PRIME];
+            c.desk.push(&quiet, &quiet);
+        }
+        mix_frame(&core, &frame(vec![card.clone(), card]));
+        assert_eq!(lock(&core).master_meter.take().0, -12.0, "the desk's");
     }
 
     #[test]

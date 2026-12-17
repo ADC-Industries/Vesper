@@ -18,6 +18,33 @@ impl Site {
         let name = ask.key_name(ip);
         let name = name.as_str();
         if self.handle().is_some() {
+            // A machine approved when it asked off site to join: paired at once, with the role
+            // and as the admin of that approval (no second approval), unless that approval
+            // can't stand for this request ([`admitted_hold`]): it then waits for a person's
+            // approval as any other, the kept approval used up.
+            if let Some(m) = ask.off_site.as_ref()
+                && let Some(a) = self.take_admitted(&m.fingerprint)
+            {
+                let claimed = ask.launcher.as_deref().and_then(|id| self.pc_name(id));
+                if let Some(why) = admitted_hold(self.users().role(&a.user), claimed.as_deref()) {
+                    tracing::warn!(machine = %m.fingerprint, token = %a.label, "an off-site machine approved as it asked to join waits for an approval of this pairing: {why}");
+                    return self.wait_here(ask, ip);
+                }
+                let r = self.issue_pairing(
+                    &a.user,
+                    &a.caller,
+                    &ask.pc_name(ip),
+                    ip,
+                    a.role,
+                    ask.browser,
+                    ask.launcher.as_deref(),
+                    ask.app_keys,
+                    ask.off_site.as_ref(),
+                )?;
+                let r = self.hand_over_offsite(r, ask.off_site.as_ref())?;
+                tracing::info!(client = name, token = %a.label, "an off-site machine approved as it asked to join: its Launcher is paired");
+                return Ok(PairOutcome::Paired(r));
+            }
             if let Some(role) = code {
                 let caller = host::Caller {
                     address: ip.to_string(),
@@ -32,12 +59,17 @@ impl Site {
                     ask.browser,
                     ask.launcher.as_deref(),
                     ask.app_keys,
+                    ask.off_site.as_ref(),
                 )?;
+                let r = self.hand_over_offsite(r, ask.off_site.as_ref())?;
                 return Ok(PairOutcome::Paired(r));
             }
             return self.wait_here(ask, ip);
         }
         if let Some(m) = self.member().filter(|m| m.enrollment.creds().is_some()) {
+            if ask.off_site.is_some() {
+                return Err(no_site());
+            }
             if ask.launcher.is_some() {
                 // The update channel is the site's server's: a Launcher joins there.
                 return Err(api_err(
@@ -129,6 +161,7 @@ impl Site {
                 launcher: launcher.map(str::to_string),
                 app_keys: launcher.is_some() && ask.app_keys,
                 check_code: launcher.map(|_| check_code()),
+                off_site: ask.off_site.clone(),
                 answer: None,
             },
             ip,
@@ -139,7 +172,7 @@ impl Site {
         );
         e.machine = Some(self.name.clone());
         e.address = Some(ip.to_string());
-        e.detail = json!({"pairing": format!("p{n}"), "client": name, "relayed": false, "launcher": launcher});
+        e.detail = json!({"pairing": format!("p{n}"), "client": name, "relayed": false, "launcher": launcher, "offSiteJoin": ask.off_site.as_ref().map(|m| &m.token)});
         self.emit(vec![e], [SitePart::Pairings]);
         Ok(out)
     }
@@ -233,14 +266,20 @@ impl Site {
                     let Some(Pending {
                         wait:
                             Wait::Local {
-                                answer: Some(a), ..
+                                answer: Some(a),
+                                off_site,
+                                ..
                             },
                         ..
                     }) = p.by_secret.remove(secret)
                     else {
                         return Err(ended());
                     };
-                    return a.map(PairOutcome::Paired).map_err(|why| refused(&why));
+                    drop(p);
+                    let r = a.map_err(|why| refused(&why))?;
+                    return self
+                        .hand_over_offsite(r, off_site.as_ref())
+                        .map(PairOutcome::Paired);
                 }
                 Wait::Relayed { ticket, code_wrong } => (*ticket, e.since, *code_wrong),
             }
@@ -351,8 +390,10 @@ impl Site {
 
     /// Pairings past [`SiteConfig::pairing_life`] end (`key_request_cancelled` for the ones
     /// waiting here). A key approved here and not fetched by then is revoked: it reached no
-    /// one.
+    /// one. Machines asking off site to join past [`SiteConfig::offsite_ask_life`] are
+    /// refused ([`Site::expire_offsite_asks`]).
     pub(crate) fn expire_pairings(&self) {
+        self.expire_offsite_asks();
         let (gone, unfetched, idle_relayed) = {
             let mut p = lock(&self.pairings);
             let (mut gone, mut unfetched, mut idle_relayed) = (Vec::new(), Vec::new(), Vec::new());
@@ -414,5 +455,35 @@ impl Site {
             })
             .collect();
         self.emit(events, [SitePart::Pairings]);
+    }
+}
+
+/// Why the approval kept for an off-site machine ([`super::asking::Admitted`]) doesn't pair its
+/// Launcher at once; `None`: it does. `approver`: the role the admin who approved it has now
+/// (`None`: no such user any more). `claimed`: the name of the PC whose machine ID the
+/// Launcher gives, if the site has one. Pairing that ID would revoke that PC's keys, sessions
+/// and link machine, and an off-site machine is never that PC's own link machine (one tagged
+/// as a PC's may not pair over the pairing service, [`crate::offsite`]): a person approves
+/// that very request, seeing which PC it replaces.
+fn admitted_hold(approver: Option<Role>, claimed: Option<&str>) -> Option<String> {
+    if approver != Some(Role::Admin) {
+        return Some("the admin who approved it is no longer one".to_string());
+    }
+    claimed.map(|pc| format!("its Launcher gives the machine ID of PC {pc:?}, which the site has"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_off_site_approval_pairs_at_once_only_for_a_new_pc_and_a_current_admin() {
+        assert_eq!(admitted_hold(Some(Role::Admin), None), None);
+        let claims = admitted_hold(Some(Role::Admin), Some("Lobby PC")).expect("held");
+        assert!(claims.contains("Lobby PC"), "{claims}");
+        for r in [None, Some(Role::Operator), Some(Role::Viewer)] {
+            assert!(admitted_hold(r, None).is_some(), "{r:?}");
+            assert!(admitted_hold(r, Some("Lobby PC")).is_some(), "{r:?}");
+        }
     }
 }

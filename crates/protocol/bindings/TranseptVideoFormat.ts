@@ -3,4 +3,4 @@
 /**
  * How a stream is sent.
  */
-export type TranseptVideoFormat = "h264" | "jpeg";
+export type TranseptVideoFormat = "h264" | "jpeg" | "idn";

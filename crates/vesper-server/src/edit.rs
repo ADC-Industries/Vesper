@@ -1751,6 +1751,8 @@ pub fn duplicate_presentation(p: &Presentation) -> Presentation {
     let mut n = p.clone();
     n.id = model::PresentationId::new();
     n.import = None;
+    // (The imported file stays the original's alone, like its import record.)
+    n.original_file = None;
     n.last_used_at = None;
     let mut map: Vec<(SectionId, SectionId)> = Vec::new();
     for s in &mut n.sections {

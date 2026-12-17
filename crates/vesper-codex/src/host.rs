@@ -110,6 +110,52 @@ pub trait Server: Send + Sync + 'static {
     /// What Vesper Transept streams or records right now, in words (`None`: nothing). A
     /// restore leaves Transept's settings as they are meanwhile.
     fn transept_busy(&self) -> Option<String>;
+    /// A settings restore wrote or removed Vesper Cantor's settings (`machine/cantor.json`,
+    /// the desk's files bundled in it): the server puts the desk's files in its folder and
+    /// restarts the desk (blocking).
+    fn reload_cantor(&self);
+    /// The site's media library over this machine's link (its IDN Node's, hosted by this
+    /// server; [`super::link_library`]): for a show box that doesn't find its Codex's library on
+    /// the site's network. Blocking. `Unsupported` without a Node hosted here.
+    fn library_over_link(
+        &self,
+        _timeout: std::time::Duration,
+    ) -> std::io::Result<idn_library::Library> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this server hosts no IDN Node with a link",
+        ))
+    }
+    /// Opens a stream to the site's Codex ([`protocol::LINK_CODEX_SERVICE`]) over this
+    /// machine's link (its IDN Node's, hosted by this server), in bulk or as a normal call: a
+    /// show box's requests when the Codex doesn't answer on the site's network
+    /// ([`super::mirror`]).
+    fn open_codex_stream(&self, _bulk: bool) -> super::link_stream::LinkOpening {
+        Box::pin(async {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this server hosts no IDN Node with a link",
+            ))
+        })
+    }
+    /// The fonts the shown collection's documents use that this box has neither among the
+    /// media library's fonts here nor in its system (a show box tells the site's Codex at each
+    /// poll, [`super::library::box_fonts`]).
+    fn fonts_missing(&self) -> Vec<protocol::FontUse> {
+        Vec::new()
+    }
+    /// Serves `library` to the site over this machine's link (its IDN Node's, hosted by this
+    /// server): a box showing its own Codex, for a site whose library over the link is its.
+    /// Blocking.
+    fn serve_library_on_link(
+        &self,
+        _library: &Arc<idn_library::server::LibraryServer>,
+    ) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this server hosts no IDN Node with a link",
+        ))
+    }
 }
 
 /// A shared handle to the server is the server too (so `&Arc<dyn Server>` passes where
@@ -206,6 +252,27 @@ impl<T: Server + ?Sized> Server for Arc<T> {
     fn transept_busy(&self) -> Option<String> {
         (**self).transept_busy()
     }
+    fn reload_cantor(&self) {
+        (**self).reload_cantor()
+    }
+    fn library_over_link(
+        &self,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<idn_library::Library> {
+        (**self).library_over_link(timeout)
+    }
+    fn serve_library_on_link(
+        &self,
+        library: &Arc<idn_library::server::LibraryServer>,
+    ) -> std::io::Result<()> {
+        (**self).serve_library_on_link(library)
+    }
+    fn open_codex_stream(&self, bulk: bool) -> super::link_stream::LinkOpening {
+        (**self).open_codex_stream(bulk)
+    }
+    fn fonts_missing(&self) -> Vec<protocol::FontUse> {
+        (**self).fonts_missing()
+    }
 }
 
 /// A planned change of a collection's content documents ([`Server::recreate`]).
@@ -266,6 +333,14 @@ pub enum CollectionUpdate {
         macros: Option<Vec<model::Macro>>,
         /// Clear groups.
         clear_groups: Option<Vec<model::ClearGroup>>,
+    },
+    /// New lists of Vesper Transept's scenes or titles (the server's Transept takes them;
+    /// nothing Vesper draws depends on them).
+    Transept {
+        /// Scenes.
+        scenes: Option<Vec<protocol::TranseptSceneDoc>>,
+        /// Titles.
+        titles: Option<Vec<protocol::TranseptTitleDoc>>,
     },
     /// Another collection becomes active: its content (from the Codex state) replaces the
     /// show's, and the content the show had goes back to the Codex state, in one step.

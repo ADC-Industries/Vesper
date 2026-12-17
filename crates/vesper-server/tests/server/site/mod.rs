@@ -24,18 +24,32 @@
 //! The site's name and who may set it: [`naming`]. PCs, codes with a role, the set-up flag,
 //! the admin password and the server machine's Launcher: [`access`]. What the web admin panel
 //! reads (outputs' status, the machine's details, the logs, the events-only WebSocket):
-//! [`admin_status`].
+//! [`admin_status`]. Remote access (the link component, its settings and tokens, the Vesper API
+//! over a link stream): [`remote_access`]. PCs on the site's link (a Launcher's enrolment token, the
+//! local proxy, HTTP and WebSocket over it, a dropped link, a removed PC): [`link_pcs`]. The IDN
+//! stream class each of a PC's proxied connections is opened in: [`link_classes`]. Cloud backup
+//! (the Site Manager's, through Vesper's admin-only layer; a folder remote): [`cloud_backup`].
 
 mod access;
 mod admin_status;
+mod bugrun3_w1;
+mod cloud_backup;
 mod codex_member;
 mod hardening;
 mod idn_doctor;
 mod idn_node;
 pub(crate) mod keys;
+mod link_classes;
+mod link_hooks;
+mod link_latency;
+mod link_pcs;
+mod link_speed;
 mod mosaic;
 mod naming;
+mod off_site_join;
+mod off_site_launcher;
 mod relays;
+mod remote_access;
 
 use crate::common::*;
 use idn_open_protocol::trust::{DeviceRole, Enrollment, EnrollmentConfig, TrustState};
@@ -184,7 +198,6 @@ fn machine(fx: &Fixture, ds_port: u16, name: &str) -> Arc<Enrollment> {
         name: format!("{name} (Test)"),
         role: DeviceRole::App,
         passphrase: None,
-        admin_code: None,
     })
     .expect("enrollment starts")
 }
@@ -345,7 +358,12 @@ async fn code_or_approval_joins_removes_and_audits() {
     assert!((590..=600).contains(&left), "{left}");
     assert_eq!(code["triesLeft"], 5);
     assert_eq!(code["issuer"], "admin");
-    assert_eq!(get_json(addr, "/api/v1/site/join-code").await, code);
+    // The same code when read again (its seconds left may have counted down by then).
+    let mut read = get_json(addr, "/api/v1/site/join-code").await;
+    let again = read["expiresInSeconds"].as_u64().unwrap();
+    assert!(again <= left && again + 5 >= left, "{again} after {left}");
+    read["expiresInSeconds"] = code["expiresInSeconds"].clone();
+    assert_eq!(read, code);
     let issued = site_event(&mut ws, "join_code_issued").await;
     assert_eq!(issued["codeId"], code["id"]);
 

@@ -14,7 +14,8 @@ export type SitePc = {
 id: string, 
 /**
  * Its name (the Launcher's machine name, or the name Oriel paired with). Its keys are named
- * after it: `Vesper Launcher – <name>`, `Oriel – <name>`, `Transept – <name>`.
+ * after it: `Vesper Launcher – <name>`, `Oriel – <name>`, `Transept – <name>`,
+ * `Cantor – <name>`.
  */
 name: string, 
 /**

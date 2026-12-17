@@ -75,6 +75,8 @@ pub fn name_str(n: SiteEventName) -> &'static str {
         SiteEventName::KeyRequested => "key_requested",
         SiteEventName::KeyRequestCancelled => "key_request_cancelled",
         SiteEventName::DeviceLeft => "device_left",
+        SiteEventName::JoinWaiting => "join_waiting",
+        SiteEventName::JoinWaitingEnded => "join_waiting_ended",
     }
 }
 
@@ -236,6 +238,34 @@ pub fn convert(entry: &SiteEventEntry) -> (SiteEvent, BTreeSet<SitePart>) {
             machine(&mut e, fingerprint, name);
             (name_str(N::DeviceLeft).into(), &[P::Devices])
         }
+        // A machine asking to join with a token of the kind that waits (Vesper's off-site
+        // joins, [`crate::pairing`]): never its tags, the token's id only.
+        Idn::JoinWaiting {
+            token,
+            fingerprint,
+            name,
+            ..
+        } => {
+            machine(&mut e, fingerprint, name);
+            detail = json!({"token": token});
+            (
+                name_str(N::JoinWaiting).into(),
+                &[P::Pairings, P::JoinCodes],
+            )
+        }
+        Idn::JoinWaitingEnded {
+            token,
+            fingerprint,
+            name,
+            admitted,
+        } => {
+            machine(&mut e, fingerprint, name);
+            detail = json!({"token": token, "admitted": admitted});
+            (
+                name_str(N::JoinWaitingEnded).into(),
+                &[P::Pairings, P::JoinCodes, P::Devices],
+            )
+        }
         Idn::Other { name, fields } => {
             let s = |k: &str| fields.get(k).and_then(Value::as_str).unwrap_or("");
             machine(&mut e, s("fingerprint"), s("machine"));
@@ -244,7 +274,13 @@ pub fn convert(entry: &SiteEventEntry) -> (SiteEvent, BTreeSet<SitePart>) {
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             detail = fields.clone();
-            let parts: &[SitePart] = if e.fingerprint.is_some() {
+            // The cloud backup's own (`cloud_backup_failed`, `cloud_backup_overdue`, the
+            // read-back check's `cloud_backup_verified` / `…_verify_failed`): its page is
+            // read again.
+            let parts: &[SitePart] = if name.starts_with("cloud_backup") {
+                &[P::CloudBackup]
+            } else if name.starts_with("site_link_") || e.fingerprint.is_some() {
+                // `site_link_slow` / `site_link_tested` (a link's speed): the devices.
                 &[P::Devices]
             } else {
                 &[]
@@ -259,6 +295,67 @@ pub fn convert(entry: &SiteEventEntry) -> (SiteEvent, BTreeSet<SitePart>) {
     (e, parts.iter().copied().collect())
 }
 
+/// What a client that isn't a site admin gets in place of the cloud backup's own error texts
+/// (a job's `last_error`, `cloud_backup_failed`'s `error`: rclone's words, which aren't proven
+/// free of secrets). The fact of the failure stays.
+pub const CLOUD_ERROR_ADMINS_ONLY: &str = "see the cloud backup's error as an admin";
+
+/// Event `e` as a client that isn't a site admin gets it: a cloud backup event's error texts
+/// (`error`, `last_error`, `lastError`, at any depth of its detail) replaced by
+/// [`CLOUD_ERROR_ADMINS_ONLY`], and its text, which may quote them, by a plain one. Any other
+/// event as it is.
+pub fn for_non_admins(e: &SiteEvent) -> SiteEvent {
+    let mut e = e.clone();
+    if !e.name.starts_with("cloud_backup") {
+        return e;
+    }
+    let masked = mask_errors(&mut e.detail);
+    let what = match e.name.as_str() {
+        "cloud_backup_failed" => Some("A cloud backup copy failed"),
+        "cloud_backup_verify_failed" => Some("A cloud backup read-back check failed"),
+        _ if masked => Some("A cloud backup problem"),
+        _ => None,
+    };
+    if let Some(what) = what {
+        let on = e
+            .machine
+            .as_deref()
+            .map(|m| format!(" on {m}"))
+            .unwrap_or_default();
+        e.text = format!("{what}{on}: {CLOUD_ERROR_ADMINS_ONLY}");
+    }
+    e
+}
+
+/// Replaces every non-empty error text in `v` (keys `error`, `last_error`, `lastError`, at any
+/// depth) by [`CLOUD_ERROR_ADMINS_ONLY`]. Whether there was one.
+fn mask_errors(v: &mut Value) -> bool {
+    let mut any = false;
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m.iter_mut() {
+                let error_key = matches!(k.as_str(), "error" | "last_error" | "lastError");
+                match x {
+                    Value::String(t) if error_key => {
+                        if !t.trim().is_empty() {
+                            *t = CLOUD_ERROR_ADMINS_ONLY.to_string();
+                            any = true;
+                        }
+                    }
+                    _ => any |= mask_errors(x),
+                }
+            }
+        }
+        Value::Array(a) => {
+            for x in a {
+                any |= mask_errors(x);
+            }
+        }
+        _ => {}
+    }
+    any
+}
+
 /// The join code an event ends (used, expired, burned).
 pub fn code_ended(entry: &SiteEventEntry) -> Option<u64> {
     match entry.event {
@@ -267,9 +364,48 @@ pub fn code_ended(entry: &SiteEventEntry) -> Option<u64> {
     }
 }
 
+/// A machine asking to join with a token of the kind that waits: the token's id, the
+/// machine's fingerprint, its name and the token's tags.
+pub fn join_waiting(
+    entry: &SiteEventEntry,
+) -> Option<(
+    &str,
+    &str,
+    &str,
+    &std::collections::BTreeMap<String, String>,
+)> {
+    match &entry.event {
+        Idn::JoinWaiting {
+            token,
+            fingerprint,
+            name,
+            tags,
+        } => Some((token.as_str(), fingerprint.as_str(), name.as_str(), tags)),
+        _ => None,
+    }
+}
+
+/// The token of a waiting join that ended (admitted or refused).
+pub fn join_waiting_ended(entry: &SiteEventEntry) -> Option<&str> {
+    match &entry.event {
+        Idn::JoinWaitingEnded { token, .. } => Some(token.as_str()),
+        _ => None,
+    }
+}
+
 /// A machine joined the site (approved, by code or by the passphrase).
 pub fn joined(entry: &SiteEventEntry) -> bool {
     matches!(entry.event, Idn::DeviceJoined { .. })
+}
+
+/// The device an event saw connected to the site (joined, came online, went offline): its
+/// last-seen time is now. A device that joined and left again before any online event still
+/// gets one.
+pub fn seen(entry: &SiteEventEntry) -> Option<&str> {
+    match &entry.event {
+        Idn::DeviceJoined { fingerprint, .. } => Some(fingerprint),
+        _ => online(entry).map(|(fp, _)| fp),
+    }
 }
 
 /// The device an event says came online (`Some(true)`) or went offline (`Some(false)`).
@@ -285,6 +421,72 @@ pub fn online(entry: &SiteEventEntry) -> Option<(&str, bool)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn cloud_backup_error_texts_go_to_admins_only() {
+        let failed = SiteEvent {
+            name: "cloud_backup_failed".into(),
+            level: SiteEventLevel::Error,
+            text: "Lobby PC: rclone copy: secret-ish words from the remote".into(),
+            machine: Some("Lobby PC".into()),
+            detail: json!({"job": "library", "error": "rclone copy: secret-ish words from the remote",
+                           "retry_at": 100}),
+            ..ours(SiteEventName::KeyRequested, String::new())
+        };
+        let seen = for_non_admins(&failed);
+        assert!(!seen.text.contains("secret-ish"), "{}", seen.text);
+        assert!(
+            !seen.detail.to_string().contains("secret-ish"),
+            "{}",
+            seen.detail
+        );
+        assert_eq!(
+            seen.text,
+            "A cloud backup copy failed on Lobby PC: see the cloud backup's error as an admin"
+        );
+        assert_eq!(seen.detail["error"], CLOUD_ERROR_ADMINS_ONLY);
+        assert_eq!(seen.detail["job"], "library", "the rest stays");
+        assert_eq!(seen.name, "cloud_backup_failed", "the fact of it stays");
+
+        // The read-back check's: nested errors too; an empty or absent one stays as it is.
+        let verify = SiteEvent {
+            name: "cloud_backup_verified".into(),
+            text: "checked".into(),
+            detail: json!({"error": null, "folders": [{"folder": "media", "error": "rclone check: remote words"},
+                                                      {"folder": "shows", "error": ""}]}),
+            ..ours(SiteEventName::KeyRequested, String::new())
+        };
+        let seen = for_non_admins(&verify);
+        assert!(
+            !seen.detail.to_string().contains("remote words"),
+            "{}",
+            seen.detail
+        );
+        assert_eq!(seen.detail["folders"][0]["error"], CLOUD_ERROR_ADMINS_ONLY);
+        assert_eq!(seen.detail["folders"][1]["error"], "");
+        assert!(seen.detail["error"].is_null());
+        assert_eq!(
+            seen.text,
+            format!("A cloud backup problem: {CLOUD_ERROR_ADMINS_ONLY}")
+        );
+
+        // Overdue (no error text): as it is. Any other event: as it is.
+        let overdue = SiteEvent {
+            name: "cloud_backup_overdue".into(),
+            text: "not copied for 3 days".into(),
+            detail: json!({"days": 3}),
+            ..ours(SiteEventName::KeyRequested, String::new())
+        };
+        assert_eq!(for_non_admins(&overdue), overdue);
+        let other = SiteEvent {
+            detail: json!({"error": "a pairing's own words"}),
+            ..ours(
+                SiteEventName::KeyRequested,
+                "Booth laptop asks to pair".into(),
+            )
+        };
+        assert_eq!(for_non_admins(&other), other);
+    }
+
     fn entry(event: Idn) -> SiteEventEntry {
         SiteEventEntry {
             seq: 1,
@@ -296,6 +498,23 @@ mod tests {
     }
 
     #[test]
+    fn joining_and_coming_online_or_going_offline_are_seen() {
+        let joined = entry(Idn::DeviceJoined {
+            fingerprint: "ab".into(),
+            name: "BOX".into(),
+            kind: "output".into(),
+        });
+        assert_eq!(seen(&joined), Some("ab"));
+        assert_eq!(online(&joined), None, "joining isn't coming online");
+        let off = entry(Idn::DeviceOffline {
+            fingerprint: "cd".into(),
+            name: "BOX".into(),
+        });
+        assert_eq!(seen(&off), Some("cd"));
+        assert_eq!(seen(&entry(Idn::JoinCancelled { id: 3 })), None);
+    }
+
+    #[test]
     fn names_match_the_wire() {
         for n in [
             SiteEventName::JoinRequested,
@@ -303,6 +522,8 @@ mod tests {
             SiteEventName::JoinCodeWrong,
             SiteEventName::SiteManagerUnreachable,
             SiteEventName::TwoSites,
+            SiteEventName::JoinWaiting,
+            SiteEventName::JoinWaitingEnded,
         ] {
             assert_eq!(serde_json::to_value(n).unwrap(), json!(name_str(n)));
         }
@@ -363,6 +584,17 @@ mod tests {
         assert_eq!(e.detail["other"], 1);
         assert_eq!(parts, [SitePart::Devices].into());
 
+        // A link's speed: its slow start or end, a test ended (the devices are read again,
+        // with or without a machine named).
+        for name in ["site_link_slow", "site_link_tested"] {
+            let (e, parts) = convert(&entry(Idn::Other {
+                name: name.into(),
+                fields: json!({"transport": "quic"}),
+            }));
+            assert_eq!(e.name, name);
+            assert_eq!(parts, [SitePart::Devices].into(), "{name}");
+        }
+
         let (e, parts) = convert(&entry(Idn::KeyRequested {
             id: 3,
             code_ok: false,
@@ -382,6 +614,35 @@ mod tests {
         }));
         assert_eq!(e.name, "device_left");
         assert_eq!(parts, [SitePart::Devices].into());
+
+        // A machine asking off site to join: its token's id, never the token's tags.
+        let asking = entry(Idn::JoinWaiting {
+            token: "t7".into(),
+            fingerprint: "ab".into(),
+            name: "Youth Room PC".into(),
+            tags: [("vesper-offsite-join".to_string(), "admin".to_string())].into(),
+        });
+        let (e, parts) = convert(&asking);
+        assert_eq!(e.name, "join_waiting");
+        assert_eq!(e.fingerprint.as_deref(), Some("ab"));
+        assert_eq!(e.machine.as_deref(), Some("Youth Room PC"));
+        assert_eq!(e.detail, json!({"token": "t7"}));
+        assert_eq!(parts, [SitePart::Pairings, SitePart::JoinCodes].into());
+        let (t, fp, name, tags) = join_waiting(&asking).unwrap();
+        assert_eq!((t, fp, name), ("t7", "ab", "Youth Room PC"));
+        assert!(tags.contains_key("vesper-offsite-join"));
+        let ended = entry(Idn::JoinWaitingEnded {
+            token: "t7".into(),
+            fingerprint: "ab".into(),
+            name: "Youth Room PC".into(),
+            admitted: false,
+        });
+        let (e, parts) = convert(&ended);
+        assert_eq!(e.name, "join_waiting_ended");
+        assert_eq!(e.detail, json!({"token": "t7", "admitted": false}));
+        assert!(parts.contains(&SitePart::Pairings) && parts.contains(&SitePart::JoinCodes));
+        assert_eq!(join_waiting_ended(&ended), Some("t7"));
+        assert_eq!(join_waiting_ended(&asking), None);
 
         let off = entry(Idn::DeviceOffline {
             fingerprint: "cd".into(),

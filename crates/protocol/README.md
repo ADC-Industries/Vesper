@@ -67,7 +67,7 @@ Church LANs aren't trusted networks. Every Vesper server is in an IDN site (see 
 
 People sign in (access `users`) or unlock admin (access `operatorPcs`) only for the site's admin actions, per session (`X-Vesper-Session`); running the show never needs either.
 
-Without a valid key, everything except `GET /api/v1/server`, `POST /api/v1/pair`, and `GET` and `DELETE /api/v1/pair/{pairingId}` answers `401 unauthorized`. A paired client that calls a route reserved for the server machine gets `403 forbidden`. `GET /api/v1/server` reports `auth` as `local`, `paired` or `unpaired`, so a client can tell when it needs to pair.
+Without a valid key, everything except `GET /api/v1/server`, `POST /api/v1/pair`, and `GET` and `DELETE /api/v1/pair/{pairingId}` answers `401 unauthorized`. A paired client that calls a route reserved for the server machine gets `403 forbidden`. `GET /api/v1/server` reports `auth` as `local`, `paired` or `unpaired`, so a client can tell when it needs to pair. While the site's Site Manager isn't running (just after the server starts, during a restart of the site's link) a site key can't be checked: `GET /api/v1/server` says `unchecked` for it and every other route answers `503 unavailable`, never `401`. Keep the key and try again shortly.
 
 ## REST
 
@@ -143,7 +143,8 @@ Without a valid key, everything except `GET /api/v1/server`, `POST /api/v1/pair`
 | `GET /api/v1/diagnostics/idn` | `IdnDoctorReport`: IDN's network checks on the server's machine (IDN's doctor library and its GPU checks). `ran`, `level` (`ok`, `warning`, `problem`), `headline`, `problems`, `warnings`, `problem?` (why they couldn't run), `groups` (problems first: `{id, title, about, status, checks}`; each check `{id, subject?, title, status, explanation, fix?}` with IDN's stable ids and words; status `ok`, `skipped`, `warning`, `failed`; without an installed IDN Node its checks are `skipped`, "not used by this machine yet"), `facts` (IDN's facts as JSON). Operators and admins (`403` otherwise); takes a few seconds (one run at a time, a report from the last 10 s given again) |
 | `GET /api/v1/server/details` | `ServerDetails {name, version, os, cpu?, cpus, gpu?, uptimeSeconds, products}`: this Vesper's own numbers (G9; `products`: `Vesper`, plus `Codex` and `Site Manager` when this box runs them). Other machines: `GET /site/devices` (`SiteDevice.machine`, as their IDN Nodes report it) |
 | `GET /api/v1/server/stats` | `ServerStats {uptimeSeconds, process: {rssBytes?, threads?, openFiles?, heapInUseBytes?, heapFreeBytes?, rustHeapBytes?}, wsClients, screens: ScreenPacing[], videos: VideoStats[], audioXruns, caches: CacheSize[]}`: this server's health counters since it started (only going up; compare two readings): per running screen `ticks`, `lateTicks` (frames the clock skipped), `lateRenders` (video/transition frames finished after they were due), `renders`, `maxRenderMs`, `p95RenderMs`, `framesDropped` (its outputs, busy); per live video `shown`, `skipped`, `late`, `errors`; `process` from `/proc/self` (Linux; absent elsewhere), the heap's bytes in use and held free from glibc's `mallinfo2` (Linux with glibc; absent elsewhere; when `rustHeapBytes` is present they count only the C libraries' memory: FFmpeg, whisper, GPU drivers), `rustHeapBytes` the memory the server's Rust allocator (mimalloc, the default build) has committed (absent on a build without it); `caches` (`{name, entries, bytes}`, bytes 0 when not counted): the renderer's caches (published every few seconds while it works: decoded images, glyphs, slide layers, uploaded images, video textures) and the thumbnails' memory caches. Read by the soak harness (`docs/SOAK-PLAN.md`) |
-| `GET /api/v1/fonts` | `FontList {families: [{family, faces: [{weight, italic, postscriptName}]}], substitutions: [{family?, postscriptName?, replacementFamily, installed}], fallbackFamily}`: what the server can render (font pickers) |
+| `GET /api/v1/fonts` | `FontList {families: [{family, faces: [{weight, italic, postscriptName}], library?}], substitutions: [{family?, postscriptName?, replacementFamily, installed}], fallbackFamily}`: what the server can render (font pickers): its system's fonts, `<data>/fonts` and the media library's fonts on this box (`library: true` on a family with a face from the library; a library face wins over any other of the same family, weight and style, so every box renders it alike) |
+| `GET /api/v1/fonts/missing?presentation=ID` or `?playlist=ID` | `MissingFonts {boxes: [{name, thisBox?, missing: [{family, weight, italic?}]}]}`: per box, the fonts the presentation (or the playlist's presentations) use that the box has neither from the media library nor in its system (their text renders in a substitute there); this box first, then, on the box hosting the Codex, the show boxes following the shown collection as each told it at its last poll (boxes heard from in the last 24 hours); only boxes lacking something (empty: every box has every font); `404` for a presentation or playlist not in the shown collection; `400` without exactly one of the two |
 | `GET`, `POST /api/v1/macros`; `GET`, `PUT`, `DELETE /api/v1/macros/{id}` | `MacroEntry[]` (in their order: sort key, then name ignoring case, then ID) / `MacroEntry` (the `Macro` plus a `revision`; `ETag`, `If-Match` as for timers): the active collection's macros: `name`, `color`, `icon` (a name, 1–40 characters), `collections` (the macro collections it is in, by name: 1–64 characters each, at most 32, none twice ignoring case; a collection exists while a macro is in it, like a media bin's folder, and lists its macros in macro order: "Add to" adds a name, "Move to" replaces them), `actions` (at most 64, the [slide actions](#actions)' kinds; checked as in edits, new or changed ones only: delay 0–3600 s, a communication message at most 64 KiB; a communication action never to this machine, see [actions](#actions)), `runOnStartup` (run once the server's show is up, in macro order, on the servers whose own `GET`, `PUT /api/v1/startup-macros` setting `{runHere}` is on: off by default, machine-local in `machine/startup-macros.json`, `PUT` by an admin and audited as `server.startupMacros`, used at the next start; Oriel: Settings ▸ General ▸ This server). Create takes a partial body (a free "Macro N" name, last in the list, no actions) → `201`; delete → `204`; reorder with a `PUT` carrying a new `sortKey`. Any paired client, written through to the Codex as any content edit (show boxes forward it); `documentChanged {kind: "macro"}`. `triggerMacro` runs one (capability `macros`) |
 | `GET`, `PUT /api/v1/remote-compat` | `RemoteCompatStatus {enabled, port, listening, listeningPort?, problem?}`; `PUT` takes `UpdateRemoteCompat {enabled?, port?}`, stores it on the box and applies it at once. See [Remote API compatibility](#remote-api-compatibility) (capability `remoteCompat`) |
 
@@ -174,10 +175,14 @@ Without a valid key, everything except `GET /api/v1/server`, `POST /api/v1/pair`
 | `exports` | a presentation's slides as a PDF or pictures, a playlist's order of service as JSON or a PDF ([Exports and printouts](#exports-and-printouts)) |
 | `transept` | Vesper Transept's switcher engine in this server and its PTZ cameras (`/api/v1/transept/…`, [Transept](#transept)) |
 | `transeptVideo` | Transept's preview video socket, `GET /api/v1/transept/video` ([Transept](#transept-video)) |
+| `transeptIdnMedia` | Transept's Program, Preview and multiview offered as IDN sources: the video socket's `idn` format ([Transept](#transept-idn-media)) |
 | `transeptStreams` | Transept's streams and recording (`/api/v1/transept/streams…`, `…/recording…`, [Transept](#transept-streams)) |
 | `transeptLibrary` | Transept's inputs, scenes made here, layers, global layers and titles (`/api/v1/transept/…`, [Transept](#transept-library)) |
 | `transeptRundowns` | Transept's rundowns: the service's items in order, the active rundown and stepping through it (`/api/v1/transept/rundowns…`, `/api/v1/transept/rundown…`, [Transept](#transept-rundowns)) |
 | `transeptCaptions` | Transept's captions: closed captions in the stream's and recordings' video, a band in the picture, from Vesper's live captions or typed (`/api/v1/transept/captions…`, [Transept](#transept-captions)) |
+| `transeptThumbs` | Transept's scene thumbnails drawn by the engine (`GET /api/v1/transept/scenes/{id}/thumbnail`) and the multiview's layout chosen (`PUT /api/v1/transept/multiview`, [Transept](#transept-multiview-layout)) |
+| `cantor` | Vesper Cantor's mixing desk in this server: its state, commands, plugins and meters socket (`/api/v1/cantor…`, [Cantor](#cantor)) |
+| `cantorIdnHeadphones` | The Cantor headphones socket's `format=idn`: the desk's IDN source and the headphone bus's two channels for a PC that receives them as IDN media ([Cantor](#cantor-idn-headphones)) |
 | `ping` | the WebSocket heartbeat (`ping` / `pong` messages) |
 | `screenConfig` | screens and output bindings over REST ([Screen configuration](#screen-configuration)) |
 | `identifyScreens` | `identifyScreens` |
@@ -304,7 +309,7 @@ client                                                     server
 
 <a id="audio"></a>**Audio.** Everything audible is mixed at 48 kHz into one master bus: the background video's soundtrack, a foreground video's soundtrack, the live slide's video elements (on the slide layer's level, each at its fill's `audio`), the sound of the live source on the video-input layer (on the `videoInput` layer level; resampled to 48 kHz with drift correction and paired with its pictures by timecode: within a frame of them, later by a sound card's latency) and the audio layer, each at its trigger's level and channel routing (`AudioSettings`) and its layer's level (`setVolume`). The bus plays on the machine's audio device (`PUT /api/v1/audio-device`) and is embedded into every IDN output whose binding has `embedAudio`, with the same timecodes as the video. Without a usable device a null output keeps the audio clock running (`state.audio.outputState` `null` / `error`). A video with sound follows its sound (the audio clock is the video's clock), so picture and sound stay within a frame of each other across loops, seeks and pauses. The audio layer plays one file at a time; a new one cross-fades with the old (its fade-in, else the show's default media fade). Items of an **audio playlist** play one after another (in a shuffled order with `shuffle`; starting over after the last with `repeat`); `state.audio.playlist` names the item playing. **Meters:** `{"type":"audioLevels","levels":[-12,-14],"xruns":0}` messages carry the master bus peak per channel (dBFS, whole dB, `-60` = silence) at most 10 times a second, only while a value changes; `inputs: [{id, levels}]` the audio inputs' meters (each captured channel, before the input's level), for the inputs whose device runs.
 
-<a id="audio-inputs"></a>**Audio inputs.** A live audio input mixes a capture device of the server's machine (a microphone, a sound card's inputs, a desk's USB feed, a virtual sound card) into the master bus, so it goes wherever the bus goes (the sound card, IDN outputs that embed audio, recordings and streams). Each input is a box document (`portable/audioInput`) with this machine's device in its binding (`machine/audioInputBinding`), edited through `/api/v1/audio-inputs` (Oriel: Settings ▸ Audio ▸ Audio inputs). Capture is IDN's (`idn-audio`: ALSA on Linux, PipeWire and PulseAudio through their ALSA devices; WASAPI on Windows), at 48 kHz with the device's clock drift corrected. A bound input's device is kept open whether the input is on or off (its meter shows before it is turned on); `state.audio.inputs` gives each input's `on`, `levelDb` and `device`: `unbound`, `starting`, `running`, `failing` (recent errors, with `detail`) or `missing` (not there, unplugged, or held by another program, with `detail`: no crash, tried again every 2 s, and back on its own when it returns). The `audioInput` command and audio input actions turn an input on or off and set its level (the document's level until one is set); it plays in the `audioInputs` group (its fader: `setVolume` / `setMute` with `target: "audioInputs"`) with its document's mute and channel routes, faded in and out over 50 ms. **It stays on** until an action or command turns it off, or the audio layer is cleared (`clearAll`, `clearLayer audio`, a clear group or clear action whose targets include the audio layer or everything), as an audio cue does; a clear also forgets the levels actions gave, and `restoreLayer audio` doesn't turn inputs on again. **Clears skip an input whose mode is On**: it keeps playing (at the level it had) until an action or command turns it off (Oriel: its button); inputs in mode Off that actions turned on stop on clears. Delayed audio input actions wait and are cancelled like every other action. **Latency** from the microphone to a sound card's output is about 40 ms (the device's period, under 3 ms; 15 ms of cushion; the bus's 10 ms period and its output buffer), about 20 ms into the bus (the server test measures it on the null output): right for a stream or a recording, not for sound in the room. IDN sources are not offered as audio inputs: a live source's sound plays with it on the video-input layer.
+<a id="audio-inputs"></a>**Audio inputs.** A live audio input mixes a capture device of the server's machine (a microphone, a sound card's inputs, a desk's USB feed, a virtual sound card) into the master bus, so it goes wherever the bus goes (the sound card, IDN outputs that embed audio, recordings and streams). Each input is a box document (`portable/audioInput`) with this machine's device in its binding (`machine/audioInputBinding`), edited through `/api/v1/audio-inputs` (Oriel: Settings ▸ Audio ▸ Audio inputs). Capture is IDN's (`idn-audio`: ALSA on Linux, PipeWire and PulseAudio through their ALSA devices; WASAPI on Windows), at 48 kHz with the device's clock drift corrected. A bound input's device is kept open whether the input is on or off (its meter shows before it is turned on); `state.audio.inputs` gives each input's `on`, `levelDb` and `device`: `unbound`, `starting`, `running`, `failing` (recent errors, with `detail`) or `missing` (not there, unplugged, or held by another program, with `detail`: no crash, tried again every 2 s, and back on its own when it returns). The `audioInput` command and audio input actions turn an input on or off and set its level (the document's level until one is set); it plays in the `audioInputs` group (its fader: `setVolume` / `setMute` with `target: "audioInputs"`) with its document's mute and channel routes, faded in and out over 50 ms. **It stays on** until an action or command turns it off, or the audio layer is cleared (`clearAll`, `clearLayer audio`, a clear group or clear action whose targets include the audio layer or everything), as an audio cue does; a clear also forgets the levels actions gave, and `restoreLayer audio` doesn't turn inputs on again. **Clears skip an input whose mode is On**: it keeps playing (at the level it had) until an action or command turns it off (Oriel: its button); inputs in mode Off that actions turned on stop on clears. Delayed audio input actions wait and are cancelled like every other action. **Latency** from the microphone to a sound card's output is about 50 ms (the device's period, under 3 ms; the bus's 10 ms period and 15 ms of cushion on top of it, so a capture held up on a busy machine leaves no gap; the bus's output buffer), about 30 ms into the bus (the server test measures it on the null output): right for a stream or a recording, not for sound in the room. IDN sources are not offered as audio inputs: a live source's sound plays with it on the video-input layer.
 
 <a id="transitions"></a>**Transitions.** A layer change plays the most specific transition set: the command's `transition` → the slide's → the presentation's (slide layer) or the media trigger's own (media layer) → the layer's `setTransitionOverride` → the show default per layer (`ShowSettings.defaultTransitions`; built in: 0.5 s dissolve). A `Transition` is `{kind, duration?, easing?}`. Rendered kinds: `cut`, `dissolve`, `push {direction}` (both sides move in `direction`), `slide {direction}` (the new content slides in over the old, which stays), `wipe {direction}` (a hard edge moving in `direction` reveals the new content; a diagonal grows from the opposite corner, `center` opens a box from the middle) and `zoom {direction?: "in" | "out"}` (scales about the centre while cross-fading). Directions are `left`, `right`, `up`, `down`, `upLeft`, `upRight`, `downLeft`, `downRight`, `center` (push and slide treat `center` as `left`). `easing`: `linear` (default), `easeIn`, `easeOut`, `easeInOut` (cubic). Vendor and unknown kinds (and fade-through-colour for now) play as a dissolve of the same length; servers before batch 8 read the new kinds as unknown (a dissolve) and ignore `easing`. Dissolves blend in linear light; push, slide and wipe never overlap their two sides (a transparent slide never shows the other through it); every kind applies to every visual layer (media, slide, announcements, props, messages). Triggering again mid-transition starts the next one from the picture on screen. Making a look live plays the look's own `transition` (any of these kinds, with its easing) on the layers whose picture it changes (none: a cut; see [Looks](#looks)). Content that changes otherwise (an edit of the live slide, a reload) cuts. `state.transitions` lists transitions in progress as of each state (progress is not streamed).
 
@@ -890,7 +895,10 @@ Join modes, roles and event names keep IDN's spelling (`code_or_approval`, `oper
 | `POST /api/v1/site/pairing` (`OpenPairing {seconds?}`), `DELETE /api/v1/site/pairing` | open / close the approval window |
 | `GET/POST /api/v1/site/join-code` | the site code `JoinCodeInfo` (`404` none) / a new one (`201`) |
 | `GET /api/v1/site/join-codes`, `DELETE /api/v1/site/join-codes/{id}` | the codes waiting / take one back |
-| `GET /api/v1/site/devices`, `GET/DELETE /api/v1/site/devices/{fingerprint}` | `SiteDevice[]`, the Site Manager's view of each machine: `health` (`online`, `needsAttention` + `reason`, `offline` + `lastSeen`, `restarting`, `updating`, `removed`), `problems` (what needs attention: IDN's `problem` name, `level`, `text`, `fields`), the IDN `version` its Node runs, its `services` as its Node last reported them (`DeviceService {id, name, state}`: `id` is what `…/restart` takes; `state` is IDN's word, `running`, `starting`, `restarting`, `failed`, `off`, `unset`, `unsupported` or `no_session`; empty when no Node has reported), services `restarting`, `updating`; `updateManagedBy` (the application carrying its IDN Node, its release product: `vesper` where a Vesper server hosts it, `vesper-mosaic-display`; it installs the machine's updates; absent: no carrier reported); `nodeStartedAt` (RFC 3339, when its Node last started; absent when no Node has reported) and `machine` (G9, `SiteDeviceMachine {cpu?, cpus?, gpus, os?, osVersion?, kernel?, bootedAt?, memoryTotal?, memoryFree?, reportedAt?}`, bytes for memory, as its Node last reported: an idle Node reports every 30 s, so `memoryFree` can be that old (its live figures, uptime, CPU, clock and its last report's time, refresh about every 10 s since IDN Beta21; `lastSeen` of a machine online is now: online is the Site Manager's connection, never judged from a report's age); absent for a device whose Node doesn't report it, an older Node or none, and anything its system doesn't say is left out, never zero); `builtIn: true` (absent otherwise) marks the Codex's own membership of its site, part of Vesper: Oriel shows it as "Codex (built-in)" with no remove action, and `DELETE` answers `409` for it (it would only join again at the next start); `connections` (IDN's machine list: how it reaches the Site Manager now, `lan` (its trust connection) and/or `link`; absent while offline; a Vesper site runs no link, so `lan`); `idnCompat` (`ok`, `tooOld`, `tooNew`, `unknown`: its `version` against the Site Manager's own series by IDN's rule, `0.4.0` to `0.4.x` for IDN 0.4; absent without a version); `relay: true` (absent otherwise) marks a pairing relay (below) / one / Remove |
+| `GET /api/v1/site/devices`, `GET/DELETE /api/v1/site/devices/{fingerprint}` | `SiteDevice[]`, the Site Manager's view of each machine: `health` (`online`, `needsAttention` + `reason`, `offline` + `lastSeen`, `restarting`, `updating`, `removed`), `problems` (what needs attention: IDN's `problem` name, `level`, `text`, `fields`), the IDN `version` its Node runs, its `services` as its Node last reported them (`DeviceService {id, name, state}`: `id` is what `…/restart` takes; `state` is IDN's word, `running`, `starting`, `restarting`, `failed`, `off`, `unset`, `unsupported` or `no_session`; empty when no Node has reported), services `restarting`, `updating`; `updateManagedBy` (the application carrying its IDN Node, its release product: `vesper` where a Vesper server hosts it, `vesper-mosaic-display`; it installs the machine's updates; absent: no carrier reported); `nodeStartedAt` (RFC 3339, when its Node last started; absent when no Node has reported) and `machine` (G9, `SiteDeviceMachine {cpu?, cpus?, gpus, os?, osVersion?, kernel?, bootedAt?, memoryTotal?, memoryFree?, reportedAt?}`, bytes for memory, as its Node last reported: an idle Node reports every 30 s, so `memoryFree` can be that old (its live figures, uptime, CPU, clock and its last report's time, refresh about every 10 s since IDN Beta21; `lastSeen` of a machine online is now: online is the Site Manager's connection, never judged from a report's age); absent for a device whose Node doesn't report it, an older Node or none, and anything its system doesn't say is left out, never zero); `builtIn: true` (absent otherwise) marks the Codex's own membership of its site, part of Vesper: Oriel shows it as "Codex (built-in)" with no remove action, and `DELETE` answers `409` for it (it would only join again at the next start); `connections` (IDN's machine list: how it reaches the Site Manager now, `lan` (its trust connection) and/or `link`; absent while offline; `link` once remote access is on: see [Remote access](#remote-access)); `idnCompat` (`ok`, `tooOld`, `tooNew`, `unknown`: its `version` against the Site Manager's own series by IDN's rule, `0.4.0` to `0.4.x` for IDN 0.4; absent without a version); `relay: true` (absent otherwise) marks a pairing relay (below) / one / Remove |
+| `POST /api/v1/site/devices/{fingerprint}/link-test` | Operators and admins: a link test of a machine reached over the site's link (IDN's `link_test`: down then up, each at most 16 MiB or 5 s, at bulk priority, judged on the site's `link_need`) → `SiteDevice`, its `link.test` running (`state` `running` → `done` / `failed`, `startedAt`, `endedAt?`, `maxBytes`, `maxMs`, `needUpKbps`, `needDownKbps`, `up?` / `down?` `{kbps?, bytes, ms, limitedBy}`, `enough?`, `error?`). The end comes as `site_link_tested` (devices refetched). `409` "Busy: try when it is idle (…)" while a test of it runs, two run on the site, or the link carries over 2 Mbit/s either way; `409` when it isn't on the link now. Each device on the link has `link` (`DeviceLink {machine, transport, rttMs?, upKbps?, downKbps?, upLossPct?, downLossPct?, sampledAt?, slow?, slowSince?, test?}`: the traffic each way over the last sample, not what it could carry; `slow`: IDN's reasons `rtt`, `loss`, `test_up`, `test_down`; `site_link_slow` as it starts and ends) |
+| `GET/PUT /api/v1/site/link-need` | `SiteLinkNeed {upKbps, downKbps, rttMs, lossPct}`: what the site needs of a machine's link (IDN's `link_need`; defaults 0, 0, 500 ms, 5 %; 0: not judged); `503` while the site's link doesn't run here. `PUT` (admins) `SiteLinkNeedPut`, those given change (audited by the Site Manager) |
+| `GET/POST /api/v1/site/off-site-joins`, `DELETE /api/v1/site/off-site-joins/{id}` | Admins. Off-site first join: an IDN join token (`IDNJ1-…`) with which a machine outside the site's network **asks** to join the site over its link (`idn-node join --token`, an Android display's `joinWithToken`, the Vesper Launcher's join step). Always IDN's token that waits (`mint_token_waiting`): the machine gets no certificate and nothing of the site until an admin approves it. `POST` `OffSiteJoinMake {name?, hours?}` (1–168 hours, default 24; `name`: the name it joins as, ≤ 64) → `201 OffSiteJoinMade {join, token, qrSvg}`: the token this once (never listed, logged or in the audit); `409` "Set up remote access first …" while remote access has no public address; `503` while the site's link doesn't run here. `GET` → `OffSiteJoin[] {id, name?, createdAt, expiresAt, state (waiting: unused; asking: a machine asked and waits for an answer; used: the machine was approved; refused; expired: unused), usedBy?}`, newest first. One machine may ask with a token. The machine's request is listed in `GET /api/v1/site/pairings` as `j<n>` with `askingToJoin` and `offSiteJoin` (the token's name, else its id), from IDN's events (`siteEvent` `join_waiting`, `detail.pairing`; its end `join_waiting_ended`, `detail.admitted`). Approve (`{role?}`) admits it: it joins within seconds; deny refuses it (the reason isn't passed on: IDN tells the machine it was refused); unanswered for an hour (`SiteConfig::offsite_ask_life`, as long as a Vesper Launcher asks) it is refused (`key_request_cancelled`). `DELETE` takes an unused token back, or refuses the machine asking with it (`409` once used or refused). Made and taken back are audited (`offSiteJoinMade`, `offSiteJoinRevoked`, by id); `siteChanged joinCodes` follows. Admitted, the machine carries the tag `vesper-offsite-join`, which opens one link service only, `vesper.pairing` (`LINK_PAIRING_SERVICE`): the Vesper API's pairing routes (`GET /server`, `POST /pair`, `GET`/`DELETE /pair/{pairingId}`), every other request `403` whatever key it shows. Its Vesper Launcher pairs over it (a Launcher's pairing only): approved when it asked, it is paired at once with the role chosen then (by that admin); its link machine is tagged `vesper-pc=<its row>` instead (no `linkToken` in the answer) and opens `vesper.api` like any paired PC. Should that approval be gone (a restart, over 10 minutes), its request waits for an approval as any other. The token never lets a machine in by itself |
 | `POST /api/v1/site/devices/{fingerprint}/allow` | let a removed or denied machine ask again |
 | `POST /api/v1/site/devices/{fingerprint}/relay` | `SetDeviceRelay {on}` (admins): mark the machine a pairing relay, or not; `204`; `409` for the built-in Codex, to mark a removed machine, or to mark a machine that isn't a Vesper box (an app named `<name> (Vesper)`; Oriel offers Relay on only for those). The mark comes off any machine. Kept as set: the site's server never marks it again by itself |
 | `POST …/identify` (`IdentifyDevice`), `…/restart` (`RestartDevice {service}`), `…/logs` | on machines running an IDN Node (`409` otherwise) |
@@ -898,7 +906,7 @@ Join modes, roles and event names keep IDN's spelling (`code_or_approval`, `oper
 | `GET /api/v1/site/users`, `PUT/DELETE /api/v1/site/users/{name}` | `SiteUser[]`; add / change (`PutSiteUser`, `If-Match`); remove |
 | `PUT /api/v1/site/password` | `SetSitePassword`: the built-in administrator's password (it also opens the Site Manager's HTTPS API) |
 | `POST /api/v1/site/tokens`, `DELETE /api/v1/site/tokens/{user}` | `IssueToken` → `IssuedToken` (`201`, shown once); withdraw a user's tokens |
-| `GET /api/v1/site/pairings` | `PairingRequest[]`: clients waiting for approval, here and relayed |
+| `GET /api/v1/site/pairings` | `PairingRequest[]`: clients waiting for approval, here and relayed, and machines asking off site to join (`askingToJoin`, ids `j<n>`) |
 | `POST /api/v1/site/pairings/{id}/approve`, `…/deny` (`DenyPairing {reason?}`) | `204` (admins); `404` when no longer waiting |
 | `GET /api/v1/site/api-keys` | `SiteApiKey[]`: the site's named keys (empty at a server that isn't the site's) |
 | `DELETE /api/v1/site/api-keys/{id}` | `204`: a named site key revoked on every machine (admins) |
@@ -910,7 +918,52 @@ Join modes, roles and event names keep IDN's spelling (`code_or_approval`, `oper
 
 Changes answer `503 unavailable` while this server isn't running the Site Manager (for a server in another site: make them at that site's server). A Site Manager that should run but didn't start (its ports in use at boot: `GET /site` says so in `error`) is tried again every 15 seconds, and when the site settings are saved with `enabled: true`; once it runs, `siteChanged status`. When only its API (admin panel) port is taken, it starts without the API: `running: true`, no `apiPort`, and `apiError` says why (no other port is tried). Discovery and the site's authority run, but what needs the API (pairing a client, API keys, changes run as a site user) answers errors until a start with the API port free (the next server start); Oriel shows `apiError` as a warning on the Site page.
 
-On the WebSocket, `{"type":"siteEvent","event":{…}}` carries a typed `SiteEvent` (`name`, `level`, `text`, `at`, and `fingerprint`, `machine`, `address`, `requestId`, `codeId`, `triesLeft` where they apply). They are the Site Manager's typed events as they happen, with its names (`SiteEventName`): `join_requested`, `join_cancelled` (a request left the list: withdrawn, or answered), `device_joined`, `device_online`, `device_offline`, `join_denied`, `join_refused`, `join_withdrawn` (a machine approved by code withdrew), `device_revoked`, `join_code_used`, `join_code_wrong` (`triesLeft`), `join_code_burned` (`detail.replaced` when a newer code took its place), `join_code_expired`, the machines' own as their IDN Nodes report them (`already_in_site`, `site_manager_unreachable`, `revoked`, `two_sites`, …) and what needs attention on them; `key_requested` (a client waits for approval: `detail.pairing` its id, `machine` the server it asked at), `key_request_cancelled` (one ended unanswered), `device_left` (a machine left by itself); plus this server's own, for codes issued and taken back through this API (`join_code_issued`, `join_code_cancelled`) and for pairings waiting at this server (`key_requested`, `key_request_cancelled` with `p<n>` ids). Show the `text` of a name you don't know. `{"type":"siteChanged","parts":["joinRequests","devices"]}` says which lists to refetch (`status`, `joinRequests`, `joinCodes`, `devices`, `users`, `membership`, `pairings`, `apiKeys`, `mosaic` (`GET /mosaic`: the display boxes, their screens and the channels), `signage` (`GET /signage`), and `session` when an unlock ended by itself or the access level changed: refetch `GET /site/session`).
+On the WebSocket, `{"type":"siteEvent","event":{…}}` carries a typed `SiteEvent` (`name`, `level`, `text`, `at`, and `fingerprint`, `machine`, `address`, `requestId`, `codeId`, `triesLeft` where they apply). They are the Site Manager's typed events as they happen, with its names (`SiteEventName`): `join_requested`, `join_cancelled` (a request left the list: withdrawn, or answered), `device_joined`, `device_online`, `device_offline`, `join_denied`, `join_refused`, `join_withdrawn` (a machine approved by code withdrew), `device_revoked`, `join_code_used`, `join_code_wrong` (`triesLeft`), `join_code_burned` (`detail.replaced` when a newer code took its place), `join_code_expired`, the machines' own as their IDN Nodes report them (`already_in_site`, `site_manager_unreachable`, `revoked`, `two_sites`, …) and what needs attention on them; `key_requested` (a client waits for approval: `detail.pairing` its id, `machine` the server it asked at), `key_request_cancelled` (one ended unanswered), `device_left` (a machine left by itself); plus this server's own, for codes issued and taken back through this API (`join_code_issued`, `join_code_cancelled`) and for pairings waiting at this server (`key_requested`, `key_request_cancelled` with `p<n>` ids). Show the `text` of a name you don't know. `{"type":"siteChanged","parts":["joinRequests","devices"]}` says which lists to refetch (`status`, `joinRequests`, `joinCodes`, `devices`, `users`, `membership`, `pairings`, `apiKeys`, `mosaic` (`GET /mosaic`: the display boxes, their screens and the channels), `signage` (`GET /signage`), `remoteAccess` (`GET /site/remote-access`), `cloudBackup` (`GET /site/cloud-backup`), and `session` when an unlock ended by itself or the access level changed: refetch `GET /site/session`).
+
+### Remote access
+
+The site's machines and apps reaching the site's server over IDN's link (the Site Manager's link component), on the LAN and, with remote access, from off site. Everything that reaches the site from off site is **off by default**. Every paired PC reads it (Oriel's Site ▸ Remote access shows it read-only to those who may not change it); admins change it (`403` otherwise), audited as `remoteAccess`; the plan and what comes next: `docs/REMOTE-ACCESS-PLAN.md`.
+
+- **The Site Manager owns remote access** (IDN's remote access setting, idn-site-manager §SM.17.2, kept in the site's store, its tokens in a private file of its own): Vesper reads and sets it through IDN's host API and keeps no copy. `RemoteAccessSettings` is the whole setting; a `PUT` sets all of it (a part left out is off), each Site Manager part at once (no restart; IDN checks the whole setting first and changes nothing when a part is wrong: `400` with IDN's words).
+  - **The door:** the link's QUIC port, UDP **29206**, is the site's one way in from outside (the machines' link, IDN Voice and site media); the link's HTTP port **8080** carries the WebSocket link `/idn/link` (what a TLS proxy or a tunnel points at; `GET /healthz`). A machine links over the WebSocket first and moves to QUIC by hole punching or through a forwarded port.
+  - `quicPublic`: the door as forwarded by hand on the router (`host:port`).
+  - `stun`: the STUN servers for hole punching (empty: no hole punching; the answer's `stunDefault` are IDN's own, what Oriel uses when the switch is on and none is typed).
+  - `portmap`: ask the router to forward the door's port (PCP, NAT-PMP, UPnP IGD).
+  - `ddns`: the built-in **DDNS** updater (`provider` `off`, `dyndns2` with `server` and `user`, `cloudflare`, `duckdns`; `hosts`, `ipv6`, `checkSeconds`, 0: IDN's default 300) keeps names on the public address a STUN server sees.
+  - `tunnel`: behind carrier-grade NAT nothing from outside reaches the site (`status.cgnatSuspected` with `cgnatReason`): the **Cloudflare Tunnel** (`mode`: `quick`, a throwaway `trycloudflare.com` name for trying; `token`, a tunnel made in Cloudflare's dashboard with its public `host`, pointed at `http://localhost:8080`). It runs `cloudflared`, which isn't bundled: the Vesper Launcher installs it (the official Cloudflare build, checked against Cloudflare's published SHA-256) while the Site Manager runs a tunnel and keeps it updated (the server notes the tunnel for it in `machine/remote-access-tunnel.json`); IDN finds it by `IDN_CLOUDFLARED` or the `PATH` (Windows: also its installer's folder) (`status.cloudflaredInstalled`; Oriel says "cloudflared not installed").
+  - `siteMedia` (`SiteMediaSettings {on, limitMbps?, groups?, sound?}`): remote sites' and off-site machines' media through the door (IDN's media gateway); Oriel shows the switch and sends the rest back as read.
+  - **Tokens** (the DDNS token: dyndns2's password, Cloudflare's API token, DuckDNS's token; the tunnel's token) are write-only: `token` in a request sets one; absent (or blank) keeps the one set (IDN's rule; there is no "clear"); answers say `tokenSet`. They are the Site Manager's (under `machine/site-manager/`), never in a Vesper file, an answer or a backup.
+- **Vesper's own** (what IDN takes only as start settings of the link; kept in `machine/link-start.json`, not backed up): `publicUrls` (at most 16, the tunnel's counting as one), what machines are given, `idn://host:29206` and `wss://host/idn/link` (use a DNS name), and `portmapGateway` (the router's IPv4 address for PCP / NAT-PMP when it isn't the default route's). A change of either starts the site's Site Manager again, just after the `PUT` is answered (the answer may travel over the link it restarts): the answer says `restarting: true` and its `status` is still the link's before the restart; linked machines and apps reconnect within seconds; `siteChanged` `remoteAccess` and `status` once it runs again.
+- Without the site's Site Manager here (the site off, this server a machine of another server's site) or without its link, `GET` and `PUT` answer `503`. Vesper's own files from before (`machine/remote-access.json`, `machine/remote-access-secrets.json`) are deleted when the server starts (beta: no migration; set remote access again).
+- **The link runs whenever the site's Site Manager runs here** (owner: one path everywhere, the LAN included): `status.running` is the link; machines are given the public addresses, then the server's LAN addresses while there is room (`idn://<LAN IPv4>:29206`, `ws://<LAN IPv4>:8080/idn/link`; one place is kept for a tunnel's), and with nothing set nothing reaches the internet (no STUN, port mapping, DDNS or tunnel).
+- **PCs on the link:** a Launcher's pairing answer carries `linkToken` (`PairResponse`); the Launcher joins the site with it as a machine tagged `vesper-pc=<pc id>` (`LINK_PC_TAG`), keeps one link per PC (the server's LAN address it paired with first, `LINK_HTTP_PORT` / `LINK_QUIC_PORT`), and runs a local proxy for the PC's apps: `GET /launcher/v1/link` → `LauncherLink {proxy?, enrolled, connected, transport?, address?, error?, site?, serverId?, pairAgain, nodeEndpoint?}` (`nodeEndpoint`: the IPC endpoint of the IDN Node the Launcher hosts for the link, where the PC's apps receive IDN media through it; absent when the link is the machine's Node another Vesper program hosts), `proxy` `http://127.0.0.1:5559` (`LINK_PROXY_PORT`; any free port when that one is taken), each connection one stream to `vesper.api` (HTTP and WebSocket as they are). The token is kept with the Launcher's keys (`site.json`, owner only) until the PC has joined, so a Launcher restart in between still joins; it lives an hour. A PC in a site with app keys but no link and no token (paired before the link existed, or its token expired) gets `pairAgain`: the Launcher's window and the apps say "Pair this PC again to connect" (no migration). Removing the PC (Site ▸ PCs) revokes its machine: its link closes.
+- **The apps through the link** (Oriel, Transept, Cantor; `ServerLink` in `@vesper/client`): every request and socket for the site's server this PC's Launcher is linked to (the handoff's `baseUrl`, or a server answering with its `serverId`) goes to `LauncherLink.proxy`, never to the server's address, the LAN included; the server's own address is what the apps show and remember. The app's own key goes with each request as before; the server sees the request as the PC's machine over the link (`LinkPeer`) and finds the key's PC row and role as over TCP. Through the proxy WebSockets (events, previews, meters, monitor, headphones, talkback) carry text and binary frames as they are; a dropped link ends them and the app's socket reconnects through the proxy once the link is back. While the link isn't up (the Launcher starting, linking, the link down, no Launcher answering) the connect screen shows one state, "Waiting for the Launcher's connection to <site>", and connects by itself when it is; connected, the app's reconnect banner says the same. Servers that aren't the Launcher's site server (another site's, a show box), the browser build and dev builds against a stub server are reached at their address. The shell command `launcher_link` asks the Launcher (its local API refuses web pages).
+- **The site's machines on the link:** a display box or a Vesper server that is a machine of the site is enrolled on the link by the site's server: an enrolment token (one hour; at most one per two minutes while the machine isn't on the link) tagged `vesper-machine=<its fingerprint>` (`LINK_MACHINE_TAG`), the server's LAN link addresses first, handed to a display box with `POST /api/v1/link` `{token}` on the box's API (`BoxLink` → `BoxLinkState {enrolled, connected, error?}`, site token required, never on the loopback port) and to a Vesper server in its presence answer (`linkToken`, the Codex's `vesper.codex.presence`, for the Node it names as `node`). Its IDN Node joins with it (`LinkHandle::enrol`). Removing the device (Site ▸ Devices) revokes its link machines.
+- **The Codex over the link:** the link service `vesper.codex` (`LINK_CODEX_SERVICE`): served in-process by the site's server to machines tagged `vesper-machine`, and offered by the Node of a Vesper server that is a machine of the site. One request per stream, framed (each frame a big-endian `u32` length then its bytes, at most 16 MiB): the opener sends `{"v":1,"kind"}` then the payload, the server answers `{"v":1,"reply":"ok"|"error"|"unknown"|"refused","error"?}` then the payload and ends the stream. The kinds and their JSON are the Codex's `channel/1` ones. Not used by the Codex's clients yet (they still speak `channel/1` on the LAN; see `docs/REMOTE-ACCESS-PLAN.md`, L3b).
+- **A display box's API over the link:** the link service `vesper.mosaic` (`LINK_MOSAIC_SERVICE`), offered by the box's Node: HTTP/1.1 on the stream (one request per stream, `Connection: close`), the same calls and site tokens as on its HTTPS port. The site's server makes every call to a box there, through its Site Manager (control calls in IDN's normal stream class, files, `PUT media/…` and slideshow stills, in bulk); only `POST link`, the token the box's Node joins the link with, goes to the box's address over HTTPS. A box not on the link yet reads as not reachable, its `problem` "the box isn't on the site's link yet" (joined but not connected: "the box isn't connected to the site's link yet"); the next read tries again.
+- **The Vesper API over the link:** the link service `vesper.api` (`LINK_API_SERVICE`), open to machines tagged `vesper-pc` only. A stream opened to it carries HTTP/1.1 (WebSocket upgrades too), answered in-process by the server's own API. Such a request is never the server machine's own (`--trust-localhost` doesn't apply): it needs a paired client's key, as over TCP. Its peer address is a stand-in made from its machine (a unique-local IPv6 address, `fd` and the fingerprint's first 7 bytes, `::1`), so the per-address limits (pairing tries, passwords) count per machine.
+
+| Route | |
+|---|---|
+| `GET /api/v1/site/remote-access` | `RemoteAccess {settings, status, stunDefault}` with `ETag` (any paired PC; never a token; `503` without the site's Site Manager). `status` (`RemoteAccessStatus`, as the Site Manager reports it): `running`, `error`, `httpPort`, `publicUrls` (given to machines now: the settings', the tunnel's, the LAN's), `services` (`ServicesReach {machineLink, voice, siteMedia}`, each `OffSiteReach`: `yes` on the door's UDP port, `viaWebsocket` only over HTTPS (slower), `no` not from off site), `siteMedia` (`SiteMediaState {on, running, error?}`), `publicIp` / `publicIpV6` (as STUN saw it), `punched` (the door's public `ip:port` STUN saw: what hole punching offers), `stunError`, `cgnatSuspected` + `cgnatReason`, `mapped` + `mappedVia` + `mappedUntilMs` (the router's forwarded address, how and until when) / `portmapError`, `ddns` (`DdnsState`: the address last sent, when, the error), `tunnel` (`TunnelState`: its address, `connected`, `restarts`, the error), `cloudflaredInstalled`, `machines` (`LinkedMachine[]`: linked now, `transport` `quic` / `websocket`, `address`, `via` `lan` / `internet` / `tunnel`, `quicVia`, `quicError`, `rttMs`) |
+| `PUT /api/v1/site/remote-access` | `RemoteAccessSettings`, the whole setting → `RemoteAccess` (admins; `If-Match`, `409` with `current` on a stale revision; `400` with what is wrong: Vesper's own part (an address that isn't a link address or given twice, more than 16 with the tunnel's, a router address that isn't IPv4) or the Site Manager's refusal in its words; `503` without the site's Site Manager) |
+
+### Cloud backup
+
+The site's backups, the media library and recordings copied off site each night (Oriel's Site ▸ Cloud backup), done entirely by IDN's Site Manager and each machine's Node with rclone v1.76.1 (IDN's `cloud_backup`, `cloud_backup_now`, `cloud_backup_verify`, `cloud_drive_start`, `cloud_drive_finish` and the status's `cloud`; packaging: `docs/PACKAGING.md`, "Cloud backup: rclone"). Admins only (`403` otherwise), audited as `cloudBackup`, `cloudBackupNow`, `cloudBackupVerify`, `cloudDriveStart`, `cloudDriveFinish` without any sign-in; `siteChanged` `cloudBackup`. Sign-ins go in and never come out: an answer has no secret, token or rclone connection string, an S3 access key only by its last characters (`…7890`) and `signInSet`. Vesper checks first (`400`): hours 0–23, a speed cap rclone takes (`5M`, `625K`, empty: none), `keepDays` up to 3650, `overdueDays` up to 365, a folder remote's path, an S3 remote's bucket and both keys, an rclone remote's connection; Google Drive only through its sign-in. Copies are plain files, `<folder>/<job>/<machine>/current`, removed and replaced files under `…/removed/<date>/<HHMMSS>` for `keepDays`. After a machine is removed from the site, change the remote's keys (each machine that copies holds them).
+
+**Alerts.** IDN watches every copy: a job whose last run failed and none has finished since is `failing` (with `failedAt` and `lastError`); one with no finished copy for `settings.overdueDays` days (default 2, 0: never) is `overdue`. `lastError` stays after a later good copy: only `failing` says it fails now (Oriel shows the old one small and grey). A failing or late copy that no machine's answer lists (a machine not heard from since the server started) is added to that machine's jobs with only those marks, so it is never left out. IDN's events `cloud_backup_failed`, `cloud_backup_overdue`, `cloud_backup_verified` and `cloud_backup_verify_failed` (each again later with `over: true`) are in the site's events and push `siteChanged` `cloudBackup`. Oriel shows a failing copy in red and a late one in amber on its job and machine, one banner at the top of Site ▸ Cloud backup and a dot on that tab.
+
+**Test my backup** (`POST …/verify`): IDN reads the copies in the remote back without restoring them, all of them or one job's and/or one machine's (`CloudVerifyStart {job?, machine?}`, `machine` its fingerprint or its folder's name). Every byte is read at the speed cap, so on a large library it takes as long as a download. The answer comes at once; `verify.running` (`CloudVerifyRunning {started, done, of, copy?}`) follows it, then `verify.last` (`CloudVerifyReport {ok, started, tookMs, stopped, error?, copies, failed, checked, bytes, missing, mismatched, unreadable, results}`), each copy a `CloudVerifyResult {job, machine, folder, ok, checked, missing, mismatched, unreadable, missingPaths, mismatchedPaths, unreadablePaths, error?}` whose path lists hold at most 50 each (the counts may be larger).
+
+| Route | |
+|---|---|
+| `GET /api/v1/site/cloud-backup` | `CloudBackup {settings, program, nowAt?, machines, verify}`: `program` (`CloudProgram {installed, problem?, running}`, rclone here as IDN finds it: `IDN_RCLONE` or beside the program), `machines` (`CloudMachine[]`, this server first: `name`, `here`, `online`, `folder` (its folder name under each job), `holds` (what it has to copy), `jobs` (`CloudJob {name, folder, running, lastOk?, lastError?, failing, failedAt?, overdue, bytes, files, retryAt?, warning?, note?}`; `note` e.g. "nothing to copy: …"), `problem`), `verify` (`CloudVerify {running?, last?}`: the read-back check, above) |
+| `PUT /api/v1/site/cloud-backup` | `CloudBackupPut {on, remote?, folder, fromHour, toHour, limit, keepDays, overdueDays?, site, library, recordings}` → `CloudBackup`; `remote` (`CloudRemoteSet`: `kind` `folder` / `s3` / `rclone`, with its sign-in) only to change it, else the one set stays; `overdueDays` (0–365) absent: the one set stays. |
+| `POST /api/v1/site/cloud-backup/now` | A copy now, here and on every machine → `CloudBackup` (`503` with IDN's words while rclone is missing) |
+| `POST /api/v1/site/cloud-backup/verify` | `CloudVerifyStart {job?, machine?}` (or `{}`: every copy) → `CloudBackup` at once, its `verify.running` set; the report follows in `verify.last` (refused in IDN's words, e.g. while rclone is missing) |
+| `POST /api/v1/site/cloud-backup/drive/start` | `CloudDriveStart {clientId?, clientSecret?}` (the church's own Google client, optional) → `CloudDriveUrl {url}`: Google's page, to open in the person's browser |
+| `POST /api/v1/site/cloud-backup/drive/finish` | `CloudDriveFinish {url, clientId?, clientSecret?}`: the address the browser ended on (`http://127.0.0.1:53682/?state=…&code=…`), pasted back → `CloudBackup` with Google Drive set |
 
 ## Site access and pairing
 
@@ -924,7 +977,7 @@ A site keeps **one row per PC** (`SitePc`) with the keys its apps hold, its **ro
 |---|---|---|
 | **Trusted local** | A request from the server machine: loopback, a local `Host`, not a web page from elsewhere (see [Authentication and pairing](#authentication-and-pairing)); off with `--no-trust-localhost` | Everything, always as `admin`. It may always finish the setup, reset the admin password and uninstall the server through its Launcher |
 | **Machine request** | The same request under `--no-trust-localhost` (`MachineRequest`) | Naming a site that was never named (as today), and the admin password reset (`PUT /site/admin-password` without `current`). Nothing else |
-| **App key** (Oriel's, Transept's) | A named site key for `app:vesper`, scope `control`, **bound to a PC row**, one per app (`PcApp`: `oriel`, `transept`), named `<App> – <PC>` | Every route, with the PC's [effective role](#effective-role). At the site's server a key of the site for `app:vesper` that isn't bound to a PC row (a key from before PCs, or one made in IDN's own panel) answers `401`: that client pairs again. The site's other servers don't keep the PCs: there a key acts as `admin` (`open`), `operator` (`operatorPcs`) or a viewer (`users`), and site changes are made at the site's server |
+| **App key** (Oriel's, Transept's, Cantor's) | A named site key for `app:vesper`, scope `control`, **bound to a PC row**, one per app (`PcApp`: `oriel`, `transept`, `cantor`), named `<App> – <PC>` | Every route, with the PC's [effective role](#effective-role). At the site's server a key of the site for `app:vesper` that isn't bound to a PC row (a key from before PCs, or one made in IDN's own panel) answers `401`: that client pairs again. The site's other servers don't keep the PCs: there a key acts as `admin` (`open`), `operator` (`operatorPcs`) or a viewer (`users`), and site changes are made at the site's server |
 | **Launcher key** | A PC's machine key, `app:vesper-launcher`, bound to the PC's machine id | Only `GET /updates/packages` and the package files, `PUT /updates/launchers/{its machineId}`, `POST /updates/launchers/{its machineId}/join-code` and `POST /updates/launchers/{its machineId}/app-key/{app}`. It never acts on the site's routes |
 | **Unpaired** | No valid key | `GET /api/v1/server`, `POST /api/v1/pair`, `GET` and `DELETE /api/v1/pair/{pairingId}` |
 
@@ -957,7 +1010,7 @@ All paths are under `/api/v1`. Errors are the usual `ErrorResponse`. Every chang
 | `DELETE /pair/{pairingId}` | → `204` | unpaired | `404` |
 
 - `code` is the rolling code or a minted one. The role that code gives becomes the PC's role (`PairResponse.role`).
-- `launcher: <machineId>`: a Vesper Launcher pairs its PC. The PC row's id is the machine id. Paired, the answer holds the **Launcher key** (`token`, `clientId`) and, unless `appKeys: false` (a display box sends it), the PC's **app keys**, one per app (`PairResponse.appKeys: PairedAppKey[]`, `{app, key: {token, keyId}}`; today Oriel's and Transept's, each at the PC's role). The Launcher keeps them in its own state (`site.json`, readable by the Launcher's account only) and hands each over to its app on the PC once the app is installed (`GET /launcher/v1/app-key/{app}` → `AppKeyHandoff`). That hand-over is local to the PC (the Launcher's API). A Launcher that holds no key for an app yet (the app is newer than the PC's join) has one made when the app first asks. A machine id that already has a row pairs again: its keys from before are revoked, and its row keeps its id and takes the new name and the new code's (or approval's) role.
+- `launcher: <machineId>`: a Vesper Launcher pairs its PC. The PC row's id is the machine id. Paired, the answer holds the **Launcher key** (`token`, `clientId`) and, unless `appKeys: false` (a display box sends it), the PC's **app keys**, one per app (`PairResponse.appKeys: PairedAppKey[]`, `{app, key: {token, keyId}}`; today Oriel's, Transept's and Cantor's, each at the PC's role). The Launcher keeps them in its own state (`site.json`, readable by the Launcher's account only) and hands each over to its app on the PC once the app is installed (`GET /launcher/v1/app-key/{app}` → `AppKeyHandoff`). That hand-over is local to the PC (the Launcher's API). A Launcher that holds no key for an app yet (the app is newer than the PC's join) has one made when the app first asks. A machine id that already has a row pairs again: its keys from before are revoked, and its row keeps its id and takes the new name and the new code's (or approval's) role. The answer also carries `linkToken` (at the site's server, while its link runs): an IDN enrolment token (`IDNJ1-…`, single use, one hour) with which the PC joins the site as a machine over the link, tagged `vesper-pc=<pc id>` (`LINK_PC_TAG`) so it may open the Vesper API there; see [Remote access](#remote-access).
 - Without `launcher`: Oriel (or a browser) pairs by itself. The row gets a new id (`pc-` and 16 hex digits) with the Oriel key only. The key lives 10 years, or a year with `browser: true`.
 - At a relay (another server of the site) only the relay's own code is checked, by the site's Site Manager. A minted code is checked only at the site's server, so at a relay it counts as wrong: the pairing waits for an admin (`codeWrong`). The relay's code gives the rolling code's role. The PC row is made at the site's server when the relayed key is approved (`SitePc.via`: the relay's name).
 
@@ -1181,7 +1234,7 @@ Every server with this module announces the capability `codex` in `GET /api/v1/s
 ### Media
 
 - **The media library.** The Codex's media files are hosted by IDN: the Codex box runs IDN's site media library in `codex/library/` (named `Codex`; a folder per collection, by its name), served to the site's machines with the Codex's own membership once it has one (`mediaLibrary.served`). Media assets refer to its items as `{"type": "library", "id", "sha256"}`: the item's lasting ID (it survives renames and moves in the library) and the SHA-256 of its file. A library IDN can't open (its index can't be read) is reported in `mediaLibrary` (`available: false`, `problem`), nothing in it is changed or recreated, its media are missing and uploads can't finish (`503 unavailable`) until it opens again (at the next start or `reloadData`). The Codex marks every item a document uses (a collection's media asset, a deleted collection's, a document in the item trash) as in use in the library (holder `vesper-codex`), at start and after every write that changes media references; the library refuses to delete a marked item unless a person types its name back. Items no document uses stay in the library unmarked: the Codex never deletes library items itself (removing media is the library owner's action, through IDN's delete and trash). Older documents' `{"type": "managed", sha256, extension}` locations (the Codex's own store before, `codex/media/`) still read; at start the Codex box moves that store into the library (resumably; files whose ending the library doesn't take stay where they are, and move in at a later start once it takes them) and rewrites those locations as `library` ones (schema 3, see [Screen configuration](#screen-configuration)). The library takes IDN's media endings and every ending Vesper plays.
-- **Media uploads** (a content edit: any paired client) are resumable and deduplicated by SHA-256. `POST /api/v1/codex/uploads` with `CreateUpload {collection, name, size, sha256?, bin?, relativePath?, replaces?}` → `201 UploadInfo {id, collection, name, size, offset, sha256?, bin?, createdAt, updatedAt, expiresAt}`; the extension of `name` must be an image, video or audio type the media library takes (`400` with `field` otherwise, and for a size over the server's limit, 64 GiB by default, or a bin that isn't a manual bin of the collection). Then `PUT /api/v1/codex/uploads/{id}` sends the bytes in chunks of any size, each with `Content-Range: bytes <start>-<end>/<size>` (no body limit on this route): a chunk must start at `offset` (`409` with `UploadConflict {error, offset}` otherwise: continue from there); a chunk that breaks off keeps the bytes that came (`GET /api/v1/codex/uploads/{id}` says the offset); one longer than its range is dropped (`400`). `POST /api/v1/codex/uploads/{id}/finish` (optional `FinishUpload {sha256}`, needed when the upload didn't carry it) checks the size (`409 {offset}` while bytes are missing) and the SHA-256 (`400` with `field: sha256` on a mismatch: the upload is dropped, send the file again), takes the file into the media library under its uploaded name (made a file name every platform takes: `: ? * " < > |` become `_`, no trailing dot or space, `_` before a device name such as `CON`), in the collection's folder (or drops the bytes when the library has that file already), and answers `201 UploadFinished {collection, asset, revision, deduplicated, binItem?, existing?}`: a new `MediaAsset` with a `library` location (and a new last item of the bin, when one was named), announced with `documentChanged`; the item is marked in use. When the collection has an asset for those bytes already (the same SHA-256; not a theme's asset), no second asset is made: `asset` is that one and `existing: true` (it is pointed at the library item when its file was elsewhere, and added to the named bin unless it is in it already: `binItem` is its item there). Another collection gets an asset of its own for the same file. An upload with `replaces` relinks as below. Without an open media library the finish answers `503 unavailable` and the upload stays (finish it again later). The server then probes the file (size, duration, frame rate, codec, audio, alpha; the library's own background probe shares that probe) and makes its thumbnail at low priority; the asset's `probe` is filled with another `documentChanged` (a file that can't be read is marked `unsupported`). `DELETE /api/v1/codex/uploads/{id}` cancels; `GET /api/v1/codex/uploads` lists the open ones. An upload with no new chunk for 24 hours is dropped. Limits: a new upload must leave 5 % of the disk plus 2 GiB free after every open upload is complete, and each chunk the same (`507 insufficientStorage`); at most 64 open uploads and 4 chunks received at once (`429 rateLimited`).
+- **Media uploads** (a content edit: any paired client) are resumable and deduplicated by SHA-256. `POST /api/v1/codex/uploads` with `CreateUpload {collection, name, size, sha256?, bin?, relativePath?, replaces?}` → `201 UploadInfo {id, collection, name, size, offset, sha256?, bin?, createdAt, updatedAt, expiresAt}`; the extension of `name` must be an image, video, audio or font type the media library takes (`400` with `field` otherwise, and for a size over the server's limit, 64 GiB by default, or a bin that isn't a manual bin of the collection). Then `PUT /api/v1/codex/uploads/{id}` sends the bytes in chunks of any size, each with `Content-Range: bytes <start>-<end>/<size>` (no body limit on this route): a chunk must start at `offset` (`409` with `UploadConflict {error, offset}` otherwise: continue from there); a chunk that breaks off keeps the bytes that came (`GET /api/v1/codex/uploads/{id}` says the offset); one longer than its range is dropped (`400`). `POST /api/v1/codex/uploads/{id}/finish` (optional `FinishUpload {sha256}`, needed when the upload didn't carry it) checks the size (`409 {offset}` while bytes are missing) and the SHA-256 (`400` with `field: sha256` on a mismatch: the upload is dropped, send the file again), takes the file into the media library under its uploaded name (made a file name every platform takes: `: ? * " < > |` become `_`, no trailing dot or space, `_` before a device name such as `CON`), in the collection's folder (or drops the bytes when the library has that file already), and answers `201 UploadFinished {collection, asset, revision, deduplicated, binItem?, existing?}`: a new `MediaAsset` with a `library` location (and a new last item of the bin, when one was named), announced with `documentChanged`; the item is marked in use. When the collection has an asset for those bytes already (the same SHA-256; not a theme's asset), no second asset is made: `asset` is that one and `existing: true` (it is pointed at the library item when its file was elsewhere, and added to the named bin unless it is in it already: `binItem` is its item there). Another collection gets an asset of its own for the same file. An upload with `replaces` relinks as below. A font file (`.ttf`, `.otf`, …; not with `replaces`) goes into the library's `Fonts` folder whichever collection it was sent with: no media asset is made, and the finish answers `UploadFinished {collection, revision: "", deduplicated, font: LibraryFont}` without `asset` (see `GET /codex/fonts`). Without an open media library the finish answers `503 unavailable` and the upload stays (finish it again later). The server then probes the file (size, duration, frame rate, codec, audio, alpha; the library's own background probe shares that probe) and makes its thumbnail at low priority; the asset's `probe` is filled with another `documentChanged` (a file that can't be read is marked `unsupported`). `DELETE /api/v1/codex/uploads/{id}` cancels; `GET /api/v1/codex/uploads` lists the open ones. An upload with no new chunk for 24 hours is dropped. Limits: a new upload must leave 5 % of the disk plus 2 GiB free after every open upload is complete, and each chunk the same (`507 insufficientStorage`); at most 64 open uploads and 4 chunks received at once (`429 rateLimited`).
 - **Media files by SHA-256** (`GET /api/v1/codex/blobs/{sha256}.{ext}`): the library's item with that SHA-256 (else a file of the old managed store), with `Range` requests, `ETag: "<sha256>"` (`If-None-Match` → `304`) and a long cache lifetime (the content never changes). `GET /api/v1/codex/blobs/{sha256}.{ext}/thumbnail`: a 320 px wide JPEG (an image, or a video's frame at 10 %; a generic picture for audio), made on first request when the probe hasn't made it yet; `ETag`, `304`. A video whose frame can't be decoded (yet) gets the generic picture without an `ETag` and with `Cache-Control: private, max-age=60`, so a thumbnail made later is fetched.
 - **Missing media** (content edits: any paired client). `GET /api/v1/codex/collections/{id}/media?status=online|missing|unsupported|all` (comma-separated; default `all`; sorted by name) lists `CollectionMedia {asset, revision, availability, problem?}`: `availability` (`online`, `missing`, or on a show box `copying`) is worked out on request (the file of the asset's location found on this box: the library's item is there now, a managed file of the old store, a path under a media root bound here); the asset's stored `status` is the last known one and is written only when it actually changes. Library items a collection uses that change or vanish in the library (moved, rewritten, deleted there) are announced as they happen with `codexChanged {parts: ["media"], collection}`: refetch that collection's media. Every relink appends a `RelinkRecord {method, previous, at}` to the asset's `relinks`, sets its `status`, is announced with `documentChanged` (and probed again):
   - **manual**: `POST /api/v1/codex/collections/{id}/media/{asset}/relink` with `RelinkTarget` `{"type": "library", id}` (an item of the media library; `400` with `field: id` otherwise, `409` while the library is still reading its SHA-256), `{"type": "blob", sha256, extension}` (a media file the Codex has by its SHA-256: the library's item with those bytes, else a managed file of the old store; `400` with `field: sha256` otherwise) or `{"type": "linked", root, path}` (a root bound here or among the collection's media roots, a relative path that stays below it; `400` with `field` otherwise) → `RelinkedAsset {asset, revision}`; or an upload with `CreateUpload.replaces: <asset>`, whose `finish` relinks that asset to the uploaded file (`UploadFinished.relinked: true`) instead of making a new one;
@@ -1206,11 +1259,11 @@ Every server with this module announces the capability `codex` in `GET /api/v1/s
 
 The Codex's protection without replicas (admins only, but the reads `GET …/export/settings` and `GET …/export/scheduled`, which need a paired client like the site's other reads and are not audited; capability `codexExport`; on a show box `409 codexElsewhere`). **Documents only, never media:** an export holds every collection (its documents and change log) and the settings backups (sets, snapshots, their blobs), and on the site's server the site's Site Manager folder (always in a scheduled export, in a manual one only when asked); **media files are not in it, so the media folder needs its own backup** (e.g. a copy of the Codex's library folder on a NAS). Media references stay as they are (library items by ID and SHA-256): after an import they are missing until their files are back, then the relink search (`POST …/media/search`) finds them by SHA-256, in the media library or under a media root. Every answer about exports says so (`mediaIncluded: false`, `note`; the download's `X-Codex-Media-Included: false` and `X-Codex-Export-Note` headers).
 
-- **The file** is an IDN backup (`idn_open_protocol::backup`, kind `vesper-codex`; Argon2id and ChaCha20-Poly1305 with the passphrase; at most 512 MB of files, more answers `409`) holding `export.json` (`ExportManifest {format: "vesper-codex", formatVersion, createdAt, reason, codexId, serverId, serverName, version, collections: [ExportedCollection {id, name, documents, seq, lastChangeAt?}], backupSets, snapshots, site, mediaIncluded}`), `codex/codex.json`, `codex/collections/<id>/…`, `codex/backups/…` and, on the site's server (a scheduled export always; a manual one only with `includeSite`), `site/site-manager.idnbackup`: the Site Manager's folder as IDN's own site backup makes it (kind `site-manager`, without what IDN leaves out), with the same passphrase. Not in it: the item and collection trashes, uploads, thumbnails, the media library, anything of `machine/`. Passphrases have at least 8 characters (`400` with `field: passphrase`).
+- **The file** is an IDN backup (`idn_open_protocol::backup`, kind `vesper-codex`; Argon2id and ChaCha20-Poly1305 with the passphrase; at most 512 MB of files, more answers `409`) holding `export.json` (`ExportManifest {format: "vesper-codex", formatVersion, createdAt, reason, codexId, serverId, serverName, version, collections: [ExportedCollection {id, name, documents, seq, lastChangeAt?}], backupSets, snapshots, site, mediaIncluded}`), `codex/codex.json`, `codex/collections/<id>/…`, `codex/backups/…` and, on the site's server (a scheduled export always; a manual one only with `includeSite`), `site/site-manager.idnbackup`: the running Site Manager's own backup (IDN's `host::Handle::backup`, kind `site-manager`: its folder without what IDN leaves out and a consistent copy of its open database), with the same passphrase. Not in it: the item and collection trashes, uploads, thumbnails, the media library, anything of `machine/`. Passphrases have at least 8 characters (`400` with `field: passphrase`).
 - **Manual export:** `POST /api/v1/codex/export` with `CreateExport {passphrase, includeSite?}` (its own passphrase, never the stored one) → the file (`application/octet-stream`, `Content-Disposition: attachment; filename="vesper-codex-<date>.vcodex"`). **The site's identity only when asked:** `includeSite: true` adds the Site Manager's folder (manifest `site: true`); absent or `false` (the default) leaves it out, even on the site's server. Asked on a box that doesn't run its site's Site Manager it answers `409`. Oriel offers it as a tick box "Include the site's identity", off by default (owner, 2026-11-23). Scheduled exports on the site's server always include it.
 - **Scheduled exports:** nightly at `time` (the Codex box's local time, `02:00` by default) into `folder` (an absolute path on the Codex box: a USB drive, a NAS mount; default `<data>/codex/exports/`), encrypted with a passphrase an admin stored, keeping the newest export of each of the `keepNightly` most recent days that have exports (7) plus of each of the `keepWeekly` most recent weeks (4); only files named `vesper-codex-<date>.vcodex` are pruned. A box that was off at the time exports when it is back. `GET /api/v1/codex/export/settings` → `CodexExportStatus {settings: CodexExportSettings {enabled, folder?, time, keepNightly, keepWeekly}, folder, passphraseSet, active, problem?, last?, nextAt?, mediaIncluded, note}`; `PUT` with `UpdateExportSettings` (the fields to change; `folder: ""` the default; `400` with `field`). **The stored passphrase** (`PUT /api/v1/codex/export/passphrase` `SetExportPassphrase {passphrase}`, `DELETE` clears it; both → `CodexExportStatus`) is kept on the Codex box only (`machine/`, readable by the server's user alone: mode 0600 on Linux; on Windows a protected ACL for SYSTEM, the Administrators and the server's account), never answered back (only `passphraseSet`), never logged or audited, never in a settings snapshot or an export. **Without one no scheduled export runs** (`active: false`, `problem` says why). A scheduled export that failed (the folder can't be written, a drive gone; each try first writes a small file into the folder) is tried again 30 minutes later, or at once when the settings or the stored passphrase change; `nextAt` says when. `GET /api/v1/codex/export/scheduled` → `ScheduledExport[] {file, createdAt, bytes}`, newest first. `codexChanged {parts: ["exports"]}` tells clients to read both again: after every scheduled export (made or failed: `last`, `nextAt`, `problem`), and when the settings or the stored passphrase change.
 - **Import:** upload the file (`POST /api/v1/codex/export/imports`, the file as the body → `201 ImportUpload {id, bytes, expiresAt}`; kept an hour, `DELETE …/imports/{id}` drops it), preview it (`POST …/imports/{id}/preview` with `OpenImport {passphrase}` → `ImportPreview {id, manifest, sealedAt, collections: [ImportCollection {collection, comparison, here?, active, tooNew}], backupSets: [ImportBackupSet {id, product, machine, name, snapshots, present}], site, mediaIncluded, note}`; `comparison`: `new`, `same`, `newer` / `older` (by the newest change), `inTrash` (in this Codex's collection trash: restore it or delete it for good first)), then apply it (`POST …/imports/{id}/apply` with `ImportRequest {passphrase, replace?, skip?, backups?, site?}` → `ImportResult {added, replaced, skipped, backupSets, snapshots, siteStaged, restartNeeded, mediaIncluded, note}`; the upload is used up). A wrong passphrase or a damaged file answers `400` with `field: passphrase`; a file that isn't a Codex export `400`; one from a newer format `409`. **Defaults:** collections not in this Codex are added (unless in `skip`); a collection that is here is kept unless named in `replace` (not the one this box shows: `409`, assign another first): its current copy goes to the collection trash first, as a collection of its own named "… (before import)" (restoring it is the undo), the collection keeps its ID and its change log, which logs every document the import added, changed or removed (`documentChanged` with `collection`; show boxes following it catch up as after any edit); settings backup sets this Codex lacks (by ID and by product and machine) are added with their snapshots (`backups: false` leaves them), sets it has are kept. New collections come with their change log as exported; the Codex keeps its own ID, so show boxes that followed the exported Codex compare everything once. `codexChanged` (`status`, `collections`, `collectionTrash`, `backups`) as for any change; the search covers the imported collections at once.
-- **The site's identity** (`site: true`, on the site's server only; `409` elsewhere, `400` with `field: site` for a file without one): the file's Site Manager folder is staged (IDN's `backup::stage`) and **takes the site's place at the server's next start** (the Site Manager runs IDN's `apply_staged` before it opens its folder; IDN refuses it, setting it aside, when machines joined the site since, or after a week): `siteStaged: true`, **`restartNeeded: true`**. Audited as `codex.export`, `codex.exportSettings`, `codex.exportPassphrase` (whether set, never the passphrase), `codex.importUpload`, `codex.importPreview`, `codex.import`, `codex.importDrop`.
+- **The site's identity** (`site: true`, on the site's server only; `409` elsewhere, `400` with `field: site` for a file without one): the file's Site Manager backup is staged through the running Site Manager (IDN's `host::Handle::stage_restore`, before anything else of the import changes; the file's API keys and login tokens stay valid) and **takes the site's place at the server's next start** (`409` when other machines have joined the site or its Site Manager isn't running; IDN sets it aside at the start when a machine joined since, or after a week): `siteStaged: true`, **`restartNeeded: true`**. Audited as `codex.export`, `codex.exportSettings`, `codex.exportPassphrase` (whether set, never the passphrase), `codex.importUpload`, `codex.importPreview`, `codex.import`, `codex.importDrop`.
 
 <a id="version-history"></a>
 ### Version history
@@ -1261,6 +1314,11 @@ A `.pptx` becomes a presentation in a collection (a content edit: any paired cli
 - **Not imported:** animations and transitions, video and sound (their poster picture is), linked (not embedded) pictures, vertical text and columns (shown as horizontal text), a rotated group's rotation; each is a note in the report.
 
 `POST /api/v1/codex/imports/pptx?collection=&library=&name=&fileName=` with the file as the body (at most 1 GiB) → `202 PptxImportJob {id, collection, fileName, state, done, total, error?, report?, createdAt}`. `collection` defaults to the box's active one; `library` must be one of its libraries (default: the collection's **Imported Slides** library, made when missing); `name` defaults to the file's name. `400` with `field`: `fileName` for a Keynote file (`.key`: export it as `.pptx`), an old `.ppt` (save it as `.pptx`) or another ending (`.pptx`, `.ppsx`, `.potx`, `.pptm`, `.ppsm` are taken), `body` for a file that isn't a zip package, `collection`, `library`, `name` (over 200 characters). One import runs at a time and at most one more waits (each holds its whole file): a third answers `429 rateLimited` until one of them has finished; `state` goes `queued` → `reading` (`done` of `total` slides) → `pictures` → `media` (`done` of `total` files) → `saving` → `done` with `report`, or `failed` with `error` (nothing saved; media already taken in stay in the media library, unused). `GET /api/v1/codex/imports/pptx` lists the jobs (the last 20, newest first; kept in memory only), `GET …/pptx/{id}` one (`404`). The report (`PptxImportReport`): `presentation`, `name`, `library`, the canvas `width` / `height`, per slide (`PptxSlideReport`) its `number`, `title`, `editable` elements, the objects `pictured`, `approximated` (or left out) and other `notes` (each `PptxImportNote {kind, name?, detail?}`), `picture` (`libreOffice` or `thumbnail`) and `hidden`; totals `editableSlides` (nothing pictured, approximated or left out), `picturedSlides`, `media` files taken in, the `renderer` used and `rendererProblem` (why pictures couldn't be made when some were needed).
+
+<a id="import-originals"></a>**The original file** (plan item C4, 2026-12-16). The `.pptx` itself is kept in the Codex's media library: a library item of kind `document` in the library folder `Originals` (never listed as media: `GET /codex/library` lists only video, picture and sound), attached (IDN's `attach`, role `original`) to the import's first new picture in slide order (else its first picture; a deck that brought no picture keeps it unattached). The attachment follows its picture in the library: a person deleting that picture in the library deletes the original with it, and both come back together from the library's trash. Media assets stay in the collection when slides or the presentation are deleted, so it survives those. The presentation records it as `originalFile {item, name, size, sha256?}`; the Codex marks it in use like media (while the presentation is in the collection or in Recently deleted), so the library asks before anyone deletes it. Duplicating a presentation doesn't carry it. Importing the same file again keeps one library item (the same SHA-256) that both presentations name. The report's `originalProblem` says why it wasn't kept, when it wasn't (this box's media library isn't open). It follows the library's backups and sync like any item. Routes:
+- `GET /api/v1/presentations/{id}/original` (every box, any paired client) → `PresentationOriginal {collection, presentation, file, state}`: `state` is the item's `LibraryItemState` on this box (a show box: its cache, which keeps an original only once fetched there); `404` when the presentation keeps none.
+- `GET /api/v1/codex/collections/{c}/presentations/{p}/original` (any paired client) → the file (`Content-Disposition: attachment`, its name); `404` when the presentation keeps none, `409` when the library has no such item any more or its file isn't on this box. On a show box `409 codexElsewhere`.
+- `DELETE …/original` (admins, audited as `codex.removeOriginal`) → `OriginalRemoved {presentation, deleted}`: the presentation no longer keeps it (a content edit through the Codex writer), and its item goes into the library's trash unless another document of the Codex still names it (`deleted: false`). On a show box `409 codexElsewhere`.
 
 ### Show boxes
 
@@ -1323,7 +1381,17 @@ Server to server, over IDN's file channel `channel/1` between the site's machine
 | `POST /api/v1/codex/collections/{id}/media/search` | `RelinkSearch` → `RelinkReport` |
 | `POST /api/v1/codex/collections/{id}/media/match` | `MediaMatchRequest` → `MediaMatchReport` |
 | `POST /api/v1/codex/collections/{id}/media/reroot` | `RerootRequest` → `RelinkReport` |
+| `GET /api/v1/codex/fonts` | `LibraryFonts {fonts: LibraryFont[] {id, family, style, weight, path, state, boxes?: [{name, state}]}}`: the media library's fonts (IDN kind `font`, by family then weight), where each stands on this box (`local`, or on a show box `fetching`, `waiting`, …) and, on the box hosting the Codex, on each show box as it told at its last poll. A font goes into the library through the uploads (`POST /codex/uploads` with a font file's name, `.ttf`, `.otf`, …: into the library's `Fonts` folder, no media asset; `UploadFinished.font` instead of `asset`); every render box takes it in without a restart (show boxes keep every font of the library on their disk), nothing is installed into the operating system |
 | `GET /api/v1/codex/library?q=&kind=&limit=` | `LibraryItems {items: LibraryItem[] {id, path, title, kind, size, sha256?, duration?}, total}`: the media library's items by path, for a relink to any of them (`{"type": "library", id}`); `q`: words of the path or title (any case), `kind`: `video`, `picture` or `sound`, `limit` 1–5000 (500); `400` with `field`; `503` while the library isn't open; on a show box `409 codexElsewhere` |
+| `GET /api/v1/codex/library/duplicates` | `LibraryDuplicates {groups: DuplicateGroup[] {sha256, suggest?, suggestWhy, copies: DuplicateCopy[] {id, path, kind, size, added, used, holders, writable, uses: DuplicateUse[] {collection, name, bins}}}, unhashed}`: the media library's copies of the same file (videos, pictures, sounds), the copy the library suggests keeping (it prefers the one Vesper's media use; a hint) and why, where this Codex uses each copy, and how many files have no SHA-256 yet (copies among them not found yet). Nothing is merged by itself. `503` while the library isn't open; on a show box `409 codexElsewhere` |
+| `POST /api/v1/codex/library/merge` | `MergeDuplicates {keep, drop}` → `MergeReport {merged, refused: [{id, why}]}`: each copy of `drop` merged into `keep` whole or refused with the library's reason (held in use by another program, on a share the library may only read, another file). A merged id answers as the kept item for ever: media assets naming it keep playing, unchanged; its file goes into the library's trash. The site's admins (audited `codex.mergeMedia`); on a show box `409 codexElsewhere` |
+| `POST /api/v1/codex/library/{id}/choose` | `ChooseLibraryCopy {theirs}` → `LibraryItem`: an item changed at two places of a synced library (`needsChoice`) settled: `theirs` takes the other place's version, else this one's stays. `409` with the library's reason |
+| `GET /api/v1/codex/library/sharing` | `LibrarySharing {settings: LibrarySharingSettings, connected, problem?, shared: SharedCollectionStatus[] {collection?, set, mode, campuses, waiting, needsChoice, failed, errors}, available: AvailableShared[] {set, name, campuses: how many campuses share it}}`: sharing the media library between campuses (per collection; the collection's top-level library set syncs through the shared place). Collections no longer in the Codex (deleted, in the collection trash) are left out of `settings.collections`. Any paired client (changing it is the admins'); on a show box `409 codexElsewhere` |
+| `PUT /api/v1/codex/library/sharing` | `LibrarySharingSettings {enabled, place: {kind: "none"} \| {kind: "folder", path}, campusName, keepFiles: "all" \| "pinnedOrUsed", syncMaxMb, collections: CollectionSharing[] {collection, mode: "notShared" \| "publish" \| "take" \| "both", keepReady}}` → `LibrarySharing`: applied at once and at every start (`enabled`: campus sync, off by default; while off the place and modes are kept as saved, nothing is synced and an attach answers `409`; the folder: an absolute path to an existing folder on the Codex box; `syncMaxMb`: the biggest file copied between campuses by itself, MB, default 1024, `0` no limit, at most 1048576: a bigger one is listed `notLocal` with `tooBig` and fetched on request or when pinned; entries of collections not in the Codex are left out; `400` with `field`). Admins, audited `codex.setLibrarySharing` |
+| `POST /api/v1/codex/library/sharing/attach` | `AttachSharedSet {set, collection?, mode: "take" \| "both"}` → `LibrarySharing`: a collection another campus shares (in `available`) taken into a new collection named like it, or into an existing collection not shared yet (its own bins' sets give way to the taken ones; its bin documents stay). `404` when no campus shares it now, `409` when it is taken already or the collection is shared. Admins, audited `codex.attachSharedCollection` |
+| `GET /api/v1/codex/library/ready?playlist=&collection=` | `MediaReadiness {items, boxes: BoxReadiness[] {name, fingerprint, codex, asOf, local, fetching, fetchingDone, fetchingTotal, notLocal, tooBig, failed: [{id, why}], needsChoice, notReady, pinned, bytesUsed, capBytes, freeBytes}}`: whether the library media a playlist (its items and their presentations) or a collection uses are on the Codex box and on each show box following it and online (heard from in the last 10 minutes; as of their last mirror report). `400` without either; on a show box `409 codexElsewhere` |
+| `POST /api/v1/codex/library/pin` | `PinMedia {items, pin}` → `PinnedMedia {pinned}`: library items pinned by hand on the Codex box (fetched now and kept, a file over the sync size limit too), or no longer (`pin: false`). A recording or a file in the library's `Exports/` (never synced between campuses) or an item the library doesn't have: `400` with `field`. Operators (a refusal audited `codex.pinMedia`); on a show box `409 codexElsewhere` |
+| `POST /api/v1/codex/library/fetch` | `FetchMedia {playlist?, collection?, items}` → `FetchStarted {fetching, boxes}`: copy those media to the Codex box (on-demand) and every online show box lacking them, in the background ("Fetch now"; nothing is fetched while playing otherwise). Operators (a refusal audited `codex.fetchMedia`); on a show box `409 codexElsewhere` |
 | `GET`, `POST`, `DELETE /api/v1/codex/dormant/upload` | `DormantUpload`; `StartDormantUpload` → `202 DormantUpload` (admins); cancel → `204` (admins). On a show box with a dormant collection (`404` otherwise) |
 | `GET /api/v1/codex/search?q=&collection=&kinds=&limit=` | `SearchResults` (`400` with `field`; `404` for a collection that isn't there) |
 | `GET /api/v1/codex/backups` | `BackupSetSummary[]` |
@@ -1347,6 +1415,7 @@ Server to server, over IDN's file channel `channel/1` between the site's machine
 | `POST /api/v1/codex/media/have` | `MediaHave {sha256s}` → `MediaHad {have}` (the package-import role; see [Vesper packages](#vesper-packages): Send to) |
 | `GET /api/v1/codex/import-sources?collection=` | `ImportSources`: the other programs' libraries imported into a collection (see [Vesper packages](#vesper-packages): From another program) |
 | `GET /api/v1/codex/imports/pptx`, `GET …/pptx/{id}` | `PptxImportJob[]`, newest first; one |
+| `GET`, `DELETE /api/v1/codex/collections/{c}/presentations/{p}/original` | an imported presentation's original file; remove it (admins) → `OriginalRemoved` (see [The original file](#import-originals)) |
 
 ### Events
 
@@ -1503,7 +1572,7 @@ The site's server manages the site's **display boxes** (Vesper Mosaic,
 `docs/MOSAIC-DISPLAY-PLAN.md`; capability `mosaic`): machines of the site running Vesper Mosaic
 Display, found through their machine's Launcher report (`mosaicDisplay`). Vesper sets each
 screen's feed and settings through the box's API (`protocol::mosaic_box`) with site tokens for
-`app:vesper-mosaic-display` pinned to the box's fingerprint, and keeps them in
+`app:vesper-mosaic-display` pinned to the box's fingerprint, over the site's link (`vesper.mosaic`, see [Remote access](#remote-access)), and keeps them in
 `<data>/machine/mosaic.json`; each box keeps its own as well (it keeps showing while the site's
 server is down). A machine running a Vesper server is never a display box on a claim the box
 hasn't confirmed (its screens are Vesper's own outputs, Configure Screens), and an address can't
@@ -1738,6 +1807,28 @@ forwarded to the Codex box; a show box plays a prepared asset's original while i
 copying to it. Jobs not finished survive a restart. There is no WebSocket message for jobs: clients poll the status
 (Oriel every 2 s while jobs are open); asset changes arrive as `documentChanged` as usual.
 
+### Preview copies
+
+IDN's media library on the Codex box makes a small copy of each video (H.264 + AAC in MP4, at
+most `height` lines, about `kbps`; none for a video already that small, for pictures or for
+sound), so Oriel and the site's other machines can look at a video without its original.
+Outputs always play the original. FFmpeg's `ffmpeg` and `ffprobe` come from IDN's programs
+folder (`--idn-programs`, the package's `/usr/lib/vesper/idn/bin`, else beside `vesper`), else
+the `PATH`.
+
+| Route | |
+|---|---|
+| `GET /api/v1/codex/previews` | `PreviewCopies {on, height, kbps, maker, error?, copies, bytes}`: the setting "Make preview copies" (the library's own; IDN's default on), the copies' lines and bit rate, the maker (`working`, `off`, `waiting` with `error` naming the program missing, looked for again every 20 s), the copies on disk; `503` while the library isn't open. Also `CodexStatus.mediaLibrary.previews` on the Codex box |
+| `PUT /api/v1/codex/previews` | `UpdatePreviewCopies {on}` (admins, audited `codex.previewCopies`) → `PreviewCopies`; `codexChanged {parts: ["status"]}` |
+| `GET`, `HEAD /api/v1/codex/library/{id}/preview` | library item `id`'s preview copy (`video/mp4`): `206` with `Content-Range`, at most 8 MiB an answer (from the start when no `Range` is sent), `416` for a range past its end, `404` while it has none (yet); a `HEAD` says its whole length (`Content-Length`) and `Accept-Ranges: bytes` |
+
+On a show box, `…/previews` answers `409 codexElsewhere`; `…/library/{id}/preview` is answered
+by the box itself with a copy fetched from the Codex's library at the first `GET` (`404` for a
+copy over 512 MB; `503` while another request's fetch of it is under way), kept in
+`codex-cache/previews/` (at most 2 GB, the oldest go first). A `HEAD` fetches nothing: before
+the copy is fetched it answers `200` with the length the Codex's library gives. While the Codex
+can't be reached a copy fetched before still plays; without one the answer is `503`.
+
 ## Reports
 
 `GET /api/v1/reports/ccli?from=YYYY-MM-DD&to=YYYY-MM-DD` → `CcliReport {from, to, rows, uses}`
@@ -1919,10 +2010,13 @@ shows the camera's picture full frame (one layer, `{id: 1, source: {kind: "camer
 engine fills program and preview with the first scenes; the scenes last on program and preview
 are put back when the engine starts again (a restart, a format change, a server restart).
 
-`SwitcherStatus {program?, preview?, transition, inTransition, position, ftb, ftbLevel}`:
+`SwitcherStatus {program?, preview?, transition, inTransition, position, ftb, ftbLevel, tally}`:
 `program` and `preview` are scene IDs; `transition` the next one; `inTransition` a take running
 or the T-bar off its ends, `position` where the transition is (0–1); `ftb` fade to black on,
-`ftbLevel` how far (0–1). Errors of switching: `404` no such scene, `400` a bad body, `409`
+`ftbLevel` how far (0–1). `tally` is `TranseptTally {program, preview}` from the engine's state:
+the IDs of the cameras, inputs and scenes shown on program (on air) or on preview, themselves or
+as a shown layer of a scene there (nested scenes and global layers too), each list sorted (the
+vertical version's `SwitcherStatus` has none). Errors of switching: `404` no such scene, `400` a bad body, `409`
 Transept off or the engine refused (its reason in `message`).
 
 `TranseptTransition {kind, durationMs, soft?, pattern?, invert?}`: `kind` is `cut`, `mix` (the
@@ -1953,27 +2047,28 @@ about 25 a second, fade to black), the format and the compositor.
 <a id="transept-library"></a>Capability `transeptLibrary`. Besides the cameras, Transept keeps
 **inputs**, **scenes made here** and **global layers**; `TranseptStatus` carries them as
 `inputs: TranseptInputEntry[]`, `scenes` (the cameras' and these, in order) and
-`globalLayers: SceneLayer[]`, plus `multiview: MultiviewTile[]`. Reads need any paired client;
-setting them up needs an **admin**; showing and hiding layers and changing a title's text need
-an **operator**. Changes and refusals are audited as `transept.input.add|update|remove`,
+`globalLayers: SceneLayer[]`, plus `multiview: MultiviewTile[]`. Reads need any paired client.
+Scenes and titles (the collection's documents, see [below](#transept-documents)) are made and
+changed by an **operator**, as are showing and hiding layers and a title's live text; the other
+inputs and the global layers need an **admin**. Changes and refusals are audited as `transept.input.add|update|remove`,
 `transept.scene.add|update|remove|order`, `transept.global.add|update|remove` and
 `transept.title.text`; showing and hiding layers isn't (a refusal is).
 
 | Route | |
 |---|---|
 | `GET /api/v1/transept/inputs` | `TranseptInputEntry[]`, in the order they were added |
-| `POST /api/v1/transept/inputs` | `PutTranseptInput {name, source}` (admins) → `201 TranseptInputEntry`; `400` with `field`, `409` a name taken (ignoring case) or 64 inputs already |
+| `POST /api/v1/transept/inputs` | `PutTranseptInput {name, source}` (admins; a title: operators) → `201 TranseptInputEntry`; `400` with `field`, `409` a name taken (ignoring case) or 64 inputs already |
 | `GET /api/v1/transept/inputs/{id}` | one `TranseptInputEntry`; `404` |
-| `PUT /api/v1/transept/inputs/{id}` | `PutTranseptInput`, whole (admins) → `TranseptInputEntry`; a new name or a title's text is changed in place, anything else sets the input up again (every scene showing it follows) |
-| `DELETE /api/v1/transept/inputs/{id}` | (admins) → `204`; `409` while a layer, a global layer or the luma wipe uses it (`message` names them) |
+| `PUT /api/v1/transept/inputs/{id}` | `PutTranseptInput`, whole (admins; a title that stays a title: operators) → `TranseptInputEntry`; a new name or a title's text is changed in place, anything else sets the input up again (every scene showing it follows) |
+| `DELETE /api/v1/transept/inputs/{id}` | (admins; a title: operators) → `204`; `409` while a layer, a global layer or the luma wipe uses it (`message` names them) |
 | `PUT /api/v1/transept/inputs/{id}/text` | `PutTitleText {text, subtext?}` (operators): a title's lines, live (`subtext` absent: kept) → `TranseptInputEntry`; `409` not a title |
 | `GET /api/v1/transept/fonts` | the font families titles can use (`409` Transept off) |
-| `POST /api/v1/transept/scenes` | `PutTranseptScene {name, layers}` (admins) → `201 TranseptScene`; `400` with `field` (`name`, `layers`, `layers[n].source`, `…rect`, `…crop`, `…opacity`, `…fade`, `…name`), `409` a name taken or 64 scenes already |
+| `POST /api/v1/transept/scenes` | `PutTranseptScene {name, layers}` (operators) → `201 TranseptScene`; `400` with `field` (`name`, `layers`, `layers[n].source`, `…rect`, `…crop`, `…opacity`, `…fade`, `…name`), `409` a name taken or 64 scenes already |
 | `GET /api/v1/transept/scenes/{id}` | one `TranseptScene`; `404` |
-| `PUT /api/v1/transept/scenes/{id}` | `PutTranseptScene`, whole (admins) → `TranseptScene`; `409` a camera's own scene |
-| `DELETE /api/v1/transept/scenes/{id}` | (admins) → `204` (off the buses with it); `409` a camera's own scene, or one another scene shows |
-| `POST /api/v1/transept/scenes/{id}/duplicate` | (admins) a copy made here, named `<name> copy` (a camera's scene too: that is how it becomes editable) → `201 TranseptScene` |
-| `PUT /api/v1/transept/scene-order` | `SceneOrder {scenes}` (admins): every scene's ID once, in the new order → `TranseptScene[]`; `400` otherwise |
+| `PUT /api/v1/transept/scenes/{id}` | `PutTranseptScene`, whole (operators) → `TranseptScene`; `409` a camera's own scene |
+| `DELETE /api/v1/transept/scenes/{id}` | (operators) → `204` (off the buses with it); `409` a camera's own scene, or one another scene shows |
+| `POST /api/v1/transept/scenes/{id}/duplicate` | (operators) a copy made here, named `<name> copy` (a camera's scene too: that is how it becomes editable) → `201 TranseptScene` |
+| `PUT /api/v1/transept/scene-order` | `SceneOrder {scenes}` (operators): every scene's ID once, in the new order → `TranseptScene[]`; `400` otherwise |
 | `POST /api/v1/transept/scenes/{id}/layers/{layer}/visible` | `LayerVisible {on}` (operators): the layer shown or hidden, fading over its `fade`; kept → `TranseptScene`; `404` no such layer |
 | `GET /api/v1/transept/global-layers` | `SceneLayer[]`, bottom to top |
 | `POST /api/v1/transept/global-layers` | `SceneLayer` (admins; `id` ignored) → `201 SceneLayer` (numbered from 1); `409` 8 already, or a scene with no room left |
@@ -2006,7 +2101,9 @@ refusal). `TranseptInputSource` by `kind`:
   through another input) or straight to program. Its camera isn't removed while it exists.
 
 **Scenes and layers.** A camera's own scene (`camera` set) follows its camera and isn't edited;
-duplicate it to make an editable one. A scene made here holds up to 16 layers, the global layers
+duplicate it to make an editable one. The scenes made here and the titles are documents of the
+collection ([below](#transept-documents)); `TranseptScene.problem?` says why some of a scene's
+layers show nothing on this box (`input missing: …`). A scene made here holds up to 16 layers, the global layers
 counted (`layers.length + globalLayers.length ≤ 16`). `SceneLayer {id, name, source, rect, crop,
 opacity, visible, fade}`: `id` the layer's number in its scene, kept while it stays (`0` or
 absent in a request: a new layer, numbered by the server; the numbers of a scene sent back are
@@ -2024,6 +2121,71 @@ layers), drawn over every scene; it shows a camera, an input or a colour, not a 
 scene's), `rect` `[x, y, w, h]` as fractions of the picture and `label` (its label strip, along
 its bottom). A client crops the stream's picture by these to show a live thumbnail per scene or
 input. Empty while the engine isn't running; it changes as inputs and scenes come and go.
+
+<a id="transept-multiview-layout"></a>**The multiview's layout** (capability `transeptThumbs`):
+`multiviewLayout` (a `MultiviewLayout`) is the layout chosen: `all` (the default: the engine's
+own, every camera, input and scene below preview and program), `scenes` (only the scenes, in
+their order), `cameras` (only the cameras) or `buses` (only preview and program, side by side).
+`PUT /api/v1/transept/multiview` with `PutMultiviewLayout {layout}` (admins, audited as
+`transept.multiview`) sets it → `TranseptStatus`: kept in the machine's settings, applied to the
+running engine at once (no restart) and again at every start and whenever scenes, cameras or
+inputs change. It changes nothing on program.
+
+**Scene thumbnails** (capability `transeptThumbs`): `GET /api/v1/transept/scenes/{id}/thumbnail`
+is a scene's picture as a JPEG 320 wide (the program's shape), drawn by the engine whether the
+scene is on a bus or not, for a scene the multiview doesn't show live. Any paired client (a
+`token` in the query for an `<img>`). The server keeps the last one per scene and draws a new
+one at most every 3 s, or (a scene changed: its layers, the global layers) at most every 0.5 s,
+so any number of clients can ask; the scene's inputs come into use at a thumbnail's size for a
+few seconds after each, so asking every few seconds shows them live. `ETag` / `If-None-Match`
+→ `304` while it is the same picture. `404` no such scene, `409` the engine isn't running.
+
+### Scenes and titles as documents
+
+<a id="transept-documents"></a>The **scenes made here** and the **titles** are documents of the
+collection the box shows (kinds `transeptScene` and `transeptTitle`, in
+`portable/transeptScene/` and `portable/transeptTitle/` of the collection), so the Codex
+carries them like its other documents: two-way sync of a collection, packages and exports of
+a collection, Open from (`CreatePackage.items` takes `transeptScene`, with the titles and
+scenes it shows, and `transeptTitle`; `CollectionItems.transeptScenes` / `transeptTitles` list
+them), the trash and `documentChanged`; a show box shows its Codex's and writes through to it.
+Every box showing the collection has them. The cameras and their own scenes, the other inputs,
+the global layers, the rundowns and the rest stay the box's (`machine/transept.json`, in its
+settings backups); the settings backups no longer hold the scenes and titles (the collection's
+backups do: an export, a sync).
+
+- **Through Transept's routes** (above, unchanged): a scene or title made, changed, duplicated
+  or removed there is written into the collection (checked against the box first), then
+  shown; `503` and nothing changed when the collection can't take it (a show box whose Codex
+  can't be reached).
+- **As documents** (any change from elsewhere is taken by the box's Transept at once, the
+  running engine following):
+
+| Route | |
+|---|---|
+| `GET /api/v1/transept-scenes` | `TranseptSceneEntry[]` (`TranseptSceneDoc {schemaVersion, id, name, sortKey, layers, vertical?, names?}` + `revision`), by sort key |
+| `POST /api/v1/transept-scenes` | a partial `TranseptSceneDoc` (operators and admins, viewers `403`; `id` and `name` filled in when absent, last place) → `201`; `400` with `field` (a document's checks: a UUID, a name, at most 16 layers each in range, never showing itself; what its layers show needn't be on this box) |
+| `GET`, `PUT`, `DELETE /api/v1/transept-scenes/{id}` | one; whole, `If-Match` (operators); into the trash (operators) → `204` |
+| `GET`, `POST /api/v1/transept-titles`, `GET`, `PUT`, `DELETE …/{id}` | the same for `TranseptTitleDoc {schemaVersion, id, name, sortKey, title: TranseptTitle}` (`TranseptTitleEntry`) |
+
+- **Input missing:** a scene naming a camera, an input or a scene this box doesn't have (made
+  on another box) is kept: that layer shows nothing and `TranseptScene.problem` says
+  `input missing: …` (naming the layers) until one exists here. A scene document carries the
+  names of the cameras and inputs it shows (`names`: ID → name); a box without that ID shows
+  its camera or input of the same name (ignoring case), also once one is added or renamed (the
+  scene is then saved with this box's ID, its name kept). A layer showing a camera's own
+  scene is written into the document as a layer of that camera (the same picture; a camera's
+  scene ID is the box's own). It stays editable here; its missing layers are kept as they are.
+  Scenes from documents that show each other in a loop, or nest too deep, say so in
+  `problem` (they show nothing). An operator's shown/hidden state is dropped for a layer whose
+  source a document change replaced.
+- **The box's own show-time state** is never a document change: layers shown or hidden by
+  operators and a title's live text (`…/visible`, `…/text`) are kept on the box where they
+  differ from the documents (until the scene or title is changed here), and so is the order of
+  the scenes (`scene-order`; scenes new in the collection go last, by sort key).
+- A settings file from before (an older server's, a settings backup restored) has its scenes and
+  titles moved into the collection at the next start or restore.
+- `CollectionCounts` has `transeptScenes` and `transeptTitles`.
 
 ### Rundowns
 
@@ -2209,9 +2371,13 @@ or than 15 minutes of it would take, and stops (an alert) when the disk falls un
 durationS, bytes, videoKbps, skippedPictures, encoder, isos, vertical?}`: `durationS` doesn't count paused
 time; each ISO is `{camera, name, file, state, error?, bytes}`, and `vertical` the vertical
 version's file in the same shape (`camera` empty). `disk` in the status is
-`TranseptDiskStatus {folder, freeBytes?, bytesPerHour, neededBytes}`: what an hour takes with
-the settings (the program, and each camera with `iso`) and the least free space a recording
-starts with.
+`TranseptDiskStatus {folder, freeBytes?, bytesPerHour, neededBytes, secondsLeft?, atCurrentRate,
+low}`: what an hour takes with the settings (the program, and each camera with `iso`) and the
+least free space a recording starts with; `secondsLeft` how long recording can go on (the free
+space less the half of `minFreeGb` where a recording stops), at the running recording's own
+rate over every file it writes once it has run 30 s and isn't paused (`atCurrentRate`), else at
+`bytesPerHour`; `low` under 10 minutes of it (`TRANSEPT_DISK_LOW_S`) or less free than
+`neededBytes`.
 
 ### Vertical version
 
@@ -2242,7 +2408,7 @@ back at the engine's next start (without kept buses it starts on the program's s
 | `PUT  /api/v1/transept/vertical/transition` | `TranseptTransition` (operators, audited), checked as the program's → `TranseptTransition` |
 | `POST /api/v1/transept/vertical/preview`, `…/program` | `PutBus {scene}` (operators): the scene's vertical framing on that bus → `VerticalStatus`; `404` no such scene, `409` not made |
 | `POST /api/v1/transept/vertical/cut`, `…/take` | (operators) swap at once, or run its transition → `VerticalStatus`; `409` not made |
-| `PUT  /api/v1/transept/scenes/{id}/vertical` | `PutVerticalFraming {layers?}` (admins, audited `transept.scene.vertical`): the layers placed by hand, the others centre-cropped (absent or empty: all) → `TranseptScene`; a camera's own scene too; `400` with `field` (`layers[n].layer`: not a layer of the scene or listed twice, `layers[n].rect`, `layers[n].crop`) |
+| `PUT  /api/v1/transept/scenes/{id}/vertical` | `PutVerticalFraming {layers?}` (operators: it is the scene's; audited `transept.scene.vertical`): the layers placed by hand, the others centre-cropped (absent or empty: all) → `TranseptScene`; a camera's own scene too; `400` with `field` (`layers[n].layer`: not a layer of the scene or listed twice, `layers[n].rect`, `layers[n].crop`) |
 
 `VerticalStatus {enabled, mode, running, problem?, width, height, transition, switcher?}` is also
 `TranseptStatus.vertical` (in `transeptChanged`): `running` while it is made, `problem` why not
@@ -2313,6 +2479,39 @@ fader, before mute), then `master` (what the stream carries) and `monitor`, dBFS
 whole dB over the last 100 ms (`-60`: silence). At most 10 a second, only while a level changes
 and only while Transept runs. Not sent to `?stream=events` connections.
 
+**Mixed in Cantor.** While [Vesper Cantor](#cantor)'s desk runs on the same server, the
+stream's sound is the **desk's stream bus** (its dedicated stereo bus for the livestream: each
+channel's `stream` send, on at 0 dB after its fader on a new desk) instead of the mix above;
+when the desk stops (Cantor turned off, a restore, the server stopping) the mix above is back
+at once. Either way the switch is a 100 ms crossfade, with no restart of anything. The status
+then carries `streamMix.cantor` (`TranseptCantorMix`, status only):
+`{channels: [{id: "desk:N", n, name, levelDb, muted}], masterDb, masterMuted, verticalBus}`:
+the desk's channels on the desk (a stereo pair once, by its first channel), each with its send
+into the stream bus (`levelDb` −60 at or under the floor, `muted` the send off), and the stream
+bus's own fader as the master. The kept mix (`sources`, `masterDb`, `masterMuted`) stays as it
+was for when Cantor stops, and admins may still change its sources.
+
+The same routes move the desk then (operators, as on the desk): `PATCH …/sources/desk:N`
+sets channel N's send into the stream bus (`levelDb` at or under −60 is off on the desk,
+`muted` turns the send off); `PATCH …/master` the stream bus's fader and mute; a `solo` is
+`409` (solos are the desk's); another source ID is `404`. Meters: `desk:N` (the channel after
+its fader, from the desk's meters), `master` (the stream as taken from the desk) and `monitor`
+(the stream: the headphones hear it, solos being the desk's). The vertical version takes the
+stream bus too while it follows program; switched on its own (`separate`) it takes the desk
+bus an admin chose:
+
+| Route | |
+|---|---|
+| `PUT /api/v1/transept/sound/cantor-vertical-bus` | `PutTranseptCantorVerticalBus {bus}` (admins, audited as `transept.sound.cantorVerticalBus`): `main`, `aux:1`–`aux:16`, `group:1`–`group:8` or `matrix:1`–`matrix:8`; `null` the default `matrix:1` → `TranseptStreamMix` (kept as `cantorVerticalBus`); `400` with `bus` for anything else |
+
+How: the desk's own output is tapped in the server (no network hop, no IDN Node needed): each
+bus taken is found on two desk outputs by the output patch (the stream bus is `bus:84`/`bus:85`)
+or, when no output carries it, put on the two free outputs nearest the top (as the engine's
+`switcher_feed` does), and queued like Vesper's sound. With the machine's IDN Node the switcher's
+outputs with sound (the program, Preview, the monitor) also come onto free desk inputs by
+themselves (the engine's `switcher_inputs`; Cantor's `PATCH` takes `switcher_inputs` and
+`switcher_input`, admins).
+
 ### Preview video
 
 <a id="transept-video"></a>`GET /api/v1/transept/video` (capability `transeptVideo`) is a
@@ -2330,7 +2529,7 @@ The client sends JSON text messages (`TranseptVideoRequest`):
 
 | Message | |
 |---|---|
-| `{"type": "subscribe", "streams": ["program", "preview", "inputs", "vertProgram", "vertPreview"], "format"?: "h264" \| "jpeg"}` | starts those streams (others stay as they are) in that format (`h264` when absent); a stream subscribed again switches to the format given |
+| `{"type": "subscribe", "streams": ["program", "preview", "inputs", "vertProgram", "vertPreview"], "format"?: "h264" \| "jpeg" \| "idn"}` | starts those streams (others stay as they are) in that format (`h264` when absent); a stream subscribed again switches to the format given |
 | `{"type": "unsubscribe", "streams": [...]}` | stops them |
 
 `program` is the engine's program, `preview` the scene on preview (following it when preview
@@ -2384,6 +2583,365 @@ offset  size  field
 - **Slow clients:** a client whose queue holds 3 pictures of a stream gets none of that stream
   until its next keyframe (forced at once), which carries the discontinuity flag. The queue
   never grows.
+
+#### Previews as IDN media
+
+<a id="transept-idn-media"></a>With capability `transeptIdnMedia`, `program`, `preview` and
+`inputs` subscribed with `"format": "idn"` get **no pictures on the socket**: each is answered
+with `{"type": "idnSource", "stream", "source", "port"?}` (`TranseptVideoMessage::IdnSource`),
+the switcher engine's IDN source to receive it from (through the PC's IDN Node, with the site's
+encryption; on the server's own machine from the output's shared memory), or with a
+`streamError` saying why there is none (`Transept is off`, `the engine is starting`, `nothing
+is on program yet`, …; the vertical streams: not offered so). The sources are the engine's
+outputs: `HOST (Transept)` (the program, announced while there is a scene), `HOST (Transept
+(Preview))` (the preview bus, sent from the engine's start) and `HOST (Transept (Multiview))`
+(the multiview, 1920 × 1080 at about 15 pictures a second, sent **only while a client holds it**:
+from its `idn` subscribe until it unsubscribes, subscribes it in another format or closes the
+socket). A source that goes away while held (Transept turned off, its engine stopped or started
+again, the program taken off the lists) is let go within a second and told as a `streamError`
+for that stream: the client subscribes it as `idn` again (the app every 3 s). `port` is the source's port on the server's machine. IDN encodes an output only for its
+receivers, at the size each asks for (`InputConfig::max_size`; equal sizes share one encode), so
+a receiver's size is the preview profile: the Transept app asks 960 × 540 for Program and
+Preview and 1280 × 720 for the multiview. The vertical streams, meters and everything else stay
+on the sockets. The Transept app falls back to `h264` or `jpeg` by itself when it has no IDN Node
+or a source fails (`docs/TRANSEPT-PLAN.md`, "Previews as IDN media").
+
+## Cantor
+
+<a id="cantor"></a>**Vesper Cantor**, the mixing desk (capability `cantor`; `docs/CANTOR-PLAN.md`).
+Its engine, IDN's mixing desk (`idn-mixer`), runs inside the Vesper server while the box's Cantor
+setting is on: 32 input channels, 64 desk inputs, 48 kHz, blocks of 64 samples (Config may
+choose 32, 128 or 256: `PUT` with `block`); a main bus, 16
+aux buses, 8 groups, 8 matrix mixes, 8 FX buses, 16 DCAs, 8 mute groups, a stream bus and a
+monitor (headphones) bus. With the machine's IDN Node its inputs come from the site's routing
+matrix (route transmitters to `HOST (Cantor)`) and its buses go out as the IDN source
+`HOST (Cantor)`. **Vesper's own sound** (the program audio bus, as the room hears it) is fed into
+the desk on desk inputs 63–64; a new desk plays them on the stereo pair "Vesper", channels
+31–32 (any channel may take those inputs later).
+
+**Kept:** the setting, each snapshot's recall fade and Config's settings (the wedges, the custom
+fader layers, the block size, what a recall takes and its default fade) in
+`<data>/machine/cantor.json`; the desk
+itself (its settings, snapshots, channel presets) in the engine's own files in
+`<data>/machine/cantor/`. Both are one settings-backup item (key `machine/cantor.json`, kind
+`cantor`; the desk's files bundled under `desk`); restoring it stops the desk, puts the desk's
+files back and starts it again.
+
+| Route | |
+|---|---|
+| `GET   /api/v1/cantor` | `CantorState {status, desk, busSources}`: Vesper's `CantorStatus`, the desk's state as the engine reports it (`desk` is null while it doesn't run) and each desk bus's two sources in the engine's output patch (`busSources`: `{"main": ["bus:0", "bus:1"], "aux:3": […], "group:N", "matrix:N", "fx:N", "stream", "headphones"}`) |
+| `PUT   /api/v1/cantor` | `PutCantor {enabled, block?}` (admins, audited `cantor.settings`) → `CantorState`. `block` (32, 64, 128 or 256, `CANTOR_BLOCKS`; else `400`): the samples a block the desk starts with, kept; a running desk given another one is stopped and started again with it (a moment of silence: Config's "Apply & restart audio") |
+| `GET   /api/v1/cantor/sources` | `CantorSources {site, sources, receiver, inputs, routes, problem?}`, read from the engine's routing data (`Console::routing()`): the network's sources by their names as given and this machine's transmitters as `machine (name)` (`CantorSource {name, channels (0: not known), machine, device?, kind?, channelNames}`, device and channel names as this machine's IDN Node heard them from the site; the desk's own transmitter and endpoints left out); the desk's own receiver (`receiver`, the engine's `desk.receiver`), its channels (`inputs`) and the routes onto it (`CantorRoute {input (from 1), source, sourceChannel (from 0)}`): a desk input below `inputs` with no route is free. `problem` (and nothing listed) while the desk doesn't run or without an IDN Node on this machine. Config's "Sources found on IDN": Add routes a source's channels onto free desk inputs with the engine's `route {receiver: <receiver>, changes: [{ch, tx, tx_ch}]}` (`ch`, `tx_ch` from 0), Take off sends the same inputs without `tx` (cleared). The desk routes only onto its own receiver (and its own transmitter onto another receiver on this machine); other routes are refused by the engine |
+| `PATCH /api/v1/cantor` | `PatchCantor {commands: [{cmd, body}]}` (1–64; the role the commands need) → `CantorState`. Run in order; a refused one is skipped and the rest still run (a batch holds unrelated controls' changes); any refusal is a `400` saying each one (`command N (cmd): why`, joined by `; `). `409` while Cantor is off, `503` while its desk doesn't run |
+| `GET   /api/v1/cantor/plugins[?rescan=1]` | the CLAP/VST3 plugins on the server (`key`, `name`, `vendor`, `format`); a rescan: admins |
+| `GET   /api/v1/cantor/plugin-params?channel=N&index=I` (or `bus=B`, or `fx=K` for FX bus K's plugin effect) | a plugin's parameters (`id`, `name`, `min`, `max`, `default`, `value`, `text`) |
+| `GET   /api/v1/cantor/meters` | WebSocket (operators; a paired key or `?session=` as the Transept sockets): binary meter frames |
+| `GET   /api/v1/cantor/headphones` | WebSocket (operators, the same sign-in): the desk's headphone bus for the engineer's PC, as Transept's monitor chunks; `?format=idn`: where the bus is as IDN media instead ([below](#cantor-idn-headphones)) |
+| `GET   /api/v1/cantor/talkback` | WebSocket (operators, the same sign-in): the engineer's talkback microphone up from the PC, and talk on/off as text; one PC at a time (`409` while another one is connected or Cantor is off) |
+| `GET   /api/v1/cantor/voice` | `CantorVoice` (as `GET /api/v1/cantor`): the musicians' phones and their talkback channel ([Phones](#cantor-phones)) |
+| `PUT   /api/v1/cantor/voice/setup` | `PutCantorVoiceSetup {channel?, latency?, deskChannel?}` (admins) → `CantorVoice` |
+| `PUT   /api/v1/cantor/voice/sends` | `PutCantorVoiceSends {aux, main, stream, confirm?}` (operators) → `CantorVoice`; turning `main` or `stream` on without `confirm` is a `409` |
+| `POST  /api/v1/cantor/voice/devices` | (operators) a new phone → `CantorVoicePairing {device, code, link, qrSvg, expiresMs}` |
+| `DELETE /api/v1/cantor/voice/devices` | (operators) every phone removed → `CantorVoice` |
+| `PATCH /api/v1/cantor/voice/devices/{id}` | `PatchCantorVoiceDevice {name?, muted?, mixes?, expiresMs?, onExpiry?}` (operators) → `CantorVoice` |
+| `DELETE /api/v1/cantor/voice/devices/{id}` | (operators) the phone removed → `CantorVoice` |
+| `POST  /api/v1/cantor/voice/devices/{id}/archive` | (operators) archived → `CantorVoice` |
+| `POST  /api/v1/cantor/voice/devices/{id}/reactivate` | (operators) an archived phone back with a new pairing code → `CantorVoicePairing` |
+| `POST  /api/v1/cantor/voice/enrol` | `CantorVoiceEnrol {code, device?}` (the phone; no key) → `CantorVoiceEnrolled {deviceId, name, credential}`; a wrong or used code `403`, more than 5 wrong a minute from one address `429` |
+| `POST  /api/v1/cantor/voice/session` | (the phone, `Authorization: Bearer <credential>`) → `CantorVoiceSession {deviceId, name, user, voice, channel, voiceToken, muted, mixes: [{mix, name, token}], expiresMs}`; an archived, removed or unknown phone `401` |
+| `GET   /api/v1/cantor/recordings` | `CantorRecordings {recordings, library, problem?}` (operators): the recording in progress first (`growing`), then the desk's; each `{name, title, place: library\|folder, started?, seconds, bytes?, tracks: [{channel, name}], growing, peaks, libraryId?}`; `library`: new recordings go to the Codex's media library (one item of kind `recording`, never in `/codex/library`) |
+| `PATCH /api/v1/cantor/recordings/{name}` | `PatchCantorRecording {title}` (operators, audited `cantor.recording.rename`) → `CantorRecordings` |
+| `DELETE /api/v1/cantor/recordings/{name}` | (operators, audited `cantor.recording.delete`; the app confirms first) → `CantorRecordings` |
+| `GET   /api/v1/cantor/peaks?recording=R[&track=N][&points=P]` | `CantorPeaks {rate, level, frames, growing, min, max}` (operators): the recording's waveform, about `points` pairs (default 1000, at most `CANTOR_MAX_PEAK_POINTS`), the track of desk channel `N` or every track folded |
+| `POST  /api/v1/cantor/markers` | `PostCantorMarker {name?, color?, agoMs?}` (operators) a marker in the recording being made, `agoMs` (≤ 10000) back from now → `CantorMarker {id, at, name, color?, kind?, by?}`; not recording `409` |
+| `POST  /api/v1/cantor/recordings/{name}/markers` | `CantorMarkerChange {at, name?, color?}` (operators) → `CantorRecordings`; `at` past the end `400` |
+| `PATCH /api/v1/cantor/recordings/{name}/markers/{id}` | `CantorMarkerChange {at?, name?, color?}` (operators; `name ""` gives it back its number, `color ""` clears) → `CantorRecordings` |
+| `DELETE /api/v1/cantor/recordings/{name}/markers/{id}` | (operators) → `CantorRecordings` |
+| `GET   /api/v1/cantor/tracks` | `CantorTracks {tracks, folder, problem?}` (operators): the desk's tracks folder, each `CantorTrack {folder, name, seconds, tempoBpm?, timeSignature, countIn: own\|desk, stems: [{file, role, name, channels}], sections: [{name, at, kind?, color?}], files, described, problem?}` |
+| `PUT   /api/v1/cantor/tracks/{track}` | `PutCantorTrack {name, tempoBpm?, timeSignature, countIn, stems, sections}` (operators, audited `cantor.track.describe`): writes the folder's `track.json` → `CantorTracks`; stems must be WAVs there (1–`CANTOR_MAX_STEMS`), sections ≤ `CANTOR_MAX_SECTIONS` |
+| `DELETE /api/v1/cantor/tracks/{track}` | (operators, audited `cantor.track.delete`) the folder; loaded in the player `409` → `CantorTracks` |
+| `PUT   /api/v1/cantor/tracks/{track}/files/{file}` | the raw WAV (`application/octet-stream`, at most `CANTOR_MAX_STEM_BYTES`; operators, audited `cantor.track.file`): one stem into the folder (made if new); not a RIFF/RF64 WAVE `400` → `CantorTracks` |
+| `GET   /api/v1/cantor/surfaces` | `CantorSurfaces {rev, mackie: {port?, connected, problem?}, osc: {on, port, allow, listening?, problem?, clients, refused}, midiInputs, midiOutputs, midiProblem?, running}` (admins): the desk's control surfaces as set and running; `rev` changes with every change of the setting |
+| `PUT   /api/v1/cantor/surfaces` | `PutCantorSurfaces {rev?, mackie?, osc?: {port, allow}}` (admins, audited `cantor.surfaces`): both as wanted (absent: off), applied to the running desk → `CantorSurfaces`; an OSC port under 1024, no address or more than `CANTOR_MAX_OSC_ALLOW`, or one that isn't an IP address `400`; `rev` (a read's) given and the setting changed since `409`. Both are full control of the desk on the LAN with no sign-in (IDN's), OSC limited to the allow list's senders (OSC has no password, so it is never on without one) |
+
+**Commands** are the engine's own (see IDN's `idn-mixer` README for every field): `cmd` names it,
+`body` is its body, settings as JSON merge patches (arrays merge element by element, `null`
+keeps one: `"eq": [null, {"gain": 3}]` changes band 2 alone). Channels and buses count from 1.
+
+- **Operators** (mix): `channel`, `channels` (faders, mutes, pans, solos, processing, sends,
+  DCA and mute-group membership), `send`, `bus`, `group`, `matrix`, `fx` (levels, processing,
+  effects, GEQ), `dca`, `mute_group`, `talkback`, `clear_solo`, `snapshot_recall`,
+  `copy_channel`, `channel_reset`, `preset_save`, `preset_load`, `preset_delete`, `insert`,
+  `plugin_set`, `loudness_reset`, `preamp`, `identify_input`, `identify_receiver`, `iem_mix`
+  (a musician's IEM mix: levels, master), and `desk` with `solo_afl` and/or `automix` alone
+  (PFL or AFL; the auto-mix's switch).
+  A plugin chain's strip (`insert`, `plugin_set`, `plugin-params`) is `{"channel": N}`,
+  `{"bus": "main" | 1–16 | "stream" | "headphones"}`, `{"group": N}`, `{"matrix": N}` or
+  `{"fx": K}` (an FX bus: sends → built-in effect → EQ / dynamics → plugins → fader; the host
+  sets such plugins fully wet). An FX return goes into main unless `fx {"fx": K, "to_main":
+  false}`, and into the aux buses by its sends `fx {"fx": K, "aux_sends": [null | {on, level}
+  × 16]}` (after its fader: a reverb in a wedge or an in-ear mix); a matrix mix's sources are
+  33 (main, aux 1–16, groups 1–8, FX 1–8). Any bus strip's loudness is metered once its
+  `loudness` is on (`bus {"bus": 3 | "headphones", "loudness": true}`, likewise `group`,
+  `matrix`, `fx`; off by default, a little CPU per metered bus; main and stream always, and
+  `loudness` on them is refused with 400); `loudness_reset {}` starts every integrated
+  reading again (main, stream and every metered bus). A list of places longer than the desk
+  has (`aux_sends`, `sends` 16; `fx_sends` 8; `sources` 33; `dca` 16; `mute_groups` 8; `eq`
+  8; `geq.gains` 31; `talkback`'s `aux` 16) is refused with 400.
+- **Admins** (set up): `desk` (desk-wide settings: the clock `auto`/`card`/`site`/`own`/`device`
+  with `clock_device`, output delays, duckers, the feedback detector's thresholds `feedback`,
+  audio follows video's `afv` `off` and `fade` (its `switcher` and `on` are Vesper's: a `400`),
+  …), `output` (the output
+  patch and an output's delay), `route`, `receiver_latency`, `endpoint_add`, `endpoint`,
+  `endpoint_remove`, `switcher_feed`, `switcher_inputs`, `switcher_input`, `snapshot_save`,
+  `snapshot_delete`, `snapshot_order`, `plugins_scan`, `iem_mix_add`,
+  `iem_mix_delete`; a `channel` or `channels` patch that sets `source`, `input_b`, `use_b`,
+  `failover`, `link` or `safe`, a bus patch that sets `safe`, and a `talkback` patch that sets
+  its `channel`.
+- **Operators, recording and soundcheck** (IDN's desk records and plays back; Vesper drives it):
+  `record_start {channels?, name?}` (`channels`: desk channels, all when left out), `record_stop`,
+  `soundcheck {name}` (a recording plays instead of the stage; no name ends it),
+  `soundcheck_transport` (`play`, `pause`, `locate` with seconds, `loop` the whole on or off; the app's Stop is pause and locate 0), `soundcheck_live {n,
+  live}` (desk channel `n` hears the stage again), `soundcheck_loop {from, to, speed}` (0.5–1.5×,
+  pitch kept; `null` lets go), `snapshot_from_recording {recording, name, end?, include_iem?}` (a
+  new snapshot of the desk as recorded; a name the desk keeps already is a `400`: it never saves
+  over one), `peaks_make`. `record_start` during a soundcheck and `soundcheck` while recording are
+  a `409`. Markers are the routes above (`record_marker` and `marker_*` aren't commands);
+  `recording_move` and the offline desk aren't offered.
+- **Operators, the track player (Cantor Live 3):** `player_load {tracks}` (folders of the
+  tracks folder, at most 64; `[]` unloads; during a soundcheck a `409`, and `soundcheck` while
+  the player is loaded a `409`), `player_play {track?, section?}`, `player_pause`, `player_stop
+  {fade_s}`, `player_next` (the set's next track, at once with no gap while playing; on the
+  last a `400`), `player_jump {section, now}` (at the next bar line unless `now`),
+  `player_loop {on, section?}` (vamp), `player_count_in {bars}` (the desk's click, then play);
+  Vesper's own `set_list {tracks}` (the set list the page and a slide's `cantorTrack` load,
+  kept in `CantorStatus.setList`). **Admins:** `player_patch {role, channel}` (a stem role's
+  desk channel, `null` none) and a channel's `iem_only` (in-ear mixes only). Vesper's own
+  `auto_markers {on}` (admins; `CantorStatus.autoMarkers`): markers dropped by the show.
+- **Operators, Cantor Live 2:** the auto-mix (`desk {automix}`; a channel's `automix` and
+  `automix_weight`, −12 to +12 dB: it shares the level between open speech microphones);
+  audio follows video, a channel's `follows` (a camera of the Transept this server runs, by its
+  name; `""` none): with no switcher running here a `409`, a camera Transept hasn't a `400`;
+  Vesper points the desk's `afv` at its own switcher (`HOST (Transept)`) and turns it on as a
+  camera is given; a bus strip's `feedback` (`off`, `detect`, `notch`; IDN: aux buses `detect`)
+  and `feedback_clear {}` or `{bus | group | matrix | fx}` (its notches lifted, its rings
+  ended); `starter {name}` (one of the state's `starters`; another is a `400`): the desk as it
+  was is saved first as the snapshot `Before <name>` (numbered `(2)`, … when taken; `409` when
+  the desk keeps `CANTOR_MAX_SNAPSHOTS` already), then the starter replaces the layout (the app
+  asks first). `CantorStatus` carries `offerStarters` (a new desk, until a starter is applied or
+  `starters_dismiss {}` puts the offer aside), `switcher` (`CantorSwitcher {name, cameras}`,
+  absent while no Transept runs here) and `feedback` (`CantorFeedback {bus, name, mode, rings
+  (Hz, to 10 Hz), notches: [{hz, depthDb}]}` for each bus ringing or holding notches; looked at
+  every half second, so `cantorChanged` follows a ring within about 0.5 s).
+- **Vesper's own:** `snapshot_fade {name, fade_s}` (admins): the snapshot's recall fade, 0–10 s
+  (`null`: the default 0.2 s again), for a snapshot the desk keeps (another name is a `400`). `snapshot_save` takes an optional `fade_s` too. A
+  `snapshot_recall` without `fade_s` uses the snapshot's kept fade. Deleting a snapshot forgets
+  its fade.
+- **Limits (the engine's):** at most 256 snapshots and 256 channel presets
+  (`CANTOR_MAX_SNAPSHOTS`), a new name at most 64 characters (`CANTOR_MAX_SNAPSHOT_NAME`);
+  saving over a kept one is always allowed. `snapshot_save` and `preset_save` past them are a
+  `400` saying so in words.
+- **Vesper's own, talkback:** `talk {on?, wedges?, in_ears?, room?, devices?, dim_db?, iem_db?,
+  iem_dim_db?}` (operators): talking on or off and where it goes, each destination given set:
+  the wedges (the aux buses `wedges` names; the other aux buses off), the in-ears (every in-ear
+  mix), `devices` (the in-ear mixes these phones listen to now, their ids; a `409` names those
+  that listen to none: the others are still talked to) and the room (main). The in-ears are the
+  desk's own talkback into those mixes (`to_iem`, `iem_mixes`): heard over each reached
+  musician's mix at `iem_db` (−40 to +10, default 0) whatever they set, the rest of their mix
+  down by `iem_dim_db` (−40 to 0, default −10); the mixes themselves never change. The
+  PA dimmed by `dim_db` (−40 to 0) while talking (`room: false` always sets no dim). `wedges {aux: [2, 4]}` (admins): which aux
+  buses (1–16) are the stage's wedges, kept in `cantor.json` (`CantorStatus.wedges`).
+  `talkback_channel {n}` (admins): the channel the PC's microphone plays on (0: none); it is
+  named "Talkback", takes desk input 62 (`CantorStatus.talkbackInput`), is shown and muted
+  (talkback takes it before its mute), and becomes the engine's talkback channel; the channel
+  before it is put back (its name and input cleared, muted). Refused (`400`): channels 31–32
+  (the stereo pair "Vesper") and the second channel of a linked pair. Talk is never kept
+  across a desk's start: the desk is stopped with talk off, and starts with it off unless a PC
+  is talking.
+- **Vesper's own, Config** (admins; kept in `cantor.json`, shown in `CantorStatus`):
+  `layers {layers: [{name, strips}]}` the custom fader layers, the whole list (at most 16, a
+  name 1–32 characters, 1–64 strips each: a channel number or `"dca:N"`, each once;
+  `CantorStatus.layers`, which the Console shows beside its own layers); `recall_defaults
+  {scope?: {channels, buses, outputs}, fade_s?}` what a `snapshot_recall` naming no `scope`
+  takes (`CantorStatus.recallScope`, all three by default) and the fade of a snapshot that
+  keeps none (`CantorStatus.defaultFadeS`, 0–10 s; `null`: 0.2 s again). Each change of
+  Vesper's own settings (these, `wedges`, the snapshots' fades) moves
+  `CantorStatus.configVersion` (not the desk's `version`): a read is newer than another by
+  (`version`, `configVersion`).
+- **Lists of ids** are checked before the engine sees them (`400` in words): `channels`' `n`
+  at most 32 channels, an endpoint's `outputs` at most 64, `snapshot_order`'s `names` at most
+  256 and `route`'s `changes` at most 64, each given once.
+- **Routing** (Cantor's Routing page) uses the engine's commands: a channel's input is
+  `channel {n, source}`, its place in the in-ear flow `channel {n, iem}`; a named output is an
+  `endpoint_add {name, outputs}` (its own IDN output `HOST (Cantor <name>)`; the page puts a
+  bus on free desk outputs of the endpoint's own, so its delay is its own, sharing the outputs
+  already carrying it, and saying so, only when none are free), whose desk
+  outputs carry buses by the output patch (`output {out, source: "bus:J"}`, `busSources` saying
+  which `bus:J` each bus is) and are delayed by `output {out, delay}` (0–500 ms); who listens
+  is the state's `listeners` (`{"desk": […], "<endpoint id>": [{name, kind, transport}]}`).
+- **Not through Vesper:** the desk's lock, user buttons, recording and soundcheck,
+  `channel_count`, `restart`, `latency_test` and plugin windows. Any other name is `400`.
+
+```json
+{"commands": [
+  {"cmd": "channel", "body": {"n": 3, "fader": -6, "mute": false}},
+  {"cmd": "snapshot_recall", "body": {"name": "Sunday"}}
+]}
+```
+
+**Event:** `cantorChanged {cantor: CantorStatus}` when the setting, the engine or anything on
+the desk changed (`version` grows with every change of the desk), at most 10 a second; read the
+desk again with `GET /api/v1/cantor`.
+
+**Meters socket.** About 20 binary frames a second while the desk runs (none while it doesn't):
+
+```text
+offset  size  field
+     0     4  "CMTR"
+     4     1  version (1)
+     5     1  sections
+     6     2  reserved (0)
+     8     8  sequence, u64 LE (a jump: frames were skipped)
+    16     …  sections, each: name length u8, name (UTF-8), rows u16 LE, cols u8,
+              then rows × cols values, i16 LE, tenths of a dB (-1440: off)
+```
+
+The sections are the engine's meters, read from its typed view (`Console::meters_view()`):
+`ch`: per channel `[in peak, in RMS, out peak, out RMS, gate GR, comp GR, limiter GR, de-esser
+GR]`; `auto`: one row, per channel, what automix, the duckers and audio-follows-video do to it
+(dB); `out`: per internal bus channel `[peak, RMS]`; `bus_gr`: per bus place `[comp GR, limiter
+GR]`; `late`: one row, per input channel, a linked pair's on its first; `bus_late`: one row, per
+bus place; `bus_lufs`: per bus place the loudness `[momentary, short-term, integrated]` LUFS,
+-1440 (off) where the bus isn't metered (main and stream always; another bus once its `loudness`
+is on). The bus places of `bus_gr`, `bus_late` and `bus_lufs` are 43: 0 main, 1–16 aux, 17–24
+groups, 25–32 matrix, 33–40 FX, 41 stream, 42 headphones (the main mix's loudness is place 0,
+the stream bus's place 41). `late` and `bus_late` are running counts
+of blocks whose plugins didn't finish in time (passed on dry; on an FX bus, the plain sends) since
+the desk started: a frame carries each as `count % CANTOR_METERS_COUNT_WRAP` (3000), never clamped,
+so a client warns while a count grows (changes), never on non-zero alone. Plus `rta` (one row of 120 bands, 20 Hz–20 kHz) when the client
+asked for a channel's spectrum by sending the text `{"rta": N}` (`{"rta": null}` stops it).
+`protocol::cantor::decode_meters` reads a frame.
+
+<a id="cantor-phones"></a>
+### Cantor ▸ Phones
+
+The musicians' phones talk to the sound desk over **IDN Voice** (the site's Voice, in the Site
+Manager this server hosts) and listen to their in-ear mixes on the desk, through the server's
+**phones' port**. No phone app exists yet; the desk side is complete, and IDN's in-ear receiver
+(`idn_iem::receiver`, which the app will embed; `idn iem listen` on a computer) works against it.
+
+- **The talkback channel** (admins: `PUT …/voice/setup`): one IDN Voice channel (`kind: walkie`,
+  `talkback: true`, `access: auth`, its `latency` `standard`, `low` or `datagram`), default
+  name "Talkback". Its sound reaches the network as the IDN source `HOST (Voice NAME)`, routed
+  onto a desk input on Routing like any source; `deskChannel` is the desk channel that plays
+  it (named "Phone talkback" when chosen, and set off the main mix, the stream, the groups and
+  the FX buses, recall-safe). Heard in
+  the engineer's headphones by soloing that channel (the desk has no send into its headphone
+  bus); sent to aux buses as asked (`…/voice/sends`); the main mix and the stream only with
+  `confirm` (the app warns first; the confirmed choice is kept by Vesper and put back after a
+  snapshot recall or a starter and at the desk's start, and forgotten when another desk channel
+  is chosen). No plain desk command may let that channel reach them (`400`): `channel` /
+  `channels` turning on `main`, `stream`, a group or an FX send (on it or its linked partner),
+  `link` that would pair it under another channel's settings, `send` to the stream, and
+  `copy_channel`, `channel_reset` or `preset_load` onto it.
+- **Each phone is its own site user**, `phone:<id>`, issued by this server: the channel's
+  `allow` list carries `{"user": "phone:<id>", "talk": !muted}` per paired phone. Muting flips
+  `talk` (the entry is never taken out), archiving or removing takes the entry out and
+  withdraws the phone's tokens (IDN Voice ends its session within 5 s). Why not IDN Voice's
+  own handsets (and so not their talk switch, reinstating or expiry): IDN's phone side
+  (`idn_iem::talkback`, Android's `IdnIemTalkback`) signs in to Voice with an `app:voice` site
+  token only, and the desk's `iem:` tokens are site tokens, which IDN never issues under a
+  handset's name.
+- **Pairing:** "Add a device" makes a pairing code (10 characters, shown `XXXXX-XXXXX`, works
+  once, for 24 hours) and a QR code of `vesper-cantor://pair?server=HOST:PORT&code=CODE`. The
+  phone sends the code to `…/voice/enrol` and keeps the credential it gets (`vcv1.<id>.<secret>`);
+  with it, `…/voice/session` gives what it needs for 12 hours: where IDN Voice is (`voice`, the
+  Site Manager's `GET /api/v1/voice` answer), a Voice token (`app:voice`, read: talkback needs
+  no more) and **one desk token for every mix it may use** (`iemToken`, scope
+  `iem:<mix>,<mix>,…` in the operator's order, at most 64; null while it may use none; `mixes`
+  lists them `{mix, name}`): the receiver plays the first and switches to another of them
+  without reconnecting (`Receiver::set_mix`), and is refused any other. Taking a mix away
+  withdraws the phone's tokens; it asks for a session again. A mix id with a comma or a space
+  can't be allowed (`400`). The session's `desk` (`CantorVoiceDesk {address, port, siteCa,
+  siteCaFingerprint, udpPort, multicast}`, null until the phones' port is up and the desk is a
+  member of the site: ask again) is what the receiver connects with: `desk` = `address`
+  (`HOST:PORT`, the host the phone reached this server by), `iemToken`, and `siteCa` (PEM)
+  pinned (`Trust::Certificate`).
+- **The phones' port** (HTTPS, `CANTOR_PHONE_PORT` 29215, IDN's desk network port; opened once
+  the desk first runs, `503` while it doesn't): the desk's in-ear side for an `iem:` token
+  alone, run by the desk itself as that token's holder: `GET /api/v1/iem` (the flow's
+  description), `GET /api/v1/events` (the push channel: its mixes live both ways,
+  `iem_meters`, `iem_playing`), `GET /api/v1/state` (its own mixes and the IEM channels; no
+  `?after=` long poll), `meters`, `controls`, `schema`, and `POST /api/v1/iem_mix` on its own
+  mixes (another mix `403`). Every
+  other page `403`; no token `401`; another scope (`control`, `read`, a bus) `403`. Tokens are
+  checked with the site's keys through the desk's own membership of this server's site (a
+  member named "Cantor", `<data>/machine/cantor-member/`, joined while Cantor is on; never in a
+  settings backup), which also gives the port the certificate the site signed; an archived
+  phone's tokens are refused at once (the users' "not before"). The audio itself is the desk's
+  in-ear flow: UDP 29224 (unicast) and multicast 29253 (`docs/PACKAGING.md` for firewalls); it
+  too takes a phone's token only, from this machine as well.
+- **Archive and expiry:** an archived phone is off and kept in the list: its credential is
+  refused (kept hashed), its tokens withdrawn, its allow entry gone. `…/reactivate` turns the
+  same credential on again (no new enrolment; the phone asks for a session and gets fresh
+  tokens; a passed expiry is taken off; `409` for a phone that never paired). `…/code` gives a
+  pending or archived phone a new pairing code, which replaces its credential (`409` for a
+  paired one: archive it first). A lost phone is removed, not archived. An expiry date per
+  phone archives or deletes it when it passes (`onExpiry`), looked at every second by this
+  server.
+- **Who talks, who listens:** a device's `talking` comes from the desk's
+  `input_sources[n].talkers_ids` for the phones' desk input (each talker's lasting id: the
+  phone's site name, never its shown name); `listening` from the desk's `iem.mixes[].who` (the
+  mix the phone plays, as its receiver tells the desk).
+- **Talk into the in-ears:** the `talk` command's `in_ears` (every mix) or `devices` (the mixes
+  those phones play now; `409` naming any that play none) is the desk's own talkback into
+  those mixes (`talkback {to_iem, iem_mixes}`): the receiver plays it over the musician's mix
+  at `iem_db` (default 0 dB, −40 to +10) whatever they set, the rest of their mix down by
+  `iem_dim_db` (default −10, −40 to 0) while it is heard; both may be given in `talk`. Nothing
+  in the mixes changes.
+
+<a id="cantor-idn-headphones"></a>**Headphones as IDN media** (capability `cantorIdnHeadphones`).
+Opened with `?format=idn`, the headphones socket sends no sound but text `CantorHeadphonesMessage`s:
+`{"type": "idnSource", "source": "BOX (Cantor)", "port": 5961, "channels": [50, 51], "solo":
+false}` (the desk's own IDN source and the two of its channels the output patch gives the
+headphone bus; `port` absent when unknown) at once and again whenever it changes (the patch moved
+the bus, a solo came or went, the desk restarted), or `{"type": "unavailable", "message": "…"}`
+while there is none (Cantor off, the desk starting, the patch carrying the bus nowhere). A PC with
+an IDN Node receives those two channels alone (`InputConfig::audio_channels`, sound only) and
+plays them; the Cantor desktop app does (through its Launcher's Node, else the machine's) and
+falls back to the socket's chunks by itself when it can't. The desk announces its source for as
+long as it runs; nothing is held per listener.
+
+**The engineer's PC.** The headphones socket sends the desk's headphone bus (what is soloed, PFL,
+or AFL with the desk's `solo_afl`; else the main mix) as Transept's monitor socket does, in
+10 ms chunks (`CANTOR_AUDIO_CHUNK_MS`: 480 frames at 48 kHz) whatever the desk's block, one per
+message: a 16-byte `TranseptMonitorHeader` (flag bit 0 while a channel is soloed, 2 channels,
+48 kHz, `sequence` the first frame) and 16-bit little-endian stereo PCM. A socket that falls
+behind (a big transfer sharing the site's link) keeps the newest 0.64 s and loses the oldest
+(`sequence` jumps); `MonitorClient` plays at most 0.25 s behind and skips what arrives later.
+The talkback socket takes chunks the same shape from the PC (1 or 2 channels at 48 kHz, stereo
+folded to mono, at most 19 216 bytes; anything else closes it with `1003`), played on desk input
+62; `TalkbackClient` sends 10 ms chunks, one per message. The microphone is heard only while talkback is on (`talk`). The talking PC sends `talk` on
+the same socket: each text message is the command's body (`{"on": true, "wedges": true, …}` on
+press, `{"on": false}` on release), run in order with the microphone (a quick tap's on and off
+never pass each other) and answered with a text `CantorTalkReply` (`{}`, or `{"error": "…"}`
+when refused). The socket gone (closed, dropped off the network), talk is turned off. `talk`
+through `PATCH` still works (admins' tools, tests). `CantorStatus.talker` says a PC's
+microphone is connected. `@vesper/client`'s `MonitorClient` and `TalkbackClient` are both ends in
+the browser.
+
+**A new desk** also gets, once: channel 30 (or the nearest free one below) "Talkback" as above;
+the phones' meters at 10 a second (`desk {iem_meter_hz}`); and the headphone bus in the output patch (the last two
+free desk outputs) when the patch doesn't carry it. The IEM flow for the musicians' phones runs
+with the engine's defaults (UDP 29224, or another free port, multicast on, up to 32 phones). Its
+FX buses: FX 1 "Vocal reverb", FX 2 "Delay", FX 3 "Chorus" (the engine's reverb, delay and
+chorus) and FX 4 "Room reverb" (a short room); FX 5–8 off. A bus already renamed or given an
+effect is left as it is. An FX bus's effect is its `effect` (`fx {fx, effect: {kind, …}}`), or
+a plugin chain on it (`insert` with `{"fx": K}`, the effect then `none`).
+
+**Saving.** The engine keeps the desk in its files as it changes, and saves it when it stops
+(the server's stop, or Cantor turned off): a change made just before either is there at the next
+start.
 
 ## TypeScript bindings
 

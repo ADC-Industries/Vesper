@@ -5,6 +5,7 @@
   import { onDestroy } from "svelte";
   import Alert from "lucide-svelte/icons/triangle-alert";
   import type { Connection } from "@vesper/client";
+  import { session } from "../state/session.svelte";
 
   let { conn }: { conn: Connection } = $props();
   // svelte-ignore state_referenced_locally
@@ -13,8 +14,10 @@
   const BACK_MS = 3500;
 
   // The first attempt right after the connect screen is not "offline" yet.
+  // Through the Launcher's link while it is down: it says it waits for that connection.
+  let linkDown = $derived(session.link.linkDown);
   let offline = $derived(
-    $status.phase === "reconnecting" || $status.phase === "incompatible" || ($status.phase === "connecting" && $status.attempt > 0),
+    !!linkDown || $status.phase === "reconnecting" || $status.phase === "incompatible" || ($status.phase === "connecting" && $status.attempt > 0),
   );
   let back = $state(false);
   let wasOffline = false;
@@ -41,7 +44,7 @@
       <strong>This server runs an incompatible version.</strong>
       <span class="detail">Update Oriel or the server.</span>
     {:else}
-      <strong>Not connected to the Vesper server — reconnecting…</strong>
+      <strong>{linkDown ?? "Not connected to the Vesper server — reconnecting…"}</strong>
       <span class="detail">Attempt {Math.max(1, $status.attempt)} · Slides and edits wait until the connection is back.</span>
       <span class="fill"></span>
       <button onclick={() => conn.socket.retryNow()}>Retry now</button>

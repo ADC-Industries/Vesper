@@ -43,6 +43,14 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await settle(600);
       await shot("site-displays");
     });
+    await step("site displays: screens kept in step", async () => {
+      // Lobby HDMI-1 in "Front", in step; Lobby HDMI-2 in "Front" too.
+      await page.getByTestId("mosaic-tile").nth(0).click();
+      await page.getByTestId("mosaic-step").waitFor({ timeout: 5000 });
+      await page.getByTestId("mosaic-step").scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-displays-step");
+    });
     await step("site displays: a screen picked", async () => {
       await page.getByTestId("mosaic-tile").nth(2).click();
       await page.getByTestId("mosaic-detail").waitFor({ timeout: 5000 });
@@ -279,6 +287,23 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await pw.scrollIntoViewIfNeeded();
       await settle(400);
       await shot("site-displays-power");
+      // HDMI-CEC (lane screens): Foyer's TV on /dev/cec0; switched to this input, then standby.
+      const tv = page.getByTestId("mosaic-tv");
+      await tv.waitFor({ timeout: 5000 });
+      await tv.getByTestId("mosaic-tv-input").click();
+      await page.getByTestId("mosaic-tv-note").getByText("Asked to switch to this input").waitFor({ timeout: 5000 });
+      // Its volume (IDN Beta69): the TV says 35; Vol + once, then Mute.
+      const vol = page.getByTestId("mosaic-tv-volume");
+      await vol.getByTestId("mosaic-tv-sound").getByText("Volume 35").waitFor({ timeout: 5000 });
+      await vol.getByTestId("mosaic-tv-volume-up").click();
+      await vol.getByTestId("mosaic-tv-sound").getByText("Volume 36").waitFor({ timeout: 5000 });
+      await tv.scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-displays-tv");
+      await vol.getByTestId("mosaic-tv-mute").click();
+      await vol.getByTestId("mosaic-tv-sound").getByText("Muted").waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-displays-tv-muted");
       const boxes = page.getByTestId("mosaic-power-boxes");
       await boxes.getByText("Mon–Sat 07:30 on").waitFor({ timeout: 5000 });
       await page.getByTestId("mosaic-power-edit").click();

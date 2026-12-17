@@ -14,8 +14,9 @@ export const PAGES: { id: PageId; label: string; title: string }[] = [
   { id: "config", label: "Config", title: "Inputs, cameras, outputs and the format" },
 ];
 
-/** The Config page's sections (the design's order, then Stream sound and Captions). */
-export type ConfigSection = "output" | "recording" | "streaming" | "sound" | "cameras" | "captions";
+/** The Config page's sections (the design's order, then Stream sound, Captions and this
+ *  computer's Controllers). */
+export type ConfigSection = "output" | "recording" | "streaming" | "sound" | "cameras" | "captions" | "controllers";
 
 export const CONFIG_SECTIONS: { id: ConfigSection; label: string; sub: string }[] = [
   { id: "output", label: "Output", sub: "What program looks like. Applies to the stream and the recording." },
@@ -24,6 +25,7 @@ export const CONFIG_SECTIONS: { id: ConfigSection; label: string; sub: string }[
   { id: "sound", label: "Stream sound", sub: "What the stream and the recordings carry as sound. The room's mix isn't affected." },
   { id: "cameras", label: "Cameras", sub: "The cameras Transept switches between: their pictures, how they are moved, and their presets." },
   { id: "captions", label: "Captions", sub: "Captions in the stream and the recordings, or in the picture, from Vesper's live captions or typed by an operator." },
+  { id: "controllers", label: "Controllers", sub: "This computer's Stream Decks and MIDI controllers: what their keys and pads do on the switcher. Kept on this computer only." },
 ];
 
 /** The page in a URL hash (`#library`), else the Switcher. */

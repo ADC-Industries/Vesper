@@ -88,6 +88,88 @@ pub struct TranseptStreamMix {
     /// Master muted: the stream is silent.
     #[serde(default)]
     pub master_muted: bool,
+    /// The desk bus (Vesper Cantor's) the vertical version's sound comes from while Cantor
+    /// mixes the stream and the vertical version is switched on its own (`separate`): `main`,
+    /// `aux:N`, `group:N` or `matrix:N`; absent: [`TRANSEPT_CANTOR_VERTICAL_BUS`]. Kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cantor_vertical_bus: Option<String>,
+    /// While Vesper Cantor runs on this server the stream is **mixed in Cantor**: its sound
+    /// is the desk's stream bus, and the strip shows and moves that bus (status only: never
+    /// kept). Absent: Transept's own mix ([`TranseptStreamMix::sources`], the master).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cantor: Option<TranseptCantorMix>,
+}
+
+/// The desk bus the vertical version's sound comes from while Cantor mixes the stream and
+/// the vertical version is switched on its own, unless an admin chose another.
+pub const TRANSEPT_CANTOR_VERTICAL_BUS: &str = "matrix:1";
+
+/// The stream mix while Vesper Cantor mixes it: the desk's stream bus. Its sources are the
+/// desk channels on the desk (a stereo pair once, by its first channel), each with its send
+/// into the stream bus; the master is the stream bus's own fader. Moved through
+/// `PATCH /transept/sound/sources/desk:N` and `…/master` as Transept's own mix is (operators);
+/// solos are the desk's. Meters come as `transeptSoundLevels` with IDs `desk:N` and `master`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptCantorMix {
+    /// The desk channels, in the desk's order.
+    pub channels: Vec<TranseptCantorChannel>,
+    /// The stream bus's fader, dB (at or under [`TRANSEPT_SOUND_MIN_DB`]: off).
+    pub master_db: f64,
+    /// The stream bus is muted.
+    pub master_muted: bool,
+    /// The desk bus the vertical version's sound comes from now: `stream` while it follows
+    /// program (or isn't made), else the chosen bus.
+    pub vertical_bus: String,
+}
+
+/// One desk channel in [`TranseptCantorMix`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptCantorChannel {
+    /// Its ID in the strip: `desk:N`.
+    pub id: String,
+    /// The desk channel, from 1.
+    pub n: u16,
+    /// Its name on the desk (`Ch N` when it has none).
+    pub name: String,
+    /// Its send into the stream bus, dB (at or under [`TRANSEPT_SOUND_MIN_DB`]: off).
+    pub level_db: f64,
+    /// Its send into the stream bus is off.
+    pub muted: bool,
+}
+
+/// `PUT /transept/sound/cantor-vertical-bus` (admins): the desk bus the vertical version's
+/// sound comes from while Cantor mixes the stream and the vertical version is switched on its
+/// own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PutTranseptCantorVerticalBus {
+    /// `main`, `aux:N` (1–16), `group:N` (1–8) or `matrix:N` (1–8); null: the default
+    /// ([`TRANSEPT_CANTOR_VERTICAL_BUS`]).
+    pub bus: Option<String>,
+}
+
+/// Whether `bus` names a desk bus the vertical version may take: `main`, `aux:1`–`aux:16`,
+/// `group:1`–`group:8` or `matrix:1`–`matrix:8`.
+pub fn transept_cantor_bus_ok(bus: &str) -> bool {
+    if bus == "main" {
+        return true;
+    }
+    let Some((family, n)) = bus.split_once(':') else {
+        return false;
+    };
+    let Ok(n) = n.parse::<u16>() else {
+        return false;
+    };
+    let most = match family {
+        "aux" => 16,
+        "group" | "matrix" => 8,
+        _ => return false,
+    };
+    (1..=most).contains(&n) && !bus.contains('+')
 }
 
 impl Default for TranseptStreamMix {
@@ -107,6 +189,8 @@ impl Default for TranseptStreamMix {
             }],
             master_db: 0.0,
             master_muted: false,
+            cantor_vertical_bus: None,
+            cantor: None,
         }
     }
 }
@@ -239,6 +323,28 @@ impl TranseptMonitorHeader {
 #[cfg(test)]
 mod monitor_tests {
     use super::*;
+
+    #[test]
+    fn cantor_buses() {
+        for ok in ["main", "aux:1", "aux:16", "group:8", "matrix:1", "matrix:8"] {
+            assert!(transept_cantor_bus_ok(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "stream",
+            "aux:0",
+            "aux:17",
+            "group:9",
+            "matrix:",
+            "matrix:x",
+            "fx:1",
+            "matrix:+1",
+            "main:1",
+        ] {
+            assert!(!transept_cantor_bus_ok(bad), "{bad}");
+        }
+        assert!(transept_cantor_bus_ok(TRANSEPT_CANTOR_VERTICAL_BUS));
+    }
 
     #[test]
     fn monitor_header_round_trips() {

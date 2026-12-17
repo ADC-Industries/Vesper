@@ -342,16 +342,26 @@ impl Uploads {
             ));
         }
         let (_, ext) = blobs::split_name(&name);
-        if blobs::kind_for(&ext).is_none() || !super::library::takes(base_name(&name)) {
+        let font = super::library::takes_font(base_name(&name));
+        if !font && (blobs::kind_for(&ext).is_none() || !super::library::takes(base_name(&name))) {
             return Err(ApiError::invalid(
                 "name",
                 format!(
-                    "“{name}” isn't an image, video or audio file the Codex's media library takes"
+                    "“{name}” isn't an image, video, audio or font file the Codex's media library takes"
                 ),
+            ));
+        }
+        if font && body.replaces.is_some() {
+            return Err(ApiError::invalid(
+                "replaces",
+                "a font goes into the media library's fonts: it replaces no media asset",
             ));
         }
         if body.size == 0 {
             return Err(ApiError::invalid("size", "the file is empty"));
+        }
+        if font {
+            check_font_size(body.size)?;
         }
         if body.size > self.options.max_upload_bytes {
             return Err(ApiError::invalid(
@@ -739,11 +749,16 @@ impl Uploads {
             )
             .into());
         }
-        let folder = sh
-            .codex()
-            .collection(s.state.collection)
-            .map(|c| super::library::folder_for(&c.collection.name, c.collection.id))
-            .unwrap_or_default();
+        // (A font goes with the library's fonts, whichever collection it was sent from.)
+        let font = super::library::takes_font(base_name(&s.state.name));
+        let folder = if font {
+            super::library::FONTS_FOLDER.to_string()
+        } else {
+            sh.codex()
+                .collection(s.state.collection)
+                .map(|c| super::library::folder_for(&c.collection.name, c.collection.id))
+                .unwrap_or_default()
+        };
         let (lib, d, name) = (
             sh.library().clone(),
             dir.clone(),
@@ -773,6 +788,38 @@ impl Uploads {
         let state = s.state.clone();
         drop(s);
         self.forget(sh, id);
+
+        if font {
+            // A font: no media asset; every render box takes it in (the library's feed tells
+            // the Codex, which hands it to the renderers; show boxes keep every font).
+            let it = sh.library().server().and_then(|srv| srv.item(&item));
+            let font = match it {
+                Some(it) => {
+                    super::library::FontItem::of(&it, protocol::LibraryItemState::Local, None)
+                        .to_protocol()
+                }
+                None => protocol::LibraryFont {
+                    id: item.clone(),
+                    family: stem.clone(),
+                    style: "Regular".into(),
+                    weight: 400,
+                    path: format!("{}/{}", super::library::FONTS_FOLDER, state.name),
+                    state: protocol::LibraryItemState::Local,
+                    boxes: Vec::new(),
+                },
+            };
+            tracing::info!(upload = %id, item = %item, family = %font.family, style = %font.style, deduplicated, "Codex: upload added a font to the media library");
+            return Ok(UploadFinished {
+                collection: state.collection,
+                asset: None,
+                revision: String::new(),
+                font: Some(font),
+                deduplicated,
+                bin_item: None,
+                relinked: false,
+                existing: false,
+            });
+        }
 
         let location = AssetLocation::Library {
             id: item.clone(),
@@ -816,8 +863,9 @@ impl Uploads {
             tracing::info!(upload = %id, asset = %target.0, deduplicated, "Codex: upload relinked a media asset");
             return Ok(UploadFinished {
                 collection: state.collection,
-                asset,
+                asset: Some(asset),
                 revision,
+                font: None,
                 deduplicated,
                 bin_item: None,
                 relinked: true,
@@ -917,8 +965,9 @@ impl Uploads {
         tracing::info!(upload = %id, asset = %asset.id.0, deduplicated, existing, "Codex: upload finished");
         Ok(UploadFinished {
             collection: state.collection,
-            asset,
+            asset: Some(asset),
             revision,
+            font: None,
             deduplicated,
             bin_item,
             relinked: false,
@@ -1051,6 +1100,21 @@ fn bin_item_for(asset: model::MediaAssetId, kind: MediaKind) -> MediaBinItem {
     }
 }
 
+/// A font upload of `size` bytes: refused past [`model::MAX_FONT_BYTES`] (every render box
+/// reads each library font whole into memory).
+fn check_font_size(size: u64) -> Result<(), ApiError> {
+    if size > model::MAX_FONT_BYTES {
+        return Err(ApiError::invalid(
+            "size",
+            format!(
+                "a font file may be at most {} MiB: this one is too large to be a font",
+                model::MAX_FONT_BYTES >> 20
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn base_name(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
@@ -1150,6 +1214,16 @@ mod tests {
         assert_eq!(staged_name("Sunrise.jpg", id), "Sunrise.jpg");
         let long = format!("{}.mp4", "x".repeat(250));
         assert_eq!(staged_name(&long, id), format!("{id}.mp4"));
+    }
+
+    #[test]
+    fn a_font_past_the_cap_is_refused_plainly() {
+        assert!(check_font_size(1).is_ok());
+        assert!(check_font_size(model::MAX_FONT_BYTES).is_ok());
+        let e = check_font_size(model::MAX_FONT_BYTES + 1).unwrap_err();
+        assert!(matches!(e.code, ErrorCode::BadRequest));
+        assert_eq!(e.field.as_deref(), Some("size"));
+        assert!(e.message.contains("50 MiB"), "{}", e.message);
     }
 
     #[test]

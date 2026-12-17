@@ -10,14 +10,19 @@ vesper-core = { path = "../vesper-core" }
 protocol = { path = "../protocol" }
 # The site's Site Manager, embedded, and the trust types it is driven with (JoinMode, the
 # authority's requests, devices and alerts).
-idn-site-manager = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.7-Beta46" }
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.7-Beta46" }
+idn-site-manager = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+idn-authority = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+idn-link = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+idn-web = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
 # IDN's version rule (`compat`): a machine's IDN against the Site Manager's.
-idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.7-Beta46" }
+idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+# Cloud backup (`cloud`): IDN's rclone checks and remotes.
+idn-cloud = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-tokio = { version = "1.53.3", features = ["rt", "sync"] }
+tokio = { version = "1.53.3", features = ["rt", "sync", "time", "io-util", "macros"] }
 axum = "0.8.9"
 sha2 = "0.11.1"
 getrandom = "0.4.3"

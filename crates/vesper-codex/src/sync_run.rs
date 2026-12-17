@@ -19,8 +19,9 @@
 //! | [`SYNC_MEDIA`] | JSON [`MediaPiece`] `{sha256, name, size, offset, len?}`, then (a put) a NUL byte and the bytes | a read: the bytes; a put: `{item?}` |
 
 use crate::Shared;
+use crate::mirror::Way;
 use crate::sync::{self, DocKey, DocState, Snapshot, SyncLink, SyncLinks, SyncSide};
-use idn_open_protocol::channel::{Channel, Reply};
+use idn_open_protocol::channel::Reply;
 use model::{ChangeBy, CollectionId, DocumentKind};
 use protocol::{ApiError, ErrorCode};
 use serde::{Deserialize, Serialize};
@@ -144,6 +145,8 @@ fn delete_path(kind: DocumentKind) -> Option<&'static str> {
         DocumentKind::Macro => "/macros",
         DocumentKind::ClearGroup => "/clear-groups",
         DocumentKind::StageLayout => "/stage-layouts",
+        DocumentKind::TranseptScene => "/transept-scenes",
+        DocumentKind::TranseptTitle => "/transept-titles",
         _ => return None,
     })
 }
@@ -291,6 +294,8 @@ impl SyncSide for Local {
         let (_, rt) = self.runtime()?;
         let req = crate::write_through::WriteRequest {
             v: crate::link::VERSION,
+            id: uuid::Uuid::new_v4().to_string(),
+            valid_ms: crate::write_through::valid_for(crate::write_through::TIMEOUT),
             collection: self.collection,
             machine: self.by.machine.clone(),
             client: crate::write_through::WriteClient {
@@ -306,7 +311,12 @@ impl SyncSide for Local {
         };
         let sh = self.sh.clone();
         let a = rt
-            .block_on(crate::write_through::execute(sh, router, req))
+            .block_on(crate::write_through::execute(
+                sh,
+                router,
+                req,
+                tokio::time::Instant::now(),
+            ))
             .map_err(|e| e.message)?;
         // (Gone already: as good.)
         if (200..300).contains(&a.status) || a.status == 404 {
@@ -473,7 +483,7 @@ pub fn snapshot_of(collection_dir: &std::path::Path) -> Snapshot {
 
 /// The site server's Codex as the other end, over this box's link.
 pub struct Remote {
-    channel: Arc<Channel>,
+    channel: Way,
     fp: String,
     collection: CollectionId,
     machine: String,
@@ -482,7 +492,7 @@ pub struct Remote {
 }
 
 impl Remote {
-    pub fn new(channel: Arc<Channel>, fp: &str, collection: CollectionId, machine: &str) -> Remote {
+    pub fn new(channel: Way, fp: &str, collection: CollectionId, machine: &str) -> Remote {
         Remote {
             channel,
             fp: fp.to_string(),
@@ -768,7 +778,7 @@ pub fn followed(sh: &Shared, site_server: &str) -> Option<CollectionId> {
 /// did. The link's base, positions, last run and conflicts are kept.
 pub fn run_link(
     sh: &Arc<Shared>,
-    channel: &Arc<Channel>,
+    channel: &Way,
     fp: &str,
     id: uuid::Uuid,
 ) -> Result<sync::Outcome, ApiError> {
@@ -813,13 +823,7 @@ pub fn run_link(
 
 /// At a poll of the site's server (its `hello`): runs every link with it whose collections
 /// moved on since its last run (`force`: every link: after a push, or back after being away).
-pub fn run_due(
-    sh: &Arc<Shared>,
-    channel: &Arc<Channel>,
-    fp: &str,
-    hello: &super::link::Hello,
-    force: bool,
-) {
+pub fn run_due(sh: &Arc<Shared>, channel: &Way, fp: &str, hello: &super::link::Hello, force: bool) {
     for link in links(sh).links {
         if link.server_id != hello.server_id {
             continue;

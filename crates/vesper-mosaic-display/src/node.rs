@@ -18,7 +18,7 @@
 //! folder's owner ([`crate::privileges`]), so the Node it hosts never leaves root's files there.
 
 use crate::api::Tokens;
-use idn_open_protocol::web::TokenCheck;
+use idn_web::TokenCheck;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -37,11 +37,11 @@ pub fn carrier() -> vesper_idn_host::Carrier {
 pub const NOT_ENROLLED: &str =
     "this display box isn't in a site yet (vesper-mosaic-display join CODE): it takes no tokens";
 
-/// Where the token check comes from: the hosted Node's ([`MachineNode::token_check`] for
+/// Where the token check comes from: the hosted Node's ([`MachineNode::token_check_pinned`] for
 /// [`AUDIENCE`](protocol::mosaic_box::AUDIENCE)); `None` without one (a client of another Node, or none).
 pub type CheckSource = Arc<dyn Fn() -> Option<Arc<TokenCheck>> + Send + Sync>;
 
-/// Site tokens for [`AUDIENCE`](protocol::mosaic_box::AUDIENCE), for this machine alone (`token_check(AUDIENCE).pinned()`),
+/// Site tokens for [`AUDIENCE`](protocol::mosaic_box::AUDIENCE), for this machine alone (a pinned check),
 /// following the Node's membership: a site joined, left or changed while the box runs needs
 /// no restart.
 pub struct SiteTokens {
@@ -58,12 +58,12 @@ impl SiteTokens {
         }
     }
 
-    /// The pinned check, made once the source has one.
+    /// The check, kept once the source has one.
     fn check_now(&self) -> Option<Arc<TokenCheck>> {
         if let Some(c) = self.check.get() {
             return Some(c.clone());
         }
-        let c = (self.source)()?.pinned();
+        let c = (self.source)()?;
         Some(self.check.get_or_init(|| c).clone())
     }
 }
@@ -877,7 +877,9 @@ mod tests {
         let t = SiteTokens::new(Arc::new(|| None));
         assert_eq!(t.check("idn1.anything"), Err(NOT_ENROLLED.to_string()));
         // A check without a membership behind it (hosted, not joined yet) refuses alike.
-        let t = SiteTokens::new(Arc::new(|| Some(TokenCheck::new(AUDIENCE, || None))));
+        let t = SiteTokens::new(Arc::new(|| {
+            Some(TokenCheck::builder(AUDIENCE).keys(|| None).build())
+        }));
         assert_eq!(t.check("idn1.anything"), Err(NOT_ENROLLED.to_string()));
     }
 

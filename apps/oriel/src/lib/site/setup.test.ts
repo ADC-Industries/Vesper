@@ -1,6 +1,7 @@
 // The setup wizard: its two steps (Library, then Access setup + admin password), "Skip for
 // now", the `FinishSetup` body, who sees the wizard and who sees "being set up from", and
 // Take over; and Oriel opening it only on a site whose setup this window holds.
+// Also: the Remote access tab's link restart ending when the Site Manager never came back.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FinishSetup, SiteSetupState, SiteStatus } from "$protocol";
@@ -8,6 +9,7 @@ import { RestClient } from "@vesper/client";
 import { SetupWizard, canTakeOver, finishBody, heldText, setupView, type SetupActions } from "./setup.svelte";
 import { SitePageState } from "./sitePage.svelte";
 import type { SiteHost } from "./host";
+import { RESTART_MAX_MS } from "../pages/site/remoteAccess";
 import { siteState, sitePage } from "../state/site.svelte";
 
 function actions(over: Partial<SetupActions> = {}) {
@@ -174,5 +176,40 @@ describe("Oriel's setup wizard", () => {
     sitePage.status = status({ setUp: false, youHold: true });
     siteState.setupLater = true;
     expect(siteState.wizardOpen).toBe(false);
+  });
+});
+
+describe("remote access while the site's link restarts (bug run 4 X3-3)", () => {
+  afterEach(() => vi.useRealTimers());
+
+  function page() {
+    const host: SiteHost = {
+      rest: () => null,
+      serverId: () => "srv-1",
+      serverName: () => "Booth A",
+      has: () => true,
+      codex: () => null,
+      siteKey: () => null,
+      clientId: () => null,
+      notice: () => {},
+      confirm: async () => true,
+      askText: async () => null,
+    };
+    return new SitePageState(host);
+  }
+
+  it("ends a restart the Site Manager never came back from, showing why", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const s = page();
+    s.linkRestart = { since: Date.now(), failed: false };
+    s.status = { running: false, error: "port 29206 in use" } as unknown as SiteStatus;
+    await s.loadRemoteAccess();
+    expect(s.linkRestart).toEqual({ since: 1_000_000, failed: true });
+    expect(s.problems.remoteAccess).toBeUndefined();
+    vi.setSystemTime(1_000_000 + RESTART_MAX_MS);
+    await s.loadRemoteAccess();
+    expect(s.linkRestart).toBeNull();
+    expect(s.problems.remoteAccess).toBe("The site's Site Manager didn't start again: port 29206 in use");
   });
 });

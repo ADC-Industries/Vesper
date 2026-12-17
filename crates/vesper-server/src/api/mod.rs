@@ -58,12 +58,14 @@
 //! | `GET /api/v1/streaming`, `PUT …/recording`, `POST …/targets`, `PUT/DELETE …/targets/{id}`, `POST …/targets/{id}/start`, `…/stop`; `GET /api/v1/streaming/status`; `POST /api/v1/recording/start`, `/stop`, `/split` | recording and streaming a screen ([`crate::gateways`]) |
 //! | `POST /api/v1/chordpro/parse`, `GET /api/v1/presentations/{id}/chordpro` | ChordPro → a new presentation; a presentation as ChordPro ([`chordpro`]) |
 //! | `POST /api/v1/songselect/parse` | a SongSelect file (lyrics `.txt`, `.usr`, ChordPro) or pasted SongSelect lyrics → a new presentation with its song metadata ([`songselect`]) |
+//! | `/api/v1/cantor…` | Vesper Cantor: the mixing desk in this server, its commands, plugins and meters socket ([`cantor`]) |
 //! | `/api/v1/transept/...` | Vesper Transept: the switcher engine in this server, its PTZ cameras, scenes, buses, transition and format ([`transept`]) |
 //! | `/api/v1/transept/sound…` | Vesper Transept's stream mix ([`transept_sound`]) |
 //! | `/api/v1/transept/streams…`, `…/recording…`, `…/recordings` | Vesper Transept's streams and recording ([`transept_streams`]) |
 //! | `GET  /api/v1/transept/video` | WebSocket: Transept's preview video, H.264 or JPEG ([`transept_video`]) |
 //! | `/api/v1/transept/rundowns…`, `…/rundown…` | Vesper Transept's rundowns and stepping through the active one ([`transept_rundowns`]) |
 //! | `/api/v1/transept/vertical…`, `…/scenes/{id}/vertical` | Vesper Transept's vertical version: on or off, its buses, transition and each scene's vertical framing ([`transept_vertical`]) |
+//! | `GET  /api/v1/transept/scenes/{id}/thumbnail`, `PUT /api/v1/transept/multiview` | Vesper Transept's scene thumbnails drawn by the engine and the multiview's layout ([`transept_thumbs`]) |
 //! | `/api/v1/transept/captions…` | Vesper Transept's captions: closed captions in the stream, a band in the picture ([`transept_captions`]) |
 //! | `/api/v1/scripture/...` | Bible translations, references, passages, search ([`vesper_scripture::api`]); slides, previews and presentations from a passage ([`scripture`]) |
 //!
@@ -78,12 +80,14 @@
 //! itself).
 
 // Each area keeps its own routes (`routes()`), merged by [`router`].
+mod cantor;
 mod captions;
 mod chordpro;
 mod details;
 mod docs;
 mod edit;
 mod exports;
+pub(crate) use exports::download_headers;
 mod inputs;
 mod library;
 mod looks;
@@ -111,6 +115,7 @@ mod transept_library;
 mod transept_rundowns;
 mod transept_sound;
 mod transept_streams;
+mod transept_thumbs;
 mod transept_vertical;
 mod transept_video;
 mod translate;
@@ -239,12 +244,16 @@ pub const CAPABILITIES: &[&str] = &[
     "exports",
     "transept",
     "transeptVideo",
+    "transeptIdnMedia",
     "transeptStreams",
     "transeptLibrary",
     "transeptSound",
     "transeptRundowns",
     "transeptVertical",
     "transeptCaptions",
+    "transeptThumbs",
+    "cantor",
+    "cantorIdnHeadphones",
 ];
 
 /// Builds the router.
@@ -255,6 +264,7 @@ pub fn router(app: AppState) -> Router {
             Method::GET,
             Method::POST,
             Method::PUT,
+            Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,
         ])
@@ -313,12 +323,14 @@ pub fn router(app: AppState) -> Router {
         .merge(reports::routes())
         .merge(chordpro::routes())
         .merge(translate::routes())
+        .merge(cantor::routes())
         .merge(transept::routes())
         .merge(transept_streams::routes())
         .merge(transept_sound::routes())
         .merge(transept_library::routes())
         .merge(transept_rundowns::routes())
         .merge(transept_vertical::routes())
+        .merge(transept_thumbs::routes())
         .merge(transept_captions::routes())
         .merge(transept_video::routes())
         .merge(songselect::routes())
@@ -495,6 +507,9 @@ async fn authenticate(
     // A show box's request run here by the Codex (write-through): its client, as the show
     // box authenticated it. (Only in-process code sets this extension.)
     let forwarded = req.extensions().get::<Forwarded>().cloned();
+    // What checks keys now, before the key is checked: changed by the time a refusal is
+    // answered (the Site Manager restarted meanwhile), the refusal may be stale.
+    let checkers = app.shared.site.key_checkers();
     let mut access = match &forwarded {
         Some(f) => f.access.clone(),
         None => request_access(&app, peer, &req, Pages::Local),
@@ -516,6 +531,9 @@ async fn authenticate(
         || req.method() == Method::OPTIONS
         || (req.method() == Method::GET && path == "/api/v1/server")
         || (req.method() == Method::POST && path == "/api/v1/pair")
+        // A musician's phone: its pairing code, then its own credential (`crate::cantor::voice`).
+        || (req.method() == Method::POST
+            && (path == "/api/v1/cantor/voice/enrol" || path == "/api/v1/cantor/voice/session"))
         || ((req.method() == Method::GET || req.method() == Method::DELETE)
             && path.starts_with("/api/v1/pair/"));
     let launcher = launcher.filter(|_| updates::launcher_route(req.method(), path));
@@ -529,13 +547,24 @@ async fn authenticate(
         && (path == "/api/v1/site/name" || path == "/api/v1/site/admin-password")
         && machine_request(peer, &req);
     let public = public || first_run_name;
+    // A site key that can't be checked right now (the site's Site Manager isn't running yet:
+    // the server just started, or it restarts; or it came up again while this key was being
+    // checked): "try again" (`503`), never "pair again" (`401`), so no client drops a good key
+    // (a Launcher forgets its app keys on a `401`). `keys_unchecked` first, then the count:
+    // a Site Manager seen running there has its count moved already.
+    let unchecked =
+        forwarded.is_none() && launcher.is_none() && key_unchecked(&app, &access, &req, checkers);
     if !public && !access.allowed() && launcher.is_none() {
+        if unchecked {
+            return unchecked_answer();
+        }
         return err(
             ErrorCode::Unauthorized,
             "this client is not paired with the server: pair it first",
         )
         .into_response();
     }
+    req.extensions_mut().insert(KeyUnchecked(unchecked));
     if let Some(l) = launcher {
         req.extensions_mut().insert(l);
     }
@@ -547,6 +576,33 @@ async fn authenticate(
     let caller = Caller { access, forwarded };
     CALLER.scope(caller, next.run(req)).await
 }
+
+/// Whether `req`, refused (`access`), showed a site key that can't be checked right now: the
+/// site's Site Manager isn't running yet (the server just started, or it restarts), or what
+/// checks keys changed since `checkers` ([`vesper_site::Site::key_checkers`], read before the
+/// key was checked). Such a key is answered "try again" ([`unchecked_answer`], `503`), never
+/// "pair again" (`401`), so no client drops a good key (a Launcher forgets its app keys on a
+/// `401`). `keys_unchecked` first, then the count: a Site Manager seen running there has its
+/// count moved already. Used by every API that takes site keys (`/api/v1`, the compat layer).
+pub(crate) fn key_unchecked(app: &AppState, access: &Access, req: &Request, checkers: u64) -> bool {
+    matches!(access, Access::Unpaired)
+        && bearer(req).is_some_and(|t| t.starts_with(idn_open_protocol::trust::token::PREFIX))
+        && (app.shared.site.keys_unchecked() || app.shared.site.key_checkers() != checkers)
+}
+
+/// The answer to a key that can't be checked right now ([`key_unchecked`]).
+pub(crate) fn unchecked_answer() -> Response {
+    err(
+        ErrorCode::Unavailable,
+        "the site's Site Manager isn't running yet, so this key can't be checked now: try again in a moment",
+    )
+    .into_response()
+}
+
+/// The request showed a site key that can't be checked right now (set by [`authenticate`]):
+/// `GET /api/v1/server` says `auth: unchecked`.
+#[derive(Clone, Copy)]
+pub(crate) struct KeyUnchecked(pub bool);
 
 /// Whether `req` (from `peer`) is one the server would take for its own machine if it trusted
 /// it: from loopback, addressed to a local host name, and not a web page from elsewhere.

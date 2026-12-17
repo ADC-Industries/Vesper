@@ -71,4 +71,12 @@ target?: OutputTarget,
  * into the screen's [`ScreenArrangement`](crate::show::ScreenArrangement); `None` = the
  * whole screen). An explicit `region` wins over the tile's crop.
  */
-tile?: number, };
+tile?: number, 
+/**
+ * "Keep in step": the group of IDN outputs this one is sent with (`None`: on its own).
+ * Every tick, the frames of all the group's outputs go out back to back from one sender
+ * thread, so displays that share an IDN sync group show their different feeds in step
+ * (IDN's display rule: one sender per group). Only IDN outputs; at most
+ * [`STEP_GROUP_MAX`] bytes. The group runs at its first output's frame rate.
+ */
+stepGroup?: string, };

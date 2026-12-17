@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 /// A product the person can tick: its key in the API, its package's product ID (none for
 /// Codex, a setting of the server), its name and what it is for.
 pub struct ProductDef {
-    /// `oriel`, `transept`, `server`, `codex`, `display`.
+    /// `oriel`, `transept`, `cantor`, `server`, `codex`, `display`.
     pub key: &'static str,
     /// Its packages' product ID (`""`: Codex, the server's library).
     pub product: &'static str,
@@ -46,6 +46,12 @@ pub const PRODUCTS: &[ProductDef] = &[
         product: "vesper-transept",
         name: "Transept",
         what: "The livestream switcher: cameras, scenes and the stream",
+    },
+    ProductDef {
+        key: "cantor",
+        product: "vesper-cantor",
+        name: "Cantor | Live",
+        what: "The sound desk: channels, buses, monitors and the stream mix",
     },
     ProductDef {
         key: "server",
@@ -230,6 +236,8 @@ pub struct Wanted {
     pub oriel: bool,
     /// Vesper Transept (the livestream switcher app).
     pub transept: bool,
+    /// Vesper Cantor (the sound desk app).
+    pub cantor: bool,
     /// The Vesper server.
     pub server: bool,
     /// Codex (the library) on this PC: a server's setting.
@@ -244,6 +252,7 @@ impl Wanted {
         match key {
             "oriel" => self.oriel,
             "transept" => self.transept,
+            "cantor" => self.cantor,
             "server" => self.server,
             "codex" => self.codex,
             "display" => self.display,
@@ -282,6 +291,7 @@ pub fn defaults(role: &str, site: &SiteChoice) -> Wanted {
     Wanted {
         oriel: default_on(r, "oriel", lib),
         transept: default_on(r, "transept", lib),
+        cantor: default_on(r, "cantor", lib),
         server: default_on(r, "server", lib),
         codex: default_on(r, "codex", lib),
         display: default_on(r, "display", lib),
@@ -307,6 +317,7 @@ pub fn wanted(c: &Choice, display_ok: bool) -> Result<Wanted, String> {
         match k.as_str() {
             "oriel" => w.oriel = *on,
             "transept" => w.transept = *on,
+            "cantor" => w.cantor = *on,
             "server" => w.server = *on,
             "codex" => w.codex = *on,
             "display" => w.display = *on,
@@ -373,6 +384,8 @@ pub struct Have {
     pub oriel: bool,
     /// Vesper Transept is installed.
     pub transept: bool,
+    /// Vesper Cantor is installed.
+    pub cantor: bool,
     /// The Vesper server is installed.
     pub server: bool,
     /// Codex is on this PC (a server with its library here).
@@ -387,6 +400,7 @@ impl Have {
         match key {
             "oriel" => self.oriel,
             "transept" => self.transept,
+            "cantor" => self.cantor,
             "server" => self.server,
             "codex" => self.codex,
             "display" => self.display,
@@ -448,6 +462,9 @@ fn removed_detail(key: &str) -> &'static str {
         }
         "transept" => {
             "Stopped, then uninstalled. Its cameras and scenes live on the server, so nothing is lost."
+        }
+        "cantor" => {
+            "Stopped, then uninstalled. The desk and its snapshots live on the server, so nothing is lost."
         }
         "server" => {
             "Stopped, then uninstalled. A backup of its library and settings stays on this PC; the media files aren't in the backup: they stay in its data folder."
@@ -674,6 +691,7 @@ mod tests {
             Wanted {
                 oriel: true,
                 transept: false,
+                cantor: false,
                 server: true,
                 codex: true,
                 display: false
@@ -710,14 +728,14 @@ mod tests {
         let w = wanted(&choice("server", &[("oriel", true)], new.clone()), true).unwrap();
         assert!(w.oriel && w.server);
         assert_eq!(w.service_roles(), vec!["presentation".to_string()]);
-        // Transept: no role ticks it; any role may add it (an app, no service).
+        // Transept and Cantor: no role ticks them; any role may add them (apps, no service).
         for role in ["both", "operator", "server", "display"] {
-            assert!(
-                !wanted(&choice(role, &[], new.clone()), true)
-                    .unwrap()
-                    .transept
-            );
+            let w = wanted(&choice(role, &[], new.clone()), true).unwrap();
+            assert!(!w.transept && !w.cantor, "{role}");
         }
+        let w = wanted(&choice("operator", &[("cantor", true)], new.clone()), true).unwrap();
+        assert!(w.oriel && w.cantor && w.has("cantor") && !w.transept);
+        assert!(w.service_roles().is_empty());
         let w = wanted(
             &choice("operator", &[("transept", true)], new.clone()),
             true,
@@ -776,6 +794,7 @@ mod tests {
         let have = Have {
             oriel: true,
             transept: false,
+            cantor: false,
             server: true,
             codex: true,
             display: false,
@@ -801,6 +820,7 @@ mod tests {
         let want = Wanted {
             oriel: true,
             transept: false,
+            cantor: false,
             server: true,
             codex: true,
             display: false,
@@ -864,6 +884,28 @@ mod tests {
         assert_eq!(keys(&r.removed), ["transept"]);
         assert!(r.removed[0].detail.contains("cameras and scenes"));
         assert!(!r.needs_confirm);
+        // Cantor too: installed after Transept (the products' order), removed with its words.
+        let want = Wanted {
+            oriel: true,
+            transept: true,
+            cantor: true,
+            ..Wanted::default()
+        };
+        let r = review("operator", have, want, None, &sizes, None);
+        assert_eq!(keys(&r.installed), ["transept", "cantor"]);
+        assert_eq!(r.installed[1].name, "Cantor | Live");
+        let with = Have {
+            oriel: true,
+            cantor: true,
+            ..Have::default()
+        };
+        let want = Wanted {
+            oriel: true,
+            ..Wanted::default()
+        };
+        let r = review("operator", with, want, None, &sizes, None);
+        assert_eq!(keys(&r.removed), ["cantor"]);
+        assert!(r.removed[0].detail.contains("snapshots"));
     }
 
     #[test]

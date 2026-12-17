@@ -12,6 +12,10 @@
 #   vesper-mosaic-display_<version>-<rev>_amd64.deb Vesper Mosaic Display, the program on a
 #                                                   Mosaic display box (its own release line)
 #
+# The server's package carries IDN's helper programs in /usr/lib/vesper/idn/ (idn-codec, built
+# from the pinned IDN release, and FFmpeg's ffmpeg and ffprobe with FFmpeg's LGPL libraries:
+# packaging/idn-helpers.sh), IDN's programs folder; the server itself keeps Ubuntu's FFmpeg.
+#
 # No IDN Node package (0.2.0 and later): the server hosts the machine's IDN Node in its own
 # process (docs/MOSAIC-DISPLAY-PLAN.md §6a). Machines that have the vesper-idn-node package of
 # an earlier release keep it until the display box migration removes it.
@@ -75,21 +79,38 @@ if [[ $build == 1 && -z $only ]]; then
   "$root/scripts/fetch-propresenter-proto.sh"
   # YouVersion Platform's app key from this machine's private file, if any (never printed).
   source "$root/packaging/youversion-key.sh"
-  (cd "$root" && cargo build --release --locked -p vesper-server --bin vesper -p vesper-launcher --bin vesper-launcher)
+  # (idn-plugin-host: Vesper Cantor's plugin helper, IDN's own program, installed beside vesper.)
+  (cd "$root" && cargo build --release --locked -p vesper-server --bin vesper -p vesper-launcher --bin vesper-launcher -p idn-plugin-host --bin idn-plugin-host)
   # (The tray is its own workspace: built into the same target folder, where it is looked for.)
   (cd "$root/apps/launcher-tray/src-tauri" && cargo build --release --locked --target-dir "$target_dir")
   { [[ -d "$root/node_modules" ]] || (cd "$root" && npm ci --prefer-offline); } && (cd "$root/apps/oriel" && npm run build)
   [[ -n "${VESPER_SCRIPTURE_DIR:-}" ]] || "$root/scripts/fetch-scripture.sh"
 fi
+# IDN's helper programs (idn-codec with FFmpeg's libraries, ffmpeg, ffprobe): built and staged
+# by their own script (its own target folder: IDN's lock, the FFmpeg it ships with).
+if [[ -z $only ]]; then
+  helpers_args=(linux-x64)
+  [[ $build == 1 ]] || helpers_args+=(--no-build)
+  helpers="$("$root/packaging/idn-helpers.sh" "${helpers_args[@]}")"
+fi
 bin="$target_dir/release/vesper"
 launcher="$target_dir/release/vesper-launcher"
+plugin_host="$target_dir/release/idn-plugin-host"
 tray="$target_dir/release/vesper-launcher-tray"
 ui="$root/apps/oriel/dist"
 scripture="${VESPER_SCRIPTURE_DIR:-$target_dir/scripture}"
 mosaic="$target_dir/release/vesper-mosaic-display"
+# rclone, which IDN's cloud backup runs: rclone's official release, checked against the file IDN
+# pins (packaging/fetch-rclone.sh refuses anything else). Never built, never stripped.
+if [[ -z $only ]]; then
+  case "$arch" in
+    amd64) rclone="$("$root/packaging/fetch-rclone.sh" linux-amd64)" ;;
+    *) echo "no pinned rclone for $arch (packaging/fetch-rclone.sh)" >&2; exit 1 ;;
+  esac
+fi
 [[ -x "$mosaic" ]] || { echo "missing $mosaic (build first)" >&2; exit 1; }
 if [[ -z $only ]]; then
-  for f in "$bin" "$launcher" "$tray"; do
+  for f in "$bin" "$plugin_host" "$launcher" "$tray"; do
     [[ -x "$f" ]] || { echo "missing $f (build first)" >&2; exit 1; }
   done
   [[ -f "$ui/index.html" && -f "$ui/launcher.html" ]] || { echo "missing $ui (npm run build in apps/oriel)" >&2; exit 1; }
@@ -184,6 +205,25 @@ pkg="$work/vesper"
 mkdir -p "$pkg/DEBIAN"
 install -D -m 0755 "$bin" "$pkg/usr/bin/vesper"
 strip --strip-unneeded "$pkg/usr/bin/vesper"
+# Vesper Cantor's plugin host (CLAP/VST3 plugins run in it, beside vesper, where the desk
+# looks for it).
+install -D -m 0755 "$plugin_host" "$pkg/usr/bin/idn-plugin-host"
+strip --strip-unneeded "$pkg/usr/bin/idn-plugin-host"
+# rclone for cloud backup, unchanged (IDN checks its SHA-256 before each start): in Vesper's own
+# folder, not /usr/bin (Ubuntu's rclone package has that name); the units name it to IDN
+# (IDN_RCLONE).
+install -D -m 0755 "$rclone" "$pkg/usr/lib/vesper/rclone"
+# IDN's programs folder (the server sets it: /usr/lib/vesper/idn/bin, FFmpeg's libraries in
+# ../lib, where the programs look first): idn-codec (IDN Voice's talkback and in-ear feeds, site
+# media) and FFmpeg's ffmpeg and ffprobe (IDN's library, the offline desk's exports). Their
+# FFmpeg is BtbN's LGPL-only build, unchanged: an exception for IDN's helpers alone (the server
+# keeps Ubuntu's FFmpeg).
+install -d "$pkg/usr/lib/vesper/idn/bin" "$pkg/usr/lib/vesper/idn/lib"
+install -m 0755 "$helpers"/bin/* "$pkg/usr/lib/vesper/idn/bin/"
+install -m 0644 "$helpers"/lib/* "$pkg/usr/lib/vesper/idn/lib/"
+for p in idn-codec ffmpeg ffprobe; do
+  [[ -x "$pkg/usr/lib/vesper/idn/bin/$p" ]] || { echo "IDN's helper $p is missing from the package" >&2; exit 1; }
+done
 install -D -m 0644 "$here/vesper.service" "$pkg/usr/lib/systemd/system/vesper.service"
 install -D -m 0644 "$here/vesper-display.service" "$pkg/usr/lib/systemd/system/vesper-display.service"
 install -D -m 0644 "$here/vesper.sysusers" "$pkg/usr/lib/sysusers.d/vesper.conf"
@@ -202,16 +242,33 @@ install -m 0644 "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$pkg/usr/share/doc/v
 # The ProPresenter 7 schemas compiled into the importer: their source and MIT licence.
 install -m 0644 "$root/crates/pro-import/PROTO.md" "$pkg/usr/share/doc/vesper/PROPRESENTER-SCHEMAS.md"
 install -m 0644 "$root/docs/PACKAGING.md" "$pkg/usr/share/doc/vesper/"
+install -m 0644 "$root/packaging/RCLONE-NOTICE.txt" "$pkg/usr/share/doc/vesper/"
+# FFmpeg's LGPL text and the notice naming the build IDN's helpers carry, its source and the
+# offer to provide it.
+install -m 0644 "$helpers/FFMPEG-LICENSE.txt" "$pkg/usr/share/doc/vesper/FFMPEG-LICENSE.txt"
+install -m 0644 "$here/FFMPEG-NOTICE.txt" "$pkg/usr/share/doc/vesper/FFMPEG-NOTICE.txt"
 for s in postinst prerm postrm; do install -m 0755 "$here/debian/$s" "$pkg/DEBIAN/$s"; done
 printf '%s\n' /etc/default/vesper /etc/vesper/launcher.d/vesper.json > "$pkg/DEBIAN/conffiles"
-deps="$(shlibs "$pkg/usr/bin/vesper")"
+deps="$(shlibs "$pkg/usr/bin/vesper" "$pkg/usr/bin/idn-plugin-host")"
+# IDN's helpers' libraries beyond their own FFmpeg: dpkg-shlibdeps maps their FFmpeg sonames to
+# Ubuntu's packages (it doesn't follow their run path), so the packages named by the bundled
+# libraries' sonames (libavcodec.so.62 → libavcodec62) are left out; so are exact libc pins
+# (`<<`, `>>`) Ubuntu's symbols files give for BtbN's libavcodec (it links ld.so and libmvec
+# directly; built against an old glibc, it needs only the minimum versions kept).
+bundled="$(for so in "$pkg/usr/lib/vesper/idn/lib"/*; do b="$(basename "$so")"; echo "${b%%.so.*}${b##*.so.}"; done)"
+while IFS= read -r d || [[ -n $d ]]; do
+  d="${d# }"
+  [[ $d == *"(<<"* || $d == *"(>>"* ]] && continue
+  grep -qxF -- "${d%%[ (]*}" <<< "$bundled" || deps+=", $d"
+done < <(shlibs "$pkg/usr/lib/vesper/idn/bin"/* "$pkg/usr/lib/vesper/idn/lib"/* | tr ',' '\n')
 # Loaded at run time, so invisible to ldd: the Vulkan loader and Mesa's drivers (wgpu; Mesa's
 # lavapipe is the software fallback), the VA-API drivers (hardware video decode, AMD through
 # mesa-va-drivers, Intel through intel-media-va-driver), avahi (the box's <host>.local name;
 # the server announces _vesper._tcp itself), fonts for slide text, and the tools the
-# maintainer scripts use. The Launcher updates and monitors the server. FFmpeg's command-line
-# tools aren't needed (IDN Beta14): media preparation probes and converts in the server through
-# IDN's FFmpeg adapter, on the same libraries (`dpkg-shlibdeps` finds them).
+# maintainer scripts use. The Launcher updates and monitors the server. Ubuntu's FFmpeg
+# command-line tools aren't needed (IDN Beta14): media preparation probes and converts in the
+# server through IDN's FFmpeg adapter, on Ubuntu's libraries (`dpkg-shlibdeps` finds them); the
+# ffmpeg and ffprobe IDN's own helpers run are the package's (/usr/lib/vesper/idn/bin).
 extra="libvulkan1, mesa-vulkan-drivers, mesa-va-drivers, avahi-daemon, fonts-dejavu-core, systemd, init-system-helpers, vesper-launcher (>= ${min_launcher})"
 finish "$pkg" "$out/vesper_${version}-${revision}_${arch}.deb" <<EOF
 Package: vesper

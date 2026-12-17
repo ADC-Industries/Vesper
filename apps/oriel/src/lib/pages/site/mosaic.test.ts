@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { MosaicBox, MosaicChannel, MosaicScreen, MosaicState, MosaicWall } from "$protocol";
 import {
+  stepInfo,
+  sourceHost,
+  withStepGroup,
   boxProduct,
   boxSiteText,
   dbLabel,
@@ -458,5 +461,37 @@ describe("offlineMarkNote (O1)", () => {
   it("goes with the slideshow", () => {
     expect(offlineMarkNote({ on: false, mark: true, supported: true })).toBe("With the slideshow");
     expect(offlineMarkNote({ on: true, mark: true, supported: false })).toBe("With the slideshow");
+  });
+});
+
+describe("screens kept in step", () => {
+  const tile = (machine: string, n: number, x: Partial<MosaicScreen> & { group?: string; source?: string }, caps = ["walls", "sync"]) => {
+    const { group, source, ...rest } = x;
+    const screen = { number: n, name: `Screen ${n}`, status: "showing", feed: source ? { kind: "source", source } : { kind: "none" }, settings: group ? { stepGroup: group } : {}, ...rest } as unknown as MosaicScreen;
+    return { box: { machine, name: machine, capabilities: caps } as unknown as MosaicBox, screen, key: `${machine}/${n}` };
+  };
+
+  it("keeps the group as people type it, none when blank", () => {
+    expect(withStepGroup({ stepGroup: "Front" } as never, "  ")).toEqual({});
+    expect(withStepGroup({} as never, " Front ")).toEqual({ stepGroup: "Front" });
+    expect(sourceHost("BOOTH (Front)")).toBe("BOOTH");
+    expect(sourceHost("BOOTH (Stage (left))")).toBe("BOOTH (Stage");
+  });
+
+  it("says how a screen in a group is doing, and what's wrong", () => {
+    const a = tile("lobby", 1, { group: "Front", source: "BOOTH (Front)", sync: { group: "step:Front", mode: "auto", delayMs: 80.4, late: 3, lateRecently: 0 } });
+    const b = tile("hall", 1, { group: "Front", source: "BOOTH (Key)" });
+    const lone = tile("hall", 2, { source: "BOOTH (Front)" });
+    expect(stepInfo(lone, [a, b, lone], [])).toBeNull();
+    expect(stepInfo(a, [a, b, lone], [])).toMatchObject({ group: "Front", status: "ok", text: "In step · shared delay 80 ms" });
+    expect(stepInfo(a, [a, b, lone], [])?.others).toHaveLength(1);
+    const far = tile("hall", 1, { group: "Front", source: "STAGE (Key)" });
+    expect(stepInfo(a, [a, far], [])?.text).toContain("BOOTH, STAGE");
+    expect(stepInfo(tile("old", 1, { group: "Front" }, []), [], [])?.text).toContain("update it");
+    expect(stepInfo(b, [a, b], [])?.text).toBe("No frame sync reported yet.");
+    const late = tile("lobby", 1, { group: "Front", sync: { group: "step:Front", mode: "auto", delayMs: 80, late: 3, lateRecently: 2 } });
+    expect(stepInfo(late, [late], [])).toMatchObject({ status: "warn", text: "In step · shared delay 80 ms · 2 pictures late lately" });
+    const wall = tile("lobby", 1, { group: "Front", wall: "w1" });
+    expect(stepInfo(wall, [wall], [])).toBeNull();
   });
 });

@@ -1,7 +1,7 @@
 <script lang="ts">
   // Preview or Program: the tag and the scene's name over the live picture (a canvas the video
-  // client draws on), with the engine's reason when the stream has no pictures, and Fade to
-  // black shown on Program.
+  // client draws on), with the engine's reason when the stream has no pictures, Fade to black
+  // shown on Program, and how the picture comes ("IDN media" or "web previews") with its age.
   import type { Snippet } from "svelte";
   import type { TranseptVideoStream } from "$protocol";
   import VideoOff from "lucide-svelte/icons/video-off";
@@ -54,6 +54,12 @@
     <span class="spacer"></span>
     {#if sub}<span class="sub">{sub}</span>{/if}
     {#if note}<span class="note" data-testid={`monitor-note-${stream}`}>{note}</span>{/if}
+    {#if client && view?.live}
+      <!-- For support: how the picture comes (IDN media or the web previews) and its age. -->
+      <span class="via" title={client.transportNote ?? ""} data-testid={`monitor-via-${stream}`}
+        >{client.transportLabel}{view.latencyMs !== null ? ` · ${view.latencyMs} ms` : ""}</span
+      >
+    {/if}
   </div>
   <div class="screen-box">
     <div class="screen">
@@ -129,6 +135,12 @@
     color: var(--text-2);
     font-size: var(--fs-xs);
     font-weight: 700;
+    white-space: nowrap;
+  }
+  .via {
+    flex: none;
+    color: var(--text-label);
+    font-size: var(--fs-xs);
     white-space: nowrap;
   }
   .screen-box {

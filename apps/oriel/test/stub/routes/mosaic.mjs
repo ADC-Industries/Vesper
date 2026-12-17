@@ -52,11 +52,16 @@ function initial() {
         addressFrom: "site",
         version: "0.2.0",
         launcherMachine: "machine-lobby",
+        capabilities: ["walls", "sync"],
         logoState: "onBox",
         reachable: true,
         screens: [
-          scr(1, "HDMI-1", { kind: "channel", channel: "ch-lobby" }, "STREAM-PC (Program)", "showing"),
-          scr(2, "HDMI-2", { kind: "channel", channel: "ch-lobby" }, "STREAM-PC (Program)", "showing", { settings: { ...settings(), rotation: 90 } }),
+          // Lane screens: HDMI-1 and HDMI-2 kept in step in "Front" (a 1 × 1 wall each in its group).
+          scr(1, "HDMI-1", { kind: "channel", channel: "ch-lobby" }, "STREAM-PC (Program)", "showing", {
+            settings: { ...settings(), stepGroup: "Front" },
+            sync: { group: "step:Front", mode: "auto", delayMs: 66, late: 1, lateRecently: 0 },
+          }),
+          scr(2, "HDMI-2", { kind: "channel", channel: "ch-lobby" }, "STREAM-PC (Program)", "showing", { settings: { ...settings(), rotation: 90, stepGroup: "Front" } }),
           scr(3, "DP-1", { kind: "source", source: "BOOTH-PC (Cam 2 Pulpit)" }, "BOOTH-PC (Cam 2 Pulpit)", "lost", { problem: "No pictures for 4 s" }),
         ],
       },
@@ -101,7 +106,7 @@ function initial() {
         version: "0.1.0",
         launcherMachine: "machine-foyer",
         // S1: it plays a screen's sound (its cards: GET …/sound/devices).
-        capabilities: ["audio"],
+        capabilities: ["audio", "tv", "tvVolume"],
         // A 0.1.0 box keeps no media: not sent the logo (a note, R9 X2-2).
         logoState: "notKept",
         // Its service still runs with an ID of its own (R10 X1-1): driven by its fingerprint.
@@ -115,7 +120,7 @@ function initial() {
             connected: true,
             modes: [MODE_1080, { width: 1920, height: 1080, refreshMhz: 50000 }, { width: 1280, height: 720, refreshMhz: 60000 }],
             currentMode: MODE_1080,
-            power: { on: true, state: "on", cecPresent: true },
+            power: { on: true, state: "on", cecPresent: true, cec: true, cecDevices: ["/dev/cec0"], tv: { power: "on", was: "standby", changedAt: 1800000000, volume: 35, muted: false } },
             // D9: its channel shows the "Lobby" signage channel: the playlist as stills on the box.
             slideshow: { on: true, mark: true, channel: "Lobby", supported: true, images: 4, bytes: 3565158, pushedAt: 1795000000 },
           }),
@@ -436,9 +441,40 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
         for (const s of bx.screens) {
           if (!s.power || (one !== null && s.number !== one)) continue;
           if (b.on !== undefined) Object.assign(s.power, { on: b.on, state: b.on ? "on" : "standby", manual: one !== null });
-          if (b.cec !== undefined) s.power.cec = b.cec;
+          if (b.cec !== undefined) {
+            s.power.cec = b.cec !== "off";
+            if (b.cec.startsWith("/dev/")) s.power.cecSet = b.cec;
+            else delete s.power.cecSet;
+          }
         }
         if (one === null && b.on !== undefined) Object.assign(bx.power, { on: b.on, manual: true, manualUntil: bx.power.next?.at });
+        changed();
+        json(res, 200, st);
+      });
+      return true;
+    }
+    if (parts[1] === "boxes" && parts[3] === "screens" && parts[5] === "tv" && m === "POST") {
+      const s = findScreen(parts[2], parts[4]);
+      if (!s?.power) return apiError(res, 404, "notFound", "no such display box or screen"), true;
+      if (!s.power.cec) return apiError(res, 409, "conflict", "HDMI-CEC is off for this screen: an admin turns it on first"), true;
+      readBody(req, (b) => {
+        const now = Math.floor(Date.now() / 1000);
+        // TV volume (IDN Beta69): the remote's keys; its volume and mute as a TV that says them.
+        if (b.volume || b.mute !== undefined) {
+          if (b.power === "standby") return apiError(res, 400, "badRequest", "standby goes with no input, volume or mute (a TV in standby takes no keys)");
+          const tv = (s.power.tv ??= { power: "on" });
+          if (b.volume) tv.volume = Math.max(0, Math.min(100, (tv.volume ?? 0) + (b.volume === "up" ? 1 : -1) * (b.steps ?? 1)));
+          if (b.mute !== undefined) tv.muted = b.mute === "toggle" ? !tv.muted : b.mute;
+          if (!b.power && !b.input) {
+            changed();
+            return json(res, 200, st);
+          }
+        }
+        const asked = b.input ? "input" : b.power;
+        const power = b.power === "standby" ? "standby" : "on";
+        const was = s.power.tv?.power;
+        const sound = { volume: s.power.tv?.volume, muted: s.power.tv?.muted };
+        s.power.tv = { power, asked, askedAt: now, ...sound, ...(was && was !== power ? { was, changedAt: now } : { was: s.power.tv?.was, changedAt: s.power.tv?.changedAt }) };
         changed();
         json(res, 200, st);
       });

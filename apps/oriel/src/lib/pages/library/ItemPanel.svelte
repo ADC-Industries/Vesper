@@ -3,7 +3,7 @@
   // "Add to *playlist*", and the item as drawn: a song's groups and slides (in Edit: the slide
   // editor's canvas and panel, with Undo / Redo; edits save as they happen, question 5), a
   // theme's template slides, a prop's or a media file's picture and properties (a missing one
-  // with Relink), a deleted item's details with Restore.
+  // with Relink; a video plays, its preview copy when the Codex has one: MediaVideo), a deleted item's details with Restore.
   import Music from "lucide-svelte/icons/music";
   import ThemeSecondLanguage from "./ThemeSecondLanguage.svelte";
   import RotateCcw from "lucide-svelte/icons/rotate-ccw";
@@ -15,13 +15,19 @@
   import Copy from "lucide-svelte/icons/copy";
   import Trash2 from "lucide-svelte/icons/trash-2";
   import Palette from "lucide-svelte/icons/palette";
+  import Download from "lucide-svelte/icons/download";
+  import Presentation from "lucide-svelte/icons/presentation";
+  import Pin from "lucide-svelte/icons/pin";
   // Song editing (the slide editor's canvas and inspector) loads on first use.
   const songEdit = () => import("./SongEdit.svelte");
   import PresenceBadge from "../../components/PresenceBadge.svelte";
+  import PreviousVersions from "./PreviousVersions.svelte";
+  import { itemBadge } from "./libraryItems";
   import LockBanner from "../../components/LockBanner.svelte";
   import { copyTyping, presence } from "../../state/presence.svelte";
   import { personLabel } from "../../state/presenceLogic";
-  import type { DocumentUse, Presentation } from "$protocol";
+  import type { DocumentUse, Presentation as PresentationDoc, PresentationOriginal } from "$protocol";
+  import { originalLabel, originalState } from "./originals";
   import type { Connection } from "@vesper/client";
   import { CodexClient, assetBlob } from "../../server/codex";
   import { ScriptureClient } from "../../server/scripture";
@@ -29,10 +35,12 @@
   import { flattenSlides, cssColor } from "../../model";
   import { flatPlaylists, libraryPage, libraryState } from "../../state/library.svelte";
   import { session } from "../../state/session.svelte";
+  import { siteState } from "../../state/site.svelte";
   import { shell } from "../../state/shell.svelte";
   import { daysLeft, formatDuration, mediaKind, plural, shortTime, songThemeState } from "./logic";
   import ChunkError from "../../components/ChunkError.svelte";
   import MediaPrepCard from "./MediaPrepCard.svelte";
+  import MediaVideo from "./MediaVideo.svelte";
 
   let { conn, readOnly }: { conn: Connection; readOnly: boolean } = $props();
 
@@ -49,7 +57,7 @@
   let trashed = $derived(view.kind === "trash" && id ? (libraryPage.trash.find((t) => t.id === id) ?? null) : null);
 
   // The song's document (its groups and slides).
-  let doc = $state.raw<Presentation | null>(null);
+  let doc = $state.raw<PresentationDoc | null>(null);
   let docError = $state<string | null>(null);
   $effect(() => {
     const pid = song?.id;
@@ -71,6 +79,37 @@
       gone = true;
     };
   });
+
+  // The file the song was imported from (a PowerPoint deck kept in the media library): where it
+  // stands on this box, for Download (anyone) and Remove (admins).
+  let original = $state.raw<PresentationOriginal | null>(null);
+  let originalBusy = $state(false);
+  $effect(() => {
+    const pid = song?.id;
+    const item = doc?.originalFile?.item;
+    original = null;
+    if (!pid || !item) return;
+    let gone = false;
+    conn.rest
+      .get<PresentationOriginal>(`/presentations/${encodeURIComponent(pid)}/original`)
+      .then((o) => {
+        if (!gone) original = o;
+      })
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  });
+  let originalNote = $derived(original ? originalState(original.state, siteState.codex?.role === "host") : null);
+  async function removeOriginal() {
+    if (!original || !song) return;
+    originalBusy = true;
+    try {
+      if (await libraryPage.removeOriginal(original, song.name)) doc = await conn.rest.presentation(song.id).catch(() => doc);
+    } finally {
+      originalBusy = false;
+    }
+  }
 
   let slides = $derived(doc ? flattenSlides(doc) : []);
   /** The arrangement (or the groups in document order) as chips. */
@@ -363,6 +402,15 @@
             {/if}
           </div>
         {/if}
+        {#if doc?.originalFile}
+          <div class="song-theme" data-testid="song-original">
+            <span class="cap">Original file</span>
+            <span class="file" title={doc.originalFile.name}><Presentation size={14} aria-hidden="true" />{originalLabel(doc.originalFile)}</span>
+            {#if originalNote}<span class="state" class:gone={originalNote.gone} title={originalNote.long}>{originalNote.text}</span>{/if}
+            <Button size="sm" variant="outline" icon={Download} disabled={!original || (!!originalNote && !originalNote.download)} title={originalNote && !originalNote.download ? originalNote.long : "The file it was imported from, as it was"} onclick={() => original && libraryPage.downloadOriginal(original)}>Download</Button>
+            <Button size="sm" variant="ghost" icon={Trash2} disabled={readOnly || !original || originalBusy} title="Admins: the song keeps its slides; the file goes into the media library's trash" onclick={removeOriginal}>Remove…</Button>
+          </div>
+        {/if}
         {#if docError}
           <p class="muted">Could not load the song: {docError}</p>
         {:else if !doc}
@@ -435,10 +483,12 @@
           <div class="frame">
             {#if prop}
               <img src={conn.rest.propThumbnailUrl(prop.id, 960, prop.revision)} alt="" draggable="false" />
+            {:else if media && mediaSrc && mediaKind(media.asset) === "video" && assetBlob(media.asset)}
+              <MediaVideo {conn} {media} poster={mediaSrc} />
             {:else if mediaSrc}
               <img src={mediaSrc} alt="" draggable="false" />
             {/if}
-            {#if media && media.availability !== "online"}<span class="flag">{media.availability === "missing" ? "Missing" : "Copying to this box"}</span>{/if}
+            {#if media && itemBadge(media)}<span class="flag" title={itemBadge(media)!.long}>{itemBadge(media)!.text}</span>{/if}
           </div>
         </div>
         <aside class="props" aria-label="Properties">
@@ -455,13 +505,29 @@
             {#if media.asset.probe?.codec}<div class="kv"><span>Codec</span><span>{media.asset.probe.codec}</span></div>{/if}
             <div class="kv">
               <span>On this box</span>
-              <span class:ok={media.availability === "online"} class:warn={media.availability !== "online"}>{media.availability === "online" ? "Online" : media.availability === "missing" ? "Missing" : "Copying"}</span>
+              <span class:ok={!itemBadge(media)} class:warn={!!itemBadge(media)}>{itemBadge(media)?.text ?? "Online"}</span>
             </div>
             {#if media.problem}<p class="muted">{media.problem}</p>{/if}
-            {#if media.availability === "missing"}
+            <!-- (A file over the campuses' size limit is fetched, not relinked.) -->
+            {#if media.availability === "missing" && !media.library?.tooBig}
               <Button size="sm" variant="primary" icon={Link2} disabled={readOnly} onclick={() => (libraryPage.relinkFor = media)}>Relink…</Button>
             {/if}
+            {#if itemBadge(media)?.choice}
+              <Button size="sm" variant="primary" disabled={readOnly} onclick={() => libraryPage.askChoice(media!)}>Choose which to keep…</Button>
+            {/if}
+            {#if media.library?.pinned}
+              <div class="kv"><span>Pinned</span><span>Kept on the Codex box</span></div>
+            {/if}
+            {#if itemBadge(media)?.fetch || media.library?.pinned}
+              <div class="btns" data-testid="item-fetch">
+                {#if itemBadge(media)?.fetch}
+                  <Button size="sm" variant="primary" icon={Download} disabled={readOnly} onclick={() => libraryPage.fetchItem(media!)}>Fetch now</Button>
+                {/if}
+                <Button size="sm" icon={Pin} disabled={readOnly} title={media.library?.pinned ? "Let the Codex box drop it again when it needs room" : "Fetch it now and keep it on the Codex box"} onclick={() => libraryPage.pinItem(media!, !media!.library?.pinned)}>{media.library?.pinned ? "Unpin" : "Pin"}</Button>
+              </div>
+            {/if}
             {#if mediaKind(media.asset) === "video" || mediaKind(media.asset) === "audio"}<MediaPrepCard {media} {readOnly} />{/if}
+            <PreviousVersions {media} {readOnly} />
           {/if}
           <h3 class="cap used-cap">Used by</h3>
           <div class="used" data-testid="used-by">
@@ -623,6 +689,30 @@
     color: var(--text-meta);
     font-size: var(--fs-sm);
   }
+  .file {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 420px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-sm);
+    color: var(--text-strong);
+  }
+  .state {
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: var(--surface-raised);
+    color: var(--text-2);
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+  .state.gone {
+    background: color-mix(in srgb, var(--warn) 18%, transparent);
+    color: var(--warn);
+  }
   .over {
     padding: 2px 8px;
     border-radius: 10px;
@@ -715,6 +805,11 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+  .btns {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
   }
   .kv {
     display: grid;

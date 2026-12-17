@@ -792,7 +792,7 @@ async fn a_launcher_joins_the_site_and_reports_only_as_its_own_machine() {
     server.shutdown().await.unwrap();
 }
 
-/// K2: a Launcher's pairing brings the PC's app keys (Oriel's and Transept's, named after the
+/// K2: a Launcher's pairing brings the PC's app keys (Oriel's, Transept's and Cantor's, named after the
 /// PC and the app), which the Launcher holds for each app with the site's server and site, and
 /// has re-issued one app at a time with its own Launcher key: the PC's row then holds the new
 /// key, the other app's untouched.
@@ -811,6 +811,9 @@ async fn a_launcher_holds_its_pcs_app_keys_and_has_them_reissued() {
     let t = a.handoff(PcApp::Transept).expect("the PC's Transept key");
     assert_eq!((h.app, t.app), (PcApp::Oriel, PcApp::Transept));
     assert_ne!(h.key.key_id, t.key.key_id);
+    let c = a.handoff(PcApp::Cantor).expect("the PC's Cantor key");
+    assert_eq!(c.app, PcApp::Cantor);
+    assert!(c.key.key_id != h.key.key_id && c.key.key_id != t.key.key_id);
     let info = get_json(addr, "/api/v1/server").await;
     assert_eq!(h.server_id, info["id"].as_str().unwrap());
     assert_eq!(Some(h.site_id.as_str()), info["siteId"].as_str());
@@ -957,7 +960,7 @@ async fn a_launcher_gets_a_join_code_for_its_own_machine_only() {
         addr,
         "POST",
         &format!(
-            "/api/v1/updates/launchers/{}/app-key/cantor",
+            "/api/v1/updates/launchers/{}/app-key/mosaic",
             a.machine_id()
         ),
         &[("Authorization", bearer_a.as_str())],

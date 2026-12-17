@@ -49,6 +49,8 @@ pub const KINDS: &[DocumentKind] = &[
     DocumentKind::StageLayout,
     DocumentKind::ClearGroup,
     DocumentKind::Macro,
+    DocumentKind::TranseptTitle,
+    DocumentKind::TranseptScene,
 ];
 
 /// Lowercase hex of `d`.

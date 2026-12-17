@@ -30,6 +30,10 @@ pub const APP_NAME: &str = "Vesper";
 /// A Node not there is looked for again after this.
 const RETRY: Duration = Duration::from_secs(30);
 
+/// What takes the streams the site opens to a link service of this machine's Node
+/// ([`Nodes::serve_link`]): called once per stream on the link's runtime.
+pub type LinkService = Arc<dyn Fn(vesper_idn_host::LinkIncoming) + Send + Sync>;
+
 /// What Mosaic asks of IDN Nodes.
 pub trait Nodes: Send + Sync + std::fmt::Debug {
     /// This machine's IDN Node's fingerprint (`None`: no Node here, or not reached yet).
@@ -46,6 +50,63 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     /// own (`doctor::Options::node`; `None`: no Node here, or not reached).
     fn doctor_node(&self) -> Option<Arc<Node>> {
         None
+    }
+    /// The Node this server hosts, for the site's Site Manager beside it
+    /// (`host::Config::host`): its device key (SPKI, hex) and its own name (empty when it
+    /// can't be read now). `None`: no Node hosted here (none, or a client of another
+    /// program's).
+    fn host_identity(&self) -> Option<(String, String)> {
+        None
+    }
+    /// Tells this machine's own Node, the one this server hosts, which Site Manager this
+    /// server runs beside it (`sm`: its folder and its Discovery Server's address; `None`: it
+    /// stopped), after each start of that Site Manager with the Node as its host
+    /// ([`Nodes::host_identity`]; IDN's `set_own_site_manager`): the Node is then in the site
+    /// with no join code or approval. `Err`: no Node hosted here.
+    fn own_site_manager(&self, _sm: Option<(&std::path::Path, &str)>) -> Result<(), String> {
+        Err("no IDN Node of this server's own".into())
+    }
+    /// This machine's own Node, the one this server hosts, joins its site's link with
+    /// enrolment token `token` (`docs/REMOTE-ACCESS-PLAN.md`, L3b: the site's server hands it
+    /// over while the Node isn't on the link). Blocks until the site answered.
+    fn enrol_link(&self, _token: &str) -> Result<(), String> {
+        Err("no IDN Node of this server's own to link".into())
+    }
+    /// Offers link service `name` from this machine's own Node (the one this server hosts) to
+    /// the site, its side sent in `class` (L3b: `vesper.codex` on a show box). `Err`: no Node
+    /// hosted here, or its link not started yet.
+    fn serve_link(
+        &self,
+        _name: &'static str,
+        _class: vesper_idn_host::StreamClass,
+        _handler: LinkService,
+    ) -> Result<(), String> {
+        Err("no IDN Node of this server's own".into())
+    }
+    /// The site's media library over this machine's own Node's link (the one this server
+    /// hosts; `LinkHandle::library`): a show box off site. Blocking.
+    fn link_library(&self, _timeout: Duration) -> std::io::Result<idn_library::Library> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "no IDN Node of this server's own",
+        ))
+    }
+    /// Serves `library` to the site over this machine's own Node's link
+    /// (`LinkHandle::serve_library`): a box showing its own Codex whose library the site
+    /// offers over its link. Blocking.
+    fn serve_library_on_link(
+        &self,
+        _library: &Arc<idn_library::server::LibraryServer>,
+    ) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "no IDN Node of this server's own",
+        ))
+    }
+    /// Opens a stream to the site's Codex ([`protocol::LINK_CODEX_SERVICE`]) over this
+    /// machine's own Node's link, in bulk or as a normal call (a show box off site).
+    fn open_codex_stream(&self, _bulk: bool) -> vesper_codex::link_stream::LinkOpening {
+        Box::pin(async { Err(no_own_link()) })
     }
     /// Why this server has no Node though it should host one (starting it failed, or the Node
     /// it used went away; `None`: one is in use, or none is wanted). Doesn't connect.
@@ -97,6 +158,8 @@ pub fn host_options(data_dir: PathBuf, hosting: Hosting) -> vesper_idn_host::Opt
             crate::VERSION,
         )),
         auto_switch: None,
+        // The machine's one link, offered to the machine's other programs (the Launcher).
+        link_api: Some(vesper_idn_host::LINK_API),
     }
     .never_auto_switch()
 }
@@ -231,6 +294,14 @@ pub struct IdnNodes {
     /// [`RETRY`]: a switch the Node refuses, such as away from a site that locked it, isn't
     /// asked again each round).
     switched_back: Mutex<Option<Instant>>,
+}
+
+/// This server's own Node runs no link here.
+fn no_own_link() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "this server's IDN Node runs no link here (it isn't hosted by this server)",
+    )
 }
 
 impl IdnNodes {
@@ -371,6 +442,76 @@ impl Nodes for IdnNodes {
         self.machine.as_ref()?.hosting_failed()
     }
 
+    fn link_library(&self, timeout: Duration) -> std::io::Result<idn_library::Library> {
+        match self.machine.as_ref().and_then(|m| m.link()) {
+            Some(link) => link.library(timeout),
+            None => Err(no_own_link()),
+        }
+    }
+
+    fn open_codex_stream(&self, bulk: bool) -> vesper_codex::link_stream::LinkOpening {
+        let Some(link) = self.machine.as_ref().and_then(|m| m.link()) else {
+            return Box::pin(async { Err(no_own_link()) });
+        };
+        let class = if bulk {
+            vesper_idn_host::StreamClass::Bulk
+        } else {
+            vesper_idn_host::StreamClass::Normal
+        };
+        Box::pin(async move {
+            let s = link
+                .open_stream(protocol::LINK_CODEX_SERVICE, class)
+                .await?;
+            Ok(Box::new(s) as Box<dyn vesper_codex::link_stream::LinkDuplex>)
+        })
+    }
+
+    fn serve_library_on_link(
+        &self,
+        library: &Arc<idn_library::server::LibraryServer>,
+    ) -> std::io::Result<()> {
+        match self.machine.as_ref().and_then(|m| m.link()) {
+            Some(link) => link.serve_library(library),
+            None => Err(no_own_link()),
+        }
+    }
+
+    fn serve_link(
+        &self,
+        name: &'static str,
+        class: vesper_idn_host::StreamClass,
+        handler: LinkService,
+    ) -> Result<(), String> {
+        let m = self
+            .machine
+            .as_ref()
+            .ok_or("no IDN Node is used on this server")?;
+        m.serve_link(name, class, move |i| handler(i))
+            .map_err(|e| e.to_string())
+    }
+
+    fn enrol_link(&self, token: &str) -> Result<(), String> {
+        let link =
+            self.machine.as_ref().and_then(|m| m.link()).ok_or(
+                "this server's IDN Node runs no link here (it isn't hosted by this server)",
+            )?;
+        let st = link.enrol(token).map_err(|e| e.to_string())?;
+        if st.enrolled {
+            Ok(())
+        } else {
+            Err(st
+                .last_error
+                .unwrap_or_else(|| "the site didn't take the token".into()))
+        }
+    }
+
+    fn own_site_manager(&self, sm: Option<(&std::path::Path, &str)>) -> Result<(), String> {
+        self.machine
+            .as_ref()
+            .ok_or("no IDN Node is used on this server")?
+            .set_own_site_manager(sm)
+    }
+
     fn join_own_site(&self, site: &Site, code: &str) -> Result<(), String> {
         let Some(m) = &self.machine else {
             return Err("no IDN Node is used on this server".into());
@@ -433,6 +574,14 @@ impl Nodes for IdnNodes {
     fn doctor_node(&self) -> Option<Arc<Node>> {
         self.with(|_| Ok(())).ok()?;
         lock(&self.node).clone()
+    }
+
+    fn host_identity(&self) -> Option<(String, String)> {
+        let spki = self.machine.as_ref()?.host_spki()?;
+        let name = self
+            .with(|n| Ok(n.device_name().to_string()))
+            .unwrap_or_default();
+        Some((spki, name))
     }
 }
 
@@ -507,7 +656,6 @@ mod tests {
             name: format!("Site {slot}"),
             server: "192.0.2.10:5959".into(),
             last_address: None,
-            role: vesper_idn_host::SiteRole::Member,
             active,
             found: true,
             locked: false,

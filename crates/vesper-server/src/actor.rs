@@ -73,7 +73,33 @@ pub struct ShowHandle {
     state: watch::Receiver<Arc<StateSnapshot>>,
 }
 
+/// A handle to the show actor that doesn't keep it running ([`ShowHandle::downgrade`]): for
+/// what the server's shared state holds, which the actor itself holds.
+#[derive(Clone)]
+pub struct WeakShowHandle {
+    tx: mpsc::WeakSender<Request>,
+    state: watch::Receiver<Arc<StateSnapshot>>,
+}
+
+impl WeakShowHandle {
+    /// The handle, while the actor still runs.
+    pub fn upgrade(&self) -> Option<ShowHandle> {
+        Some(ShowHandle {
+            tx: self.tx.upgrade()?,
+            state: self.state.clone(),
+        })
+    }
+}
+
 impl ShowHandle {
+    /// A handle that doesn't keep the actor running.
+    pub fn downgrade(&self) -> WeakShowHandle {
+        WeakShowHandle {
+            tx: self.tx.downgrade(),
+            state: self.state.clone(),
+        }
+    }
+
     /// Applies a show command; returns the revision of the state that includes its effect.
     pub async fn apply(&self, command: Command) -> Result<u64, ApiError> {
         let (reply, rx) = oneshot::channel();
@@ -899,6 +925,28 @@ impl Actor {
             let sh = self.shared.clone();
             tokio::task::spawn_blocking(move || sh.announce_presentation_media(id));
         }
+        // Cantor Live: another presentation (or playlist item) on the screens may give the
+        // desk's recording an automatic marker ([`crate::cantor::markers`]).
+        let shown = |s: &ShowState| {
+            s.slide
+                .as_ref()
+                .map(|l| (l.presentation, l.playlist.as_ref().map(|p| p.item)))
+        };
+        if let Some(now) = self.state.slide.as_ref()
+            && shown(&self.state) != shown(before)
+            && self.shared.cantor.auto_markers_wanted()
+        {
+            let at = Instant::now();
+            let cue = crate::cantor::markers::cue_of(
+                &self.shared.data(),
+                now.presentation,
+                now.playlist.as_ref(),
+            );
+            if let Some(cue) = cue {
+                let sh = self.shared.clone();
+                tokio::task::spawn_blocking(move || sh.cantor.show_cue(&cue, at));
+            }
+        }
     }
 
     /// Performs a command's capture and communication actions (see [`crate::show`]'s module
@@ -927,6 +975,13 @@ impl Actor {
                     model::ActionKind::Capture { operation } => capture(&sh, operation)
                         .err()
                         .map(|why| format!("The capture action failed: {why}")),
+                    model::ActionKind::CantorTrack { track, count_in } => sh
+                        .cantor
+                        .start_track(track.trim(), *count_in)
+                        .err()
+                        .map(|e| {
+                            format!("The track “{}” didn't start: {}", track.trim(), e.message)
+                        }),
                     _ => None,
                 };
                 if let Some(msg) = failed {
@@ -1575,6 +1630,11 @@ impl Actor {
     /// While videos are live: applies end behaviours (clear the layer, mark ended) and
     /// broadcasts the transport position (at most every [`POSITION_REFRESH`]).
     async fn media_tick(&mut self) {
+        // A video element of the live slide waiting for the media library to list its file
+        // (still copying, just put back) opens once the library does.
+        if crate::element_video::listed_again(&self.shared) {
+            self.sync_element_sounds();
+        }
         if lock(&self.shared.videos).is_empty() && lock(&self.shared.audios).is_empty() {
             if self.last_position.take().is_some() {
                 self.broadcast();
@@ -1934,6 +1994,12 @@ impl Actor {
                 // Nothing on screen depends on them: the state stays as it is.
                 self.shared
                     .set_data(Arc::new(data.with_actions(macros, clear_groups)));
+                return Ok(());
+            }
+            CollectionUpdate::Transept { scenes, titles } => {
+                // Transept takes them (`Shared::set_data`); nothing Vesper draws uses them.
+                self.shared
+                    .set_data(Arc::new(data.with_transept(scenes, titles)));
                 return Ok(());
             }
             CollectionUpdate::Mirror(content) => {

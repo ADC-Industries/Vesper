@@ -9,7 +9,9 @@
 // Unlock admin, unlocked, locked again; the admin password form), the unlock prompt on a 403 at
 // access "operatorPcs", and the warning while the Site
 // Manager runs without its admin panel (its port taken), and the warning after a start from
-// damaged site settings (Open Security, Keep the access).
+// damaged site settings (Open Security, Keep the access); Remote access (off, on with DDNS, the
+// CGNAT warning, the Cloudflare tunnel, editing with what is missing, applied with the link
+// restarting, read-only).
 const ctl = (url, body) => fetch(`${url}/api/v1/__stub/site`, { method: "POST", body: JSON.stringify(body) });
 
 export default async function ({ page, openPage, settle, shot, step, stub }) {
@@ -111,6 +113,18 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
     await step("site codex", async () => {
       await tab("codex");
       await shot("site-codex");
+      // Media off site: whose media library the site offers over its link.
+      const lib = page.getByTestId("link-library");
+      await lib.waitFor({ timeout: 5000 });
+      await lib.scrollIntoViewIfNeeded();
+      await settle(200);
+      await shot("site-codex-link-library");
+      await lib.getByRole("combobox").selectOption("c0c1c2c3-2222-4222-8333-944455566677");
+      await lib.getByText("Chapel Box's media library").waitFor({ timeout: 5000 });
+      await settle(200);
+      await shot("site-codex-link-library-box");
+      await lib.getByRole("combobox").selectOption("");
+      await page.locator(".st-head").first().scrollIntoViewIfNeeded();
       await ctl(stub.url, { exportDelay: 4000 });
       const card = page.getByTestId("export-card");
       await card.locator('input[type="password"]').nth(0).fill("blue lantern 42");
@@ -246,6 +260,82 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await page.getByTestId("site-settings-damaged").waitFor({ state: "detached", timeout: 5000 });
       await settle(300);
       await shot("site-settings-damaged-cleared");
+    });
+    await step("site remote access: off (the LAN link runs), DDNS, CGNAT, tunnel, editing, read-only", async () => {
+      // The site's server only (its Site Manager runs here: the stub's does).
+      await ctl(stub.url, { access: "open", settingsDamaged: false, remote: "off" });
+      await openPage("Library");
+      await openPage("Site");
+      await tab("remote");
+      const status = page.getByTestId("remote-status");
+      await status.getByTestId("remote-off").waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-remote-off");
+      // On with DuckDNS, the router asked (UPnP mapped it), machines linked from outside.
+      await ctl(stub.url, { remote: "ddns" });
+      await page.getByTestId("remote-outside").getByText("2 machines linked from outside").waitFor({ timeout: 5000 });
+      await page.getByTestId("remote-reach").getByText("On the fast path").first().waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-remote-ddns");
+      await page.getByTestId("remote-ddns").scrollIntoViewIfNeeded();
+      await page.getByTestId("remote-ddns-state").getByText("Updated 7 minutes ago").waitFor({ timeout: 5000 });
+      await settle(200);
+      await shot("site-remote-ddns-card");
+      // Behind carrier-grade NAT: the warning in plain words.
+      await ctl(stub.url, { remote: "cgnat" });
+      await page.getByTestId("remote-cgnat").waitFor({ timeout: 5000 });
+      await page.getByTestId("remote-cgnat").scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-remote-cgnat");
+      // The Cloudflare tunnel (a token tunnel), its address filled in.
+      await ctl(stub.url, { remote: "tunnel" });
+      await page.getByTestId("remote-urls").getByText("From the tunnel").waitFor({ timeout: 5000 });
+      await page.getByTestId("remote-urls").scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-remote-tunnel");
+      await page.getByTestId("remote-tunnel").scrollIntoViewIfNeeded();
+      await page.getByTestId("remote-tunnel-state").getByText("Connected", { exact: false }).waitFor({ timeout: 5000 });
+      await settle(200);
+      await shot("site-remote-tunnel-card");
+      await page.getByTestId("remote-media").scrollIntoViewIfNeeded();
+      await page.getByTestId("remote-media-state").getByText("Not running", { exact: false }).waitFor({ timeout: 5000 });
+      await settle(200);
+      await shot("site-remote-media");
+      // Editing: DuckDNS chosen, what is missing shown; then filled in and applied.
+      await ctl(stub.url, { remote: "off" });
+      await status.getByTestId("remote-off").waitFor({ timeout: 5000 });
+      await page.getByRole("combobox", { name: "DDNS provider" }).selectOption("duckdns");
+      await page.getByTestId("remote-ddns").scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-remote-edit-missing");
+      const apply = page.getByTestId("remote-apply").getByRole("button", { name: "Apply" });
+      if (await apply.isEnabled()) throw new Error("Apply is offered with DDNS names and token missing");
+      await page.locator("#ra-hosts").fill("grace-chapel-test.duckdns.org");
+      await page.locator("#ra-ddns-token").fill("synthetic-token");
+      await page.getByTestId("remote-urls").getByRole("button", { name: "Add idn://grace-chapel-test.duckdns.org:29206" }).click();
+      await settle(300);
+      await shot("site-remote-edit-ready");
+      await apply.click();
+      await page.getByTestId("ra-ddns-token-state").getByText("Token: set").waitFor({ timeout: 5000 });
+      // A new public address restarts the site's link (the answer says `restarting`): shown as
+      // restarting, not as a problem, until a read after it shows the link back.
+      await status.getByTestId("remote-link").getByText("Restarting the site's link…").waitFor({ timeout: 5000 });
+      await page.getByTestId("remote-status").scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-remote-restarting");
+      await status.getByTestId("remote-link").getByText("Running", { exact: true }).waitFor({ timeout: 20000 });
+      await page.getByTestId("remote-status").scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-remote-applied");
+      // An Operator PC: read only, with Unlock admin.
+      await ctl(stub.url, { access: "operatorPcs", remote: "ddns" });
+      await openPage("Library");
+      await openPage("Site");
+      await tab("remote");
+      await page.getByTestId("remote-readonly").waitFor({ timeout: 5000 });
+      if (await page.getByTestId("remote-apply").count()) throw new Error("an Operator PC is offered Apply");
+      await settle(300);
+      await shot("site-remote-readonly");
     });
   } finally {
     await ctl(stub.url, { reset: true });

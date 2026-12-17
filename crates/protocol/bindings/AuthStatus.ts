@@ -3,4 +3,4 @@
 /**
  * How a request was authenticated.
  */
-export type AuthStatus = "local" | "paired" | "unpaired";
+export type AuthStatus = "local" | "paired" | "unpaired" | "unchecked";

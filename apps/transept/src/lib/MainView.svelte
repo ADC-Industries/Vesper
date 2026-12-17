@@ -2,6 +2,7 @@
   // The main view once connected: the top bar over the page, or over what stands in its way
   // (Transept off on this server, a role that can't run it, a server without it), with a banner
   // while the connection is being made again.
+  import { onMount } from "svelte";
   import Power from "lucide-svelte/icons/power";
   import ShieldX from "lucide-svelte/icons/shield-x";
   import Loader from "lucide-svelte/icons/loader-circle";
@@ -17,6 +18,7 @@
   import Toasts from "./Toasts.svelte";
   import UnsavedDialog from "./UnsavedDialog.svelte";
   import { hasStreams, streams } from "./streams.svelte";
+  import { controllers } from "./controllers.svelte";
 
   let view = $derived(
     mainState({
@@ -26,13 +28,18 @@
       access: session.you?.access ?? null,
     }),
   );
-  let reconnecting = $derived(session.phase === "reconnecting");
+  // Through the Launcher's link while it is down: the app says it waits for that connection.
+  let linkDown = $derived(session.link.linkDown);
+  let reconnecting = $derived(session.phase === "reconnecting" || !!linkDown);
 
   // Streams and recording follow the connection (the Switcher's panel, Config, the format lock).
   $effect(() => {
     const conn = session.conn;
     if (conn && hasStreams()) return streams.attach(conn);
   });
+
+  // This computer's Stream Decks and MIDI controllers (the desktop app; once).
+  onMount(() => controllers.start());
 
   let user = $state("");
   let password = $state("");
@@ -47,7 +54,7 @@
   {#if reconnecting}
     <div class="banner" role="status" data-testid="reconnecting">
       <WifiOff size={16} aria-hidden="true" />
-      <span>The connection to {session.server?.name ?? "the server"} was lost. Reconnecting…</span>
+      <span>{linkDown ?? `The connection to ${session.server?.name ?? "the server"} was lost. Reconnecting…`}</span>
       <span class="hint">The switcher keeps running on the server; nothing here changes it until the connection is back.</span>
     </div>
   {/if}

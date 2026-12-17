@@ -80,6 +80,9 @@ pub const SITE_CODEXES: &str = "vesper.codex.site_codexes";
 /// `vesper.codex.follow_changed` (Codex → box): an admin set which Codex the box shows; it
 /// asks [`HELLO`] at once (its poll is the fallback).
 pub const FOLLOW_CHANGED: &str = "vesper.codex.follow_changed";
+/// Codex → show box: copy these library items now ("Fetch now"; `{v, ids}`): wanted in the
+/// box's media cache, in the background ([`super::campuses`]).
+pub const FETCH_NOW: &str = "vesper.codex.fetch_now";
 /// The link's version (`v` in every request and answer).
 pub const VERSION: u32 = 1;
 /// A [`DOCS`] answer stops adding documents past this many bytes (the channel's payload limit
@@ -113,6 +116,43 @@ pub struct HelloRequest {
     /// The box's own Codex (the site lists it as one of its Codexes while the box shows it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own: Option<OwnCodex>,
+    /// A show box's fonts ([`super::library::box_fonts`]): the Codex box lists where the
+    /// library's fonts stand on it and the fonts it lacks (`GET /codex/fonts`, the
+    /// missing-fonts report).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fonts: Option<BoxFonts>,
+    /// A show box's media cache as it stands ([`super::campuses::BoxMedia`]): sent when it
+    /// changed, and at least every few minutes; the Codex keeps the last for "media ready".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<super::campuses::BoxMedia>,
+}
+
+/// A show box's fonts as it tells the site's Codex at each poll ([`HelloRequest::fonts`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxFonts {
+    /// Where each font of the library stands on the box, by item id.
+    #[serde(default)]
+    pub items: BTreeMap<String, protocol::LibraryItemState>,
+    /// The fonts the box's collection uses that it has neither from the library nor in its
+    /// system.
+    #[serde(default)]
+    pub missing: Vec<protocol::FontUse>,
+}
+
+/// A box's fonts as the Codex last heard them ([`Link::box_fonts`]).
+#[derive(Clone, Debug)]
+pub struct BoxFontsSeen {
+    /// The box's fingerprint in the site.
+    pub fingerprint: String,
+    /// Its name in the site.
+    pub name: String,
+    /// The collection it follows, as last heard.
+    pub collection: Option<CollectionId>,
+    /// Its fonts.
+    pub fonts: BoxFonts,
+    /// It told them in the last [`MIRROR_TTL`].
+    pub online: bool,
 }
 
 /// A box's own Codex as it tells the site of it ([`HelloRequest::own`]).
@@ -162,6 +202,11 @@ pub struct Hello {
     /// With `follow` `other`: the box whose own Codex it shows (server ID, fingerprint).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_codex: Option<model::CodexLink>,
+    /// The server ID of the Codex whose media library the site offers over its link (the site's
+    /// server answers it; [`super::link_library`]): a box off site takes media over the link
+    /// only for that Codex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_library: Option<String>,
 }
 
 /// One collection in [`Hello`].
@@ -172,6 +217,14 @@ pub struct HelloCollection {
     pub collection: Collection,
     /// Its change log's newest position.
     pub seq: u64,
+    /// Show boxes keep its playlists' and bins' media ready (pinned; the Codex's "keep ready
+    /// on the boxes", on by default; [`super::campuses`]).
+    #[serde(default = "yes")]
+    pub keep_ready: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// [`CHANGES`]'s request (the answer is `protocol::CollectionChanges`).
@@ -358,6 +411,8 @@ pub struct Link {
     mirrors: Mutex<HashMap<String, MirrorBox>>,
     /// Every box that said hello in the last [`LISTED_FOR`], by fingerprint.
     seen: Mutex<HashMap<String, SeenBox>>,
+    /// Show boxes' fonts as each last told them, by fingerprint: its name, when, the fonts.
+    fonts: Mutex<HashMap<String, (String, Instant, BoxFonts)>>,
     /// Collections changed since the last pushes, with their newest position.
     pending: Mutex<BTreeMap<CollectionId, u64>>,
     wake: Condvar,
@@ -377,6 +432,17 @@ pub struct Link {
     /// On a box showing its own Codex: the box's own channel in its site (the mirror's), on
     /// which it serves that Codex to the boxes that show it ([`Link::serve_on_box`]).
     box_channel: Mutex<Option<Arc<Channel>>>,
+    /// The boxes whose last request came over the site's link (not their channel): pushes
+    /// to them go that way ([`super::link_stream::push_to_box`]).
+    over_link: Mutex<HashMap<String, Instant>>,
+    /// The site this server is in (for pushes over its link).
+    site: Mutex<Option<Weak<crate::site::Site>>>,
+    /// The show boxes' forwarded writes run lately, by id: each applied once
+    /// ([`write_through::Applied`]).
+    applied: write_through::Applied,
+    /// The show boxes' media caches as they last told ([`HelloRequest::media`]), by
+    /// fingerprint, with when.
+    box_media: Mutex<HashMap<String, (super::campuses::BoxMedia, SystemTime, String)>>,
 }
 
 impl Link {
@@ -389,6 +455,7 @@ impl Link {
             boxes_changed: AtomicBool::new(false),
             mirrors: Mutex::new(HashMap::new()),
             seen: Mutex::new(HashMap::new()),
+            fonts: Mutex::new(HashMap::new()),
             pending: Mutex::new(BTreeMap::new()),
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -399,7 +466,32 @@ impl Link {
             rt: Mutex::new(None),
             router: Mutex::new(None),
             box_channel: Mutex::new(None),
+            over_link: Mutex::new(HashMap::new()),
+            site: Mutex::new(None),
+            applied: write_through::Applied::default(),
+            box_media: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The show boxes' media caches as they last told: fingerprint → (report, when, name),
+    /// the ones heard from in the last [`LISTED_FOR`].
+    pub fn box_media(&self) -> Vec<(String, super::campuses::BoxMedia, SystemTime, String)> {
+        let mut m = crate::lock(&self.box_media);
+        m.retain(|_, (_, at, _)| at.elapsed().unwrap_or_default() < LISTED_FOR);
+        let mut v: Vec<_> = m
+            .iter()
+            .map(|(f, (b, at, name))| (f.clone(), b.clone(), *at, name.clone()))
+            .collect();
+        v.sort_by_key(|x| x.3.to_lowercase());
+        v
+    }
+
+    /// Asks the show box `fingerprint` to copy library items `ids` now ("Fetch now"; on a
+    /// thread of its own).
+    pub fn fetch_now(&self, fingerprint: &str, ids: &[String]) {
+        let body = serde_json::to_vec(&serde_json::json!({ "v": VERSION, "ids": ids }))
+            .unwrap_or_default();
+        self.send_to_box(fingerprint.to_string(), FETCH_NOW, body);
     }
 
     /// On a box of a site showing its own Codex: the box's own channel (`Some`), on which the
@@ -427,6 +519,7 @@ impl Link {
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             crate::lock(&self.rt).get_or_insert(rt);
         }
+        crate::lock(&self.site).get_or_insert_with(|| Arc::downgrade(sh.site()));
         let mut s = crate::lock(&self.serving);
         let Some(member) = member.filter(|_| !self.stop.load(Ordering::Relaxed)) else {
             if s.take().is_some() {
@@ -555,16 +648,47 @@ impl Link {
     }
 
     fn tell(&self, fingerprint: &str, kind: &'static str) {
-        let Some(channel) = self.push_channel() else {
-            return;
-        };
-        let fp = fingerprint.to_string();
         let body = serde_json::to_vec(&serde_json::json!({ "v": VERSION })).unwrap_or_default();
+        self.send_to_box(fingerprint.to_string(), kind, body);
+    }
+
+    /// A request from `from` came in: over the site's link (a box off site, whose pushes go
+    /// that way from now on) or on the channel.
+    fn heard(&self, from: &Peer) {
+        let mut m = crate::lock(&self.over_link);
+        if from.kind == super::link_stream::LINK_PEER_KIND {
+            m.insert(from.fingerprint.clone(), Instant::now());
+        } else {
+            m.remove(&from.fingerprint);
+        }
+        m.retain(|_, at| at.elapsed() < LISTED_FOR);
+    }
+
+    /// The box `fp` asked over the site's link last.
+    pub fn box_over_link(&self, fp: &str) -> bool {
+        crate::lock(&self.over_link).contains_key(fp)
+    }
+
+    /// Sends `kind` to the box `fp` on a thread of its own: over the site's link when it asked
+    /// over it last, else on the channel. (A box that doesn't answer polls anyway.)
+    fn send_to_box(&self, fp: String, kind: &'static str, body: Vec<u8>) {
+        let over = self.box_over_link(&fp);
+        let site = crate::lock(&self.site).as_ref().and_then(Weak::upgrade);
+        let channel = self.push_channel();
         let _ = std::thread::Builder::new()
             .name("codex-push-one".into())
             .spawn(move || {
-                if let Err(e) = channel.request(&fp, kind, &body, PUSH_TIMEOUT) {
-                    tracing::debug!(box_fp = %fp, "Codex: telling a box ({kind}): {e}");
+                let r = match (over, site, channel) {
+                    (true, Some(site), _) => {
+                        super::link_stream::push_to_box(&site, &fp, kind, &body, PUSH_TIMEOUT)
+                    }
+                    (false, _, Some(ch)) => ch.request(&fp, kind, &body, PUSH_TIMEOUT),
+                    _ => return,
+                };
+                match r {
+                    Ok(Reply::Ok(_)) => {}
+                    Ok(r) => tracing::debug!(box_fp = %fp, over_link = over, "Codex: a show box answered {kind}: {r:?}"),
+                    Err(e) => tracing::debug!(box_fp = %fp, over_link = over, "Codex: sending {kind} to a box: {e}"),
                 }
             });
     }
@@ -581,6 +705,39 @@ impl Link {
                 .to_lowercase()
                 .cmp(&b.1.name.to_lowercase())
                 .then_with(|| a.0.cmp(&b.0))
+        });
+        v
+    }
+
+    /// A show box told its fonts.
+    fn note_fonts(&self, from: &Peer, fonts: BoxFonts) {
+        let mut m = crate::lock(&self.fonts);
+        m.retain(|_, (_, at, _)| at.elapsed() < LISTED_FOR);
+        m.insert(
+            from.fingerprint.clone(),
+            (from.name.clone(), Instant::now(), fonts),
+        );
+    }
+
+    /// The show boxes' fonts as each told them in the last [`LISTED_FOR`], by name.
+    pub fn box_fonts(&self) -> Vec<BoxFontsSeen> {
+        let mirrors = crate::lock(&self.mirrors).clone();
+        let mut v: Vec<BoxFontsSeen> = crate::lock(&self.fonts)
+            .iter()
+            .filter(|(_, (_, at, _))| at.elapsed() < LISTED_FOR)
+            .map(|(fp, (name, at, fonts))| BoxFontsSeen {
+                fingerprint: fp.clone(),
+                name: name.clone(),
+                collection: mirrors.get(fp).map(|b| b.collection),
+                fonts: fonts.clone(),
+                online: at.elapsed() < MIRROR_TTL,
+            })
+            .collect();
+        v.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.fingerprint.cmp(&b.fingerprint))
         });
         v
     }
@@ -731,26 +888,16 @@ fn push_loop(link: Weak<Link>) {
         if l.stop.load(Ordering::Relaxed) {
             return;
         }
-        let Some(channel) = l.push_channel() else {
-            continue;
-        };
         for (collection, seq) in pending {
             for fp in l.mirrors_of(collection) {
-                let ch = channel.clone();
                 let body = serde_json::to_vec(&Changed {
                     v: VERSION,
                     collection,
                     seq,
                 })
                 .unwrap_or_default();
-                // (A box that doesn't answer polls anyway: each push on its own thread.)
-                let _ = std::thread::Builder::new()
-                    .name("codex-push-one".into())
-                    .spawn(move || match ch.request(&fp, CHANGED, &body, PUSH_TIMEOUT) {
-                        Ok(Reply::Ok(_)) => {}
-                        Ok(r) => tracing::debug!(box_fp = %fp, "Codex: a show box answered a push: {r:?}"),
-                        Err(e) => tracing::debug!(box_fp = %fp, "Codex: pushing a change: {e}"),
-                    });
+                // (Each push on its own thread, on the box's way: its channel, or the link.)
+                l.send_to_box(fp, CHANGED, body);
             }
         }
         drop(l);
@@ -783,8 +930,13 @@ impl CodexHandler {
         }
     }
 
-    /// `from` is a machine of this site, as the Site Manager lists it now.
+    /// `from` is a machine of this site, as the Site Manager lists it now (one over the link
+    /// is: the link let only the site's machines tagged for the Codex open it,
+    /// [`super::link_stream`]).
     fn member(&self, sh: &Shared, from: &Peer) -> bool {
+        if from.kind == super::link_stream::LINK_PEER_KIND {
+            return true;
+        }
         sh.site().handle().is_some_and(|h| {
             h.authority()
                 .devices()
@@ -794,6 +946,7 @@ impl CodexHandler {
     }
 
     fn vesper(&self, sh: &Shared, link: &Link, from: &Peer, kind: &str, payload: &[u8]) -> Reply {
+        link.heard(from);
         if super::site_codexes::is_site_server(sh) {
             if !self.member(sh, from) {
                 tracing::warn!(fingerprint = %from.fingerprint, name = %from.name, "Codex: {kind} from a device the site doesn't list: refused");
@@ -855,12 +1008,17 @@ impl CodexHandler {
 
     /// A show box's forwarded REST write ([`write_through::execute`]).
     fn write(&self, link: &Link, payload: &[u8]) -> Result<Reply, Reply> {
+        // (Its validity counts from now: it has arrived.)
+        let arrived = tokio::time::Instant::now();
         let sh = self.sh.upgrade().ok_or(Reply::Unknown)?;
         let req: write_through::WriteRequest = parse(payload)?;
         let Some((router, _)) = crate::lock(&link.router).clone() else {
             return Err(Reply::Error("the Codex's routes aren't up yet".into()));
         };
-        Ok(link.run(write_through::execute(sh, router, req)))
+        let me = link.me.upgrade().ok_or(Reply::Unknown)?;
+        Ok(link.run(async move {
+            write_through::execute_once(sh, router, &me.applied, req, arrived).await
+        }))
     }
 
     /// A show box's search beyond its own collection.
@@ -934,6 +1092,16 @@ impl CodexHandler {
         if let Some(c) = req.collection.filter(|c| codex.collection(*c).is_some()) {
             link.note_mirror(from, c, None);
         }
+        if let Some(fonts) = req.fonts.clone() {
+            link.note_fonts(from, fonts);
+        }
+        if let Some(m) = &req.media {
+            crate::lock(&link.box_media).insert(
+                from.fingerprint.clone(),
+                (m.clone(), SystemTime::now(), from.name.clone()),
+            );
+        }
+        let sharing = super::campuses::load(&codex.layout.codex());
         // (Only the site's server keeps the boxes' choices; another box serving its own Codex
         // to a box that shows it answers `site`, which that box doesn't read.)
         let follow = if super::site_codexes::is_site_server(sh) {
@@ -951,6 +1119,7 @@ impl CodexHandler {
             .map(|c| HelloCollection {
                 collection: c.collection.clone(),
                 seq: sh.codex_writer().head(sh, c.collection.id),
+                keep_ready: super::campuses::keep_ready(&sharing, c.collection.id),
             })
             .collect();
         Ok(ok(&Hello {
@@ -969,6 +1138,7 @@ impl CodexHandler {
             collections,
             follow: follow.0,
             follow_codex: follow.1,
+            link_library: super::link_library::served_server_id(sh),
         }))
     }
 

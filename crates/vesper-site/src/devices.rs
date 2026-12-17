@@ -1,6 +1,114 @@
-//! The site's devices: health, removal, identify, restart, logs.
+//! The site's devices: health, removal, identify, restart, logs; the link's speed and test.
+//!
+//! **Link speed** (IDN idn-link.md §L.4.9, docs/MEDIA-API.md "Link bandwidth"): a device
+//! reached over the site's link carries its link record's `online` figures ([`device_link`]:
+//! traffic each way, loss, round trip, "slow" and why, the last link test). A link test
+//! (`SiteManager::link_test`, operators and admins) is a burst of at most 16 MiB or 5 s each
+//! way, refused while the link carries more than 2 Mbit/s ([`link_test_refused`]); its end
+//! comes as `site_link_tested`, and a link that turns slow or recovers as `site_link_slow`:
+//! both refresh the devices ([`events::convert`]). What the site needs of a link
+//! (`link_need`) is read from the link and set through IDN's typed `SiteCommand::LinkNeed`.
 
 use super::*;
+use idn_site_manager::link::server::{self as link_server, TestRefused};
+use protocol::{
+    DeviceLink, LinkTestLeg, LinkTestResult, LinkTestState, SiteLinkNeed, SiteLinkNeedPut,
+};
+
+/// Milliseconds since 1970 as RFC 3339 (none for 0 or before).
+fn ms_time(ms: i64) -> Option<String> {
+    (ms > 0).then(|| rfc3339((ms / 1000) as u64))
+}
+
+/// The link machine standing for device `fp` now: its own fingerprint's, else one its Node
+/// linked as (tagged [`protocol::LINK_MACHINE_TAG`]`=<fp>`), connected now.
+fn link_machine_of<'a>(
+    ms: &'a [link_server::Machine],
+    fp: &str,
+) -> Option<&'a link_server::Machine> {
+    ms.iter()
+        .filter(|m| !m.revoked && !m.left && m.online.is_some())
+        .filter(|m| {
+            m.fingerprint == fp
+                || m.tags
+                    .get(protocol::LINK_MACHINE_TAG)
+                    .is_some_and(|t| t == fp)
+        })
+        .max_by_key(|m| m.fingerprint == fp)
+}
+
+fn leg(l: &idn_link::bandwidth::Leg) -> LinkTestLeg {
+    LinkTestLeg {
+        kbps: l.kbps,
+        bytes: l.bytes,
+        ms: l.ms,
+        limited_by: l.limited_by.clone(),
+    }
+}
+
+/// A link test as IDN keeps it.
+fn test_of(t: &link_server::LinkTest) -> LinkTestResult {
+    LinkTestResult {
+        state: match t.state.as_str() {
+            "done" => LinkTestState::Done,
+            "failed" => LinkTestState::Failed,
+            _ => LinkTestState::Running,
+        },
+        started_at: ms_time(t.started_ms).unwrap_or_default(),
+        ended_at: t.ended_ms.and_then(ms_time),
+        max_bytes: t.max_bytes,
+        max_ms: t.max_ms,
+        need_up_kbps: t.need_up_kbps,
+        need_down_kbps: t.need_down_kbps,
+        up: t.up.as_ref().map(leg),
+        down: t.down.as_ref().map(leg),
+        enough: t.enough,
+        error: t.error.clone().filter(|e| !e.trim().is_empty()),
+    }
+}
+
+/// A link machine's figures, while it is connected.
+fn device_link(m: &link_server::Machine) -> Option<DeviceLink> {
+    let on = m.online.as_ref()?;
+    let b = &on.bandwidth;
+    Some(DeviceLink {
+        machine: m.fingerprint.clone(),
+        transport: on.transport.clone(),
+        rtt_ms: on.rtt_ms,
+        up_kbps: b.up_kbps,
+        down_kbps: b.down_kbps,
+        up_loss_pct: b.up_loss_pct,
+        down_loss_pct: b.down_loss_pct,
+        sampled_at: ms_time(b.at_ms),
+        slow: b.slow.clone(),
+        slow_since: b.slow_since_ms.and_then(ms_time),
+        test: b.test.as_ref().map(test_of),
+    })
+}
+
+/// A refused link test in plain words (`name`: the machine's).
+fn link_test_refused(name: &str, r: TestRefused) -> ApiError {
+    match r {
+        TestRefused::NoSuchMachine | TestRefused::NotLinked => api_err(
+            ErrorCode::Conflict,
+            format!("{name} isn't connected over the site's link now: the test measures that link"),
+        ),
+        TestRefused::Busy(why) => api_err(
+            ErrorCode::Conflict,
+            format!("Busy: try when it is idle ({why})"),
+        ),
+        TestRefused::Bad(why) => api_err(ErrorCode::BadRequest, why),
+    }
+}
+
+fn need_of(n: link_server::LinkNeed) -> SiteLinkNeed {
+    SiteLinkNeed {
+        up_kbps: n.up_kbps,
+        down_kbps: n.down_kbps,
+        rtt_ms: n.rtt_ms,
+        loss_pct: n.loss_pct,
+    }
+}
 
 /// A machine's details (G9) as its Node reported them at `reported` (seconds since 1970):
 /// what its system doesn't say is left out.
@@ -89,6 +197,14 @@ impl Site {
         let a = h.authority();
         let devices = a.devices();
         let health = h.device_health();
+        let linked = h
+            .link()
+            .and_then(|l| {
+                l.machines()
+                    .map_err(|e| tracing::debug!("the link's machines: {e}"))
+                    .ok()
+            })
+            .unwrap_or_default();
         let now = unix_now();
         let own = lock(&self.own_services).clone();
         let st = lock(&self.state);
@@ -148,7 +264,6 @@ impl Site {
                         .filter(|n| !n.is_empty())
                         .unwrap_or_else(|| d.name.clone()),
                     kind: d.kind.clone(),
-                    admin: d.admin,
                     health,
                     reason: (health == DeviceHealth::NeedsAttention)
                         .then(|| problems.first().map(|p| p.text.clone()))
@@ -178,6 +293,11 @@ impl Site {
                     connections,
                     idn_compat: idn_compat(version.as_deref()),
                     version,
+                    link: if d.revoked {
+                        None
+                    } else {
+                        link_machine_of(&linked, &d.fingerprint).and_then(device_link)
+                    },
                 }
             })
             .collect();
@@ -199,7 +319,8 @@ impl Site {
             })
     }
 
-    /// Removes a machine from the site (revoke). Never a built-in one (the Codex's own
+    /// Removes a machine from the site (revoke), and its link machines (those this server
+    /// enrolled for it, [`Site::revoke_machine_link`]). Never a built-in one (the Codex's own
     /// membership, owner 2026-11-23): it would only join again at the next start.
     pub fn remove(&self, actor: &Actor, fingerprint: &str) -> Result<(), ApiError> {
         let d = self.device(fingerprint)?;
@@ -224,6 +345,7 @@ impl Site {
                 fingerprint: fingerprint.into(),
             },
         )?;
+        self.revoke_machine_link(fingerprint);
         self.changed([SitePart::Devices]);
         Ok(())
     }
@@ -327,6 +449,83 @@ impl Site {
             .insert(fingerprint.to_string(), (Instant::now(), false));
         self.changed([SitePart::Devices]);
         Ok(())
+    }
+
+    /// `POST /api/v1/site/devices/{fp}/link-test` (operators and admins): a link test of the
+    /// machine's link (IDN's `link_test`, judged on the site's `link_need`); answers at once
+    /// with the machine, its `link.test` running. Refused plainly while the link is busy.
+    pub fn link_test(&self, actor: &Actor, fingerprint: &str) -> Result<SiteDevice, ApiError> {
+        let detail = json!({"fingerprint": fingerprint});
+        let r = (|| -> Result<SiteDevice, ApiError> {
+            self.require(actor, Role::Operator)?;
+            let h = self.running()?;
+            let d = self.device(fingerprint)?;
+            let Some(link) = d.link.as_ref() else {
+                return Err(api_err(
+                    ErrorCode::Conflict,
+                    format!(
+                        "{} isn't connected over the site's link now: the test measures that link",
+                        d.name
+                    ),
+                ));
+            };
+            let site_link = h.link().ok_or_else(|| {
+                api_err(
+                    ErrorCode::Unavailable,
+                    "the site's link isn't running on this server",
+                )
+            })?;
+            site_link
+                .link_test(&link.machine, &json!({}))
+                .map_err(|r| link_test_refused(&d.name, r))?;
+            self.device(fingerprint)
+        })();
+        self.audit(
+            actor,
+            "linkTest",
+            &detail,
+            r.as_ref().err().map(|e| e.message.as_str()),
+        );
+        if r.is_ok() {
+            self.changed([SitePart::Devices]);
+        }
+        r
+    }
+
+    /// `GET /api/v1/site/link-need`: what the site needs of a machine's link.
+    pub fn link_need(&self) -> Result<SiteLinkNeed, ApiError> {
+        let h = self.running()?;
+        let link = h.link().ok_or_else(|| {
+            api_err(
+                ErrorCode::Unavailable,
+                "the site's link isn't running on this server",
+            )
+        })?;
+        Ok(need_of(link.link_need()))
+    }
+
+    /// `PUT /api/v1/site/link-need` (admins): those given change (IDN's `link_need`, audited
+    /// by the Site Manager as the person's).
+    pub fn set_link_need(
+        &self,
+        actor: &Actor,
+        want: SiteLinkNeedPut,
+    ) -> Result<SiteLinkNeed, ApiError> {
+        self.require(actor, Role::Admin)?;
+        if want.loss_pct.is_some_and(|l| !l.is_finite()) {
+            return Err(ApiError::invalid("lossPct", "loss is 0 to 100 %"));
+        }
+        self.run(
+            actor,
+            &SiteCommand::LinkNeed {
+                up_kbps: want.up_kbps,
+                down_kbps: want.down_kbps,
+                rtt_ms: want.rtt_ms,
+                loss_pct: want.loss_pct,
+            },
+        )?;
+        self.changed([SitePart::Devices]);
+        self.link_need()
     }
 
     /// Fetches a machine's logs now; returns the snapshot's name.
@@ -438,6 +637,98 @@ mod tests {
         assert_eq!(idn_compat(Some("dev build")), Some(IdnCompat::Unknown));
         assert_eq!(idn_compat(Some("  ")), None);
         assert_eq!(idn_compat(None), None);
+    }
+
+    // IDN's `Bandwidth` has private fields: built field by field.
+    #[allow(clippy::field_reassign_with_default)]
+    fn link_record(fp: &str, tag: Option<&str>, online: bool) -> link_server::Machine {
+        link_server::Machine {
+            fingerprint: fp.into(),
+            name: "M".into(),
+            topic: String::new(),
+            tags: tag
+                .map(|t| [(protocol::LINK_MACHINE_TAG.to_string(), t.to_string())].into())
+                .unwrap_or_default(),
+            enrolled_ms: 1,
+            last_seen_ms: 1,
+            version: String::new(),
+            carrier: String::new(),
+            revoked: false,
+            left: false,
+            online: online.then(|| link_server::Online {
+                transport: "quic".into(),
+                address: "203.0.113.7:4433".into(),
+                since_ms: 1,
+                clock_offset_ms: 0,
+                quic_via: None,
+                quic_error: None,
+                rtt_ms: Some(42.5),
+                bandwidth: {
+                    let mut b = link_server::Bandwidth::default();
+                    b.up_kbps = Some(1200);
+                    b.down_kbps = Some(300);
+                    b.up_loss_pct = Some(0.5);
+                    b.sample_ms = 10_000;
+                    b.at_ms = 1_700_000_000_000;
+                    b.slow = vec!["rtt".into()];
+                    b.slow_since_ms = Some(1_700_000_000_000);
+                    b
+                },
+            }),
+        }
+    }
+
+    /// A device's link: its own record first, else the one its Node linked as; offline,
+    /// revoked or left ones count for nothing.
+    #[test]
+    fn a_devices_link_is_its_own_record_or_the_one_tagged_for_it() {
+        let own = link_record("fp-a", None, true);
+        let tagged = link_record("fp-n", Some("fp-a"), true);
+        let other = link_record("fp-b", None, true);
+        let ms = vec![tagged.clone(), own.clone(), other];
+        assert_eq!(link_machine_of(&ms, "fp-a").unwrap().fingerprint, "fp-a");
+        assert_eq!(
+            link_machine_of(std::slice::from_ref(&tagged), "fp-a")
+                .unwrap()
+                .fingerprint,
+            "fp-n"
+        );
+        assert!(link_machine_of(&[link_record("fp-a", None, false)], "fp-a").is_none());
+        let mut gone = own.clone();
+        gone.revoked = true;
+        assert!(link_machine_of(&[gone], "fp-a").is_none());
+        assert!(link_machine_of(&ms, "fp-z").is_none());
+        let l = device_link(&own).unwrap();
+        assert_eq!(l.machine, "fp-a");
+        assert_eq!(l.transport, "quic");
+        assert_eq!((l.up_kbps, l.down_kbps), (Some(1200), Some(300)));
+        assert_eq!(l.up_loss_pct, Some(0.5));
+        assert_eq!(l.down_loss_pct, None);
+        assert_eq!(l.slow, ["rtt"]);
+        assert_eq!(l.sampled_at.as_deref(), Some("2023-11-14T22:13:20Z"));
+        assert!(l.test.is_none());
+    }
+
+    /// A busy link's refusal says so plainly.
+    #[test]
+    fn a_busy_link_is_refused_plainly() {
+        let e = link_test_refused(
+            "Stage PC",
+            TestRefused::Busy("the link carries 3500 kbit/s".into()),
+        );
+        assert_eq!(e.code, ErrorCode::Conflict);
+        assert!(
+            e.message.starts_with("Busy: try when it is idle"),
+            "{}",
+            e.message
+        );
+        let e = link_test_refused("Stage PC", TestRefused::NotLinked);
+        assert!(
+            e.message
+                .contains("Stage PC isn't connected over the site's link")
+        );
+        let e = link_test_refused("Stage PC", TestRefused::Bad("need too big".into()));
+        assert_eq!(e.code, ErrorCode::BadRequest);
     }
 
     /// A machine online is seen now, however old its Node's last report (IDN Beta21: the live

@@ -349,6 +349,9 @@ pub struct ElementPlay {
     heard: AtomicBool,
     /// Its player could not be opened.
     failed: AtomicBool,
+    /// It could not be opened because the media library didn't list its file (still copying,
+    /// just put back): it is opened again once the file resolves ([`sync_plays`]).
+    awaits_library: AtomicBool,
     /// The slide layer's change it was opened for (a failed play opens again on a new one).
     run: u64,
     /// When the slide went live, for this play: its timeline counts from then.
@@ -623,8 +626,10 @@ fn recheck_at(started: Instant, at: f64) -> Option<Instant> {
 /// on a thread of their own and their sound fades in over `fade`; a changed level or routing,
 /// or an element the screens stopped (or started) drawing, applies in place (its source is
 /// muted, the play keeps going); a play that could not be opened is opened again for a new
-/// `run`. `since`: when the slide layer last changed (the slide went live); a new play starts
-/// at the time its video has been showing since then (see the [module docs](self)).
+/// `run`, and one whose file the media library didn't list (still copying, just put back) as
+/// soon as the library lists it (the show actor looks every media tick: [`listed_again`]).
+/// `since`: when the slide layer last changed (the slide went live); a new play starts at the
+/// time its video has been showing since then (see the [module docs](self)).
 pub fn sync_plays(
     shared: &Arc<crate::Shared>,
     wanted: Vec<Sounding>,
@@ -633,12 +638,22 @@ pub fn sync_plays(
     since: Option<Instant>,
 ) {
     let mut reg = lock(&shared.element_plays);
+    // A play that failed because the media library didn't list its file yet, now listed.
+    let data = std::cell::OnceCell::new();
+    let back = |p: &ElementPlay| {
+        p.awaits_library.load(Ordering::Relaxed)
+            && data
+                .get_or_init(|| shared.data())
+                .content
+                .asset_path(p.video.asset)
+                .is_ok()
+    };
     // Signage's plays are not the show's to end (see `sync_signage_plays`).
     let gone: Vec<(SlideId, ElementId)> = reg
         .iter()
         .filter(|(_, p)| p.layer == Layer::Slide)
         .filter(|(k, p)| {
-            (p.failed() && p.run != run)
+            (p.failed() && (p.run != run || back(p)))
                 || !wanted
                     .iter()
                     .any(|w| (w.slide, w.video.element) == **k && w.video.same_video(&p.video))
@@ -673,6 +688,7 @@ pub fn sync_plays(
             player: Mutex::new(None),
             heard: AtomicBool::new(w.heard),
             failed: AtomicBool::new(false),
+            awaits_library: AtomicBool::new(false),
             run,
             since,
             layer: Layer::Slide,
@@ -686,6 +702,22 @@ pub fn sync_plays(
     if !dropped.is_empty() {
         std::thread::spawn(move || drop(dropped));
     }
+}
+
+/// Whether a play of the live slide failed because the media library didn't list its file, and
+/// the library lists it now ([`sync_plays`] opens it again).
+pub fn listed_again(shared: &crate::Shared) -> bool {
+    let reg = lock(&shared.element_plays);
+    let mut waiting = reg.values().filter(|p| {
+        p.layer == Layer::Slide && p.failed() && p.awaits_library.load(Ordering::Relaxed)
+    });
+    let Some(first) = waiting.next() else {
+        return false;
+    };
+    let data = shared.data();
+    std::iter::once(first)
+        .chain(waiting)
+        .any(|p| data.content.asset_path(p.video.asset).is_ok())
 }
 
 /// A signage channel's video item that plays with sound (the item's "play sound" switch).
@@ -778,6 +810,7 @@ pub fn sync_signage_plays(shared: &Arc<crate::Shared>, sounds: SignageSounds) {
             player: Mutex::new(None),
             heard: AtomicBool::new(w.heard),
             failed: AtomicBool::new(false),
+            awaits_library: AtomicBool::new(false),
             run: 0,
             since: Some(w.since),
             layer: Layer::Media,
@@ -846,7 +879,12 @@ fn start(
             };
             let path = match data.content.asset_path(v.asset) {
                 Ok(p) => p,
-                Err(why) => return failed(why),
+                Err(why) => {
+                    if why.contains(crate::codex::library::NOT_IN_LIBRARY) {
+                        play.awaits_library.store(true, Ordering::Relaxed);
+                    }
+                    return failed(why);
+                }
             };
             let opened = LiveVideo::open(
                 play.id,
@@ -1136,6 +1174,7 @@ mod tests {
             audio: Mutex::new(v.audio.clone()),
             heard: AtomicBool::new(true),
             failed: AtomicBool::new(failed),
+            awaits_library: AtomicBool::new(false),
             run: 0,
             since,
             layer: Layer::Slide,

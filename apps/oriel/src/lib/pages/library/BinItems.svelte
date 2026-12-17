@@ -15,6 +15,7 @@
   import { session } from "../../state/session.svelte";
   import { binMove, mediaPlaylists } from "./bins";
   import { formatDuration } from "./logic";
+  import { itemBadge, type ItemBadge } from "./libraryItems";
 
   let { conn, readOnly }: { conn: Connection; readOnly: boolean } = $props();
 
@@ -32,6 +33,12 @@
     missing: boolean;
     enabled: boolean;
     duration: number | null;
+  }
+  // The collection's media by asset: a bin item's file state as the media browser shows it.
+  let byAsset = $derived(new Map(libraryPage.media.map((m) => [m.asset.id, m])));
+  function badgeOf(t: Tile): ItemBadge | null {
+    const m = t.asset ? byAsset.get(t.asset) : undefined;
+    return itemBadge(m ?? { availability: t.missing ? "missing" : "online" });
   }
   let tiles = $derived.by((): Tile[] => {
     if (view.kind === "bin" && binsPage.bin?.id === view.id)
@@ -75,7 +82,9 @@
       <div class="tile" class:off={!t.enabled}>
         <span class="thumb">
           {#if t.asset && !t.missing}<img src={conn.rest.mediaThumbnailUrl(t.asset, 320)} alt="" loading="lazy" draggable="false" />{/if}
-          {#if t.missing}<span class="badge warn">MISSING</span>
+          {#if badgeOf(t)}
+            {@const st = badgeOf(t)!}
+            <span class="badge" class:warn={st.warn} title={st.long}>{st.text}</span>
           {:else if t.duration}<span class="badge">{formatDuration(t.duration)}</span>{/if}
         </span>
         <span class="tname" title={t.name}>{t.name}</span>

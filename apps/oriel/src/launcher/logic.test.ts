@@ -55,7 +55,7 @@ test("Add or remove products changes one product and keeps the others as they ar
   assert.deepEqual(VL.manageOver(undefined, "oriel", true), { oriel: true });
   // The ticks it gives: only the one product changes.
   const { ticked } = VL.ticked(ROLES, "server", VL.siteLibrary({ mode: "new" }), VL.manageOver(products, "server", false));
-  assert.deepEqual(ticked, { oriel: true, transept: false, server: false, codex: false, display: false });
+  assert.deepEqual(ticked, { oriel: true, transept: false, cantor: false, server: false, codex: false, display: false });
   // The library this PC's site has: its choice, else its mode's default.
   assert.equal(VL.siteLibrary({ mode: "new" }), "here");
   assert.equal(VL.siteLibrary({ mode: "join" }), "site");
@@ -67,10 +67,10 @@ test("the library follows the site; Codex is ticked with it and never without th
   assert.equal(VL.library("new", true), "here");
   assert.equal(VL.library("join", false), "site");
   let { ticked, defaults } = VL.ticked(ROLES, "both", "here", {});
-  assert.deepEqual(ticked, { oriel: true, transept: false, server: true, codex: true, display: false });
+  assert.deepEqual(ticked, { oriel: true, transept: false, cantor: false, server: true, codex: true, display: false });
   assert.ok(defaults.has("codex"));
   ({ ticked } = VL.ticked(ROLES, "server", "site", {}));
-  assert.deepEqual(ticked, { oriel: false, transept: false, server: true, codex: false, display: false });
+  assert.deepEqual(ticked, { oriel: false, transept: false, cantor: false, server: true, codex: false, display: false });
   // Unticking the server takes Codex with it; a product not available here is never ticked.
   ({ ticked } = VL.ticked(ROLES, "both", "here", { server: false }));
   assert.equal(ticked.codex, false);
@@ -89,10 +89,19 @@ test("only the ticks that differ from the role's defaults are sent", () => {
   const t = VL.ticked(ROLES, "operator", "here", { transept: true });
   assert.equal(t.ticked.transept, true);
   assert.deepEqual(VL.overrides(t.ticked, t.defaults), { transept: true });
+  // Cantor: as Transept.
+  const c = VL.ticked(ROLES, "operator", "here", { cantor: true });
+  assert.equal(c.ticked.cantor, true);
+  assert.deepEqual(VL.overrides(c.ticked, c.defaults), { cantor: true });
 });
 
 test("a pairing code has six digits", () => {
   assert.equal(VL.codeDigits("482 913"), "482913");
+  assert.equal(VL.isJoinToken("IDNJ1-ABCDEF"), true);
+  assert.equal(VL.isJoinToken("  idnj1-abcdef\n"), true);
+  assert.equal(VL.isJoinToken("192.168.1.20"), false);
+  assert.equal(VL.isJoinToken("482 913"), false);
+  assert.equal(VL.isJoinToken(null), false);
   assert.deepEqual(VL.codeHelp(""), ["Each code works once and lasts 10 minutes.", false]);
   assert.deepEqual(VL.codeHelp("48"), ["4 more digits", false]);
   assert.deepEqual(VL.codeHelp("48291"), ["1 more digit", false]);
@@ -413,6 +422,18 @@ test("the Leaving card: none outside a site, Leave in one, and on the site's own
   assert.match(here!.text, /can't leave it: it would join again by itself/);
   assert.match(here!.text, /remove the Vesper server from this PC \(Add or remove products, on the Products tab\)/);
   assert.match(here!.text, /“Join that site” on Site ▸ Security/);
+
+  // The PC's link: pair again (paired before the link), connecting, connected; nothing outside a site.
+  assert.equal(logic.linkLine({ setup: { join: { state: "notJoined" } }, link: { enrolled: false, connected: false, pairAgain: true } }), null);
+  const again = logic.linkLine({ setup: { join: joined }, link: { enrolled: false, connected: false, pairAgain: true, site: "Example Church" } });
+  assert.equal(again?.kind, "again");
+  assert.match(again!.text, /^Pair this PC again to connect: it was paired with Example Church before the site's link existed/);
+  const waiting = logic.linkLine({ setup: { join: joined }, link: { proxy: "http://127.0.0.1:5559", enrolled: true, connected: false, pairAgain: false, error: "no route" } });
+  assert.equal(waiting?.kind, "waiting");
+  assert.match(waiting!.text, /no route/);
+  const up = logic.linkLine({ setup: { join: joined }, link: { proxy: "http://127.0.0.1:5559", enrolled: true, connected: true, transport: "quic", pairAgain: false, site: "Example Church" } });
+  assert.equal(up?.kind, "ok");
+  assert.match(up!.text, /^Connected to Example Church \(QUIC\)/);
 
   // A refused leave says what Oriel says for 409 siteRunHere; other refusals as they are.
   const site = { siteName: "Example Church", serverName: "BOOTH-SERVER" };

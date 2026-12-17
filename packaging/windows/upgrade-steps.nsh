@@ -182,6 +182,13 @@ Function ForEachOld
   StrCpy $StepLeft ""
   StrCpy $StepName "${PROGRAM}"
   Call $StepFn
+  ; A helper program beside it (the server's idn-plugin-host.exe), when the installer has one.
+  !ifdef HELPER_PROGRAM
+    ${If} ${FileExists} "$INSTDIR\${HELPER_PROGRAM}"
+      StrCpy $StepName "${HELPER_PROGRAM}"
+      Call $StepFn
+    ${EndIf}
+  !endif
   ClearErrors
   FindFirst $StepFind $StepName "$INSTDIR\*.dll"
   ${DoWhile} $StepName != ""

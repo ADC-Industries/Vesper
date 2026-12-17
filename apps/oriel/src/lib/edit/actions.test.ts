@@ -254,7 +254,7 @@ describe("the Add Action menu", () => {
 
   it("lists the kinds in order, greying those with nothing to act on", () => {
     const m = actionMenu(c, () => {});
-    expect(labels(m)).toEqual(["Clear", "Audience Look", "Stage Theme", "Slide Destination", "Timer", "Props", "Message", "Media Playlist", "Audio Playlist", "Communication", "Audio Input", "Video Input", "Macro", "Capture"]);
+    expect(labels(m)).toEqual(["Clear", "Audience Look", "Stage Theme", "Slide Destination", "Timer", "Props", "Message", "Media Playlist", "Audio Playlist", "Communication", "Audio Input", "Video Input", "Macro", "Capture", "Start Track"]);
     expect(find(m, "Props").disabled).toBe(true);
     expect(find(m, "Props").title).toBe("There are no props");
     expect(labels(find(find(m, "Audio Input").submenu!, "Pulpit").submenu!)).toEqual(["On", "Off", "Set level…"]);
@@ -272,6 +272,18 @@ describe("the Add Action menu", () => {
       { type: "slideDestination", target: "stageOnly" },
     ]);
     expect(labels(find(find(m, "Capture").submenu!, "Start streaming").submenu!)).toEqual(["Every target", "Main stream"]);
+  });
+  it("starts a Cantor Live backing track, greyed when the desk has none", () => {
+    expect(find(actionMenu(NO_CHOICES, () => {}), "Start Track")).toMatchObject({ disabled: true, title: expect.stringMatching(/no backing tracks/) });
+    const got: unknown[] = [];
+    const m = actionMenu({ ...c, cantorTracks: [{ id: "song-a", name: "Song A" }] }, (k) => got.push(k));
+    find(find(m, "Start Track").submenu!, "Song A").run!();
+    expect(got).toEqual([{ type: "cantorTrack", track: "song-a" }]);
+    const names = { cantorTracks: new Map([["song-a", "Song A"]]) };
+    expect(actionSummary(a("x", { type: "cantorTrack", track: "song-a" }), names)).toBe("Song A");
+    expect(actionSummary(a("x", { type: "cantorTrack", track: "song-a", countIn: false }), names)).toBe("Song A (no count-in)");
+    expect(actionSummary(a("x", { type: "cantorTrack", track: "gone" }), names)).toBe("gone (missing)");
+    expect(actionSummary(a("x", { type: "cantorTrack" }), names)).toBe("No track");
   });
   it("flattens into the Action Palette and searches it", () => {
     const got: unknown[] = [];

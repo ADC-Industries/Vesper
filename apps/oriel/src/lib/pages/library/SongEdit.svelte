@@ -5,6 +5,7 @@
   // Song. The slides themselves are in the middle column (ItemsPanel shows EditSlides). Edits
   // save as they happen (edit ops); Undo / Redo are in the item's header. The slide editor's
   // components, keys and inspector look are the slide editor's own (one editor, two places).
+  import { onFontAdded } from "../../edit/fonts";
   import { untrack } from "svelte";
   import type { Connection } from "@vesper/client";
   import type { EditState } from "../../edit/editState.svelte";
@@ -48,10 +49,19 @@
   });
 
   $effect(() => {
-    conn.rest
-      .fonts()
-      .then((f) => (st.fonts = f))
-      .catch(() => {});
+    const load = () =>
+      conn.rest
+        .fonts()
+        .then((f) => (st.fonts = f))
+        .catch(() => {});
+    void load();
+    // A font added to the media library: the server takes it in within a moment.
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const off = onFontAdded(() => timers.push(setTimeout(load, 1500), setTimeout(load, 5000)));
+    return () => {
+      off();
+      timers.forEach(clearTimeout);
+    };
   });
 
   let pres = $derived(session.open?.presentation ?? null);

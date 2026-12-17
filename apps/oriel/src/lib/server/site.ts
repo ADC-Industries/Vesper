@@ -1,11 +1,22 @@
 // Typed REST client for the site (crates/protocol/README.md, "Site" and "Site access and
 // pairing"): status and settings, the admin password, the session (unlock, sign in), the PCs,
 // pairing codes, devices, join requests and codes, the approval window, PCs waiting for
-// approval, the site's API keys, users, audit, events and this server's membership of another
-// site. Plain TypeScript over a RestClient; errors stay `ApiRequestError`s.
+// approval, the site's API keys, users, audit, events, remote access, cloud backup and this
+// server's membership of another site. Plain TypeScript over a RestClient; errors stay `ApiRequestError`s.
 
 import type {
+  OffSiteJoin,
+  OffSiteJoinMade,
+  OffSiteJoinMake,
+  SiteLinkNeed,
+  SiteLinkNeedPut,
   AccessSetup,
+  CloudBackup,
+  CloudBackupPut,
+  CloudDriveFinish,
+  CloudDriveStart,
+  CloudDriveUrl,
+  CloudVerifyStart,
   FinishSetup,
   ApprovePairing,
   MintPairingCode,
@@ -23,6 +34,8 @@ import type {
   LogSnapshot,
   PairingRequest,
   PutSiteUser,
+  RemoteAccess,
+  RemoteAccessSettings,
   RestartDevice,
   SetDeviceRelay,
   SiteApiKey,
@@ -69,6 +82,14 @@ export class SiteClient {
   devices = () => this.rest.get<SiteDevice[]>("/site/devices");
   removeDevice = (fp: string) => this.rest.request<void>("DELETE", `/site/devices/${enc(fp)}`);
   allowDevice = (fp: string) => this.rest.request<void>("POST", `/site/devices/${enc(fp)}/allow`);
+  /** A link test of a machine on the site's link (operators): answered at once, `link.test` running. */
+  linkTest = (fp: string) => this.rest.request<SiteDevice>("POST", `/site/devices/${enc(fp)}/link-test`);
+  linkNeed = () => this.rest.get<SiteLinkNeed>("/site/link-need");
+  /** Off-site join tokens (admins): listed without the token; made (the token this once); taken back. */
+  offSiteJoins = () => this.rest.get<OffSiteJoin[]>("/site/off-site-joins");
+  makeOffSiteJoin = (body: OffSiteJoinMake) => this.rest.request<OffSiteJoinMade>("POST", "/site/off-site-joins", body);
+  revokeOffSiteJoin = (id: string) => this.rest.request<void>("DELETE", `/site/off-site-joins/${enc(id)}`);
+  setLinkNeed = (body: SiteLinkNeedPut) => this.rest.request<SiteLinkNeed>("PUT", "/site/link-need", body);
   identify = (fp: string, body: IdentifyDevice = {}) => this.rest.request<void>("POST", `/site/devices/${enc(fp)}/identify`, body);
   restart = (fp: string, body: RestartDevice) => this.rest.request<void>("POST", `/site/devices/${enc(fp)}/restart`, body);
   /** Marks the machine a pairing relay, or not (admins). */
@@ -136,6 +157,27 @@ export class SiteClient {
   finishSetup = (body: FinishSetup) => this.rest.request<SiteStatus>("POST", "/site/setup", body);
   /** This PC holds the setup now (admins; its holder went away). */
   takeOverSetup = () => this.rest.request<SiteStatus>("POST", "/site/setup/take-over", {});
+
+  /** Remote access: its settings (never a token) and status (any paired PC). */
+  remoteAccess = () => this.rest.get<RemoteAccess>("/site/remote-access");
+  /** Changes remote access, the whole setting (admins; `If-Match` with the settings' revision):
+   *  the Site Manager's part at once; new public addresses or a new router address start the
+   *  site's link again (linked machines and apps reconnect within seconds). */
+  putRemoteAccess = (body: RemoteAccessSettings, revision: string | null) =>
+    this.rest.request<RemoteAccess>("PUT", "/site/remote-access", body, undefined, { ifMatch: revision });
+
+  /** Cloud backup: its setting (never a sign-in) and each machine's copies (admins). */
+  cloudBackup = () => this.rest.get<CloudBackup>("/site/cloud-backup");
+  /** The whole setting (admins); `remote` only when it changes, with its sign-in. */
+  putCloudBackup = (body: CloudBackupPut) => this.rest.request<CloudBackup>("PUT", "/site/cloud-backup", body);
+  /** A copy now, here and on every machine (admins). */
+  cloudBackupNow = () => this.rest.request<CloudBackup>("POST", "/site/cloud-backup/now", {});
+  /** "Test my backup": the copies read back without restoring them, all or one job's / machine's; answers at once (`verify` follows it). */
+  cloudBackupVerify = (body: CloudVerifyStart = {}) => this.rest.request<CloudBackup>("POST", "/site/cloud-backup/verify", body);
+  /** Google Drive's sign-in, step 1: Google's page to open in a browser (admins). */
+  cloudDriveStart = (body: CloudDriveStart = {}) => this.rest.request<CloudDriveUrl>("POST", "/site/cloud-backup/drive/start", body);
+  /** Step 2: the address the browser ended on, pasted back (admins). */
+  cloudDriveFinish = (body: CloudDriveFinish) => this.rest.request<CloudBackup>("POST", "/site/cloud-backup/drive/finish", body);
 
   membership = () => this.rest.get<SiteMembership>("/site/membership");
   join = (body: JoinSite) => this.rest.request<SiteMembership>("POST", "/site/join", body);

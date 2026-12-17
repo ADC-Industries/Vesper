@@ -27,7 +27,7 @@ use model::{
     StageLayout, Theme, ThemeId, Timer,
 };
 use model::{AudioInput, AudioInputBinding, InputBinding, InputSource, VideoInput, VideoInputId};
-use protocol::{DocumentChange, EditOps};
+use protocol::{DocumentChange, EditOps, TranseptSceneDoc, TranseptTitleDoc};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -152,6 +152,12 @@ pub struct CollectionContent {
     pub media_bins: Arc<Vec<MediaBin>>,
     /// Global groups (the group pickers' list), sorted by sort key then name.
     pub global_groups: Arc<Vec<GlobalGroup>>,
+    /// Vesper Transept's scenes made in its library, sorted by sort key (the server's
+    /// Transept shows them; see `TranseptSceneDoc`).
+    pub transept_scenes: Arc<Vec<TranseptSceneDoc>>,
+    /// Vesper Transept's titles, sorted by sort key (inputs of kind `title` on every box
+    /// showing the collection).
+    pub transept_titles: Arc<Vec<TranseptTitleDoc>>,
     /// Per-document fingerprints of the collection's documents.
     pub hashes: DocHashes,
     /// What happened while loading the collection's documents.
@@ -392,6 +398,8 @@ const USED: &[DocumentKind] = &[
     DocumentKind::StageLayout,
     DocumentKind::MediaBin,
     DocumentKind::GlobalGroup,
+    DocumentKind::TranseptScene,
+    DocumentKind::TranseptTitle,
 ];
 
 /// The portable kinds a Codex collection holds. Every other portable kind (screens, looks,
@@ -412,6 +420,8 @@ pub const COLLECTION_KINDS: &[DocumentKind] = &[
     DocumentKind::Macro,
     DocumentKind::ClearGroup,
     DocumentKind::StageLayout,
+    DocumentKind::TranseptScene,
+    DocumentKind::TranseptTitle,
 ];
 
 /// The server's own state folders in `machine/`, next to the documents: the Site Manager's,
@@ -545,6 +555,8 @@ impl CollectionContent {
         let mut stage_layouts: Vec<StageLayout> = load_kind(root, "portable", r, h);
         let mut media_bins: Vec<MediaBin> = load_kind(root, "portable", r, h);
         let mut global_groups: Vec<GlobalGroup> = load_kind(root, "portable", r, h);
+        let mut transept_scenes: Vec<TranseptSceneDoc> = load_kind(root, "portable", r, h);
+        let mut transept_titles: Vec<TranseptTitleDoc> = load_kind(root, "portable", r, h);
         validate_other_kinds(root, Part::Collection, r);
         let hashes = std::mem::take(h);
         sort_by_sort_key(&mut clear_groups, |x| (x.sort_key.as_str(), x.id.0));
@@ -553,6 +565,8 @@ impl CollectionContent {
         sort_by_sort_key(&mut messages, |x| (x.sort_key.as_str(), x.id.0));
         sort_by_sort_key(&mut macros, |x| (x.sort_key.as_str(), x.id.0));
         sort_by_sort_key(&mut stage_layouts, |x| (x.sort_key.as_str(), x.id.0));
+        sort_by_sort_key(&mut transept_scenes, |x| (x.sort_key.as_str(), x.id()));
+        sort_by_sort_key(&mut transept_titles, |x| (x.sort_key.as_str(), x.id()));
         sort_media_bins(&mut media_bins);
         sort_global_groups(&mut global_groups);
         let mut presentations: Vec<Arc<Presentation>> =
@@ -582,6 +596,8 @@ impl CollectionContent {
             stage_layouts: Arc::new(stage_layouts),
             media_bins: Arc::new(media_bins),
             global_groups: Arc::new(global_groups),
+            transept_scenes: Arc::new(transept_scenes),
+            transept_titles: Arc::new(transept_titles),
             hashes,
             report: Arc::new(report),
         }
@@ -947,6 +963,20 @@ impl ShowData {
             ..self.clone()
         }
     }
+
+    /// A copy with new lists of Transept's scenes or titles, see
+    /// [`CollectionContent::with_transept`]. Nothing Vesper draws depends on them:
+    /// `content_generation` stays.
+    pub fn with_transept(
+        &self,
+        scenes: Option<Vec<TranseptSceneDoc>>,
+        titles: Option<Vec<TranseptTitleDoc>>,
+    ) -> ShowData {
+        ShowData {
+            content: Arc::new(self.content.with_transept(scenes, titles)),
+            ..self.clone()
+        }
+    }
 }
 
 impl CollectionContent {
@@ -1143,6 +1173,37 @@ impl CollectionContent {
             let g = sorted(g, |x| x.sort_key.clone());
             rehash(&mut d.hashes, &g);
             d.clear_groups = Arc::new(g);
+        }
+        d
+    }
+
+    /// A copy with a new list of Transept's scenes or titles (edited through the API, a sync
+    /// or an import; sorted here).
+    pub fn with_transept(
+        &self,
+        scenes: Option<Vec<TranseptSceneDoc>>,
+        titles: Option<Vec<TranseptTitleDoc>>,
+    ) -> CollectionContent {
+        fn sorted<T: Document>(mut list: Vec<T>, key: impl Fn(&T) -> String) -> Vec<T> {
+            list.sort_by(|a, b| key(a).cmp(&key(b)).then(a.id().cmp(&b.id())));
+            list
+        }
+        fn rehash<T: Document + Serialize>(hashes: &mut DocHashes, list: &[T]) {
+            hashes.retain(|k, _| k.0 != T::KIND);
+            for d in list {
+                hashes.insert((T::KIND, d.id()), doc_hash(d));
+            }
+        }
+        let mut d = self.clone();
+        if let Some(l) = scenes {
+            let l = sorted(l, |x| x.sort_key.clone());
+            rehash(&mut d.hashes, &l);
+            d.transept_scenes = Arc::new(l);
+        }
+        if let Some(l) = titles {
+            let l = sorted(l, |x| x.sort_key.clone());
+            rehash(&mut d.hashes, &l);
+            d.transept_titles = Arc::new(l);
         }
         d
     }

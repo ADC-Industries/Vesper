@@ -556,8 +556,24 @@ impl Site {
                 out.push(audit_entry(&v, SiteAuditSource::Vesper));
             }
         }
+        // The Site Manager's: in `audit.jsonl` while its link component doesn't run, in its
+        // store's `audit` table while it does (IDN: `users::AUDIT_FILE`), which it now always
+        // does while the site runs here ([`crate::remote`]). Both: the file keeps what came
+        // before the link.
         for v in self.users().audit_log(n) {
             out.push(audit_entry(&v, SiteAuditSource::SiteManager));
+        }
+        if let Some(h) = self.handle()
+            && let Some(link) = h.link()
+        {
+            match link.audit_log(0, n) {
+                Ok(rows) => {
+                    for (_, v) in rows {
+                        out.push(audit_entry(&v, SiteAuditSource::SiteManager));
+                    }
+                }
+                Err(e) => tracing::warn!("the site's audit in the Site Manager's store: {e}"),
+            }
         }
         out.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
         out.into_iter().take(n).map(|(_, e)| e).collect()

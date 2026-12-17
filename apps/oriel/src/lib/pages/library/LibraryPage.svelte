@@ -12,6 +12,8 @@
   import ItemPanel from "./ItemPanel.svelte";
   import CollectionPanel from "./CollectionPanel.svelte";
   import RelinkDialog from "./RelinkDialog.svelte";
+  import DuplicatesDialog from "./DuplicatesDialog.svelte";
+  import LibraryConflict from "./LibraryConflict.svelte";
   import { Select } from "@vesper/ui";
   import { flatPlaylists, libraryPage } from "../../state/library.svelte";
   import { session } from "../../state/session.svelte";
@@ -97,6 +99,8 @@
       {/if}
     </div>
     <RelinkDialog {conn} />
+    <DuplicatesDialog {conn} readOnly={card.readOnly} />
+    <LibraryConflict readOnly={card.readOnly} />
     {#if binDrag.files}
       <div class="ghost" style:left={`${binDrag.x + 14}px`} style:top={`${binDrag.y + 10}px`} aria-hidden="true">
         {binDrag.files.length === 1 ? (binDrag.files[0]!.asset.name ?? "1 file") : `${binDrag.files.length} files`}{binDrag.over ? "" : " · drop on a bin"}

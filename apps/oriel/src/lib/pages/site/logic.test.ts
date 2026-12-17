@@ -26,6 +26,11 @@ import {
   serviceState,
   spacedCode,
   withSiteEvent,
+  kbpsText,
+  linkLine,
+  needText,
+  slowText,
+  testLine,
 } from "./logic";
 import type { SiteEvent } from "$protocol";
 
@@ -49,10 +54,10 @@ describe("devices", () => {
     expect(deviceName({ name: "Chapel Box" })).toBe("Chapel Box");
   });
   it("says what a device is, and that it relays pairings", () => {
-    const d = { kind: "app", node: false, admin: false };
+    const d = { kind: "app", node: false };
     expect(deviceKindLine(d)).toBe("App");
     expect(deviceKindLine({ ...d, node: true, relay: true })).toBe("App · IDN Node · Relays pairings");
-    expect(deviceKindLine({ ...d, kind: "output", admin: true })).toBe("Output · site admin");
+    expect(deviceKindLine({ ...d, kind: "output" })).toBe("Output");
     expect(deviceKindLine({ ...d, builtIn: true, relay: true })).toBe("Part of Vesper on this server");
   });
   it("offers the relay toggle only for a Vesper box, or to take a mark off (M-6)", () => {
@@ -228,5 +233,45 @@ describe("site name", () => {
     expect(siteNameProblem("a".repeat(61))).toMatch(/60/);
     expect(siteNameProblem("Two\nlines")).toMatch(/line breaks/);
     expect(siteNameProblem("Tab\there")).toMatch(/tabs/);
+  });
+});
+
+describe("a machine's link speed", () => {
+  const need = { upKbps: 0, downKbps: 0, rttMs: 500, lossPct: 5 };
+  it("says speeds in kbit/s and Mbit/s", () => {
+    expect(kbpsText(850)).toBe("850 kbit/s");
+    expect(kbpsText(1234)).toBe("1.2 Mbit/s");
+    expect(kbpsText(48_600)).toBe("49 Mbit/s");
+  });
+  it("says the link in one line, what it doesn't know left out", () => {
+    expect(linkLine({ machine: "a", transport: "quic", upKbps: 1200, downKbps: 300, upLossPct: 0.54, rttMs: 42.6 })).toBe(
+      "Link (QUIC) · up 1.2 Mbit/s, down 300 kbit/s in use · loss 0.5 % up · 43 ms round trip",
+    );
+    expect(linkLine({ machine: "a", transport: "websocket" })).toBe("Link (WebSocket)");
+  });
+  it("warns of a slow link with IDN's reasons in plain words", () => {
+    expect(slowText({ machine: "a", transport: "quic" }, need)).toBeNull();
+    expect(slowText({ machine: "a", transport: "quic", slow: ["rtt", "test_down"] }, need)).toBe(
+      "Slow link: answers are slow (round trip over 500 ms); its last test received less than this site needs",
+    );
+    expect(slowText({ machine: "a", transport: "quic", slow: ["loss", "new_reason"] }, { ...need, lossPct: 2 })).toBe("Slow link: it loses data (over 2 % of packets); new_reason");
+  });
+  it("says what the site needs", () => {
+    expect(needText(need)).toBe("This site sets no speed a machine's link must reach; a round trip over 500 ms or over 5 % loss counts as slow.");
+    expect(needText({ upKbps: 5000, downKbps: 2000, rttMs: 0, lossPct: 0 })).toBe("This site needs at least 5 Mbit/s up and 2 Mbit/s down on a machine's link.");
+  });
+  it("says a test's result with its time", () => {
+    const now = Date.parse("2026-12-16T12:00:00Z");
+    const base = { startedAt: "2026-12-16T11:59:50Z", maxBytes: 16 * 1048576, maxMs: 5000, needUpKbps: 0, needDownKbps: 0 };
+    expect(testLine({ ...base, state: "running" }, now)).toEqual({ text: "Testing the link… (at most 16 MiB or 5 s each way)", status: "info" });
+    const done = testLine(
+      { ...base, state: "done", endedAt: "2026-12-16T11:59:58Z", down: { kbps: 48_000, bytes: 16 * 1048576, ms: 2800, limitedBy: "bytes" }, up: { kbps: 9_400, bytes: 5_900_000, ms: 5000, limitedBy: "time" }, enough: false },
+      now,
+    );
+    expect(done.text).toMatch(/^Tested Today .*: down at least 48 Mbit\/s, up 9.4 Mbit\/s · under what this site needs$/);
+    expect(done.status).toBe("warn");
+    const failed = testLine({ ...base, state: "failed", endedAt: "2026-12-16T11:59:52Z", error: "the link dropped" }, now);
+    expect(failed.status).toBe("error");
+    expect(failed.text).toMatch(/^Link test failed Today .*: the link dropped$/);
   });
 });

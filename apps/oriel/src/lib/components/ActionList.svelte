@@ -421,6 +421,15 @@
                   {#each choices.streamTargets as t (t.id)}<option value={t.id}>{t.name || "Target"}</option>{/each}
                 </select>
               {/if}
+            {:else if a.kind.type === "cantorTrack"}
+              {@const k = a.kind}
+              <select value={k.track ?? ""} onchange={(e) => setKind(a, { ...k, track: e.currentTarget.value })} aria-label="Backing track">
+                {#if !k.track}<option value="">Choose a track…</option>{/if}
+                {#if k.track && !names.cantorTracks?.has(k.track)}<option value={k.track}>{k.track} (missing)</option>{/if}
+                {#each choices.cantorTracks as t (t.id)}<option value={t.id}>{t.name || t.id}</option>{/each}
+              </select>
+              <label class="hint"><input type="checkbox" checked={k.countIn !== false} onchange={(e) => setKind(a, { ...k, countIn: e.currentTarget.checked })} /> count it in (the track's own count-in, else the desk's click)</label>
+              <span class="hint">Cantor | Live plays the set list from this track on</span>
             {/if}
             <div class="dl">
               <span>Delay</span>

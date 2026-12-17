@@ -57,9 +57,11 @@ async fn the_codex_joins_its_own_site_once_and_keeps_its_membership() {
         server.shared.codex_link.serving(),
         "the media library is served"
     );
+    let lib = get_json(addr, "/api/v1/codex").await["mediaLibrary"].clone();
     assert_eq!(
-        get_json(addr, "/api/v1/codex").await["mediaLibrary"],
-        json!({"available": true, "served": true})
+        (&lib["available"], &lib["served"]),
+        (&json!(true), &json!(true)),
+        "{lib}"
     );
     let d = online(addr).await;
     assert_eq!(d["fingerprint"], fp, "{d}");

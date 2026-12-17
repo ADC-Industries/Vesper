@@ -15,7 +15,7 @@
 //! machines can't join another. (`vesper --no-site-manager` keeps it off, for tests.)
 //!
 //! - **Paired PCs' keys:** pairing makes named site API keys per PC with the Site Manager
-//!   (its app keys, Oriel's and Transept's: `app:vesper`, scope `control`; its Launcher's:
+//!   (its app keys, Oriel's, Transept's and Cantor's: `app:vesper`, scope `control`; its Launcher's:
 //!   [`launchers`]), and records
 //!   the PC's row ([`pcs`]); every server checks
 //!   keys locally ([`Site::verify`]): the site's server with `Handle::verify_token`, the
@@ -61,18 +61,23 @@
 mod access;
 pub mod api;
 pub mod auth;
+mod cloud;
 mod devices;
 pub mod events;
 mod joins;
 mod keys;
 pub mod launchers;
 mod lifecycle;
+mod machine_names;
 mod membership;
 mod naming;
 pub use naming::clean_site_name;
+mod offsite;
+pub use offsite::{OffSiteMachine, offsite_may_reach};
 pub mod pairing;
 mod pcs;
 mod relays;
+pub mod remote;
 pub use relays::is_vesper_box;
 mod users;
 
@@ -83,10 +88,10 @@ use idn_open_protocol::trust::{
     self as idn_trust, DeviceRole, Enrollment, EnrollmentConfig, JoinMode as IdnJoinMode,
     TrustState,
 };
-use idn_open_protocol::web::TokenCheck;
 use idn_site_manager::host;
 use idn_site_manager::typed::{SiteCommand, TokenAud};
 use idn_site_manager::users::{self as idn_users, Role, Users};
+use idn_web::TokenCheck;
 use protocol::{
     AccessSetup, ApiError, DeviceHealth, DeviceProblem, ErrorCode, JoinCodeInfo, JoinMode,
     JoinRequestInfo, MembershipState, PcRole, ServerMessage, SessionPc, SiteAuditEntry,
@@ -152,6 +157,9 @@ pub struct SiteConfig {
     /// A pairing waiting for approval whose client hasn't asked for its answer this long ends
     /// ([`pairing::PAIRING_IDLE`]; a waiting client asks every second or so).
     pub pairing_idle: Duration,
+    /// How long a machine asking off site to join waits for a person's answer before it is
+    /// refused ([`pairing::OFFSITE_ASK_LIFE`]: an hour).
+    pub offsite_ask_life: Duration,
     /// How long the server opens the approval window for its own IDN Node (2 minutes); on a
     /// site whose join mode needs a code, how long the join code it gives its Node lasts
     /// before it takes the code back.
@@ -159,6 +167,15 @@ pub struct SiteConfig {
     /// While its Node still isn't in, the server opens that window (or gives it a code) again
     /// at most this often (5 minutes).
     pub own_node_reopen: Duration,
+    /// Remote access ([`remote`]): the link component's HTTP address (IDN's `IDN_HTTP`,
+    /// `0.0.0.0:8080`: the WebSocket link `/idn/link`, what a tunnel points at).
+    pub link_http: std::net::SocketAddr,
+    /// The link's QUIC socket (UDP 29206).
+    pub link_quic: std::net::SocketAddr,
+    /// This server's LAN addresses (IPv4), given to linked machines after the public ones
+    /// ([`remote`]): a PC on site links to the server's LAN address. Empty: none given (tests;
+    /// a PC's Launcher still puts the address it paired with first).
+    pub lan_hosts: Vec<String>,
 }
 
 impl Default for SiteConfig {
@@ -180,8 +197,15 @@ impl Default for SiteConfig {
             unused_key_sweep: Duration::from_secs(3600),
             start_retry: Duration::from_secs(15),
             pairing_idle: pairing::PAIRING_IDLE,
+            offsite_ask_life: pairing::OFFSITE_ASK_LIFE,
             own_node_window: joins::OWN_NODE_WINDOW,
             own_node_reopen: joins::OWN_NODE_REOPEN,
+            link_http: std::net::SocketAddr::from(([0, 0, 0, 0], 8080)),
+            link_quic: std::net::SocketAddr::from((
+                [0, 0, 0, 0],
+                idn_common::ports::SITE_MANAGER_QUIC,
+            )),
+            lan_hosts: Vec::new(),
         }
     }
 }
@@ -206,6 +230,8 @@ impl SiteConfig {
             open_new_site: None,
             event_wait: Duration::from_millis(100),
             tick: Duration::from_millis(100),
+            link_http: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            link_quic: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
             ..SiteConfig::default()
         }
     }
@@ -375,6 +401,12 @@ pub const SERVER_MACHINE: &str = "server machine";
 pub const CLIENT_TOKEN_PREFIX: &str = "vesper:";
 
 impl Actor {
+    /// A site admin now (what [`Site::require`] lets do admins' things), checked without
+    /// starting an unlocked session's idle time again.
+    pub fn is_admin(&self) -> bool {
+        self.role.is_some_and(|r| r >= Role::Admin)
+    }
+
     /// Who the Site Manager's audit names for a change: the address and the client.
     pub fn caller(&self) -> host::Caller {
         host::Caller {
@@ -518,7 +550,7 @@ fn from_idn(e: String) -> ApiError {
         || e.starts_with("no key request")
     {
         ErrorCode::NotFound
-    } else if e.contains("isn't online") {
+    } else if e.contains("isn't online") || e.contains("isn't connected") {
         ErrorCode::Conflict
     } else {
         ErrorCode::BadRequest
@@ -567,6 +599,12 @@ struct State {
     /// When the server last opened the approval window for its own IDN Node
     /// ([`Site::admit_own_node`]).
     own_window_at: Option<Instant>,
+    /// When the server approved its own Node's join request ([`Site::admit_own_node`]), and the
+    /// checks it was a device since: for [`SiteConfig::own_node_reopen`] no other window or
+    /// code for it, whatever its site state or the join mode do meanwhile; forgotten once it
+    /// was a device [`joins::OWN_NODE_SETTLED`] checks running (a Node that has just taken its
+    /// certificate may briefly not show as one).
+    own_approved_at: Option<(Instant, u32)>,
     /// The window open now is the server's own for its Node, until when (an admin opening or
     /// closing it takes it over, and it is no longer the server's once seen closed or past
     /// that time: the server then leaves it alone).
@@ -630,6 +668,13 @@ pub struct Site {
     audit_file: PathBuf,
     events: broadcast::Sender<Arc<ServerMessage>>,
     handle: RwLock<Option<Arc<host::Handle>>>,
+    /// Counts the stops begun and wakes what waits on the running Site Manager (a call to a
+    /// machine over its link): a stop isn't held up by them.
+    stops: (std::sync::atomic::AtomicU64, tokio::sync::Notify),
+    /// A stopped Site Manager something still held when its stop gave up waiting is being
+    /// stopped in the background (once its last holder lets go): no new one is started over
+    /// it until that has ended.
+    stopping: Arc<AtomicBool>,
     state: Mutex<State>,
     /// Serializes start and stop.
     lifecycle: Mutex<()>,
@@ -649,6 +694,10 @@ pub struct Site {
     membership_lock: Mutex<()>,
     /// The server is stopping: the tick does nothing more.
     closing: AtomicBool,
+    /// Counts each change of what checks site keys here (the Site Manager's handle put in
+    /// or taken, the membership of another site set or dropped), bumped while its lock is
+    /// held ([`Site::key_checkers`]).
+    checkers: std::sync::atomic::AtomicU64,
     /// Clients' pairings waiting for approval ([`pairing`]).
     pairings: Mutex<pairing::Pairings>,
     /// At a relay: the pairing code the site gave it ([`pairing::RelayCode`]).
@@ -666,11 +715,42 @@ pub struct Site {
     /// The machine's IDN Node as the server has it (`SiteStatus.idnNode`), set by the server
     /// ([`Site::report_idn_node`]).
     idn_node: RwLock<Option<IdnNodeReport>>,
+    /// The IDN Node this server hosts, named to its Site Manager (`host::Config::host`), set by
+    /// the server ([`Site::report_host_node`]) and read at every start of the Site Manager.
+    host_node: RwLock<Option<HostNodeReport>>,
+    /// Tells that hosted Node which Site Manager runs beside it, set by the server
+    /// ([`Site::report_own_site_manager`]): called after each start of the Site Manager that
+    /// named the Node as its host, and with `None` at its stop.
+    own_site_manager: RwLock<Option<OwnSiteManagerHook>>,
+    /// The hosted Node was told the running Site Manager is its own (IDN's
+    /// `set_own_site_manager`): it is in the site with no code or approval, so the server's own
+    /// join steps for it ([`Site::admit_own_node`]) aren't needed.
+    own_node_told: AtomicBool,
+    /// PC rows' names owed to their machines' IDN Nodes, by row ([`machine_names`]).
+    pc_names: Mutex<HashMap<String, machine_names::Owed>>,
+    /// Held while PC names are given to Nodes: one naming at a time ([`machine_names`]).
+    pc_naming: Mutex<()>,
+    /// Remote access: its settings, tokens and the Vesper API's link handler ([`remote`]).
+    remote: Mutex<remote::Remote>,
 }
 
 /// Reads the machine's IDN Node's status for `SiteStatus.idnNode` (blocking allowed: the
 /// status is read on a blocking thread).
 pub type IdnNodeReport = Arc<dyn Fn() -> protocol::IdnNodeStatus + Send + Sync>;
+
+/// The IDN Node the server hosts in its process, for its Site Manager (`host::Config::host`):
+/// its device key (SPKI, hex) and its name (empty: not known, this server's name is given).
+/// `None`: the server hosts no Node (none on the machine, or a client of another program's).
+/// Blocking allowed (read on the thread that starts the Site Manager).
+pub type HostNodeReport = Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>;
+
+/// Tells the IDN Node the server hosts which Site Manager runs beside it (IDN's
+/// `idn_node::host::Handle::set_own_site_manager`): the Site Manager's folder and its Discovery
+/// Server's address (`HOST:PORT`), or `None` once it stopped. `Err`: the Node isn't hosted
+/// here (any more). Blocking allowed (called on the thread that starts or stops the Site
+/// Manager).
+pub type OwnSiteManagerHook =
+    Arc<dyn Fn(Option<(&Path, &str)>) -> Result<(), String> + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -731,6 +811,11 @@ impl Site {
             audit_file,
             events,
             handle: RwLock::new(None),
+            stops: (
+                std::sync::atomic::AtomicU64::new(0),
+                tokio::sync::Notify::new(),
+            ),
+            stopping: Arc::new(AtomicBool::new(false)),
             state: Mutex::new(State {
                 stored,
                 error: None,
@@ -740,6 +825,7 @@ impl Site {
                 restarting: HashMap::new(),
                 pairing_open: false,
                 own_window_at: None,
+                own_approved_at: None,
                 own_window: None,
                 own_window_tries: (0, String::new()),
                 own_node_problem: None,
@@ -763,6 +849,7 @@ impl Site {
             member: RwLock::new(None),
             membership_lock: Mutex::new(()),
             closing: AtomicBool::new(false),
+            checkers: std::sync::atomic::AtomicU64::new(0),
             pairings: Mutex::new(pairing::Pairings::default()),
             relay_code: Mutex::new(pairing::RelayCode::default()),
             relay_fetch: Mutex::new(()),
@@ -770,6 +857,12 @@ impl Site {
             own_services: Mutex::new(BTreeSet::new()),
             relay_marking: Mutex::new(BTreeSet::new()),
             idn_node: RwLock::new(None),
+            host_node: RwLock::new(None),
+            own_site_manager: RwLock::new(None),
+            own_node_told: AtomicBool::new(false),
+            pc_names: Mutex::new(HashMap::new()),
+            pc_naming: Mutex::new(()),
+            remote: Mutex::new(remote::Remote::load(&machine)),
         }))
     }
 
@@ -877,7 +970,12 @@ fn user_entry(name: &str, role: Role) -> SiteUser {
 
 fn audit_entry(v: &Value, source: SiteAuditSource) -> (u64, SiteAuditEntry) {
     let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let at = v.get("at").and_then(Value::as_u64).unwrap_or(0);
+    // (The Site Manager's store adds `time_ms`; the link's own entries name a `kind`.)
+    let at = v
+        .get("at")
+        .and_then(Value::as_u64)
+        .or_else(|| v.get("time_ms").and_then(Value::as_u64).map(|ms| ms / 1000))
+        .unwrap_or(0);
     (
         at,
         SiteAuditEntry {
@@ -885,7 +983,10 @@ fn audit_entry(v: &Value, source: SiteAuditSource) -> (u64, SiteAuditEntry) {
             user: s("user"),
             peer: s("peer"),
             client: s("client"),
-            action: s("action"),
+            action: match s("action") {
+                a if a.is_empty() => s("kind"),
+                a => a,
+            },
             ok: v.get("ok").and_then(Value::as_bool).unwrap_or(true),
             error: v.get("error").and_then(Value::as_str).map(str::to_owned),
             detail: v.get("detail").cloned().unwrap_or(Value::Null),
@@ -958,6 +1059,40 @@ mod tests {
             names.iter().any(|n| n.starts_with("site.json.damaged-")),
             "site.json kept aside: {names:?}"
         );
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Lane N1 D: the Node this server hosts goes to its Site Manager as `Config::host` (its
+    /// key, and its name or else the server's); none without a hosted Node.
+    #[test]
+    fn the_hosted_node_is_named_to_the_site_manager() {
+        let data = std::env::temp_dir().join(format!("vesper-site-host-{}", uuid::Uuid::new_v4()));
+        let (tx, _) = broadcast::channel(4);
+        let site = Site::load(&data, "Booth", SiteConfig::off(), tx).expect("starts");
+        assert_eq!(
+            site.host_config(),
+            None,
+            "nothing reported: no Node of its own"
+        );
+        site.report_host_node(Arc::new(|| None));
+        assert_eq!(
+            site.host_config(),
+            None,
+            "a client of another program's Node"
+        );
+        site.report_host_node(Arc::new(|| Some(("ab12".repeat(16), "Stage Left".into()))));
+        assert_eq!(
+            site.host_config(),
+            Some(("ab12".repeat(16), "Stage Left".into()))
+        );
+        site.report_host_node(Arc::new(|| Some(("cd34".repeat(16), " ".into()))));
+        assert_eq!(
+            site.host_config(),
+            Some(("cd34".repeat(16), "Booth".into())),
+            "no name known: the server's"
+        );
+        site.report_host_node(Arc::new(|| Some((String::new(), "Stage Left".into()))));
+        assert_eq!(site.host_config(), None, "no key: nothing to name");
         std::fs::remove_dir_all(&data).ok();
     }
 

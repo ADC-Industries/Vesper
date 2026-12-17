@@ -9,6 +9,76 @@ section describes the API as built.
 since then per-document version history and Vesper packages (collection export files and
 playlist packages; see [What's left](#whats-left)).
 
+## Decisions (owner, 2026-12-14/15): the Codex on IDN's Beta65 library
+
+- **Collections stay Vesper's** (documents and rights).
+- **Manual media bins on library sets** owned by holder `vesper-codex` (`vesper_codex::bin_sets`):
+  a collection is one top-level set, bin folders and bins nested sets (audio bins under a set
+  "Audio"), a bin's set its library items in the bin's order. Kept both ways: bin edits write the
+  sets after every write of the Codex; a set changed by someone else (an administrator in the
+  library's tools, a synced campus) is read back into the bin on `set_changed`. A set holds item
+  ids only, each once, so a bin item's own trigger settings, display name and enabled switch, a
+  media used twice and media that aren't library items stay in the bin document, which stays the
+  bin's record for the bin API (unchanged). One-time conversion at the Codex's load, recorded
+  step by step in `codex/bin-sets.json` (safe to run again after a crash); the bin documents
+  stay. Smart bins stay documents. Show boxes read bins as documents (IDN's cache has no sets);
+  sync between Codexes carries bins as documents and each Codex keeps its own sets. Limits:
+  10,000 sets, 16 levels, 50,000 items per set (bin edits past them refused plainly).
+- **Per-file settings travel with the file** as the Codex's data on the library item
+  (`vesper_codex::item_data`, IDN `item_data`, kept under 2 KB).
+- Items' `state` (local / not local; on show boxes the cache's) and `rev` reach clients; a change
+  of an item's data sent with an older `rev` is a `409` with both versions (`LibraryConflict`).
+- **Duplicates are merged only when a person asks** (`vesper_codex::duplicates`, IDN `duplicates`
+  and `merge`): Oriel's Duplicates screen (from the media browser) lists the copies, the library's
+  suggested keeper pre-selected with why (Vesper asks it to prefer the copy Vesper's media use,
+  `prefer_holder: "vesper-codex"`); the person may keep another. Merging is the site's admins'
+  (audited `codex.mergeMedia`), like the Codex's other library-wide removals; the library merges
+  as the Codex's program acting as an operator. A merged id answers as the kept item: assets on it
+  keep playing with no write. A copy on a read-only share, or held by another program, is refused
+  with the library's reason.
+- **A conflict asks the second person** (Oriel): "Load their copy" (nothing of theirs is
+  overwritten) or "Overwrite" (sent against the revision seen, so the library keeps what it
+  replaced); a quiet "Undo" gives that version back, and a media file's "Previous versions" lists
+  them with Restore. "Needs a choice" (an item changed at two places of a synced library) opens
+  the same prompt (IDN `choose`). Oriel deletes no library items, so there is no in-use delete
+  warning.
+- **Sharing between campuses, per collection** (`vesper_codex::campuses`, owner GO 2026-12-15):
+  Settings ▸ Campuses (`GET/PUT /codex/library/sharing`, saved by admins) names a shared place and, per
+  collection, not shared / publish / take / both; the Codex box applies it at every start and
+  every 15 s with the library host's own calls (IDN Beta68: `LibraryServer::set_sync_place`,
+  `sync_options`, `sync_status`, `sync_set`, `sync_in_place`, `pins`, `fetch_here`, `choose`,
+  `item_state`). The collection's top-level set is what syncs.
+  The place is a **folder** (`SharedPlace::Folder`, a path on the Codex box: a mounted share or a
+  synced folder); the enum can take a cloud place later (IDN's `idn_cloud::SyncPlace`). How a campus's sets reach Vesper here: a shared collection's
+  sets made elsewhere (bins, bin folders) are adopted as the collection's bins on the next bins
+  pass (`bin_sets::adopt`, the same ids; leaf sets are bins, sets with children folders); set
+  changes are read back into bins as before; a bin deleted at another campus stays here as a
+  document (never remade). A top-level set another campus shares that no collection here holds is
+  listed "From other campuses"; an admin takes it into a new collection or an existing one
+  (`POST /codex/library/sharing/attach`, which replaces that collection's own top set), never
+  silently. Changes made at both campuses while one was away are both kept and "need a choice".
+- **Keep every file here** (default) or **keep only what is pinned or used** (IDN on-demand), per
+  Codex box. Pins by holder `vesper-codex`: on the Codex box and on show boxes (cache pins), what a
+  collection's playlists, their presentations and its manual bins use, for collections marked
+  "keep ready on this box" (default on). Nothing is fetched while playing: only pins and "Fetch
+  now" fetch, in the background. Readiness (`GET /codex/library/ready?playlist=…`): the Codex box
+  answers itself, show boxes from the media report they send with every mirror hello (when
+  changed, at least every 5 min); Oriel's playlist mark "3 of 40 not on Lobby box yet" with
+  "Fetch now" (`POST /codex/library/fetch`, pushed to show boxes as `vesper.codex.fetch_now`).
+  Gaps (still on Beta68): no last-sync time in the sync status; no way to ask the library to let go
+  of unpinned files now (it lets go only when the disk needs room).
+- **Size limit, fetch on request** (IDN Beta67, owner 2026-12-16): Settings ▸ Campuses ▸ Size limit
+  (`syncMaxMb`, per Codex, i.e. per site; default 1024 MB, 0 none; IDN `set_sync_max_mb`, applied
+  at every start). A file over this campus's limit is listed but not copied by itself: IDN's
+  `too_big`, Vesper's `LibraryItemStatus.tooBig`; Oriel's badge "Fetch on request · 2.30 GB" with
+  **Fetch now** (`POST /codex/library/fetch`) and **Pin** (`POST /codex/library/pin`, items pinned
+  by hand on the Codex box, `<data>/codex/library-pins.json`, at most 2,000). The Codex box's pins
+  (kept-ready items and those pinned by hand) are set whenever a shared place is named, so a
+  kept-ready file over the limit is fetched too. Recordings (library kind `recording`) are never
+  synced (IDN); they never become a collection's media, and a pin by hand refuses them. Nor are
+  files in the library's top-level `Exports/` (IDN Beta68 `local_only`, whatever set holds them;
+  checked with two libraries in `campuses::tests`); a pin by hand refuses them too.
+
 ## Decisions (owner, 2026-12-05): several Codexes in one site
 
 These replace "One Codex per site" below.
@@ -220,7 +290,15 @@ Devices' per-box picker. See the protocol README's "Several Codexes".
   collection CRUD, the collection trash, emptying the trash, the relink search under roots
   (it reads the Codex box's disks for minutes, past a link request's timeout).
 - **How**: `vesper.codex.write {collection, machine, client {access, id, name}, method, path,
-  query, headers (If-Match, Content-Type, X-Client-Id), body}`. The Codex checks the route is
+  query, headers (If-Match, Content-Type, X-Client-Id), body, id, validMs}`. `id` names the
+  write (the client's `Idempotency-Key`, else a new one): the box tries a write whose answer
+  never came once more with the same id, and the Codex answers a repeated id with the first
+  answer, never applying it twice. `validMs` is how long the box will still wait, measured on
+  the box as it sends: relative, never a time of day, so a box whose clock is off still
+  writes. The Codex counts it from the request's arrival on its own monotonic clock, cuts its
+  wait for the writer to it and refuses (`503`) when less than `ANSWER_MARGIN` is left; the
+  transit time isn't counted, and a write that lands after the box gave up is answered to the
+  retry from the id memory. The Codex checks the route is
   in `FORWARDED` and runs the request through its own router (`tower::oneshot`) with an
   in-process `api::Forwarded` extension: `authenticate` takes the client from it, the change
   log's `by.machine` is the show box, and the content writer acts on the box's collection
@@ -379,11 +457,15 @@ section, capability `codexExport`):
   the settings backups are held (one consistent copy): `export.json` (`ExportManifest`),
   `codex/codex.json`, `codex/collections/<id>/` (documents, `collection.json`, `changes.jsonl`),
   `codex/backups/` (sets, snapshots, blobs). Over 512 MB (IDN's `MAX_SIZE`): `409`.
-- **The site part** is IDN's own site backup, nested: `site/site-manager.idnbackup` is
-  `backup::make(<data>/machine/site-manager, "site-manager", idn_site_manager::BACKUP_SKIP,
-  passphrase)`, so exactly what IDN's Site Manager backs up (its skip list: reports, logs,
-  alerts, the audit, the MQTT store, `restore-pending`, its own backups folder), usable with
-  IDN's own restore tools too. Only on the box that runs the site's Site Manager: in every
+- **The site part** is IDN's own site backup, nested: `site/site-manager.idnbackup` is the
+  running Site Manager's `host::Handle::backup(passphrase)` (IDN v0.4.28-Beta63): its folder
+  without IDN's skip list (reports, logs, alerts, the audit, the MQTT store, `restore-pending`,
+  its own backups folder) and a consistent copy of its open database, usable with IDN's own
+  restore tools too. Importing it stages it through the running Site Manager
+  (`Handle::stage_restore`, keeping the file's API keys and login tokens so paired PCs and
+  signed-in people go on working) before anything else changes; IDN refuses it once other
+  machines joined the site, and it takes the site's place at the next start. Neither works
+  while the Site Manager isn't running (`409`). Only on the box that runs the site's Site Manager: in every
   scheduled export there, in a manual one only with `includeSite: true` (`409` when asked on a
   box that doesn't run it).
 - **Not in it:** media, the item trash and the collection trash, uploads, thumbnails, the media
@@ -407,9 +489,11 @@ section, capability `codexExport`):
   following it catch up through the log; `documentChanged`, `codexChanged`.
 - **New collections** keep their exported change log; the Codex keeps its own ID (`codex.json`
   is not imported), so show boxes that followed the exported Codex resync by index once.
-- **Site restore**: `backup::stage` into the Site Manager's folder; IDN's `host::start` already
-  runs `backup::apply_staged` before it opens the folder (no Vesper code needed), refusing a
-  restore staged a week ago or when machines joined since. `restartNeeded: true`. At that
+- **Site restore**: staged through the running Site Manager (`host::Handle::stage_restore`,
+  before anything else of the import changes); IDN refuses it when machines other than this one
+  joined the site (this box's own members don't count: the Codex's `join_own_site` membership
+  and the hosted Node named as `Config::host`, IDN Beta64), and at the next start puts it in place before it opens the folder, setting it
+  aside when it was staged a week ago or a machine joined since. `restartNeeded: true`. At that
   start the Codex's `join_own_site` finds its membership is of the site before, sets it aside
   (`machine/codex-member/old-site-<ID>/`) and joins the restored site anew with the same
   identity (IDN Beta5). The old Codex box's member stays in the restored site's device list,

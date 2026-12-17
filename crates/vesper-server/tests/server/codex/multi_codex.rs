@@ -898,3 +898,141 @@ async fn a_boxs_own_collection_syncs_both_ways_with_the_site_servers() {
         std::fs::remove_dir_all(d).ok();
     }
 }
+
+/// A collection's sync still carries a manual bin's items (bins travel as documents; each
+/// Codex keeps its own library's sets from its own bins, `bin_sets`): a bin made on B with an
+/// uploaded picture reaches A with that item, and both libraries hold the bin's set with it.
+/// A synthetic picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_collection_sync_carries_a_bins_items_and_each_codex_keeps_its_set() {
+    let t = two_boxes_fast("cx-sync-bin").await;
+    let (a, b, key) = (t.a.addr, t.b.addr, t.key_a.clone());
+    wait_client(&t).await;
+    b_shows_its_own(&t).await;
+    let ca = active_collection(a, &key).await;
+    let cb = active_collection(b, &key).await;
+    let bin = ok(
+        &call(
+            b,
+            "POST",
+            "/api/v1/media-bins",
+            Some(&key),
+            Some(json!({"name": "Sync Stills"})),
+        )
+        .await,
+        201,
+        "the bin",
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let png = super::media::noise_png(48, 32, 11);
+    let up = ok(
+        &call(
+            b,
+            "POST",
+            "/api/v1/codex/uploads",
+            Some(&key),
+            Some(
+                json!({"collection": cb, "name": "Sync Still.png", "size": png.len(),
+                        "sha256": super::media::sha_hex(&png), "bin": bin}),
+            ),
+        )
+        .await,
+        201,
+        "upload",
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let bearer = format!("Bearer {key}");
+    let range = format!("bytes 0-{}/{}", png.len() - 1, png.len());
+    let r = http_bytes(
+        b,
+        "PUT",
+        &format!("/api/v1/codex/uploads/{up}"),
+        &[("Authorization", &bearer), ("Content-Range", &range)],
+        &png,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    ok(
+        &call(
+            b,
+            "POST",
+            &format!("/api/v1/codex/uploads/{up}/finish"),
+            Some(&key),
+            None,
+        )
+        .await,
+        201,
+        "finish",
+    );
+    let link = ok(
+        &call(
+            b,
+            "POST",
+            "/api/v1/codex/sync-links",
+            Some(&key),
+            Some(json!({"collection": cb, "remoteCollection": ca})),
+        )
+        .await,
+        201,
+        "link",
+    );
+    let id = link["id"].as_str().unwrap().to_string();
+    let run = sync_run(b, &key, &id).await;
+    assert_eq!(run["failed"], json!([]), "{run}");
+    until("A has the bin with its picture", 60, || {
+        let (key, bin) = (key.clone(), bin.clone());
+        async move {
+            let r = call(
+                a,
+                "GET",
+                &format!("/api/v1/media-bins/{bin}"),
+                Some(&key),
+                None,
+            )
+            .await;
+            r.status == 200
+                && r.json()["items"]
+                    .as_array()
+                    .is_some_and(|i| i.len() == 1 && i[0]["availability"] == "online")
+        }
+    })
+    .await;
+    for (s, what) in [(&t.b, "B"), (&t.a, "A")] {
+        until(
+            &format!("{what}'s library has the bin's set"),
+            60,
+            || async {
+                s.shared
+                    .library
+                    .local_request(json!({"op": "sets"}))
+                    .ok()
+                    .and_then(|v| v["sets"].as_array().cloned())
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|x| {
+                        x["name"] == "Sync Stills"
+                            && x["holder"] == "vesper-codex"
+                            && x["items"].as_array().is_some_and(|i| i.len() == 1)
+                    })
+            },
+        )
+        .await;
+    }
+
+    let TwoBoxes {
+        fa,
+        a: sa,
+        fb,
+        b: sb,
+        ..
+    } = t;
+    sb.shutdown().await.unwrap();
+    sa.shutdown().await.unwrap();
+    for d in [&fa.dir, &fb.dir] {
+        std::fs::remove_dir_all(d).ok();
+    }
+}

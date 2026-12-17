@@ -1276,3 +1276,145 @@ async fn used_by_and_the_library_list() {
     }
     server.shutdown().await.unwrap();
 }
+
+/// The library's sets the Codex owns (holder `vesper-codex`).
+fn codex_sets(server: &RunningServer) -> Vec<Value> {
+    server
+        .shared
+        .library
+        .local_request(json!({"op": "sets"}))
+        .ok()
+        .and_then(|v| v["sets"].as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s["holder"] == "vesper-codex")
+        .collect()
+}
+
+fn codex_set(server: &RunningServer, name: &str) -> Option<Value> {
+    codex_sets(server).into_iter().find(|s| s["name"] == name)
+}
+
+/// Manual bins on the media library's sets (`bin_sets`): a bin made and filled over the bin
+/// API (its routes and answers as before) gets its set under its folder's and the
+/// collection's, its library items in its order; a change of that set by an administrator in
+/// the library's own tools (reordered, renamed) reaches the bin, whose items keep their own
+/// IDs and settings; a bin deleted over the API takes its set and its emptied folder's.
+/// Synthetic pictures.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_bin_lives_on_a_media_library_set_both_ways() {
+    let fx = fixture("codex-bin-sets");
+    let server = start_with(&fx, CodexOptions::default()).await;
+    let addr = server.addr;
+    let main = get_json(addr, "/api/v1/codex").await["collection"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = http(
+        addr,
+        "POST",
+        "/api/v1/media-bins",
+        &[],
+        Some(json!({"name": "Stills", "folder": ["Seasons"]})),
+    )
+    .await;
+    let bin = ok(&r, 201, "create the bin")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (mut items, mut assets) = (Vec::new(), Vec::new());
+    for seed in [1u32, 2] {
+        let png = noise_png(64, 48, seed);
+        let r = create_upload(
+            addr,
+            json!({"collection": main, "name": format!("Still {seed}.png"), "size": png.len(),
+                   "sha256": sha_hex(&png), "bin": bin}),
+        )
+        .await;
+        let id = ok(&r, 201, "create")["id"].as_str().unwrap().to_string();
+        ok(
+            &put_chunk(addr, &id, &png, 0, png.len() as u64).await,
+            200,
+            "chunk",
+        );
+        let f = ok(&finish(addr, &id, None).await, 201, "finish");
+        items.push(f["asset"]["location"]["id"].as_str().unwrap().to_string());
+        assets.push(f["asset"]["id"].as_str().unwrap().to_string());
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let set = loop {
+        if let Some(s) = codex_set(&server, "Stills")
+            && s["items"] == json!(items)
+        {
+            break s;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no set with the bin's items: {:?}",
+            codex_sets(&server)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let seasons = codex_set(&server, "Seasons").expect("the folder's set");
+    assert_eq!(set["parent"], seasons["id"]);
+    let top = codex_sets(&server)
+        .into_iter()
+        .find(|s| s["id"] == seasons["parent"])
+        .expect("the collection's set");
+    assert!(top["parent"].is_null(), "{top}");
+    assert!(fx.dir.join("codex/bin-sets.json").is_file());
+
+    // An administrator reorders and renames it in the library's own tools.
+    let before = get_json(addr, &format!("/api/v1/media-bins/{bin}")).await;
+    let item_ids = |b: &Value| -> std::collections::BTreeSet<String> {
+        b["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let srv = server.shared.library.server().unwrap();
+    let reversed: Vec<&String> = items.iter().rev().collect();
+    srv.local(&json!({"op": "set_items", "id": set["id"], "how": "set", "ids": reversed}))
+        .unwrap();
+    srv.local(&json!({"op": "set_change", "id": set["id"], "name": "Stills B"}))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let b = get_json(addr, &format!("/api/v1/media-bins/{bin}")).await;
+        let order: Vec<&str> = b["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["asset"].as_str().unwrap())
+            .collect();
+        if b["name"] == "Stills B" && order == [assets[1].as_str(), assets[0].as_str()] {
+            assert_eq!(item_ids(&b), item_ids(&before), "the bin's own items kept");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the set's change never reached the bin: {b}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // Deleted over the bin API: its set and its folder's go; the collection's stays.
+    let r = http(
+        addr,
+        "DELETE",
+        &format!("/api/v1/media-bins/{bin}"),
+        &[],
+        None,
+    )
+    .await;
+    assert!(r.status < 300, "delete: {}", r.status);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while codex_set(&server, "Stills B").is_some() || codex_set(&server, "Seasons").is_some() {
+        assert!(Instant::now() < deadline, "{:?}", codex_sets(&server));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(codex_sets(&server).len(), 1, "{:?}", codex_sets(&server));
+    server.shutdown().await.unwrap();
+}

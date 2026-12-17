@@ -3,6 +3,41 @@
 use super::*;
 
 impl Site {
+    /// Site keys can't be checked right now, though they should be soon: this server should
+    /// run the site's Site Manager and it isn't running (starting, restarting, or waiting to
+    /// start again), or it is a machine of another site whose membership isn't up. A key shown
+    /// meanwhile is answered `503` ("try again"), never `401`, so no client drops a good key
+    /// (a Launcher forgets the app keys it holds on a `401`). A server that can never check
+    /// keys (`--no-site-manager` and in no other site) isn't counted: its `401` is final.
+    pub fn keys_unchecked(&self) -> bool {
+        if self.closing.load(Ordering::SeqCst) {
+            return true;
+        }
+        let (enabled, member) = {
+            let st = lock(&self.state);
+            (st.stored.enabled, st.stored.member.is_some())
+        };
+        if member {
+            return self.member().is_none() && self.handle().is_none();
+        }
+        enabled && self.cfg.available && self.handle().is_none()
+    }
+
+    /// A count of the changes of what checks site keys here (the Site Manager's handle put
+    /// in or taken, another site's membership set or dropped). Read before checking a key,
+    /// and again after [`Site::keys_unchecked`] when the key was refused: changed, the check
+    /// may have run against what was there before (no Site Manager, just before a new one
+    /// came up), so the key is answered "try again", never refused.
+    pub fn key_checkers(&self) -> u64 {
+        self.checkers.load(Ordering::SeqCst)
+    }
+
+    /// What checks keys changed: called while the lock of what changed is held, so whoever
+    /// sees the change sees the count moved ([`Site::key_checkers`]).
+    pub(super) fn checkers_changed(&self) {
+        self.checkers.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// Checks a key or token a client shows, locally: on the Site Manager's box with its
     /// handle, on the site's other boxes with their membership (whose site pushes every
     /// withdrawal and key revocation to them, so they hold offline). Taken: a site-signed
@@ -16,7 +51,7 @@ impl Site {
             // A named key's use is noted here by IDN itself (its "last used"); the other boxes
             // report theirs through `TokenCheck::check` (`Enrollment::report_key_use`).
             match h.verify_token(token, APP) {
-                Ok(c) => claims = Some(c),
+                Ok(t) => claims = Some(t.claims),
                 Err(e) => why.push(e),
             }
         }

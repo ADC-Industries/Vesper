@@ -6,6 +6,15 @@
 // On the desktop, a PC whose Vesper Launcher is in a site gets the app's key from the Launcher
 // (`launcher.ts`): asked at start (`fromLauncher`) and whenever Oriel has no working key for a
 // server of that site; a Launcher's key the site refuses is re-issued once.
+//
+// The site's server the Launcher is linked to is reached THROUGH the Launcher's link (owner:
+// all app traffic goes through IDN's link, the LAN included): requests and sockets go to the
+// Launcher's local proxy (`LauncherLink.proxy`, loopback), never to the server's address.
+// `address` stays the server's own address (shown, remembered); `baseUrl` is where requests go.
+// While the link isn't up the connect screen shows one state, "Waiting for the Launcher's
+// connection to <site>" (`linkWait`), and connects by itself once it is; a PC paired before the
+// link existed is asked to pair again. Other servers (a browser build, a dev stub server, a
+// server of another site) are reached at their address.
 
 import type { AppKeyHandoff, ServerInfo, SiteStatus } from "$protocol";
 import { PROTOCOL_VERSION } from "$protocol";
@@ -17,7 +26,7 @@ import { cleanComputerName, defaultComputerName } from "./computerName";
 import { awaitPairing, isPending, pairingEndedText, type WaitControl } from "./pairing";
 import { keyForSite, siteOf } from "./siteKey";
 import type { Credentials } from "./storage";
-import { LauncherKeys } from "./launcher";
+import { LauncherKeys, linkWaitText, pairAgainText } from "./launcher";
 import { errorText } from "./errors";
 
 /** The preference holding the name this computer pairs with. */
@@ -27,7 +36,10 @@ const COMPUTER_NAME_PREF = "computerName";
 export const REVOKED_TEXT = "This computer was removed from the site. Pair again.";
 
 export interface PairingNeeded {
+  /** Where the pairing's requests go (the Launcher's proxy for its site's server). */
   baseUrl: string;
+  /** The server's own address (remembered; `baseUrl` when not through the link). */
+  address?: string;
   server: ServerInfo;
   /** Waiting for a site admin's approval (no code, or a relayed pairing). */
   waiting?: boolean;
@@ -60,10 +72,48 @@ export interface LinkOptions {
   preferLocal?: boolean;
 }
 
+/** The connect screen waiting for the Launcher's link to the site's server. */
+export interface LinkWait {
+  /** The site's name. */
+  site: string;
+  /** The server's address being connected to (tried again by itself). */
+  address: string;
+  /** The PC was paired before the site's link existed: it has to pair again (no retry
+   *  helps until it has). */
+  pairAgain: boolean;
+  /** The words to show. */
+  text: string;
+  /** Why, as the Launcher says (or null). */
+  error: string | null;
+}
+
+/** How often a connect waiting for the Launcher's link tries again, and how often an open
+ *  connection through it looks whether the link is up. */
+export const LINK_RETRY_MS = 2000;
+
+/** The same server address (scheme, host and port; `http://h` is `http://h:5555`). */
+export function sameAddress(a: string, b: string): boolean {
+  try {
+    return normaliseBaseUrl(a, DEFAULT_PORT) === normaliseBaseUrl(b, DEFAULT_PORT);
+  } catch {
+    return false;
+  }
+}
+
 export class ServerLink {
   /** The server connected to (refreshed by the owner's reloads). */
   server = $state.raw<ServerInfo | null>(null);
+  /** Where requests and sockets go: the server's address, or the Launcher's proxy. */
   baseUrl = $state("");
+  /** The server's own address (shown and remembered; `baseUrl` unless through the link). */
+  address = $state("");
+  /** Connected through this PC's Launcher's link (its local proxy). */
+  viaLink = $state(false);
+  /** Waiting for the Launcher's link before connecting (the connect screen's state). */
+  linkWait = $state.raw<LinkWait | null>(null);
+  /** Connected through the link while it is down: the app says it waits for the Launcher's
+   *  connection (its words), else null. */
+  linkDown = $state<string | null>(null);
 
   // Connect screen
   connecting = $state(false);
@@ -79,6 +129,10 @@ export class ServerLink {
   private pairingWait: WaitControl | null = null;
   /** Its id at the server, to take it back when the user goes back or types the code again. */
   private pendingPairing: { rest: RestClient; id: string } | null = null;
+  /** The connect tried again while waiting for the link. */
+  private waitTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Looks at the link while connected through it. */
+  private watchTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private hooks: LinkHooks,
@@ -130,17 +184,34 @@ export class ServerLink {
   async connect(address: string, quiet = false, site?: { serverId: string; token: string | null }): Promise<void> {
     this.connectError = null;
     this.pairing = null;
-    let baseUrl: string;
+    this.clearWait();
+    let direct: string;
     try {
-      baseUrl = normaliseBaseUrl(address, DEFAULT_PORT);
+      direct = normaliseBaseUrl(address, DEFAULT_PORT);
     } catch (e) {
       this.connectError = errorText(e);
       return;
     }
+    let baseUrl = direct;
     this.connecting = true;
     try {
+      // The Launcher's site server: through its link (no request to its address at all).
+      const launcherServer = this.launcherHandoff();
+      if (launcherServer && sameAddress(direct, launcherServer.baseUrl)) {
+        const via = await this.throughLink(direct, quiet, site);
+        if (!via) return;
+        baseUrl = via;
+      }
       const anon = new RestClient({ baseUrl, token: () => null, timeoutMs: 4000 });
-      const first = await anon.serverInfo();
+      let first = await anon.serverInfo();
+      // Found at another address of the Launcher's site server (the network search's): through
+      // the link from here on.
+      if (baseUrl === direct && launcherServer && first.id === launcherServer.serverId) {
+        const via = await this.throughLink(direct, quiet, site);
+        if (!via) return;
+        baseUrl = via;
+        first = await new RestClient({ baseUrl, token: () => null, timeoutMs: 4000 }).serverInfo();
+      }
       if (first.protocolVersion !== PROTOCOL_VERSION) {
         throw new Error(
           `This server speaks protocol version ${first.protocolVersion}; this app needs version ${PROTOCOL_VERSION}. Update the app or the server.`,
@@ -148,7 +219,7 @@ export class ServerLink {
       }
       // The server machine itself, when the owner prefers it: no key.
       if (this.opts.preferLocal && first.auth === "local") {
-        this.begin(baseUrl, first, null);
+        this.begin(baseUrl, first, null, direct);
         return;
       }
       // The key for this server's site (`siteOf`): its own, else one saved at another server of
@@ -162,6 +233,8 @@ export class ServerLink {
         site?.token && (first.id === site.serverId || (first.siteId && siteOf(site.token) === first.siteId)) ? site.token : null,
       ]);
       const shown = saved ? await new RestClient({ baseUrl, token: () => saved }).serverInfo() : first;
+      // (`unchecked`: the site's Site Manager isn't running yet, so the key can't be checked:
+      // it is kept and used, and the connection retries until the server takes it.)
       if (shown.auth === "unpaired") {
         const wasLauncher = !!saved && saved === fromLauncher;
         // Forget the key that was refused (maybe one saved at another server of the site).
@@ -172,19 +245,19 @@ export class ServerLink {
         const again = fresh ? await new RestClient({ baseUrl, token: () => fresh }).serverInfo() : null;
         if (fresh && again && again.auth !== "unpaired") {
           if (again.auth === "paired" && this.creds.token(again.id) !== fresh) this.creds.setToken(again.id, fresh, again.siteId);
-          this.begin(baseUrl, again, again.auth === "local" ? null : fresh);
+          this.begin(baseUrl, again, again.auth === "local" ? null : fresh, direct);
           return;
         }
         if (fresh && again) this.creds.forgetKey(again.id, fresh);
-        this.pairing = { baseUrl, server: shown };
+        this.pairing = { baseUrl, address: direct, server: shown };
         return;
       }
       // A key saved at another server of the site (or the Codex box's) works here: save it for
       // this server too, so siteKey() finds it for uploads, and Forget forgets it.
       if (saved && shown.auth === "paired" && this.creds.token(shown.id) !== saved) this.creds.setToken(shown.id, saved, shown.siteId);
-      this.begin(baseUrl, shown, shown.auth === "local" ? null : saved);
+      this.begin(baseUrl, shown, shown.auth === "local" ? null : saved, direct);
     } catch (e) {
-      const host = baseUrl.replace(/^https?:\/\//, "");
+      const host = direct.replace(/^https?:\/\//, "");
       const msg =
         e instanceof ApiRequestError && (e.code === "network" || e.code === "timeout")
           ? `Could not reach a server at ${host}. Check that the server is running and the address is right.`
@@ -195,6 +268,75 @@ export class ServerLink {
     } finally {
       this.connecting = false;
     }
+  }
+
+  /** The Launcher's handoff naming its site's server, if any. */
+  private launcherHandoff(): AppKeyHandoff | null {
+    return this.launcherSite ?? this.launcher.last;
+  }
+
+  /**
+   * The Launcher's proxy to its site's server, when its link is up. Otherwise the connect
+   * screen waits (`linkWait`) and this connect is tried again by itself every
+   * `LINK_RETRY_MS`; null then.
+   */
+  private async throughLink(address: string, quiet: boolean, site?: { serverId: string; token: string | null }): Promise<string | null> {
+    const l = await this.launcher.link();
+    if (l?.proxy && l.connected) return l.proxy;
+    const name = l?.site || this.launcherHandoff()?.siteName || "the site";
+    const pairAgain = !!l?.pairAgain;
+    this.linkWait = {
+      site: name,
+      address,
+      pairAgain,
+      text: pairAgain ? pairAgainText(name) : linkWaitText(name),
+      error: l ? (l.error ?? null) : "The Vesper Launcher on this PC doesn't answer.",
+    };
+    this.waitTimer = setTimeout(() => {
+      this.waitTimer = null;
+      if (this.linkWait?.address === address) void this.connect(address, quiet, site);
+    }, LINK_RETRY_MS);
+    return null;
+  }
+
+  /** Stops waiting for the Launcher's link (the connect screen's Back). */
+  cancelLinkWait() {
+    this.clearWait();
+  }
+
+  private clearWait() {
+    if (this.waitTimer) clearTimeout(this.waitTimer);
+    this.waitTimer = null;
+    this.linkWait = null;
+  }
+
+  /** While connected through the link: looks whether it is up (`linkDown`). */
+  private watchLink() {
+    this.stopWatch();
+    if (!this.viaLink) return;
+    this.watchTimer = setInterval(() => {
+      void this.launcher.link().then((l) => {
+        if (!this.viaLink) return;
+        // The Launcher's proxy moved (restarted on another port, its usual one taken): connect
+        // again through the new one. Whatever answers at the old port isn't the Launcher's
+        // proxy any more, and gets no requests (nor keys) from here.
+        if (l?.proxy && l.connected && !sameAddress(l.proxy, this.baseUrl)) {
+          const address = this.address;
+          this.stopWatch();
+          this.hooks.close();
+          void this.connect(address, true);
+          return;
+        }
+        const name = l?.site || this.launcherHandoff()?.siteName || "the site";
+        this.linkDown = l?.connected ? null : l?.pairAgain ? pairAgainText(name) : linkWaitText(name);
+      });
+    }, LINK_RETRY_MS);
+  }
+
+  private stopWatch() {
+    if (this.watchTimer) clearInterval(this.watchTimer);
+    this.watchTimer = null;
+    this.linkDown = null;
   }
 
   /** Takes the waiting pairing back at the server (best effort: a failure is ignored; it
@@ -251,7 +393,7 @@ export class ServerLink {
       const info = await new RestClient({ baseUrl: p.baseUrl, token: () => res.token }).serverInfo();
       if (ctl.cancelled) return;
       this.pairing = null;
-      this.begin(p.baseUrl, info, res.token);
+      this.begin(p.baseUrl, info, res.token, p.address ?? p.baseUrl);
     } catch (e) {
       if (ctl.cancelled) return;
       // (Answered: refused, or ended unanswered: nothing to take back.)
@@ -294,15 +436,21 @@ export class ServerLink {
     // another server of the site: forgetting it here forgets it for the site too.)
     if (this.server) this.creds.setToken(this.server.id, null);
     this.creds.setLastServer(null);
+    this.stopWatch();
     this.hooks.close();
   }
 
   /** The server is reached with a working key: remember it and open the connection. */
-  private begin(baseUrl: string, info: ServerInfo, token: string | null) {
+  private begin(baseUrl: string, info: ServerInfo, token: string | null, address: string = baseUrl) {
     this.revoked = false;
+    this.clearWait();
     this.baseUrl = baseUrl;
+    this.address = address;
+    this.viaLink = baseUrl !== address;
     this.server = info;
-    this.creds.setLastServer({ id: info.id, name: info.name, baseUrl });
+    // The server's own address is remembered, never the proxy's.
+    this.creds.setLastServer({ id: info.id, name: info.name, baseUrl: address });
+    this.watchLink();
     this.hooks.open(baseUrl, info, token);
     void this.refreshLauncherSiteName(baseUrl, info, token);
   }
@@ -324,14 +472,14 @@ export class ServerLink {
    * The site refused the key of the open connection: a Launcher's key is re-issued once
    * through the Launcher and Oriel connects again with it. True when it did.
    */
-  private async reissued(server: ServerInfo, baseUrl: string): Promise<boolean> {
+  private async reissued(server: ServerInfo, address: string): Promise<boolean> {
     const key = this.creds.token(server.id);
     const siteId = server.siteId;
     if (!key || !siteId || this.creds.keySource(siteId) !== "launcher" || this.creds.siteToken(siteId) !== key) return false;
     this.creds.forgetKey(server.id, key);
     const fresh = await this.launcherKey(siteId, key);
     if (!fresh) return false;
-    await this.connect(baseUrl, true);
+    await this.connect(address, true);
     return !this.pairing;
   }
 
@@ -340,10 +488,12 @@ export class ServerLink {
   async keyRevoked(): Promise<void> {
     const server = this.server;
     const baseUrl = this.baseUrl;
+    const address = this.address || baseUrl;
+    this.stopWatch();
     this.hooks.close();
-    if (server && (await this.reissued(server, baseUrl))) return;
+    if (server && (await this.reissued(server, address))) return;
     if (server) this.creds.setToken(server.id, null);
-    if (server) this.pairing = { baseUrl, server: { ...server, auth: "unpaired" } };
+    if (server) this.pairing = { baseUrl, address, server: { ...server, auth: "unpaired" } };
     this.revoked = true;
   }
 
@@ -351,10 +501,12 @@ export class ServerLink {
    *  Launcher's key is re-issued once; else back to the connect screen to pair again. */
   async unpaired(info: ServerInfo): Promise<void> {
     const baseUrl = this.baseUrl;
+    const address = this.address || baseUrl;
     const server = this.server;
+    this.stopWatch();
     this.hooks.close();
-    if (server && (await this.reissued(server, baseUrl))) return;
-    this.pairing = { baseUrl, server: info };
+    if (server && (await this.reissued(server, address))) return;
+    this.pairing = { baseUrl, address, server: info };
     this.connectError = "This computer is no longer paired with the server. Enter the code shown on the server.";
   }
 }

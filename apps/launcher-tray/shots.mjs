@@ -29,6 +29,8 @@ mkdirSync(OUT, { recursive: true });
 const MB = 1 << 20;
 const PRODUCTS = [
   ["oriel", "vesper-oriel", "Oriel", "The control app volunteers use during services", 310],
+  ["transept", "vesper-transept", "Transept", "The livestream switcher: cameras, scenes and the stream", 320],
+  ["cantor", "vesper-cantor", "Cantor", "The sound desk: channels, buses, monitors and the stream mix", 300],
   ["server", "vesper", "Vesper server", "Sends slides, lyrics and media to your screens", 540],
   ["codex", "", "Codex", "The library: songs, media, themes and settings", 0],
   ["display", "vesper-mosaic-display", "Mosaic Display", "Shows the screens your site sends to this box", 180],
@@ -325,6 +327,24 @@ try {
   }
   await page.fill("#typed", "booth-server");
   await shot("14-join-typed");
+  // From off site: an off-site join token pasted (synthetic), then asking to join (not on the
+  // site yet), admitted and fetching its keys, and the rare case of an approval the site lost
+  // (on the link, waiting with a check code); refused.
+  await page.fill("#typed", "IDNJ1-AEBAGBAFAYDQQCIKBMGA2DQPCAIREEYUCULBOGAZDINRYHI6D4QCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAE");
+  await shot("14b-join-offsite-token");
+  S.join = { state: "waiting", server: "", serverName: "", expiresInSeconds: 3540, offSite: true, asking: true };
+  await tick();
+  await shot("14c-join-offsite-asking");
+  S.join = { state: "waiting", server: "", serverName: "", expiresInSeconds: 0, offSite: true, note: "The site let this PC in: fetching its keys…" };
+  await tick();
+  await shot("14d-join-offsite-admitted");
+  S.join = { state: "waiting", server: "http://127.0.0.1:5559", serverName: "BOOTH-SERVER", expiresInSeconds: 540, checkCode: "305718", offSite: true };
+  await tick();
+  await shot("14e-join-offsite-approval-lost");
+  S.join = { state: "notJoined", problem: "The site didn't let this PC join (refused by the site's administrator): someone there refused it, the token was taken back, or nobody answered in time. It has stopped asking. Ask the site's administrator for a new one (Oriel › Site › Pairing codes › Off-site join)." };
+  await tick();
+  await shot("14f-join-offsite-refused");
+  S.join = { state: "notJoined" };
 
   // ---- A display box on Linux: finish on the TV, done ----
   await open({ linux: true });

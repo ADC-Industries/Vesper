@@ -163,7 +163,7 @@ describe("UploadQueue", () => {
     q.add([{ file: new Blob([data]), name: "Dawn copy.jpg", collection: "c1" }]);
     await until(() => last[1]?.phase === "done");
     expect(last[1]!.result?.existing).toBe(true);
-    expect(last[1]!.result?.asset.id).toBe(last[0]!.result?.asset.id);
+    expect(last[1]!.result?.asset?.id).toBe(last[0]!.result?.asset?.id);
     expect(uploadDoneText(last[0]!.result)).toBe("Done");
     expect(uploadDoneText(last[1]!.result)).toBe("Already in this collection");
   });

@@ -407,6 +407,7 @@ fn sample_state() -> ShowState {
                 embed_audio: true,
                 audio_db: -3.0,
                 audio_muted: false,
+                step_group: Some("Front".into()),
             }],
             signage: None,
         }],
@@ -1138,6 +1139,7 @@ fn json_field_names_match_typescript() {
             pc_id: None,
             role: None,
             app_keys: Vec::new(),
+            link_token: None,
         },
     );
     agree(
@@ -1163,6 +1165,7 @@ fn json_field_names_match_typescript() {
                     },
                 },
             ],
+            link_token: Some("IDNJ1-ABCDEFGH".into()),
         },
     );
     let key = PcKey {
@@ -1348,6 +1351,7 @@ fn json_field_names_match_typescript() {
                     italic: false,
                     postscript_name: Some("Carlito-Bold".into()),
                 }],
+                library: true,
             }],
             substitutions: vec![FontSubstitutionInfo {
                 family: Some("Calibri".into()),
@@ -1356,6 +1360,37 @@ fn json_field_names_match_typescript() {
                 installed: true,
             }],
             fallback_family: "DejaVu Sans".into(),
+        },
+    );
+    agree(
+        "MissingFonts",
+        &MissingFonts {
+            boxes: vec![BoxMissingFonts {
+                name: "Lobby box".into(),
+                this_box: false,
+                missing: vec![FontUse {
+                    family: "Made-up Serif".into(),
+                    weight: 700,
+                    italic: true,
+                }],
+            }],
+        },
+    );
+    agree(
+        "LibraryFonts",
+        &LibraryFonts {
+            fonts: vec![LibraryFont {
+                id: "0123456789abcdef".into(),
+                family: "Made-up Serif".into(),
+                style: "Bold".into(),
+                weight: 700,
+                path: "Fonts/MadeUpSerif-Bold.ttf".into(),
+                state: LibraryItemState::Local,
+                boxes: vec![LibraryFontBox {
+                    name: "Lobby box".into(),
+                    state: LibraryItemState::Fetching,
+                }],
+            }],
         },
     );
     agree(
@@ -1551,7 +1586,6 @@ fn site_wire_shapes() {
                     joined: true,
                     revoked: false,
                     locked: false,
-                    admin: true,
                 },
                 IdnSite {
                     name: "Chapel".into(),
@@ -1642,6 +1676,9 @@ fn site_wire_shapes() {
             launcher: None,
             app_keys: false,
             check_code: None,
+            off_site_join: None,
+            asking_to_join: false,
+            replaces_pc: None,
         },
     );
     agree(
@@ -1657,8 +1694,38 @@ fn site_wire_shapes() {
             launcher: Some("6d6f636b-0000-4000-8000-000000000001".into()),
             app_keys: true,
             check_code: Some("305718".into()),
+            off_site_join: Some("Youth Room PC".into()),
+            asking_to_join: false,
+            replaces_pc: Some("Chapel Box".into()),
         },
     );
+    agree(
+        "PairingRequest",
+        &PairingRequest {
+            id: "j5".into(),
+            client: "Youth Room PC".into(),
+            via: "Main (Vesper)".into(),
+            via_fingerprint: None,
+            address: None,
+            relayed: false,
+            asked_at: "2026-11-20T09:32:00Z".into(),
+            launcher: None,
+            app_keys: false,
+            check_code: None,
+            off_site_join: Some("Youth Room PC".into()),
+            asking_to_join: true,
+            replaces_pc: None,
+        },
+    );
+    for (s, w) in [
+        (OffSiteJoinState::Waiting, "waiting"),
+        (OffSiteJoinState::Asking, "asking"),
+        (OffSiteJoinState::Used, "used"),
+        (OffSiteJoinState::Refused, "refused"),
+        (OffSiteJoinState::Expired, "expired"),
+    ] {
+        assert_eq!(round_trip(&s), json!(w));
+    }
     agree(
         "DenyPairing",
         &DenyPairing {
@@ -1733,6 +1800,7 @@ fn site_wire_shapes() {
         SitePart::ApiKeys,
         SitePart::Pcs,
         SitePart::PairingCodes,
+        SitePart::RemoteAccess,
     ] {
         round_trip(&p);
     }
@@ -1786,7 +1854,6 @@ fn site_wire_shapes() {
             fingerprint: "ab".repeat(32),
             name: "BOX".into(),
             kind: "app".into(),
-            admin: false,
             health: DeviceHealth::NeedsAttention,
             reason: Some("clock not locked".into()),
             problems: vec![DeviceProblem {
@@ -1822,13 +1889,72 @@ fn site_wire_shapes() {
             }),
             built_in: true,
             relay: true,
-            connections: vec![DeviceConnection::Lan],
+            connections: vec![DeviceConnection::Lan, DeviceConnection::Link],
             idn_compat: Some(IdnCompat::TooOld),
+            link: Some(DeviceLink {
+                machine: "cd".repeat(32),
+                transport: "quic".into(),
+                rtt_ms: Some(42.5),
+                up_kbps: Some(1200),
+                down_kbps: Some(300),
+                up_loss_pct: Some(0.5),
+                down_loss_pct: Some(0.0),
+                sampled_at: Some("2026-11-20T09:29:55Z".into()),
+                slow: vec!["rtt".into()],
+                slow_since: Some("2026-11-20T09:20:00Z".into()),
+                test: Some(LinkTestResult {
+                    state: LinkTestState::Done,
+                    started_at: "2026-11-20T09:10:00Z".into(),
+                    ended_at: Some("2026-11-20T09:10:08Z".into()),
+                    max_bytes: 16 << 20,
+                    max_ms: 5000,
+                    need_up_kbps: 4000,
+                    need_down_kbps: 4000,
+                    up: Some(LinkTestLeg {
+                        kbps: Some(9400),
+                        bytes: 5_900_000,
+                        ms: 5000,
+                        limited_by: "time".into(),
+                    }),
+                    down: Some(LinkTestLeg {
+                        kbps: Some(48_000),
+                        bytes: 16 << 20,
+                        ms: 2800,
+                        limited_by: "bytes".into(),
+                    }),
+                    enough: Some(true),
+                    error: Some("synthetic".into()),
+                }),
+            }),
+        },
+    );
+    agree(
+        "SiteLinkNeed",
+        &SiteLinkNeed {
+            up_kbps: 4000,
+            down_kbps: 4000,
+            rtt_ms: 500,
+            loss_pct: 5.0,
+        },
+    );
+    agree(
+        "OffSiteJoinMade",
+        &OffSiteJoinMade {
+            join: OffSiteJoin {
+                id: "t1".into(),
+                name: Some("Youth Room PC".into()),
+                created_at: "2026-11-20T09:00:00Z".into(),
+                expires_at: "2026-11-21T09:00:00Z".into(),
+                state: OffSiteJoinState::Used,
+                used_by: Some("ef".repeat(32)),
+            },
+            token: "IDNJ1-synthetic".into(),
+            qr_svg: "<svg/>".into(),
         },
     );
     agree("SetDeviceRelay", &SetDeviceRelay { on: true });
     let d: SiteDevice = serde_json::from_value(json!({
-        "fingerprint": "ab".repeat(32), "name": "BOX", "kind": "app", "admin": false,
+        "fingerprint": "ab".repeat(32), "name": "BOX", "kind": "app",
         "health": "online", "problems": [], "restarting": [], "node": false,
     }))
     .unwrap();
@@ -1937,4 +2063,68 @@ fn values_of_a_newer_peer_read_as_unknown() {
     assert_eq!(notice.kind, IdnSiteNoticeKind::Unknown);
     assert_eq!(notice.text, "Merged two sites");
     assert_eq!(round_trip(&IdnSiteNoticeKind::Unknown), json!("unknown"));
+}
+
+#[test]
+fn remote_access_settings() {
+    // Everything off by default (no hole punching without STUN servers); a request without a
+    // token keeps the one set.
+    let d: RemoteAccessSettings = serde_json::from_value(json!({})).unwrap();
+    assert!(d.stun.is_empty() && !d.portmap && d.quic_public.is_none());
+    assert_eq!(d.ddns.provider, DdnsProvider::Off);
+    assert_eq!(d.tunnel.mode, TunnelMode::Off);
+    assert!(!d.site_media.on);
+    let want: RemoteAccessSettings = serde_json::from_value(json!({
+        "publicUrls": ["wss://site.example.org/idn/link"],
+        "portmap": true,
+        "portmapGateway": "192.0.2.1",
+        "stun": ["stun.example.org:3478"],
+        "ddns": {"provider": "duckdns", "hosts": ["example.duckdns.org"], "token": "t0ken"},
+        "tunnel": {"mode": "token", "host": "link.example.org"},
+        "siteMedia": {"on": true, "limitMbps": 20}
+    }))
+    .unwrap();
+    assert_eq!(want.ddns.token.as_deref(), Some("t0ken"));
+    assert_eq!(want.tunnel.token, None);
+    assert_eq!(want.site_media.limit_mbps, Some(20));
+    let v = round_trip(&want);
+    assert_eq!(v["ddns"]["provider"], "duckdns");
+    assert_eq!(v["tunnel"]["mode"], "token");
+    assert_eq!(v["portmapGateway"], "192.0.2.1");
+    assert_eq!(v["stun"][0], "stun.example.org:3478");
+    assert_eq!(v["siteMedia"]["on"], true);
+    let status = RemoteAccessStatus {
+        running: true,
+        cgnat_suspected: true,
+        services: ServicesReach {
+            machine_link: OffSiteReach::Yes,
+            voice: OffSiteReach::ViaWebsocket,
+            site_media: OffSiteReach::No,
+        },
+        machines: vec![LinkedMachine {
+            fingerprint: "ab".into(),
+            name: "Laptop".into(),
+            transport: "quic".into(),
+            address: "198.51.100.7:4433".into(),
+            via: LinkedVia::Internet,
+            quic_via: Some("punched".into()),
+            quic_error: None,
+            rtt_ms: Some(23.5),
+        }],
+        ..Default::default()
+    };
+    let v = round_trip(&RemoteAccess {
+        settings: d,
+        status,
+        stun_default: vec!["stun.example.org:3478".into()],
+        restarting: false,
+    });
+    assert!(v.get("restarting").is_none(), "only said when it restarts");
+    assert_eq!(v["status"]["cgnatSuspected"], true);
+    assert_eq!(v["status"]["machines"][0]["via"], "internet");
+    assert_eq!(
+        v["status"]["services"],
+        json!({"machineLink": "yes", "voice": "viaWebsocket", "siteMedia": "no"})
+    );
+    assert_eq!(v["stunDefault"][0], "stun.example.org:3478");
 }

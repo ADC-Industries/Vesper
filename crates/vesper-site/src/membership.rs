@@ -36,9 +36,13 @@ impl Site {
             name: relays::member_name(&self.name),
             role: DeviceRole::App,
             passphrase: None,
-            admin_code: None,
         })?;
-        let check = TokenCheck::from_enrollment(&app_audience(), enrollment.clone());
+        let check = TokenCheck::builder(&app_audience())
+            .membership({
+                let e = enrollment.clone();
+                move || Some(e.clone())
+            })
+            .build();
         Ok(Arc::new(Member {
             server: server.to_string(),
             enrollment,
@@ -53,7 +57,8 @@ impl Site {
             .member
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .take();
+            .take()
+            .inspect(|_| self.checkers_changed());
         drop(m);
         if let Err(e) = std::fs::remove_dir_all(&self.member_dir)
             && e.kind() != std::io::ErrorKind::NotFound
@@ -219,7 +224,11 @@ impl Site {
         if let Some(c) = code {
             typed(&m.enrollment, c)?;
         }
-        *self.member.write().unwrap_or_else(|e| e.into_inner()) = Some(m);
+        {
+            let mut held = self.member.write().unwrap_or_else(|e| e.into_inner());
+            *held = Some(m);
+            self.checkers_changed();
+        }
         {
             let mut st = lock(&self.state);
             st.stored.member = Some(server.to_string());

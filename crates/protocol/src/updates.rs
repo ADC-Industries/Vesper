@@ -296,6 +296,59 @@ pub struct LauncherJoinCode {
     pub expires_in_seconds: u64,
 }
 
+/// The PC's link to its site as the Launcher keeps it (`GET /launcher/v1/link` on the
+/// Launcher's local API): one link per PC over IDN's link, joined at pairing; the apps reach
+/// the server through `proxy` (plain HTTP and WebSocket, carried over the link to the Vesper
+/// API, `LINK_API_SERVICE`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherLink {
+    /// The local proxy's base URL (`http://127.0.0.1:<port>`): absent while there is no link
+    /// (not in a site, or the site gave no enrolment token).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub proxy: Option<String>,
+    /// The PC has joined its site over the link.
+    pub enrolled: bool,
+    /// The link is up now (a new connection to the proxy waits a while for it otherwise).
+    pub connected: bool,
+    /// `quic` or `websocket`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transport: Option<String>,
+    /// Where it is linked to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub address: Option<String>,
+    /// What went wrong last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+    /// The site's name, while the PC is in a site (the apps say "Waiting for the Launcher's
+    /// connection to <site>" while the link isn't up).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site: Option<String>,
+    /// The site's server the link reaches (`ServerInfo.id`): the server the apps reach through
+    /// `proxy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub server_id: Option<String>,
+    /// The PC is in a site but has no link and none to make: it was paired before the link
+    /// existed (or its link token was lost). The apps and the Launcher say "Pair this PC
+    /// again"; nothing reaches the server until it is.
+    #[serde(default)]
+    pub pair_again: bool,
+    /// The IPC endpoint (a socket path, or a pipe name on Windows) of the IDN Node the
+    /// Launcher hosts for this PC's link, for the PC's apps that receive IDN media through
+    /// it (Transept's previews: IDN's `node::Node::connect_to`). Absent when the link is the
+    /// machine's Node another Vesper program hosts (found on the machine's own endpoint) or
+    /// there is no link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node_endpoint: Option<String>,
+}
+
 /// The site a Launcher's machine is in, as the Launcher holds it (`GET /launcher/v1/site` on
 /// the Launcher's local API; `vesper-launcher site info`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

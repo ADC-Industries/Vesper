@@ -8,11 +8,14 @@
 //!   [`Show`], and the content and show-document writes the server plans for the Codex's
 //!   writer.
 //! - [`site_presence`]: presence and edit locks site-wide over the box-to-Codex link.
+//! - [`link_service`]: the Codex on this machine's own IDN link, where this server is a
+//!   machine of another server's site.
 //! - [`pptx`]: PowerPoint import jobs (a `.pptx` into a collection).
 
 pub use vesper_codex::*;
 
 pub mod api;
+pub mod link_service;
 pub mod pptx;
 pub mod server;
 pub mod site_presence;

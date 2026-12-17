@@ -7,6 +7,7 @@
   import Video from "lucide-svelte/icons/video";
   import Volume2 from "lucide-svelte/icons/volume-2";
   import Captions from "lucide-svelte/icons/captions";
+  import Keyboard from "lucide-svelte/icons/keyboard";
   import type { IconComponent } from "@vesper/ui";
   import { unsaved } from "./unsaved.svelte";
   import { session } from "./session.svelte";
@@ -14,6 +15,8 @@
   import { cameraStatus } from "./switcher";
   import ConfigCameras from "./ConfigCameras.svelte";
   import ConfigCaptions from "./ConfigCaptions.svelte";
+  import ConfigControllers from "./ConfigControllers.svelte";
+  import { controllers } from "./controllers.svelte";
   import ConfigOutput from "./ConfigOutput.svelte";
   import ConfigSound from "./ConfigSound.svelte";
   import ConfigRecording from "./ConfigRecording.svelte";
@@ -22,7 +25,7 @@
   import { streams } from "./streams.svelte";
   import { configLock, liveIds } from "./streams";
 
-  const ICONS: Record<ConfigSection, IconComponent> = { output: Monitor, recording: Circle, streaming: Radio, sound: Volume2, cameras: Video, captions: Captions };
+  const ICONS: Record<ConfigSection, IconComponent> = { output: Monitor, recording: Circle, streaming: Radio, sound: Volume2, cameras: Video, captions: Captions, controllers: Keyboard };
 
   let t = $derived(session.transept);
   let cameras = $derived(t?.cameras ?? []);
@@ -44,6 +47,7 @@
     if (id === "captions") return !t?.captions || t.captions.settings.mode === "off" ? "Off" : t.captions.on ? "On" : "Set up";
     if (id === "streaming") return streams.settings ? (destinations.length ? String(destinations.length) : "None") : "";
     if (id === "recording") return streams.settings ? streams.settings.recording.container.toUpperCase() : "";
+    if (id === "controllers") return controllers.available ? String(controllers.snapshot.decks.length + controllers.snapshot.midi.length || "None") : "";
     return "";
   }
 
@@ -101,6 +105,8 @@
         <ConfigOutput />
       {:else if section.id === "sound"}
         <ConfigSound />
+      {:else if section.id === "controllers"}
+        <ConfigControllers />
       {:else if section.id === "captions"}
         <ConfigCaptions />
       {:else if section.id === "streaming"}

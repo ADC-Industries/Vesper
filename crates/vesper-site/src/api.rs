@@ -23,19 +23,27 @@
 //! | `POST /site/devices/{fp}/allow` | let a removed or denied machine ask again |
 //! | `POST /site/devices/{fp}/identify`, `…/restart`, `…/logs` | `{seconds?}`, `{service}`, fetch logs |
 //! | `POST /site/devices/{fp}/relay` | `SetDeviceRelay {on}`: mark a pairing relay, or not (admins) |
+//! | `POST /site/devices/{fp}/link-test` | a link test of a machine on the site's link (operators): `SiteDevice`, its `link.test` running; `409` "Busy: try when it is idle" while the link carries over 2 Mbit/s |
+//! | `GET/POST /site/off-site-joins`, `DELETE …/{id}` | admins: `OffSiteJoin[]` (never the token); make one, `OffSiteJoinMake {name?, hours?}` → `201 OffSiteJoinMade {join, token}` (the `IDNJ1-…` token this once, always one that waits: the machine only asks, in `/site/pairings` as `j<n>`; `409` without a public address for remote access); take an unused one back, or refuse the machine asking with it ([`super::offsite`]) |
+//! | `GET/PUT /site/link-need` | `SiteLinkNeed` (what the site needs of a link; `503` while the link doesn't run here); `PUT` (admins) `SiteLinkNeedPut`, those given change |
 //! | `GET /site/devices/{fp}/logs`, `…/logs/{snapshot}/{file}` | `LogSnapshot[]`; a file (text) |
 //! | `GET /site/users`, `PUT/DELETE /site/users/{name}` | `SiteUser[]`; add / change (`If-Match`); remove |
 //! | `PUT /site/password` | `{password}`: the site password (admins) |
 //! | `POST /site/tokens`, `DELETE /site/tokens/{user}` | `IssuedToken`; withdraw a user's or a client's (`vesper:<client id>`) tokens |
-//! | `GET /site/pairings` | `PairingRequest[]`: clients waiting for approval (here, and relayed) |
+//! | `GET /site/pairings` | `PairingRequest[]`: clients waiting for approval (here, relayed, and machines asking off site to join: `askingToJoin`, ids `j<n>`) |
 //! | `POST /site/pairings/{id}/approve`, `…/deny` | `204` (admins; approve takes `{role?}`, deny `{reason?}`) |
 //! | `GET /site/api-keys` | `SiteApiKey[]`: the site's named keys |
 //! | `DELETE /site/api-keys/{id}` | revoke a named site key (a paired client's): it stops on every machine (admins) |
 //! | `GET /site/membership` | `SiteMembership`: this server in another server's site |
 //! | `POST /site/join` | `JoinSite {server?, code?}` → `SiteMembership` (admins; `409` while this site has other machines) |
 //! | `POST /site/leave` | `204`: leave it; this server runs its own site again (admins) |
+//! | `GET/PUT /site/remote-access` | `RemoteAccess {settings, status, stunDefault}` (`503` while the site's Site Manager doesn't run here); `PUT` takes `RemoteAccessSettings`, the whole setting (admins; `If-Match`): the Site Manager's part applied at once, Vesper's public addresses and router starting the Site Manager again when changed ([`super::remote`]) |
+//! | `GET/PUT /site/cloud-backup` | `CloudBackup {settings, program, nowAt, machines, verify}` (admins; `503` while the site's Site Manager or its API doesn't run here); `PUT` takes `CloudBackupPut`, the whole setting, a new remote with its sign-in or none (the one set stays) ([`super::cloud`]) |
+//! | `POST /site/cloud-backup/verify` | `CloudVerifyStart {job?, machine?}` (or no body): the copies read back without restoring them, answered at once → `CloudBackup` whose `verify` follows it (admins) |
+//! | `POST /site/cloud-backup/now` | a copy now, here and on every machine → `CloudBackup` (admins; `503` while the backup program is missing) |
+//! | `POST /site/cloud-backup/drive/start`, `…/drive/finish` | `CloudDriveStart` → `CloudDriveUrl {url}` (Google's page); `CloudDriveFinish {url}` (the address the browser ended on) → `CloudBackup` (admins); the church's own Google client (`clientId`/`clientSecret`) optional |
 //! | `GET /site/audit?n=` | `SiteAuditEntry[]`, newest first |
-//! | `GET /site/events?n=` | `SiteEvent[]`, newest first |
+//! | `GET /site/events?n=` | `SiteEvent[]`, newest first (the cloud backup's error texts for admins only) |
 
 use super::{Actor, Site};
 use crate::auth::Access;
@@ -98,6 +106,13 @@ where
         .route("/site/devices/{fp}/identify", post(identify))
         .route("/site/devices/{fp}/restart", post(restart))
         .route("/site/devices/{fp}/relay", post(set_relay))
+        .route("/site/devices/{fp}/link-test", post(link_test))
+        .route("/site/link-need", get(link_need).put(put_link_need))
+        .route(
+            "/site/off-site-joins",
+            get(off_site_joins).post(make_off_site_join),
+        )
+        .route("/site/off-site-joins/{id}", delete(revoke_off_site_join))
         .route(
             "/site/devices/{fp}/logs",
             get(log_snapshots).post(collect_logs),
@@ -119,6 +134,18 @@ where
         .route("/site/membership", get(membership))
         .route("/site/join", post(join))
         .route("/site/leave", post(leave))
+        .route(
+            "/site/remote-access",
+            get(remote_access).put(put_remote_access),
+        )
+        .route(
+            "/site/cloud-backup",
+            get(cloud_backup).put(put_cloud_backup),
+        )
+        .route("/site/cloud-backup/now", post(cloud_backup_now))
+        .route("/site/cloud-backup/verify", post(cloud_backup_verify))
+        .route("/site/cloud-backup/drive/start", post(cloud_drive_start))
+        .route("/site/cloud-backup/drive/finish", post(cloud_drive_finish))
         .route("/site/audit", get(audit))
         .route("/site/events", get(events))
 }
@@ -225,6 +252,44 @@ async fn put_settings(
         Ok(s) => {
             let rev = s.revision.clone().unwrap_or_default();
             Ok(with_etag(StatusCode::OK, &rev, s))
+        }
+        Err((e, cur)) => Ok(conflict(e, cur)),
+    }
+}
+
+async fn remote_access(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+) -> Result<Response, Error> {
+    let a = actor(&app, access, peer);
+    let r = blocking(&app, move |s| s.remote_access(&a)).await??;
+    let rev = r.settings.revision.clone().unwrap_or_default();
+    Ok(with_etag(StatusCode::OK, &rev, r))
+}
+
+/// How long after a remote access answer that says `restarting` the link restarts: time for
+/// the answer to leave over it.
+const LINK_RESTART_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+
+async fn put_remote_access(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Error> {
+    let want: protocol::RemoteAccessSettings = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    let m = if_match(&headers);
+    match blocking(&app, move |s| s.put_remote_access(&a, want, m)).await? {
+        Ok(r) => {
+            if r.restarting {
+                // The link restarts after the answer is out (it may travel over that link).
+                let site = app.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(LINK_RESTART_AFTER).await;
+                    let _ = tokio::task::spawn_blocking(move || site.restart_link()).await;
+                });
+            }
+            let rev = r.settings.revision.clone().unwrap_or_default();
+            Ok(with_etag(StatusCode::OK, &rev, r))
         }
         Err((e, cur)) => Ok(conflict(e, cur)),
     }
@@ -481,6 +546,54 @@ async fn allow_device(
     no_content(blocking(&app, move |s| s.allow(&a, &fp)).await?)
 }
 
+async fn link_test(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    Path(fp): Path<String>,
+) -> ApiResult<protocol::SiteDevice> {
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.link_test(&a, &fp)).await??)
+}
+
+async fn off_site_joins(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+) -> ApiResult<Vec<protocol::OffSiteJoin>> {
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.off_site_joins(&a)).await??)
+}
+
+async fn make_off_site_join(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> Result<Response, Error> {
+    let want: protocol::OffSiteJoinMake = optional_body(&body)?;
+    let a = actor(&app, access, peer);
+    let made = blocking(&app, move |s| s.make_off_site_join(&a, want))
+        .await?
+        .map_err(Error)?;
+    Ok((StatusCode::CREATED, axum::Json(made)).into_response())
+}
+
+async fn revoke_off_site_join(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Error> {
+    let a = actor(&app, access, peer);
+    no_content(blocking(&app, move |s| s.revoke_off_site_join(&a, &id)).await?)
+}
+
+async fn link_need(State(app): State<AppState>) -> ApiResult<protocol::SiteLinkNeed> {
+    ok(blocking(&app, |s| s.link_need()).await??)
+}
+
+async fn put_link_need(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<protocol::SiteLinkNeed> {
+    let want: protocol::SiteLinkNeedPut = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.set_link_need(&a, want)).await??)
+}
+
 async fn identify(
     (State(app), axum::Extension(access), axum::Extension(peer)): Who,
     Path(fp): Path<String>,
@@ -706,6 +819,58 @@ async fn leave((State(app), axum::Extension(access), axum::Extension(peer)): Who
     }
 }
 
+// ---- cloud backup -----------------------------------------------------------------------------
+
+async fn cloud_backup(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+) -> ApiResult<protocol::CloudBackup> {
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.cloud_backup(&a)).await??)
+}
+
+async fn put_cloud_backup(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<protocol::CloudBackup> {
+    let want: protocol::CloudBackupPut = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.put_cloud_backup(&a, want)).await??)
+}
+
+async fn cloud_backup_now(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+) -> ApiResult<protocol::CloudBackup> {
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.cloud_backup_now(&a)).await??)
+}
+
+async fn cloud_backup_verify(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<protocol::CloudBackup> {
+    let req: protocol::CloudVerifyStart = optional_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.cloud_backup_verify(&a, req)).await??)
+}
+
+async fn cloud_drive_start(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<protocol::CloudDriveUrl> {
+    let req: protocol::CloudDriveStart = optional_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.cloud_drive_start(&a, req)).await??)
+}
+
+async fn cloud_drive_finish(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<protocol::CloudBackup> {
+    let req: protocol::CloudDriveFinish = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.cloud_drive_finish(&a, req)).await??)
+}
+
 // ---- audit, events ----------------------------------------------------------------------------
 
 async fn audit(
@@ -722,9 +887,10 @@ async fn audit(
 }
 
 async fn events(
-    State(app): State<AppState>,
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
     RawQuery(q): RawQuery,
 ) -> ApiResult<Vec<protocol::SiteEvent>> {
     let n = count(q.as_deref());
-    ok(blocking(&app, move |s| s.recent_events(n)).await?)
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.recent_events_for(&a, n)).await?)
 }

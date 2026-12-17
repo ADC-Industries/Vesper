@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Add or edit an input (admins): its name and kind, then the kind's fields: a network source
+  // Add or edit an input (admins; a title: operators too): its name and kind, then the kind's fields: a network source
   // (picked from GET /sources or typed), a still (an image from Vesper's media library), a
   // colour, a Vesper screen, a title (style, lines, font from GET /transept/fonts, colours) or a
   // camera preset. The form's checks run before saving; the server's `field` lands on its field.
@@ -35,6 +35,7 @@
     inputs,
     cameras,
     kind = "network",
+    titleOnly = false,
     onclose,
     onsaved,
   }: {
@@ -44,13 +45,15 @@
     cameras: TranseptCameraEntry[];
     /** The kind a new input starts as. */
     kind?: InputKind;
+    /** Only a title may be added (an operator: titles are the collection's documents). */
+    titleOnly?: boolean;
     onclose: () => void;
     onsaved: (i: TranseptInputEntry) => void;
   } = $props();
 
   // (the dialog is made afresh for each input)
   // svelte-ignore state_referenced_locally
-  let form = $state(input ? inputFormFrom(input) : newInputForm(kind));
+  let form = $state(input ? inputFormFrom(input) : newInputForm(titleOnly ? "title" : kind));
   let errors = $state<InputErrors>({});
   let general = $state<string | null>(null);
   let busy = $state(false);
@@ -151,9 +154,9 @@
   let camera = $derived(cameras.find((c) => c.id === form.camera));
 </script>
 
-<Dialog title={input ? `Edit ${input.name}` : "Add an input"} width={640} escape {onclose}>
+<Dialog title={input ? `Edit ${input.name}` : titleOnly ? "Add a title" : "Add an input"} width={640} escape {onclose}>
   <form id="input-form" class="form" onsubmit={submit} novalidate data-testid="input-form">
-    {#if !input}
+    {#if !input && !titleOnly}
       <div class="field">
         <span class="lbl">Kind</span>
         <Segmented label="Kind" size="sm" options={INPUT_KINDS} value={form.kind} onchange={(k: InputKind) => ((form.kind = k), (errors = {}))} />
@@ -297,7 +300,7 @@
     <Button onclick={onclose}>Cancel</Button>
     <Button type="submit" form="input-form" variant="primary" disabled={busy}>
       {#if busy}<Loader size={14} class="spin" />{/if}
-      {input ? "Save" : "Add input"}
+      {input ? "Save" : titleOnly ? "Add title" : "Add input"}
     </Button>
   {/snippet}
 </Dialog>

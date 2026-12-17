@@ -599,6 +599,35 @@ fn normalize_output(b: &mut OutputBinding) {
     }
 }
 
+/// An output's "Keep in step" group (`stepGroup`): IDN outputs only, 1 to
+/// [`model::STEP_GROUP_MAX`] bytes once trimmed, no control characters (empty: none).
+pub fn check_step_group(b: &OutputBinding) -> Result<(), ApiError> {
+    let Some(g) = b
+        .step_group
+        .as_deref()
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+    else {
+        return Ok(());
+    };
+    if !matches!(b.transport, OutputTransport::Idn { .. }) {
+        return Err(ApiError::invalid(
+            "stepGroup",
+            "only IDN outputs can be kept in step",
+        ));
+    }
+    if g.len() > model::STEP_GROUP_MAX || g.chars().any(char::is_control) {
+        return Err(ApiError::invalid(
+            "stepGroup",
+            format!(
+                "a group name is at most {} bytes, without control characters",
+                model::STEP_GROUP_MAX
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Validates an output binding against the others (`old`: its stored version; `displays`:
 /// the display list, to tell which display a selector names).
 pub fn validate_output(
@@ -736,6 +765,7 @@ pub fn validate_output(
             format!("video delay is 0–{MAX_VIDEO_DELAY} frames"),
         ));
     }
+    check_step_group(b)?;
     if let Some(r) = b.resolution_override {
         check_size(r.width as f64, r.height as f64, "resolutionOverride")?;
     }

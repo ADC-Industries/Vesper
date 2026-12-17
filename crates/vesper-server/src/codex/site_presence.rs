@@ -3,7 +3,7 @@
 //!
 //! | Kind | Request | Answer |
 //! |---|---|---|
-//! | [`PRESENCE`] (show box → Codex) | [`Report`] `{name, clients, stamped?}`: the box's own sessions, on every change and every [`REPORT_EVERY`] | `PresenceList`: the site's, as that box sees it (its own clients without `server`); with `stamped`, [`ReportAnswer`] `{presence, stamp}` |
+//! | [`PRESENCE`] (show box → Codex) | [`Report`] `{name, clients, stamped?, node?}`: the box's own sessions, on every change and every [`REPORT_EVERY`] | `PresenceList`: the site's, as that box sees it (its own clients without `server`); with `stamped`, [`ReportAnswer`] `{presence, stamp, linkToken?}` |
 //! | [`LOCK`] (show box → Codex) | [`LockRequest`] `{name, clients, op, kind, id, clientId, takeOver?}`: the box's sessions first, then the lock taken (over) or released | [`LockAnswer`] `{lock?, presence, stamp?}`; `423 locked` as the `ApiError`'s JSON |
 //! | [`PRESENCE_CHANGED`] (Codex → show box) | [`Pushed`] `{presence, stamp?}`: the site's list changed | `{}` |
 //!
@@ -17,6 +17,11 @@
 //! show box never replaces its list with an older one of the same run of the Codex (pushes,
 //! report and lock answers arrive on separate threads and links, in any order).
 //!
+//! **The box's link** (`docs/REMOTE-ACCESS-PLAN.md`, L3b): while the IDN Node a box names
+//! (`node`) isn't on the site's link, the site's server answers its stamped report with an
+//! enrolment token for it (`linkToken`, [`vesper_site::Site::machine_link_token`]: at most
+//! one per two minutes, tagged `vesper-machine`), and the box's Node joins the link with it.
+//!
 //! One thread per server ([`start`]): on a show box linked to the site's Codex it reports and
 //! shows the site's list; on the Codex box it drops boxes that stopped reporting and pushes the
 //! list to the boxes that report whenever it changes.
@@ -24,7 +29,7 @@
 use super::link::VERSION;
 use crate::Shared;
 use crate::presence::PresenceStamp;
-use idn_open_protocol::channel::{Channel, Reply};
+use idn_open_protocol::channel::Reply;
 use model::{CodexRole, DocumentKind};
 use protocol::{ApiError, DocumentLock, ErrorCode, PresenceClient, PresenceList, PresencePlace};
 use serde::{Deserialize, Serialize};
@@ -144,6 +149,10 @@ pub struct ReportAnswer {
     /// The Codex reads every place (from an older one: not said).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_places: bool,
+    /// An enrolment token for the box's IDN Node (the report's `node`), while it isn't on
+    /// the site's link: the box's Node joins the link with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_token: Option<String>,
 }
 
 /// What a show box reads from [`PRESENCE`].
@@ -234,11 +243,24 @@ pub fn serve(sh: &Shared, fingerprint: &str, kind: &str, payload: &[u8]) -> Repl
                 sh.presence
                     .report_box(fingerprint, &r.name, r.clients, &here);
                 let (presence, stamp) = sh.presence.stamped_list_for_box(fingerprint, &here);
+                // The box's Node onto the site's link while it isn't there (L3b).
+                let link_token = r
+                    .node
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    // On this box's word alone: the token's machine is this box's Node to
+                    // this box only, never the named device to anyone else.
+                    .and_then(|n| {
+                        let by = (n != fingerprint).then_some(fingerprint);
+                        sh.site.machine_link_token(n, &r.name, by)
+                    });
                 json(&ReportAnswer {
                     v: VERSION,
                     presence: list_for(sh, fingerprint, presence),
                     stamp,
                     all_places: true,
+                    link_token,
                 })
             }
             Ok(r) => {
@@ -298,7 +320,7 @@ pub fn serve(sh: &Shared, fingerprint: &str, kind: &str, payload: &[u8]) -> Repl
 }
 
 fn ask<T: serde::de::DeserializeOwned>(
-    channel: &Channel,
+    channel: &crate::codex::mirror::Way,
     codex: &str,
     kind: &str,
     body: &impl Serialize,
@@ -416,6 +438,9 @@ fn run(weak: Weak<Shared>) {
                         Ok(reply) => {
                             let (list, stamp, all) = match reply {
                                 ReportReply::Stamped(a) => {
+                                    if let Some(t) = a.link_token {
+                                        enrol_link(&sh, t);
+                                    }
                                     (a.presence, Some(a.stamp), a.all_places)
                                 }
                                 ReportReply::Bare(l) => (l, None, false),
@@ -461,6 +486,24 @@ fn run(weak: Weak<Shared>) {
         let Some(sh) = weak.upgrade() else { return };
         let p = &sh.presence;
         let _ = p.wait_change(seen, Duration::from_secs(1));
+    }
+}
+
+/// The site's server handed this box an enrolment token for its IDN Node: the Node joins the
+/// site's link with it, on a thread of its own (the join waits for the site's answer).
+fn enrol_link(sh: &Arc<Shared>, token: String) {
+    let weak = Arc::downgrade(sh);
+    let spawned = std::thread::Builder::new()
+        .name("site-link-enrol".into())
+        .spawn(move || {
+            let Some(sh) = weak.upgrade() else { return };
+            match sh.mosaic.enrol_link(&token) {
+                Ok(()) => tracing::info!("this server's IDN Node joined the site's link"),
+                Err(e) => tracing::warn!("this server's IDN Node didn't join the site's link: {e}"),
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::warn!("the site link's join didn't start: {e}");
     }
 }
 

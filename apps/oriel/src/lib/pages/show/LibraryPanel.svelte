@@ -33,6 +33,7 @@
   import { withoutAudioPlaylists } from "./audio";
   import { KIND_DOT, nodePlace, summaryMeta, treeMove } from "./sections";
   import { moveNode } from "./slideActions";
+  import MediaReady from "./MediaReady.svelte";
   import { editTarget, type EditTarget } from "../../shell/editTargets.svelte";
   import { itemCopy, itemsFromClip, listClipboard } from "../../edit/listClipboard.svelte";
   import { uuid } from "../../edit/ids";
@@ -469,6 +470,7 @@
       {#if fromLibrary}
         <button class="ibtn" onclick={() => session.newPresentation()} title="New presentation (Ctrl+N)" aria-label="New presentation"><Plus size={15} /></button>
       {:else}
+        {#if session.playlist && siteState.has("codex")}<MediaReady playlist={session.playlist.id} />{/if}
         <button class="hdr-btn" onclick={() => session.playlist && session.addHeader(session.playlist.id)} disabled={!session.playlist} title="Add a header to this playlist">+ Header</button>
       {/if}
     </div>

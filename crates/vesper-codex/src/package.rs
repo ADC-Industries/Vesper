@@ -260,11 +260,18 @@ fn all_documents(c: &CollectionContent) -> BTreeMap<usize, Vec<Value>> {
     for d in c.macros.iter() {
         put(DocumentKind::Macro, to_value(d));
     }
+    for d in c.transept_titles.iter() {
+        put(DocumentKind::TranseptTitle, to_value(d));
+    }
+    for d in c.transept_scenes.iter() {
+        put(DocumentKind::TranseptScene, to_value(d));
+    }
     out
 }
 
-/// What a package holds: the whole collection, a playlist, or picked presentations and
-/// playlists ([`CreatePackage::items`]), each with what it reaches.
+/// What a package holds: the whole collection, a playlist, or picked presentations,
+/// playlists and Transept scenes and titles ([`CreatePackage::items`]), each with what it
+/// reaches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     /// The whole collection.
@@ -326,10 +333,34 @@ pub fn select(c: &CollectionContent, pick: &Pick) -> Result<Vec<(DocumentKind, V
                                 picked.push(v);
                             }
                         }
+                        // Transept's scenes and titles (a scene reaches the titles and scenes
+                        // its layers show).
+                        DocumentKind::TranseptScene | DocumentKind::TranseptTitle => {
+                            let v = if *kind == DocumentKind::TranseptScene {
+                                c.transept_scenes
+                                    .iter()
+                                    .find(|d| model::Document::id(*d) == *id)
+                                    .map(to_value)
+                            } else {
+                                c.transept_titles
+                                    .iter()
+                                    .find(|d| model::Document::id(*d) == *id)
+                                    .map(to_value)
+                            }
+                            .ok_or_else(|| {
+                                api(
+                                    ErrorCode::NotFound,
+                                    format!("Transept document {id} not found"),
+                                )
+                            })?;
+                            if !picked.contains(&v) {
+                                picked.push(v);
+                            }
+                        }
                         _ => {
                             return Err(ApiError::invalid(
                                 "items",
-                                "pick presentations and playlists",
+                                "pick presentations, playlists and Transept scenes and titles",
                             ));
                         }
                     }
@@ -381,8 +412,8 @@ pub fn select(c: &CollectionContent, pick: &Pick) -> Result<Vec<(DocumentKind, V
     Ok(out)
 }
 
-/// `GET /codex/collections/{id}/items`: the presentations (with their library's name) and
-/// playlists (with their folder path) Open from can pick, by name.
+/// `GET /codex/collections/{id}/items`: the presentations (with their library's name),
+/// playlists (with their folder path) and Transept scenes and titles Open from can pick.
 pub fn items(sh: &Shared, collection: CollectionId) -> Result<protocol::CollectionItems, ApiError> {
     host(sh)?;
     let c = sh.collection_content(collection).ok_or_else(|| {
@@ -445,10 +476,25 @@ pub fn items(sh: &Shared, collection: CollectionId) -> Result<protocol::Collecti
             &b.id,
         ))
     });
+    let item = |id: &str, name: &str| protocol::CollectionItem {
+        id: id.to_string(),
+        name: name.to_string(),
+        place: String::new(),
+    };
     Ok(protocol::CollectionItems {
         collection,
         presentations,
         playlists,
+        transept_scenes: c
+            .transept_scenes
+            .iter()
+            .map(|d| item(&d.id, &d.name))
+            .collect(),
+        transept_titles: c
+            .transept_titles
+            .iter()
+            .map(|d| item(&d.id, &d.name))
+            .collect(),
     })
 }
 

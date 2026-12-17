@@ -1,0 +1,25 @@
+[package]
+name = "vesper-link-client"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "A PC's link to its Vesper site over IDN's link: the hosted IDN Node joined by the pairing's enrolment token, and the local proxy that carries the apps' HTTP and WebSocket to the server's Vesper API"
+
+[dependencies]
+# The link in-process (`idn_node::host`, `Config::hosted`: no local API).
+idn-node = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+# Enrolment tokens (`token::Token`) and link streams.
+idn-link = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+# The site's media library over the link (`LinkHandle::library`).
+idn-library = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+protocol = { path = "../protocol" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "sync", "net", "time", "io-util"] }
+tracing = "0.1.44"
+# The machine's Node's local API (`GET /streams/{service}`: a WebSocket).
+tokio-tungstenite = "0.30.0"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+
+[dev-dependencies]
+httparse = "1.10.1"

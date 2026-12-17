@@ -18,18 +18,21 @@
 //!   [`FEED_LIMIT`] while nobody plays them) and the peaks for the input's meter (before its
 //!   level, what the device gives).
 //! - [`FeedSource`] plays a feed on the bus. The engine mixes 10 ms at a time while the
-//!   capture delivers small blocks, so it keeps a cushion of [`CUSHION`] frames: it starts
-//!   once that much is queued, and drops what grows beyond [`TRIM_ABOVE`] back to the cushion
-//!   (both clocks are the machine's, so this is rare). Out of sound (a device lost) it is
-//!   silent and fills the cushion again. It never waits: it only `try_lock`s the queue, and
-//!   plays what it already holds when the capture thread has it.
+//!   capture delivers small blocks, so it keeps a cushion of [`CUSHION`] frames on top of the
+//!   block it mixes: it starts once the block and the cushion are queued, so the capture may
+//!   come up to 15 ms late (its thread or the engine's held up on a busy machine) without a
+//!   gap. What stays queued beyond [`TRIM_ABOVE`] for a whole [`TRIM_WINDOW`] (the least
+//!   seen in that time) is dropped back to the cushion: an engine that mixes a few blocks at
+//!   once to catch up after a hold-up drains its surplus itself and loses nothing. Out of
+//!   sound (a device lost) it is silent and fills the cushion again. It never waits: it only
+//!   `try_lock`s the queue, and plays what it already holds when the capture thread has it.
 //!
 //! **Latency**, from the microphone to the speaker: the device's period (about 3 ms), the
-//! cushion (15 ms), the bus's period and its output buffer (on a sound card the engine's
-//! 20 ms plus the device's own buffer and output delay, see [`crate::engine`]): about 40 ms
-//! on a sound card, 20 ms into the bus on the null output (the server test measures it). Fine
-//! for a pastor's microphone into a stream; not for in-room reinforcement, which stays on
-//! the desk.
+//! cushion and the block being mixed (25 ms), the bus's output buffer (on a sound card the
+//! engine's 20 ms plus the device's own buffer and output delay, see [`crate::engine`]):
+//! about 50 ms on a sound card, 30 ms into the bus on the null output (the server test
+//! measures it). Fine for a pastor's microphone into a stream; not for in-room reinforcement,
+//! which stays on the desk.
 
 use crate::SAMPLE_RATE;
 use crate::mixer::{BlockCtx, Source};
@@ -39,10 +42,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Frames a [`FeedSource`] keeps queued before playing (15 ms).
+/// Frames a [`FeedSource`] keeps queued beyond the block it mixes (15 ms): how late the
+/// capture may come without a gap.
 pub const CUSHION: usize = SAMPLE_RATE as usize * 15 / 1000;
-/// Frames beyond which a [`FeedSource`] drops back to [`CUSHION`] (35 ms).
+/// Frames beyond the block being mixed above which a [`FeedSource`] that held more all
+/// through a [`TRIM_WINDOW`] drops back to [`CUSHION`] (35 ms).
 pub const TRIM_ABOVE: usize = CUSHION + SAMPLE_RATE as usize / 50;
+/// Frames mixed over which a [`FeedSource`] watches the least it held before trimming
+/// (0.5 s).
+pub const TRIM_WINDOW: usize = SAMPLE_RATE as usize / 2;
 /// Frames a [`Feed`] keeps while nobody plays it (0.5 s).
 pub const FEED_LIMIT: usize = SAMPLE_RATE as usize / 2;
 /// How often a missing device is tried again.
@@ -84,8 +92,8 @@ impl Feed {
     }
 
     /// Adds a block of planar channels (missing channels are silent, extra ones dropped).
-    pub fn push_planar(&self, block: &[Vec<f32>]) {
-        let frames = block.iter().map(Vec::len).min().unwrap_or(0);
+    pub fn push_planar<C: AsRef<[f32]>>(&self, block: &[C]) {
+        let frames = block.iter().map(|c| c.as_ref().len()).min().unwrap_or(0);
         if frames == 0 {
             return;
         }
@@ -94,7 +102,9 @@ impl Feed {
             let mut p = lock(&self.peaks);
             for (c, peak) in p.iter_mut().enumerate() {
                 if let Some(x) = block.get(c) {
-                    let m = x[..frames].iter().fold(0f32, |m, v| m.max(v.abs()));
+                    let m = x.as_ref()[..frames]
+                        .iter()
+                        .fold(0f32, |m, v| m.max(v.abs()));
                     *peak = peak.max(m);
                 }
             }
@@ -102,7 +112,7 @@ impl Feed {
         let mut q = lock(&self.queue);
         for f in 0..frames {
             for c in 0..ch {
-                q.push_back(block.get(c).map_or(0.0, |x| x[f]));
+                q.push_back(block.get(c).map_or(0.0, |x| x.as_ref()[f]));
             }
         }
         let limit = FEED_LIMIT * ch;
@@ -145,6 +155,10 @@ pub struct FeedSource {
     held: VecDeque<f32>,
     primed: bool,
     underruns: u64,
+    /// The least held (frames, beyond the block mixed) in this trim window, and frames mixed
+    /// in it.
+    low: usize,
+    mixed: usize,
 }
 
 impl FeedSource {
@@ -155,6 +169,8 @@ impl FeedSource {
             feed,
             primed: false,
             underruns: 0,
+            low: usize::MAX,
+            mixed: 0,
         }
     }
 
@@ -182,13 +198,26 @@ impl Source for FeedSource {
         self.feed.drain_into(&mut self.held);
         let have = self.held.len() / ch;
         if !self.primed {
-            if have < CUSHION {
+            if have < CUSHION + ctx.frames {
                 return true;
             }
             self.primed = true;
-            self.keep_last(CUSHION);
-        } else if have > TRIM_ABOVE {
-            self.keep_last(CUSHION);
+            self.keep_last(CUSHION + ctx.frames);
+            self.low = usize::MAX;
+            self.mixed = 0;
+        } else {
+            // Trimmed only when it held too much all through the window: a burst (the
+            // engine catching up, the capture's late blocks arriving at once) is no surplus.
+            self.low = self.low.min(have.saturating_sub(ctx.frames));
+            self.mixed += ctx.frames;
+            if self.mixed >= TRIM_WINDOW {
+                if self.low > TRIM_ABOVE {
+                    let keep = have - (self.low - CUSHION);
+                    self.keep_last(keep);
+                }
+                self.low = usize::MAX;
+                self.mixed = 0;
+            }
         }
         let have = self.held.len() / ch;
         let n = have.min(ctx.frames);
@@ -476,7 +505,7 @@ fn open(name: &str, feed: &Arc<Feed>) -> std::io::Result<Open> {
         sample_rate: SAMPLE_RATE,
         ..idn_audio::CaptureConfig::default()
     };
-    idn_audio::Capture::start(&cfg, move |block, _tc| f.push_planar(&block.channels))
+    idn_audio::Capture::start(&cfg, move |block, _tc, _age| f.push_planar(&block.channels))
         .map(Open::Device)
 }
 
@@ -585,33 +614,36 @@ mod tests {
         vec![x.clone(), x]
     }
 
-    /// The source waits for its cushion, then plays the samples in order from the cushion's
-    /// start; out of sound it is silent and fills the cushion again.
+    /// The source waits for the block it mixes and its cushion, then plays the samples in
+    /// order from the cushion's start; out of sound it is silent and fills the cushion again.
     #[test]
     fn a_feed_plays_after_its_cushion_in_order() {
         let feed = Feed::new(2);
         let mut src = FeedSource::new(feed.clone());
         let mut out = vec![0.0; 480 * 2];
-        feed.push_planar(&ramp(0, 600));
+        feed.push_planar(&ramp(0, 1000));
         src.render(&mut out, &ctx(480));
         assert!(out.iter().all(|v| *v == 0.0), "silent before the cushion");
-        feed.push_planar(&ramp(600, 400));
+        feed.push_planar(&ramp(1000, 400));
         out.fill(0.0);
         src.render(&mut out, &ctx(480));
-        // 1000 queued: the last CUSHION (720) are kept, from sample 280.
-        assert_eq!(out[0], 280.0);
-        assert_eq!(out[1], 280.0);
-        assert_eq!(out[2 * 479], 759.0);
+        // 1400 queued: the last CUSHION + 480 (1200) are kept, from sample 200.
+        assert_eq!(out[0], 200.0);
+        assert_eq!(out[1], 200.0);
+        assert_eq!(out[2 * 479], 679.0);
         out.fill(0.0);
         src.render(&mut out, &ctx(480));
-        assert_eq!(out[0], 760.0);
-        assert_eq!(out[2 * 239], 999.0);
+        assert_eq!(out[0], 680.0);
+        out.fill(0.0);
+        src.render(&mut out, &ctx(480));
+        assert_eq!(out[0], 1160.0);
+        assert_eq!(out[2 * 239], 1399.0);
         assert_eq!(out[2 * 240], 0.0, "silent once out of sound");
         assert_eq!(src.underruns(), 1);
     }
 
-    /// Sound that piles up beyond TRIM_ABOVE is dropped back to the cushion (low latency
-    /// stays low); a feed nobody plays keeps half a second at most.
+    /// Sound that stays piled up beyond TRIM_ABOVE for a whole window is dropped back to the
+    /// cushion (low latency stays low); a feed nobody plays keeps half a second at most.
     #[test]
     fn a_feed_stays_short() {
         let feed = Feed::new(1);
@@ -620,10 +652,65 @@ mod tests {
         let mut src = FeedSource::new(feed.clone());
         let mut out = vec![0.0; 480];
         src.render(&mut out, &ctx(480));
-        assert_eq!(src.held.len(), CUSHION - 480);
-        feed.push_planar(&[vec![0.5; TRIM_ABOVE + 100]]);
-        src.render(&mut out, &ctx(480));
-        assert_eq!(src.held.len(), CUSHION - 480);
+        assert_eq!(src.held.len(), CUSHION);
+        // 50 ms too much, kept all through the window: dropped at its end.
+        feed.push_planar(&[vec![0.5; 2400]]);
+        for i in 0..TRIM_WINDOW / 480 {
+            feed.push_planar(&[vec![0.5; 480]]);
+            src.render(&mut out, &ctx(480));
+            if i + 2 < TRIM_WINDOW / 480 {
+                assert_eq!(src.held.len(), CUSHION + 2400, "render {i}");
+            }
+        }
+        assert_eq!(src.held.len(), CUSHION);
+        assert_eq!(src.underruns(), 0);
+    }
+
+    /// A busy machine: the capture comes 12 ms late (then delivers what it owes at once), and
+    /// the engine is held up 30 ms (then mixes four blocks at once to catch up). Neither
+    /// leaves a gap or drops a sample: the 15 ms cushion is on top of the block mixed, and a
+    /// burst is not trimmed.
+    #[test]
+    fn late_capture_and_an_engine_catching_up_leave_no_gap() {
+        let feed = Feed::new(1);
+        let mut src = FeedSource::new(feed.clone());
+        let mut out = vec![0.0; 480];
+        let mut heard: Vec<f32> = Vec::new();
+        let (mut pushed, mut next_push, mut next_mix) = (0usize, 0u64, 0u64);
+        for t in 0..2000u64 {
+            // The engine first (the worst case), every 10 ms; held up from 1000 to 1030 ms.
+            if !(1000..1030).contains(&t) {
+                while next_mix <= t {
+                    out.fill(0.0);
+                    src.render(&mut out, &ctx(480));
+                    heard.extend_from_slice(&out);
+                    next_mix += 10;
+                }
+            }
+            // The capture: 5 ms blocks of a ramp (from 1, so silence shows); held up from 500
+            // to 512 ms.
+            if !(500..512).contains(&t) {
+                while next_push <= t {
+                    let x: Vec<f32> = (pushed + 1..=pushed + 240).map(|v| v as f32).collect();
+                    feed.push_planar(&[x]);
+                    pushed += 240;
+                    next_push += 5;
+                }
+            }
+        }
+        let first = heard.iter().position(|v| *v != 0.0).expect("heard");
+        let played = &heard[first..];
+        assert!(played.len() > SAMPLE_RATE as usize * 19 / 10);
+        for (i, w) in played.windows(2).enumerate() {
+            assert_eq!(
+                w[1],
+                w[0] + 1.0,
+                "a gap or a drop at {i}: {} then {}",
+                w[0],
+                w[1]
+            );
+        }
+        assert_eq!(src.underruns(), 0);
     }
 
     /// Meters are per channel, before any level, and start over when read.

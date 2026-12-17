@@ -2377,6 +2377,14 @@ impl ShowState {
                 self.effects.push(kind.clone());
                 true
             }
+            // The sound desk's track player (Vesper Cantor): an operator's trigger starts it.
+            ActionKind::CantorTrack { track, .. } => {
+                if track.trim().is_empty() {
+                    return false;
+                }
+                self.effects.push(kind.clone());
+                true
+            }
             ActionKind::Trigger { .. } | ActionKind::Unsupported { .. } | ActionKind::Unknown => {
                 false
             }

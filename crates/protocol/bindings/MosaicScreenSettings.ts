@@ -36,4 +36,12 @@ fallbackAfterSeconds: number,
  * Its tile of a video wall (set by the wall it is in; see [`MosaicWall`]; ignored in a
  * `PUT …/settings`).
  */
-tile?: MosaicTile, };
+tile?: MosaicTile, 
+/**
+ * "Keep in step": screens with the same group show their pictures in step, within a
+ * refresh of each other, even with different feeds, as long as the feeds come from one
+ * Vesper server whose outputs share the group (IDN's display rule: one sender per group).
+ * The box gets a 1×1 wall tile with the sync group `step:` and the name ([`STEP_PREFIX`]);
+ * a screen in a video wall keeps its wall's. Absent or empty: none.
+ */
+stepGroup?: string, };

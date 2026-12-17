@@ -143,6 +143,22 @@
 
     {#if !booted}
       <p class="status"><Loader size={16} class="spin" /> Looking for the server…</p>
+    {:else if link.linkWait}
+      <div class="waiting" role="status" data-testid="link-wait">
+        <h2><Server size={18} /> {link.linkWait.site}</h2>
+        {#if link.linkWait.pairAgain}
+          <p class="removed" role="alert">{link.linkWait.text}</p>
+        {:else}
+          <p class="status"><Loader size={16} class="spin" /> {link.linkWait.text}</p>
+          <p class="hint">
+            {appName} reaches the site's server through this PC's Vesper Launcher. It connects by itself as soon as the
+            Launcher's connection is up.{link.linkWait.error ? ` (${link.linkWait.error})` : ""}
+          </p>
+        {/if}
+        <div class="row">
+          <Button type="button" onclick={() => link.cancelLinkWait()}>Back</Button>
+        </div>
+      </div>
     {:else if link.pairing?.waiting}
       <div class="waiting" role="status">
         <h2><KeyRound size={18} /> Pair with “{link.pairing.server.name}”</h2>

@@ -1191,6 +1191,10 @@ async fn a_video_element_with_a_media_condition_is_heard_while_drawn() {
     server.shutdown().await.unwrap();
 }
 
+/// How long the media library may take to drop an item whose file went, or to list it again
+/// once the file is back: its next look at the folder (IDN's `idn_library::server::RESCAN_EVERY`, 20 s), and some.
+const RELISTED: Duration = Duration::from_secs(35);
+
 /// X3-2: a video element whose file could not be opened (still copying, a media drive not
 /// mounted yet) is reported, and triggering the slide again opens it once the file is there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1239,9 +1243,118 @@ async fn a_video_element_that_failed_to_open_opens_when_triggered_again() {
         assert!(Instant::now() < deadline, "the open never failed");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    // The file arrives; the operator triggers the slide again.
+    // The file arrives; the operator triggers the slide again once the media library lists it
+    // (bug run 4: a trigger before that failed again). The library looks at its folder again
+    // every 20 s (IDN's `RESCAN_EVERY`). Not settled yet: an item it dropped before the file
+    // came back was not listed again under its id within 35 s in the fix lane's runs, so in
+    // that case this fails here, with that message.
     std::fs::rename(&away, &file).unwrap();
+    let deadline = Instant::now() + RELISTED;
+    while server.shared.data().content.asset_path(clip.id).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "the library never listed the file again"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     a.ok(trigger).await;
+    let play = open_play(&server, slide_id).await;
+    assert!(!play.failed());
+    assert_eq!(server.shared.element_plays.lock().unwrap().len(), 1);
+    server.shutdown().await.unwrap();
+}
+
+/// Bug run 4: a video element whose file the media library didn't list (still copying, put
+/// back) opens by itself once the library lists it again, while its slide is still live: no
+/// second trigger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_video_element_waiting_for_its_file_opens_when_the_library_lists_it() {
+    use model::{Element, FillKind, Presentation, Rect, Section, Slide};
+    let fx = fixture("audio-element-waits");
+    let clip = video(&fx, "element-waits", 2.0, &[0.5], Playback::default());
+    let mut e = Element::media(Rect::new(0.0, 0.0, 1920.0, 1080.0), clip.id);
+    if let FillKind::Media { playback, .. } = &mut e.fill.kind {
+        *playback = Playback {
+            repeat: Repeat::Loop,
+            ..Playback::default()
+        };
+    }
+    let mut s = Slide::new();
+    s.elements = vec![e];
+    let slide_id = s.id;
+    let mut sec = Section::new("Clip");
+    sec.slides = vec![s];
+    let p = Presentation {
+        library: Some(fx.library.id),
+        sections: vec![sec],
+        ..Presentation::new("Element waits")
+    };
+    write_doc(&fx.dir, "portable", "presentation", &p.id.0.to_string(), &p);
+    let server = start_server(&fx, true, false).await;
+    // The file goes; the library stops listing it.
+    let file = server.shared.data().content.asset_path(clip.id).unwrap();
+    let away = fx.dir.with_extension("element-waits.mp4");
+    std::fs::rename(&file, &away).unwrap();
+    // Until the library drops it (at its next look at the folder), the item is listed with its
+    // file missing ("file not found", which waits for a new trigger); then it isn't listed.
+    let deadline = Instant::now() + RELISTED;
+    while !server
+        .shared
+        .data()
+        .content
+        .asset_path(clip.id)
+        .is_err_and(|e| e.contains(vesper_server::codex::library::NOT_IN_LIBRARY))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the library kept listing a file that went"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut a = Client::connect(server.addr, "").await;
+    a.ok(json!({"type": "triggerSlide", "presentation": p.id.0.to_string(), "index": 0}))
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !server
+        .shared
+        .element_plays
+        .lock()
+        .unwrap()
+        .values()
+        .any(|p| p.failed())
+    {
+        assert!(Instant::now() < deadline, "the open never failed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The copy lands: no trigger, the play opens once the library lists the file (at its next
+    // look at the folder).
+    std::fs::rename(&away, &file).unwrap();
+    let deadline = Instant::now() + RELISTED;
+    while let Err(e) = server.shared.data().content.asset_path(clip.id) {
+        if Instant::now() >= deadline {
+            // What the library says of the item now: its file, and its changes on the feed
+            // the Codex follows (IDN Beta64: a file back with its size and time is the same
+            // item again).
+            let item = match &server.shared.data().content.assets[&clip.id].location {
+                model::AssetLocation::Library { id, .. } => id.clone(),
+                other => panic!("not a library item: {other:?}"),
+            };
+            let srv = server.shared.library.server().expect("the library is open");
+            let feed: Vec<(u64, &str)> = srv
+                .changes(0, Duration::ZERO)
+                .0
+                .into_iter()
+                .filter(|c| c.id == item)
+                .map(|c| (c.seq, c.kind))
+                .collect();
+            panic!(
+                "the library never listed the file again: {e}; the library's file for it: {:?}; \
+                 its changes on the feed: {feed:?}",
+                srv.path_of(&item)
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let play = open_play(&server, slide_id).await;
     assert!(!play.failed());
     assert_eq!(server.shared.element_plays.lock().unwrap().len(), 1);

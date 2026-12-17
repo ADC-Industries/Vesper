@@ -23,16 +23,17 @@
 //! | `PUT /mosaic/walls/{id}/feed` | `MosaicFeed` (operators): every tile → `MosaicState` |
 //! | `POST /mosaic/walls/{id}/identify` | `MosaicIdentify` (operators): every tile's screen → `204` |
 //! | `GET/PUT/DELETE /mosaic/logo` | the site's logo for the boxes' fallback: PNG; a PNG or JPEG body (admins, ≤ 8 MB) → `MosaicState`; delete (admins) → `204` |
-//! | `POST /mosaic/boxes/{machine}/power`, `…/screens/{n}/power` | `PutMosaicPower {on?, cec?}` (operators; `cec`, a screen's only: admins): displays on or off until the box's next scheduled change → `MosaicState`; `409` a box that can't, `503` kept but the box didn't take it |
+//! | `POST /mosaic/boxes/{machine}/power`, `…/screens/{n}/power` | `PutMosaicPower {on?, cec?: auto\|off\|/dev/cecN}` (operators; `cec`, a screen's only: admins): displays on or off until the box's next scheduled change → `MosaicState`; `409` a box that can't, `503` kept but the box didn't take it |
+//! | `POST /mosaic/boxes/{machine}/screens/{n}/tv` | `PostMosaicTv {power?: on\|standby, input?: true, volume?: up\|down, steps?: 1–20, mute?: true\|false\|"toggle"}` (operators): asks the screen's TV over HDMI-CEC (the box's `POST tv`; volume and mute: the remote's keys, no set-to-a-number) → `MosaicState`; `400` nothing asked, standby with input, volume or mute, steps out of range; `409` a box that can't (`tv`, `tvVolume`), or HDMI-CEC off for the screen; `503` the box or the TV refused (why: e.g. keys while the TV is in standby or not yet on) |
 //! | `PUT /mosaic/power-schedule` | `PutMosaicPowerSchedule {machines, events}` (admins): one weekly schedule for a group of boxes (empty: always on) → `MosaicState` |
 
 use super::*;
 use crate::site::Actor;
 use idn_site_manager::users::Role;
 use protocol::{
-    MosaicFeed, MosaicIdentify, MosaicScreenSettings, MosaicState, MosaicTestPattern, PutMosaicBox,
-    PutMosaicChannel, PutMosaicMode, PutMosaicPower, PutMosaicPowerSchedule, PutMosaicSlideshow,
-    PutMosaicWall,
+    MosaicFeed, MosaicIdentify, MosaicScreenSettings, MosaicState, MosaicTestPattern, PostMosaicTv,
+    PutMosaicBox, PutMosaicChannel, PutMosaicMode, PutMosaicPower, PutMosaicPowerSchedule,
+    PutMosaicSlideshow, PutMosaicWall,
 };
 use serde_json::{Value, json};
 
@@ -88,6 +89,7 @@ pub(super) fn routes() -> Router<AppState> {
             "/mosaic/boxes/{machine}/screens/{n}/power",
             post(screen_power),
         )
+        .route("/mosaic/boxes/{machine}/screens/{n}/tv", post(screen_tv))
         .route(
             "/mosaic/power-schedule",
             axum::routing::put(put_power_schedule),
@@ -160,6 +162,31 @@ async fn screen_power(
 ) -> ApiResult<MosaicState> {
     let n = screen_no(&n)?;
     power(app, access, peer, machine, Some(n), &body).await
+}
+
+/// `POST …/screens/{n}/tv` (operators): asks the screen's TV over HDMI-CEC.
+async fn screen_tv(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    Path((machine, n)): Path<(String, String)>,
+    body: Bytes,
+) -> ApiResult<MosaicState> {
+    let n = screen_no(&n)?;
+    let p: PostMosaicTv = parse_body(&body)?;
+    let detail = json!({"machine": machine, "screen": n, "power": p.power, "input": p.input,
+                        "volume": p.volume, "steps": p.steps, "mute": p.mute});
+    change(
+        &app,
+        &access,
+        peer,
+        Role::Operator,
+        "mosaic.tv",
+        detail,
+        move |sh| sh.mosaic.ask_tv(&sh.site, &machine, n, &p),
+    )
+    .await?;
+    ok(app.shared.mosaic.state())
 }
 
 async fn put_power_schedule(

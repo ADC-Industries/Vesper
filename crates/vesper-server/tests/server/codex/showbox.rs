@@ -164,7 +164,12 @@ pub(super) async fn upload(
 }
 
 /// An asset's availability on `addr` (`GET /codex/collections/{id}/media`).
-async fn availability(addr: SocketAddr, key: &str, collection: &str, asset: &str) -> String {
+pub(super) async fn availability(
+    addr: SocketAddr,
+    key: &str,
+    collection: &str,
+    asset: &str,
+) -> String {
     let list = ok(
         &call(
             addr,

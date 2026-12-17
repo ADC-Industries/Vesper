@@ -198,7 +198,7 @@ class SendTo {
     }
     // Not paired yet: the normal pairing flow, then back to this server.
     shell.showSendTo = false;
-    await session.connectFromMain(baseUrl, { returnTo: session.baseUrl });
+    await session.connectFromMain(baseUrl, { returnTo: session.link.address || session.baseUrl });
   }
 
   /** A card clicked: that Codex's collections. */

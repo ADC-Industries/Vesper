@@ -36,14 +36,17 @@ export const SAFE_INSET = 0.05;
 // ---------------------------------------------------------------- roles
 
 export interface LibraryRights {
-  /** Set up inputs, scenes and global layers (admins). */
+  /** Set up inputs besides titles, and global layers (admins). */
   edit: boolean;
+  /** Make and change scenes and titles, the collection's documents (operators and admins). */
+  scenes: boolean;
   /** Show and hide layers, change a title's text (operators and admins). */
   live: boolean;
 }
 
 export function libraryRights(role: SiteRole): LibraryRights {
-  return { edit: role === "admin", live: role === "admin" || role === "operator" };
+  const operates = role === "admin" || role === "operator";
+  return { edit: role === "admin", scenes: operates, live: operates };
 }
 
 // ---------------------------------------------------------------- geometry

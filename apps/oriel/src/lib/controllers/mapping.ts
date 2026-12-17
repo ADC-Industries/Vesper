@@ -2,10 +2,35 @@
 // message does (a Vesper action: the same commands the Show page's buttons send), the mappings
 // as Oriel keeps them on this computer (Stream Deck keys by deck and page, MIDI messages by
 // input, kind, channel and number), learning, pages, export and import, and what each key shows
-// (its label, colour and highlight from the live show state).
+// (its label, colour and highlight from the live show state). The parts every app shares (the
+// mapping model, pages, MIDI learning, pad lights, key faces) are `@vesper/client/controllers`.
 
 import type { Command, Layer, PlaylistDetail, ShowState } from "$protocol";
+import * as core from "@vesper/client/controllers";
+import { FLASH_COLORS, hexColor, pageLabel, type DeckInfo, type FlashColor, type Highlight, type KeyFace } from "@vesper/client/controllers";
 import { faderToDb, roundDb } from "../pages/show/audio";
+
+export {
+  addPage,
+  adoptDecks,
+  deckMapping,
+  feedbackBytes,
+  findMidi,
+  FLASH_COLORS,
+  FLASH_MS,
+  flashShown,
+  hexColor,
+  learnMidi,
+  MAX_PAGES,
+  midiKind,
+  midiLabel,
+  midiPorts,
+  pageAfter,
+  removePage,
+  setKey,
+  writeConfig,
+} from "@vesper/client/controllers";
+export type { DeckInfo, FlashColor, Highlight, KeyFace, MidiKind, MidiMessage, PluggedIn } from "@vesper/client/controllers";
 
 // ---- actions ----------------------------------------------------------------------------------
 
@@ -133,16 +158,6 @@ export interface Docs {
 
 export const NO_DOCS: Docs = { macros: [], looks: [], clearGroups: [], timers: [], messages: [], props: [] };
 
-/** A protocol colour (0–1 channels) as `#rrggbb`. */
-export function hexColor(c: { r: number; g: number; b: number } | null | undefined): string | null {
-  if (!c) return null;
-  const h = (v: number) =>
-    Math.round(Math.min(1, Math.max(0, v)) * 255)
-      .toString(16)
-      .padStart(2, "0");
-  return `#${h(c.r)}${h(c.g)}${h(c.b)}`;
-}
-
 function nameOf(list: NamedDoc[], id: string): string | null {
   return list.find((d) => d.id === id)?.name ?? null;
 }
@@ -183,7 +198,7 @@ export function actionLabel(a: ControllerAction, docs: Docs): string {
     case "stageMessage":
       return a.op === "hide" ? "Clear Stage Message" : a.text || "Stage Message";
     case "page":
-      return a.op === "go" ? `Page ${(a.page ?? 0) + 1}` : a.op === "next" ? "Next Page" : "Previous Page";
+      return pageLabel(a);
     case "volume":
       return `${FADER_TARGETS.find((t) => t.value === a.target)?.label ?? "Master"} level`;
   }
@@ -203,278 +218,34 @@ export function actionMissing(a: ControllerAction, docs: Docs): boolean {
   return !!l && "id" in a && !l.some((d) => d.id === a.id);
 }
 
-// ---- the mappings --------------------------------------------------------------------------------
+// ---- the mappings (Oriel's actions in the shared model) ---------------------------------------------
 
-/** A key's or message's action, with how its key looks. */
-export interface Binding {
-  action: ControllerAction;
-  /** Instead of the action's own label. */
-  label?: string;
-  /** `#rrggbb` (else the document's colour, or dark). */
-  color?: string;
-}
-
-/** A deck's keys, page by page (key index → binding). */
-export interface DeckMapping {
-  /** The model (to offer the mapping to another deck of the same model). */
-  model: string;
-  pages: Record<string, Binding>[];
-  /** 0–100 %. */
-  brightness?: number;
-}
-
-export type MidiKind = "note" | "cc" | "program";
-
-/** A learned MIDI message and its action. */
-export interface MidiBinding {
-  /** The input (null: any input). */
-  port: string | null;
-  kind: MidiKind;
-  /** 1–16. */
-  channel: number;
-  /** The note, controller or program number (0–127). */
-  number: number;
-  binding: Binding;
-}
-
-/** Everything Settings ▸ Controllers keeps on this computer. */
-export interface ControllersConfig {
-  version: 1;
-  /** By deck ID (model and serial number). */
-  decks: Record<string, DeckMapping>;
-  midi: MidiBinding[];
-  /** The ring a Stream Deck key shows for a moment when pressed (absent: green). */
-  flash?: FlashColor;
-}
-
-/** A press flash's colour, or none. */
-export type FlashColor = "green" | "white" | "blue" | "amber" | "off";
-
-/** The press flash choices (Settings ▸ Controllers), with the ring's colour (`off`: none). */
-export const FLASH_COLORS: { value: FlashColor; label: string; ring: string | null }[] = [
-  { value: "green", label: "Green", ring: "#2fbf71" },
-  { value: "white", label: "White", ring: "#ffffff" },
-  { value: "blue", label: "Blue", ring: "#3b8cff" },
-  { value: "amber", label: "Amber", ring: "#f5a623" },
-  { value: "off", label: "Off", ring: null },
-];
-
-/** What Settings ▸ Controllers needs to know of the controllers plugged in (the snapshot's). */
-export interface PluggedIn {
-  decks: unknown[];
-  midi: { name: string; feedback?: boolean }[];
-}
-
-/** The Press flash setting is shown: a Stream Deck is plugged in (its keys' ring), or a MIDI
- *  controller with pad lights (a pad's light flashes). */
-export function flashShown(snap: PluggedIn): boolean {
-  return snap.decks.length > 0 || snap.midi.some((m) => !!m.feedback);
-}
+export type Binding = core.Binding<ControllerAction>;
+export type DeckMapping = core.DeckMapping<ControllerAction>;
+export type MidiBinding = core.MidiBinding<ControllerAction>;
+export type ControllersConfig = core.ControllersConfig<ControllerAction>;
 
 /** The Press flash setting's explanation, for what is plugged in. */
-export function flashHint(snap: PluggedIn): string {
-  if (snap.decks.length) {
-    const pads = snap.midi.some((m) => !!m.feedback) ? "; a MIDI pad's light flashes too" : "";
-    return `The ring a Stream Deck key shows for a moment when pressed, for an action with no state of its own (next, a macro, a clear…)${pads}. Off: nothing flashes.`;
-  }
-  return "A MIDI pad's light flashes for a moment when pressed, for an action with no state of its own (next, a macro, a clear…), in the pad's own colour (the colours are a Stream Deck's). Off: it doesn't flash.";
+export function flashHint(snap: core.PluggedIn): string {
+  return core.flashHint(snap, "next, a macro, a clear…");
 }
 
-/** At most this many pages per deck. */
-export const MAX_PAGES = 10;
-
 export function emptyConfig(): ControllersConfig {
-  return { version: 1, decks: {}, midi: [] };
+  return core.emptyConfig<ControllerAction>();
 }
 
 const ACTION_TYPES = new Set<string>(ACTION_KINDS.map((k) => k.type));
 
-function isObj(v: unknown): v is Record<string, unknown> {
-  return !!v && typeof v === "object" && !Array.isArray(v);
-}
-
-/** A binding read back (null: not one Oriel understands). */
-function readBinding(v: unknown): Binding | null {
-  if (!isObj(v) || !isObj(v.action) || typeof v.action.type !== "string" || !ACTION_TYPES.has(v.action.type)) return null;
-  const out: Binding = { action: v.action as unknown as ControllerAction };
-  if (typeof v.label === "string" && v.label.trim()) out.label = v.label;
-  if (typeof v.color === "string" && /^#[0-9a-f]{6}$/i.test(v.color)) out.color = v.color.toLowerCase();
-  return out;
-}
-
 /** A saved or imported configuration, checked (what isn't understood is left out); null when it
  *  isn't a controllers file at all. */
 export function readConfig(text: string | null): ControllersConfig | null {
-  if (!text) return null;
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (!isObj(raw) || raw.version !== 1 || !isObj(raw.decks) || !Array.isArray(raw.midi)) return null;
-  const out = emptyConfig();
-  for (const [id, d] of Object.entries(raw.decks)) {
-    if (!isObj(d) || !Array.isArray(d.pages)) continue;
-    const pages = d.pages.slice(0, MAX_PAGES).map((p) => {
-      const page: Record<string, Binding> = {};
-      if (isObj(p)) {
-        for (const [k, b] of Object.entries(p)) {
-          const rb = readBinding(b);
-          if (rb && /^\d+$/.test(k)) page[k] = rb;
-        }
-      }
-      return page;
-    });
-    out.decks[id] = { model: typeof d.model === "string" ? d.model : "", pages: pages.length ? pages : [{}] };
-    if (typeof d.brightness === "number") out.decks[id].brightness = Math.min(100, Math.max(0, Math.round(d.brightness)));
-  }
-  for (const m of raw.midi) {
-    if (!isObj(m)) continue;
-    const binding = readBinding(m.binding);
-    const kind = m.kind;
-    if (!binding || (kind !== "note" && kind !== "cc" && kind !== "program")) continue;
-    const channel = Number(m.channel);
-    const number = Number(m.number);
-    if (!(channel >= 1 && channel <= 16 && number >= 0 && number <= 127)) continue;
-    out.midi.push({ port: typeof m.port === "string" ? m.port : null, kind, channel, number, binding });
-  }
-  if (FLASH_COLORS.some((f) => f.value === raw.flash)) out.flash = raw.flash as FlashColor;
-  return out;
-}
-
-/** The configuration as a file (export) or for local storage. */
-export function writeConfig(c: ControllersConfig): string {
-  return JSON.stringify(c, null, 2);
-}
-
-/** A connected deck (the desktop shell's `DeckInfo`). */
-export interface DeckInfo {
-  id: string;
-  model: string;
-  productId: number;
-  serial: string;
-  cols: number;
-  rows: number;
-  /** Keys without a display after the grid. */
-  buttons: number;
-  keyPx: number;
-}
-
-/** An imported file's decks matched to this computer's: a mapping for a deck that isn't here
- *  goes to a connected deck of the same model that has none (in order); the rest are kept. */
-export function adoptDecks(c: ControllersConfig, connected: DeckInfo[]): ControllersConfig {
-  const decks = { ...c.decks };
-  const free = connected.filter((d) => !decks[d.id]);
-  for (const [id, m] of Object.entries(c.decks)) {
-    if (connected.some((d) => d.id === id)) continue;
-    const i = free.findIndex((d) => d.model === m.model);
-    if (i < 0) continue;
-    decks[free[i]!.id] = m;
-    delete decks[id];
-    free.splice(i, 1);
-  }
-  return { ...c, decks };
-}
-
-/** A deck's mapping (a new one: one empty page). */
-export function deckMapping(c: ControllersConfig, deck: DeckInfo): DeckMapping {
-  return c.decks[deck.id] ?? { model: deck.model, pages: [{}] };
-}
-
-/** `c` with a deck key's binding set (null: cleared) on `page`. */
-export function setKey(c: ControllersConfig, deck: DeckInfo, page: number, key: number, b: Binding | null): ControllersConfig {
-  const m = deckMapping(c, deck);
-  const pages = m.pages.map((p) => ({ ...p }));
-  while (pages.length <= page) pages.push({});
-  if (b) pages[page]![String(key)] = b;
-  else delete pages[page]![String(key)];
-  return { ...c, decks: { ...c.decks, [deck.id]: { ...m, model: deck.model, pages } } };
-}
-
-/** `c` with a page added after the last (up to `MAX_PAGES`). */
-export function addPage(c: ControllersConfig, deck: DeckInfo): ControllersConfig {
-  const m = deckMapping(c, deck);
-  if (m.pages.length >= MAX_PAGES) return c;
-  return { ...c, decks: { ...c.decks, [deck.id]: { ...m, model: deck.model, pages: [...m.pages, {}] } } };
-}
-
-/** `c` without page `page` (a deck keeps one page at least). */
-export function removePage(c: ControllersConfig, deck: DeckInfo, page: number): ControllersConfig {
-  const m = deckMapping(c, deck);
-  if (m.pages.length <= 1) return { ...c, decks: { ...c.decks, [deck.id]: { ...m, pages: [{}] } } };
-  return { ...c, decks: { ...c.decks, [deck.id]: { ...m, pages: m.pages.filter((_, i) => i !== page) } } };
-}
-
-/** The page a page action goes to from `current` (`count` pages; next and previous wrap). */
-export function pageAfter(a: Extract<ControllerAction, { type: "page" }>, current: number, count: number): number {
-  if (count <= 0) return 0;
-  if (a.op === "go") return Math.min(count - 1, Math.max(0, a.page ?? 0));
-  return (current + (a.op === "next" ? 1 : -1) + count) % count;
-}
-
-// ---- MIDI -----------------------------------------------------------------------------------------
-
-/** A message from a controller (the desktop shell's `MidiMessage`). */
-export type MidiMessage =
-  | { kind: "noteOn" | "noteOff" | "cc"; channel: number; number: number; value: number }
-  | { kind: "program"; channel: number; number: number };
-
-/** The kind a message is learned and matched as (a release isn't learned). */
-export function midiKind(m: MidiMessage): MidiKind | null {
-  return m.kind === "noteOn" || m.kind === "noteOff" ? "note" : m.kind === "cc" ? "cc" : m.kind === "program" ? "program" : null;
-}
-
-const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-
-/** How a learned message is shown: "Note C3 (60) · ch 1", "CC 7 · ch 2". */
-export function midiLabel(b: Pick<MidiBinding, "kind" | "channel" | "number">): string {
-  const what =
-    b.kind === "note" ? `Note ${NOTE_NAMES[b.number % 12]}${Math.floor(b.number / 12) - 2} (${b.number})` : b.kind === "cc" ? `CC ${b.number}` : `Program ${b.number + 1}`;
-  return `${what} · ch ${b.channel}`;
-}
-
-/** The binding of a message from `port`, if one was learned (one for this input first, then
- *  one for any input). */
-export function findMidi(c: ControllersConfig, port: string, m: MidiMessage): MidiBinding | null {
-  const kind = midiKind(m);
-  if (!kind) return null;
-  const same = (b: MidiBinding) => b.kind === kind && b.channel === m.channel && b.number === m.number;
-  return c.midi.find((b) => same(b) && b.port === port) ?? c.midi.find((b) => same(b) && b.port === null) ?? null;
-}
-
-/** `c` with a message learned: an existing binding for it is kept (and its index returned);
- *  else a new one with `action`. */
-export function learnMidi(c: ControllersConfig, port: string, m: MidiMessage, action: ControllerAction): { config: ControllersConfig; index: number } | null {
-  const kind = midiKind(m);
-  if (!kind) return null;
-  const at = c.midi.findIndex((b) => b.kind === kind && b.channel === m.channel && b.number === m.number && (b.port === port || b.port === null));
-  if (at >= 0) return { config: c, index: at };
-  const binding: MidiBinding = { port, kind, channel: m.channel, number: m.number, binding: { action } };
-  return { config: { ...c, midi: [...c.midi, binding] }, index: c.midi.length };
+  return core.readConfig<ControllerAction>(text, ACTION_TYPES);
 }
 
 /** What a message does with its binding: a press (note on, a program change, a control change
  *  crossing to 64 or more), a fader value (0–1, a control change bound to a level), or nothing. */
-export function midiTrigger(b: MidiBinding, m: MidiMessage, lastValue: number | undefined): { press: true } | { fader: number } | null {
-  if (b.binding.action.type === "volume") return m.kind === "cc" ? { fader: m.value / 127 } : null;
-  if (m.kind === "noteOn" || m.kind === "program") return { press: true };
-  if (m.kind === "cc" && m.value >= 64 && (lastValue === undefined || lastValue < 64)) return { press: true };
-  return null;
-}
-
-/** The MIDI inputs to open: every input (null) while learning or editing, or when a mapping is
- *  for any input; else the inputs the mappings name (none: no input opened). */
-export function midiPorts(c: ControllersConfig, all: boolean): string[] | null {
-  if (all || c.midi.some((b) => b.port === null)) return null;
-  return [...new Set(c.midi.map((b) => b.port!))].sort();
-}
-
-/** The note on that lights (or darkens) a learned note's pad: velocity 127 or 0. */
-export function feedbackBytes(b: MidiBinding, on: boolean): number[] | null {
-  if (b.kind === "note") return [0x90 | (b.channel - 1), b.number, on ? 127 : 0];
-  if (b.kind === "cc") return [0xb0 | (b.channel - 1), b.number, on ? 127 : 0];
-  return null;
+export function midiTrigger(b: MidiBinding, m: core.MidiMessage, lastValue: number | undefined): { press: true } | { fader: number } | null {
+  return core.midiTrigger(b.binding.action.type === "volume", m, lastValue);
 }
 
 // ---- running an action ----------------------------------------------------------------------------
@@ -572,20 +343,6 @@ export function commandFor(a: ControllerAction, ctx: DispatchContext, fader = 0)
 
 // ---- what a key shows -----------------------------------------------------------------------------
 
-/** `flash`: pressed just now (the ring in `KeyFace.ring`, the press flash's colour). */
-export type Highlight = "none" | "active" | "live" | "flash";
-
-/** What a Stream Deck key shows (the desktop shell's `KeyFace`). */
-export interface KeyFace {
-  key: number;
-  label: string;
-  detail?: string | null;
-  color?: string | null;
-  highlight: Highlight;
-  /** A `flash` ring's colour, `#rrggbb`. */
-  ring?: string;
-}
-
 /** Whether an action's document is on now (its look, prop, message, running timer, stage
  *  message), or its slide is live. */
 export function highlightOf(a: ControllerAction, st: ShowState | null): Highlight {
@@ -611,9 +368,6 @@ export function highlightOf(a: ControllerAction, st: ShowState | null): Highligh
       return "none";
   }
 }
-
-/** How long a key or pad lights when pressed, for an action with no state of its own (ms). */
-export const FLASH_MS = 300;
 
 /** An action with no state to light its key (next, previous, go to a slide or group, a macro, a
  *  clear, a playlist item, a timer reset, hiding a message or the stage message): its key or pad

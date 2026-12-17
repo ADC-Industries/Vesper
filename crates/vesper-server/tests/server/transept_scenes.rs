@@ -518,8 +518,11 @@ async fn pair(server: &RunningServer, name: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn operators_show_layers_and_admins_build_scenes() {
-    let _watchdog = Watchdog::new("operators_show_layers_and_admins_build_scenes", 240);
+async fn operators_make_scenes_and_titles_and_admins_set_up_the_rest() {
+    let _watchdog = Watchdog::new(
+        "operators_make_scenes_and_titles_and_admins_set_up_the_rest",
+        240,
+    );
     use crate::site::{call, operator_pcs, unlocked};
     let fx = fixture("transept-library-roles");
     let server = start(ServerConfig {
@@ -594,7 +597,21 @@ async fn operators_show_layers_and_admins_build_scenes() {
         call(addr, "GET", &t("/inputs"), None, None).await.status,
         401
     );
-    // Every PC an operator: show-time changes, not setup.
+    let colour = ok(
+        &call(
+            addr,
+            "POST",
+            &t("/inputs"),
+            Some(a_key),
+            Some(json!({"name": "Black", "source": {"kind": "colour", "colour": "#000000"}})),
+        )
+        .await,
+        201,
+        "a colour input",
+    );
+    let colour = id(&colour);
+    // Every PC an operator: show-time changes, scenes and titles (the collection's
+    // documents), not the other inputs or the global layers.
     operator_pcs(addr, Some(a_key)).await;
     for (method, path, body) in [
         (
@@ -612,10 +629,75 @@ async fn operators_show_layers_and_admins_build_scenes() {
             t(&format!("/inputs/{input}/text")),
             json!({"text": "B"}),
         ),
+        (
+            "PUT",
+            t(&format!("/inputs/{input}")),
+            json!({"name": "Name 2", "source": {"kind": "title", "title": {"text": "A"}}}),
+        ),
     ] {
         let r = call(addr, method, &path, b, Some(body)).await;
         ok(&r, 200, &format!("an operator {method} {path}"));
     }
+    let copy = ok(
+        &call(
+            addr,
+            "POST",
+            &t(&format!("/scenes/{scene}/duplicate")),
+            b,
+            None,
+        )
+        .await,
+        201,
+        "an operator duplicates a scene",
+    );
+    ok(
+        &call(
+            addr,
+            "PUT",
+            &t(&format!("/scenes/{}", id(&copy))),
+            b,
+            Some(json!({"name": "S3", "layers": []})),
+        )
+        .await,
+        200,
+        "an operator changes a scene",
+    );
+    ok(
+        &call(
+            addr,
+            "DELETE",
+            &t(&format!("/scenes/{}", id(&copy))),
+            b,
+            None,
+        )
+        .await,
+        204,
+        "an operator deletes a scene",
+    );
+    let title = ok(
+        &call(
+            addr,
+            "POST",
+            &t("/inputs"),
+            b,
+            Some(json!({"name": "T", "source": {"kind": "title", "title": {"text": "T"}}})),
+        )
+        .await,
+        201,
+        "an operator makes a title",
+    );
+    ok(
+        &call(
+            addr,
+            "DELETE",
+            &t(&format!("/inputs/{}", id(&title))),
+            b,
+            None,
+        )
+        .await,
+        204,
+        "an operator deletes a title",
+    );
     for (method, path, body) in [
         (
             "POST",
@@ -624,16 +706,20 @@ async fn operators_show_layers_and_admins_build_scenes() {
         ),
         (
             "PUT",
-            t(&format!("/scenes/{scene}")),
-            Some(json!({"name": "S2", "layers": []})),
+            t(&format!("/inputs/{input}")),
+            Some(json!({"name": "C", "source": {"kind": "colour", "colour": "#000000"}})),
         ),
-        ("DELETE", t(&format!("/inputs/{input}")), None),
+        (
+            "PUT",
+            t(&format!("/inputs/{colour}")),
+            Some(json!({"name": "C", "source": {"kind": "title", "title": {"text": "C"}}})),
+        ),
+        ("DELETE", t(&format!("/inputs/{colour}")), None),
         (
             "POST",
             t("/global-layers"),
             Some(json!({"source": {"kind": "colour", "colour": "#000000"}})),
         ),
-        ("POST", t(&format!("/scenes/{scene}/duplicate")), None),
     ] {
         let r = call(addr, method, &path, b, body).await;
         assert_eq!(r.status, 403, "an operator may not {method} {path}");
@@ -669,6 +755,55 @@ async fn operators_show_layers_and_admins_build_scenes() {
         "transept.title.text",
     ] {
         assert!(text.contains(action), "{action}: {text}");
+    }
+    // A viewer reads scenes and titles but changes neither (access "users": a PC nobody
+    // signed in on is a viewer; it needs an admin user).
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/site/users/ada",
+            Some(&admin),
+            Some(json!({"role": "admin", "password": "ada-password"})),
+        )
+        .await,
+        200,
+        "an admin user",
+    );
+    ok(
+        &crate::site::set_access(addr, Some(&admin), "users").await,
+        200,
+        "users",
+    );
+    ok(
+        &call(addr, "GET", "/api/v1/transept-scenes", b, None).await,
+        200,
+        "a viewer reads the scenes",
+    );
+    for (method, path, body) in [
+        (
+            "POST",
+            t("/scenes"),
+            Some(json!({"name": "V", "layers": []})),
+        ),
+        (
+            "PUT",
+            t(&format!("/scenes/{scene}")),
+            Some(json!({"name": "V", "layers": []})),
+        ),
+        (
+            "POST",
+            "/api/v1/transept-scenes".to_string(),
+            Some(json!({"name": "V", "layers": []})),
+        ),
+        (
+            "POST",
+            "/api/v1/transept-titles".to_string(),
+            Some(json!({"name": "V", "title": {"text": "V"}})),
+        ),
+    ] {
+        let r = call(addr, method, &path, b, body).await;
+        assert_eq!(r.status, 403, "a viewer may not {method} {path}");
     }
     server.shutdown().await.unwrap();
 }

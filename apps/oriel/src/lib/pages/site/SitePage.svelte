@@ -1,7 +1,7 @@
 <script lang="ts">
   // The Site page (plan 4.9): the toolbar (the site, device counts, the site code and New code),
   // the tabs on the left (Devices, PCs, Pairing codes, Join requests, Displays, Codex, Backups,
-  // Security, with badges) and
+  // Cloud backup and Remote access (the site's server only), Updates, Security, with badges) and
   // the current tab (the unlock prompt is in the main view, so the Library uses it too). Updates (G10) shows when the server has the update channel (`updates`); Signage with `signage`.
   import Monitor from "lucide-svelte/icons/monitor";
   import Laptop from "lucide-svelte/icons/laptop";
@@ -14,6 +14,8 @@
   import MonitorPlay from "lucide-svelte/icons/monitor-play";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import Tv from "lucide-svelte/icons/tv";
+  import Globe from "lucide-svelte/icons/globe";
+  import CloudUpload from "lucide-svelte/icons/cloud-upload";
   import { onDestroy, onMount } from "svelte";
   import PageFrame from "../PageFrame.svelte";
   import { Button, ICON_SIZE, ICON_STROKE } from "@vesper/ui";
@@ -42,6 +44,9 @@
   import UpdatesTab from "./UpdatesTab.svelte";
   import DisplaysTab from "./DisplaysTab.svelte";
   import SignageTab from "./SignageTab.svelte";
+  import RemoteAccessTab from "./RemoteAccessTab.svelte";
+  import CloudBackupTab from "./CloudBackupTab.svelte";
+  import { tabDot } from "./cloudBackup";
 
   // The tabs read the Site state from the context (the web admin panel gives its own).
   provideSite({ page: sitePage, updates: updatesPage });
@@ -74,11 +79,23 @@
     { id: "signage", name: "Signage", icon: Tv },
     { id: "codex", name: "Codex", icon: BookOpen },
     { id: "backups", name: "Backups", icon: Download },
+    { id: "cloud", name: "Cloud backup", icon: CloudUpload },
     { id: "updates", name: "Updates", icon: CircleArrowUp },
+    { id: "remote", name: "Remote access", icon: Globe },
     { id: "security", name: "Security", icon: Shield },
   ];
-  // Updates only on a server with the update channel; Displays with Mosaic (`mosaic`).
-  let TABS = $derived(ALL_TABS.filter((t) => (t.id !== "updates" || siteState.has("updates")) && (t.id !== "displays" || siteState.has("mosaic")) && (t.id !== "signage" || siteState.has("signage"))));
+  // Updates only on a server with the update channel; Displays with Mosaic (`mosaic`); Remote
+  // access on the site's server only (its Site Manager runs here).
+  let TABS = $derived(
+    ALL_TABS.filter(
+      (t) =>
+        (t.id !== "updates" || siteState.has("updates")) &&
+        (t.id !== "displays" || siteState.has("mosaic")) &&
+        (t.id !== "signage" || siteState.has("signage")) &&
+        (t.id !== "remote" || !!sitePage.status?.running) &&
+        (t.id !== "cloud" || !!sitePage.status?.running),
+    ),
+  );
   function badge(id: SiteTab): number {
     if (id === "join") return sitePage.joinRequests.length;
     if (id === "pcs") return sitePage.pairings.length;
@@ -86,6 +103,12 @@
     if (id === "updates") return attentionCount(updatesPage.launchers);
     if (id === "backups") return sitePage.restores.filter((r) => r.state === "queued" || r.state === "applying" || r.state === "failed").length;
     return 0;
+  }
+  // A dot instead of a count: red while a cloud copy fails, amber while one is late.
+  let cloudDot = $derived(tabDot(sitePage.cloudBackup));
+  function dot(id: SiteTab): { status: "error" | "warn"; label: string } | null {
+    if (id === "cloud" && cloudDot) return { status: cloudDot, label: cloudDot === "error" ? "A copy is failing" : "A copy is late" };
+    return null;
   }
 
   let code = $derived(sitePage.joinCode);
@@ -126,10 +149,12 @@
     <nav aria-label="Site sections">
       {#each TABS as t (t.id)}
         {@const n = badge(t.id)}
+        {@const d = dot(t.id)}
         <button type="button" class:cur={sitePage.tab === t.id} aria-current={sitePage.tab === t.id ? "page" : undefined} onclick={() => (sitePage.tab = t.id)} data-testid="site-tab-{t.id}">
           <t.icon size={ICON_SIZE} strokeWidth={ICON_STROKE} aria-hidden="true" />
           <span class="name">{t.name}</span>
           {#if n > 0}<span class="badge">{n}</span>{/if}
+          {#if d}<span class="tab-dot {d.status}" role="img" aria-label={d.label} title={d.label} data-testid="site-tab-{t.id}-dot"></span>{/if}
         </button>
       {/each}
     </nav>
@@ -189,6 +214,10 @@
         <SignageTab />
       {:else if sitePage.tab === "updates" && siteState.has("updates")}
         <UpdatesTab />
+      {:else if sitePage.tab === "remote" && sitePage.status?.running}
+        <RemoteAccessTab />
+      {:else if sitePage.tab === "cloud" && sitePage.status?.running}
+        <CloudBackupTab />
       {:else}
         <SecurityTab />
       {/if}
@@ -254,6 +283,18 @@
   }
   .name {
     flex: 1;
+  }
+  .tab-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+  .tab-dot.error {
+    background: var(--danger);
+  }
+  .tab-dot.warn {
+    background: var(--live);
   }
   .badge {
     min-width: 18px;

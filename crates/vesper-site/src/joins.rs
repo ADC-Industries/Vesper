@@ -9,6 +9,10 @@ pub const OWN_NODE_REOPEN: Duration = Duration::from_secs(300);
 /// After this many windows without its Node getting in, the server stops opening them until
 /// the Node's status changes.
 pub const OWN_NODE_TRIES: u32 = 3;
+/// The checks in a row its own Node must be a device after the server approved it before the
+/// approval is forgotten (the Node may briefly not show as a device while it takes its
+/// certificate or switches back to this site: no second code meanwhile).
+pub const OWN_NODE_SETTLED: u32 = 5;
 /// The join codes a site holds at once: issuing another burns the oldest (IDN's
 /// `issue_join_code`), so the server issues none for its own Node with this many waiting.
 pub const SITE_CODES_HELD: usize = 4;
@@ -48,7 +52,7 @@ impl Site {
             .collect()
     }
 
-    fn pending_request(&self, id: u64) -> Result<idn_trust::JoinRequest, ApiError> {
+    fn pending_request(&self, id: u64) -> Result<idn_authority::JoinRequest, ApiError> {
         let h = self.running()?;
         h.authority()
             .pending()
@@ -92,7 +96,7 @@ impl Site {
         let Some(h) = self.handle() else {
             return Vec::new();
         };
-        let waiting: Vec<idn_trust::JoinRequest> = h
+        let waiting: Vec<idn_authority::JoinRequest> = h
             .authority()
             .pending()
             .into_iter()
@@ -161,10 +165,14 @@ impl Site {
                 let mut st = lock(&self.state);
                 if member {
                     st.own_window_tries = (0, String::new());
+                    st.own_approved_at = match st.own_approved_at {
+                        Some((at, n)) if n + 1 < OWN_NODE_SETTLED => Some((at, n + 1)),
+                        _ => None,
+                    };
                 } else {
                     // Approved now, a device of the site once it takes its certificate: no
                     // other window or code for it meanwhile.
-                    st.own_window_at = Some(Instant::now());
+                    st.own_approved_at = Some((Instant::now(), 0));
                 }
                 st.own_node_problem.take().is_some()
             };
@@ -173,6 +181,14 @@ impl Site {
             }
             self.close_own_window(fingerprint);
             self.take_own_code_back(fingerprint, "its Node is in the site");
+            return;
+        }
+        // Approved already and taking its certificate: its site state changing meanwhile (or
+        // the join mode) starts no new count, window or code (a second code given as it got in).
+        if lock(&self.state)
+            .own_approved_at
+            .is_some_and(|(t, _)| t.elapsed() < self.cfg.own_node_reopen)
+        {
             return;
         }
         let mode = our_mode(h.authority().join_mode());
@@ -592,7 +608,6 @@ mod tests {
             name: format!("{name} (Test)"),
             role: DeviceRole::App,
             passphrase: None,
-            admin_code: None,
         })
         .expect("enrollment starts")
     }
@@ -666,6 +681,51 @@ mod tests {
         );
         assert!(ours(&audit, "own_node/window_open").is_empty());
         drop((own, stranger));
+        site.shutdown();
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The join mode changing while the Node's code waits, the Node then getting in with it:
+    /// between the server approving its request and the Node taking its certificate (a device
+    /// only then) the server gives it no second code, though the count's reason (the join
+    /// mode, or the Node's site state) changed meanwhile.
+    #[test]
+    fn an_approved_own_node_gets_no_second_code_while_it_takes_its_certificate() {
+        let (site, data) = running_site(
+            "own-code-mode-change",
+            SiteConfig::loopback(),
+            JoinMode::CodeOrApproval,
+        );
+        let port = site.handle().unwrap().discovery_port();
+        let own = node(&data, port, "SITE-NODE");
+        let fp = own.fingerprint();
+        let given: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let keep = |code: &str| {
+            given.lock().unwrap().push(code.to_string());
+            Ok(())
+        };
+        site.admit_own_node(&fp, &keep);
+        let code = given.lock().unwrap().first().cloned().expect("a code");
+        let admin = site.actor(&Access::Local, [127, 0, 0, 1].into());
+        let mut want = site.settings();
+        want.join_mode = JoinMode::CodeAndApproval;
+        site.put_settings(&admin, want, None)
+            .map_err(|(e, _)| e.message)
+            .expect("join mode set");
+        own.join_with_code(&code).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !site.devices().iter().any(|d| d.fingerprint == fp) {
+            assert!(Instant::now() < deadline, "stuck in {:?}", own.state());
+            // Twice at once: the second finds the Node approved but not a device yet.
+            site.admit_own_node(&fp, &keep);
+            site.admit_own_node(&fp, &keep);
+            let _ = own.recv(Duration::from_millis(20));
+        }
+        site.admit_own_node(&fp, &keep);
+        assert_eq!(given.lock().unwrap().len(), 1, "one code");
+        let audit = site.audit_log(200);
+        assert_eq!(ours(&audit, "own_node/join_code").len(), 1, "{audit:?}");
+        drop(own);
         site.shutdown();
         std::fs::remove_dir_all(&data).ok();
     }

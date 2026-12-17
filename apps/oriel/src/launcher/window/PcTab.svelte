@@ -27,6 +27,7 @@
   let idn = $derived(L.idnSites(st.machine?.idnSites));
   let serverHere = $derived(L.serverHere(ov, st.machine));
   let leave = $derived(L.leaveCard(ov));
+  let linkLine = $derived(L.linkLine(ov));
   let details = $derived<[string, string][]>([
     ["Machine ID", ov.setup.machineId],
     ["Host name", ov.setup.defaultMachineName],
@@ -58,6 +59,11 @@
     >
     {#if ss}<SiteButton {st} where="card" />{:else}<button type="button" class="btn sm" disabled>Site settings</button>{/if}
   </div>
+  {#if linkLine}
+    <span class="hint" data-testid="pc-link" data-kind={linkLine.kind} role={linkLine.kind === "again" ? "alert" : undefined} style="line-height:1.45{linkLine.kind === 'again' ? ';color:var(--bad-text);font-weight:600' : ''}"
+      >{linkLine.text}</span
+    >
+  {/if}
 </section>
 
 <section class="card col" style="padding:12px;gap:8px">

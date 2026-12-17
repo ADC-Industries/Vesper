@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 /// A device name of its own across the test binary (devices are process-wide).
 const SINE: &str = "test-sine:620";
 
-fn ok(r: &Resp, status: u16, what: &str) -> Value {
+pub(crate) fn ok(r: &Resp, status: u16, what: &str) -> Value {
     assert_eq!(
         r.status,
         status,
@@ -29,12 +29,12 @@ fn ok(r: &Resp, status: u16, what: &str) -> Value {
     }
 }
 
-async fn call(addr: SocketAddr, method: &str, path: &str, body: Option<Value>) -> Resp {
+pub(crate) async fn call(addr: SocketAddr, method: &str, path: &str, body: Option<Value>) -> Resp {
     http(addr, method, path, &[], body).await
 }
 
 /// Transept on with one camera (no source: the engine's black); its ID.
-async fn transept_on(addr: SocketAddr) -> String {
+pub(crate) async fn transept_on(addr: SocketAddr) -> String {
     ok(
         &call(
             addr,
@@ -85,7 +85,7 @@ async fn meter_until(ws: &mut Client, id: &str, what: &str, pred: impl Fn(&Value
 }
 
 /// Records the program for `secs`; the file.
-async fn record(addr: SocketAddr, folder: &Path, name: &str, secs: u64) -> PathBuf {
+pub(crate) async fn record(addr: SocketAddr, folder: &Path, name: &str, secs: u64) -> PathBuf {
     ok(
         &call(
             addr,
@@ -127,7 +127,7 @@ async fn record(addr: SocketAddr, folder: &Path, name: &str, secs: u64) -> PathB
 }
 
 /// The file's sound from 1 s on (stereo, 48 kHz) and its peak.
-fn sound_of(path: &Path) -> (Vec<f32>, f32) {
+pub(crate) fn sound_of(path: &Path) -> (Vec<f32>, f32) {
     let mut r =
         idn_ffmpeg::media::AudioReader::open(path, idn_ffmpeg::media::AudioReaderConfig::default())
             .expect("the recording has a sound track");

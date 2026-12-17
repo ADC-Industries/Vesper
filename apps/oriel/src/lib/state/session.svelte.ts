@@ -234,7 +234,7 @@ class Session {
     const name = boxName(box);
     const address = await shell.askText(`Pair with ${name}`, box.addresses[0] ?? "", "Connect", "Address");
     if (!address) return;
-    await this.connectFromMain(address, { codexBox: box.serverId, returnTo: this.baseUrl });
+    await this.connectFromMain(address, { codexBox: box.serverId, returnTo: this.link.address || this.baseUrl });
   }
 
   /**

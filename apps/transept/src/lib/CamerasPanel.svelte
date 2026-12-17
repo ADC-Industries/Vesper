@@ -2,7 +2,8 @@
   // The Cameras panel (the owner's canvas): pick a camera, its status, the pan pad (held moves,
   // let go stops; the middle is Home) with its speed, Wide/Tele and focus (held), Auto focus,
   // and presets 1–9: a click recalls, Shift+click or a long press stores or renames (asked
-  // first). Camera settings are in Config.
+  // first). Camera settings are in Config. Each camera's chip shows its tally (red on program,
+  // green on preview, through any layer of the scene there).
   import type { CameraFocus, CameraMove, TranseptCameraEntry } from "$protocol";
   import Button from "@vesper/ui/Button.svelte";
   import Dialog from "@vesper/ui/Dialog.svelte";
@@ -11,7 +12,7 @@
   import Settings from "lucide-svelte/icons/settings";
   import * as act from "./actions";
   import { session } from "./session.svelte";
-  import { PAD, PRESET_LONG_PRESS_MS, cameraStatus, canMove, presetLabel, speedValue } from "./switcher";
+  import { PAD, PRESET_LONG_PRESS_MS, cameraStatus, canMove, presetLabel, speedValue, tallyOf } from "./switcher";
 
   let { cameras, enabled }: { cameras: TranseptCameraEntry[]; enabled: boolean } = $props();
 
@@ -148,7 +149,8 @@
       <div class="pick" role="radiogroup" aria-label="Camera to aim">
         {#each cameras as c (c.id)}
           {@const st = cameraStatus(c.status)}
-          <button type="button" role="radio" aria-checked={c.id === cam?.id} class:on={c.id === cam?.id} onclick={() => (picked = c.id)} title={`${c.name}: ${st.text}`}>
+          {@const tally = tallyOf([c.id], session.transept?.switcher)}
+          <button type="button" role="radio" aria-checked={c.id === cam?.id} class:on={c.id === cam?.id} class:pgm={tally === "program"} class:pvw={tally === "preview"} data-tally={tally ?? undefined} onclick={() => (picked = c.id)} title={`${c.name}: ${st.text}${tally ? ` · on ${tally}` : ""}`}>
             <StatusDot status={st.status} />{c.name}
           </button>
         {/each}
@@ -283,6 +285,14 @@
     border-color: var(--accent);
     background: var(--accent-sel);
     color: var(--text);
+  }
+  .pick button.pgm {
+    border-color: var(--danger);
+    box-shadow: inset 0 0 0 1px var(--danger);
+  }
+  .pick button.pvw {
+    border-color: var(--ok);
+    box-shadow: inset 0 0 0 1px var(--ok);
   }
   .quiet {
     margin: 0;

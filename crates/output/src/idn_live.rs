@@ -385,10 +385,10 @@ impl LiveInput {
                     }))
                 }
                 InputEvent::Compressed(_) => LiveEvent::Compressed,
-                InputEvent::Audio(a) if self.sound => LiveEvent::Sound(Box::new(LiveSound {
+                InputEvent::Audio(mut a) if self.sound => LiveEvent::Sound(Box::new(LiveSound {
                     sample_rate: a.header.sample_rate,
                     timecode: a.header.timecode,
-                    channels: a.channels,
+                    channels: a.take_channels(),
                 })),
                 InputEvent::CompressedAudio(a) if self.sound => {
                     let Some(aac) = &self.aac else {

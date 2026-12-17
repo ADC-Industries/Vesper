@@ -22,7 +22,16 @@ import type {
   DocumentKind,
   DocumentUse,
   DormantUpload,
+  LibraryDuplicates,
+  LibraryItem,
   LibraryItems,
+  LibraryVersions,
+  LinkLibrary,
+  MergeDuplicates,
+  PreviewCopies,
+  MergeReport,
+  FetchStarted,
+  PinnedMedia,
   MediaAsset,
   MediaMatchReport,
   MediaMatchRequest,
@@ -67,6 +76,10 @@ export class CodexClient {
   siteCodexes = () => this.rest.get<SiteCodexes>("/codex/site");
   /** The site's Vesper boxes and the Codex each shows (on the site's server). */
   boxCodexes = () => this.rest.get<BoxCodex[]>("/codex/box-codex");
+  /** Whose media library the site offers over its link, and what it can be (on the site's server). */
+  linkLibrary = () => this.rest.get<LinkLibrary>("/codex/link-library");
+  /** Sets it (`null`: the default; the site's admin, on the site's server). */
+  setLinkLibrary = (serverId: string | null) => this.rest.request<LinkLibrary>("PUT", "/codex/link-library", { serverId });
   /** Sets the Codex a box shows (the site's admin, on the site's server). */
   setBoxCodex = (fingerprint: string, codex: string) => this.rest.request<BoxCodex[]>("PUT", `/codex/box-codex/${enc(fingerprint)}`, { codex });
   /** The collections of this Codex synced with the site server's (on a box showing its own). */
@@ -152,6 +165,24 @@ export class CodexClient {
     return this.rest.get<LibraryItems>("/codex/library", Object.keys(params).length ? params : undefined);
   };
 
+  /** One item of the media library as it is now ("Load their copy" after a conflict). */
+  libraryItem = (id: string) => this.rest.get<LibraryItem>(`/codex/library/${enc(id)}`);
+  /** What overwrites of an item replaced, newest first ("Previous versions"). */
+  libraryVersions = (id: string) => this.rest.get<LibraryVersions>(`/codex/library/${enc(id)}/versions`);
+  /** Gives an item back what a version had (`rev`: the item's revision seen; a change since is a `409` with `LibraryConflict`). */
+  restoreLibraryVersion = (version: string, rev?: number) =>
+    this.rest.request<LibraryItem>("POST", `/codex/library/versions/${enc(version)}/restore`, rev === undefined ? {} : { rev });
+  /** Settles an item changed at two places of a synced library: `theirs` takes the other place's version. */
+  chooseLibraryCopy = (id: string, theirs: boolean) => this.rest.request<LibraryItem>("POST", `/codex/library/${enc(id)}/choose`, { theirs });
+  /** The media library's copies of the same file, for the Duplicates screen. */
+  libraryDuplicates = () => this.rest.get<LibraryDuplicates>("/codex/library/duplicates");
+  /** Merges copies into the one kept (the site's admins). */
+  mergeLibraryCopies = (body: MergeDuplicates) => this.rest.request<MergeReport>("POST", "/codex/library/merge", body);
+  /** "Fetch now": library items copied to the Codex box (and the show boxes lacking them) in the background. */
+  fetchLibraryItems = (items: string[]) => this.rest.request<FetchStarted>("POST", "/codex/library/fetch", { items });
+  /** Library items pinned by hand on the Codex box (fetched now and kept), or no longer. */
+  pinLibraryItems = (items: string[], pin: boolean) => this.rest.request<PinnedMedia>("POST", "/codex/library/pin", { items, pin });
+
   /** The documents that use a media asset or a prop ("Used by"). */
   usedBy = (what: "media" | "prop", id: string) => this.rest.get<DocumentUse[]>(`/${what === "media" ? "media" : "props"}/${enc(id)}/used-by`);
 
@@ -167,6 +198,16 @@ export class CodexClient {
   blobThumbnailUrl(sha256: string, ext: string): string {
     return this.rest.url(`/codex/blobs/${sha256}.${ext}/thumbnail`, {}, true);
   }
+
+  /** A library item's preview copy (a small MP4 for looking, with byte ranges; `404` while it has none). */
+  libraryPreviewUrl(id: string): string {
+    return this.rest.url(`/codex/library/${enc(id)}/preview`, {}, true);
+  }
+
+  /** Preview copies: the setting, the maker's state and their space (on a show box: `409 codexElsewhere`). */
+  previewCopies = () => this.rest.get<PreviewCopies>("/codex/previews");
+  /** Turns making preview copies on or off (the site's admins). */
+  setPreviewCopies = (on: boolean) => this.rest.request<PreviewCopies>("PUT", "/codex/previews", { on });
 }
 
 /**

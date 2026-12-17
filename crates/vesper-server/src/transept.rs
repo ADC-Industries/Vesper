@@ -26,9 +26,11 @@
 //!   replaced, then the scene shows the new input.
 //! - **The program** is announced on the network (`HOST (Transept)`,
 //!   `Switcher::publish_program(true)`) while there is a scene to put on it, and taken out of
-//!   the source lists while there is none (the engine starts unannounced). The preview and
-//!   the multiview aren't sent on the network (`preview_output`, `multiview_output` off): the
-//!   UI gets them from this process ([`Transept::tap`], [`Transept::multiview_jpeg`]).
+//!   the source lists while there is none (the engine starts unannounced). The preview bus is
+//!   sent too (`preview_output`, `HOST (Transept (Preview))`), and the multiview while a
+//!   Transept app receives it as IDN media (`multiview_output` at run time): see [`media`].
+//!   The video socket's previews come from this process ([`Transept::tap`],
+//!   [`Transept::multiview_jpeg`]).
 //! - **The program format** is a setting (admins), applied by restarting the engine. Its
 //!   default is 1920 × 1080 at 30 fps where the engine is handed the renderer's GPU device,
 //!   else 1280 × 720 at 30 fps.
@@ -70,14 +72,21 @@
 //! `api/transept_rundowns.rs` and `api/transept_captions.rs`.
 
 mod captions;
+mod documents;
 mod library;
+mod media;
+mod multiview;
 mod rundowns;
 mod sound;
+mod thumbs;
 mod vertical;
 
 pub use captions::CAPTIONS_GLOBAL;
-pub use library::{GLOBAL_LAYER_BASE, Host};
+pub use documents::{DocChange, Documents};
+pub use library::{GLOBAL_LAYER_BASE, Host, check_scene_doc, check_title_doc};
+pub use media::{MediaHold, MediaSource};
 pub use sound::{SoundPlan, SoundRoute, SoundTap};
+pub use thumbs::{SceneThumb, THUMB_REFRESH, THUMB_SETTLE, THUMB_WIDTH};
 
 use crate::lock;
 use idn_open_protocol::api::TappedFrame;
@@ -168,6 +177,25 @@ struct Doc {
     /// The stream mix ([`sound`]).
     #[serde(default)]
     stream_mix: protocol::TranseptStreamMix,
+    /// The order of the scenes on this box, by ID ([`documents`]: the scenes made here are
+    /// the collection's documents).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scene_order: Vec<String>,
+    /// Layers of the collection's scenes an operator showed or hid here, where that differs
+    /// from the documents (scene ID → layer → shown).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    shown: std::collections::BTreeMap<String, std::collections::BTreeMap<u32, bool>>,
+    /// The collection's titles' live text here, where it differs from the documents (title ID
+    /// → text, subtext).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    title_text: std::collections::BTreeMap<String, [String; 2]>,
+    /// The multiview's layout chosen ([`multiview`]).
+    #[serde(default, skip_serializing_if = "is_all")]
+    multiview_layout: protocol::MultiviewLayout,
+}
+
+fn is_all(l: &protocol::MultiviewLayout) -> bool {
+    *l == protocol::MultiviewLayout::All
 }
 
 /// What the server hands the engine at each start: where it finds and announces sources,
@@ -320,6 +348,8 @@ struct Inner {
     starting: bool,
     /// The vertical version's buses as last read (scene IDs).
     vbuses: Buses,
+    /// Tally as last read from the engine's state ([`tally_of`]).
+    tally: protocol::TranseptTally,
     /// Why the vertical version isn't made while enabled.
     vertical_problem: Option<String>,
     /// The state's `compositor`.
@@ -339,6 +369,12 @@ struct Inner {
     /// buses only while the file still holds it (a settings restore wrote another one, which
     /// [`Transept::reload_restored`] takes next).
     kept: Option<Vec<u8>>,
+    /// The collection's scenes and titles as the library last took or wrote them
+    /// ([`documents`]); `None`: the library works from the settings file alone (not on a
+    /// server, before its start, or its scenes and titles not moved into the collection yet).
+    known: Option<Documents>,
+    /// The stream mix while Vesper Cantor mixes it ([`sound`]; `None`: Transept's own).
+    cantor_mix: Option<protocol::TranseptCantorMix>,
 }
 
 /// What the config lock guards beyond serializing changes.
@@ -366,6 +402,10 @@ pub struct Transept {
     weak: OnceLock<Weak<Transept>>,
     /// The server is stopping ([`Transept::stop`]): for the video's reason.
     stopping: AtomicBool,
+    /// Scene thumbnails kept ([`thumbs`]).
+    thumbs: thumbs::Thumbs,
+    /// The previews' IDN sources held by Transept apps ([`media`]).
+    media: media::Media,
 }
 
 impl Transept {
@@ -388,6 +428,8 @@ impl Transept {
             host: OnceLock::new(),
             weak: OnceLock::new(),
             stopping: AtomicBool::new(false),
+            thumbs: thumbs::Thumbs::default(),
+            media: media::Media::default(),
         };
         // Scenes made for cameras kept without them: kept now, so their IDs stay.
         if synced
@@ -402,6 +444,21 @@ impl Transept {
     /// Starts the engine if the setting is on (the server's start; blocking).
     pub fn start_saved(self: &Arc<Self>, discovery: &Discovery) {
         let c = lock(&self.config);
+        // The scenes and titles are the collection's documents ([`documents`]).
+        let file = lock(&self.inner).doc.clone();
+        let (doc, known) = self.with_documents(file);
+        if known.is_some() {
+            {
+                let mut inner = lock(&self.inner);
+                inner.doc = doc.clone();
+                inner.known = known;
+            }
+            if self.root.join(SETTINGS_FILE).exists()
+                && let Err(e) = self.save_file(&doc)
+            {
+                tracing::warn!("Transept: {}", e.message);
+            }
+        }
         if lock(&self.inner).doc.enabled {
             self.start_engine(&c, discovery);
         }
@@ -479,7 +536,12 @@ impl Transept {
             return;
         }
         let path = self.root.join(SETTINGS_FILE);
-        let (doc, kept, synced) = read_doc(&path);
+        let (doc, kept, mut synced) = read_doc(&path);
+        // With the collection's scenes and titles (those a restored file from before still
+        // holds moved there).
+        let had = doc.clone();
+        let (doc, known) = self.with_documents(doc);
+        synced |= known.is_some() && doc != had;
         {
             let mut inner = lock(&self.inner);
             let unbussed = |d: &Doc| Doc {
@@ -499,9 +561,11 @@ impl Transept {
             let mut inner = lock(&self.inner);
             inner.doc = doc.clone();
             inner.kept = kept;
+            inner.known = known;
             inner.problem = None;
             inner.live.clear();
             inner.buses = Buses::default();
+            inner.tally = protocol::TranseptTally::default();
         }
         if synced
             && path.exists()
@@ -545,11 +609,19 @@ impl Transept {
         let camera = checked(&doc, id, put, None)?;
         doc.cameras.push(camera.clone());
         sync_scenes(&mut doc);
+        // Scenes from the collection naming a camera of this name show it now.
+        let relinked = self.relink(&mut doc);
         self.save(&doc)?;
         lock(&self.inner).doc = doc.clone();
         self.attach_now(&camera);
         if let Some(s) = doc.scenes.iter().find(|s| s.camera.as_deref() == Some(id)) {
             self.attach_scene_now(s);
+        }
+        let engine = lock(&self.inner).engine.clone();
+        if let Some(engine) = engine
+            && relinked
+        {
+            self.resend_all(&engine);
         }
         self.publish_program_now();
         self.refresh_multiview();
@@ -569,6 +641,8 @@ impl Transept {
         let camera = checked(&doc, id, put, Some(&doc.cameras[i]))?;
         doc.cameras[i] = camera.clone();
         sync_scenes(&mut doc);
+        // (Renamed: scenes from the collection naming a camera of its new name show it.)
+        self.relink(&mut doc);
         self.save(&doc)?;
         lock(&self.inner).doc = doc.clone();
         // Its scene stays (on air too): black while the camera's input is replaced.
@@ -1117,14 +1191,17 @@ impl Transept {
             format_of(&inner)
         };
         let (w, h) = format.resolution.size();
+        // Read before the engine runs: a hold let go meanwhile is looked at once it does.
+        let multiview_on = *lock(&self.media.multiview) > 0;
         let cfg = SwitcherConfig {
             name: PROGRAM_NAME.into(),
             width: w,
             height: h,
             fps: format.fps.fraction(),
-            // Not on the network: the UI gets them from this process.
-            preview_output: false,
-            multiview_output: false,
+            // The preview bus as an IDN source (`HOST (Transept (Preview))`) for the app's
+            // IDN media ([`media`]); the multiview only while an app holds it.
+            preview_output: true,
+            multiview_output: multiview_on,
             mdns: Some(discovery.mdns),
             discovery_server: discovery.server.clone(),
             gpu: gpu.is_some(),
@@ -1160,6 +1237,7 @@ impl Transept {
                     inner.program_published = false;
                     inner.buses = Buses::default();
                     inner.vbuses = Buses::default();
+                    inner.tally = protocol::TranseptTally::default();
                     inner.compositor = None;
                     inner.multiview = Vec::new();
                     captions::engine_started(&mut inner);
@@ -1167,6 +1245,9 @@ impl Transept {
                     inner.engine = Some(engine.clone());
                     inner.doc.clone()
                 };
+                if multiview_on {
+                    self.multiview_check(&engine);
+                }
                 let cameras = &doc.cameras;
                 for c in cameras {
                     self.attach(&engine, c);
@@ -1378,7 +1459,46 @@ impl Transept {
         );
     }
 
+    /// Saves a change of `doc` (the library's view, [`documents`]): the scenes made here and
+    /// the titles it changed written into the collection first (`503` and nothing kept when
+    /// the Codex can't take them), then the settings file.
     fn save(&self, doc: &Doc) -> Result<(), ApiError> {
+        let (old, known) = {
+            let inner = lock(&self.inner);
+            (inner.doc.clone(), inner.known.clone())
+        };
+        if let Some(mut known) = known {
+            let changes = documents::changes(&old, doc, &known);
+            if !changes.is_empty() {
+                let host = self.host.get().ok_or_else(|| {
+                    ApiError::new(ErrorCode::Unavailable, "the server isn't started yet")
+                })?;
+                host.write_documents(changes.clone())?;
+                documents::apply(&mut known, &changes);
+                lock(&self.inner).known = Some(known.clone());
+            }
+            return self.write_file(&documents::machine_part(doc, &known));
+        }
+        self.write_file(doc)
+    }
+
+    /// Saves the box's show-time state (a layer shown or hidden, a title's live text): the
+    /// settings file only, never a Codex write.
+    fn save_live(&self, doc: &Doc) -> Result<(), ApiError> {
+        self.save_file(doc)
+    }
+
+    /// Writes the settings file: the box's part of `doc` ([`documents::machine_part`]), or
+    /// all of it while the library works from the file alone.
+    fn save_file(&self, doc: &Doc) -> Result<(), ApiError> {
+        let known = lock(&self.inner).known.clone();
+        match known {
+            Some(k) => self.write_file(&documents::machine_part(doc, &k)),
+            None => self.write_file(doc),
+        }
+    }
+
+    fn write_file(&self, doc: &Doc) -> Result<(), ApiError> {
         let bytes = serde_json::to_vec_pretty(doc)
             .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
         crate::store::write_atomic(&self.root.join(SETTINGS_FILE), &bytes).map_err(|e| {
@@ -1436,6 +1556,8 @@ impl Transept {
             rundowns::program_changed(&mut inner);
         }
         inner.vbuses = vertical::buses_of(&running, state);
+        let (cams, extra) = (lock(&running.inputs).clone(), lock(&running.extra).clone());
+        inner.tally = tally_of(state, [&cams, &extra, &scenes]);
         inner.compositor = state["compositor"].as_str().map(str::to_string);
         let inputs = lock(&running.inputs).clone();
         for (id, input) in inputs {
@@ -1583,7 +1705,23 @@ fn status_of(inner: &Inner) -> TranseptStatus {
             .iter()
             .map(|c| entry_of(inner, c))
             .collect(),
-        scenes: inner.doc.scenes.clone(),
+        scenes: inner
+            .doc
+            .scenes
+            .iter()
+            .map(|s| TranseptScene {
+                problem: library::scene_problem(
+                    &inner.doc,
+                    s,
+                    inner
+                        .known
+                        .as_ref()
+                        .and_then(|k| k.scenes.iter().find(|d| d.id == s.id))
+                        .map(|d| &d.names),
+                ),
+                ..s.clone()
+            })
+            .collect(),
         inputs: inner
             .doc
             .inputs
@@ -1596,6 +1734,7 @@ fn status_of(inner: &Inner) -> TranseptStatus {
         } else {
             Vec::new()
         },
+        multiview_layout: inner.doc.multiview_layout,
         switcher: inner.engine.as_ref().map(|_| {
             let b = &inner.buses;
             SwitcherStatus {
@@ -1606,6 +1745,7 @@ fn status_of(inner: &Inner) -> TranseptStatus {
                 position: b.position,
                 ftb: b.ftb,
                 ftb_level: b.ftb_level,
+                tally: inner.tally.clone(),
             }
         }),
         rundowns: inner.doc.rundowns.clone(),
@@ -1617,6 +1757,41 @@ fn status_of(inner: &Inner) -> TranseptStatus {
         vertical: vertical::status_of(inner),
         stream_mix: sound::mix_status(inner),
     }
+}
+
+/// Tally from the engine's state (`inputs[]`'s `program` and `preview`: shown there, itself
+/// or in a scene): the Vesper IDs of the cameras, inputs and scenes (`maps`: Vesper ID → engine
+/// input), each list sorted so an unchanged tally compares equal.
+fn tally_of(state: &Value, maps: [&HashMap<String, u32>; 3]) -> protocol::TranseptTally {
+    let flags: HashMap<u64, (bool, bool)> = state["inputs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| {
+            Some((
+                i["id"].as_u64()?,
+                (
+                    i["program"].as_bool().unwrap_or(false),
+                    i["preview"].as_bool().unwrap_or(false),
+                ),
+            ))
+        })
+        .collect();
+    let mut t = protocol::TranseptTally::default();
+    for (id, input) in maps.into_iter().flatten() {
+        let Some(&(program, preview)) = flags.get(&u64::from(*input)) else {
+            continue;
+        };
+        if program {
+            t.program.push(id.clone());
+        }
+        if preview {
+            t.preview.push(id.clone());
+        }
+    }
+    t.program.sort();
+    t.preview.sort();
+    t
 }
 
 /// The default program format: [`GPU_FORMAT`] with a GPU device, else [`CPU_FORMAT`].
@@ -1735,14 +1910,18 @@ fn sync_scenes(doc: &mut Doc) -> bool {
                     LayerSource::Camera { camera: id.clone() },
                 )],
                 vertical: None,
+                problem: None,
             }),
         }
     }
     let scenes = &doc.scenes;
+    // (A settings file lists the collection's scenes in `scene_order` only: those are kept on
+    // the buses until the documents are taken, [`documents`].)
+    let order = &doc.scene_order;
     for bus in [&mut doc.program, &mut doc.preview] {
         if bus
             .as_ref()
-            .is_some_and(|b| !scenes.iter().any(|s| &s.id == b))
+            .is_some_and(|b| !scenes.iter().any(|s| &s.id == b) && !order.contains(b))
         {
             *bus = None;
         }
@@ -2072,6 +2251,29 @@ mod tests {
             control,
             presets: None,
         }
+    }
+
+    #[test]
+    fn tally_names_cameras_inputs_and_scenes_by_vesper_id() {
+        let state = serde_json::json!({"inputs": [
+            {"id": 1, "program": true, "preview": false},
+            {"id": 2, "program": false, "preview": true},
+            {"id": 3, "program": true, "preview": true},
+            {"id": 4},
+            {"id": 9, "program": true, "preview": true},
+        ]});
+        let map = |pairs: &[(&str, u32)]| -> HashMap<String, u32> {
+            pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+        };
+        let cams = map(&[("cam-b", 1), ("cam-a", 2)]);
+        let inputs = map(&[("title", 3), ("still", 4)]);
+        let scenes = map(&[("scene", 5)]);
+        let t = tally_of(&state, [&cams, &inputs, &scenes]);
+        assert_eq!(t.program, ["cam-b", "title"]);
+        assert_eq!(t.preview, ["cam-a", "title"]);
+        // No inputs in the state (an engine just started): nothing tallied.
+        let t = tally_of(&serde_json::json!({}), [&cams, &inputs, &scenes]);
+        assert_eq!(t, protocol::TranseptTally::default());
     }
 
     #[test]

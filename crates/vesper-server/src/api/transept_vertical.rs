@@ -1,6 +1,6 @@
 //! `/transept/vertical…` and `/transept/scenes/{id}/vertical`: Transept's vertical version
-//! ([`crate::transept`]'s `vertical`; capability `transeptVertical`). Turning it on or off and
-//! placing a scene's layers in it: admins, audited. Its buses, cut, take and transition:
+//! ([`crate::transept`]'s `vertical`; capability `transeptVertical`). Turning it on or off:
+//! admins, audited. Placing a scene's layers in it: operators (scenes are theirs), audited. Its buses, cut, take and transition:
 //! operators (the transition audited, as the program's is).
 //!
 //! | Route | |
@@ -10,7 +10,7 @@
 //! | `PUT  /transept/vertical/transition` | `TranseptTransition` (operators) → `TranseptTransition` |
 //! | `POST /transept/vertical/preview`, `…/program` | `PutBus {scene}` (operators): that scene's vertical framing on the bus → `VerticalStatus` |
 //! | `POST /transept/vertical/cut`, `…/take` | (operators) → `VerticalStatus`; `409` the vertical version isn't made or follows program |
-//! | `PUT  /transept/scenes/{id}/vertical` | `PutVerticalFraming {layers?}` (admins) → `TranseptScene` |
+//! | `PUT  /transept/scenes/{id}/vertical` | `PutVerticalFraming {layers?}` (operators: it is the scene's) → `TranseptScene` |
 
 use super::transept::{Who, run};
 use super::*;
@@ -203,7 +203,7 @@ async fn put_framing(
         &app,
         &access,
         peer,
-        Who::Admin,
+        Who::Operator,
         "transept.scene.vertical",
         detail,
         true,

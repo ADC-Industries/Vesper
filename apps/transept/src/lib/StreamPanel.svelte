@@ -29,7 +29,7 @@
   let recState = $derived(recordingState(rec));
   let air = $derived(airClock(status));
   let alerts = $derived(sortedAlerts(status?.alerts ?? []));
-  let disk = $derived(diskLeft(status?.disk, rec, settings?.recording.minFreeGb));
+  let disk = $derived(diskLeft(status?.disk));
   let encoder = $derived(settings?.encoder?.label ?? status?.streams[0]?.encoder ?? rec?.encoder ?? null);
   let noEncoder = $derived(!!settings && !settings.encoder);
 
@@ -143,6 +143,7 @@
           <span class="stat">{settings.recording.container.toUpperCase()}{settings.recording.iso ? " + each camera" : ""}</span>
         {/if}
         {#if disk}<span class="stat" class:low={disk.low} data-testid="disk-left">{disk.text}</span>{/if}
+        {#if disk?.warn}<span class="why low" role="alert" data-testid="disk-warn">{disk.warn}</span>{/if}
       </div>
     </div>
 
@@ -375,8 +376,10 @@
   .why {
     color: var(--live);
   }
-  .stat.low {
+  .stat.low,
+  .why.low {
     color: var(--danger-text);
+    font-weight: 600;
   }
   .buttons {
     display: grid;

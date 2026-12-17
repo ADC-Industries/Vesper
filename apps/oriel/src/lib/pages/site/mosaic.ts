@@ -524,3 +524,41 @@ export function offlineMarkNote(s: Pick<MosaicSlideshow, "on" | "mark" | "suppor
   if (!s.supported || !s.on) return "With the slideshow";
   return s.mark ? `“${OFFLINE_MARK_TEXT}” in the corner while the stills play` : "The stills play without a mark";
 }
+
+// ---- Keep in step (lane screens) -------------------------------------------------------------
+
+/** The host part of a source's name ("BOOTH (Front)" → "BOOTH"). */
+export function sourceHost(source: string): string {
+  const i = source.lastIndexOf(" (");
+  return (i > 0 ? source.slice(0, i) : source).trim();
+}
+
+/** A screen's "Keep in step" group with the edit applied (`""` or spaces: none). */
+export function withStepGroup(s: MosaicScreenSettings, value: string): MosaicScreenSettings {
+  const { stepGroup: _old, ...rest } = s;
+  const g = value.trim();
+  return g ? { ...rest, stepGroup: g } : rest;
+}
+
+/** A screen's "Keep in step" state for its panel: the group, the other screens in it, and how
+ * it is going (`null`: not kept in step, or a wall's tile, which keeps its wall's). */
+export function stepInfo(
+  t: DisplayTile,
+  tiles: readonly DisplayTile[],
+  channels: readonly MosaicChannel[],
+): { group: string; others: string[]; status: Status; text: string } | null {
+  const g = t.screen.settings.stepGroup?.trim();
+  if (!g || t.screen.wall) return null;
+  const mates = tiles.filter((x) => x.key !== t.key && !x.screen.wall && x.screen.settings.stepGroup?.trim() === g);
+  const others = mates.map(screenLabel);
+  const out = (status: Status, text: string) => ({ group: g, others, status, text });
+  if (!t.box.capabilities?.includes("walls") || !t.box.capabilities.includes("sync")) return out("warn", "This box's version can't keep screens in step: update it.");
+  const hosts = [...new Set([t, ...mates].map((x) => feedSource(x.screen.feed, channels)).filter(Boolean).map(sourceHost))];
+  if (hosts.length > 1)
+    return out("warn", `Screens kept in step need their feeds from one Vesper server whose outputs are in the group “${g}”; these come from ${hosts.join(", ")}.`);
+  const y = t.screen.sync;
+  if (!y) return out("off", t.screen.status === "showing" ? "No frame sync reported yet." : "In step once it shows its feed.");
+  if (y.group !== `step:${g}`) return out("warn", `In another sync group (${y.group}).`);
+  const late = y.lateRecently ? ` · ${y.lateRecently} picture${y.lateRecently === 1 ? "" : "s"} late lately` : "";
+  return out(y.lateRecently ? "warn" : "ok", `In step · shared delay ${Math.round(y.delayMs)} ms${late}`);
+}

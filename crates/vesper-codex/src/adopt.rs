@@ -34,7 +34,7 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::ConnectInfo;
 use axum::http::Method;
-use idn_open_protocol::channel::{Channel, Reply};
+use idn_open_protocol::channel::Reply;
 use model::{
     AssetLocation, ChangeBy, CodexId, CodexInfo, CodexRole, Collection, CollectionId, DocChange,
     MediaAsset, MediaAssetId,
@@ -1304,10 +1304,8 @@ impl Adopter {
             .iter()
             .any(|a| matches!(a.location, AssetLocation::Library { .. }));
         let library = if needs_library && layout.library().is_dir() {
-            match idn_open_protocol::library::server::LibraryServer::open(
-                &layout.library(),
-                super::library::NAME,
-            ) {
+            match idn_library::server::LibraryServer::open(&layout.library(), super::library::NAME)
+            {
                 Ok(l) => Some(l),
                 Err(e) => {
                     return Err(api(
@@ -1370,7 +1368,7 @@ impl Adopter {
     fn send_file(
         &self,
         sh: &Shared,
-        channel: &Channel,
+        channel: &crate::mirror::Way,
         codex_fp: &str,
         machine: &str,
         collection: CollectionId,
@@ -1487,7 +1485,7 @@ fn json_payload(v: &impl Serialize) -> Result<Vec<u8>, ApiError> {
 
 /// A request to the Codex and its answer (errors as the Codex's `ApiError`).
 fn request<T: serde::de::DeserializeOwned>(
-    channel: &Channel,
+    channel: &crate::mirror::Way,
     codex: &str,
     kind: &str,
     payload: Vec<u8>,

@@ -1,6 +1,6 @@
 // The Switcher page's decisions, pure (unit tested): the keyboard (Space, Enter, 1–9, never
 // while typing), the fade-to-black hold, the T-bar, the transition's words, the scenes' bus
-// colours and the cameras' status lines.
+// colours, the tiles' tally and the cameras' status lines.
 
 import type { CameraStatus, SiteRole, SwitcherStatus, TranseptCameraEntry, TranseptInputEntry, TranseptScene, TranseptTransition, TranseptTransitionKind } from "$protocol";
 import type { Status } from "@vesper/ui";
@@ -259,6 +259,26 @@ export function sceneBus(id: string, sw: Pick<SwitcherStatus, "program" | "previ
   const pgm = sw?.program === id;
   const pv = sw?.preview === id;
   return pgm && pv ? "both" : pgm ? "program" : pv ? "preview" : null;
+}
+
+/** A tile's tally light: red on program (on air), green on preview, none. */
+export type Tally = "program" | "preview" | null;
+
+/**
+ * The tally of a tile showing any of `ids` (a camera, an input, a scene; a camera's own scene
+ * passes its camera too), from the engine's tally (`SwitcherStatus.tally`: shown there itself
+ * or as a layer of the scene there). Program wins over preview.
+ */
+export function tallyOf(ids: readonly (string | null | undefined)[], sw: Pick<SwitcherStatus, "tally"> | undefined): Tally {
+  const t = sw?.tally;
+  if (!t) return null;
+  const on = (list: readonly string[]) => ids.some((id) => !!id && list.includes(id));
+  return on(t.program) ? "program" : on(t.preview) ? "preview" : null;
+}
+
+/** A scene tile's tally: the scene's own, or its camera's for a camera's scene. */
+export function sceneTally(scene: Pick<TranseptScene, "id" | "camera">, sw: Pick<SwitcherStatus, "tally"> | undefined): Tally {
+  return tallyOf([scene.id, scene.camera], sw);
 }
 
 /** A scene's name by ID ("None" when absent, "Unknown scene" when not in the list). */

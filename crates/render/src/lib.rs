@@ -130,7 +130,7 @@ pub use decode::{
     DEFAULT_DECODE_CACHE_BYTES, DEFAULT_DECODE_THREADS, DecodePriority, DecodeStats, DecodedImage,
     ImageDecoder, ImageStatus,
 };
-pub use fonts::{FontIssue, FontMatch};
+pub use fonts::{FontIssue, FontMatch, LibraryFonts};
 pub use geom::RectF;
 pub use gpu::{AdapterPreference, AdapterSummary};
 
@@ -165,6 +165,8 @@ pub struct FontFamily {
     pub family: String,
     /// Its faces.
     pub faces: Vec<FontFace>,
+    /// Some of its faces come from the media library ([`RendererOptions::library_fonts`]).
+    pub library: bool,
 }
 
 /// One installed face.
@@ -185,6 +187,10 @@ pub struct RendererOptions {
     pub adapter: AdapterPreference,
     /// Extra font files / directories (e.g. `<data>/fonts`), loaded after the system fonts.
     pub font_dirs: Vec<PathBuf>,
+    /// The media library's font files on this box: loaded after the others, each face
+    /// replacing any other of the same family, weight and style; taken in again when they
+    /// change ([`Renderer::poll_fonts`]; see [`fonts`]).
+    pub library_fonts: Option<Arc<LibraryFonts>>,
     /// Load the operating system's fonts (default true; tests may turn it off).
     pub system_fonts: bool,
     /// Family used when a font is neither installed nor substituted.
@@ -222,6 +228,7 @@ impl Default for RendererOptions {
         RendererOptions {
             adapter: AdapterPreference::HardwareFirst,
             font_dirs: Vec::new(),
+            library_fonts: None,
             system_fonts: true,
             fallback_family: "DejaVu Sans".into(),
             font_substitutions: FontSubstitutionTable::default(),
@@ -459,6 +466,10 @@ pub struct CacheSize {
 pub struct Renderer {
     gpu: Arc<Gpu>,
     text: text::TextEngine,
+    /// Takes in the media library's fonts ([`Renderer::poll_fonts`]).
+    library_fonts: fonts::LibraryLoader,
+    /// Up with every change of the fonts ([`Renderer::font_generation`]).
+    font_generation: u64,
     glyphs: raster::GlyphRasterizer,
     decoder: Arc<ImageDecoder>,
     /// Caches of screens made with `create_screen` (live output).
@@ -493,11 +504,13 @@ impl Renderer {
     /// renderer already made it (see "One GPU device per process" in the crate docs).
     pub fn new(options: RendererOptions) -> anyhow::Result<Self> {
         let gpu = Gpu::new(options.adapter)?;
-        let text = text_engine(&options);
+        let (text, library_fonts) = text_engine(&options);
         log::info!("render: {} font faces available", text.fs.db().len());
         Ok(Renderer {
             gpu,
             text,
+            library_fonts,
+            font_generation: 0,
             glyphs: raster::GlyphRasterizer::new(),
             decoder: ImageDecoder::new(options.decode_threads, options.decode_cache_bytes),
             live: Caches::new(options.slide_cache_entries, options.media_cache_bytes),
@@ -588,38 +601,39 @@ impl Renderer {
         &self.gpu.summary
     }
 
-    /// Installed font families (system fonts plus the extra font directories), sorted by name
-    /// (case-insensitive), each with its faces sorted by weight, upright before italic.
+    /// Installed font families (system fonts, the extra font directories and the media
+    /// library's fonts), sorted by name (case-insensitive), each with its faces sorted by
+    /// weight, upright before italic.
     pub fn font_families(&self) -> Vec<FontFamily> {
-        let mut map: std::collections::BTreeMap<String, FontFamily> = Default::default();
-        for face in self.text.fs.db().faces() {
-            let Some((name, _)) = face.families.first() else {
-                continue;
-            };
-            let fam = map
-                .entry(name.to_lowercase())
-                .or_insert_with(|| FontFamily {
-                    family: name.clone(),
-                    faces: Vec::new(),
-                });
-            let f = FontFace {
-                weight: face.weight.0,
-                italic: face.style != fontdb::Style::Normal,
-                postscript_name: Some(face.post_script_name.clone()).filter(|n| !n.is_empty()),
-            };
-            if !fam
-                .faces
-                .iter()
-                .any(|x| x.weight == f.weight && x.italic == f.italic)
-            {
-                fam.faces.push(f);
-            }
-        }
-        let mut out: Vec<FontFamily> = map.into_values().collect();
-        for f in &mut out {
-            f.faces.sort_by_key(|x| (x.weight, x.italic));
-        }
-        out
+        families_of(self.text.fs.db(), &self.library_fonts)
+    }
+
+    /// Takes in the media library's fonts when they changed ([`RendererOptions::library_fonts`])
+    /// and the new font database is built (built on a thread of its own: this never waits).
+    /// `true` when the fonts changed: every cached slide was dropped, so draw the screens
+    /// again. Call it now and then (the server's render loop does at every pass).
+    pub fn poll_fonts(&mut self) -> bool {
+        let Some(fs) = self.library_fonts.poll() else {
+            return false;
+        };
+        self.text.fs = fs;
+        self.text.fonts.clear_cache();
+        // (Glyphs are cached by face id: a new database has other faces under the ids.)
+        self.glyphs = raster::GlyphRasterizer::new();
+        self.live.slides.clear();
+        self.scratch.slides.clear();
+        self.strips.clear();
+        self.font_generation += 1;
+        log::info!(
+            "render: the media library's fonts changed: {} font faces available",
+            self.text.fs.db().len()
+        );
+        true
+    }
+
+    /// Up with every change of the fonts taken in by [`Renderer::poll_fonts`].
+    pub fn font_generation(&self) -> u64 {
+        self.font_generation
     }
 
     /// The family used when a font cannot be resolved.
@@ -1607,9 +1621,45 @@ pub fn has_scrolling_text(slide: &Slide) -> bool {
     scroll::has_scrolling(slide)
 }
 
+/// The font families of `db` ([`Renderer::font_families`]).
+fn families_of(db: &fontdb::Database, library: &fonts::LibraryLoader) -> Vec<FontFamily> {
+    let mut map: std::collections::BTreeMap<String, FontFamily> = Default::default();
+    for face in db.faces() {
+        let Some((name, _)) = face.families.first() else {
+            continue;
+        };
+        let fam = map
+            .entry(name.to_lowercase())
+            .or_insert_with(|| FontFamily {
+                family: name.clone(),
+                faces: Vec::new(),
+                library: false,
+            });
+        fam.library |= library.is_library(face.id);
+        let f = FontFace {
+            weight: face.weight.0,
+            italic: face.style != fontdb::Style::Normal,
+            postscript_name: Some(face.post_script_name.clone()).filter(|n| !n.is_empty()),
+        };
+        if !fam
+            .faces
+            .iter()
+            .any(|x| x.weight == f.weight && x.italic == f.italic)
+        {
+            fam.faces.push(f);
+        }
+    }
+    let mut out: Vec<FontFamily> = map.into_values().collect();
+    for f in &mut out {
+        f.faces.sort_by_key(|x| (x.weight, x.italic));
+    }
+    out
+}
+
 /// The text engine of a renderer made with `options`: its font database (system fonts, then
-/// `font_dirs`), fallback family and substitution table.
-fn text_engine(options: &RendererOptions) -> text::TextEngine {
+/// `font_dirs`, then the media library's fonts), fallback family and substitution table; and
+/// what takes the library's fonts in again when they change.
+fn text_engine(options: &RendererOptions) -> (text::TextEngine, fonts::LibraryLoader) {
     let mut db = fonts::load_database(&options.font_dirs, options.system_fonts);
     let locale = std::env::var("LANG")
         .ok()
@@ -1619,12 +1669,12 @@ fn text_engine(options: &RendererOptions) -> text::TextEngine {
     db.set_sans_serif_family(options.fallback_family.clone());
     db.set_serif_family("DejaVu Serif");
     db.set_monospace_family("DejaVu Sans Mono");
-    let fs = cosmic_text::FontSystem::new_with_locale_and_db(locale, db);
+    let (fs, loader) = fonts::LibraryLoader::start(db, locale, options.library_fonts.clone());
     let resolver = fonts::FontResolver::new(
         options.font_substitutions.clone(),
         options.fallback_family.clone(),
     );
-    text::TextEngine::new(fs, resolver)
+    (text::TextEngine::new(fs, resolver), loader)
 }
 
 /// Text layout without a GPU: the same fonts, fallback and substitutions as a [`Renderer`]
@@ -1633,13 +1683,25 @@ fn text_engine(options: &RendererOptions) -> text::TextEngine {
 /// (keep it).
 pub struct TextMeasurer {
     text: text::TextEngine,
+    library_fonts: fonts::LibraryLoader,
 }
 
 impl TextMeasurer {
     /// Loads the fonts of `options` (only the font fields are used).
     pub fn new(options: &RendererOptions) -> Self {
+        let (text, library_fonts) = text_engine(options);
         TextMeasurer {
-            text: text_engine(options),
+            text,
+            library_fonts,
+        }
+    }
+
+    /// Takes in the media library's fonts once they changed and are built (never waits; each
+    /// measure does it first).
+    fn poll_fonts(&mut self) {
+        if let Some(fs) = self.library_fonts.poll() {
+            self.text.fs = fs;
+            self.text.fonts.clear_cache();
         }
     }
 
@@ -1650,12 +1712,14 @@ impl TextMeasurer {
 
     /// Lays out a text box as [`Renderer::measure_text`] does.
     pub fn measure(&mut self, text: &model::TextBox, bounds: model::Rect) -> TextMeasure {
+        self.poll_fonts();
         measure(&mut self.text, text, bounds)
     }
 
     /// Whether the text fits its box at its authored size (whatever its fit mode says): the
     /// block fits the height inside the margins and no line is wider than the box.
     pub fn fits(&mut self, text: &model::TextBox, bounds: model::Rect) -> bool {
+        self.poll_fonts();
         let mut tb = text.clone();
         tb.fit = model::FitMode::None;
         let r = RectF::new(0.0, 0.0, bounds.width as f32, bounds.height as f32);

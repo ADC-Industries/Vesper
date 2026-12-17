@@ -8,10 +8,16 @@
 import type { LibrarySummary, PresentationSummary } from "$protocol";
 import type { CodexBox, CollectionMedia, CollectionSummary, PlaylistTreeNode, PropEntry, SearchHit, ThemeSummary, TrashItem } from "$protocol";
 import type { CodexStorage, Color, DeletedCollection, MediaMatchReport, PlaylistItemRef, RelinkTarget } from "$protocol";
+import type { DuplicateGroup, LibraryConflict, LibraryDuplicates, LibraryVersion, MergeReport } from "$protocol";
+import type { OriginalRemoved, PresentationOriginal } from "$protocol";
+import { originalPath } from "../pages/library/originals";
+import { fetchFile, saveBlob } from "../server/exports";
+import { keeperOf, libraryConflictOf, mergeBody, mergeLine } from "../pages/library/libraryItems";
 import { CodexClient, codexFailure, forbiddenText, putUploadChunk } from "../server/codex";
 import { ApiRequestError, type RestClient, errorText } from "@vesper/client";
 import { EditState } from "../edit/editState.svelte";
 import { UploadQueue, type Hasher, type UploadRequest, type UploadTransport, type UploadView } from "../pages/library/upload";
+import { fontAdded } from "../edit/fonts";
 import { hashBlob } from "../pages/library/sha256";
 import { CodexBoxError, CodexBoxLink, boxName } from "../server/codexBox";
 import type { SortState } from "@vesper/ui";
@@ -113,6 +119,22 @@ export function flatPlaylists(tree: PlaylistTreeNode[], path: string[] = []): { 
   return out;
 }
 
+/** The prompt a change of a media library item met: someone changed the item elsewhere meanwhile, or (`choice`) it changed at two places of a synced library. */
+/** "Undo" after an overwrite (`relink`: a relink's overwrite of the item's data; Undo gives
+ *  the item their version back, the media stays relinked). */
+export interface OverwriteUndo {
+  item: string;
+  label: string;
+  kind: "restore" | "relink";
+  version: string;
+  rev: number;
+}
+
+export type ConflictPrompt =
+  | { kind: "relink"; m: CollectionMedia; target: Extract<RelinkTarget, { type: "library" }>; label: string; c: LibraryConflict }
+  | { kind: "restore"; version: string; name: string; c: LibraryConflict }
+  | { kind: "choice"; m: CollectionMedia };
+
 class LibraryPageState {
   view = $state<LibraryView>({ kind: "songs", shelf: null });
   /** The collections card's list is open. */
@@ -156,6 +178,23 @@ class LibraryPageState {
   relinkFor = $state.raw<CollectionMedia | null>(null);
   /** The last "Find missing files" / folder match answer, shown until closed. */
   relinkReport = $state.raw<{ title: string; lines: string[] } | null>(null);
+  // ---- the media library's items (lane LIB-UI)
+  /** The Duplicates screen is open. */
+  duplicatesOpen = $state(false);
+  /** Its answer (null: not read yet). */
+  duplicates = $state.raw<LibraryDuplicates | null>(null);
+  duplicatesError = $state<string | null>(null);
+  /** The copy the person picked to keep, by group (SHA-256). */
+  keepers = $state<Record<string, string>>({});
+  /** Each merged group's answer, by SHA-256 (shown until the screen is read again). */
+  merged = $state.raw<Record<string, MergeReport>>({});
+  /** The conflict prompt open now. */
+  conflict = $state.raw<ConflictPrompt | null>(null);
+  /** After an overwrite: what "Undo" gives back (`version`: the one the overwrite kept; `rev`:
+   *  the item's revision right after it, so the server refuses an Undo over a later change). */
+  undo = $state.raw<OverwriteUndo | null>(null);
+  /** Bumped when the library's items should be read again (the relink list, versions). */
+  libraryVersion = $state(0);
   /** The song's View | Edit switch. */
   mode = $state<"view" | "edit">("view");
   /** The editor's state while a song is in Edit (the slide editor's components share it). */
@@ -432,6 +471,51 @@ class LibraryPageState {
     }
   }
 
+  // ---------------------------------------------------------------- an imported presentation's original file
+
+  /** Saves the file a presentation was imported from (it comes from the box hosting the media
+   *  library; on a show box through it, asked once). Any operator. */
+  async downloadOriginal(o: PresentationOriginal) {
+    const conn = session.conn;
+    if (!conn) return;
+    try {
+      const f = await this.sideLink().run(conn.rest, (rest) => fetchFile(rest, originalPath(o), {}, o.file.name));
+      saveBlob(f.blob, f.fileName);
+      conn.pushNotice("info", `Saved ${f.fileName}.`, `original:${o.presentation}`);
+    } catch (e) {
+      if (e instanceof CodexBoxError && e.reason !== "unknown") return;
+      this.fail(e, `Downloading “${o.file.name}”`);
+    }
+  }
+
+  /** Removes it (admins; asked first): the presentation no longer keeps it, and the media
+   *  library's copy goes into the library's trash unless another presentation keeps the same
+   *  file. True when it was removed. */
+  async removeOriginal(o: PresentationOriginal, songName: string): Promise<boolean> {
+    const conn = session.conn;
+    if (!conn) return false;
+    const ok = await shell.confirm(
+      "Remove the original file",
+      `“${songName}” no longer keeps ${o.file.name}. The file goes into the media library's trash, unless another presentation keeps it too. The slides stay as they are.`,
+      "Remove",
+      true,
+    );
+    if (!ok) return false;
+    try {
+      const r = await this.sideLink().run(conn.rest, (rest) => rest.request<OriginalRemoved>("DELETE", originalPath(o)));
+      conn.pushNotice(
+        "info",
+        r.deleted ? `${o.file.name} was removed. It stays in the media library's trash for a while.` : `“${songName}” no longer keeps ${o.file.name}. Another presentation still keeps the file.`,
+        `original:${o.presentation}`,
+      );
+      return true;
+    } catch (e) {
+      if (e instanceof CodexBoxError && e.reason !== "unknown") return false;
+      this.fail(e, `Removing “${o.file.name}”`);
+      return false;
+    }
+  }
+
   /** Adds a presentation to the toolbar's playlist. */
   async addToPlaylist(p: { id: string; name: string }) {
     const target = flatPlaylists(session.playlistTree).find((x) => x.id === this.target);
@@ -489,6 +573,10 @@ class LibraryPageState {
       hasher: workerHasher,
       onDone: (v) => {
         if (v.result?.relinked) session.conn?.pushNotice("info", `“${v.name}” is linked again.`, `upload:${v.key}`);
+        if (v.result?.font) {
+          session.conn?.pushNotice("info", `Font “${v.result.font.family}” is in the media library: every box takes it in.`, `upload:${v.key}`);
+          fontAdded();
+        }
         void this.loadMedia();
         void this.loadStorage();
       },
@@ -511,6 +599,13 @@ class LibraryPageState {
       ...(f.replaces ? { replaces: f.replaces } : {}),
     }));
     this.uploadQueue().add(reqs);
+  }
+  /** Uploads font files into the media library's fonts (sent with the shown collection; a font belongs to no collection). */
+  importFonts(files: File[]): boolean {
+    const collection = this.loadedCollection ?? siteState.codex?.collection ?? null;
+    if (!collection || !files.length) return false;
+    this.uploadQueue().add(files.map((f) => ({ file: f, name: f.name, collection })));
+    return true;
   }
   cancelUpload(key: number) {
     void this.queue?.cancel(key);
@@ -537,10 +632,226 @@ class LibraryPageState {
       await this.sideLink().run(conn.rest, (rest) => new CodexClient(rest).relink(c, m.asset.id, target));
       conn.pushNotice("info", `“${m.asset.name}” now uses ${label}.`, `relink:${m.asset.id}`);
       this.relinkFor = null;
+      if (target.type === "library" && target.overwrite) await this.offerUndo(target.id, label, "relink");
       await Promise.all([this.loadMedia(), this.loadStorage()]);
     } catch (e) {
       if (e instanceof CodexBoxError && e.reason !== "unknown") return;
+      const conflict = libraryConflictOf(e);
+      if (conflict && target.type === "library") {
+        this.conflict = { kind: "relink", m, target, label, c: conflict };
+        return;
+      }
       this.fail(e, `Relinking “${m.asset.name}”`);
+    }
+  }
+
+  // ---------------------------------------------------------------- the media library's items
+
+  /** A request of the Codex box (this box, or the side connection on a show box). */
+  private onCodex<T>(f: (c: CodexClient) => Promise<T>): Promise<T> | null {
+    const conn = session.conn;
+    if (!conn) return null;
+    return this.sideLink().run(conn.rest, (rest) => f(new CodexClient(rest)));
+  }
+
+  /** "Load their copy": the item as it is now; nothing of this box's change is written. */
+  async loadTheirs() {
+    const p = this.conflict;
+    if (!p) return;
+    this.conflict = null;
+    const conn = session.conn;
+    try {
+      if (p.kind === "choice") {
+        const id = p.m.library?.id;
+        if (id) await this.onCodex((c) => c.chooseLibraryCopy(id, true));
+        conn?.pushNotice("info", `“${p.m.asset.name}” now has the other place's version.`, `choice:${p.m.asset.id}`);
+      } else {
+        const item = await this.onCodex((c) => c.libraryItem(p.c.item));
+        const name = item?.title || item?.path || "the file";
+        conn?.pushNotice(
+          "info",
+          p.kind === "relink" ? `Loaded their copy of “${name}”. Nothing was relinked: pick “Use this file” again to relink to it as it is now.` : `Loaded their copy of “${name}”. Nothing was restored.`,
+          `conflict:${p.c.item}`,
+        );
+      }
+      this.libraryVersion++;
+      await this.loadMedia();
+    } catch (e) {
+      if (e instanceof CodexBoxError && e.reason !== "unknown") return;
+      this.fail(e, "Loading their copy");
+    }
+  }
+
+  /** "Overwrite": this box's change goes over theirs (what it replaces is kept: "Undo"). */
+  async overwrite() {
+    const p = this.conflict;
+    if (!p) return;
+    this.conflict = null;
+    // (Sent against the revision it saw, with `overwrite`: the library keeps what it replaces.)
+    if (p.kind === "relink") return this.relinkTo(p.m, { ...p.target, rev: p.target.rev ?? p.c.sentRev, overwrite: true }, p.label);
+    try {
+      if (p.kind === "choice") {
+        const id = p.m.library?.id;
+        if (id) await this.onCodex((c) => c.chooseLibraryCopy(id, false));
+        session.conn?.pushNotice("info", `“${p.m.asset.name}” keeps this box's version.`, `choice:${p.m.asset.id}`);
+      } else {
+        const now = await this.onCodex((c) => c.restoreLibraryVersion(p.version));
+        await this.offerUndo(p.c.item, p.name, "restore", now?.rev);
+      }
+      this.libraryVersion++;
+      await this.loadMedia();
+    } catch (e) {
+      if (e instanceof CodexBoxError && e.reason !== "unknown") return;
+      this.fail(e, "Overwriting");
+    }
+  }
+
+  /** After an overwrite of item `item`: "Undo" offered, for the version the overwrite kept
+   *  (the newest, read at once) against the item's revision now (`rev`: as the overwrite's
+   *  answer gave it). Not offered when either can't be read. */
+  private async offerUndo(item: string, label: string, kind: OverwriteUndo["kind"], rev?: number) {
+    try {
+      const [versions, now] = await Promise.all([this.onCodex((c) => c.libraryVersions(item)), rev === undefined ? this.onCodex((c) => c.libraryItem(item)) : null]);
+      const version = versions?.versions[0]?.id;
+      const seen = rev ?? now?.rev;
+      if (version !== undefined && seen !== undefined) this.undo = { item, label, kind, version, rev: seen };
+    } catch {
+      /* no Undo offered */
+    }
+  }
+
+  /** "Undo" after an overwrite: gives the item back the version the overwrite kept, made against
+   *  the revision the overwrite left (a change since: the conflict prompt, nothing restored). */
+  async undoOverwrite() {
+    const u = this.undo;
+    if (!u) return;
+    this.undo = null;
+    try {
+      await this.onCodex((c) => c.restoreLibraryVersion(u.version, u.rev));
+      session.conn?.pushNotice("info", u.kind === "relink" ? `Undone: ${u.label} has their version back. The media stays linked to it.` : `Undone: ${u.label} has its earlier version back.`, `undo:${u.item}`);
+      this.libraryVersion++;
+      await this.loadMedia();
+    } catch (e) {
+      if (e instanceof CodexBoxError && e.reason !== "unknown") return;
+      const conflict = libraryConflictOf(e);
+      if (conflict) {
+        this.conflict = { kind: "restore", version: u.version, name: u.label, c: conflict };
+        return;
+      }
+      this.fail(e, "Undo");
+    }
+  }
+
+  /** The versions overwrites of item `id` replaced, newest first (null: can't be read here). */
+  async libraryVersions(id: string): Promise<LibraryVersion[] | null> {
+    try {
+      return (await this.onCodex((c) => c.libraryVersions(id)))?.versions ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** "Restore" of a previous version, made against the item's revision `rev` as seen. */
+  async restoreVersion(version: string, rev: number | undefined, name: string) {
+    try {
+      await this.onCodex((c) => c.restoreLibraryVersion(version, rev));
+      session.conn?.pushNotice("info", `${name} has that version back.`, `restore:${version}`);
+      this.libraryVersion++;
+      await this.loadMedia();
+    } catch (e) {
+      if (e instanceof CodexBoxError && e.reason !== "unknown") return;
+      const conflict = libraryConflictOf(e);
+      if (conflict) {
+        this.conflict = { kind: "restore", version, name, c: conflict };
+        return;
+      }
+      this.fail(e, `Restoring ${name}`);
+    }
+  }
+
+  /** "Needs a choice" on a media file: the prompt. */
+  askChoice(m: CollectionMedia) {
+    this.conflict = { kind: "choice", m };
+  }
+
+  /** "Fetch now" on a media file the Codex box only lists (fetch on request): copied in the background. */
+  async fetchItem(m: CollectionMedia) {
+    const id = m.library?.id;
+    if (!id) return;
+    try {
+      const r = await this.onCodex((c) => c.fetchLibraryItems([id]));
+      if (!r) return;
+      session.conn?.pushNotice("info", r.fetching ? `Fetching “${m.asset.name}” in the background.` : `“${m.asset.name}” is here or on its way.`, "library:fetch");
+      await this.loadMedia();
+    } catch (e) {
+      if (e instanceof CodexBoxError && e.reason !== "unknown") return;
+      this.fail(e, `Fetching “${m.asset.name}”`);
+    }
+  }
+
+  /** Pins a media file by hand on the Codex box (fetched now and kept there), or no longer. */
+  async pinItem(m: CollectionMedia, pin: boolean) {
+    const id = m.library?.id;
+    if (!id) return;
+    try {
+      const r = await this.onCodex((c) => c.pinLibraryItems([id], pin));
+      if (!r) return;
+      session.conn?.pushNotice("info", pin ? `“${m.asset.name}” is pinned: it is fetched and kept on the Codex box.` : `“${m.asset.name}” is no longer pinned.`, "library:pin");
+      await this.loadMedia();
+    } catch (e) {
+      if (e instanceof CodexBoxError && e.reason !== "unknown") return;
+      this.fail(e, pin ? `Pinning “${m.asset.name}”` : `Unpinning “${m.asset.name}”`);
+    }
+  }
+
+  /** Opens the Duplicates screen and reads it. */
+  openDuplicates() {
+    this.duplicatesOpen = true;
+    this.merged = {};
+    void this.loadDuplicates();
+  }
+
+  async loadDuplicates() {
+    this.duplicatesError = null;
+    try {
+      this.duplicates = (await this.onCodex((c) => c.libraryDuplicates())) ?? null;
+    } catch (e) {
+      if (e instanceof CodexBoxError && e.reason !== "unknown") {
+        this.duplicatesOpen = false;
+        return;
+      }
+      this.duplicatesError = codexFailure(e).message;
+    }
+  }
+
+  /** Merges group `g` into the copy kept (the person's pick, else the suggestion). */
+  async mergeGroup(g: DuplicateGroup): Promise<boolean> {
+    const body = mergeBody(g, keeperOf(g, this.keepers[g.sha256]));
+    if (!body) return true;
+    try {
+      const r = await this.onCodex((c) => c.mergeLibraryCopies(body));
+      if (r) this.merged = { ...this.merged, [g.sha256]: r };
+      return true;
+    } catch (e) {
+      if (e instanceof CodexBoxError && e.reason !== "unknown") return false;
+      this.fail(e, "Merging copies");
+      return false;
+    }
+  }
+
+  /** "Merge all shown": every group, one after the other (stops at a refusal of the request itself). */
+  async mergeAll(groups: DuplicateGroup[]) {
+    this.busy = true;
+    try {
+      let n = 0;
+      for (const g of groups) {
+        if (this.merged[g.sha256]) continue;
+        if (!(await this.mergeGroup(g))) break;
+        n++;
+      }
+      if (n) session.conn?.pushNotice("info", `${n === 1 ? "1 file" : `${n} files`}: ${groups.map((g) => this.merged[g.sha256]).filter((r): r is MergeReport => !!r).map(mergeLine).join("; ")}.`, "duplicates:merge");
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -861,6 +1172,10 @@ class LibraryPageState {
     this.deletedCollections = [];
     this.relinkFor = null;
     this.relinkReport = null;
+    this.duplicatesOpen = false;
+    this.duplicates = null;
+    this.conflict = null;
+    this.undo = null;
     this.mode = "view";
     this.editState = null;
     shell.pageEditing = false;

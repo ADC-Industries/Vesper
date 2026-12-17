@@ -2,10 +2,14 @@
 //! frontend in `../src`; this shell only adds what a browser can't do: finding Vesper servers on
 //! the LAN over mDNS (the connect screen's list), and asking this machine's Vesper Launcher for
 //! the PC's Transept key (`launcher`), which the Launcher's local API gives programs on the
-//! machine, not web pages. A second start brings the running Transept to the front (single
-//! instance).
+//! machine, not web pages; and Settings ▸ Controllers' Stream Decks and MIDI controllers
+//! (`controllers`); and receiving Program, Preview and the multiview as IDN media through this
+//! PC's IDN Node for the webview (`media`). A second start brings the running Transept to the
+//! front (single instance).
 
+mod controllers;
 mod launcher;
+mod media;
 
 use std::time::Duration;
 
@@ -65,10 +69,25 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             to_front(app);
         }))
+        // Settings ▸ Controllers' Export… (its save dialog, used from Rust).
+        .plugin(tauri_plugin_dialog::init())
+        .manage(controllers::Controllers::default())
+        .manage(media::Media::default())
         .invoke_handler(tauri::generate_handler![
             discover_servers,
             launcher::launcher_app_key,
-            launcher::launcher_app_key_reissue
+            launcher::launcher_app_key_reissue,
+            launcher::launcher_link,
+            controllers::controllers_list,
+            controllers::streamdeck_set_keys,
+            controllers::streamdeck_brightness,
+            controllers::midi_send,
+            controllers::midi_listen,
+            controllers::controllers_save,
+            media::media_node,
+            media::media_open,
+            media::media_ready,
+            media::media_close
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vesper Transept");

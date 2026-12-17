@@ -15,7 +15,10 @@ impl Site {
             match self.start_member(&server) {
                 Ok(m) => {
                     let enrolled = m.enrollment.creds().is_some();
-                    *self.member.write().unwrap_or_else(|e| e.into_inner()) = Some(m);
+                    let mut held = self.member.write().unwrap_or_else(|e| e.into_inner());
+                    *held = Some(m);
+                    self.checkers_changed();
+                    drop(held);
                     if enrolled {
                         tracing::info!(%server, "this server is a machine of the site at {server}");
                     }
@@ -28,6 +31,79 @@ impl Site {
         }
     }
 
+    /// Where the Node this server hosts comes from for its Site Manager (the server, once the
+    /// Node is open: before the site's first start, as `vesper` opens its Node first). Read at
+    /// every start; a Node opened after a start counts from the next one.
+    pub fn report_host_node(&self, report: HostNodeReport) {
+        *self.host_node.write().unwrap_or_else(|p| p.into_inner()) = Some(report);
+    }
+
+    /// How the Node this server hosts is told the Site Manager beside it is its own (IDN's
+    /// `set_own_site_manager`, docs/HOSTING.md "Backup and restore"): after each start of the
+    /// Site Manager that named the Node as its host ([`Site::host_config`]), with the Site
+    /// Manager's folder and `127.0.0.1:<discovery port>`, and with `None` at its stop. The Node
+    /// is then in the site with no join code or approval, never counts against a restore, and
+    /// after a restore it is in the restored site, with the same key.
+    pub fn report_own_site_manager(&self, hook: OwnSiteManagerHook) {
+        *self
+            .own_site_manager
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(hook);
+    }
+
+    /// Whether the Node this server hosts was told that the running Site Manager is its own
+    /// ([`Site::report_own_site_manager`]): it is in the site without the server's join steps
+    /// ([`Site::admit_own_node`]).
+    pub fn own_node_told(&self) -> bool {
+        self.own_node_told.load(Ordering::SeqCst)
+    }
+
+    /// Tells the hosted Node the Site Manager beside it (`Some`: after a start), or that there
+    /// is none (`None`: at a stop). Whether it took it.
+    fn tell_own_node(&self, sm: Option<(&Path, &str)>) -> bool {
+        let hook = self
+            .own_site_manager
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let Some(hook) = hook else { return false };
+        match hook(sm) {
+            Ok(()) => sm.is_some(),
+            Err(e) => {
+                if sm.is_some() {
+                    tracing::warn!(
+                        "the hosted IDN Node wasn't told the site's Site Manager is its own: {e}"
+                    );
+                } else {
+                    tracing::debug!(
+                        "the hosted IDN Node wasn't told its Site Manager stopped: {e}"
+                    );
+                }
+                false
+            }
+        }
+    }
+
+    /// `host::Config::host` for the next start: the hosted Node's key (SPKI, hex) and name (its
+    /// own, else this server's); `None` when the server hosts no Node.
+    pub(crate) fn host_config(&self) -> Option<(String, String)> {
+        let report = self
+            .host_node
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()?;
+        let (spki, name) = report()?;
+        let spki = spki.trim().to_string();
+        if spki.is_empty() {
+            return None;
+        }
+        let name = match name.trim() {
+            "" => self.name.clone(),
+            n => n.to_string(),
+        };
+        Some((spki, name))
+    }
+
     pub(super) fn start(&self) -> Result<(), String> {
         let _l = lock(&self.lifecycle);
         if self.handle().is_some() {
@@ -38,6 +114,8 @@ impl Site {
             lock(&self.state).error = Some(e.clone());
             return Err(e);
         }
+        // The Node this server hosts beside it, as the site's own machine.
+        let host_node = self.host_config();
         let cfg = host::Config {
             dir: self.idn_dir.clone(),
             passphrase: None,
@@ -47,12 +125,24 @@ impl Site {
             open_new_site: self.cfg.open_new_site,
             password: None,
             restored: false,
-            host: None,
+            // The Node this server hosts beside it: never counted against a restore, and its
+            // certificate from the site's keys (the restored ones after a restore;
+            // docs/HOSTING.md "Backup and restore").
+            host: host_node.clone(),
             // As before: whether Vesper runs IDN Voice is the owner's decision still.
             voice: true,
-            // No link component: machines reach a Vesper site on the LAN only.
-            link: None,
+            // The link component ([`super::remote`]): always; remote access adds the outside.
+            link: self.link_component(),
         };
+        // Never over a Site Manager that hasn't ended yet (a request still held it when its
+        // stop gave up waiting): it still owns the site's folder and ports.
+        if self.stopping.load(Ordering::SeqCst) {
+            let e = "the Site Manager that ran before is still stopping (a request still uses it): started again shortly".to_string();
+            let mut st = lock(&self.state);
+            st.error = Some(e.clone());
+            st.start_failed = Some(Instant::now());
+            return Err(e);
+        }
         let handle = match host::start(
             cfg,
             |line| tracing::info!(target: "vesper_server::site", "{line}"),
@@ -69,6 +159,7 @@ impl Site {
                 return Err(e);
             }
         };
+        let discovery_port = handle.discovery_port();
         let first = !lock(&self.state).stored.initialized;
         // Done once the join mode is set: that needs the API, so a first start without it
         // sets it at the next start.
@@ -139,8 +230,34 @@ impl Site {
                 .map_err(|e| e.to_string())?
         };
         *lock(&self.pump) = Some((stop, thread));
-        *self.handle.write().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        // The Vesper API over the link, when it runs.
+        self.serve_link_api(&handle);
+        // The Site Manager's tunnel, noted for the Launcher (it installs cloudflared).
+        self.link_started(&handle);
+        if let Some(e) = handle.link_error() {
+            tracing::warn!("remote access: the link doesn't run: {e}");
+        }
+        {
+            let mut h = self.handle.write().unwrap_or_else(|e| e.into_inner());
+            *h = Some(handle);
+            self.checkers_changed();
+        }
+        // The link's hooks (the Codex's media library), now that the handle is stored.
+        self.run_link_hooks();
+        // Machines that asked off site to join before this start, still unanswered.
+        self.read_offsite_asks();
+        // The hosted Node named as this Site Manager's host is told it is its own: in the site
+        // with no code or approval (IDN's `set_own_site_manager`, at every start).
+        if host_node.is_some() {
+            let server = format!("127.0.0.1:{discovery_port}");
+            let told = self.tell_own_node(Some((&self.idn_dir, &server)));
+            self.own_node_told.store(told, Ordering::SeqCst);
+            if told {
+                tracing::info!(%server, "the hosted IDN Node is this site's own machine");
+            }
+        }
         self.changed([
+            SitePart::RemoteAccess,
             SitePart::Status,
             SitePart::Devices,
             SitePart::JoinRequests,
@@ -148,6 +265,10 @@ impl Site {
         ]);
         // An existing site (since IDN Beta11): its Vesper boxes not marked yet relay pairings.
         self.mark_vesper_relays("at the site server's start");
+        // PC names owed before a restart (held in memory only) owed again.
+        if let Some(h) = self.handle() {
+            self.owe_unnamed_pcs(&h);
+        }
         Ok(())
     }
 
@@ -155,41 +276,63 @@ impl Site {
     /// next start).
     pub fn shutdown(&self) {
         self.closing.store(true, Ordering::SeqCst);
+        // The Vesper API's link handler holds the server's router, which holds the server
+        // (and this site): dropped here, or the stopped server would stay alive.
+        self.clear_link_api();
         let _l = lock(&self.membership_lock);
         self.stop();
         let m = self
             .member
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .take();
+            .take()
+            .inspect(|_| self.checkers_changed());
         drop(m);
     }
 
     /// Stops the Site Manager (when running) and writes the last-seen times.
     pub fn stop(&self) {
         let _l = lock(&self.lifecycle);
+        // What waits on it (calls to machines over the link) ends now.
+        self.stops.0.fetch_add(1, Ordering::SeqCst);
+        self.stops.1.notify_waiters();
         let h = self
             .handle
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .take();
+            .take()
+            .inspect(|_| self.checkers_changed());
+        if h.is_some() && self.own_node_told.swap(false, Ordering::SeqCst) {
+            self.tell_own_node(None);
+        }
         if let Some((stop, thread)) = lock(&self.pump).take() {
             // It notices within `event_wait`.
             stop.store(true, Ordering::Relaxed);
             let _ = thread.join();
         }
         if let Some(h) = &h {
+            // Every device the Site Manager knows: online ones now, the others when their Node
+            // last reported (a device that joined and left before this stop included), never
+            // earlier than what is kept.
             let now = unix_now();
             let mut st = lock(&self.state);
-            for d in h.device_health().iter().filter(|d| d.online) {
-                st.stored.last_seen.insert(d.fingerprint.clone(), now);
+            for d in h.device_health() {
+                let t = if d.online { Some(now) } else { d.last_seen };
+                if let Some(t) = t {
+                    let kept = st
+                        .stored
+                        .last_seen
+                        .entry(d.fingerprint.clone())
+                        .or_insert(t);
+                    *kept = (*kept).max(t);
+                }
             }
             self.save(&st);
         }
         if let Some(h) = h {
             // A request may still hold it for a moment.
             let mut h = h;
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 match Arc::try_unwrap(h) {
                     Ok(h) => {
@@ -201,13 +344,37 @@ impl Site {
                         std::thread::sleep(Duration::from_millis(20));
                     }
                     Err(still) => {
-                        drop(still); // stops when the last request holding it ends
+                        // Stopped in the background once the last request holding it lets
+                        // go; until that stop has ended no new one is started
+                        // ([`Site::start`]).
+                        tracing::warn!(
+                            "the site's Site Manager is still used by a request: it stops when that ends"
+                        );
+                        let busy = self.stopping.clone();
+                        busy.store(true, Ordering::SeqCst);
+                        std::thread::spawn(move || {
+                            let mut h = still;
+                            loop {
+                                match Arc::try_unwrap(h) {
+                                    Ok(h) => {
+                                        h.stop();
+                                        break;
+                                    }
+                                    Err(still) => {
+                                        h = still;
+                                        std::thread::sleep(Duration::from_millis(50));
+                                    }
+                                }
+                            }
+                            busy.store(false, Ordering::SeqCst);
+                            tracing::info!("the site's Site Manager from before has stopped");
+                        });
                         break;
                     }
                 }
             }
             tracing::info!("the site's Site Manager stopped");
-            self.changed([SitePart::Status]);
+            self.changed([SitePart::Status, SitePart::RemoteAccess]);
         }
     }
 
@@ -260,15 +427,17 @@ impl Site {
                 if let Some(id) = events::code_ended(entry) {
                     st.held_codes.remove(&id);
                 }
-                if let Some((fp, on)) = events::online(entry) {
+                if let Some(fp) = events::seen(entry) {
                     st.stored.last_seen.insert(fp.to_string(), now);
                     seen = true;
-                    if let Some((_, seen_off)) = st.restarting.get_mut(fp) {
-                        if !on {
-                            *seen_off = true;
-                        } else if *seen_off {
-                            st.restarting.remove(fp);
-                        }
+                }
+                if let Some((fp, on)) = events::online(entry)
+                    && let Some((_, seen_off)) = st.restarting.get_mut(fp)
+                {
+                    if !on {
+                        *seen_off = true;
+                    } else if *seen_off {
+                        st.restarting.remove(fp);
                     }
                 }
                 out.push(e);
@@ -276,6 +445,22 @@ impl Site {
             if seen {
                 self.save(&st);
             }
+        }
+        // Machines asking off site to join, and their requests ending: listed in (and taken
+        // off) Site ▸ Pairings before clients are told to read it again.
+        for (entry, e) in batch.events.iter().zip(out.iter_mut()) {
+            if let Some((token, fp, name, tags)) = events::join_waiting(entry)
+                && let Some(n) = self.offsite_asked(token, fp, name, tags, entry.at)
+                && let Some(d) = e.detail.as_object_mut()
+            {
+                d.insert("pairing".into(), json!(format!("j{n}")));
+            }
+            if let Some(token) = events::join_waiting_ended(entry) {
+                self.offsite_ask_ended(token);
+            }
+        }
+        if batch.missed {
+            self.read_offsite_asks();
         }
         self.emit(out, parts);
         if coded {
@@ -301,6 +486,7 @@ impl Site {
         self.refresh_relay_code(false);
         self.approve_coded_pairings();
         self.revoke_unused_keys();
+        self.give_pc_names(None);
         let Some(h) = self.handle() else { return };
         let a = h.authority();
         let (open, mode) = (a.pairing_open(), our_mode(a.join_mode()));
@@ -357,5 +543,75 @@ impl Site {
             .take(n)
             .cloned()
             .collect()
+    }
+
+    /// `GET /api/v1/site/events`: the newest `n` events as `actor` may see them (the cloud
+    /// backup's error texts for admins only: [`events::for_non_admins`]).
+    pub fn recent_events_for(&self, actor: &Actor, n: usize) -> Vec<SiteEvent> {
+        let all = self.recent_events(n);
+        if actor.is_admin() {
+            return all;
+        }
+        all.iter().map(events::for_non_admins).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cloud_backups_error_text_in_the_event_list_is_for_admins_only() {
+        let data =
+            std::env::temp_dir().join(format!("vesper-site-events-cloud-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data).unwrap();
+        let (tx, mut rx) = broadcast::channel(16);
+        let site = Site::load(&data, "Booth", SiteConfig::off(), tx).expect("loads");
+        let mut failed = events::ours(
+            protocol::SiteEventName::KeyRequested,
+            "rclone copy: words from the remote".into(),
+        );
+        failed.name = "cloud_backup_failed".into();
+        failed.detail = json!({"job": "library", "error": "rclone copy: words from the remote"});
+        site.emit(vec![failed], [SitePart::CloudBackup]);
+
+        let admin = site.actor(&Access::Local, [127, 0, 0, 1].into());
+        assert!(admin.is_admin());
+        let seen = site.recent_events_for(&admin, 10);
+        assert_eq!(
+            seen[0].detail["error"],
+            "rclone copy: words from the remote"
+        );
+
+        for role in [None, Some(Role::Viewer), Some(Role::Operator)] {
+            let other = Actor {
+                role,
+                ..admin.clone()
+            };
+            assert!(!other.is_admin(), "{role:?}");
+            let seen = site.recent_events_for(&other, 10);
+            assert_eq!(seen.len(), 1);
+            assert!(
+                !format!("{:?}", seen[0]).contains("words from the remote"),
+                "{role:?}: {:?}",
+                seen[0]
+            );
+            assert_eq!(
+                seen[0].name, "cloud_backup_failed",
+                "the failure itself stays"
+            );
+            assert_eq!(seen[0].detail["error"], events::CLOUD_ERROR_ADMINS_ONLY);
+        }
+        // What goes out on the channel is the whole event (each WebSocket client gets it as
+        // its role allows: `vesper-server`'s `ws`).
+        let sent = std::iter::from_fn(|| rx.try_recv().ok())
+            .find_map(|m| match &*m {
+                ServerMessage::SiteEvent { event } => Some(event.clone()),
+                _ => None,
+            })
+            .expect("sent");
+        assert_eq!(sent.detail["error"], "rclone copy: words from the remote");
+        drop(site);
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

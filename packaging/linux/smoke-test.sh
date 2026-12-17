@@ -270,6 +270,19 @@ podman run --rm "${debs[@]}" "$image" bash -euc '
   echo "-- enabled"; ls /etc/systemd/system/multi-user.target.wants/ | grep vesper
   echo "-- libraries"; ldd /usr/bin/vesper | grep -c "=> /"
   ! ldd /usr/bin/vesper | grep "not found" || fail "missing libraries"
+  # The Cantor plugin host, beside vesper, with its libraries.
+  test -x /usr/bin/idn-plugin-host || fail "no idn-plugin-host beside vesper"
+  ! ldd /usr/bin/idn-plugin-host | grep "not found" || fail "idn-plugin-host misses libraries"
+  # IDN's helper programs in IDN's programs folder, each with its libraries, FFmpeg from the
+  # package's own lib/ (never the system's), and the FFmpeg notices.
+  for p in idn-codec ffmpeg ffprobe; do
+    test -x /usr/lib/vesper/idn/bin/$p || fail "no $p in /usr/lib/vesper/idn/bin"
+    ! ldd /usr/lib/vesper/idn/bin/$p | grep "not found" || fail "$p misses libraries"
+    ! ldd /usr/lib/vesper/idn/bin/$p | grep -E "libav|libsw" | grep -v "/usr/lib/vesper/idn/lib/" || fail "$p takes FFmpeg from outside /usr/lib/vesper/idn/lib"
+  done
+  /usr/lib/vesper/idn/bin/ffprobe -hide_banner -version | head -n 1
+  test -f /usr/share/doc/vesper/FFMPEG-LICENSE.txt && test -f /usr/share/doc/vesper/FFMPEG-NOTICE.txt || fail "no FFmpeg notices"
+  echo "IDN helpers OK"
 '
 
 echo "== upgrade from 0.2.0's vesper-launcher + vesper-launcher-tray"

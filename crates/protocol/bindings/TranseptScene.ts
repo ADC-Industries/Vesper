@@ -30,4 +30,9 @@ layers: Array<SceneLayer>,
  * Its layers placed by hand in the vertical version (`PUT …/scenes/{id}/vertical`);
  * absent, and for a layer not listed: a centre crop of the scene.
  */
-vertical?: Array<VerticalFrame>, };
+vertical?: Array<VerticalFrame>, 
+/**
+ * Why some of its layers show nothing on this box (a scene from the Codex naming a
+ * camera, input or scene this box doesn't have: "input missing"). Never in a request.
+ */
+problem?: string, };

@@ -167,6 +167,14 @@ pub struct CollectionItems {
     pub presentations: Vec<CollectionItem>,
     /// Its playlists (not folders) by folder path and name.
     pub playlists: Vec<CollectionItem>,
+    /// Its Transept scenes, in their order (kind `transeptScene`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<CollectionItem>>")]
+    pub transept_scenes: Vec<CollectionItem>,
+    /// Its Transept titles, in their order (kind `transeptTitle`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<CollectionItem>>")]
+    pub transept_titles: Vec<CollectionItem>,
 }
 
 /// One item of [`CollectionItems`].
@@ -251,6 +259,81 @@ pub struct CodexSync {
     pub problem: Option<String>,
     /// The media this box keeps (IDN's library cache).
     pub media: CodexCacheStatus,
+    /// Which way the media come: on the site's network, or over the site's link (the
+    /// library wasn't found on this network). Absent until the Codex's library is reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub media_via: Option<CodexVia>,
+    /// The media's way in words, for the box's status (`mediaVia`, or why media come only on
+    /// the site's network).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub media_note: Option<String>,
+    /// Which way the box's documents and requests (writes, backups, presence) reach the site's
+    /// Codex: on the site's network, or over the site's link (the Codex didn't answer on this
+    /// network). Absent until the Codex has answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub docs_via: Option<CodexVia>,
+}
+
+/// Which way a show box reaches its Codex: its documents and requests
+/// ([`CodexSync::docs_via`]) or its media library ([`CodexSync::media_via`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum CodexVia {
+    /// On the site's network (the library's machine reached directly).
+    Lan,
+    /// Over the site's link, through the site's server (off site).
+    Link,
+}
+
+/// `GET /api/v1/codex/link-library` (on the site's server): whose media library the site
+/// offers over its link to the machines that reach the site by the link alone. One library
+/// per site (IDN): a box showing another Codex gets its media on the site's network only.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkLibrary {
+    /// The setting: the server ID of the Codex whose library it is; absent: the default (this
+    /// server's own when it holds an open library, else the one box showing its own Codex
+    /// when there is exactly one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub server_id: Option<String>,
+    /// The server ID of the Codex whose library is offered now (absent: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub served: Option<String>,
+    /// The Codexes it can be: this server's, then the boxes showing their own.
+    pub choices: Vec<LinkLibraryChoice>,
+    /// Why the library isn't offered as set (its box away, the site's link not running).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
+}
+
+/// One Codex [`LinkLibrary`] can be.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkLibraryChoice {
+    /// The server holding it.
+    pub server_id: String,
+    /// That server's name.
+    pub name: String,
+    /// It is this server's own.
+    pub this_server: bool,
+    /// Heard from lately (this server's own: always).
+    pub online: bool,
+}
+
+/// `PUT /api/v1/codex/link-library` (admin, on the site's server).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkLibrarySet {
+    /// The Codex's server ID; absent or `null`: the default.
+    #[serde(default)]
+    #[ts(optional)]
+    pub server_id: Option<String>,
 }
 
 /// The box that holds the site's Codex, as a show box knows it (`ErrorResponse.codex` of a
@@ -311,6 +394,10 @@ pub struct MediaLibraryStatus {
     /// It is served to the site's machines (once the Codex is a member of its site).
     #[serde(default)]
     pub served: bool,
+    /// Its preview copies (while it is open on this box; [`crate::PreviewCopies`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub previews: Option<crate::PreviewCopies>,
 }
 
 /// Documents in a collection, per kind.
@@ -343,6 +430,12 @@ pub struct CollectionCounts {
     pub clear_groups: u32,
     /// Stage layouts.
     pub stage_layouts: u32,
+    /// Vesper Transept's scenes.
+    #[serde(default)]
+    pub transept_scenes: u32,
+    /// Vesper Transept's titles.
+    #[serde(default)]
+    pub transept_titles: u32,
 }
 
 impl CollectionCounts {
@@ -362,6 +455,8 @@ impl CollectionCounts {
             self.macros,
             self.clear_groups,
             self.stage_layouts,
+            self.transept_scenes,
+            self.transept_titles,
         ]
         .iter()
         .map(|&n| u64::from(n))
@@ -658,10 +753,17 @@ pub struct UploadFinished {
     /// The collection.
     pub collection: CollectionId,
     /// The new media asset (`location`: `library`, the media library's item and its
-    /// SHA-256).
-    pub asset: MediaAsset,
-    /// The asset's revision.
+    /// SHA-256). None for a font (`font`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asset: Option<MediaAsset>,
+    /// The asset's revision ("" for a font).
     pub revision: String,
+    /// The upload was a font file (`.ttf`, `.otf`, …): it went into the media library's
+    /// `Fonts` folder, no media asset was made, and every render box takes it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub font: Option<LibraryFont>,
     /// The media library had the file already (the same SHA-256): the uploaded bytes were
     /// dropped and the asset refers to the item that was there.
     pub deduplicated: bool,
@@ -803,6 +905,11 @@ pub struct CollectionMedia {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub problem: Option<String>,
+    /// For a library asset: its item as this box sees it (`notLocal`: "not on this box";
+    /// `needsChoice`: "needs a choice"), with the revision a relink sends back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub library: Option<LibraryItemStatus>,
 }
 
 /// `POST /api/v1/codex/collections/{id}/media/{asset}/relink`: a manual relink to a file the
@@ -819,6 +926,17 @@ pub enum RelinkTarget {
     Library {
         /// The item's ID.
         id: String,
+        /// The item's revision as the client saw it (`LibraryItem.rev`): Vesper's data on the
+        /// item (the relink hint, the file's settings) is written against it, and a change
+        /// made elsewhere since is a `409` with [`LibraryConflict`] (nothing relinked).
+        /// `None`: the latest wins.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        rev: Option<u64>,
+        /// Write over a change made elsewhere (what it replaces is kept as a version).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        overwrite: bool,
     },
     /// A media file the Codex has, by its SHA-256: the library's item with those bytes (or,
     /// for media the library doesn't take, a managed file of the old store).
@@ -1054,6 +1172,583 @@ pub struct LibraryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub duration: Option<f64>,
+    /// Whether its file is on the library's box (`notLocal`: listed, its bytes elsewhere;
+    /// unavailable to play, never fetched while it plays).
+    pub state: LibraryItemState,
+    /// Not here and bigger than the campuses' sync size limit
+    /// (`LibrarySharingSettings.syncMaxMb`): fetched only on request ("Fetch now") or when
+    /// pinned, never by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub too_big: bool,
+    /// Its revision in the library (goes up with every change to it): what a change of it
+    /// sends back as the one it saw (`RelinkTarget::Library.rev`).
+    pub rev: u64,
+}
+
+/// One font of the media library (`GET /api/v1/codex/fonts`): every render box takes it in
+/// (show boxes keep every font of the library on their disk).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryFont {
+    /// The item's lasting ID.
+    pub id: String,
+    /// The font's family, as its file gives it ("Open Sans").
+    pub family: String,
+    /// Its style ("Bold Italic").
+    pub style: String,
+    /// Its weight, 100–900 (400 regular, 700 bold).
+    pub weight: u16,
+    /// Its path in the library (`Fonts/OpenSans-Bold.ttf`).
+    pub path: String,
+    /// Where its file stands on this box.
+    pub state: LibraryItemState,
+    /// Where it stands on the site's show boxes, as each told at its last poll (on the box
+    /// hosting the Codex; boxes not heard from yet aren't listed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<LibraryFontBox>>", optional)]
+    pub boxes: Vec<LibraryFontBox>,
+}
+
+/// A library font on one show box ([`LibraryFont::boxes`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryFontBox {
+    /// The box's name in the site.
+    pub name: String,
+    /// Where the font's file stands there.
+    pub state: LibraryItemState,
+}
+
+/// `GET /api/v1/codex/fonts`: the media library's fonts, by family then weight.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryFonts {
+    /// The fonts.
+    pub fonts: Vec<LibraryFont>,
+}
+
+/// Where a library item's file stands, as the media library (or a show box's copy of it)
+/// says it. Only `local` plays; every other state is unavailable (never fetched while it
+/// plays).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LibraryItemState {
+    /// Its file is here.
+    #[default]
+    Local,
+    /// Listed, its file not on this box ("not on this box").
+    NotLocal,
+    /// Being copied to this box.
+    Fetching,
+    /// Wanted on this box, waiting its turn.
+    Waiting,
+    /// Not in the library (deleted, or not there yet).
+    Missing,
+    /// Copying it failed (tried again).
+    Failed,
+    /// Changed at two places of a synced library: a person chooses which to keep ("needs a
+    /// choice").
+    NeedsChoice,
+}
+
+/// A media asset's library item as this box sees it (`CollectionMedia.library`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryItemStatus {
+    /// The item's lasting ID.
+    pub id: String,
+    /// Where its file stands.
+    pub state: LibraryItemState,
+    /// Its revision in the library, where this box knows it (the library's box; a show box
+    /// doesn't).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rev: Option<u64>,
+    /// Not here and bigger than the campuses' sync size limit: "fetch on request" (the
+    /// library's box only; `POST /codex/library/fetch` or `POST /codex/library/pin`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub too_big: bool,
+    /// Its file's bytes, where this box knows them (the library's box).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub size: Option<u64>,
+    /// Pinned by hand on the library's box (`POST /codex/library/pin`): fetched and kept
+    /// there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub pinned: bool,
+}
+
+/// `409` of a change of a library item made against a revision it no longer has
+/// (`ErrorResponse.current`): someone changed it elsewhere meanwhile. The client loads
+/// theirs (`GET /api/v1/codex/library/{id}`) or sends its change again with
+/// `overwrite: true` (what that replaces is kept: `GET /api/v1/codex/library/{id}/versions`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryConflict {
+    /// The item.
+    pub item: String,
+    /// The revision the change was made against.
+    pub sent_rev: u64,
+    /// The item as it is now (its revision in it).
+    pub theirs: LibraryItem,
+    /// Vesper's data on the item as it is now (`null`: none).
+    #[ts(type = "unknown")]
+    pub theirs_data: serde_json::Value,
+    /// What the change would have written as Vesper's data on it.
+    #[ts(type = "unknown")]
+    pub mine: serde_json::Value,
+}
+
+/// `GET /api/v1/codex/library/{id}/versions`: what overwrites of the item replaced, newest
+/// first (kept for the library trash's days).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryVersions {
+    /// The versions.
+    pub versions: Vec<LibraryVersion>,
+}
+
+/// One version an overwrite replaced.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryVersion {
+    /// The version's own ID (`POST /api/v1/codex/library/versions/{id}/restore`).
+    pub id: String,
+    /// The item it is a version of.
+    pub of: String,
+    /// When it was replaced (Unix seconds).
+    pub at: u64,
+    /// Who replaced it, as the library says it (`""`: this box's own programs).
+    pub by: String,
+    /// The item as it was (the library's form of it).
+    #[ts(type = "unknown")]
+    pub was: serde_json::Value,
+}
+
+/// `POST /api/v1/codex/library/versions/{id}/restore`: gives the item back what the version
+/// had (its title, tags, kind and programs' data, not its file).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreLibraryVersion {
+    /// The item's revision the client last saw (a change since is a `409` with
+    /// [`LibraryConflict`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rev: Option<u64>,
+}
+
+/// `POST /api/v1/codex/library/{id}/choose`: settles an item changed at two places of a
+/// synced library ([`LibraryItemState::NeedsChoice`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ChooseLibraryCopy {
+    /// `true`: take the other place's version ("load their copy"); `false`: this box's
+    /// stays and is sent on ("overwrite").
+    pub theirs: bool,
+}
+
+/// `GET /api/v1/codex/library/duplicates`: the media library's copies of the same file
+/// (media kinds only), for a person to merge. Nothing is merged by itself.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryDuplicates {
+    /// Each file with two or more copies.
+    pub groups: Vec<DuplicateGroup>,
+    /// How many of the library's files have no SHA-256 yet ("still looking at N files"):
+    /// copies among them aren't found yet.
+    pub unhashed: u32,
+}
+
+/// One file with two or more copies in the media library.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateGroup {
+    /// The file's SHA-256.
+    pub sha256: String,
+    /// The copy the library suggests keeping (a hint: the person may keep another). Vesper
+    /// asks it to prefer the copy Vesper's media use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub suggest: Option<String>,
+    /// Why that copy, in plain words.
+    pub suggest_why: String,
+    /// The copies, as the library lists them.
+    pub copies: Vec<DuplicateCopy>,
+}
+
+/// One copy of a file the media library has more than once.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateCopy {
+    /// The item's lasting ID.
+    pub id: String,
+    /// Its path in the library (`@SHARE/…`: in an indexed folder).
+    pub path: String,
+    /// `video`, `picture` or `sound`.
+    pub kind: String,
+    /// Bytes.
+    pub size: u64,
+    /// When it came into the library (Unix seconds; 0 not known).
+    pub added: u64,
+    /// When it was last fetched or played (Unix seconds, to the hour; 0 not known).
+    pub used: u64,
+    /// Who holds it in use, as the library names them (`vesper-codex`: Vesper's media).
+    pub holders: Vec<String>,
+    /// The library may change it (a copy on a share the library may only read: `false`,
+    /// it can't be merged away).
+    pub writable: bool,
+    /// Where Vesper uses it: per collection, its bins.
+    pub uses: Vec<DuplicateUse>,
+}
+
+/// A collection of this Codex that uses a copy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateUse {
+    /// The collection.
+    pub collection: String,
+    /// Its name.
+    pub name: String,
+    /// The names of its media bins holding it.
+    pub bins: Vec<String>,
+}
+
+/// `POST /api/v1/codex/library/merge`: keeps item `keep`, merges each of `drop` into it.
+/// Every dropped id answers as the kept item from then on (Vesper's media on it keep
+/// playing); a dropped copy's file goes into the library's trash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeDuplicates {
+    /// The copy to keep.
+    pub keep: String,
+    /// The copies to merge into it.
+    pub drop: Vec<String>,
+}
+
+/// The answer of a merge: each dropped id merged, or refused with why (one id is merged
+/// whole or not at all).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeReport {
+    /// Merged into the kept copy.
+    pub merged: Vec<String>,
+    /// Not merged.
+    pub refused: Vec<MergeRefused>,
+}
+
+/// A copy a merge left alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeRefused {
+    /// The copy.
+    pub id: String,
+    /// Why, in the library's words.
+    pub why: String,
+}
+
+/// Where the campuses' shared media are kept between them (`LibrarySharingSettings.place`):
+/// none (nothing is shared), or a folder both campuses' Codex boxes reach (a network share
+/// both mount, or a folder a sync tool keeps the same at both). A cloud place may come later.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SharedPlace {
+    /// Nothing is shared with other campuses.
+    #[default]
+    None,
+    /// A folder on the Codex box (a full path; it must exist).
+    Folder {
+        /// Its full path on the Codex box.
+        path: String,
+    },
+}
+
+/// How a collection's media are shared with other campuses (its bins and their media
+/// files; documents stay each campus's own).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SharingMode {
+    /// Kept at this campus only.
+    #[default]
+    NotShared,
+    /// Sent to the other campuses; their changes aren't taken.
+    Publish,
+    /// Taken from another campus; changes here aren't sent.
+    Take,
+    /// Sent and taken.
+    Both,
+}
+
+/// One collection's sharing (`LibrarySharingSettings.collections`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionSharing {
+    /// The collection.
+    pub collection: CollectionId,
+    /// How its media are shared.
+    #[serde(default)]
+    pub mode: SharingMode,
+    /// Keep its playlists' and bins' media ready on this campus's boxes (pinned: copied ahead,
+    /// never removed to make room). On by default.
+    #[serde(default = "yes")]
+    pub keep_ready: bool,
+}
+
+/// Which media files the Codex box keeps on its own disk (`LibrarySharingSettings.keepFiles`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum KeepFiles {
+    /// Every file, other campuses' too (the default).
+    #[default]
+    All,
+    /// Only what is kept ready (pinned) or used lately; other campuses' files stay listed and
+    /// are fetched when kept ready or fetched by hand ("Fetch now"). When the disk needs room,
+    /// files nobody keeps ready are let go of, least recently used first, and stay listed.
+    PinnedOrUsed,
+}
+
+/// `PUT /api/v1/codex/library/sharing` (admins): the campuses settings of this Codex's media
+/// library. Collections not listed are not shared and kept ready.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySharingSettings {
+    /// Campus sync: whether this Codex syncs media with other campuses at all. Off by default
+    /// (between Codexes, things are sent by hand: Send to, Open from). While off, the place
+    /// and the collections' modes below are kept as saved and nothing is synced.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Where shared media are kept between the campuses.
+    #[serde(default)]
+    pub place: SharedPlace,
+    /// This campus's name as the other campuses see it ("" this server's name).
+    #[serde(default)]
+    pub campus_name: String,
+    /// Which files the Codex box keeps on its own disk.
+    #[serde(default)]
+    pub keep_files: KeepFiles,
+    /// The biggest file (MB, 1 MB = 1 MiB) copied between campuses by itself; a bigger one
+    /// travels as an entry only and is fetched on request or when pinned. `0`: no limit;
+    /// at most 1 048 576; default 1024 (1 GB).
+    #[serde(default = "sync_max_mb")]
+    pub sync_max_mb: u64,
+    /// Per collection.
+    #[serde(default)]
+    pub collections: Vec<CollectionSharing>,
+}
+
+/// The campuses' sync size limit by default (MB).
+pub const SYNC_MAX_MB_DEFAULT: u64 = 1024;
+/// The largest sync size limit the library takes (MB).
+pub const SYNC_MAX_MB_MOST: u64 = 1_048_576;
+
+fn sync_max_mb() -> u64 {
+    SYNC_MAX_MB_DEFAULT
+}
+
+impl Default for LibrarySharingSettings {
+    fn default() -> Self {
+        LibrarySharingSettings {
+            enabled: false,
+            place: SharedPlace::default(),
+            campus_name: String::new(),
+            keep_files: KeepFiles::default(),
+            sync_max_mb: SYNC_MAX_MB_DEFAULT,
+            collections: Vec::new(),
+        }
+    }
+}
+
+/// `GET /api/v1/codex/library/sharing` (admins): the settings and how sharing stands, as the
+/// media library reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySharing {
+    /// The settings as saved.
+    pub settings: LibrarySharingSettings,
+    /// The library has a shared place to sync through now.
+    pub connected: bool,
+    /// Why sharing doesn't work now, when it doesn't (the library isn't open here, the folder
+    /// can't be reached).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
+    /// Each shared collection's state.
+    pub shared: Vec<SharedCollectionStatus>,
+    /// Collections other campuses share that this campus doesn't take yet: an admin attaches
+    /// one to a new or an existing collection ([`AttachSharedSet`]).
+    pub available: Vec<AvailableShared>,
+}
+
+/// One shared collection as the media library reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedCollectionStatus {
+    /// The collection (`null`: the library syncs a set no collection of this Codex has).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub collection: Option<CollectionId>,
+    /// The library's id of the collection's set (the same at every campus).
+    pub set: String,
+    /// How it is shared, as the library has it.
+    pub mode: SharingMode,
+    /// The other campuses sharing it, by name.
+    pub campuses: Vec<String>,
+    /// Files on their way to or from this campus.
+    pub waiting: u32,
+    /// Items changed at two campuses that wait for a person's choice.
+    pub needs_choice: u32,
+    /// Items whose transfer failed (tried again).
+    pub failed: u32,
+    /// Problems in the library's words.
+    pub errors: Vec<String>,
+}
+
+/// A collection another campus shares, not taken here yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableShared {
+    /// The library's id of its set.
+    pub set: String,
+    /// Its name at the campus that shares it.
+    pub name: String,
+    /// How many campuses share it through the place (the place doesn't name them; once it is
+    /// taken, [`SharedCollectionStatus::campuses`] does).
+    pub campuses: u32,
+}
+
+/// `POST /api/v1/codex/library/sharing/attach` (admins): takes a collection another campus
+/// shares into a collection of this Codex: a new one named like it (`collection` left out) or
+/// an existing one not shared yet. Its bins and media arrive as that collection's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachSharedSet {
+    /// The library's id of the shared set ([`AvailableShared::set`]).
+    pub set: String,
+    /// An existing collection (left out: a new one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub collection: Option<CollectionId>,
+    /// `take` (the default) or `both`.
+    #[serde(default = "take")]
+    pub mode: SharingMode,
+}
+
+fn take() -> SharingMode {
+    SharingMode::Take
+}
+
+/// `GET /api/v1/codex/library/ready?playlist=` or `?collection=`: whether the media a playlist
+/// (or a collection's playlists and bins) use are on each box, the Codex box first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaReadiness {
+    /// The library items asked about.
+    pub items: u32,
+    /// Per box: the Codex box, then the show boxes that told the Codex lately.
+    pub boxes: Vec<BoxReadiness>,
+}
+
+/// How one box stands for the items asked about.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxReadiness {
+    /// Its name.
+    pub name: String,
+    /// Its IDN fingerprint ("" the Codex box).
+    pub fingerprint: String,
+    /// The Codex box (its library) rather than a show box (its cache).
+    pub codex: bool,
+    /// When it last told (RFC 3339 UTC; the Codex box: now).
+    pub as_of: String,
+    /// Items on its disk, ready to play.
+    pub local: u32,
+    /// Items being copied.
+    pub fetching: u32,
+    /// Bytes of the items being copied done so far.
+    pub fetching_done: u64,
+    /// Bytes of the items being copied in all.
+    pub fetching_total: u64,
+    /// Items not on it (and not on their way).
+    pub not_local: u32,
+    /// Of `notLocal`, items over the campuses' sync size limit: fetched only on request or
+    /// when pinned (the Codex box only).
+    #[serde(default)]
+    pub too_big: u32,
+    /// Items whose copy failed (tried again), with why.
+    pub failed: Vec<ItemProblem>,
+    /// Items changed at two campuses waiting for a choice (the Codex box only).
+    pub needs_choice: u32,
+    /// The items not ready on it (any state but local), at most 500.
+    pub not_ready: Vec<String>,
+    /// Items it keeps ready (pinned).
+    pub pinned: u32,
+    /// Bytes its library or cache uses.
+    pub bytes_used: u64,
+    /// Its cache's cap in bytes (0: none).
+    pub cap_bytes: u64,
+    /// The disk's free bytes (the Codex box; 0 not known).
+    pub free_bytes: u64,
+}
+
+/// An item and what went wrong with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemProblem {
+    /// The library item.
+    pub id: String,
+    /// Why, in the library's words.
+    pub why: String,
+}
+
+/// `POST /api/v1/codex/library/fetch`: copies the media of a playlist, a collection or the
+/// items given to the Codex box (where it keeps only what is pinned) and to each show box
+/// now, in the background, at low priority. Never asked by playback.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchMedia {
+    /// A playlist's media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub playlist: Option<String>,
+    /// A collection's playlists' and bins' media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub collection: Option<CollectionId>,
+    /// These library items.
+    #[serde(default)]
+    pub items: Vec<String>,
+}
+
+/// `POST /api/v1/codex/library/pin`: library items pinned (or no longer) by hand on the Codex
+/// box: fetched there now and kept (a file over the sync size limit too), whatever the
+/// collections' "keep ready". Recordings and exports stay at their campus and are refused.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PinMedia {
+    /// The library items.
+    pub items: Vec<String>,
+    /// Pin them (`false`: no longer pinned by hand).
+    pub pin: bool,
+}
+
+/// The answer of a pin: how many items are pinned by hand now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedMedia {
+    /// Items pinned by hand on the Codex box.
+    pub pinned: u32,
+}
+
+/// The answer of a fetch: how many items the Codex box fetches, and the show boxes asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchStarted {
+    /// Items the Codex box fetches now.
+    pub fetching: u32,
+    /// Show boxes asked to copy them.
+    pub boxes: u32,
 }
 
 /// A part of the Codex that changed (`codexChanged`): refetch it.

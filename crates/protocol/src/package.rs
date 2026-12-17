@@ -201,7 +201,8 @@ pub struct CreatePackage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageItemRef {
-    /// `presentation` or `playlistNode` (a playlist, not a folder).
+    /// `presentation`, `playlistNode` (a playlist, not a folder), `transeptScene` (with the
+    /// titles and scenes it shows) or `transeptTitle`.
     pub kind: DocumentKind,
     /// Its ID.
     pub id: String,

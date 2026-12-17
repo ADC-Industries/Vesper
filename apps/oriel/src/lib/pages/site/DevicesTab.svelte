@@ -12,11 +12,18 @@
   // (`SiteDevice.machine`: system, CPU, GPUs, memory, uptime; in the same words as "This
   // Vesper"). A device whose Node doesn't report them (an older Node, no Node) shows none.
   // Reusable (Oriel's Site page, the web admin panel's Machines online): "This Vesper" and
-  // Mosaic's boxes come as props.
+  // Mosaic's boxes come as props. A machine reached over the site's link shows its link (in use
+  // up/down, loss, round trip), a "Slow link" warning with IDN's reasons and the last link test
+  // with its time; "Test link" (operators and admins) runs IDN's test (at most 16 MiB or 5 s
+  // each way), refused plainly while the link is busy. The site's need of a link is one line
+  // above the table. `site_link_slow` / `site_link_tested` refetch the devices; while a test
+  // runs the list is read again every 2 s as well.
   import type { DeviceService, SiteDevice } from "$protocol";
   import { Button, StatusDot } from "@vesper/ui";
   import { useSite } from "../../site/host";
-  import { HEALTH, canRestartService, connectionText, deviceKindLine, deviceName, deviceSummary, healthText, idnCompatBadge, relayToggle, serviceState } from "./logic";
+  import { HEALTH, formatWhen, canRestartService, connectionText, deviceKindLine, deviceName, deviceSummary, healthText, idnCompatBadge, linkLine, needText, relayToggle, serviceState, slowText, testLine } from "./logic";
+  import { errorText } from "@vesper/client";
+  import { onDestroy } from "svelte";
   import type { MosaicBox, MosaicChannel } from "$protocol";
   import { machineLines } from "../../shell/details";
   import { boxSummary, updatesNote } from "./mosaic";
@@ -45,6 +52,40 @@
   let restartOpen = $state<string | null>(null);
 
   let list = $derived(sitePage.devices.filter((d) => d.health !== "removed"));
+
+  // The link test: operators and admins; a refusal (busy) shown on the device's row.
+  let canTest = $derived(!!sitePage.status?.you && sitePage.status.you.role !== "viewer");
+  let testing = $state<Record<string, boolean>>({});
+  let testRefused = $state<Record<string, string>>({});
+  let anyOnLink = $derived(list.some((d) => d.link));
+  let running = $derived(list.some((d) => d.link?.test?.state === "running"));
+  let now = $state(Date.now());
+  let poll: ReturnType<typeof setInterval> | null = null;
+  $effect(() => {
+    if (running && !poll) poll = setInterval(() => void sitePage.loadDevices(), 2000);
+    if (!running && poll) {
+      clearInterval(poll);
+      poll = null;
+    }
+  });
+  $effect(() => {
+    if (sitePage.devices) now = Date.now();
+  });
+  onDestroy(() => poll && clearInterval(poll));
+  async function testLink(d: SiteDevice) {
+    const s = sitePage.client();
+    if (!s) return;
+    testing = { ...testing, [d.fingerprint]: true };
+    testRefused = Object.fromEntries(Object.entries(testRefused).filter(([k]) => k !== d.fingerprint));
+    try {
+      await s.linkTest(d.fingerprint);
+    } catch (e) {
+      testRefused = { ...testRefused, [d.fingerprint]: errorText(e) };
+    } finally {
+      testing = { ...testing, [d.fingerprint]: false };
+      void sitePage.loadDevices();
+    }
+  }
   let removed = $derived(sitePage.devices.filter((d) => d.health === "removed"));
 
   async function identify(d: SiteDevice) {
@@ -99,6 +140,8 @@
 
 {#if sitePage.problems.devices}<p class="st-problem">Couldn't read the devices: {sitePage.problems.devices}</p>{/if}
 
+{#if anyOnLink && sitePage.linkNeed}<p class="st-meta need" data-testid="site-link-need">{needText(sitePage.linkNeed)}</p>{/if}
+
 {#if here}
   <section class="here" aria-label="This Vesper" data-testid="this-vesper">
     <span class="st-strong">{here[0]}</span>
@@ -138,6 +181,20 @@
                 </span>
               {/if}
             </span>
+            {#if d.link}
+              {@const slow = slowText(d.link, sitePage.linkNeed)}
+              <div class="link-block">
+                <div class="st-meta" data-testid="device-link">{linkLine(d.link)}</div>
+                {#if slow}<div class="slow" role="status" data-testid="device-link-slow">{slow}{d.link.slowSince ? ` (since ${formatWhen(d.link.slowSince, now)})` : ""}</div>{/if}
+                {#if d.link.test}{@const t = testLine(d.link.test, now)}<div class="test" data-testid="device-link-test"><StatusDot status={t.status} pulse={d.link.test.state === "running"} label={t.text} /></div>{/if}
+                {#if testRefused[d.fingerprint]}<div class="refused" role="alert" data-testid="device-link-refused">{testRefused[d.fingerprint]}</div>{/if}
+                {#if canTest}
+                  <div class="test-btn">
+                    <Button size="sm" onclick={() => testLink(d)} disabled={testing[d.fingerprint] || d.link.test?.state === "running"} title="Measure what this machine's link carries: at most 16 MiB or 5 s each way. Refused while the link is busy (over 2 Mbit/s).">{d.link.test?.state === "running" || testing[d.fingerprint] ? "Testing…" : "Test link"}</Button>
+                  </div>
+                {/if}
+              </div>
+            {/if}
           </td>
           <td class="status">
             <StatusDot status={HEALTH[d.health]?.status ?? "off"} label={healthText(d)} />
@@ -249,6 +306,28 @@
   }
   .problem {
     margin-top: 2px;
+  }
+  .slow {
+    margin-top: 2px;
+    color: var(--warn);
+    font-size: var(--fs-sm);
+  }
+  .refused {
+    margin-top: 2px;
+    color: var(--danger-text);
+    font-size: var(--fs-sm);
+  }
+  .test :global(.ui-status .label) {
+    white-space: normal;
+  }
+  .need {
+    margin: 0 0 10px;
+  }
+  .test-btn {
+    margin-top: 4px;
+  }
+  .link-block {
+    margin-top: 6px;
   }
   /* A machine's details: each fact whole on a line where it fits. */
   .fact {

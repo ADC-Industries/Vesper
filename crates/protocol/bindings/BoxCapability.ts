@@ -4,4 +4,4 @@
  * What a box can do beyond showing one source per screen: the site's server sends only what
  * a box says it can do and asks for an update otherwise.
  */
-export type BoxCapability = "walls" | "sync" | "cec" | "power" | "slideshow" | "audio" | "media" | "unknown";
+export type BoxCapability = "walls" | "sync" | "cec" | "power" | "slideshow" | "audio" | "media" | "tv" | "tvVolume" | "unknown";

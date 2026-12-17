@@ -36,6 +36,7 @@
   import { binDrag } from "./binDrag.svelte";
   import { editTarget, type EditTarget } from "../../shell/editTargets.svelte";
   import { listClipboard } from "../../edit/listClipboard.svelte";
+  import { itemBadge } from "./libraryItems";
 
   let { conn, readOnly }: { conn: Connection; readOnly: boolean } = $props();
 
@@ -382,7 +383,9 @@
             <span class="thumb">
               <!-- A missing file has no thumbnail (404): no broken-image icon. -->
               {#if m.availability !== "missing"}<img src={thumb(m)} alt="" loading="lazy" draggable="false" />{/if}
-              {#if m.availability !== "online"}<span class="badge warn">{m.availability === "missing" ? "MISSING" : "COPYING"}</span>
+              {#if itemBadge(m)}
+                {@const st = itemBadge(m)!}
+                <span class="badge" class:warn={st.warn} title={st.long} data-testid="item-state">{st.text}</span>
               {:else if prepBadge(mediaPrep.jobFor(m.asset.id), m.asset)}
                 {@const b = prepBadge(mediaPrep.jobFor(m.asset.id), m.asset)!}
                 <span class="badge" class:warn={b.warn} data-testid="prep-badge">{b.text}</span>

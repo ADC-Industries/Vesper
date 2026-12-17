@@ -59,11 +59,11 @@ use idn_open_protocol::codec::Codec;
 use protocol::{
     ApiError, ErrorCode, FACEBOOK_INGEST, PutTranseptDestination, RecordingContainer,
     ServerMessage, StreamCodec, StreamEncoder, StreamMix, StreamQuality, StreamService,
-    TRANSEPT_MAX_DESTINATIONS, TranseptAlert, TranseptDestination, TranseptDiskStatus,
-    TranseptFormat, TranseptHealth, TranseptIngestStatus, TranseptIsoStatus, TranseptRecordingFile,
-    TranseptRecordingSettings, TranseptRecordingStatus, TranseptResolution, TranseptStreamState,
-    TranseptStreamStatus, TranseptStreamsSettings, TranseptStreamsStatus, YOUTUBE_BACKUP_INGEST,
-    YOUTUBE_INGEST,
+    TRANSEPT_DISK_LOW_S, TRANSEPT_DISK_RATE_AFTER_S, TRANSEPT_MAX_DESTINATIONS, TranseptAlert,
+    TranseptDestination, TranseptDiskStatus, TranseptFormat, TranseptHealth, TranseptIngestStatus,
+    TranseptIsoStatus, TranseptRecordingFile, TranseptRecordingSettings, TranseptRecordingStatus,
+    TranseptResolution, TranseptStreamState, TranseptStreamStatus, TranseptStreamsSettings,
+    TranseptStreamsStatus, YOUTUBE_BACKUP_INGEST, YOUTUBE_INGEST,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -153,6 +153,11 @@ struct Iso {
     /// `error` says why).
     run: Option<(Arc<Gateway>, u64, FrameTap)>,
     error: Option<String>,
+}
+
+/// The folder whose disk is shown: `recording`'s while one runs, else the settings' one.
+fn disk_folder(recording: Option<&Path>, settings: impl FnOnce() -> PathBuf) -> PathBuf {
+    recording.map_or_else(settings, Path::to_path_buf)
 }
 
 /// The recording in progress.
@@ -750,8 +755,12 @@ impl TranseptStreams {
             StreamMix::Vertical => self.tap_vertical(&gw)?,
         };
         // Both carry the stream mix (each program frame's mix, stamped as that frame; the
-        // vertical version's frames are made from the same program frames).
-        self.sound.attach(&gw);
+        // vertical version's frames are made from the same program frames); mixed in Cantor,
+        // the vertical version's may be a desk bus of its own.
+        match mix {
+            StreamMix::Main => self.sound.attach(&gw),
+            StreamMix::Vertical => self.sound.attach_vertical(&gw),
+        }
         let p = Program {
             gw: gw.clone(),
             tap,
@@ -1110,9 +1119,10 @@ impl TranseptStreams {
             igw.set_split(d, split_s, split_mb);
         }
         let tap = if feed == Feed::Vertical {
-            // The vertical version carries the stream mix, as program does.
+            // The vertical version carries the stream mix, as program does (mixed in
+            // Cantor, maybe a desk bus of its own).
             let tap = self.tap_vertical(&igw).map_err(|e| e.message)?;
-            self.sound.attach(&igw);
+            self.sound.attach_vertical(&igw);
             tap
         } else {
             let sink = igw.clone();
@@ -1212,13 +1222,21 @@ impl TranseptStreams {
 
     /// `GET /transept/streams/status`: the disk read afresh (off the lock).
     pub fn status(&self) -> TranseptStreamsStatus {
-        let folder = self.folder_of(&lock(&self.inner).stored.recording);
+        let folder = self.disk_folder(&lock(&self.inner));
         let free = vesper_codex::disk::space(&folder).ok().map(|s| s.available);
         let mut g = lock(&self.inner);
-        if free.is_some() {
+        // (Kept only while the folder is still the one read: a recording may have started.)
+        if free.is_some() && self.disk_folder(&g) == folder {
             g.free = free;
         }
         self.build(&g)
+    }
+
+    /// The folder whose disk the status shows: the running recording's, else the settings'.
+    fn disk_folder(&self, g: &Inner) -> PathBuf {
+        disk_folder(g.recording.as_ref().map(|r| r.folder.as_path()), || {
+            self.folder_of(&g.stored.recording)
+        })
     }
 
     /// The status from what the gateways say now.
@@ -1303,16 +1321,13 @@ impl TranseptStreams {
         let per_hour =
             bytes_per_hour(video_mbps(settings.quality, format, true)) * (1 + cams as u64);
         let disk = TranseptDiskStatus {
-            folder: g
-                .recording
-                .as_ref()
-                .map_or_else(|| self.folder_of(settings), |r| r.folder.clone())
-                .display()
-                .to_string(),
+            folder: self.disk_folder(g).display().to_string(),
             free_bytes: g.free,
             bytes_per_hour: per_hour,
             needed_bytes: needed_bytes(settings, format, cams),
+            ..TranseptDiskStatus::default()
         };
+        let disk = with_time_left(disk, settings.min_free_gb, recording.as_ref());
         let mut alerts = Vec::new();
         let mut trouble = |about: &str, health: TranseptHealth, text: Option<&String>| {
             if health == TranseptHealth::Ok {
@@ -1392,7 +1407,20 @@ impl TranseptStreams {
             g.trouble.clear();
             g.dropped.clear();
             g.dropping.clear();
+            // The disk while idle too (other writers fill it), every [`DISK_EVERY`].
+            let folder = g
+                .disk_read
+                .is_none_or(|t| t.elapsed() >= DISK_EVERY)
+                .then(|| self.disk_folder(&g));
             drop(g);
+            if let Some(folder) = folder {
+                let free = vesper_codex::disk::space(&folder).ok().map(|s| s.available);
+                let mut g = lock(&self.inner);
+                g.disk_read = Some(Instant::now());
+                if free.is_some() && self.disk_folder(&g) == folder {
+                    g.free = free;
+                }
+            }
             self.publish();
             return;
         }
@@ -1702,6 +1730,40 @@ fn dkey(mix: StreamMix, id: u64) -> u64 {
     }
 }
 
+/// `disk` with how long recording can go on (see [`TranseptDiskStatus::seconds_left`]): the
+/// free space less the half of `min_free_gb` where a recording stops, at the running
+/// recording's own rate (every file it writes, while not paused) once it has run
+/// [`TRANSEPT_DISK_RATE_AFTER_S`], else at `bytes_per_hour`; `low` under
+/// [`TRANSEPT_DISK_LOW_S`] or under `needed_bytes`.
+fn with_time_left(
+    mut disk: TranseptDiskStatus,
+    min_free_gb: f64,
+    rec: Option<&TranseptRecordingStatus>,
+) -> TranseptDiskStatus {
+    let Some(free) = disk.free_bytes else {
+        return disk;
+    };
+    let written = rec.map_or(0, |r| {
+        r.bytes
+            + r.isos.iter().map(|i| i.bytes).sum::<u64>()
+            + r.vertical.as_ref().map_or(0, |v| v.bytes)
+    });
+    let current =
+        rec.is_some_and(|r| !r.paused && r.duration_s >= TRANSEPT_DISK_RATE_AFTER_S && written > 0);
+    let per_second = if current {
+        written as f64 / rec.map_or(1, |r| r.duration_s) as f64
+    } else {
+        disk.bytes_per_hour as f64 / 3600.0
+    };
+    let reserve = (min_free_gb.max(0.0) * 1e9 / 2.0) as u64;
+    let usable = free.saturating_sub(reserve);
+    disk.seconds_left = (per_second > 0.0).then(|| (usable as f64 / per_second) as u64);
+    disk.at_current_rate = current;
+    disk.low =
+        free < disk.needed_bytes || disk.seconds_left.is_some_and(|s| s < TRANSEPT_DISK_LOW_S);
+    disk
+}
+
 /// The least free space a recording starts with: the minimum set, or 15 minutes of it.
 fn needed_bytes(r: &TranseptRecordingSettings, format: TranseptFormat, isos: usize) -> u64 {
     let hour = bytes_per_hour(video_mbps(r.quality, format, true)) * (1 + isos as u64);
@@ -1803,6 +1865,69 @@ mod tests {
             selected: true,
             ..PutTranseptDestination::default()
         }
+    }
+
+    /// While a recording runs, its folder's disk is shown, whatever the settings say now
+    /// (changed mid-recording); else the settings' folder.
+    #[test]
+    fn the_disk_shown_is_the_running_recording_s() {
+        let settings = || PathBuf::from("/settings-now");
+        assert_eq!(
+            disk_folder(Some(Path::new("/recording")), settings),
+            PathBuf::from("/recording")
+        );
+        assert_eq!(disk_folder(None, settings), PathBuf::from("/settings-now"));
+    }
+
+    #[test]
+    fn the_disk_says_how_long_recording_can_go_on() {
+        const GB: u64 = 1_000_000_000;
+        let disk = |free: Option<u64>| TranseptDiskStatus {
+            folder: "/rec".into(),
+            free_bytes: free,
+            bytes_per_hour: 3600 * 1_000_000, // 1 MB/s
+            needed_bytes: GB,
+            ..TranseptDiskStatus::default()
+        };
+        // Not recording: at the settings' rate, the half of the minimum kept back.
+        let d = with_time_left(disk(Some(11 * GB)), 2.0, None);
+        assert_eq!(d.seconds_left, Some(10_000));
+        assert!(!d.at_current_rate && !d.low);
+        // Unknown free space: nothing worked out.
+        let d = with_time_left(disk(None), 2.0, None);
+        assert_eq!((d.seconds_left, d.low), (None, false));
+        // A recording past its first half minute: its own rate (4 MB/s over every file).
+        let mut rec = TranseptRecordingStatus {
+            duration_s: 100,
+            bytes: 300_000_000,
+            isos: vec![TranseptIsoStatus {
+                bytes: 100_000_000,
+                ..TranseptIsoStatus::default()
+            }],
+            ..TranseptRecordingStatus::default()
+        };
+        let d = with_time_left(disk(Some(11 * GB)), 2.0, Some(&rec));
+        assert_eq!(d.seconds_left, Some(2_500));
+        assert!(d.at_current_rate && !d.low);
+        // Under ten minutes left: low.
+        let d = with_time_left(disk(Some(3 * GB)), 2.0, Some(&rec));
+        assert_eq!(d.seconds_left, Some(500));
+        assert!(d.low);
+        // Paused, or too young to tell: the settings' rate again.
+        rec.paused = true;
+        let d = with_time_left(disk(Some(11 * GB)), 2.0, Some(&rec));
+        assert_eq!((d.seconds_left, d.at_current_rate), (Some(10_000), false));
+        rec.paused = false;
+        rec.duration_s = TRANSEPT_DISK_RATE_AFTER_S - 1;
+        let d = with_time_left(disk(Some(11 * GB)), 2.0, Some(&rec));
+        assert!(!d.at_current_rate);
+        // Less free than a recording needs to start: low whatever the time.
+        let slow = TranseptDiskStatus {
+            bytes_per_hour: 3600,
+            ..disk(Some(GB / 2))
+        };
+        let d = with_time_left(slow, 0.0, None);
+        assert!(d.seconds_left.unwrap() > TRANSEPT_DISK_LOW_S && d.low);
     }
 
     #[test]

@@ -228,6 +228,7 @@ describe("ShowSocket", () => {
       inputs: [],
       globalLayers: [],
       multiview: [],
+      multiviewLayout: "all" as const,
       streamMix: { sources: [], masterDb: 0, masterMuted: false },
       vertical: { enabled: false, mode: "follow" as const, running: false, width: 1080, height: 1920, transition: { kind: "mix" as const, durationMs: 1000 } },
       rundowns: [],
@@ -236,6 +237,16 @@ describe("ShowSocket", () => {
     };
     t.last().receive({ type: "transeptChanged", transept });
     expect(onTranseptChanged).toHaveBeenCalledWith({ type: "transeptChanged", transept });
+  });
+
+  it("passes cantorChanged on", () => {
+    const onCantorChanged = vi.fn();
+    const t = setup({ onCantorChanged });
+    t.socket.start();
+    t.connect(1);
+    const cantor = { enabled: true, running: true, version: 7, snapshotFades: { Sunday: 0.5 }, vesperInput: 63, wedges: [], talkbackInput: 62, talker: false, layers: [], block: 64, recallScope: { channels: true, buses: true, outputs: true }, defaultFadeS: 0.2, configVersion: 0, offerStarters: false, feedback: [], autoMarkers: true, setList: [] };
+    t.last().receive({ type: "cantorChanged", cantor });
+    expect(onCantorChanged).toHaveBeenCalledWith({ type: "cantorChanged", cantor });
   });
 
   it("passes transeptSoundLevels on", () => {
@@ -253,7 +264,7 @@ describe("ShowSocket", () => {
     const t = setup({ onTranseptStreamsChanged });
     t.socket.start();
     t.connect(1);
-    const streams = { streams: [], disk: { folder: "/rec", bytesPerHour: 1, neededBytes: 2 }, alerts: [], busy: false };
+    const streams = { streams: [], disk: { folder: "/rec", bytesPerHour: 1, neededBytes: 2, atCurrentRate: false, low: false }, alerts: [], busy: false };
     t.last().receive({ type: "transeptStreamsChanged", streams });
     expect(onTranseptStreamsChanged).toHaveBeenCalledWith({ type: "transeptStreamsChanged", streams });
   });

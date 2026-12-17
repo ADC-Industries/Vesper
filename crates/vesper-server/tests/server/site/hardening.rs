@@ -437,7 +437,9 @@ async fn listed_key(addr: SocketAddr, auth: &str, name: &str) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_approved_pairing_whose_answer_is_never_fetched_revokes_its_key() {
     let fx = fixture("site-pair-unfetched");
-    let life = Duration::from_secs(2);
+    // Long enough for the three pairings below to be asked for, approved and (one) fetched
+    // under a loaded test run: one that ended before its approval or fetch fails the test.
+    let life = Duration::from_secs(6);
     let server = start_with(
         &fx,
         false,
@@ -494,6 +496,8 @@ async fn an_approved_pairing_whose_answer_is_never_fetched_revokes_its_key() {
     // since IDN Beta8 for a key approved as its client withdrew): the expiry takes it in its
     // stride.
     let early = ask("Laptop").await;
+    // Every pairing's life ends by then (the Laptop's was asked for last).
+    let ended = tokio::time::Instant::now() + life;
     approve(admin.clone()).await;
     let laptop = listed_key(addr, &admin, "Oriel – Laptop").await;
     let laptop_id = laptop["id"].as_str().unwrap().to_string();
@@ -511,7 +515,7 @@ async fn an_approved_pairing_whose_answer_is_never_fetched_revokes_its_key() {
     );
 
     // The pairing ends: the key that reached no one is revoked.
-    tokio::time::sleep(life).await;
+    tokio::time::sleep_until(ended).await;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let key = listed_key(addr, &admin, "Oriel – Tablet").await;

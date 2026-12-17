@@ -7,7 +7,7 @@
 //!   Transept; each shared by everyone using that app on the PC). A PC paired by Oriel alone gets an id of its own (`pc-` and 16 hex digits).
 //!   Remove revokes every key of the row. A key revoked elsewhere (Site ▸ API keys, the
 //!   unused-key sweep) leaves its row, and a row left without keys goes
-//!   ([`Site::prune_pcs`]). At the site's server a named key for `app:vesper` counts only
+//!   ([`Site::prune_pcs`]); a row that goes either way has its link machine revoked. At the site's server a named key for `app:vesper` counts only
 //!   while it is a PC's ([`Site::verify`]).
 //! - **Minted codes**: one-time codes an admin makes with a role, kept in memory (a restart
 //!   ends them), at most [`protocol::MAX_MINTED_PAIRING_CODES`] at once, each for
@@ -164,7 +164,7 @@ impl Site {
 
     /// Records a PC paired just now with its keys, made at this server: `id` its Launcher's
     /// machine id (a new `pc-…` id without one). A machine pairing again keeps its row: its
-    /// keys from before are revoked, and it takes the new name and role. While the site isn't
+    /// keys and its link machine from before are revoked, and it takes the new name and role. While the site isn't
     /// set up and nobody holds the setup, this PC holds it. The row's id.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_pc(
@@ -178,7 +178,7 @@ impl Site {
         via: Option<&str>,
     ) -> String {
         let id = id.map(str::to_string).unwrap_or_else(new_pc_id);
-        let old: Vec<String> = {
+        let (again, old): (bool, Vec<String>) = {
             let mut st = lock(&self.state);
             let before = st.stored.pcs.get(&id).cloned();
             let paired_at = before.as_ref().map_or_else(unix_now, |p| p.paired_at);
@@ -199,7 +199,8 @@ impl Site {
                 tracing::info!(pc = %name, "the site isn't set up yet: this PC holds its setup");
             }
             self.save(&st);
-            before
+            let again = before.is_some();
+            let old = before
                 .map(|b| {
                     b.keys()
                         .filter(|k| {
@@ -208,10 +209,16 @@ impl Site {
                         .cloned()
                         .collect()
                 })
-                .unwrap_or_default()
+                .unwrap_or_default();
+            (again, old)
         };
         if !old.is_empty() {
             self.end_sessions_of(&id);
+        }
+        if again {
+            // Its link machine from before goes too: the pairing's new enrolment token makes
+            // the PC a new one (the old one would stay a member with this row's tag).
+            self.revoke_pc_link(&id);
         }
         for k in old {
             match self.revoke_key_as_server(&k) {
@@ -339,6 +346,8 @@ impl Site {
             };
             let mut st = lock(&self.state);
             let pc = st.stored.pcs.get_mut(id).ok_or_else(|| no_pc(id))?;
+            // A PC with a Launcher is a machine of the site: its Node takes the new name.
+            let renamed = name.as_ref().is_some_and(|n| *n != pc.name) && pc.launcher_key.is_some();
             if let Some(n) = name {
                 pc.name = n;
             }
@@ -346,7 +355,7 @@ impl Site {
                 pc.role = r;
             }
             self.save(&st);
-            Ok(())
+            Ok(renamed)
         })();
         self.audit(
             actor,
@@ -354,7 +363,10 @@ impl Site {
             &detail,
             r.as_ref().err().map(|e| e.message.as_str()),
         );
-        r?;
+        if r? {
+            // Its machine's IDN Node named after the row ([`crate::machine_names`]).
+            self.owe_pc_name(id);
+        }
         self.changed([SitePart::Pcs, SitePart::Session]);
         self.listed_pc(actor, id)
     }
@@ -468,6 +480,8 @@ impl Site {
                 }
             }
         }
+        // Its machine on the link (enrolled at its Launcher's pairing) goes with it.
+        self.revoke_pc_link(id);
         tracing::info!(pc = %pc.name, id, by = %actor.client, "PC removed: its keys are revoked");
         self.changed([
             SitePart::Pcs,
@@ -516,6 +530,9 @@ impl Site {
         };
         for id in &gone {
             self.end_sessions_of(id);
+            // A row that went (its keys gone or revoked) takes its link machine with it, as
+            // a removed one does.
+            self.revoke_pc_link(id);
         }
         self.changed([SitePart::Pcs, SitePart::Status]);
         true

@@ -30,8 +30,9 @@
     ondeny(p, r);
   }
   function what(p: PairingRequest): string {
+    if (p.askingToJoin) return "Asking to join from off site";
     if (!p.launcher) return "Oriel";
-    return p.appKeys ? "Vesper Launcher, with this PC's app keys (Oriel, Transept)" : "Vesper Launcher (a display PC: no apps)";
+    return p.appKeys ? "Vesper Launcher, with this PC's app keys (Oriel, Transept, Cantor | Live)" : "Vesper Launcher (a display PC: no apps)";
   }
 </script>
 
@@ -39,7 +40,15 @@
   <div class="request" data-testid="pairing-request">
     <div class="who st-two">
       <span class="st-strong">{p.client}</span>
-      <span class="st-meta">{what(p)} · asked at {p.via}{p.relayed ? " (relayed)" : ""}{p.address ? ` · ${p.address}` : ""} · {ago(p.askedAt)}</span>
+      <span class="st-meta">{what(p)} · asked at {p.via}{p.relayed ? " (relayed)" : ""}{p.address && !p.offSiteJoin ? ` · ${p.address}` : ""} · {ago(p.askedAt)}</span>
+      {#if p.askingToJoin}
+        <span class="st-meta offsite" data-testid="pairing-offsite">With off-site join token “{p.offSiteJoin}”. It is not on the site at all until you approve it; a PC with Vesper Launcher is then paired with the role below. Approve only if you expect this machine.</span>
+      {:else if p.offSiteJoin}
+        <span class="st-meta offsite" data-testid="pairing-offsite">Joined off site with token “{p.offSiteJoin}”: it is on the site's link only. Approve only if you expect this PC.</span>
+      {/if}
+      {#if p.replacesPc}
+        <span class="st-meta offsite" data-testid="pairing-replaces">Gives the machine ID of PC “{p.replacesPc}”. Approving it replaces that PC: its keys stop working. Approve only if this is that PC pairing again.</span>
+      {/if}
     </div>
     {#if p.checkCode}
       <div class="code">
@@ -49,7 +58,7 @@
       </div>
     {/if}
     {#if denying === p.id}
-      <label class="field">Reason<input type="text" bind:value={reason} placeholder="Told to that PC (optional)" onkeydown={(e) => e.key === "Enter" && deny(p)} /></label>
+      <label class="field">Reason<input type="text" bind:value={reason} placeholder={p.askingToJoin ? "For the audit (the machine is only told no)" : "Told to that PC (optional)"} onkeydown={(e) => e.key === "Enter" && deny(p)} /></label>
       <Button size="sm" onclick={() => (denying = null)}>Cancel</Button>
       <Button size="sm" variant="danger" onclick={() => deny(p)}>Deny</Button>
     {:else}
@@ -81,6 +90,9 @@
   }
   .who {
     flex: 1 1 240px;
+  }
+  .offsite {
+    color: var(--warn);
   }
   .code {
     display: flex;

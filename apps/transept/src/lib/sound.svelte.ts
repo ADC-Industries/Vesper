@@ -1,5 +1,6 @@
 // The stream mix's requests (`/api/v1/transept/sound…`): faders, mutes and solos
-// (operators), the sources in the mix (admins). Each answer is applied to the status at once
+// (operators), the sources in the mix and the vertical version's desk bus (admins). While Cantor
+// mixes the stream, the faders move the desk (`desk:N`, the stream bus as the master). Each answer is applied to the status at once
 // (`transeptChanged` follows); a failure is a toast in the server's words. The meters
 // (`transeptSoundLevels`) are kept here for the strip.
 
@@ -38,6 +39,21 @@ class Sound {
       if (session.conn === conn) this.apply(mix);
     } catch (e) {
       if (session.conn === conn) toasts.error("The stream mix didn't change", e);
+    }
+  }
+
+  /** The desk bus the vertical version takes while Cantor mixes the stream (admins; `null`: the default). */
+  async verticalBus(bus: string | null): Promise<void> {
+    const conn = session.conn;
+    if (!conn || this.busy) return;
+    this.busy = true;
+    try {
+      const mix = await conn.rest.request<TranseptStreamMix>("PUT", "/transept/sound/cantor-vertical-bus", { bus });
+      if (session.conn === conn) this.apply(mix);
+    } catch (e) {
+      if (session.conn === conn) toasts.error("The vertical version's sound didn't change", e);
+    } finally {
+      this.busy = false;
     }
   }
 

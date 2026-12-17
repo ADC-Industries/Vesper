@@ -27,6 +27,7 @@ export const KIND_LABELS: Record<ActionKind["type"], string> = {
   audioPlaylist: "Audio Playlist",
   communication: "Communication",
   capture: "Capture",
+  cantorTrack: "Start Track",
   unsupported: "Unsupported",
   unknown: "Unknown",
 };
@@ -57,6 +58,8 @@ export interface ActionNames {
   videoInputs?: Map<string, string>;
   audioInputs?: Map<string, string>;
   streamTargets?: Map<string, string>;
+  /** Cantor | Live's backing tracks, by folder. */
+  cantorTracks?: Map<string, string>;
 }
 
 function named(map: Map<string, string> | undefined, link: { id: string; name?: string }): string {
@@ -128,6 +131,12 @@ export function actionSummary(a: SlideAction, names: ActionNames = {}): string {
     }
     case "capture":
       return captureLabel(k.operation, names.streamTargets);
+    case "cantorTrack": {
+      const t = k.track?.trim() ?? "";
+      if (!t) return "No track";
+      const name = names.cantorTracks ? (names.cantorTracks.get(t) ?? `${t} (missing)`) : t;
+      return `${name}${k.countIn === false ? " (no count-in)" : ""}`;
+    }
     case "trigger":
       return k.target.type === "presentation" ? (k.target.presentation.name ?? "Presentation") : "Playlist item";
     case "unsupported":
@@ -468,9 +477,11 @@ export interface ActionChoices {
   videoInputs: Choice[];
   audioInputs: Choice[];
   streamTargets: Choice[];
+  /** Cantor | Live's backing tracks (`id`: the track's folder). */
+  cantorTracks: Choice[];
 }
 
-export const NO_CHOICES: ActionChoices = { timers: [], messages: [], props: [], looks: [], clearGroups: [], stageLayouts: [], macros: [], mediaBins: [], audioPlaylists: [], videoInputs: [], audioInputs: [], streamTargets: [] };
+export const NO_CHOICES: ActionChoices = { timers: [], messages: [], props: [], looks: [], clearGroups: [], stageLayouts: [], macros: [], mediaBins: [], audioPlaylists: [], videoInputs: [], audioInputs: [], streamTargets: [], cantorTracks: [] };
 
 const linkTo = (c: Choice) => ({ id: c.id, ...(c.name ? { name: c.name } : {}) });
 
@@ -557,6 +568,12 @@ export function actionMenu(c: ActionChoices, add: (kind: ActionKind) => void, se
           : [leaf(o.label, { type: "capture", operation: { type: o.type } as CaptureOperation })],
       ),
       "",
+    ),
+    sub(
+      "cantorTrack",
+      "Start Track",
+      named(c.cantorTracks, "Track").map(({ x, label }) => leaf(label, { type: "cantorTrack", track: x.id })),
+      "There are no backing tracks (add them in Cantor | Live ▸ Tracks)",
     ),
   ];
 }

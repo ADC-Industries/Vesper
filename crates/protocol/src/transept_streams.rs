@@ -368,7 +368,26 @@ pub struct TranseptDiskStatus {
     pub bytes_per_hour: u64,
     /// The least free space a recording starts with (the setting, or 15 minutes of it if more).
     pub needed_bytes: u64,
+    /// How long recording can go on (s): the free space, less the half of `minFreeGb` where a
+    /// recording stops, at the running recording's own rate once it has run
+    /// [`TRANSEPT_DISK_RATE_AFTER_S`] s (`atCurrentRate`), else at `bytesPerHour` (absent: the
+    /// free space unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub seconds_left: Option<u64>,
+    /// `secondsLeft` is at the running recording's own rate.
+    #[serde(default)]
+    pub at_current_rate: bool,
+    /// Under [`TRANSEPT_DISK_LOW_S`] of recording left, or less free than `neededBytes`.
+    #[serde(default)]
+    pub low: bool,
 }
+
+/// `TranseptDiskStatus.low` under this much recording time left (s): ten minutes.
+pub const TRANSEPT_DISK_LOW_S: u64 = 600;
+
+/// A recording's own rate counts for the time left once it has run this long (s).
+pub const TRANSEPT_DISK_RATE_AFTER_S: u64 = 30;
 
 /// An alert: a stream or recording that has been in trouble for a few seconds.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]

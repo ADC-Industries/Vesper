@@ -38,7 +38,7 @@ const rec = (over: Partial<TranseptRecordingStatus> = {}): TranseptRecordingStat
 
 const status = (over: Partial<TranseptStreamsStatus> = {}): TranseptStreamsStatus => ({
   streams: [],
-  disk: { folder: "/rec", freeBytes: 412e9, bytesPerHour: 9e9, neededBytes: 5e9 },
+  disk: { folder: "/rec", freeBytes: 412e9, bytesPerHour: 9e9, neededBytes: 5e9, secondsLeft: 163_000, atCurrentRate: false, low: false },
   alerts: [],
   busy: false,
   ...over,

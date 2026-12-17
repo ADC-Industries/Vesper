@@ -70,7 +70,19 @@ pub struct OutputBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub tile: Option<u32>,
+    /// "Keep in step": the group of IDN outputs this one is sent with (`None`: on its own).
+    /// Every tick, the frames of all the group's outputs go out back to back from one sender
+    /// thread, so displays that share an IDN sync group show their different feeds in step
+    /// (IDN's display rule: one sender per group). Only IDN outputs; at most
+    /// [`STEP_GROUP_MAX`] bytes. The group runs at its first output's frame rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub step_group: Option<String>,
 }
+
+/// The longest "Keep in step" group name, bytes (IDN's sync group takes 64 characters; a
+/// display box's group is `step:` and the name).
+pub const STEP_GROUP_MAX: usize = 48;
 
 fn is_zero_u32(v: &u32) -> bool {
     *v == 0
@@ -114,6 +126,7 @@ impl Default for OutputBinding {
             video_delay: 0,
             target: OutputTarget::Full,
             tile: None,
+            step_group: None,
         }
     }
 }

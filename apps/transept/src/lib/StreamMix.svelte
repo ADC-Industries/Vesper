@@ -5,10 +5,13 @@
   // and "Open in Cantor" (disabled until Cantor comes). Operators move the faders; the meters
   // come from `transeptSoundLevels`. Which sources are in the mix: Config ▸ Stream sound. The
   // headphones button plays the monitor on this PC (the soloed sources, else the stream mix).
+  // While Vesper Cantor runs on the server (`mix.cantor`), the stream is mixed in Cantor: the
+  // strip shows "Mixed in Cantor", a channel per desk channel (its send into the desk's stream
+  // bus) and the stream bus as the master; no solos (they're the desk's).
   import { onDestroy } from "svelte";
   import Headphones from "lucide-svelte/icons/headphones";
-  import { SESSION_HEADER } from "@vesper/client";
-  import { MonitorClient } from "./monitorClient.svelte";
+  import { MonitorClient, SESSION_HEADER } from "@vesper/client";
+  import { STORAGE_PREFIX } from "./config";
   import { withSession } from "./video";
   import type { TranseptSoundLevel, TranseptStreamMix } from "$protocol";
   import { session } from "./session.svelte";
@@ -21,7 +24,8 @@
   let t = $derived(session.transept);
   let named = $derived({ cameras: t?.cameras ?? [], inputs: t?.inputs ?? [] });
   let canAdmin = $derived(session.role === "admin");
-  let banner = $derived(mix ? soloText(mix.sources, named) : null);
+  let desk = $derived(mix?.cantor ?? null);
+  let banner = $derived(mix && !desk ? soloText(mix.sources, named) : null);
 
   // The meters, kept for the connection this strip shows.
   $effect(() => {
@@ -35,7 +39,9 @@
   $effect(() => {
     const conn = session.conn;
     if (!conn) return;
-    const m = new MonitorClient(() => withSession(conn.rest.url("/transept/sound/monitor", {}, true), conn.rest.sessionHeader()[SESSION_HEADER]));
+    const m = new MonitorClient(() => withSession(conn.rest.url("/transept/sound/monitor", {}, true), conn.rest.sessionHeader()[SESSION_HEADER]), {
+      volumeKey: `${STORAGE_PREFIX}monitorVolume`,
+    });
     monitor = m;
     return () => {
       m.dispose();
@@ -85,7 +91,18 @@
   type Strip = { id: string; name: string; db: number; muted: boolean; solo: boolean | null; problem: string | null; meter: TranseptSoundLevel | undefined; master: boolean };
 
   let strips = $derived<Strip[]>(
-    (mix?.sources ?? []).map((s) => ({
+    desk
+      ? desk.channels.map((c) => ({
+          id: c.id,
+          name: c.name,
+          db: moving[c.id] ?? c.levelDb,
+          muted: c.muted,
+          solo: null,
+          problem: null,
+          meter: sound.levels.get(c.id),
+          master: false,
+        }))
+      : (mix?.sources ?? []).map((s) => ({
       id: s.id,
       name: sourceName(s, named),
       db: moving[s.id] ?? s.levelDb,
@@ -97,9 +114,11 @@
     })),
   );
   let master = $derived<Strip | null>(
-    mix
-      ? { id: "master", name: "STREAM", db: moving.master ?? mix.masterDb, muted: mix.masterMuted, solo: null, problem: null, meter: sound.levels.get("master"), master: true }
-      : null,
+    desk
+      ? { id: "master", name: "STREAM", db: moving.master ?? desk.masterDb, muted: desk.masterMuted, solo: null, problem: null, meter: sound.levels.get("master"), master: true }
+      : mix
+        ? { id: "master", name: "STREAM", db: moving.master ?? mix.masterDb, muted: mix.masterMuted, solo: null, problem: null, meter: sound.levels.get("master"), master: true }
+        : null,
   );
 </script>
 
@@ -164,6 +183,11 @@
 <section class="mix" aria-label="Stream mix" data-testid="stream-mix">
   <div class="mhead">
     <h2 class="label">Stream mix · Cantor</h2>
+    {#if desk}
+      <span class="in-cantor" role="status" data-testid="mix-cantor" title="Vesper Cantor runs on this server: the stream's sound is the desk's Stream bus, and these faders move it on the desk"
+        >Mixed in Cantor</span
+      >
+    {/if}
     {#if banner}
       <span class="solo-banner" role="status" data-testid="mix-solo">{banner}<button type="button" onclick={clearSolo} disabled={!enabled}>Clear</button></span>
     {/if}
@@ -204,7 +228,9 @@
         {#each strips as s (s.id)}
           {@render channel(s)}
         {/each}
-        {#if strips.length === 0}
+        {#if strips.length === 0 && desk}
+          <p class="empty" data-testid="mix-empty">No channels on Cantor's desk.</p>
+        {:else if strips.length === 0}
           <p class="empty" data-testid="mix-empty">
             No sources: the stream is silent.{canAdmin ? " Choose them in Config ▸ Stream sound." : " A site admin chooses them in Config."}
           </p>
@@ -249,6 +275,17 @@
   .quiet {
     color: var(--text-faint);
     font-size: var(--fs-sm);
+  }
+  .in-cantor {
+    padding: 2px 8px;
+    border-radius: var(--r-sm);
+    background: color-mix(in srgb, var(--accent) 16%, var(--surface-sunk));
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--accent-link);
+    font-size: var(--fs-xs);
+    font-weight: 700;
+    letter-spacing: var(--label-tracking);
+    text-transform: uppercase;
   }
   .solo-banner {
     display: flex;

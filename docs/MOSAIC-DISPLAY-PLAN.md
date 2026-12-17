@@ -11,7 +11,7 @@ Mosaic once migrated (the Launcher moves them, [below](#7-launcher-the-display-b
 **Owner's decisions (2026-11-28, later): no separate IDN Node, the Node embedded.** There is
 no separate IDN Node installer or package on any machine (the `vesper-idn-node` package and its
 `idn-node-v…` releases go). Instead the Node's core runs **inside** Vesper's own programs through
-IDN's supported hosting API (`idn_node::host`, since IDN v0.3.8-Beta25; v0.4.7-Beta46 now): the Vesper server and
+IDN's supported hosting API (`idn_node::host`, since IDN v0.3.8-Beta25; v0.4.35-Beta70 now): the Vesper server and
 Vesper Mosaic Display each host the machine's Node. That keeps what the Node gives (PTP site
 time, routers, shared-memory transfer between programs on one machine, one machine identity)
 without a second install ([§6a](#6a-vesper-and-the-embedded-idn-node)).
@@ -37,7 +37,7 @@ the display service switch).
 | Channels | IDN routers in the site server's embedded Node (the Node's `routers` setting), so any receiver compatible with NDI® can follow a channel by name |
 | The Node | Embedded through `idn_node::host` in the server and the box; one Node per machine (if an installed Node runs, connect to it as a client); `vesper-idn-node`, its releases and the Launcher's Node installing are removed |
 | Launcher | The display box role installs Vesper Mosaic Display; existing IDN Node boxes are migrated (Node package removed) when an admin says so |
-| Diagnostics | IDN's doctor library (`idn_open_protocol::doctor`) plus Vesper's own checks |
+| Diagnostics | IDN's doctor library (`idn_doctor`) plus Vesper's own checks |
 | ARM | x86-64 first; aarch64 later (also skipped by the IDN library for now), shipped only once it holds 1080p60 |
 
 ## 1. What the program is
@@ -76,7 +76,7 @@ binary for the same reason. It reuses, rather than copies:
   Oriel shows them.
 - **The embedded Node** (`idn_node::host`, `Config::hosted`) for the box's site membership,
   site clock and address, through the same small shared module the server uses to host its
-  Node (written once, in a crate both depend on, not copied); `TokenCheck::from_enrollment`
+  Node (written once, in a crate both depend on, not copied); `TokenCheck::builder(..).membership(..)`
   against the hosted Node's enrollment for tokens.
 
 Not on the box: `vesper-codex`, `idn-site-manager`, `idn-captions`/whisper, `vesper-translate`,
@@ -149,7 +149,21 @@ it (the server's `live_sources::LiveReceiver` model), so a one-box wall decodes 
   one each, by number. `GET state` gives each screen's `power`: `on` (what it was told; every
   screen is on when the box starts), `state` (`on` / `standby` as switched, the TV's own answer
   where CEC is used and it answers, else `unknown`), `cecDevice`, `cec`, `problem`. The box's
-  diagnostics have a "CEC present" line (`box.cec`).
+  diagnostics have a "CEC present" line (`box.cec`). **TV volume** (as IDN Beta69's display
+  service `tv` has it): `POST tv` takes `volume: up|down` with `steps` (1–20) and `mute:
+  true|false|"toggle"`: the remote's keys (*User Control Pressed* Volume Up / Volume Down /
+  Mute, then *User Control Released*) to the TV, after a power or input ask and in that order;
+  `mute` true or false asks *Give Audio Status* first and presses the key only when it differs
+  (where the sound isn't said: *Mute Function* or *Restore Volume Function*, which set it
+  either way). Keys after a power or input ask wait (up to 4 s) for the TV to say it is on, and
+  are not sent when it doesn't; keys alone while it says standby are refused (it is asked again
+  first). *Give Audio Status* goes to the Audio System (a sound bar or receiver, address 5)
+  first, else to the TV, and whoever answered is asked first next time. Where it is said, the
+  screen's `tv` has `volume` (0–100) and `muted`, asked with its power while the TV is on; a
+  TV whose sound isn't said is asked again only every 10 minutes and once after a key press.
+  No volume set to a number (HDMI-CEC has none). Capability `tvVolume`; Oriel's TV row has
+  Vol −, Vol +, Mute (disabled while the TV says standby; presses made while one is on its way
+  go in one next ask with `steps`).
 - **The site's server** keeps each box's power in `mosaic.json` (`power`: the weekly
   `schedule` in the server's time zone, manual commands, the screens that use CEC). A manual
   Off / On for a box or a screen holds until the box's next scheduled change (without a
@@ -341,7 +355,13 @@ IDN Node's client and can't join (its `POST join` answers `409 otherIdnNode`; no
 again). `leave` and `forget NAME` need the service stopped
 (they aren't offered on the loopback port: anyone on the box could take it out of its site). The
 box's API checks tokens with `token_check(AUDIENCE).pinned()`, which follows the membership, so
-a join or leave needs no restart. The site's server lets its own hosted Node in by itself: while
+a join or leave needs no restart. The site's server names its own hosted Node to its Site
+Manager as the machine it runs on (`host::Config::host`) and, after each start of the Site
+Manager, tells the Node that this Site Manager is its own (IDN Beta64:
+`Handle::set_own_site_manager(Some((dir, "127.0.0.1:<discovery port>")))`; `None` at its stop):
+the Node is then in the site with no code or approval, never counts against a site restore, and
+is in the restored site after one. Only when it couldn't tell the Node so (no Node hosted here)
+does the server let its own Node in by the older steps: while
 that Node isn't a member it opens the approval window for about two minutes (again at most every
 five, and after three windows without it no more until the Node's status or the join mode
 changes, shown as `idnNode.admissionProblem`), approves only that fingerprint, and closes the
@@ -368,6 +388,14 @@ the display service's, so `mosaic/client.rs` changes little:
 - `POST feed {screen, source}`, `settings {screen, …}` (fit, rotation, overscan, mode, sound,
   fallback, wall; only fields sent change, as today), `identify`, `test_pattern`, `power`;
 - `PUT/DELETE media/{name}` (the logo), `GET media` (what it has, by hash);
+- `POST link` `{token}`: the site's server hands the box's IDN Node an enrolment token for
+  the site's link (`docs/REMOTE-ACCESS-PLAN.md`, L3b). The box answers at once, `202` with its
+  link (`joining`), and joins in the background (a join waits up to 30 s for the site's answer,
+  longer than the server's 4 s for this call); one join at a time: a token that comes while one
+  runs isn't used. `GET link` gives the link and why the last join failed (`error`). These two
+  are the calls that go to the box's address over HTTPS: every other call goes over the site's
+  link (the box's link service `vesper.mosaic`, HTTP/1.1 on each stream, the same tokens; L3c),
+  and a box not on the link yet reads "the box isn't on the site's link yet" until it is.
 - `GET slideshow`, `PUT slideshow/stills/{sha256}`, `POST slideshow` (a screen's fallback
   slideshow: stills by hash, then the set with order, durations and whether the "offline" mark
   is drawn; as built in D9 and O1);
@@ -388,7 +416,9 @@ replaces the display service's token; nothing else on the box accepts changes fr
 its machine key; its report gains `mosaicDisplay {fingerprint, port, version}`. The site's server
 matches it to the site device by fingerprint and reaches the box at the address its Node reports to the
 site (`host::Handle::site_address()` on the box, reported with its state), else the report's
-source address (overridable by an admin as today; `MosaicBox.addressFrom` gains `launcher`). The address is
+source address (overridable by an admin as today; `MosaicBox.addressFrom` gains `launcher`). Since
+L3c the address is used only for the box's link token (`POST link`); the rest goes over the
+site's link to the box's own machine. The address is
 untrusted on purpose: HTTPS accepts only that fingerprint's site certificate
 (`Authority::lan_client_config(fp)`, unchanged). A box is keyed in `mosaic.json` by its
 **Launcher machine ID** as well as its fingerprint, so a re-joined box (new fingerprint) or a
@@ -435,7 +465,7 @@ automatic rollback on a failed health check.
 
 No machine installs the IDN Node as a separate program. The Vesper server and Vesper Mosaic
 Display host it in their own process through IDN's supported API (`idn_node::host`, IDN
-v0.3.8-Beta25, v0.4.7-Beta46 now; IDN's guide "Embedding the Node in a product"), each as the Node's
+v0.3.8-Beta25, v0.4.35-Beta70 now; IDN's guide "Embedding the Node in a product"), each as the Node's
 carrier (since 0.4: `Config::product` the release product `vesper` or `vesper-mosaic-display`,
 `product_version`, `release_key` the automation key), so the Site Manager shows the Node as
 carried by Vesper or Vesper Mosaic Display. A release it offers is refused

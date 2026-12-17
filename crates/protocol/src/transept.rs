@@ -286,6 +286,10 @@ pub struct TranseptStatus {
     /// tile shows what, where (empty while the engine isn't running).
     #[serde(default)]
     pub multiview: Vec<MultiviewTile>,
+    /// The multiview's layout chosen (`PUT /api/v1/transept/multiview`, admins; kept with the
+    /// machine's settings).
+    #[serde(default)]
+    pub multiview_layout: MultiviewLayout,
     /// The switcher: buses, transition, fade to black (absent while the engine isn't running).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -343,6 +347,11 @@ pub struct TranseptScene {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub vertical: Option<Vec<crate::VerticalFrame>>,
+    /// Why some of its layers show nothing on this box (a scene from the Codex naming a
+    /// camera, input or scene this box doesn't have: "input missing"). Never in a request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
 }
 
 /// One layer of a scene, or a global layer: what it shows, where, and whether it shows.
@@ -574,6 +583,113 @@ pub struct TranseptTitle {
     pub background: Option<String>,
 }
 
+/// A scene made in Transept's library, as a Vesper document of a Codex collection (kind
+/// `transeptScene`, `portable/transeptScene/<id>.json`): the Codex carries it like any other
+/// collection document (Send to, Open from, two-way sync, packages, the trash). Cameras' own
+/// scenes are the box's and never documents. A layer naming a camera or an input the box
+/// doesn't have shows nothing there and the scene says so (`TranseptScene.problem`, "input
+/// missing") until one with that ID or name exists. Edited through `/api/v1/transept/scenes` (which
+/// checks it against the box) or `/api/v1/transept-scenes` (a document, as a sync writes it).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptSceneDoc {
+    /// The schema it is written with.
+    #[serde(default = "schema_one")]
+    pub schema_version: u32,
+    /// UUID (the scene's ID).
+    pub id: String,
+    /// Its name (1–64 characters).
+    pub name: String,
+    /// Where it goes among the scenes not yet placed by the box's own order.
+    #[serde(default)]
+    pub sort_key: String,
+    /// Its layers, bottom to top (as [`TranseptScene::layers`]).
+    #[serde(default)]
+    pub layers: Vec<SceneLayer>,
+    /// Its vertical framing (as [`TranseptScene::vertical`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub vertical: Option<Vec<crate::VerticalFrame>>,
+    /// The names of the cameras and inputs its layers show, by ID (as the box that wrote it
+    /// had them): on a box without that ID, a layer shows the camera or input of the same
+    /// name there (ignoring case).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(optional, as = "Option<std::collections::BTreeMap<String, String>>")]
+    pub names: std::collections::BTreeMap<String, String>,
+}
+
+/// A title, as a Vesper document of a Codex collection (kind `transeptTitle`): on every box
+/// showing the collection it is an input of kind `title` with this ID (`TranseptInput`).
+/// Its live text, as operators change it on air, is the box's own (kept on the box, never a
+/// Codex write); changing the title whole starts it again from the document's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptTitleDoc {
+    /// The schema it is written with.
+    #[serde(default = "schema_one")]
+    pub schema_version: u32,
+    /// UUID (the input's ID).
+    pub id: String,
+    /// Its name (1–64 characters).
+    pub name: String,
+    /// Where it goes among the titles.
+    #[serde(default)]
+    pub sort_key: String,
+    /// Its text and style.
+    #[serde(default)]
+    pub title: TranseptTitle,
+}
+
+fn schema_one() -> u32 {
+    1
+}
+
+fn doc_uuid(id: &str) -> uuid::Uuid {
+    id.parse().unwrap_or_default()
+}
+
+impl model::Document for TranseptSceneDoc {
+    const KIND: model::DocumentKind = model::DocumentKind::TranseptScene;
+    fn id(&self) -> uuid::Uuid {
+        doc_uuid(&self.id)
+    }
+    fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+}
+
+impl model::Document for TranseptTitleDoc {
+    const KIND: model::DocumentKind = model::DocumentKind::TranseptTitle;
+    fn id(&self) -> uuid::Uuid {
+        doc_uuid(&self.id)
+    }
+    fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+}
+
+/// `GET`, `POST`, `PUT /api/v1/transept-scenes…`: a scene document with its revision.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptSceneEntry {
+    /// Opaque content revision.
+    pub revision: String,
+    /// The document.
+    #[serde(flatten)]
+    pub scene: TranseptSceneDoc,
+}
+
+/// `GET`, `POST`, `PUT /api/v1/transept-titles…`: a title document with its revision.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptTitleEntry {
+    /// Opaque content revision.
+    pub revision: String,
+    /// The document.
+    #[serde(flatten)]
+    pub title: TranseptTitleDoc,
+}
+
 /// An input with its problem (`TranseptStatus.inputs`, `GET /api/v1/transept/inputs`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -674,6 +790,32 @@ pub struct MultiviewTile {
     pub label: bool,
 }
 
+/// Which multiview layout the engine draws (`PUT /api/v1/transept/multiview`): it is the
+/// `inputs` video stream's picture, cut into the app's live thumbnails. Preview and program are
+/// always across the top; what is below changes. A scene left out of it gets its thumbnail from
+/// `GET /api/v1/transept/scenes/{id}/thumbnail` instead.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MultiviewLayout {
+    /// The engine's own layout: every camera, input and scene below (the default).
+    #[default]
+    All,
+    /// Only the scenes below, in their order (larger tiles: what operators switch).
+    Scenes,
+    /// Only the cameras below, in the order they were added.
+    Cameras,
+    /// Only preview and program, side by side (the least work for the engine).
+    Buses,
+}
+
+/// `PUT /api/v1/transept/multiview` (admins): the multiview's layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PutMultiviewLayout {
+    /// The layout.
+    pub layout: MultiviewLayout,
+}
+
 /// The switcher's buses and transition, as the engine reports them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -696,6 +838,24 @@ pub struct SwitcherStatus {
     pub ftb: bool,
     /// How far the program is faded to black, 0–1.
     pub ftb_level: f32,
+    /// Tally, as the engine says it: what shows on program and on preview.
+    #[serde(default)]
+    pub tally: TranseptTally,
+}
+
+/// Tally from the engine's state: the cameras, inputs and scenes (by Vesper's IDs, each
+/// list sorted) shown on program (on air) or on preview, themselves or as a shown layer of a
+/// scene there (nested scenes and the global layers included). The vertical version's
+/// `SwitcherStatus` has none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranseptTally {
+    /// On program (on air; while a transition runs, what it brings in too).
+    #[serde(default)]
+    pub program: Vec<String>,
+    /// On preview.
+    #[serde(default)]
+    pub preview: Vec<String>,
 }
 
 /// The kinds of transition. In TypeScript `TranseptTransitionKind`, apart from the show

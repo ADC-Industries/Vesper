@@ -17,7 +17,8 @@
   let online = $derived($status.phase === "online");
   let label = $derived(online ? "Connected" : $status.phase === "incompatible" ? "Incompatible" : "Reconnecting…");
   let open = $derived(shell.popover === "connection");
-  let host = $derived(session.baseUrl.replace(/^https?:\/\//, ""));
+  // The server's own address (through the Launcher's link, requests go to its local proxy).
+  let host = $derived((session.link.address || session.baseUrl).replace(/^https?:\/\//, "") + (session.link.viaLink ? " · through the Launcher" : ""));
 
   const ROLES = { host: "holds the site's Codex", client: "show box (mirrors the site's Codex)", dormant: "joining the site's Codex", unknown: "Codex role unknown" };
   let codexLine = $derived.by(() => {

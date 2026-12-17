@@ -147,4 +147,40 @@ pub struct PptxImportReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub renderer_problem: Option<String>,
+    /// Why the `.pptx` itself wasn't kept in the media library (the presentation's
+    /// `originalFile`), when it wasn't: this box's library isn't open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub original_problem: Option<String>,
+}
+
+/// `GET /api/v1/presentations/{id}/original`: the file a presentation was imported from
+/// (`originalFile`), as this box sees it; `404` when it keeps none. Answered by every box (a
+/// show box from its copy of the collection and its cache of the site's media library).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PresentationOriginal {
+    /// The collection the presentation is in (the Codex routes of the file name it).
+    pub collection: CollectionId,
+    /// The presentation.
+    pub presentation: PresentationId,
+    /// The file: its library item, name and size.
+    pub file: model::OriginalFile,
+    /// Where its file stands on this box, as the media library says (a show box: its cache,
+    /// which keeps an original only once someone fetched it there; `missing`: no longer in the
+    /// library). It is downloaded from the box hosting the Codex.
+    pub state: crate::LibraryItemState,
+}
+
+/// `DELETE /api/v1/codex/collections/{c}/presentations/{p}/original` (admins): what became of
+/// the original.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OriginalRemoved {
+    /// The presentation no longer keeps it.
+    pub presentation: PresentationId,
+    /// Its library item went into the library's trash (restorable there for the trash's
+    /// days); `false` when another document still keeps the same file, or the library no
+    /// longer had it.
+    pub deleted: bool,
 }

@@ -605,5 +605,65 @@ async fn names_stay_valid_through_edits_and_copies() {
         name.ends_with(" copy") && name.chars().count() <= 200,
         "{name}"
     );
+
+    // A presentation or playlist always has a name (owner, 2026-12-17): a blank one is
+    // refused when creating or renaming, and a document sent whole without one gets one.
+    for path in ["/api/v1/presentations", "/api/v1/playlists"] {
+        let r = http(addr, "POST", path, &[], Some(json!({"name": "  "}))).await;
+        assert_eq!(
+            r.status,
+            400,
+            "{path}: {}",
+            String::from_utf8_lossy(&r.body)
+        );
+    }
+    let r = edit(
+        addr,
+        &pid,
+        json!({"ops": [{"type": "setPresentation", "name": " "}]}),
+    )
+    .await;
+    assert_eq!(r.status, 400, "{}", String::from_utf8_lossy(&r.body));
+    let r = http(
+        addr,
+        "POST",
+        "/api/v1/playlists",
+        &[],
+        Some(json!({"name": "Named"})),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    let plid = r.json()["id"].as_str().unwrap().to_string();
+    let r = http(
+        addr,
+        "PUT",
+        &format!("/api/v1/playlists/{plid}"),
+        &[],
+        Some(json!({"name": ""})),
+    )
+    .await;
+    assert_eq!(r.status, 400, "{}", String::from_utf8_lossy(&r.body));
+    let mut whole = get_json(addr, &format!("/api/v1/presentations/{copy}")).await;
+    let r = http(
+        addr,
+        "DELETE",
+        &format!("/api/v1/presentations/{copy}"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    whole["name"] = json!("");
+    let r = http(
+        addr,
+        "POST",
+        "/api/v1/presentations",
+        &[],
+        Some(json!({"document": whole})),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    let doc = get_json(addr, &format!("/api/v1/presentations/{copy}")).await;
+    assert_eq!(doc["name"], "Untitled");
     server.shutdown().await.unwrap();
 }

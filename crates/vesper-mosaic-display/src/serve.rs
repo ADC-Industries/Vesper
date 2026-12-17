@@ -25,6 +25,24 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
 
+/// Serves `router` as HTTP/1.1 on one stream the site's server opened over the link to the
+/// box's [`protocol::LINK_MOSAIC_SERVICE`] (`docs/REMOTE-ACCESS-PLAN.md`, L3b), until either
+/// side ends it. The link is the machine's own and authenticated by IDN: no TLS on it; the
+/// router still asks every call for a site token, as on the HTTPS port.
+pub async fn serve_link_stream<S>(io: S, router: axum::Router)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(Limits::NETWORK.header_read);
+    let conn = builder.serve_connection(TokioIo::new(io), TowerToHyperService::new(router));
+    if let Err(e) = conn.await {
+        tracing::debug!("the box API over the link: {e}");
+    }
+}
+
 /// A port's limits ([module docs](self)).
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {

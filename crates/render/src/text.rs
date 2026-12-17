@@ -981,7 +981,7 @@ mod tests {
 
     #[test]
     fn a_line_of_chords_alone_is_one_chord_row() {
-        let mut eng = crate::text_engine(&crate::RendererOptions::default());
+        let (mut eng, _) = crate::text_engine(&crate::RendererOptions::default());
         let mut tb = TextBox::plain("Morning light\n");
         tb.default_style.size = Some(60.0);
         tb.chords.show = true;

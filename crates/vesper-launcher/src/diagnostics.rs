@@ -1,5 +1,5 @@
 //! The diagnostics page (`GET /launcher/v1/diagnostics`): IDN's network checks (IDN Open
-//! Protocol's doctor library, `idn_open_protocol::doctor`) explained in plain language, with
+//! Protocol's doctor library, `::idn_doctor`) explained in plain language, with
 //! the Launcher's and the products' status, and a text report for support ("Copy report") with
 //! keys and tokens redacted.
 //!
@@ -12,7 +12,7 @@
 //! link FFmpeg.
 
 use crate::launcher::Launcher;
-use idn_open_protocol::doctor::{self, Group, Options};
+use ::idn_doctor::{self as doctor, Group, Options};
 use protocol::IdnDoctorReport;
 use protocol::idn_doctor::NodeUse;
 use serde::Serialize;
@@ -317,6 +317,10 @@ pub async fn run(l: &std::sync::Arc<Launcher>) -> Diagnostics {
                 ),
                 None => (format!("in the site ({server_name}, {server})"), false),
             },
+            crate::setup::JoinState::Waiting { asking: true, .. } => (
+                "asking off site to join: waiting for an admin's approval".into(),
+                false,
+            ),
             crate::setup::JoinState::Waiting { server, .. } => (
                 format!("waiting for an admin's approval at {server}"),
                 false,

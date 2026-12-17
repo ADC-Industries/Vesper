@@ -220,7 +220,7 @@ async fn a_launchers_pc_gets_its_keys_and_remove_revokes_them_all() {
     assert_eq!(rows.len(), 1, "one row for the PC: {pcs}");
     assert_eq!(rows[0]["launcher"]["keyId"], got["clientId"]);
     let apps = rows[0]["apps"].as_array().unwrap();
-    assert_eq!(apps.len(), 2, "{pcs}");
+    assert_eq!(apps.len(), 3, "{pcs}");
     assert_eq!(
         (&apps[0]["app"], &apps[0]["key"]["keyId"]),
         (&json!("oriel"), &json!(app_key("oriel", "keyId")))
@@ -231,6 +231,11 @@ async fn a_launchers_pc_gets_its_keys_and_remove_revokes_them_all() {
         (&json!("transept"), &json!(app_key("transept", "keyId")))
     );
     assert_eq!(apps[1]["state"], "notInstalled", "Transept never used it");
+    assert_eq!(
+        (&apps[2]["app"], &apps[2]["key"]["keyId"]),
+        (&json!("cantor"), &json!(app_key("cantor", "keyId")))
+    );
+    assert_eq!(apps[2]["state"], "notInstalled", "Cantor never used it");
 
     // A display box: its machine key only.
     let r = pair_with(
@@ -259,7 +264,7 @@ async fn a_launchers_pc_gets_its_keys_and_remove_revokes_them_all() {
             .iter()
             .filter(|k| k["pc"] == machine)
             .count()
-            == 3,
+            == 4,
         "{keys}"
     );
     let s = get_json_auth(addr, "/api/v1/site/session", Some(&oriel)).await;

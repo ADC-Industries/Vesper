@@ -1,7 +1,7 @@
 //! IDN's network checks ("IDN doctor") as Vesper shows them: `GET /api/v1/diagnostics/idn`
 //! on the server and the Vesper Launcher's diagnostics page (`GET /launcher/v1/diagnostics`).
 //!
-//! The checks themselves are IDN Open Protocol's doctor library (`idn_open_protocol::doctor`;
+//! The checks themselves are IDN Open Protocol's doctor library (`::idn_doctor`;
 //! the GPU ones from `idn_ffmpeg::doctor`). With the feature `idn-doctor`, [`from_report`]
 //! turns its report into an [`IdnDoctorReport`]: groups with a sentence saying what each
 //! checks, problems first (groups and the checks inside them), IDN's own explanation and fix
@@ -79,7 +79,7 @@ pub struct IdnDoctorCheck {
 #[serde(rename_all = "camelCase")]
 pub struct IdnDoctorGroup {
     /// IDN's group id: `network`, `node`, `clock`, `firewall`, `shared_network`, `discovery`,
-    /// `media` or `gpu`.
+    /// `media` or `gpu`; or Vesper's own `helpers` (its helper programs).
     pub id: String,
     /// Its heading.
     pub title: String,
@@ -204,6 +204,10 @@ pub enum NodeUse {
 pub const NODE_NOT_USED: &str =
     "Not used by this machine yet: no IDN Node runs here (not hosted by Vesper, none installed).";
 
+/// The group of IDN's helper programs (Vesper's own, not IDN's doctor's): one check per
+/// helper, `vesper.helper.<name>`, a warning when it is missing, saying what stops working.
+pub const HELPERS_GROUP: &str = "helpers";
+
 /// What a group checks, in plain language (by IDN's group id).
 pub fn about(group: &str) -> &'static str {
     match group {
@@ -223,6 +227,9 @@ pub fn about(group: &str) -> &'static str {
         "discovery" => "Which cameras, screens and senders this machine can see on the network.",
         "media" => "A test connection to a source: pictures, rate and errors.",
         "gpu" => "Which video encoders and decoders this machine's graphics card offers.",
+        HELPERS_GROUP => {
+            "Whether the helper programs Vesper installs for IDN are there: IDN Voice's talkback and in-ear feeds, site media, the library's thumbnails, cloud backup and the sound desk's plugins run them."
+        }
         _ => "Other checks.",
     }
 }
@@ -332,7 +339,7 @@ pub fn hosting_failed(r: &mut IdnDoctorReport, reason: &str) {
 #[cfg(feature = "idn-doctor")]
 mod from_idn {
     use super::*;
-    use idn_open_protocol::doctor::{Group, Report, Status};
+    use ::idn_doctor::{Group, Report, Status};
 
     fn status(s: Status) -> IdnCheckStatus {
         match s {
@@ -580,7 +587,7 @@ mod tests {
     #[cfg(feature = "idn-doctor")]
     #[test]
     fn idn_reports_map_group_by_group() {
-        use idn_open_protocol::doctor::{Check, Facts, Group, Report, SCHEMA, Status, ids};
+        use ::idn_doctor::{Check, Facts, Group, Report, SCHEMA, Status, ids};
         let report = Report {
             schema: SCHEMA,
             started_unix_ms: 10,

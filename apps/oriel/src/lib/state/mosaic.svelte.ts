@@ -5,7 +5,7 @@
 // sources for the feed picker. Changes go through `sitePage.admin`, so a 403 asks to unlock admin or
 // a sign-in.
 
-import type { DisplayInfo, DisplayMode, MosaicFeed, MosaicPowerEvent, MosaicScreenSettings, MosaicState, OutputEntry, PutMosaicPower, PutMosaicWall, ScreenEntry } from "$protocol";
+import type { DisplayInfo, DisplayMode, MosaicFeed, MosaicPowerEvent, MosaicScreenSettings, MosaicState, OutputEntry, PostMosaicTv, PutMosaicPower, PutMosaicWall, ScreenEntry } from "$protocol";
 import { changes } from "./events";
 import { session } from "./session.svelte";
 import { sitePage } from "./site.svelte";
@@ -13,6 +13,7 @@ import { errorText } from "@vesper/client";
 import { MosaicClient } from "../server/mosaic";
 import { SignageClient } from "../server/signage";
 import { setSignageSources, signageSourceNames } from "../pages/site/signage";
+import { pressMerger, tvAskWords, tvVolumeAsk } from "../pages/site/power";
 
 export const MOSAIC_POLL_MS = 5000;
 
@@ -27,6 +28,9 @@ class MosaicPageState {
   loaded = $state(false);
   /** Bumped on every read: the thumbnails are fetched again. */
   tick = $state(0);
+  /** Screens ("machine/n") whose TV has a Vol − / Vol + ask on its way (the buttons show busy). */
+  tvVolumeBusy = $state<Record<string, boolean>>({});
+  private tvVolumePresses = new Map<string, (step: 1 | -1) => Promise<void>>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private off: (() => void) | null = null;
 
@@ -126,6 +130,24 @@ class MosaicPageState {
   setBoxPower = (machine: string, on: boolean) => this.run(on ? "Switching the displays on" : "Switching the displays off", (c) => c.setBoxPower(machine, { on }));
   setScreenPower = (machine: string, n: number, body: PutMosaicPower) =>
     this.run(body.cec !== undefined ? "Changing the screen's HDMI-CEC" : body.on ? "Switching the display on" : "Switching the display off", (c) => c.setScreenPower(machine, n, body));
+  askTv = (machine: string, n: number, body: PostMosaicTv) => this.run(tvAskWords(body), (c) => c.askTv(machine, n, body));
+  /** Vol + (`1`) or Vol − (`-1`) on a screen's TV: one ask at a time; presses made while one is on
+   * its way go in one next ask with `steps` (each ask takes the box a moment: it asks the TV after). */
+  pressTvVolume = (machine: string, n: number, step: 1 | -1) => {
+    const key = `${machine}/${n}`;
+    let press = this.tvVolumePresses.get(key);
+    if (!press) {
+      press = pressMerger(
+        async (net) => {
+          const body = tvVolumeAsk(net);
+          if (body) await this.askTv(machine, n, body);
+        },
+        (on) => (this.tvVolumeBusy = { ...this.tvVolumeBusy, [key]: on }),
+      );
+      this.tvVolumePresses.set(key, press);
+    }
+    return press(step);
+  };
   setPowerSchedule = (machines: string[], events: MosaicPowerEvent[]) => this.run("Setting the power schedule", (c) => c.setPowerSchedule({ machines, events }));
   removeLogo = () => this.run("Removing the logo", (c) => c.deleteLogo());
   setLogo = (file: File) =>

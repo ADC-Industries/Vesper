@@ -15,12 +15,21 @@
 //!   program format, cameras and their presets, scenes, the buses and the transition), less
 //!   its secrets ([`TRANSEPT_SECRETS`]). A restore has the server take it at once: its engine
 //!   restarts ([`Applied::transept`]).
+//! - `machine/cantor.json` ([`CANTOR_KEY`]): Vesper Cantor's settings (the setting, the
+//!   snapshots' fades) with the desk itself: the item bundles every JSON file of the desk's
+//!   folder `machine/cantor/` ([`CANTOR_DESK_DIR`]: its settings, snapshots, presets) under
+//!   `desk` ([`CANTOR_BUNDLE`]). A restore writes the item as `machine/cantor.json`; the server
+//!   then stops the desk, puts the bundled files in its folder and starts it again
+//!   ([`Applied::cantor`]).
 //!
 //! **Never**: the collections (they are the Codex itself), `machine/codex.json` (this box's
 //! Codex role and assignment), `machine/site-member/`, `machine/codex-member/`,
 //! `machine/site-manager/` (device identities, the site CA key), `machine/site.json` (the
 //! PIN hash, sign-ins), `machine/clients.json` (credentials), `machine/live-look.json` (the
-//! live look, see the server's `LIVE_LOOK_FILE`), `cache/`, fonts and media.
+//! live look, see the server's `LIVE_LOOK_FILE`), `machine/link-start.json` and
+//! `machine/remote-access-tunnel.json` (the link's public addresses, the tunnel noted for the
+//! Launcher: `vesper_site::remote`; remote access itself and its tokens are the Site Manager's,
+//! under `machine/site-manager/`), `cache/`, fonts and media.
 
 use super::store::sha256;
 use crate::data::kind_dir;
@@ -57,6 +66,15 @@ pub const SERVER_KIND: &str = "server";
 pub const TRANSEPT_KEY: &str = "machine/transept.json";
 /// The kind of [`TRANSEPT_KEY`]'s item.
 pub const TRANSEPT_KIND: &str = "transept";
+
+/// Vesper Cantor's settings file.
+pub const CANTOR_KEY: &str = "machine/cantor.json";
+/// The kind of [`CANTOR_KEY`]'s item.
+pub const CANTOR_KIND: &str = "cantor";
+/// The desk's own folder (its engine's files), bundled into [`CANTOR_KEY`]'s item.
+pub const CANTOR_DESK_DIR: &str = "machine/cantor";
+/// The member of [`CANTOR_KEY`]'s item that bundles the desk's files: `{file name: JSON}`.
+pub const CANTOR_BUNDLE: &str = "desk";
 
 /// Secrets in Transept's settings (JSON pointers, e.g. `/stream/key`): **never in a backup**.
 /// Left out of the snapshot's item when it is collected, and on a restore the box's own values
@@ -114,6 +132,9 @@ pub fn key_kind(key: &str) -> Option<String> {
     }
     if key == TRANSEPT_KEY {
         return Some(TRANSEPT_KIND.into());
+    }
+    if key == CANTOR_KEY {
+        return Some(CANTOR_KIND.into());
     }
     let mut parts = key.split('/');
     let (section, kind, file) = (parts.next()?, parts.next()?, parts.next()?);
@@ -221,8 +242,78 @@ pub fn collect(data: &Path) -> anyhow::Result<Vec<OfferedItem>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => anyhow::bail!("reading {}: {e}", path.display()),
     }
+    if let Some(bytes) = cantor_bundle(data)? {
+        out.push(OfferedItem::new(
+            CANTOR_KEY.into(),
+            CANTOR_KIND.into(),
+            None,
+            Some("Cantor".into()),
+            1,
+            bytes,
+        ));
+    }
     out.sort_by(|a, b| a.item.key.cmp(&b.item.key));
     Ok(out)
+}
+
+/// Cantor's item: `machine/cantor.json` with the desk's JSON files (`machine/cantor/*.json`)
+/// under [`CANTOR_BUNDLE`]; `None` when there is neither. A desk file that isn't JSON is
+/// left out (with a warning).
+pub fn cantor_bundle(data: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+    let path = data.join(CANTOR_KEY);
+    let mut doc = match std::fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Object(m)) => m,
+            _ => {
+                tracing::warn!(file = %path.display(), "settings backup: not a JSON document, left out");
+                return Ok(None);
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(e) => anyhow::bail!("reading {}: {e}", path.display()),
+    };
+    let dir = data.join(CANTOR_DESK_DIR);
+    let mut desk = serde_json::Map::new();
+    match std::fs::read_dir(&dir) {
+        Ok(rd) => {
+            let mut files: Vec<_> = rd.flatten().collect();
+            files.sort_by_key(|e| e.file_name());
+            for e in files {
+                let name = e.file_name().to_string_lossy().to_string();
+                if !cantor_desk_file(&name) || !e.path().is_file() {
+                    continue;
+                }
+                let bytes = std::fs::read(e.path())?;
+                match serde_json::from_slice::<Value>(&bytes) {
+                    Ok(v) => {
+                        desk.insert(name, v);
+                    }
+                    Err(_) => {
+                        tracing::warn!(file = %e.path().display(), "settings backup: not JSON, left out");
+                    }
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => anyhow::bail!("reading {}: {e}", dir.display()),
+    }
+    if doc.is_empty() && desk.is_empty() && !path.exists() {
+        return Ok(None);
+    }
+    doc.insert(CANTOR_BUNDLE.into(), Value::Object(desk));
+    Ok(Some(serde_json::to_vec_pretty(&Value::Object(doc))?))
+}
+
+/// Whether `name` is a file of the desk's folder a Cantor bundle holds: a plain `*.json`
+/// name (no folders, not hidden).
+pub fn cantor_desk_file(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(|stem| {
+        !stem.is_empty()
+            && !stem.starts_with('.')
+            && stem
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    })
 }
 
 /// One file a restore writes (`bytes`) or removes (`None`).
@@ -258,6 +349,9 @@ pub struct Applied {
     /// Transept's settings were written or removed: the server takes them and restarts its
     /// engine ([`crate::Server::reload_transept`]).
     pub transept: bool,
+    /// Cantor's settings were written or removed: the server takes them, the desk's bundled
+    /// files among them, and restarts the desk ([`crate::Server::reload_cantor`]).
+    pub cantor: bool,
     /// Items left as they were, each with why (Transept's settings while it streams or
     /// records).
     pub not_restored: Vec<String>,
@@ -355,6 +449,8 @@ pub fn apply(data: &Path, package: &RestorePackage) -> anyhow::Result<Applied> {
         }
         if w.key == TRANSEPT_KEY {
             applied.transept = true;
+        } else if w.key == CANTOR_KEY {
+            applied.cantor = true;
         } else if kind == kind_dir(DocumentKind::FontSubstitutionTable) {
             push_once(&mut applied.restart, "font substitutions");
         } else {
@@ -427,6 +523,11 @@ impl PartlyRestored {
     /// Transept's settings ([`TRANSEPT_KEY`]) are among the files left with the snapshot's.
     pub fn holds_transept(&self) -> bool {
         self.0.iter().any(|p| Path::new(p).ends_with(TRANSEPT_KEY))
+    }
+
+    /// Cantor's settings ([`CANTOR_KEY`]) are among the files left with the snapshot's.
+    pub fn holds_cantor(&self) -> bool {
+        self.0.iter().any(|p| Path::new(p).ends_with(CANTOR_KEY))
     }
 }
 
@@ -549,6 +650,8 @@ mod tests {
             "machine/codex.json",
             "machine/clients.json",
             "machine/site.json",
+            "machine/link-start.json",
+            "machine/remote-access-tunnel.json",
             "machine/site-member/x.json",
             "machine/outputBinding/../server.json",
             "portable/look/.hidden.json",

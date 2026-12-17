@@ -1,7 +1,8 @@
 <script lang="ts">
   // Config ▸ Output: the program's size and frame rate (`PUT /api/v1/transept/format`, admins;
   // operators read it), with a confirmation when the change restarts a running engine, the
-  // format set against the one the engine runs at while they differ, and the compositor's note.
+  // format set against the one the engine runs at while they differ, and the compositor's note;
+  // below, the multiview's layout (./ConfigMultiview, saved at once).
   import Lock from "lucide-svelte/icons/lock";
   import RotateCcw from "lucide-svelte/icons/rotate-ccw";
   import Button from "@vesper/ui/Button.svelte";
@@ -12,6 +13,7 @@
   import { DEFAULT_FORMAT, formatChange, formatDiffers, formatSummary, restartText } from "./format";
   import { formatText } from "./logic";
   import FormatControls from "./FormatControls.svelte";
+  import ConfigMultiview from "./ConfigMultiview.svelte";
   import { verticalBlocked } from "./vertical";
   import { streams } from "./streams.svelte";
   import { unsaved } from "./unsaved.svelte";
@@ -82,6 +84,7 @@
       <Button variant="primary" disabled={change === "none" || output.busy || locked} onclick={() => void save()} data-testid="output-save">Use this format</Button>
     </div>
   {/if}
+  <ConfigMultiview />
 </div>
 
 {#if confirming}

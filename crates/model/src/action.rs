@@ -217,6 +217,19 @@ pub enum ActionKind {
         #[serde(default)]
         operation: CaptureOperation,
     },
+    /// Start a backing track on the sound desk (Vesper Cantor's track player): the track
+    /// loaded and played, with the desk's click counted in first when the track has no
+    /// count-in of its own. Only ever started by an operator's trigger. An empty name does
+    /// nothing (skipped).
+    CantorTrack {
+        /// The track's folder in the desk's tracks folder.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        track: String,
+        /// Count in before it plays (the track's own count-in, else one bar of the desk's
+        /// click); `false`: it plays at once.
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        count_in: bool,
+    },
     /// An imported action kind this build does not model (skipped at runtime, kept verbatim).
     Unsupported {
         /// Source action type (e.g. `"ACTION_TYPE_COMMUNICATION"`).
@@ -501,6 +514,20 @@ mod tests {
                 },
             },
             json!({"type": "capture", "operation": {"type": "stopStream", "target": "t1"}}),
+        );
+        round(
+            ActionKind::CantorTrack {
+                track: "Song A".into(),
+                count_in: true,
+            },
+            json!({"type": "cantorTrack", "track": "Song A"}),
+        );
+        round(
+            ActionKind::CantorTrack {
+                track: "Song A".into(),
+                count_in: false,
+            },
+            json!({"type": "cantorTrack", "track": "Song A", "countIn": false}),
         );
         // Values from a newer version read as unknown, never as an error.
         let k: ActionKind = serde_json::from_value(json!({

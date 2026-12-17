@@ -30,18 +30,25 @@
 //! after it was made is revoked too ([`Site::revoke_unused_keys`]); keys are never picked by
 //! name.
 //!
+//! A machine asking off site to join with an off-site join token is listed here too (ids
+//! `j<n>`), though it is not on the site yet: approved, it joins, and its Vesper Launcher's
+//! pairing over the link is paired at once ([`asking`]).
+//!
 //! The module's parts: the client's side of a pairing (asking, the answer, taking it back,
 //! expiry: [`requests`]); the waiting list and an admin's answer ([`approvals`]); relayed
 //! pairings and a relay's code ([`relay`]); the keys pairing made ([`keys`]); a Launcher's
-//! check code ([`launcher_check`]).
+//! check code ([`launcher_check`]); machines asking off site to join ([`asking`]).
 
 mod approvals;
+mod asking;
 mod keys;
 mod launcher_check;
 mod relay;
 mod requests;
 
 use super::*;
+use crate::offsite::OffSiteMachine;
+pub use asking::OFFSITE_ASK_LIFE;
 use launcher_check::check_code;
 use protocol::{PairPending, PairResponse};
 pub(crate) use relay::RelayCode;
@@ -89,6 +96,9 @@ enum Wait {
         /// A Launcher's pairing: its check code ([`check_code`]), given to the asker and
         /// listed with the request.
         check_code: Option<String>,
+        /// A Launcher that joined the site's link with an off-site join token and asks over it
+        /// ([`crate::offsite`]): approved, its link machine becomes the PC's.
+        off_site: Option<OffSiteMachine>,
         /// The answer, until the client fetches it: its key, or why not.
         answer: Option<Result<PairResponse, String>>,
     },
@@ -131,11 +141,15 @@ fn address_group(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// The pairings waiting at this server, by their secret id.
+/// The pairings waiting at this server, by their secret id; the machines asking off site to
+/// join, and the approvals kept for those admitted ([`asking`]).
 #[derive(Default)]
 pub(super) struct Pairings {
     next: u64,
     by_secret: HashMap<String, Pending>,
+    asking: Vec<asking::Asking>,
+    /// By the machine's fingerprint.
+    admitted: HashMap<String, asking::Admitted>,
 }
 
 /// What `POST /api/v1/pair` (and asking again) comes to.
@@ -201,6 +215,7 @@ fn granted(token: String, id: String) -> PairResponse {
         pc_id: None,
         role: None,
         app_keys: Vec::new(),
+        link_token: None,
     }
 }
 
@@ -215,6 +230,10 @@ pub struct PairAsk {
     pub launcher: Option<String>,
     /// A Launcher's pairing: make the PC's app keys too (one per [`protocol::PcApp`]).
     pub app_keys: bool,
+    /// Asked over the link's pairing service by a machine joined with an off-site join token
+    /// ([`Site::offsite_pairing`]): approved when it asked to join, it is paired at once
+    /// ([`asking`]).
+    pub off_site: Option<OffSiteMachine>,
 }
 
 impl PairAsk {
@@ -234,10 +253,60 @@ impl PairAsk {
 }
 
 impl Site {
+    /// A pairing asked over the link's pairing service by link machine `fp`
+    /// ([`crate::remote::ViaPairingService`]): only a Vesper Launcher's (`launcher`, not a
+    /// browser), only from a machine joined with an off-site join token and not paired yet,
+    /// and only at the site's server. Checked before any code is used. Blocking.
+    pub fn offsite_pairing(
+        &self,
+        fp: &str,
+        launcher: bool,
+        browser: bool,
+    ) -> Result<OffSiteMachine, ApiError> {
+        if !launcher || browser {
+            return Err(api_err(
+                ErrorCode::Forbidden,
+                "a machine that joined with an off-site join token pairs with its Vesper Launcher only",
+            ));
+        }
+        self.running()?;
+        // 403 only for a machine that isn't one; the link not answering is a 503 (asked again).
+        self.offsite_machine(fp)
+    }
+
+    /// An approved pairing's answer, handed over to a Launcher that joined the site's link with
+    /// an off-site join token (`off_site`; `None`: handed over as it is): first its link machine
+    /// becomes the PC's (tagged [`protocol::LINK_PC_TAG`], no longer
+    /// [`protocol::LINK_OFFSITE_TAG`]). Done here, not at the approval, because until then the
+    /// Launcher fetches the answer over the pairing service, which the new tags close to it.
+    /// That failing (the machine revoked, left, or the link down), the answer's keys are
+    /// revoked, its row goes, and the Launcher is told why. Blocking.
+    pub(crate) fn hand_over_offsite(
+        &self,
+        r: PairResponse,
+        off_site: Option<&OffSiteMachine>,
+    ) -> Result<PairResponse, ApiError> {
+        let Some(m) = off_site else { return Ok(r) };
+        let Some(pc) = r.pc_id.clone() else {
+            self.revoke_unreached(&r);
+            return Err(api_err(
+                ErrorCode::Internal,
+                "an off-site joined Launcher's pairing made no PC row",
+            ));
+        };
+        if let Err(e) = self.adopt_offsite_machine(m, &pc) {
+            self.revoke_unreached(&r);
+            return Err(e);
+        }
+        Ok(r)
+    }
+
     /// Makes a PC's keys and records its row, as `user` for `caller` (the Site Manager's
     /// audit): a Launcher's pairing gets its Launcher key and (`app_keys`) one key per app
     /// ([`protocol::PcApp::ALL`]); any other its Oriel key. Keys made before a later one failed
-    /// are revoked again.
+    /// are revoked again. `off_site`: a Launcher on the link already (joined with an off-site
+    /// join token): no enrolment token; its link machine becomes the PC's when the answer is
+    /// handed over ([`Site::hand_over_offsite`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn issue_pairing(
         &self,
@@ -249,7 +318,14 @@ impl Site {
         browser: bool,
         launcher: Option<&str>,
         app_keys: bool,
+        off_site: Option<&OffSiteMachine>,
     ) -> Result<PairResponse, ApiError> {
+        if off_site.is_some() && launcher.is_none() {
+            return Err(api_err(
+                ErrorCode::Forbidden,
+                "a machine that joined with an off-site join token pairs with its Vesper Launcher only",
+            ));
+        }
         match launcher {
             Some(machine) => {
                 let (lk, lid) = self.make_launcher_key(
@@ -282,13 +358,21 @@ impl Site {
                 let ids: BTreeMap<protocol::PcApp, String> =
                     made.iter().map(|m| (m.app, m.key.key_id.clone())).collect();
                 let pc = self.add_pc(Some(machine), pc_name, role, Some(&lid), &ids, false, None);
-                Ok(PairResponse {
+                let mut r = PairResponse {
                     token: lk,
                     client_id: lid,
-                    pc_id: Some(pc),
+                    pc_id: Some(pc.clone()),
                     role: Some(role),
                     app_keys: made,
-                })
+                    link_token: None,
+                };
+                // The PC joins the site as a machine over the link with it
+                // (`crate::link_pcs`); on the link already (off site), its machine becomes this
+                // PC's as the answer is handed over ([`Site::hand_over_offsite`]).
+                if off_site.is_none() {
+                    r.link_token = self.mint_pc_link_token(&pc, pc_name);
+                }
+                Ok(r)
             }
             None => {
                 let name = crate::auth::key_name(pc_name, ip);
@@ -302,6 +386,7 @@ impl Site {
                     pc_id: Some(pc),
                     role: Some(role),
                     app_keys: Vec::new(),
+                    link_token: None,
                 })
             }
         }

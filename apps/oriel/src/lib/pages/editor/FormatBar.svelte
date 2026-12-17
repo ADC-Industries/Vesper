@@ -14,6 +14,8 @@
   import { cssColor } from "../../model";
   import ColorIn from "./ColorIn.svelte";
   import Num from "./Num.svelte";
+  import { ADD_FONT, FONT_ACCEPT, familyLabel } from "../../edit/fonts";
+  import { addFontsFrom } from "../../edit/addFont";
 
   let { st }: { st: EditState } = $props();
 
@@ -36,6 +38,15 @@
   }
   function char(label: string, character: CharStyle) {
     apply(label, { character });
+  }
+  let fontInput = $state<HTMLInputElement | null>(null);
+  function pickFont(sel: HTMLSelectElement) {
+    if (sel.value === ADD_FONT) {
+      sel.value = cur.fontFamily ?? "";
+      fontInput?.click();
+      return;
+    }
+    char("Font", { fontFamily: sel.value });
   }
   function paragraph(label: string, p: ParagraphStyle) {
     apply(label, { paragraph: p });
@@ -62,11 +73,13 @@
 </script>
 
 <div class="fbar" role="toolbar" aria-label="Text formatting" data-format-bar>
-  <select class="font" value={cur.fontFamily ?? ""} disabled={off} onchange={(e) => char("Font", { fontFamily: e.currentTarget.value })} aria-label="Font">
+  <select class="font" value={cur.fontFamily ?? ""} disabled={off} onchange={(e) => pickFont(e.currentTarget)} aria-label="Font">
     {#if cur.fontFamily && !families.some((f) => f.family === cur.fontFamily)}<option value={cur.fontFamily} disabled>{cur.fontFamily} (not installed)</option>{/if}
     {#if off}<option value="">Font</option>{/if}
-    {#each families as f (f.family)}<option value={f.family}>{f.family}</option>{/each}
+    {#each families as f (f.family)}<option value={f.family}>{familyLabel(f)}</option>{/each}
+    <option value={ADD_FONT}>Add font…</option>
   </select>
+  <input bind:this={fontInput} type="file" accept={FONT_ACCEPT} multiple hidden onchange={(e) => addFontsFrom(e.currentTarget)} />
   <Num label="Font size" value={off ? null : (cur.size ?? 72)} min={1} max={2000} width={58} digits={0} disabled={off} onchange={(v) => char("Font Size", { size: v })} />
   <div class="grp">
     <button class="tb b" class:on={bold} disabled={off} aria-pressed={bold} aria-label="Bold" title="Bold" onclick={() => char("Bold", { fontWeight: bold ? 400 : 700 })}>B</button>

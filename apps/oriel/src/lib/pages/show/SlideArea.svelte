@@ -23,6 +23,7 @@
   import { slideKey } from "./slideActions";
   import type { OpenDocument } from "$protocol";
   import PresenceBadge from "../../components/PresenceBadge.svelte";
+  import FontWarning from "./FontWarning.svelte";
   import { presence } from "../../state/presence.svelte";
   import { editTarget } from "../../shell/editTargets.svelte";
   import { showSlidesTarget } from "./slideActions";
@@ -197,7 +198,7 @@
   <div class="tools">
     <h1 title={title}>{title}</h1>
     <span class="meta">{meta}</span>
-    {#if badge}<PresenceBadge kind={badge.kind} id={badge.id} />{/if}
+    {#if badge}<PresenceBadge kind={badge.kind} id={badge.id} /><FontWarning {conn} kind={badge.kind} id={badge.id} />{/if}
     <span class="grow"></span>
     {#if libPick}
       <div class="pick">

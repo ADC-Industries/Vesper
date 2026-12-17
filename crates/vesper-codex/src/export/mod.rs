@@ -12,9 +12,10 @@
 //! codex/backups/sets/ snapshots/ blobs/    the settings backups
 //! site/site-manager.idnbackup              on the site's server only, in scheduled exports
 //!                                          and in manual ones asked with `includeSite`: the
-//!                                          Site Manager's folder as IDN's own site backup
-//!                                          makes it (kind `site-manager`, IDN's skip list),
-//!                                          encrypted with the same passphrase
+//!                                          running Site Manager's own backup (IDN's
+//!                                          `host::Handle::backup`: its folder without IDN's
+//!                                          skip list and a consistent copy of its open
+//!                                          database), encrypted with the same passphrase
 //! ```
 //!
 //! **Documents only, never media**: media references stay as they are (library items by ID
@@ -28,9 +29,8 @@
 //!   stored (`machine/codex-export-passphrase`, mode 0600, never answered back), with
 //!   retention; on the site's server always with the site's identity.
 //! - **Import** ([`import`]): upload, preview with the passphrase, apply chosen parts through
-//!   the Codex writer; the site part is staged with IDN's `backup::stage` and put in place by
-//!   the Site Manager at the next start (`host::start` runs `backup::apply_staged` before it
-//!   opens its folder).
+//!   the Codex writer; the site part is staged through the running Site Manager (IDN's
+//!   `host::Handle::stage_restore`) and put in place by it at the server's next start.
 //!
 //! Every route is the site's admin's (the server's `codex::api`); on a show box they answer `409
 //! codexElsewhere`.
@@ -57,8 +57,6 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const MANIFEST: &str = "export.json";
 /// The Site Manager's folder in an export (on the site's server).
 pub const SITE_FILE: &str = "site/site-manager.idnbackup";
-/// The IDN backup kind of the Site Manager's folder.
-pub const SITE_KIND: &str = "site-manager";
 /// Export files' ending.
 pub const EXTENSION: &str = "vcodex";
 
@@ -351,7 +349,8 @@ pub(crate) enum Site {
 /// writer and the settings backups are held (one consistent copy), adds the site's folder on
 /// the site's server when `site` asks for it (scheduled: always; manual: `includeSite`; `409`
 /// when a manual export asks for it and this box doesn't run the site's Site Manager), and
-/// seals it all with IDN's `backup::make`.
+/// seals it all with IDN's `backup::make`. The site part is the running Site Manager's own
+/// backup (`host::Handle::backup`), never a copy of its folder: its database is open.
 pub(crate) async fn make(
     sh: &Arc<Shared>,
     passphrase: String,
@@ -433,29 +432,26 @@ pub(crate) async fn make(
         })?;
         manifest.backup_sets = sets;
         manifest.snapshots = snaps;
-        // On the site's server, when asked: the Site Manager's folder, as IDN's own site
-        // backup makes it.
-        let site_dir = (site != Site::No)
-            .then(|| {
-                sh.site()
-                    .handle()
-                    .map(|_| sh.site().idn_dir().to_path_buf())
-            })
-            .flatten();
-        if site == Site::Asked && site_dir.is_none() {
+        // On the site's server, when asked: the running Site Manager's own backup.
+        let site_manager = match site {
+            Site::No => None,
+            Site::Here | Site::Asked => sh.site().handle(),
+        };
+        if site == Site::Asked && site_manager.is_none() {
             return Err(no_site());
         }
-        manifest.site = site_dir.is_some();
+        manifest.site = site_manager.is_some();
         let (stage2, pass, m) = (stage.clone(), passphrase.clone(), manifest.clone());
         tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ApiError> {
-            if let Some(dir) = site_dir {
-                let site = backup::make(&dir, SITE_KIND, idn_site_manager::BACKUP_SKIP, &pass)
-                    .map_err(|e| {
-                        api(
-                            ErrorCode::Internal,
-                            format!("backing up the site's Site Manager folder: {e}"),
-                        )
-                    })?;
+            if let Some(h) = site_manager {
+                let site = h.backup(&pass).map_err(|e| {
+                    api(
+                        ErrorCode::Internal,
+                        format!("backing up the site's Site Manager: {e}"),
+                    )
+                })?;
+                // Not held while the export is sealed: a stop of the Site Manager waits for it.
+                drop(h);
                 let p = stage2.join(SITE_FILE);
                 std::fs::create_dir_all(p.parent().expect("a folder"))
                     .and_then(|()| std::fs::write(&p, site))

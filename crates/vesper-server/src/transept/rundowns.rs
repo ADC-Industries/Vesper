@@ -649,6 +649,7 @@ mod tests {
             camera: None,
             layers: vec![],
             vertical: None,
+            problem: None,
         });
         let put = |items: Vec<RundownItem>| PutTranseptRundown {
             name: " Morning ".into(),

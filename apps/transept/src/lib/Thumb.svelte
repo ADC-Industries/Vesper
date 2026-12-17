@@ -1,20 +1,30 @@
 <script lang="ts">
   // A live thumbnail: its tile cut from the multiview picture (the video socket's `inputs`
-  // stream, laid out by `TranseptStatus.multiview`), else a neutral tile with what it shows.
+  // stream, laid out by `TranseptStatus.multiview`); else, for a scene (`still`), its picture
+  // drawn by the engine every few seconds (./SceneStill); else a neutral tile with what it shows;
+  // a red border while it is on program (on air), green on preview (the engine's tally).
   import type { Snippet } from "svelte";
   import type { MultiviewTile } from "$protocol";
   import type { VideoClient } from "./videoClient.svelte";
   import { tilePixels } from "./library";
+  import SceneStill from "./SceneStill.svelte";
+  import type { Tally } from "./switcher";
 
   let {
     client,
     tile,
     label,
+    still = null,
+    tally = null,
     children,
   }: {
     client: VideoClient | null;
     tile: MultiviewTile | null;
     label: string;
+    /** A scene with no live tile: its ID and look (`sceneLook`), for the engine's drawing of it. */
+    still?: { id: string; look: string } | null;
+    /** Its tally light (`tallyOf`). */
+    tally?: Tally;
     /** The neutral tile's content (an icon, a colour). */
     children?: Snippet;
   } = $props();
@@ -39,11 +49,20 @@
   }
 </script>
 
-<span class="thumb" aria-label={label} role="img">
+<span class="thumb" aria-label={tally ? `${label}, on ${tally}` : label} role="img" data-tally={tally ?? undefined}>
   {#key tile}
     <canvas {@attach draw} class:hidden={!live}></canvas>
   {/key}
-  {#if !live}<span class="neutral">{@render children?.()}</span>{/if}
+  {#if !live}
+    <span class="neutral">
+      {#if still}
+        <SceneStill id={still.id} look={still.look}>{@render children?.()}</SceneStill>
+      {:else}
+        {@render children?.()}
+      {/if}
+    </span>
+  {/if}
+  {#if tally}<span class="tally {tally}" aria-hidden="true"></span>{/if}
 </span>
 
 <style>
@@ -64,6 +83,18 @@
   }
   canvas.hidden {
     display: none;
+  }
+  .tally {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+  .tally.program {
+    box-shadow: inset 0 0 0 3px var(--danger);
+  }
+  .tally.preview {
+    box-shadow: inset 0 0 0 3px var(--ok);
   }
   .neutral {
     position: absolute;

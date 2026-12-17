@@ -8,7 +8,7 @@
 //! machine's own (audience `app:vesper-launcher`, bound to the machine ID at the site's server):
 //! it reports only as this machine and picks up only this machine's actions; it controls
 //! nothing else. Unless this PC is a display box (`appKeys: false`), the pairing also brings the
-//! PC's **app keys**, one per app (Oriel, Transept: `protocol::PcApp`), which the Launcher
+//! PC's **app keys**, one per app (Oriel, Transept, Cantor: `protocol::PcApp`), which the Launcher
 //! holds in `site.json` and hands over to each app on this PC
 //! (`GET /launcher/v1/app-key/{app}`, [`crate::api`]).
 //!
@@ -34,7 +34,7 @@ pub use vesper_client::keys::{read_json as read, write_json as write};
 pub const ROLES: &[(&str, &str, bool)] = &[
     ("presentation", "Presentation server", true),
     ("display", "Display box (Mosaic)", true),
-    ("mixer", "Audio mixer (Cantor)", false),
+    ("mixer", "Audio mixer (Cantor | Live)", false),
     ("switcher", "Video switcher", false),
     ("intercom", "Intercom station", false),
 ];
@@ -107,6 +107,20 @@ pub enum JoinState {
         /// The site's server as it named itself, kept for `site.json` once approved.
         #[serde(skip)]
         identity: ServerAt,
+        /// This PC joins off site with an off-site join token ([`crate::offsite`]): asking to
+        /// join (`asking`), or admitted and fetching its keys over the site's link (`server`
+        /// is then the Launcher's local proxy, which reaches the pairing routes only).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        off_site: bool,
+        /// Off site, asking to join: the site has this PC's request and it is not on the site
+        /// at all until someone there approves it (Oriel › Site › Pairings). No check code:
+        /// the request is marked with the token's name.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        asking: bool,
+        /// Something for people about this request (the pairing code typed wasn't right, so it
+        /// waits for an approval instead; the site's server can't be asked just now).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// In the site, with this machine's Launcher key.
     Joined {

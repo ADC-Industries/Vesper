@@ -53,20 +53,14 @@ pub const MAX_ANSWER: usize = 1 << 20;
 /// connection, redirects included, checked). An answer over [`MAX_ANSWER`] is refused while
 /// it is read.
 fn get(url: &str) -> Result<Value, String> {
-    let policy =
-        idn_open_protocol::web::httpc::Policy::default().allowing(super::feeds::may_connect);
+    let policy = idn_web::httpc::Policy::default().allowing(super::feeds::may_connect);
     get_under(url, &policy)
 }
 
 /// [`get`] under `policy` (tests: a loopback server).
-fn get_under(url: &str, policy: &idn_open_protocol::web::httpc::Policy) -> Result<Value, String> {
-    let body = idn_open_protocol::web::httpc::get_with_up_to(
-        url,
-        Duration::from_secs(10),
-        MAX_ANSWER,
-        policy,
-    )
-    .map_err(|e| e.to_string())?;
+fn get_under(url: &str, policy: &idn_web::httpc::Policy) -> Result<Value, String> {
+    let body = idn_web::httpc::get_with_up_to(url, Duration::from_secs(10), MAX_ANSWER, policy)
+        .map_err(|e| e.to_string())?;
     serde_json::from_slice(&body).map_err(|e| format!("not JSON: {e}"))
 }
 
@@ -344,7 +338,7 @@ mod tests {
         assert!(big.len() > MAX_ANSWER);
         let url = serve(vec![ok, at, big, b"nope".to_vec()]);
         // The test server is this machine: a policy that lets any address.
-        let any = idn_open_protocol::web::httpc::Policy::default();
+        let any = idn_web::httpc::Policy::default();
         assert_eq!(get_under(&url, &any).unwrap(), answer());
         assert!(get_under(&url, &any).unwrap().is_string());
         let e = get_under(&url, &any).unwrap_err();

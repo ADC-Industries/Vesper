@@ -817,6 +817,11 @@ pub struct OutputState {
     pub audio_db: f64,
     /// The embedded audio is muted (`setMute` with `target: "output"`).
     pub audio_muted: bool,
+    /// The "Keep in step" group whose sender sends it (its binding's `stepGroup`; absent:
+    /// none, or it isn't running).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub step_group: Option<String>,
 }
 
 /// Health of an output.

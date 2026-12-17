@@ -155,7 +155,7 @@ impl IdnChecks {
 /// Node the box should host doesn't run (a problem in the report). The doctor probes the Node
 /// itself (`Node::probe`), leaving the box's connection alone.
 pub fn run_idn_checks(node: NodeUse, hosting_failed: Option<String>) -> IdnDoctorReport {
-    use idn_open_protocol::doctor::{self, Group, Options};
+    use ::idn_doctor::{self as doctor, Group, Options};
     let opts = Options {
         groups: Some(vec![
             Group::Network,
@@ -273,9 +273,6 @@ fn sites_check(sites: &[protocol::IdnSite]) -> Option<DiagCheck> {
                 how.push("revoked");
             } else if !s.found && !s.active {
                 how.push("not found on the network");
-            }
-            if s.admin {
-                how.push("administrator");
             }
             if how.is_empty() {
                 site_name(s)

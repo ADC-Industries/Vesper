@@ -20,9 +20,11 @@
   import * as lib from "./libraryActions";
   import { session } from "./session.svelte";
   import { toasts } from "./toasts.svelte";
-  import { canOperate, sceneBus } from "./switcher";
+  import { canOperate, sceneBus, sceneTally, tallyOf } from "./switcher";
   import { INPUT_KIND_LABEL, MAX_INPUTS, MAX_SCENES, layerName, libraryRights, moveItem, tileFor, uniqueName } from "./library";
+  import { sceneLook } from "./sceneThumb";
   import { VideoClient } from "./videoClient.svelte";
+  import { idnBackend } from "./mediaBackend";
   import { withSession } from "./video";
   import InputDialog from "./InputDialog.svelte";
   import InputIcon from "./InputIcon.svelte";
@@ -69,7 +71,7 @@
     if (!scene && scenes.length) sceneId = (scenes.find((s) => !s.camera) ?? scenes[0])!.id;
   });
 
-  let dialog = $state<{ input: TranseptInputEntry | null } | null>(null);
+  let dialog = $state<{ input: TranseptInputEntry | null; titleOnly?: boolean } | null>(null);
   let screens = $state.raw<ScreenEntry[]>([]);
   let video = $state.raw<VideoClient | null>(null);
 
@@ -79,7 +81,7 @@
     void conn.rest.screenEntries().then((s) => (screens = s), () => {});
     if (!session.server?.capabilities.includes("transeptVideo")) return;
     const url = () => withSession(conn.rest.url("/transept/video", {}, true), conn.rest.sessionHeader()[SESSION_HEADER]);
-    const c = new VideoClient(url, ["inputs", "preview"]);
+    const c = new VideoClient(url, ["inputs", "preview"], idnBackend(session.server?.capabilities));
     video = c;
     c.start();
     return () => c.stop();
@@ -109,7 +111,7 @@
     }
   }
 
-  // ---- drag to reorder (admins); Alt+↑/↓ on a focused scene does the same
+  // ---- drag to reorder (operators and admins); Alt+↑/↓ on a focused scene does the same
   let dragId = $state<string | null>(null);
   let overId = $state<string | null>(null);
 
@@ -122,7 +124,7 @@
   }
 
   function sceneKey(e: KeyboardEvent, i: number) {
-    if (!rights.edit || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    if (!rights.scenes || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
     e.preventDefault();
     const to = i + (e.key === "ArrowUp" ? -1 : 1);
     if (to < 0 || to >= scenes.length) return;
@@ -172,13 +174,14 @@
     {:else if tab === "inputs"}
       <div class="lhead">
         <h2 class="label">Inputs</h2>
-        {#if rights.edit}<Button size="sm" disabled={inputs.length >= MAX_INPUTS} onclick={() => (dialog = { input: null })}>+ Add input</Button>{/if}
+        {#if rights.edit}<Button size="sm" disabled={inputs.length >= MAX_INPUTS} onclick={() => (dialog = { input: null })}>+ Add input</Button>
+        {:else if rights.scenes}<Button size="sm" disabled={inputs.length >= MAX_INPUTS} onclick={() => (dialog = { input: null, titleOnly: true })}>+ Add title</Button>{/if}
       </div>
       <div class="list" role="tabpanel" id="lib-panel-inputs" aria-labelledby="lib-tab-inputs" data-testid="input-list">
         {#each inputs as i (i.id)}
           <button type="button" class="item" class:on={input?.id === i.id} aria-current={input?.id === i.id ? "true" : undefined} onclick={() => (inputId = i.id)}>
             <span class="ithumb">
-              <Thumb client={video} tile={tileFor("input", i.id, multiview)} label={i.name}>
+              <Thumb client={video} tile={tileFor("input", i.id, multiview)} label={i.name} tally={tallyOf([i.id], sw)}>
                 {#if i.source.kind === "colour"}<span class="sw" style:background={i.source.colour}></span>{:else}<InputIcon kind={i.source.kind} size={18} />{/if}
               </Thumb>
             </span>
@@ -188,14 +191,14 @@
             </span>
           </button>
         {:else}
-          <p class="quiet pad">No inputs yet. {rights.edit ? "Add a network source, a still, a colour, a Vesper screen, a title or a camera preset." : "An admin adds them."}</p>
+          <p class="quiet pad">No inputs yet. {rights.edit ? "Add a network source, a still, a colour, a Vesper screen, a title or a camera preset." : rights.scenes ? "Add a title; an admin adds the other kinds." : "An admin adds them."}</p>
         {/each}
       </div>
       <p class="foot">Inputs are what scenes are built from besides the cameras (those are in Config ▸ Cameras).</p>
     {:else}
       <div class="lhead">
         <h2 class="label">Scenes</h2>
-        {#if rights.edit}<Button size="sm" disabled={scenes.length >= MAX_SCENES} onclick={() => void newScene()}>+ New</Button>{/if}
+        {#if rights.scenes}<Button size="sm" disabled={scenes.length >= MAX_SCENES} onclick={() => void newScene()}>+ New</Button>{/if}
       </div>
       <div class="list" role="tabpanel" id="lib-panel-scenes" aria-labelledby="lib-tab-scenes" data-testid="scene-list">
         {#each scenes as s, i (s.id)}
@@ -205,7 +208,7 @@
             class:on={scene?.id === s.id}
             class:over={overId === s.id && dragId !== s.id}
             class:dragging={dragId === s.id}
-            draggable={rights.edit}
+            draggable={rights.scenes}
             role="listitem"
             ondragstart={(e) => {
               dragId = s.id;
@@ -223,16 +226,20 @@
             }}
             ondragend={() => (dragId = overId = null)}
           >
-            <button type="button" class="sbtn" aria-current={scene?.id === s.id ? "true" : undefined} title={rights.edit ? "Drag to reorder (Alt+↑/↓)" : s.name} onclick={() => pickScene(s.id)} onkeydown={(e) => sceneKey(e, i)}>
-              <Thumb client={video} tile={tileFor("scene", s.id, multiview, s)} label={s.name}>
+            <button type="button" class="sbtn" aria-current={scene?.id === s.id ? "true" : undefined} title={rights.scenes ? "Drag to reorder (Alt+↑/↓)" : s.name} onclick={() => pickScene(s.id)} onkeydown={(e) => sceneKey(e, i)}>
+              <Thumb client={video} tile={tileFor("scene", s.id, multiview, s)} label={s.name} still={{ id: s.id, look: sceneLook(s, globals) }} tally={sceneTally(s, sw)}>
                 <SceneMini layers={s.layers} globals={s.camera ? [] : globals} {inputs} />
               </Thumb>
               <span class="srow">
-                {#if rights.edit}<GripVertical size={14} class="grip" aria-hidden="true" />{/if}
+                {#if rights.scenes}<GripVertical size={14} class="grip" aria-hidden="true" />{/if}
                 <span class="num">{i < 9 ? i + 1 : ""}</span>
                 <span class="sname">{s.name}</span>
                 {#if bus}<span class="bus {bus}">{busLabel[bus]}</span>{/if}
-                <span class="ssub">{#if s.camera}<Camera size={12} aria-hidden="true" />{/if}{sceneSub(s)}</span>
+                {#if s.problem}
+                  <span class="ssub missing" title={s.problem}>Input missing</span>
+                {:else}
+                  <span class="ssub">{#if s.camera}<Camera size={12} aria-hidden="true" />{/if}{sceneSub(s)}</span>
+                {/if}
               </span>
             </button>
           </div>
@@ -287,7 +294,7 @@
     {:else}
       <div class="centre">
         <EmptyState icon={Plug} title="No inputs yet">
-          {rights.edit ? "Add one on the left: a network source, a still, a colour, a Vesper screen, a title or a camera preset." : "An admin adds inputs."}
+          {rights.edit ? "Add one on the left: a network source, a still, a colour, a Vesper screen, a title or a camera preset." : rights.scenes ? "Add a title on the left; an admin adds the other kinds." : "An admin adds inputs."}
         </EmptyState>
       </div>
     {/if}
@@ -331,7 +338,7 @@
     </div>
   {:else}
     <div class="centre">
-      <EmptyState icon={ListVideo} title="No scenes yet">Every camera added in Config gets a scene; admins make more here.</EmptyState>
+      <EmptyState icon={ListVideo} title="No scenes yet">Every camera added in Config gets a scene; operators and admins make more here.</EmptyState>
     </div>
   {/if}
 </section>
@@ -339,6 +346,7 @@
 {#if dialog}
   <InputDialog
     input={dialog.input}
+    titleOnly={dialog.titleOnly}
     {inputs}
     {cameras}
     onclose={() => (dialog = null)}
@@ -525,6 +533,10 @@
     gap: 4px;
     color: var(--text-meta);
     font-size: var(--fs-xs);
+  }
+  /* A scene from the collection showing an input this box doesn't have. */
+  .ssub.missing {
+    color: var(--warn, #e0a33a);
   }
   .bus {
     flex: none;

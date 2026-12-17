@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { MosaicBox, MosaicState } from "$protocol";
-import { boxPowerNote, daysText, eventsOf, nextText, parseTime, powerBoxes, powerStatus, rowsOf, sampleRows, scheduleText, timeText, toggleDay, whenText } from "./power";
+import type { MosaicBox, MosaicScreenPower, MosaicState } from "$protocol";
+import { agoText, boxPowerNote, cecChoices, cecLocked, cecValue, daysText, pressMerger, TV_STEPS_MOST, tvControls, tvAskWords, tvNote, tvSoundText, tvStatus, tvVolumeAsk, tvVolumeControls, eventsOf, nextText, parseTime, powerBoxes, powerStatus, rowsOf, sampleRows, scheduleText, timeText, toggleDay, whenText } from "./power";
 
 describe("display power", () => {
   it("reads and writes times", () => {
@@ -81,5 +81,155 @@ describe("display power", () => {
     } as MosaicState;
     expect(powerBoxes(st).map((b) => b.machine)).toEqual(["a"]);
     expect(powerBoxes(null)).toEqual([]);
+  });
+});
+
+describe("a screen's TV over HDMI-CEC", () => {
+  const p = (x: Partial<MosaicScreenPower> = {}): MosaicScreenPower => ({ on: true, manual: false, state: "on", cecPresent: true, cec: true, cecDevices: ["/dev/cec0"], ...x }) as MosaicScreenPower;
+  const box = (caps: string[] = ["power", "tv"]) => ({ capabilities: caps, power: {} }) as unknown as Pick<MosaicBox, "capabilities" | "power">;
+
+  it("offers off, auto and the box's devices, keeping a chosen one it no longer lists", () => {
+    expect(cecChoices(p()).map((c) => c.value)).toEqual(["off", "auto", "/dev/cec0"]);
+    expect(cecChoices(p({ cecDevices: [], cecSet: "/dev/cec2" })).map((c) => c.value)).toEqual(["off", "auto", "/dev/cec2"]);
+    expect(cecValue(p({ cec: false, cecSet: "/dev/cec0" }))).toBe("off");
+    expect(cecValue(p())).toBe("auto");
+    expect(cecValue(p({ cecSet: "/dev/cec0" }))).toBe("/dev/cec0");
+  });
+
+  it("lets only the site's admins change the HDMI-CEC setting (the server's rule)", () => {
+    expect(cecLocked(p(), "admin")).toBe(false);
+    expect(cecLocked(p(), "operator")).toBe(true);
+    expect(cecLocked(p(), "viewer")).toBe(true);
+    expect(cecLocked(p(), undefined)).toBe(true);
+    expect(cecLocked(p({ cecPresent: false, cec: false, cecDevices: [] }), "admin")).toBe(true);
+  });
+
+  it("says in one line why the TV buttons can't be used", () => {
+    expect(tvControls(box(), p())).toEqual({ hidden: false, enabled: true, why: null });
+    expect(tvControls({ capabilities: ["tv"] } as Pick<MosaicBox, "capabilities" | "power">, p()).hidden).toBe(true);
+    expect(tvControls(box(), null).hidden).toBe(true);
+    expect(tvControls(box(["power"]), p()).why).toContain("update it");
+    expect(tvControls(box(), p({ cecPresent: false, cecDevices: [] })).why).toContain("No HDMI-CEC adapter");
+    expect(tvControls(box(), p({ cec: false })).why).toContain("an admin");
+    expect(tvControls(box(), p({ cecPresent: false })).why).toContain("chooses one");
+  });
+
+  it("lets the TV's volume keys be pressed where the box's version can (tvVolume)", () => {
+    expect(tvVolumeControls(box(["power", "tv", "tvVolume"]), p())).toEqual({ enabled: true, why: null });
+    expect(tvVolumeControls(box(), p())).toEqual({ enabled: false, why: "This box's version can't change TV volume: update it." });
+    // Where the TV row already says why (CEC off, no adapter), nothing more.
+    expect(tvVolumeControls(box(["power", "tv", "tvVolume"]), p({ cec: false }))).toEqual({ enabled: false, why: null });
+    expect(tvVolumeControls(box(["power", "tvVolume"]), p())).toEqual({ enabled: false, why: null });
+    expect(tvVolumeControls(box(["power", "tv", "tvVolume"]), null).enabled).toBe(false);
+  });
+
+  it("keeps the volume keys off while the TV says standby or turning off (it takes no keys then)", () => {
+    const caps = box(["power", "tv", "tvVolume"]);
+    expect(tvVolumeControls(caps, p({ tv: { power: "standby" } }))).toEqual({ enabled: false, why: "The TV is off (standby): turn it on first." });
+    expect(tvVolumeControls(caps, p({ tv: { power: "turningOff" } }))).toEqual({ enabled: false, why: "The TV is turning off." });
+    expect(tvVolumeControls(caps, p({ tv: { power: "turningOn" } })).enabled).toBe(true);
+    expect(tvVolumeControls(caps, p({ tv: { power: "on" } })).enabled).toBe(true);
+    // No answer: the keys may still work, as before.
+    expect(tvVolumeControls(caps, p({ tv: {} })).enabled).toBe(true);
+  });
+
+  it("sends Vol + / Vol − presses as one ask with steps, at most 20", () => {
+    expect(TV_STEPS_MOST).toBe(20);
+    expect(tvVolumeAsk(1)).toEqual({ volume: "up" });
+    expect(tvVolumeAsk(-1)).toEqual({ volume: "down" });
+    expect(tvVolumeAsk(3)).toEqual({ volume: "up", steps: 3 });
+    expect(tvVolumeAsk(-25)).toEqual({ volume: "down", steps: 20 });
+    expect(tvVolumeAsk(0)).toBeNull();
+  });
+
+  it("merges presses made while an ask is on its way into one next ask", async () => {
+    const sent: number[] = [];
+    const busy: boolean[] = [];
+    const answers: (() => void)[] = [];
+    const press = pressMerger(
+      (net) => {
+        sent.push(net);
+        return new Promise<void>((r) => answers.push(r));
+      },
+      (on) => busy.push(on),
+    );
+    const first = press(1);
+    expect(sent).toEqual([1]);
+    expect(busy).toEqual([true]);
+    // Four more clicks (one down) while the first is on its way: nothing sent yet.
+    void press(1);
+    void press(1);
+    void press(-1);
+    void press(1);
+    expect(sent).toEqual([1]);
+    answers.shift()!();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sent).toEqual([1, 2]);
+    answers.shift()!();
+    await first;
+    expect(sent).toEqual([1, 2]);
+    expect(busy).toEqual([true, false]);
+    // Presses that cancel out while one is on its way send nothing more.
+    const again = press(-1);
+    void press(1);
+    void press(-1);
+    expect(sent).toEqual([1, 2, -1]);
+    answers.shift()!();
+    await again;
+    expect(sent).toEqual([1, 2, -1]);
+    expect(busy).toEqual([true, false, true, false]);
+  });
+
+  it("starts afresh after an ask that failed", async () => {
+    const sent: number[] = [];
+    let fail = true;
+    const press = pressMerger(
+      async (net) => {
+        sent.push(net);
+        if (fail) throw new Error("refused");
+      },
+      () => {},
+    );
+    await press(1);
+    fail = false;
+    await press(-1);
+    expect(sent).toEqual([1, -1]);
+  });
+
+  it("names what a TV ask does, for its error line", () => {
+    expect(tvAskWords({ input: true })).toBe("Switching the TV to this input");
+    expect(tvAskWords({ power: "standby" })).toBe("Turning the TV off (standby)");
+    expect(tvAskWords({ power: "on" })).toBe("Turning the TV on");
+    expect(tvAskWords({ volume: "up" })).toBe("Turning the TV's volume up");
+    expect(tvAskWords({ volume: "down", steps: 3 })).toBe("Turning the TV's volume down");
+    expect(tvAskWords({ mute: "toggle" })).toBe("Muting or unmuting the TV");
+    expect(tvAskWords({ mute: true })).toBe("Muting the TV");
+    expect(tvAskWords({ mute: false })).toBe("Unmuting the TV");
+  });
+
+  it("says the TV's volume and mute where it reports them, and plainly when it doesn't", () => {
+    expect(tvSoundText({ power: "on", volume: 35, muted: false } as never)).toBe("Volume 35");
+    expect(tvSoundText({ power: "on", volume: 0 } as never)).toBe("Volume 0");
+    expect(tvSoundText({ power: "on", volume: 35, muted: true } as never)).toBe("Muted");
+    expect(tvSoundText({ power: "on", muted: true } as never)).toBe("Muted");
+    expect(tvSoundText({ power: "on" } as never)).toBe("This TV doesn't report its volume");
+    expect(tvSoundText({ power: "standby" } as never)).toBe("This TV doesn't report its volume");
+    expect(tvSoundText({ power: "on", muted: false } as never)).toBe("Not muted · this TV doesn't report its volume");
+    // Not asked yet, or no answer at all: nothing said about its sound.
+    expect(tvSoundText(null)).toBe(null);
+    expect(tvSoundText({ error: "the TV didn't answer" } as never)).toBe(null);
+  });
+
+  it("shows the TV's power and what happened lately", () => {
+    expect(tvStatus(null).label).toBe("Not asked yet");
+    expect(tvStatus({ power: "on" } as never)).toEqual({ status: "ok", label: "On" });
+    expect(tvStatus({ power: "turningOff" } as never)).toEqual({ status: "warn", label: "Turning off" });
+    expect(tvStatus({ error: "no answer from the TV" } as never)).toMatchObject({ status: "warn", label: "No answer", title: "no answer from the TV" });
+    expect(agoText(100, 103)).toBe("just now");
+    expect(agoText(100, 140)).toBe("40 s ago");
+    expect(agoText(0, 7200)).toBe("2 h ago");
+    expect(tvNote(null, 0)).toBe("");
+    expect(tvNote({ power: "on", was: "standby", changedAt: 1000, asked: "input", askedAt: 1000 } as never, 1120)).toBe("Asked to switch to this input 2 min ago · was Standby, changed 2 min ago");
   });
 });

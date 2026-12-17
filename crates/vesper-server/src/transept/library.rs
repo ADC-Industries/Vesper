@@ -4,10 +4,16 @@
 //! and can be duplicated into editable ones), the **global layers** drawn over every scene,
 //! and the **multiview's layout** for the app's thumbnails.
 //!
-//! - **Kept** in `machine/transept.json` with the rest ([`super::SETTINGS_FILE`]), put back
-//!   at every engine start: inputs first (after the cameras), then every scene as an empty
-//!   scene input, then the global layers' definitions, then each scene's layers (so a scene
-//!   may show another, nested at most [`TRANSEPT_MAX_NESTING`] deep, never itself).
+//! - **Kept** in `machine/transept.json` with the rest ([`super::SETTINGS_FILE`]), except the
+//!   scenes made here and the titles: those are documents of the collection the box shows
+//!   ([`super::documents`]), so the Codex carries them. Put back at every engine start:
+//!   inputs first (after the cameras), then every scene as an empty scene input, then the
+//!   global layers' definitions, then each scene's layers (so a scene may show another,
+//!   nested at most [`TRANSEPT_MAX_NESTING`] deep, never itself).
+//! - **Input missing:** a scene from the Codex may name a camera, an input or a scene this box
+//!   doesn't have: that layer shows nothing (transparent on the engine) and the scene's `problem`
+//!   says so, until one with that ID exists here. The scene is kept and stays editable here
+//!   (its missing layers kept as they are).
 //! - **Layers** are the engine's `scene_items`, numbered by us (`SceneLayer::id`, kept by
 //!   the engine as given), so an operator's show or hide (`scene_layer_visible`, with the
 //!   layer's fade) names the same layer across restarts. A scene's layers are sent with a
@@ -28,6 +34,7 @@
 //!   uses it.
 
 use super::*;
+use idn_switcher::frame::Sampling;
 use idn_switcher::{Frame, title};
 use protocol::{
     LayerSource, MultiviewTile, MultiviewTileKind, PutTitleText, PutTranseptInput,
@@ -49,6 +56,32 @@ pub trait Host: Send + Sync {
     fn has_screen(&self, screen: &str) -> bool;
     /// The file of media asset `media`, an image (`Err`: why not).
     fn still_path(&self, media: &str) -> Result<PathBuf, String>;
+    /// Transept's documents (scenes made here, titles) in the collection this box shows
+    /// (`None`, the default: no collection, as in unit tests; the library is then kept in the
+    /// settings file whole).
+    fn documents(&self) -> Option<super::Documents> {
+        None
+    }
+    /// Writes Transept's documents into the collection this box shows (blocking): through the
+    /// Codex writer, or forwarded to the site's Codex on a show box (`503` while it can't be
+    /// reached).
+    fn write_documents(&self, changes: Vec<super::DocChange>) -> Result<(), ApiError> {
+        let _ = changes;
+        Ok(())
+    }
+}
+
+/// A title (an operator's to change).
+fn is_title(s: &TranseptInputSource) -> bool {
+    matches!(s, TranseptInputSource::Title { .. })
+}
+
+/// `403`: an operator changes titles only.
+fn only_titles() -> ApiError {
+    ApiError::new(
+        ErrorCode::Forbidden,
+        "only an admin changes inputs other than titles",
+    )
 }
 
 /// What names a thing of the library (for "in use" checks).
@@ -94,6 +127,8 @@ impl Transept {
         }
         let input = self.checked_input(&doc, id, put)?;
         doc.inputs.push(input.clone());
+        // Scenes from the collection naming an input of this name show it now.
+        let relinked = self.relink(&mut doc);
         self.save(&doc)?;
         lock(&self.inner).doc = doc;
         // Bound first: a guard in an `if let` scrutinee lives through its block, and the
@@ -101,6 +136,9 @@ impl Transept {
         let engine = lock(&self.inner).engine.clone();
         if let Some(engine) = engine {
             self.attach_input(&engine, &input);
+            if relinked {
+                self.resend_all(&engine);
+            }
         }
         self.refresh_multiview();
         self.publish();
@@ -109,21 +147,33 @@ impl Transept {
 
     /// Changes an input, whole (blocking): a title's text or a new name is changed in place;
     /// anything else sets the input up again in the engine, every scene and global layer
-    /// showing it sent again.
+    /// showing it sent again. `titles_only` (an operator's change): `403` unless the input is
+    /// a title and stays one (checked here, under the lock: it may have changed since the
+    /// caller looked).
     pub fn update_input(
         &self,
         id: &str,
         put: PutTranseptInput,
+        titles_only: bool,
     ) -> Result<TranseptInputEntry, ApiError> {
         let _c = lock(&self.config);
         let mut doc = lock(&self.inner).doc.clone();
         let i = input_index(&doc, id)?;
+        if titles_only && !(is_title(&doc.inputs[i].source) && is_title(&put.source)) {
+            return Err(only_titles());
+        }
         let before = doc.inputs[i].clone();
         let input = self.checked_input(&doc, id, put)?;
         doc.inputs[i] = input.clone();
+        let relinked = self.relink(&mut doc);
         self.save(&doc)?;
         lock(&self.inner).doc = doc;
         let engine = lock(&self.inner).engine.clone();
+        if let Some(engine) = &engine
+            && relinked
+        {
+            self.resend_all(engine);
+        }
         if let Some(engine) = engine {
             let known = lock(&engine.extra).get(id).copied();
             match (&before.source, &input.source, known) {
@@ -155,11 +205,15 @@ impl Transept {
     }
 
     /// Removes an input (blocking); `409` while a layer, a global layer or the luma wipe
-    /// uses it.
-    pub fn remove_input(&self, id: &str) -> Result<(), ApiError> {
+    /// uses it. `titles_only` (an operator's removal): `403` unless it is a title (checked
+    /// under the lock, as [`Transept::update_input`]).
+    pub fn remove_input(&self, id: &str, titles_only: bool) -> Result<(), ApiError> {
         let _c = lock(&self.config);
         let mut doc = lock(&self.inner).doc.clone();
         let i = input_index(&doc, id)?;
+        if titles_only && !is_title(&doc.inputs[i].source) {
+            return Err(only_titles());
+        }
         in_use(&doc, Ref::Input(id), &doc.inputs[i].name)?;
         doc.inputs.remove(i);
         self.save(&doc)?;
@@ -194,7 +248,8 @@ impl Transept {
             title.subtext = title_line(sub, "subtext")?;
         }
         let title = title.clone();
-        self.save(&doc)?;
+        // The live text is the box's own (`super::documents`): never a Codex write.
+        self.save_live(&doc)?;
         lock(&self.inner).doc = doc;
         let engine = lock(&self.inner).engine.clone();
         if let Some(engine) = engine {
@@ -205,6 +260,13 @@ impl Transept {
         }
         self.publish();
         self.input(id)
+    }
+
+    /// Points the scenes from the collection at this box's camera or input of the name their
+    /// documents give, where they show one it doesn't have (`true`: any changed).
+    pub(super) fn relink(&self, doc: &mut Doc) -> bool {
+        let known = lock(&self.inner).known.clone();
+        known.is_some_and(|k| super::documents::relink(doc, &k))
     }
 
     /// The font families titles can use (`409` Transept off).
@@ -324,6 +386,8 @@ impl Transept {
             .collect();
         self.save(&doc)?;
         lock(&self.inner).doc = doc.clone();
+        // A layout of the scenes only follows their order.
+        self.refresh_multiview();
         self.publish();
         Ok(doc.scenes)
     }
@@ -371,7 +435,8 @@ impl Transept {
         if let Some(engine) = &engine {
             show(engine, on)?;
         }
-        if let Err(e) = self.save(&doc) {
+        // The box's own show-time state: never a Codex write (`super::documents`).
+        if let Err(e) = self.save_live(&doc) {
             // Not saved: the engine goes back to the stored visibility.
             if let Some(engine) = &engine {
                 let _ = show(engine, before);
@@ -515,7 +580,11 @@ impl Transept {
     pub(super) fn resend_all(&self, engine: &Engine) {
         let doc = lock(&self.inner).doc.clone();
         for g in &doc.global_layers {
-            let def = item_of(engine, g);
+            let mut def = item_of(engine, g);
+            // An input gone (a title deleted in the collection): nothing, never black.
+            if !source_exists(&doc, &g.source) {
+                def.opacity = 0.0;
+            }
             if let Err(e) = engine.sw.set_global_layer(def, false) {
                 tracing::warn!(layer = g.id, "Transept: the global layer: {e}");
             }
@@ -546,14 +615,47 @@ impl Transept {
 
     /// A scene's layers for the engine: its own, then a copy of each global layer.
     pub(super) fn items_for(&self, engine: &Engine, s: &TranseptScene) -> Vec<scene::Item> {
-        let globals = lock(&self.inner).doc.global_layers.clone();
-        let mut items: Vec<scene::Item> = s.layers.iter().map(|l| item_of(engine, l)).collect();
+        let (globals, missing, globals_missing) = {
+            let inner = lock(&self.inner);
+            let globals_missing: Vec<u32> = inner
+                .doc
+                .global_layers
+                .iter()
+                .filter(|g| !source_exists(&inner.doc, &g.source))
+                .map(|g| g.id)
+                .collect();
+            let missing: Vec<u32> = s
+                .layers
+                .iter()
+                .filter(|l| !source_exists(&inner.doc, &l.source))
+                .map(|l| l.id)
+                .collect();
+            (inner.doc.global_layers.clone(), missing, globals_missing)
+        };
+        let mut items: Vec<scene::Item> = s
+            .layers
+            .iter()
+            .map(|l| {
+                let mut item = item_of(engine, l);
+                // Input missing (a scene from the Codex): shows nothing, never black.
+                if missing.contains(&l.id) {
+                    item.opacity = 0.0;
+                }
+                item
+            })
+            .collect();
         for g in &globals {
+            let base = item_of(engine, g);
             items.push(scene::Item {
                 id: GLOBAL_LAYER_BASE + g.id,
                 global: Some(g.id),
                 visible: g.visible,
-                ..item_of(engine, g)
+                opacity: if globals_missing.contains(&g.id) {
+                    0.0
+                } else {
+                    base.opacity
+                },
+                ..base
             });
         }
         // Captions in the picture on top of everything (the room for them taken from the top
@@ -577,12 +679,13 @@ impl Transept {
         }
     }
 
-    /// Reads the engine's multiview layout into the status (after inputs or scenes changed,
-    /// and at a start).
+    /// Hands the engine the multiview's layout chosen ([`super::multiview`]) and reads the
+    /// layout back into the status (after inputs or scenes changed, and at a start).
     pub(super) fn refresh_multiview(&self) {
         let Some(engine) = lock(&self.inner).engine.clone() else {
             return;
         };
+        self.apply_multiview_layout(&engine);
         let tiles = engine.sw.multiview_layout();
         let cameras = lock(&engine.inputs).clone();
         let inputs = lock(&engine.extra).clone();
@@ -629,7 +732,7 @@ impl Transept {
     }
 
     /// Adds an input to the engine; what went wrong is its problem.
-    fn attach_input(&self, engine: &Engine, i: &TranseptInput) {
+    pub(super) fn attach_input(&self, engine: &Engine, i: &TranseptInput) {
         let (w, h) = engine.format.resolution.size();
         let source = match &i.source {
             TranseptInputSource::Network { source } => Ok(Source::Network(source.clone())),
@@ -692,7 +795,7 @@ impl Transept {
         lock(&self.inner).input_problems.remove(id);
     }
 
-    fn set_problem(&self, id: &str, problem: Option<String>) {
+    pub(super) fn set_problem(&self, id: &str, problem: Option<String>) {
         let mut inner = lock(&self.inner);
         match problem {
             Some(p) => inner.input_problems.insert(id.to_string(), p),
@@ -1028,16 +1131,9 @@ pub(super) fn frame_from_rgba(w: usize, h: usize, rgba: &[u8], premultiplied: bo
             cr[row * cw + cx] = c.2;
         }
     }
-    Frame {
-        width: w,
-        height: h,
-        y,
-        cb,
-        cr,
-        a: any_alpha.then_some(a),
-        coefs: None,
-        gpu: None,
-    }
+    let mut frame = Frame::from_planes(w, h, Sampling::S422, y, cb, cr);
+    frame.a = any_alpha.then_some(a);
+    frame
 }
 
 /// A title for the engine from ours: a band and one or two lines, as the style lays them.
@@ -1230,12 +1326,16 @@ fn checked_scene(
     let mut layers = Vec::with_capacity(put.layers.len());
     for (n, l) in put.layers.into_iter().enumerate() {
         let id_given = l.id;
-        layers.push(checked_layer(
+        // A source this box doesn't have that the scene already showed (a scene from the
+        // Codex: "input missing") stays as it is.
+        let kept = !source_exists(doc, &l.source) && old.iter().any(|o| o.source == l.source);
+        layers.push(checked_layer_as(
             doc,
             Some(id),
             l,
             id_given,
             &format!("layers[{n}]"),
+            !kept,
         )?);
     }
     number(&mut layers, old);
@@ -1245,6 +1345,7 @@ fn checked_scene(
         camera: None,
         layers,
         vertical: None,
+        problem: None,
     })
 }
 
@@ -1257,6 +1358,19 @@ fn checked_layer(
     id: u32,
     field: &str,
 ) -> Result<SceneLayer, ApiError> {
+    checked_layer_as(doc, scene, l, id, field, true)
+}
+
+/// [`checked_layer`]; `refs`: the camera, input or scene it shows must be on this box (not
+/// for a document from anywhere, [`check_scene_doc`]).
+fn checked_layer_as(
+    doc: &Doc,
+    scene: Option<&str>,
+    l: SceneLayer,
+    id: u32,
+    field: &str,
+    refs: bool,
+) -> Result<SceneLayer, ApiError> {
     let bad = |what: &str, m: String| ApiError::invalid(format!("{field}.{what}"), m);
     let name = l.name.trim().to_string();
     if name.chars().count() > 64 || name.chars().any(char::is_control) {
@@ -1267,10 +1381,14 @@ fn checked_layer(
     }
     match &l.source {
         LayerSource::Camera { camera } => {
-            find(doc, camera).map_err(|_| bad("source", format!("no camera {camera}")))?;
+            if refs {
+                find(doc, camera).map_err(|_| bad("source", format!("no camera {camera}")))?;
+            }
         }
         LayerSource::Input { input } => {
-            find_input(doc, input).map_err(|_| bad("source", format!("no input {input}")))?;
+            if refs {
+                find_input(doc, input).map_err(|_| bad("source", format!("no input {input}")))?;
+            }
         }
         LayerSource::Scene { scene: s } => {
             let Some(me) = scene else {
@@ -1282,7 +1400,9 @@ fn checked_layer(
             if s == me {
                 return Err(bad("source", "a scene doesn't show itself".into()));
             }
-            find_scene(doc, s).map_err(|_| bad("source", format!("no scene {s}")))?;
+            if refs {
+                find_scene(doc, s).map_err(|_| bad("source", format!("no scene {s}")))?;
+            }
         }
         LayerSource::Colour { colour } => {
             ycc(colour).ok_or_else(|| bad("source", "a colour is #rrggbb".into()))?;
@@ -1323,28 +1443,137 @@ fn checked_layer(
     Ok(SceneLayer { id, name, ..l })
 }
 
+/// The camera, input or scene `source` shows is on this box (a colour always is).
+pub(super) fn source_exists(doc: &Doc, source: &LayerSource) -> bool {
+    match source {
+        LayerSource::Camera { camera } => doc.cameras.iter().any(|c| &c.id == camera),
+        LayerSource::Input { input } => doc.inputs.iter().any(|i| &i.id == input),
+        LayerSource::Scene { scene } => doc.scenes.iter().any(|s| &s.id == scene),
+        LayerSource::Colour { .. } => true,
+    }
+}
+
+/// Why some of a scene's layers show nothing on this box (`TranseptScene.problem`): the
+/// cameras, inputs and scenes they name that aren't here (by the names its document gives
+/// them, `names`, where it has one), and a scene that shows itself through other scenes or
+/// nests too deep (scenes from documents arrive one by one, never checked together: the
+/// engine draws nothing for them).
+pub(super) fn scene_problem(
+    doc: &Doc,
+    s: &TranseptScene,
+    names: Option<&std::collections::BTreeMap<String, String>>,
+) -> Option<String> {
+    let named = |id: &str| names.and_then(|n| n.get(id)).filter(|n| !n.is_empty());
+    let missing: Vec<String> = s
+        .layers
+        .iter()
+        .filter(|l| !source_exists(doc, &l.source))
+        .map(|l| {
+            let what = match &l.source {
+                LayerSource::Camera { camera } => match named(camera) {
+                    Some(n) => format!("camera {n:?}"),
+                    None => "a camera not on this box".into(),
+                },
+                LayerSource::Input { input } => match named(input) {
+                    Some(n) => format!("input {n:?}"),
+                    None => "an input not on this box".into(),
+                },
+                LayerSource::Scene { .. } => "a scene not on this box".into(),
+                LayerSource::Colour { .. } => String::new(),
+            };
+            if l.name.is_empty() {
+                format!("layer {} ({what})", l.id)
+            } else {
+                format!("{:?} ({what})", l.name)
+            }
+        })
+        .collect();
+    let mut problems = Vec::new();
+    if !missing.is_empty() {
+        problems.push(format!("input missing: {}", missing.join(", ")));
+    }
+    if s.camera.is_none() {
+        match nest_depth(doc, &s.id, &mut Vec::new()) {
+            Err(e) => problems.push(format!("{e}: it shows nothing")),
+            Ok(d) if d > TRANSEPT_MAX_NESTING => problems.push(format!(
+                "scenes nest at most {TRANSEPT_MAX_NESTING} deep: it shows nothing"
+            )),
+            Ok(_) => {}
+        }
+    }
+    (!problems.is_empty()).then(|| problems.join("; "))
+}
+
+/// Checks a Transept scene document from anywhere (`/transept-scenes`, a sync, a package),
+/// as a document: its ID a UUID, its name, at most [`TRANSEPT_MAX_LAYERS`] layers each
+/// within range (the cameras, inputs and scenes they show needn't be on this box: "input
+/// missing"), never showing itself. Tidied: the name trimmed, layers numbered, vertical
+/// frames of layers it doesn't have dropped.
+pub fn check_scene_doc(d: &mut protocol::TranseptSceneDoc) -> Result<(), ApiError> {
+    let id =
+        d.id.parse::<uuid::Uuid>()
+            .map_err(|_| ApiError::invalid("id", "id must be a UUID"))?;
+    d.id = id.to_string();
+    d.name = check_name(&d.name, "a scene's")?;
+    if d.layers.len() > TRANSEPT_MAX_LAYERS {
+        return Err(ApiError::invalid(
+            "layers",
+            format!("a scene holds at most {TRANSEPT_MAX_LAYERS} layers"),
+        ));
+    }
+    let empty = Doc::default();
+    let mut layers = Vec::with_capacity(d.layers.len());
+    for (n, l) in std::mem::take(&mut d.layers).into_iter().enumerate() {
+        let given = l.id;
+        layers.push(checked_layer_as(
+            &empty,
+            Some(&d.id),
+            l,
+            given,
+            &format!("layers[{n}]"),
+            false,
+        )?);
+    }
+    number(&mut layers, &[]);
+    if let Some(v) = &mut d.vertical {
+        v.retain(|f| layers.iter().any(|l| l.id == f.layer));
+        if v.is_empty() {
+            d.vertical = None;
+        }
+    }
+    // The names of what its layers show, only those (trimmed, at most 64 characters).
+    d.names.retain(|id, _| {
+        layers.iter().any(|l| match &l.source {
+            LayerSource::Camera { camera } => camera == id,
+            LayerSource::Input { input } => input == id,
+            _ => false,
+        })
+    });
+    for n in d.names.values_mut() {
+        *n = n.trim().chars().take(64).collect();
+    }
+    d.layers = layers;
+    Ok(())
+}
+
+/// Checks a Transept title document from anywhere, as [`check_scene_doc`]: its ID, its name
+/// and its text and style ([`TranseptInputSource::Title`]'s checks). Tidied: trimmed.
+pub fn check_title_doc(d: &mut protocol::TranseptTitleDoc) -> Result<(), ApiError> {
+    let id =
+        d.id.parse::<uuid::Uuid>()
+            .map_err(|_| ApiError::invalid("id", "id must be a UUID"))?;
+    d.id = id.to_string();
+    d.name = check_name(&d.name, "a title's")?;
+    d.title = checked_title(std::mem::take(&mut d.title))?;
+    Ok(())
+}
+
 /// No scene shows itself through others, and none nests deeper than
 /// [`TRANSEPT_MAX_NESTING`] (`400` on `layers`).
 fn check_nesting(doc: &Doc) -> Result<(), ApiError> {
-    fn depth<'a>(doc: &'a Doc, id: &'a str, path: &mut Vec<&'a str>) -> Result<usize, String> {
-        if path.contains(&id) {
-            return Err("a scene would show itself through other scenes".into());
-        }
-        let Some(s) = doc.scenes.iter().find(|s| s.id == id) else {
-            return Ok(0);
-        };
-        path.push(id);
-        let mut d = 1;
-        for l in &s.layers {
-            if let LayerSource::Scene { scene } = &l.source {
-                d = d.max(1 + depth(doc, scene, path)?);
-            }
-        }
-        path.pop();
-        Ok(d)
-    }
     for s in &doc.scenes {
-        let d = depth(doc, &s.id, &mut Vec::new()).map_err(|e| ApiError::invalid("layers", e))?;
+        let d =
+            nest_depth(doc, &s.id, &mut Vec::new()).map_err(|e| ApiError::invalid("layers", e))?;
         if d > TRANSEPT_MAX_NESTING {
             return Err(ApiError::invalid(
                 "layers",
@@ -1355,12 +1584,35 @@ fn check_nesting(doc: &Doc) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// How deep scene `id` nests (1: it shows no scene); `Err` when it shows itself through
+/// other scenes (`path`: the scenes above it).
+fn nest_depth<'a>(doc: &'a Doc, id: &'a str, path: &mut Vec<&'a str>) -> Result<usize, String> {
+    if path.contains(&id) {
+        return Err("a scene would show itself through other scenes".into());
+    }
+    let Some(s) = doc.scenes.iter().find(|s| s.id == id) else {
+        return Ok(0);
+    };
+    path.push(id);
+    let mut d = 1;
+    for l in &s.layers {
+        if let LayerSource::Scene { scene } = &l.source {
+            d = d.max(1 + nest_depth(doc, scene, path)?);
+        }
+    }
+    path.pop();
+    Ok(d)
+}
+
 /// `409` naming what uses `r` (called `name`).
 fn in_use(doc: &Doc, r: Ref<'_>, name: &str) -> Result<(), ApiError> {
+    // A camera's own scene, shown by another scene, goes with the camera too.
+    let own_scene = |scene: &str| matches!(r, Ref::Camera(id) if doc.scenes.iter().any(|s| s.id == scene && s.camera.as_deref() == Some(id)));
     let shows = |l: &SceneLayer| match (&l.source, r) {
         (LayerSource::Camera { camera }, Ref::Camera(id)) => camera == id,
         (LayerSource::Input { input }, Ref::Input(id)) => input == id,
         (LayerSource::Scene { scene }, Ref::Scene(id)) => scene == id,
+        (LayerSource::Scene { scene }, Ref::Camera(_)) => own_scene(scene),
         _ => false,
     };
     let mut users: Vec<String> = Vec::new();
@@ -1497,6 +1749,7 @@ mod tests {
                 camera: None,
                 layers: Vec::new(),
                 vertical: None,
+                problem: None,
             });
         }
         doc
@@ -1679,24 +1932,102 @@ mod tests {
         );
     }
 
+    /// A camera's own scene shown by another scene: the camera is in use there.
+    #[test]
+    fn a_camera_whose_scene_another_scene_shows_is_in_use() {
+        let mut doc = doc_with_scenes(1);
+        doc.scenes.push(TranseptScene {
+            id: "cam-scene".into(),
+            name: "Wide".into(),
+            camera: Some("cam".into()),
+            layers: vec![SceneLayer::full(
+                1,
+                LayerSource::Camera {
+                    camera: "cam".into(),
+                },
+            )],
+            vertical: None,
+            problem: None,
+        });
+        assert!(
+            in_use(&doc, Ref::Camera("cam"), "Wide").is_ok(),
+            "its own scene goes with it"
+        );
+        doc.scenes[0].layers.push(layer(LayerSource::Scene {
+            scene: "cam-scene".into(),
+        }));
+        let e = in_use(&doc, Ref::Camera("cam"), "Wide").unwrap_err();
+        assert_eq!(e.code, ErrorCode::Conflict);
+        assert!(e.message.contains("Scene 0"), "{}", e.message);
+    }
+
+    /// An operator's change or removal of an input is checked under the lock: a title only.
+    #[test]
+    fn operators_change_titles_only_checked_under_the_lock() {
+        let dir = std::env::temp_dir().join(format!("transept-roles-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(SETTINGS_FILE).parent().unwrap()).unwrap();
+        let (tx, _) = broadcast::channel(16);
+        let t = Arc::new(Transept::load(&dir, tx));
+        let colour = |c: &str| TranseptInputSource::Colour { colour: c.into() };
+        let id = uuid::Uuid::new_v4().to_string();
+        t.add_input(
+            &id,
+            PutTranseptInput {
+                name: "Backdrop".into(),
+                source: colour("#102030"),
+            },
+        )
+        .unwrap();
+        let title = PutTranseptInput {
+            name: "Backdrop".into(),
+            source: TranseptInputSource::Title {
+                title: protocol::TranseptTitle {
+                    text: "Welcome".into(),
+                    ..protocol::TranseptTitle::default()
+                },
+            },
+        };
+        // (Asked as a title's change, but the input is a colour now.)
+        let e = t.update_input(&id, title.clone(), true).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Forbidden);
+        let e = t.remove_input(&id, true).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Forbidden);
+        // An admin's: done.
+        t.update_input(&id, title, false).unwrap();
+        // A title now: an operator may change it, not into something else.
+        let e = t
+            .update_input(
+                &id,
+                PutTranseptInput {
+                    name: "Backdrop".into(),
+                    source: colour("#000000"),
+                },
+                true,
+            )
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Forbidden);
+        t.remove_input(&id, true).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn pictures_convert_with_their_alpha() {
         // White opaque, then red at half alpha premultiplied (128, 0, 0, 128).
         let rgba = [255, 255, 255, 255, 128, 0, 0, 128];
         let f = frame_from_rgba(2, 1, &rgba, true);
         assert_eq!((f.width, f.height), (2, 1));
-        assert_eq!(f.y[0], Ycc::WHITE.0);
+        assert_eq!(f.y()[0], Ycc::WHITE.0);
         let red = Ycc::from_rgb(255, 0, 0);
         assert!(
-            (i16::from(f.y[1]) - i16::from(red.0)).abs() <= 1,
+            (i16::from(f.y()[1]) - i16::from(red.0)).abs() <= 1,
             "{}",
-            f.y[1]
+            f.y()[1]
         );
         assert_eq!(f.a.as_deref(), Some(&[255u8, 128][..]));
         // Opaque: no alpha plane.
         let f = frame_from_rgba(2, 1, &[0, 0, 0, 255, 0, 0, 0, 255], false);
         assert!(f.a.is_none());
-        assert_eq!(f.y, vec![16, 16]);
+        assert_eq!(f.y(), [16, 16]);
     }
 
     #[test]
@@ -1971,7 +2302,7 @@ mod tests {
         assert_eq!(g.id, 1);
         assert!(!t.set_global_visible(g.id, false).unwrap().visible);
         // In use: refused, naming the user.
-        let e = t.remove_input(&blue).unwrap_err();
+        let e = t.remove_input(&blue, false).unwrap_err();
         assert_eq!(e.code, ErrorCode::Conflict);
         let e = t.remove_scene(&s_green.id).unwrap_err();
         assert!(e.message.contains("Show"), "{}", e.message);

@@ -14,6 +14,7 @@
 //! |---|---|---|
 //! | Oriel | `orielInstall` (from the site's channel, else GitHub, or the packages given) | `orielRemove` (apt remove; Windows: its uninstaller, silent) |
 //! | Transept | `transeptInstall` (as Oriel) | `transeptRemove` (as Oriel) |
+//! | Cantor | `cantorInstall` (as Oriel) | `cantorRemove` (as Oriel) |
 //! | Vesper server | `serverInstall`, then `serverOn`; for a server joining a site `siteJoin` (the server joins it, `POST /api/v1/site/join` on this PC); `ownJoin` (the Launcher joins its own server's site with that server's code) | `serverOff`, `serverBackup` (its library and settings copied into the Launcher's `backups/`), `serverRemove` |
 //! | Codex | `library`: the server's library here or the site's (recorded; the server keeps a library by itself while it runs its own site) | the same step |
 //! | Mosaic Display | as the display box role above | `mosaicOff`, then `mosaicRemove` |
@@ -150,7 +151,7 @@ pub struct RoleStep {
     /// A failure's technical details (the plain words are in `message`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
-    /// The product it installs or removes (`oriel`, `transept`, `server`, `display`).
+    /// The product it installs or removes (`oriel`, `transept`, `cantor`, `server`, `display`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product: Option<String>,
 }
@@ -189,6 +190,10 @@ pub enum Step {
     TranseptInstall,
     /// Vesper Transept uninstalled.
     TranseptRemove,
+    /// Vesper Cantor installed.
+    CantorInstall,
+    /// Vesper Cantor uninstalled.
+    CantorRemove,
     /// The Vesper server installed.
     ServerInstall,
     /// The server's library and settings copied into the Launcher's `backups/`.
@@ -218,6 +223,8 @@ impl Step {
             Step::OrielRemove => "orielRemove",
             Step::TranseptInstall => "transeptInstall",
             Step::TranseptRemove => "transeptRemove",
+            Step::CantorInstall => "cantorInstall",
+            Step::CantorRemove => "cantorRemove",
             Step::ServerInstall => "serverInstall",
             Step::ServerBackup => "serverBackup",
             Step::ServerRemove => "serverRemove",
@@ -233,6 +240,7 @@ impl Step {
         match self {
             Step::OrielInstall | Step::OrielRemove => Some("oriel"),
             Step::TranseptInstall | Step::TranseptRemove => Some("transept"),
+            Step::CantorInstall | Step::CantorRemove => Some("cantor"),
             Step::ServerInstall | Step::ServerRemove | Step::ServerBackup => Some("server"),
             Step::MosaicInstall | Step::MosaicRemove => Some("display"),
             _ => None,
@@ -254,6 +262,8 @@ impl Step {
             Step::OrielRemove => "Remove Oriel",
             Step::TranseptInstall => "Install Transept",
             Step::TranseptRemove => "Remove Transept",
+            Step::CantorInstall => "Install Cantor | Live",
+            Step::CantorRemove => "Remove Cantor | Live",
             Step::ServerInstall => "Install the Vesper server",
             Step::ServerBackup => "Back up the server's library and settings",
             Step::ServerRemove => "Remove the Vesper server",
@@ -356,6 +366,12 @@ pub fn plan_machine(h: &MachineHave, want: &MachineWant) -> Vec<Step> {
     }
     if w.transept && !h.have.transept {
         steps.push(Step::TranseptInstall);
+    }
+    if !w.cantor && h.have.cantor {
+        steps.push(Step::CantorRemove);
+    }
+    if w.cantor && !h.have.cantor {
+        steps.push(Step::CantorInstall);
     }
     if w.server && !h.have.server {
         steps.push(Step::ServerInstall);
@@ -848,6 +864,7 @@ impl Launcher {
                     s,
                     Step::OrielRemove
                         | Step::TranseptRemove
+                        | Step::CantorRemove
                         | Step::ServerRemove
                         | Step::MosaicRemove
                 );
@@ -1001,12 +1018,15 @@ impl Launcher {
                 }
                 self.mosaic_join().await
             }
-            Step::OrielInstall | Step::TranseptInstall | Step::ServerInstall => {
-                self.install_product(s.product().unwrap_or_default()).await
-            }
-            Step::OrielRemove | Step::TranseptRemove | Step::ServerRemove | Step::MosaicRemove => {
-                self.remove_product(s.product().unwrap_or_default()).await
-            }
+            Step::OrielInstall
+            | Step::TranseptInstall
+            | Step::CantorInstall
+            | Step::ServerInstall => self.install_product(s.product().unwrap_or_default()).await,
+            Step::OrielRemove
+            | Step::TranseptRemove
+            | Step::CantorRemove
+            | Step::ServerRemove
+            | Step::MosaicRemove => self.remove_product(s.product().unwrap_or_default()).await,
             Step::ServerBackup => self.backup_server().await,
             Step::Library => self.set_library(),
             Step::SiteJoin => self.server_join_site().await,
@@ -1606,7 +1626,7 @@ mod tests {
         }
     }
 
-    /// A machine with `products` installed (`oriel`, `transept`, `server`, `display`), the services of
+    /// A machine with `products` installed (`oriel`, `transept`, `cantor`, `server`, `display`), the services of
     /// `applied` made true, in a site or not.
     fn have(products: &[&str], applied: &[&str], joined: bool) -> MachineHave {
         use crate::machine::Library;
@@ -1619,6 +1639,7 @@ mod tests {
             have: crate::machine::Have {
                 oriel: products.contains(&"oriel"),
                 transept: products.contains(&"transept"),
+                cantor: products.contains(&"cantor"),
                 server,
                 codex: server,
                 display: products.contains(&"display"),
@@ -1680,10 +1701,29 @@ mod tests {
         );
         let with = have(&["oriel", "transept"], &[], true);
         assert_eq!(
-            plan_machine(&with, &want("operator", &[], new)),
+            plan_machine(&with, &want("operator", &[], new.clone())),
             vec![TranseptRemove]
         );
         assert_eq!(TranseptInstall.product(), Some("transept"));
+        // Cantor: as Transept, after it.
+        assert_eq!(
+            plan_machine(
+                &bare,
+                &want(
+                    "operator",
+                    &[("transept", true), ("cantor", true)],
+                    new.clone()
+                )
+            ),
+            vec![OrielInstall, TranseptInstall, CantorInstall]
+        );
+        let with = have(&["oriel", "cantor"], &[], true);
+        assert_eq!(
+            plan_machine(&with, &want("operator", &[], new)),
+            vec![CantorRemove]
+        );
+        assert_eq!(CantorRemove.product(), Some("cantor"));
+        assert_eq!(CantorInstall.id(), "cantorInstall");
     }
 
     /// Products removed and added (Add or remove products, or a first setup on a PC that has

@@ -12,4 +12,9 @@ family: string,
 /**
  * Its faces, by weight then upright before italic.
  */
-faces: Array<FontFaceInfo>, };
+faces: Array<FontFaceInfo>, 
+/**
+ * Some of its faces come from the media library (every render box takes them in; one
+ * wins over the system's face of the same family and style).
+ */
+library?: boolean, };

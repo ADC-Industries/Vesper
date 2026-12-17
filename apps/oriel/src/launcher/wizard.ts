@@ -117,7 +117,7 @@ export function footerFor(st: LauncherState): Footer {
         f.label = wz.way === "code" ? "Join with code" : "Ask to join";
         f.act = "join";
         f.off = !target || (wz.way === "code" && !codeOk) || wz.busy;
-        f.note = !target ? "Choose a site, or type the server's name" : "Joining " + target.name;
+        f.note = !target ? "Choose a site, or type the server's name" : L.isJoinToken(target.name) ? "Off-site join with the token" : "Joining " + target.name;
       }
       if (wz.busy) f.label = "Joining…";
       if (nameBad) f.off = true;

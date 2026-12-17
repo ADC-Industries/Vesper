@@ -90,6 +90,9 @@
       {#if report.rendererProblem && report.slides.some((x) => (x.approximated?.length ?? 0) > 0)}
         <p class="warn"><TriangleAlert size={14} /> <span>Slide pictures: {report.rendererProblem}. Install LibreOffice on the server to bring charts and tables in as pictures.</span></p>
       {/if}
+      {#if report.originalProblem}
+        <p class="warn"><TriangleAlert size={14} /> <span>The .pptx itself wasn't kept with the presentation: {report.originalProblem}.</span></p>
+      {/if}
       <ol class="slides" aria-label="Imported slides">
         {#each report.slides as sl (sl.number)}
           {@const st = slideStatus(sl)}

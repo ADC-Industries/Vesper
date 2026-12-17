@@ -4,7 +4,8 @@
 //!   (`.<id>.json.<random>.tmp`), flushed to disk (`fsync`), then renamed over
 //!   `<id>.json`, and the directory is synced. A crash or a full disk leaves either the old or the
 //!   new document, never a partial one; a leftover temporary file is ignored by the loader
-//!   (it only reads `*.json`) and removed by the next write to that directory.
+//!   (it only reads `*.json`) and removed by a later write of that document once it is
+//!   [`STALE_TEMP`] old (a younger one may be another writer's, still in flight).
 //! - **Never downgrade:** before a document is overwritten or deleted, the stored one is read
 //!   and checked with [`model::ensure_writable`]: a document written by a newer schema is
 //!   refused, because this server would lose what it does not understand.
@@ -145,13 +146,29 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Removes temporary files a crashed write of `name` left behind.
+/// How old a temporary file must be before a write takes it for a crashed write's leftover.
+/// A younger one may be another writer's, between its write and its rename: removing it
+/// would fail that write.
+pub const STALE_TEMP: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Removes temporary files a crashed write of `name` left behind (at least [`STALE_TEMP`]
+/// old).
 fn remove_stale_temps(dir: &Path, name: &str) {
     let prefix = format!(".{name}.");
+    let now = std::time::SystemTime::now();
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let f = e.file_name().to_string_lossy().to_string();
-            if f.starts_with(&prefix) && f.ends_with(".tmp") {
+            if !(f.starts_with(&prefix) && f.ends_with(".tmp")) {
+                continue;
+            }
+            let stale = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age >= STALE_TEMP);
+            if stale {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -282,13 +299,50 @@ mod tests {
         let p = d.join("a.json");
         write_atomic(&p, b"{\"v\":1}").unwrap();
         // A crashed write leaves a partial temp file: the document is untouched and the
-        // next write cleans it up.
-        std::fs::write(d.join(".a.json.dead.tmp"), b"{\"v\":").unwrap();
+        // next write cleans it up once it is old; a young one (maybe another writer's, in
+        // flight) is left.
+        let dead = d.join(".a.json.dead.tmp");
+        let young = d.join(".a.json.young.tmp");
+        std::fs::write(&dead, b"{\"v\":").unwrap();
+        std::fs::write(&young, b"{\"v\":").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&dead)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - STALE_TEMP * 2)
+            .unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"{\"v\":1}");
         write_atomic(&p, b"{\"v\":2}").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"{\"v\":2}");
+        assert!(!dead.exists(), "the old leftover is removed");
+        assert!(young.exists(), "a young temp file is left");
         let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().collect();
-        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left.len(), 2, "{left:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Bug run 1: a write removed every temp file of its document, so two writers at once
+    /// failed each other (the rename found its temp gone).
+    #[test]
+    fn concurrent_writers_never_fail_each_other() {
+        let d = tmp("concurrent");
+        let p = d.join("c.json");
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let p = &p;
+                s.spawn(move || {
+                    for i in 0..100 {
+                        let body = format!("{{\"t\":{t},\"i\":{i}}}");
+                        write_atomic(p, body.as_bytes())
+                            .unwrap_or_else(|e| panic!("writer {t}, write {i}: {e:#}"));
+                    }
+                });
+            }
+        });
+        let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(v["i"], 99);
+        let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "no temp files left: {left:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

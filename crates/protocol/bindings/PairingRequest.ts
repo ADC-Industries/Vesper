@@ -7,7 +7,8 @@
  */
 export type PairingRequest = { 
 /**
- * Its id here (`p<n>`: at this server; `k<n>`: relayed by another server of the site).
+ * Its id here (`p<n>`: at this server; `k<n>`: relayed by another server of the site;
+ * `j<n>`: a machine asking off site to join, [`PairingRequest::asking_to_join`]).
  */
 id: string, 
 /**
@@ -47,4 +48,22 @@ appKeys?: boolean,
  * A Vesper Launcher's request: the check code made for it (6 digits, `PairPending.checkCode`),
  * which that machine shows while it waits. Approve only when the two match.
  */
-checkCode?: string, };
+checkCode?: string, 
+/**
+ * A machine asking off site with an off-site join token (`OffSiteJoin`): the token's name
+ * (its id when it has none). The token only let it ask: approving it is what lets it
+ * join (and, for a Vesper Launcher, makes it a PC of the site with the role chosen).
+ */
+offSiteJoin?: string, 
+/**
+ * A machine asking off site to join the site (ids `j<n>`): it is not on the site at
+ * all yet. Approved, it joins the site's link; a Vesper Launcher on it is then paired at
+ * once with the role chosen. Denied, or unanswered for an hour, it is refused.
+ */
+askingToJoin?: boolean, 
+/**
+ * A Vesper Launcher giving the machine ID of a PC the site has already: that PC's name.
+ * Approved, it takes that PC's place, and the PC's keys, sessions and link from before
+ * are revoked. Approve only if it is that PC pairing again.
+ */
+replacesPc?: string, };

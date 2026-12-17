@@ -219,6 +219,10 @@ pub fn list(c: &CollectionContent, status: Option<&str>) -> Result<Vec<Collectio
                     && a.status == MediaStatus::Unsupported);
             keep.then(|| CollectionMedia {
                 revision: vesper_core::change::revision(a),
+                library: match &a.location {
+                    AssetLocation::Library { id, .. } => c.library.item_status(id),
+                    _ => None,
+                },
                 asset: a.clone(),
                 availability,
                 problem,

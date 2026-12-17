@@ -4,8 +4,9 @@ use super::*;
 use protocol::PairingRequest;
 
 impl Site {
-    /// `GET /api/v1/site/pairings`: the pairings waiting for approval, oldest first: here, and
-    /// relayed by the site's other servers (on the site's server).
+    /// `GET /api/v1/site/pairings`: the pairings waiting for approval, oldest first: here,
+    /// relayed by the site's other servers (on the site's server), and machines asking off
+    /// site to join ([`super::asking`]).
     pub fn pairing_requests(&self) -> Vec<PairingRequest> {
         self.expire_pairings();
         let mut out: Vec<(u64, PairingRequest)> = lock(&self.pairings)
@@ -20,6 +21,7 @@ impl Site {
                     launcher,
                     app_keys,
                     check_code,
+                    off_site,
                     answer: None,
                     ..
                 } => Some((
@@ -35,11 +37,20 @@ impl Site {
                         launcher: launcher.clone(),
                         app_keys: *app_keys,
                         check_code: check_code.clone(),
+                        off_site_join: off_site.as_ref().map(|m| m.token.clone()),
+                        asking_to_join: false,
+                        replaces_pc: None,
                     },
                 )),
                 _ => None,
             })
             .collect();
+        // A Launcher giving the machine ID of a PC the site has: approving it replaces that
+        // PC (`add_pc`), so the row says which. (Looked up once the pairings' lock is let go.)
+        for (_, r) in &mut out {
+            r.replaces_pc = r.launcher.as_deref().and_then(|id| self.pc_name(id));
+        }
+        out.extend(self.offsite_ask_list());
         if let Some(h) = self.handle() {
             out.extend(h.key_requests().into_iter().map(|r| {
                 (
@@ -55,6 +66,9 @@ impl Site {
                         launcher: None,
                         app_keys: false,
                         check_code: None,
+                        off_site_join: None,
+                        asking_to_join: false,
+                        replaces_pc: None,
                     },
                 )
             }));
@@ -65,7 +79,8 @@ impl Site {
 
     /// `POST /api/v1/site/pairings/{id}/approve` (admins): the PC's keys are made with `role`
     /// (default: the rolling code's), its row recorded, and its key goes to it (through its
-    /// server, for a relayed one).
+    /// server, for a relayed one). A machine asking off site to join (`j<n>`) is admitted: it
+    /// joins, and its Vesper Launcher is paired with `role` once it asks over the link.
     pub fn approve_pairing(
         &self,
         actor: &Actor,
@@ -116,6 +131,7 @@ impl Site {
                 }
                 Ok(())
             }
+            ('j', n) => self.approve_offsite_ask(actor, &user, n, role),
             (_, n) => {
                 let w = self.local_waiting(n)?;
                 let ip: IpAddr = w
@@ -131,6 +147,7 @@ impl Site {
                     w.browser,
                     w.launcher.as_deref(),
                     w.app_keys,
+                    w.off_site.as_ref(),
                 )?;
                 let (kid, pc) = (answer.client_id.clone(), answer.pc_id.clone());
                 if !self.answer_local(n, Ok(answer.clone())) {
@@ -141,7 +158,7 @@ impl Site {
                 self.audit(
                     actor,
                     "pairing/approve",
-                    &json!({"id": id, "client": w.client, "key": kid, "launcher": w.launcher, "pc": pc, "role": role}),
+                    &json!({"id": id, "client": w.client, "key": kid, "launcher": w.launcher, "pc": pc, "role": role, "offSiteJoin": w.off_site.as_ref().map(|m| &m.token)}),
                     None,
                 );
                 Ok(())
@@ -193,6 +210,8 @@ impl Site {
                 ('k', n) => h
                     .deny_key_request(n, &user, &actor.caller(), &why)
                     .map_err(from_idn),
+                // IDN tells the machine it was refused in its own words: `why` stays here.
+                ('j', n) => self.deny_offsite_ask(n),
                 (_, n) => {
                     self.local_waiting(n)?;
                     if self.answer_local(n, Err(why.clone())) {
@@ -231,6 +250,7 @@ impl Site {
                     browser,
                     launcher,
                     app_keys,
+                    off_site,
                     answer: None,
                     ..
                 } if *m == n => Some(LocalAsk {
@@ -240,6 +260,7 @@ impl Site {
                     browser: *browser,
                     launcher: launcher.clone(),
                     app_keys: *app_keys,
+                    off_site: off_site.clone(),
                 }),
                 _ => None,
             })
@@ -272,16 +293,17 @@ struct LocalAsk {
     browser: bool,
     launcher: Option<String>,
     app_keys: bool,
+    off_site: Option<OffSiteMachine>,
 }
 
-/// `p<n>` or `k<n>`.
+/// `p<n>`, `k<n>` or `j<n>`.
 fn pairing_id(id: &str) -> Result<(char, u64), ApiError> {
     let mut c = id.chars();
     match (c.next(), c.as_str().parse::<u64>()) {
-        (Some(k @ ('p' | 'k')), Ok(n)) => Ok((k, n)),
+        (Some(k @ ('p' | 'k' | 'j')), Ok(n)) => Ok((k, n)),
         _ => Err(api_err(
             ErrorCode::BadRequest,
-            format!("{id:?} is not a pairing id (p<n> or k<n>)"),
+            format!("{id:?} is not a pairing id (p<n>, k<n> or j<n>)"),
         )),
     }
 }
@@ -294,7 +316,8 @@ mod tests {
     fn pairing_ids_and_lives() {
         assert_eq!(pairing_id("p7").unwrap(), ('p', 7));
         assert_eq!(pairing_id("k12").unwrap(), ('k', 12));
-        for bad in ["", "7", "x7", "p", "k-1", "pp1"] {
+        assert_eq!(pairing_id("j3").unwrap(), ('j', 3));
+        for bad in ["", "7", "x7", "p", "k-1", "pp1", "j", "jj1"] {
             assert!(pairing_id(bad).is_err(), "{bad}");
         }
         assert_eq!(key_days(true), Some(365));

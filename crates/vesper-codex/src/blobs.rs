@@ -27,7 +27,7 @@ pub const AUDIO_ENDINGS: &[&str] = &[
 ];
 
 /// Image, video or audio, from a file extension (lowercase, without the dot): Vesper's own
-/// endings, else those the media library takes (`idn_open_protocol::library::kind_of`); `None`
+/// endings, else those the media library takes (`idn_library::kind_of`); `None`
 /// for a file that isn't media.
 pub fn kind_for(ext: &str) -> Option<MediaKind> {
     if IMAGE_ENDINGS.contains(&ext) {
@@ -42,14 +42,12 @@ pub fn kind_for(ext: &str) -> Option<MediaKind> {
     if ext.is_empty() {
         return None;
     }
-    Some(
-        match idn_open_protocol::library::kind_of(&format!("x.{ext}"))? {
-            "picture" => MediaKind::Image,
-            "video" => MediaKind::Video,
-            "sound" => MediaKind::Audio,
-            _ => return None,
-        },
-    )
+    Some(match idn_library::kind_of(&format!("x.{ext}"))? {
+        "picture" => MediaKind::Image,
+        "video" => MediaKind::Video,
+        "sound" => MediaKind::Audio,
+        _ => return None,
+    })
 }
 
 /// A file name's stem and lowercase extension (`Sunrise.JPG` → `Sunrise`, `jpg`).

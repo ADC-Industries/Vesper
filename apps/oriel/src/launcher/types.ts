@@ -1,7 +1,7 @@
 // What the Launcher's local API answers (crates/vesper-launcher/src/api.rs), as the window and
 // the tray's flyout read it. Only the fields the screens use.
 
-import type { ChannelGithub, ErrorSite, LauncherProduct, MachineHealth } from "$protocol";
+import type { ChannelGithub, ErrorSite, LauncherLink, LauncherProduct, MachineHealth } from "$protocol";
 
 export type JoinState = "notJoined" | "waiting" | "joined";
 
@@ -13,6 +13,12 @@ export interface JoinView {
   expiresInSeconds?: number;
   checkCode?: string | null;
   problem?: string | null;
+  /** Joining off site with an off-site join token: asking to join (`asking`), or admitted and fetching its keys over the site's link. */
+  offSite?: boolean;
+  /** Off site, asking to join: not on the site at all until someone there approves it. */
+  asking?: boolean;
+  /** About this request, for people (a wrong code: waits for approval instead; trying again). */
+  note?: string | null;
 }
 
 /** One product's install or removal (`GET /machine/run`). */
@@ -97,6 +103,8 @@ export interface Overview {
   };
   /** The site this PC is in, when the Vesper server on this PC runs it (no Leave then). */
   siteHere?: ErrorSite | null;
+  /** The PC's link to its site (the apps reach its server through it). */
+  link?: LauncherLink | null;
   /** The Launcher's own GitHub checks: `direct` while it checks GitHub itself (no church server). */
   github?: { direct?: boolean; status?: { lastSuccess?: string | null; lastCheck?: string | null } };
   run?: RunView;

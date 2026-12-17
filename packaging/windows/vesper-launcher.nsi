@@ -2,10 +2,12 @@
 ;
 ; Installs the Launcher service (vesper-launcher.exe, run by the scheduled task "Vesper Launcher"
 ; as SYSTEM from boot: launcher-task.ps1) and its tray icon (vesper-launcher-tray.exe, started
-; at every sign-in) into Program Files\Vesper Launcher, and creates the local group "idn" (with
-; the installing user in it) that Vesper's programs share the machine's IDN Node with. No IDN
-; Node of its own since 0.2.0 (the Vesper server hosts the Node): an idn-node\ folder an earlier
-; version installed is left as it is on upgrade and removed by the uninstaller. Its state folder is
+; at every sign-in) into Program Files\Vesper Launcher, creates the local group "idn" (with
+; the person signed in at the PC in it) that Vesper's programs share the machine's IDN Node with,
+; and allows vesper-launcher.exe through the Windows firewall (on a PC without a Vesper server it
+; hosts the IDN Node of the PC's link in its own process). No IDN Node program of its own since
+; 0.2.0: an idn-node\ folder an earlier version installed is left as it is on upgrade and
+; removed by the uninstaller. Its state folder is
 ; %ProgramData%\Vesper Launcher (launcher.json, the site's Launcher key, kept packages). On its
 ; own it makes a display box or a control PC; the Vesper server's installer adds the server as
 ; one of its products (launcher.d\vesper.json). Silent: `/S` (the Launcher's own self-update
@@ -31,6 +33,7 @@ ManifestDPIAware true
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
+!include "TextFunc.nsh"
 
 Name "Vesper Launcher"
 OutFile "${OUTFILE}"
@@ -93,6 +96,30 @@ Function un.onInit
   SetShellVarContext all
 FunctionEnd
 
+; The person signed in at this PC's console (DOMAIN\name), else the installer's own account
+; unless that is SYSTEM's (a silent install by the Launcher), else "": on the stack.
+Function ConsoleUser
+  Push $0
+  Push $1
+  nsExec::ExecToStack '"${POWERSHELL}" -NoProfile -NonInteractive -Command "(Get-CimInstance Win32_ComputerSystem).UserName"'
+  Pop $0
+  Pop $1
+  ${TrimNewLines} $1 $1
+  ${If} $0 != 0
+    StrCpy $1 ""
+  ${EndIf}
+  ${If} $1 == ""
+    ReadEnvStr $1 USERNAME
+    StrCpy $0 $1 1 -1
+    ${If} $0 == "$$"
+    ${OrIf} $1 == "SYSTEM"
+      StrCpy $1 ""
+    ${EndIf}
+  ${EndIf}
+  Pop $0
+  Exch $1
+FunctionEnd
+
 Section "Vesper Launcher" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
@@ -147,17 +174,26 @@ Section "Vesper Launcher" SecMain
   SetOverwrite on
   SetOutPath "$INSTDIR"
 
-  ; Firewall: nothing (the Launcher listens on 127.0.0.1 only). The "Vesper IDN Node" rules an
-  ; earlier version made for its idn-node\ folder stay while that folder does (the uninstaller
-  ; removes both).
+  ; Firewall: on a PC without a Vesper server the Launcher hosts the IDN Node of the PC's link
+  ; in its own process (the apps' IDN media come through it: receiving, discovery (mDNS) and
+  ; the site's time (PTP 319/320)); its local API, window and the apps' proxy are on 127.0.0.1
+  ; only. One program rule covers it, as Vesper Mosaic Display's installer does its own. The
+  ; "Vesper IDN Node" rules an earlier version made for its idn-node\ folder stay while that
+  ; folder does (the uninstaller removes both).
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Vesper Launcher"'
+  Pop $0
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Vesper Launcher" dir=in action=allow program="$INSTDIR\vesper-launcher.exe" enable=yes profile=any'
+  Pop $0
 
   ; The local group "idn" (the group IDN's own installer uses) that Vesper's programs share the
-  ; machine's IDN Node's pipe and memory with: created when missing, with the installing user
-  ; added when not in it yet (`net` refuses both harmlessly when they are), as the server's
-  ; installer does.
+  ; machine's IDN Node's pipe and memory with: created when missing, with the person signed in
+  ; at this PC added when not in it yet (`net` refuses both harmlessly when they are), as the
+  ; server's installer does (ConsoleUser: not the installer's own account, which is SYSTEM's
+  ; for the Launcher's silent self-update).
   nsExec::ExecToLog 'net.exe localgroup idn /add /comment:"Programs that share the IDN Node"'
   Pop $0
-  ReadEnvStr $R3 USERNAME
+  Call ConsoleUser
+  Pop $R3
   ${If} $R3 != ""
     nsExec::ExecToLog 'net.exe localgroup idn "$R3" /add'
     Pop $0
@@ -203,6 +239,8 @@ Section "Uninstall"
     !insertmacro Task "-Remove"
   ${EndIf}
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Vesper IDN Node"'
+  Pop $0
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Vesper Launcher"'
   Pop $0
   DeleteRegValue HKLM "${RUN_KEY}" "Vesper Launcher"
   Delete "$SMPROGRAMS\Vesper Launcher.lnk"

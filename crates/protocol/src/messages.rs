@@ -195,6 +195,13 @@ pub enum ServerMessage {
         /// The status.
         transept: crate::transept::TranseptStatus,
     },
+    /// Vesper Cantor's desk changed: the setting, the engine, or anything on the desk (its
+    /// `version` grew). Vesper's status only, at most [`crate::CANTOR_EVENTS_PER_SECOND`] a
+    /// second: read the desk with `GET /api/v1/cantor` (see [`crate::cantor`]).
+    CantorChanged {
+        /// The status.
+        cantor: crate::cantor::CantorStatus,
+    },
     /// Vesper Transept's streams or recording changed: started, stopped, their state, or
     /// (at most once a second while anything runs) their numbers. The whole status, as `GET
     /// /api/v1/transept/streams/status` answers it.

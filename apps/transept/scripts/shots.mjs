@@ -17,7 +17,8 @@
 //   error, an operator's read-only view), the JPEG fallback (no VideoDecoder) with its note, Library
 //   ▸ Inputs (a title with its live text, adding a title and a Vesper screen, an input in use
 //   refused), Library ▸ Scenes (the editor with a layer picked, a drag and a field error from the
-//   server, a camera's own scene, the global layers, an operator's view), the Switcher's Layers
+//   server, a camera's own scene, the global layers, a scene from the collection with an input
+//   missing, an operator's view: scenes editable, Add title in Inputs), the Switcher's Layers
 //   panel with show/hide and a luma wipe, Config ▸ Cameras (the list, adding a PTZOptics camera over VISCA TCP, a field
 //   error from the server, opened from the Switcher's camera settings button, an operator's
 //   read-only view), captions (Program's CC overlay, a line typed; Config ▸ Captions: not set up,
@@ -26,16 +27,21 @@
 //   an operator, the vertical version turned on, its separate mode, a vertical program), the Switcher with
 //   the vertical version (following program; separate: its pair, a vertical cut), Library ▸ Scenes'
 //   vertical framing (a layer placed; the note while following), the top bar's format dialog (admin, its restart question, an operator), the
-//   stream mix strip (meters, a fader moved, a solo cleared, the headphones on, widened with its divider), Config ▸ Stream sound (admin, an
-//   operator), the
+//   stream mix strip (meters, a fader moved, a solo cleared, mixed in Cantor, the headphones on, widened with its divider), Config ▸ Stream
+//   sound (admin, mixed in Cantor, an operator), the
 //   Stream & record panel (idle, the Go live hold, live with a destination reconnecting and an
-//   alert, the End the stream confirmation, recording with ISO, paused), Config ▸ Streaming (the
+//   alert, the End the stream confirmation, recording with ISO, paused, under ten minutes of disk
+//   left), tally (scene tiles, camera chips, Library ▸ Inputs: red on program, green on preview), Config ▸ Streaming (the
 //   destinations with a key set, editing one with its key kept, adding YouTube, while live, an
 //   operator), Config ▸ Recording (admin, operator), the format locked while live (Config ▸
 //   Output and the dialog), Transept off (admin with Turn on, operator), not allowed (a viewer; a
 //   site with users offers a sign-in) and reconnecting; the top bar's ON AIR / REC chips (and the
-//   window's title), the Switcher's scene thumbnails, and the unsaved-changes question (a
-//   rundown, a scene, a Config section). Synthetic data only.
+//   window's title), the Switcher's scene thumbnails (live; with the multiview showing Preview and
+//   Program only, the engine's drawings, there and in Library ▸ Scenes), Config ▸ Output's
+//   Multiview card (a layout picked), and the unsaved-changes question (a
+//   rundown, a scene, a Config section), Config ▸ Controllers (the browser's note; with a
+//   stand-in desktop shell: a Stream Deck's keys with tally, a cut and a held fade to black from
+//   the deck, a key's action, a MIDI pad learned). Synthetic data only.
 // - The video socket is mocked here (Playwright's `routeWebSocket`): pictures drawn in the
 //   browser at shot time, JPEG from a canvas and H.264 from Chromium's own WebCodecs encoder
 //   (OpenH264). Nothing generated is written to disk.
@@ -49,6 +55,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { startStub } from "../../oriel/test/stub/server.mjs";
 import { liveStream, multiviewOf, recordingNow, transeptControl, transeptRoutes } from "../test/stub/transept.mjs";
+import { cantorMix } from "../test/stub/sound.mjs";
 import { rundownRoutes, sampleRundowns } from "../test/stub/rundowns.mjs";
 import { captionRoutes, liveCaptions } from "../test/stub/captions.mjs";
 
@@ -371,6 +378,44 @@ for (const [w, h] of SIZES) {
     await videoLive(page);
   });
   await shot("switcher-scenes");
+  // The multiview with Preview and Program only: the scenes show the engine's drawing of each
+  // (GET …/scenes/{id}/thumbnail), asked for every few seconds; the same in Library ▸ Scenes.
+  await open({ multiviewLayout: "buses" }, "#switcher");
+  await step("switcher scene stills", async () => {
+    await page.getByRole("tab", { name: /Scenes/ }).click();
+    await page.getByTestId("scenes").locator(".still img").first().waitFor({ timeout: 5000 });
+    await videoLive(page);
+  });
+  await shot("switcher-scene-stills");
+  await open({ multiviewLayout: "buses" }, "#library");
+  await step("library scene stills", async () => {
+    await page.getByRole("tab", { name: /Scenes/ }).click();
+    await page.getByTestId("scene-list").locator(".still img").first().waitFor({ timeout: 5000 });
+    await sleep(200);
+  });
+  await shot("library-scene-stills");
+
+  // Tally: "Slides + speaker" on program puts Cam 2 and the lyrics screen on air (red), its
+  // hidden band inset not; Cam 1 on preview (green). Scene tiles, camera chips, Library inputs.
+  const tallied = { switcher: { ...transeptControl().switcher, program: "scene-pip", preview: "scene-1" } };
+  await open(tallied, "#switcher");
+  await step("switcher tally", async () => {
+    await page.getByRole("tab", { name: /Scenes/ }).click();
+    await page.getByTestId("scenes").locator('[data-tally="program"]').first().waitFor({ timeout: 3000 });
+    await page.getByTestId("cameras").locator('[data-tally="program"]').first().waitFor({ timeout: 3000 });
+    if ((await page.getByTestId("scenes").locator('[data-tally="program"]').count()) !== 2) throw new Error("expected the pip scene and Cam 2's scene on program");
+    if ((await page.getByTestId("cameras").locator('[data-tally="preview"]').count()) !== 1) throw new Error("expected Cam 1 on preview");
+    await videoLive(page);
+  });
+  await shot("switcher-tally");
+  await open(tallied, "#library");
+  await step("library inputs tally", async () => {
+    await page.getByTestId("page-library").waitFor({ timeout: 3000 });
+    await page.getByRole("tab", { name: /Inputs/ }).click();
+    await page.getByTestId("input-list").locator('[data-tally="program"]').nth(1).waitFor({ timeout: 3000 });
+    await sleep(400);
+  });
+  await shot("library-inputs-tally");
 
   // The Rundown tab mid-show: Worship on air (its time left), Scripture next on preview, done items ticked.
   const min = 60_000;
@@ -531,15 +576,35 @@ for (const [w, h] of SIZES) {
     await sleep(300);
   });
   await shot("library-global-layers");
-  // An operator: layers shown and hidden, nothing changed.
+  // A scene from the collection naming an input this box doesn't have: "Input missing".
+  await step("scene input missing", async () => {
+    const row = page.getByTestId("scene-list").getByRole("button", { name: /Campus welcome/ });
+    await row.scrollIntoViewIfNeeded();
+    await row.click();
+    await page.getByTestId("scene-editor").waitFor({ timeout: 3000 });
+    await page.getByTestId("scene-list").getByText("Input missing").waitFor({ timeout: 3000 });
+    await sleep(300);
+  });
+  await shot("library-scene-input-missing");
+  // An operator: scenes and titles are theirs to change (the collection's documents).
   await open({ role: "operator", access: "operatorPcs" }, "#library");
   await step("library operator", async () => {
     await page.getByRole("tab", { name: /Scenes/ }).click();
     await page.getByTestId("scene-list").getByRole("button", { name: /Slides \+ speaker/ }).click();
     await page.getByTestId("scene-editor").waitFor({ timeout: 3000 });
+    await page.getByTestId("save-scene").waitFor({ timeout: 3000 });
     await sleep(500);
   });
   await shot("library-operator");
+  // An operator adds a title (no other kinds).
+  await step("library operator add title", async () => {
+    await page.getByRole("tab", { name: /Inputs/ }).click();
+    await page.getByRole("button", { name: "+ Add title" }).click();
+    await page.getByTestId("input-form").waitFor({ timeout: 3000 });
+    if (await page.getByTestId("input-form").getByRole("radio", { name: "Colour" }).count()) throw new Error("an operator was offered other kinds");
+    await sleep(300);
+  });
+  await shot("library-operator-add-title");
 
   // The Switcher's Layers panel: program and preview made here (eye toggles), the global layers; a luma wipe.
   await open({ switcher: { ...transeptControl().switcher, program: "scene-pip", preview: "scene-sermon", transition: { kind: "luma", durationMs: 1000, pattern: "in-wipe", invert: true } } }, "#switcher");
@@ -639,6 +704,16 @@ for (const [w, h] of SIZES) {
     await sleep(200);
   });
   await shot("config-output");
+  // Its Multiview card: Scenes picked, saved at once.
+  await step("output multiview", async () => {
+    const mv = page.getByTestId("config-multiview");
+    await mv.scrollIntoViewIfNeeded();
+    await mv.getByText("Scenes", { exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="config-multiview"] input[value="scenes"]')?.checked, null, { timeout: 3000 });
+    if (control.multiviewLayout !== "scenes") throw new Error("the layout wasn't saved");
+    await sleep(200);
+  });
+  await shot("config-multiview");
   await step("output restart", async () => {
     await page.getByTestId("config-output").getByRole("radio", { name: /4K/ }).click();
     await page.getByTestId("output-save").click();
@@ -795,14 +870,39 @@ for (const [w, h] of SIZES) {
     await page.getByRole("separator", { name: "Resize the stream mix" }).dblclick();
     await settle(page, 300);
   });
-  await open({}, "#config");
+  // Mixed in Cantor: the strip shows the desk's channels and its Stream bus, no solos.
+  await open({ cantorMix: cantorMix() }, "#switcher");
+  await step("stream mix in Cantor", async () => {
+    await page.getByTestId("mix-cantor").waitFor({ timeout: 3000 });
+    await page.getByTestId("mix-strip-desk:31").waitFor({ timeout: 3000 });
+    await page.getByTestId("mix-fader-desk:1").fill("58");
+    await page.getByTestId("mix-strip-desk:1").getByText("−10.0 dB").waitFor({ timeout: 3000 });
+    if (await page.getByTestId("mix-strip-desk:1").getByRole("button", { name: /Solo/ }).count()) throw new Error("a solo in Cantor's strip");
+    await page.waitForFunction(() => {
+      const bar = document.querySelector('[data-testid="mix-strip-desk:31"] .bar.peak');
+      return bar && bar.style.clipPath && !bar.style.clipPath.startsWith("inset(100%");
+    }, null, { timeout: 3000 });
+    await settle(page, 300);
+  });
+  await shot("switcher-stream-mix-cantor");
+  await open({ cantorMix: undefined }, "#config");
   await step("stream sound", async () => {
     await page.getByTestId("section-sound").click();
     await page.getByTestId("config-sound").waitFor({ timeout: 3000 });
     await settle(page, 300);
   });
   await shot("config-sound");
-  await open({ role: "operator", access: "operatorPcs" }, "#config");
+  // Mixed in Cantor: the note, and the vertical version's desk bus chosen.
+  await open({ cantorMix: cantorMix() }, "#config");
+  await step("stream sound in Cantor", async () => {
+    await page.getByTestId("section-sound").click();
+    await page.getByTestId("sound-in-cantor").waitFor({ timeout: 3000 });
+    await page.getByTestId("sound-cantor-vertical").getByRole("combobox").selectOption("matrix:2");
+    await page.waitForFunction(() => document.querySelector('[data-testid="sound-cantor-vertical"] select')?.value === "matrix:2", null, { timeout: 3000 });
+    await settle(page, 300);
+  });
+  await shot("config-sound-cantor");
+  await open({ role: "operator", access: "operatorPcs", cantorMix: undefined }, "#config");
   await step("stream sound (operator)", async () => {
     await page.getByTestId("section-sound").click();
     await page.getByTestId("sound-readonly").waitFor({ timeout: 3000 });
@@ -903,6 +1003,16 @@ for (const [w, h] of SIZES) {
     await sleep(200);
   });
   await shot("stream-recording-paused");
+  // Under ten minutes of recording left on the disk: the warning.
+  {
+    const c = transeptControl();
+    await open({ freeBytes: 3.6e9, recording: recordingNow(c, { startedMs: ago(1200), durationS: 1200, bytes: 2.4e9 }) }, "#switcher");
+  }
+  await step("disk low", async () => {
+    await page.getByTestId("disk-warn").waitFor({ timeout: 3000 });
+    await showPanel();
+  });
+  await shot("stream-disk-low");
 
   // The top bar's chips: ON AIR (all well) and REC with their times; the window's title; a click opens Config.
   await open({ live: [liveState().live[0]], recording: recordingNow(transeptControl(), { startedMs: ago(1925), durationS: 1925, bytes: 2.9e9 }) }, "#switcher");
@@ -1055,6 +1165,153 @@ for (const [w, h] of SIZES) {
   await sleep(300);
   await shot("reconnecting");
   stub.setMode("local");
+
+  // Config ▸ Controllers: the browser build's note, then a tab with a stand-in for the desktop
+  // shell (`__TAURI_INTERNALS__`): a made-up Stream Deck MK.2 and a MIDI pad controller, this
+  // computer's mappings seeded (inputs with tally, cut, auto, fade to black, a preset, go live,
+  // record, captions, a global layer, a page key). The stand-in records the key faces sent to the
+  // deck and the shots check the tally; a key pressed (cut) reaches the server; fade to black
+  // held on the deck shows its amber ring and goes after the hold; a key's editor, and a MIDI
+  // pad learned. Made-up serial numbers and names only.
+  await open({}, "#config");
+  await step("controllers (browser)", async () => {
+    await page.getByTestId("section-controllers").click();
+    await page.getByTestId("controllers-web").waitFor({ timeout: 3000 });
+  });
+  await settle(page, 300);
+  await shot("config-controllers-web");
+  {
+    const MK2 = { id: "0080-SYNTHMK2001", model: "Stream Deck MK.2", productId: 0x80, serial: "SYNTHMK2001", cols: 5, rows: 3, buttons: 0, keyPx: 72 };
+    const SNAPSHOT = { decks: [MK2], midi: [{ name: "Example Pads MIDI 1", feedback: true, listening: true }], deckProblem: null, midiProblem: null };
+    const CONFIG = {
+      version: 1,
+      decks: {
+        [MK2.id]: {
+          model: MK2.model,
+          pages: [
+            {
+              0: { action: { type: "previewInput", index: 0 } },
+              1: { action: { type: "previewInput", index: 1 } },
+              2: { action: { type: "previewInput", index: 2 } },
+              3: { action: { type: "scenePreview", scene: "scene-sermon" } },
+              4: { action: { type: "live", op: "toggle" } },
+              5: { action: { type: "cut" }, color: "#5a5f6b" },
+              6: { action: { type: "auto" } },
+              7: { action: { type: "ftb" } },
+              8: { action: { type: "preset", camera: null, number: 1 } },
+              9: { action: { type: "record", op: "toggle" } },
+              10: { action: { type: "captions", op: "toggle" } },
+              11: { action: { type: "globalLayer", id: 1, op: "toggle" } },
+              12: { action: { type: "globalLayer", id: 2, op: "toggle" } },
+              14: { action: { type: "page", op: "next" } },
+            },
+            {},
+          ],
+        },
+      },
+      midi: [{ port: "Example Pads MIDI 1", kind: "note", channel: 10, number: 36, binding: { action: { type: "cut" } } }],
+    };
+    const tab = await context.newPage();
+    await tab.addInitScript(
+      ({ snapshot, config }) => {
+        localStorage.setItem("transept.pref.controllers", JSON.stringify(config));
+        const callbacks = new Map();
+        const listeners = [];
+        let next = 1;
+        window.__deckCalls = [];
+        window.__emit = (event, payload) => {
+          for (const l of listeners) if (l.event === event) callbacks.get(l.handler)?.({ event, id: 0, payload });
+        };
+        window.__TAURI_INTERNALS__ = {
+          metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+          transformCallback: (cb) => {
+            const id = next++;
+            callbacks.set(id, cb);
+            return id;
+          },
+          invoke: async (cmd, args) => {
+            if (cmd === "discover_servers") return [];
+            if (cmd === "launcher_app_key") return null;
+            if (cmd === "plugin:event|listen") {
+              listeners.push({ event: args.event, handler: args.handler });
+              return listeners.length;
+            }
+            if (cmd === "plugin:event|unlisten") return null;
+            if (cmd === "controllers_list") return snapshot;
+            if (cmd === "streamdeck_set_keys" || cmd === "streamdeck_brightness" || cmd === "midi_send" || cmd === "midi_listen") {
+              window.__deckCalls.push({ cmd, ...args });
+              return null;
+            }
+            throw new Error(`${cmd}: not in the shots`);
+          },
+        };
+      },
+      { snapshot: SNAPSHOT, config: CONFIG },
+    );
+    const tabShot = async (name) => {
+      await tab.screenshot({ path: join(OUT, `${w}-${name}.png`) });
+      written++;
+    };
+    const lastFaces = () => tab.evaluate(() => window.__deckCalls.filter((c) => c.cmd === "streamdeck_set_keys").pop()?.keys ?? []);
+    try {
+      Object.assign(control, transeptControl());
+      await tab.goto(stub.url + "/#config");
+      await tab.locator("#addr").fill(stub.url);
+      await tab.getByRole("button", { name: "Connect", exact: true }).click();
+      await tab.getByTestId("page-config").waitFor({ timeout: 15_000 });
+      await settle(tab, 800);
+      await step("controllers: the deck", async () => {
+        await tab.getByTestId("section-controllers").click();
+        await tab.getByTestId("controllers-deck").waitFor({ timeout: 5000 });
+        await settle(tab, 500);
+        const keys = await lastFaces();
+        if (keys.length !== 15) throw new Error("the deck's keys were not sent");
+        // Program is scene-2 (input 2), preview scene-1 (input 1).
+        if (keys[1].highlight !== "live" || keys[0].highlight !== "active") throw new Error(`no tally on the deck: ${keys[0].highlight} ${keys[1].highlight}`);
+        if (keys[11].highlight !== "active" || keys[12].highlight !== "none") throw new Error("the global layers' keys don't follow them");
+        if (keys[7].detail !== "Hold") throw new Error("fade to black's key doesn't say Hold");
+      });
+      await tabShot("config-controllers");
+      await step("controllers: a cut from the deck", async () => {
+        await tab.evaluate(() => window.__emit("streamdeck-key", { device: "0080-SYNTHMK2001", key: 5, down: true }));
+        await tab.evaluate(() => window.__emit("streamdeck-key", { device: "0080-SYNTHMK2001", key: 5, down: false }));
+        await settle(tab, 600);
+        if (control.switcher.program !== "scene-1") throw new Error(`the cut didn't reach the server (program ${control.switcher.program})`);
+        const keys = await lastFaces();
+        if (keys[0].highlight !== "live" || keys[1].highlight !== "active") throw new Error("the tally didn't follow the cut");
+      });
+      await step("controllers: fade to black held", async () => {
+        await tab.evaluate(() => window.__emit("streamdeck-key", { device: "0080-SYNTHMK2001", key: 7, down: true }));
+        await sleep(150);
+        const keys = await lastFaces();
+        if (keys[7].highlight !== "flash" || keys[7].ring !== "#f5a623") throw new Error("the hold shows no amber ring");
+        if (control.switcher.ftb) throw new Error("fade to black went before the hold");
+        await tabShot("config-controllers-hold");
+        await sleep(600);
+        await tab.evaluate(() => window.__emit("streamdeck-key", { device: "0080-SYNTHMK2001", key: 7, down: false }));
+        await settle(tab, 400);
+        if (!control.switcher.ftb) throw new Error("fade to black didn't go after the hold");
+      });
+      await tabShot("config-controllers-ftb");
+      await step("controllers: a key's action", async () => {
+        await tab.getByRole("button", { name: /^Key 9:/ }).click();
+        await settle(tab, 300);
+        await tab.getByTestId("controller-action").first().scrollIntoViewIfNeeded();
+      });
+      await tabShot("config-controllers-key");
+      await step("controllers: learn a MIDI pad", async () => {
+        await tab.getByTestId("controllers-learn").click();
+        await settle(tab, 100);
+        await tab.evaluate(() => window.__emit("midi-message", { port: "Example Pads MIDI 1", message: { kind: "noteOn", channel: 10, number: 38, value: 100 } }));
+        await settle(tab, 300);
+        if ((await tab.getByTestId("controllers-midi").locator(".mrow").count()) !== 2) throw new Error("the MIDI pad wasn't learned");
+        await tab.getByTestId("controllers-midi").scrollIntoViewIfNeeded();
+      });
+      await tabShot("config-controllers-midi");
+    } finally {
+      await tab.close();
+    }
+  }
 
   await context.close();
 

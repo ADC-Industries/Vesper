@@ -16,6 +16,7 @@
   import type { VideoClient } from "./videoClient.svelte";
   import Thumb from "./Thumb.svelte";
   import InputIcon from "./InputIcon.svelte";
+  import { tallyOf } from "./switcher";
 
   let {
     input,
@@ -125,7 +126,7 @@
       <h1>{input.name}</h1>
       <p class="kind"><InputIcon kind={input.source.kind} size={14} />{INPUT_KIND_LABEL[input.source.kind]} · {inputDetail(input.source, { cameras, screens, media })}</p>
     </div>
-    {#if rights.edit}
+    {#if rights.edit || (rights.scenes && input.source.kind === "title")}
       <Button icon={Pencil} onclick={onedit}>Edit</Button>
       <Button variant={confirming ? "danger" : "secondary"} icon={Trash} disabled={removing} onclick={() => void remove()} data-testid="remove-input">
         {confirming ? "Remove for good" : "Remove"}
@@ -142,7 +143,7 @@
 
   <div class="body">
     <div class="pic">
-      <Thumb {client} tile={tileFor("input", input.id, multiview)} label={`${input.name}: picture`}>
+      <Thumb {client} tile={tileFor("input", input.id, multiview)} label={`${input.name}: picture`} tally={tallyOf([input.id], session.transept?.switcher)}>
         {#if input.source.kind === "colour"}
           <span class="swatch" style:background={input.source.colour}></span>
         {:else if input.source.kind === "title"}

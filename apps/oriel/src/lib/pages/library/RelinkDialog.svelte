@@ -28,12 +28,15 @@
     name: string;
     detail: string | null;
     thumb: string | null;
+    /** The library item's revision as listed (a relink is made against it; a change since asks). */
+    rev: number | null;
   }
 
   // Every item of the media library of the missing file's kind (null: the box can't list it).
   let library = $state.raw<LibraryItem[] | null>(null);
   $effect(() => {
     const a = m?.asset;
+    void libraryPage.libraryVersion;
     library = null;
     if (!a) return;
     const k = mediaKind(a);
@@ -67,10 +70,11 @@
           name: i.title || i.path,
           detail: i.path,
           thumb: i.sha256 ? codex.blobThumbnailUrl(i.sha256, ending(i.path)) : null,
+          rev: i.rev,
         }));
     return libraryPage.media
       .filter((x) => x.availability === "online" && x.asset.id !== m.asset.id && x.asset.location?.type === "library" && matchesFilter(x.asset.name ?? "", q))
-      .map((x) => ({ id: x.asset.location?.type === "library" ? x.asset.location.id : x.asset.id, name: x.asset.name ?? "", detail: null, thumb: thumb(x) }));
+      .map((x) => ({ id: x.asset.location?.type === "library" ? x.asset.location.id : x.asset.id, name: x.asset.name ?? "", detail: null, thumb: thumb(x), rev: x.library?.rev ?? null }));
   });
   let chosen = $derived(candidates.find((x) => x.id === pick) ?? null);
   function thumb(x: CollectionMedia): string {
@@ -86,7 +90,7 @@
 
   function relink() {
     if (!m || !chosen) return;
-    void libraryPage.relinkTo(m, { type: "library", id: chosen.id }, `“${chosen.name}”`);
+    void libraryPage.relinkTo(m, chosen.rev === null ? { type: "library", id: chosen.id } : { type: "library", id: chosen.id, rev: chosen.rev }, `“${chosen.name}”`);
   }
 
   function uploaded(e: Event & { currentTarget: HTMLInputElement }) {

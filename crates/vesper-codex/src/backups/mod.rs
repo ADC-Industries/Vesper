@@ -24,7 +24,8 @@
 //!   snapshot first (the undo), then the files ([`vesper::apply`]) and a `reloadData`, which
 //!   applies screens, looks, outputs, show settings and the audio device at once (the server's
 //!   name and font substitutions need a restart); Transept's settings are taken at once too,
-//!   its engine restarted ([`Server::reload_transept`](crate::Server::reload_transept)).
+//!   its engine restarted ([`Server::reload_transept`](crate::Server::reload_transept)), and
+//!   Cantor's, its desk restarted ([`Server::reload_cantor`](crate::Server::reload_cantor)).
 //!   Device identities are never in a snapshot and never written.
 //!
 //! **Show boxes** (over the box-to-Codex link, [`remote`]; the show box always asks):
@@ -288,6 +289,9 @@ pub async fn apply_here(
                 if p.holds_transept() {
                     reload_transept(sh).await;
                 }
+                if p.holds_cantor() {
+                    reload_cantor(sh).await;
+                }
             }
             return Err(api(ErrorCode::Conflict, format!("restoring failed: {e:#}")));
         }
@@ -297,6 +301,9 @@ pub async fn apply_here(
     }
     if applied.transept {
         reload_transept(sh).await;
+    }
+    if applied.cantor {
+        reload_cantor(sh).await;
     }
     let mut applied = applied;
     applied.not_restored = not_restored;
@@ -317,6 +324,15 @@ async fn reload_transept(sh: &Arc<Shared>) {
     let sh = sh.clone();
     if let Err(e) = tokio::task::spawn_blocking(move || sh.reload_transept()).await {
         tracing::warn!("Transept after a restore: {e}");
+    }
+}
+
+/// Has the server take Cantor's settings as written (the desk's bundled files put in its
+/// folder, the desk restarted; on a blocking thread). Its failures are Cantor's status.
+async fn reload_cantor(sh: &Arc<Shared>) {
+    let sh = sh.clone();
+    if let Err(e) = tokio::task::spawn_blocking(move || sh.reload_cantor()).await {
+        tracing::warn!("Cantor after a restore: {e}");
     }
 }
 

@@ -9,8 +9,9 @@
 # Either way the task is started again every minute (while it isn't running), so the server is
 # back about a minute after a crash. The data folder is readable and writable only by SYSTEM,
 # Administrators and (with -Desktop) that user.
-# -Stop stops the server and disables the task (it stays stopped), waits up to 30 s for
-# vesper.exe to exit and exits 1 when it doesn't; -Resume enables and starts
+# -Stop stops the server and disables the task (it stays stopped), stops every program run
+# from the install folder (vesper.exe, idn-plugin-host.exe), waits up to 30 s for them to exit
+# and exits 1 when one doesn't; -Resume enables and starts
 # the existing task again (by hand; the installer, when an upgrade fails after -Stop, runs the
 # same two commands inline, since the installed script may predate -Resume). A failed
 # -Install leaves the previous task as it was, enabled.
@@ -41,27 +42,32 @@ function Stop-Vesper {
         Disable-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue | Out-Null
         Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
     }
-    # Stop-ScheduledTask ends the task's process tree; make sure no vesper.exe of this folder
-    # (say one started by hand) still holds the files. Matched by Win32_Process.ExecutablePath,
-    # which a 32-bit PowerShell can read for a 64-bit process too (Get-Process's Path can't).
-    # Stop-Process returns before the process has exited and Windows has let go of vesper.exe
-    # and its DLLs: waited for, up to 30 s, or the files can't be replaced (0.4.3's upgrades).
-    $exe = Join-Path $dir 'vesper.exe'
+    # Stop-ScheduledTask ends the task's process; make sure nothing run from this folder still
+    # holds its files: vesper.exe (say one started by hand) and every helper beside it, such as
+    # idn-plugin-host.exe (Vesper Cantor's plugins), which can outlive a vesper.exe that was
+    # killed (the installer then could not replace it: bug run 3). vesper.exe is stopped first,
+    # so it can't start a helper again meanwhile. Matched by Win32_Process.ExecutablePath under
+    # this folder (case-insensitive), which a 32-bit PowerShell can read for a 64-bit process
+    # too (Get-Process's Path can't).
+    # Stop-Process returns before the process has exited and Windows has let go of its files:
+    # waited for, up to 30 s, or the files can't be replaced (0.4.3's upgrades).
+    $prefix = ($dir.TrimEnd('\') + '\').ToLowerInvariant()
     $deadline = (Get-Date).AddSeconds(30)
     while ($true) {
-        $left = @(Get-CimInstance Win32_Process -Filter "Name = 'vesper.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -eq $exe) })
+        $left = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().StartsWith($prefix) } |
+            Sort-Object @{ Expression = { if ($_.Name -ieq 'vesper.exe') { 0 } else { 1 } } })
         $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
         $running = [bool]($task -and $task.State -eq 'Running')
         if ($left.Count -eq 0 -and -not $running) { return }
         if ((Get-Date) -gt $deadline) {
             if ($left.Count -gt 0) {
-                throw "vesper.exe (process $(($left | ForEach-Object { $_.ProcessId }) -join ', ')) was still running 30 s after it was stopped"
+                throw "still running 30 s after they were stopped: $(($left | ForEach-Object { "$($_.Name) (process $($_.ProcessId))" }) -join ', ')"
             }
-            # The task still says Running with no vesper.exe of this folder left: nothing holds
-            # the files.
-            Write-Warning "The task $name still reports Running, but no vesper.exe of $dir runs"
+            # The task still says Running with nothing of this folder left: nothing holds the
+            # files.
+            Write-Warning "The task $name still reports Running, but nothing from $dir runs"
             return
         }
         Start-Sleep -Milliseconds 500

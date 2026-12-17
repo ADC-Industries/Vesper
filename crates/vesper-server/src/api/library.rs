@@ -30,6 +30,7 @@ pub(super) fn routes() -> Router<AppState> {
             post(duplicate_presentation),
         )
         .route("/presentations/{id}/move", post(move_presentation))
+        .route("/presentations/{id}/original", get(presentation_original))
         .route("/groups", get(global_groups).post(create_global_group))
         .route(
             "/groups/{id}",
@@ -167,6 +168,42 @@ async fn presentation(
         body,
     )
         .into_response())
+}
+
+/// `GET /presentations/{id}/original`: the file the presentation was imported from, with where
+/// it stands on this box (the media library's state; a show box: its cache's). `404` when it
+/// keeps none.
+async fn presentation_original(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<protocol::PresentationOriginal> {
+    let id: PresentationId = parse_id(&id, "presentation id")?;
+    let d = app.shared.data();
+    let p = d.content.presentation(id).ok_or_else(|| {
+        err(
+            ErrorCode::NotFound,
+            format!("presentation {} not found", id.0),
+        )
+    })?;
+    let file = p.original_file.clone().ok_or_else(|| {
+        err(
+            ErrorCode::NotFound,
+            "this presentation keeps no original file",
+        )
+    })?;
+    let (lib, item) = (app.shared.library.clone(), file.item.clone());
+    // (A synced library asks its index: off the async threads.)
+    let state = tokio::task::spawn_blocking(move || lib.item_status(&item))
+        .await
+        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+        .map(|s| s.state)
+        .unwrap_or(protocol::LibraryItemState::Missing);
+    ok(protocol::PresentationOriginal {
+        collection: app.shared.codex().active,
+        presentation: id,
+        file,
+        state,
+    })
 }
 
 fn tree(d: &ShowData) -> Vec<PlaylistTreeNode> {

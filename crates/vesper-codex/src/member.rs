@@ -11,6 +11,9 @@
 //!   tick ([`OwnMembership::follow`]). While this box is a machine of another site (its own
 //!   Site Manager off) the membership is put away, and taken up again when it runs its own.
 //! - Only on a box whose Codex role is `host`.
+//!
+//! Another service of the box joins the same way under a name and folder of its own
+//! ([`OwnMembership::named`]: Vesper Cantor's desk, for its in-ear phones' port).
 
 use crate::site::Site;
 use idn_open_protocol::trust::{DeviceRole, Enrollment};
@@ -39,6 +42,8 @@ struct Current {
 /// The Codex's own site membership (see the module docs).
 pub struct OwnMembership {
     dir: PathBuf,
+    /// Its device name in the site.
+    name: String,
     current: Mutex<Current>,
 }
 
@@ -49,8 +54,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl OwnMembership {
     /// The membership kept in `<data>/machine/codex-member/` (nothing is started).
     pub fn new(data: &Path) -> OwnMembership {
+        OwnMembership::named(data, MEMBER_DIR, MEMBER_NAME)
+    }
+
+    /// Another service's membership: kept in `<data>/machine/<dir>/`, its device named `name`
+    /// in the site (nothing is started).
+    pub fn named(data: &Path, dir: &str, name: &str) -> OwnMembership {
         OwnMembership {
-            dir: data.join("machine").join(MEMBER_DIR),
+            dir: data.join("machine").join(dir),
+            name: name.to_string(),
             current: Mutex::new(Current::default()),
         }
     }
@@ -79,14 +91,15 @@ impl OwnMembership {
 
     /// Follows the site: joins it through the running Site Manager (once per start of it;
     /// an existing membership as it is), or puts the membership away while this box doesn't
-    /// run the Site Manager or isn't the Codex's host (`host: false`). Blocks while joining
+    /// run the Site Manager or the service isn't wanted here (`host: false`: the Codex not
+    /// hosted here, Cantor off). Blocks while joining
     /// (up to 15 s, IDN's limit).
     pub fn follow(&self, site: &Site, host: bool) {
         let handle = site.handle().filter(|_| host);
         let mut cur = lock(&self.current);
         let Some(h) = handle else {
             if let Some(((site_id, _), e)) = cur.member.take() {
-                tracing::info!(site = %site_id, fingerprint = %e.fingerprint(), "the Codex's site membership is put away (this box doesn't run its site now)");
+                tracing::info!(site = %site_id, fingerprint = %e.fingerprint(), service = %self.name, "a service's site membership is put away (this box doesn't run its site now, or doesn't use the service)");
             }
             cur.retry_at = None;
             return;
@@ -100,16 +113,17 @@ impl OwnMembership {
         }
         // One enrollment per identity folder: the one of an earlier start goes first.
         drop(cur.member.take());
-        match h.join_own_site(&self.dir, MEMBER_NAME, DeviceRole::App) {
+        match h.join_own_site(&self.dir, &self.name, DeviceRole::App) {
             Ok(e) => {
-                tracing::info!(site = %joined.0, fingerprint = %e.fingerprint(), "the Codex is a member of its site");
+                tracing::info!(site = %joined.0, fingerprint = %e.fingerprint(), service = %self.name, "a service of this box is a member of its site");
                 site.note_own_service(&e.fingerprint());
                 cur.member = Some((joined, e));
                 cur.retry_at = None;
             }
             Err(e) => {
                 tracing::warn!(
-                    "the Codex couldn't join its own site (tried again in a minute): {e}"
+                    service = %self.name,
+                    "a service of this box couldn't join its own site (tried again in a minute): {e}"
                 );
                 cur.retry_at = Some(Instant::now() + RETRY);
             }

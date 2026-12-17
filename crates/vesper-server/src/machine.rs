@@ -119,6 +119,94 @@ pub fn addresses() -> Vec<IfAddress> {
     }
 }
 
+/// This machine's LAN addresses for the site's link (`site::SiteConfig::lan_hosts`): IPv4 on
+/// interfaces that are up, neither loopback nor link-local, at most 2, in this order
+/// ([`lan_ipv4_of`]): the address the default route leaves from, the other private ones, public
+/// ones, and last the addresses of virtual adapters (containers, VMs, WSL/Hyper-V) and
+/// point-to-point links (VPNs). Ordered first, then cut, so two virtual adapters never push
+/// the real LAN address out.
+pub fn lan_ipv4() -> Vec<String> {
+    lan_ipv4_of(&addresses(), default_route_ipv4())
+}
+
+/// The IPv4 address this machine's default route leaves from: a UDP socket "connected" to a
+/// documentation address (RFC 5737; nothing is sent) takes the address the system would route
+/// it from. `None` without a default route.
+pub fn default_route_ipv4() -> Option<std::net::Ipv4Addr> {
+    let s = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    s.connect((std::net::Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match s.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) if !ip.is_unspecified() && !ip.is_loopback() => Some(ip),
+        _ => None,
+    }
+}
+
+/// An interface whose name says it is a virtual adapter: containers (docker, podman, CNI,
+/// LXC), bridges and veths, VMs (libvirt, VirtualBox, VMware), WSL / Hyper-V switches
+/// (Windows' "vEthernet (…)") and overlay VPNs (Tailscale, ZeroTier, WireGuard, tun/tap).
+/// Machines of the site seldom reach such an address.
+pub fn is_virtual_adapter(name: &str) -> bool {
+    const PREFIXES: [&str; 20] = [
+        "docker",
+        "br-",
+        "veth",
+        "virbr",
+        "vethernet",
+        "vboxnet",
+        "virtualbox",
+        "vmnet",
+        "vmware",
+        "lxcbr",
+        "lxdbr",
+        "podman",
+        "cni",
+        "flannel",
+        "tailscale",
+        "zerotier",
+        "zt",
+        "wg",
+        "tun",
+        "tap",
+    ];
+    let n = name.trim().to_ascii_lowercase();
+    PREFIXES.iter().any(|p| n.starts_with(p))
+}
+
+/// [`lan_ipv4`] of the interfaces `addrs`, `default` being the default route's address.
+fn lan_ipv4_of(addrs: &[IfAddress], default: Option<std::net::Ipv4Addr>) -> Vec<String> {
+    let mut v: Vec<(u8, std::net::Ipv4Addr)> = addrs
+        .iter()
+        .filter(|a| a.up)
+        .filter_map(|a| match a.ip {
+            IpAddr::V4(ip) => Some((a, ip)),
+            IpAddr::V6(_) => None,
+        })
+        .filter(|(_, ip)| !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified())
+        .map(|(a, ip)| {
+            let aside = a.p2p || is_virtual_adapter(&a.name);
+            // A default route through a VPN or a virtual adapter doesn't make its address the
+            // LAN's.
+            let rank = match (aside, ip.is_private()) {
+                (false, _) if default == Some(ip) => 0,
+                (false, true) => 1,
+                (false, false) => 2,
+                (true, true) => 3,
+                (true, false) => 4,
+            };
+            (rank, ip)
+        })
+        .collect();
+    v.sort();
+    let mut seen = Vec::new();
+    for (_, ip) in v {
+        if !seen.contains(&ip) {
+            seen.push(ip);
+        }
+    }
+    seen.truncate(2);
+    seen.into_iter().map(|ip| ip.to_string()).collect()
+}
+
 /// The interfaces of `addrs`, one each, in name order with loopback last. `mdns`: the server
 /// announces itself, which it does on every interface that is up and neither loopback nor
 /// point-to-point (the mDNS responder's own rule). IPv6 addresses are sorted global first.
@@ -302,6 +390,103 @@ mod tests {
             ip: ip.parse().unwrap(),
             up,
             p2p: false,
+        }
+    }
+
+    #[test]
+    fn lan_addresses_for_the_link() {
+        let mut tun = a("tun0", "10.8.0.2", true);
+        tun.p2p = true;
+        let list = vec![
+            a("lo", "127.0.0.1", true),
+            a("eth1", "198.51.100.20", true),
+            a("eth0", "192.168.1.10", true),
+            a("eth0", "fe80::1", true),
+            a("eth2", "169.254.3.4", true),
+            a("eth3", "10.0.0.5", false),
+            tun,
+        ];
+        assert_eq!(
+            lan_ipv4_of(&list, None),
+            vec!["192.168.1.10", "198.51.100.20"]
+        );
+        assert!(lan_ipv4_of(&[a("lo", "127.0.0.1", true)], None).is_empty());
+    }
+
+    /// Bug run 3 (W3-5): virtual adapters with lower private addresses sorted before the LAN
+    /// and two of them pushed it out.
+    #[test]
+    fn virtual_adapters_never_push_the_lan_address_out() {
+        let list = vec![
+            a("vEthernet (WSL)", "172.25.16.1", true),
+            a("docker0", "172.17.0.1", true),
+            a("br-5f2c9e", "172.18.0.1", true),
+            a("Wi-Fi", "192.168.1.10", true),
+        ];
+        let default = Some("192.168.1.10".parse().unwrap());
+        assert_eq!(
+            lan_ipv4_of(&list, default),
+            vec!["192.168.1.10", "172.17.0.1"]
+        );
+        // The same without a default route: the real adapter still comes first.
+        assert_eq!(lan_ipv4_of(&list, None), vec!["192.168.1.10", "172.17.0.1"]);
+        // Only virtual adapters: they are what there is.
+        assert_eq!(
+            lan_ipv4_of(&list[..2], None),
+            vec!["172.17.0.1", "172.25.16.1"]
+        );
+    }
+
+    #[test]
+    fn the_default_routes_address_comes_first_unless_it_is_a_vpns() {
+        let list = vec![
+            a("eth0", "10.0.0.5", true),
+            a("eth1", "192.168.1.20", true),
+            a("virbr0", "192.168.122.1", true),
+        ];
+        assert_eq!(
+            lan_ipv4_of(&list, Some("192.168.1.20".parse().unwrap())),
+            vec!["192.168.1.20", "10.0.0.5"]
+        );
+        // A full-tunnel VPN carries the default route: its address goes last all the same.
+        let mut wg = a("wg0", "10.66.0.2", true);
+        wg.p2p = true;
+        let list = vec![wg, a("eth0", "192.168.1.20", true)];
+        assert_eq!(
+            lan_ipv4_of(&list, Some("10.66.0.2".parse().unwrap())),
+            vec!["192.168.1.20", "10.66.0.2"]
+        );
+    }
+
+    #[test]
+    fn virtual_adapters_are_told_by_their_names() {
+        for v in [
+            "docker0",
+            "br-0a1b2c3d4e5f",
+            "veth1234567",
+            "virbr0",
+            "vEthernet (WSL)",
+            "vEthernet (Default Switch)",
+            "VirtualBox Host-Only Network",
+            "vboxnet0",
+            "VMware Network Adapter VMnet8",
+            "tailscale0",
+            "wg0",
+            "tun0",
+        ] {
+            assert!(is_virtual_adapter(v), "{v}");
+        }
+        for real in [
+            "eth0",
+            "enp3s0",
+            "eno1",
+            "wlp2s0",
+            "wlan0",
+            "Ethernet",
+            "Ethernet 2",
+            "Wi-Fi",
+        ] {
+            assert!(!is_virtual_adapter(real), "{real}");
         }
     }
 

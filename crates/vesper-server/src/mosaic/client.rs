@@ -1,4 +1,4 @@
-//! The client for one display box, Vesper Mosaic Display (`https://HOST:5557/api/v1/`,
+//! The client for one display box, Vesper Mosaic Display (its API under `/api/v1/`,
 //! [`protocol::mosaic_box`]; `docs/MOSAIC-DISPLAY-PLAN.md` §6), behind [`BoxApi`].
 //!
 //! Mosaic keeps and compares a screen's settings as JSON in one shape ([`settings_body`]: `fit`,
@@ -13,8 +13,17 @@
 //!   group and the same feed, and then shows each picture within one refresh of the others
 //!   (`stats.sync {group, mode, delay_ms, late}` per screen).
 //!
-//! **The box's certificate is checked**: HTTPS goes through `Authority::lan_client_config(fp)`
-//! of the site this server hosts, which trusts only the site CA and only the box's own LAN
+//! **Over the site's link** (`docs/REMOTE-ACCESS-PLAN.md`, L3c): every call goes to the box's
+//! link service [`protocol::LINK_MOSAIC_SERVICE`] through the site's Site Manager
+//! ([`SiteLink`], `Site::ask_machine`): HTTP/1.1, one request per stream, control calls in the
+//! normal class, files (`PUT media/…`, slideshow stills) in bulk. The link is the box's own
+//! machine, authenticated by IDN (no TLS on the stream); the box still checks the token. A
+//! box not on the link yet answers nothing: the call fails with [`NOT_ON_LINK`] and the
+//! round asks again.
+//!
+//! **One call goes straight to the box: `POST link`** ([`VesperClient::link`]), the token its
+//! Node joins the link with (and `GET link`, [`VesperClient::link_state`]: how that join went). It goes over HTTPS through `Authority::lan_client_config(fp)` of
+//! the site this server hosts, which trusts only the site CA and only the box's own LAN
 //! certificate (its machine fingerprint), at whatever address it was reached: another machine
 //! of the site with a valid certificate of its own can't answer for it, and a box that offers
 //! only its self-signed certificate isn't talked to. Plain `http://` is used only for a loopback
@@ -22,7 +31,9 @@
 //!
 //! Blocking: call from `spawn_blocking`.
 
-use idn_open_protocol::web::httpc;
+use crate::site::Site;
+use crate::site::remote::{MachineAsk, MachineAskError};
+use idn_web::httpc;
 use model::DisplayMode;
 use protocol::mosaic_box::{self, BoxCapability, BoxInfo, BoxMediaList, BoxSettings};
 use protocol::{
@@ -33,8 +44,9 @@ use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
+use vesper_idn_host::StreamClass;
 
-/// How long a request may take.
+/// How long a request straight to a box (`POST link`) may take, per read or write.
 const TIMEOUT: Duration = Duration::from_secs(4);
 
 /// A box's base URL for its address: a full URL as it is, an address with a port over HTTPS,
@@ -132,7 +144,26 @@ pub struct ReadError {
     /// The box refused the token (`401`: bad, expired or another audience's): a new one is
     /// needed.
     pub token_refused: bool,
+    /// The box isn't on the site's link yet ([`NOT_ON_LINK`]): it is handed its link token.
+    pub not_on_link: bool,
     pub message: String,
+}
+
+/// Why `POST link` failed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkRefusal {
+    /// The box didn't answer at its address (the next address is tried).
+    NoAnswer(String),
+    /// It answered, and didn't take the token.
+    Refused(String),
+}
+
+impl std::fmt::Display for LinkRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LinkRefusal::NoAnswer(e) | LinkRefusal::Refused(e) => f.write_str(e),
+        }
+    }
 }
 
 /// What Mosaic asks of a display box.
@@ -148,24 +179,152 @@ pub trait BoxApi {
     fn thumbnail(&self, number: u32, width: u32) -> Result<Option<Vec<u8>>, String>;
 }
 
-/// Where a box is reached: its base URL, its token and how its certificate is checked.
-#[derive(Clone, Copy)]
-struct Http<'a> {
-    base: &'a str,
-    token: &'a str,
-    tls: Option<&'a Arc<rustls::ClientConfig>>,
+/// How long a control call over the link may take, its stream's opening included.
+pub const CALL_WITHIN: Duration = Duration::from_secs(10);
+/// How long a file (a still, the logo) may take over the link.
+pub const FILE_WITHIN: Duration = Duration::from_secs(120);
+
+/// What a call says when the box isn't on the site's link yet (just joined, its enrolment
+/// still running, an older box that can't join): the round asks again; meanwhile the box
+/// gets its link token over HTTPS ([`VesperClient::link`]).
+pub const NOT_ON_LINK: &str = "the box isn't on the site's link yet";
+
+/// A box's API over the site's link ([`protocol::LINK_MOSAIC_SERVICE`]): HTTP/1.1, one
+/// request per stream.
+pub trait BoxLink {
+    /// Sends `request` (a whole HTTP/1.1 request) on a new stream in `class`; the box's raw
+    /// answer, all within `within`.
+    fn exchange(
+        &self,
+        class: StreamClass,
+        request: &[u8],
+        within: Duration,
+    ) -> Result<Vec<u8>, MachineAskError>;
 }
 
-impl Http<'_> {
-    /// One request under `/api/v1/`: `(status, body)`.
-    fn call(
+/// Display box `machine` through the site's link, from the site's server
+/// ([`Site::ask_machine`]).
+pub struct SiteLink<'a> {
+    pub site: &'a Site,
+    /// Its fingerprint (the device's).
+    pub machine: String,
+}
+
+impl BoxLink for SiteLink<'_> {
+    fn exchange(
         &self,
-        method: &str,
-        path: &str,
-        extra: &[(&str, &str)],
-        body: Option<&[u8]>,
-    ) -> Result<(u16, Vec<u8>), String> {
-        let url = format!("{}/api/v1/{path}", self.base);
+        class: StreamClass,
+        request: &[u8],
+        within: Duration,
+    ) -> Result<Vec<u8>, MachineAskError> {
+        self.site.ask_machine(
+            &self.machine,
+            MachineAsk {
+                service: protocol::LINK_MOSAIC_SERVICE,
+                class,
+                request,
+                whole: &answer_complete,
+                max: MAX_ANSWER,
+                within,
+            },
+        )
+    }
+}
+
+/// A call that failed: why, and whether it is because the box isn't on the site's link yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallError {
+    pub message: String,
+    pub not_on_link: bool,
+}
+
+impl CallError {
+    fn plain(message: String) -> CallError {
+        CallError {
+            message,
+            not_on_link: false,
+        }
+    }
+}
+
+impl From<CallError> for String {
+    fn from(e: CallError) -> String {
+        e.message
+    }
+}
+
+/// A failure on the link in the words the Mosaic page shows.
+fn link_failure(e: &MachineAskError) -> CallError {
+    let message = match e {
+        MachineAskError::NoLink => "the site's link isn't running on this server".to_string(),
+        MachineAskError::NotOnLink => NOT_ON_LINK.to_string(),
+        // Joined but not connected yet (just enrolled), or its link down: the round asks again.
+        MachineAskError::NotConnected => {
+            "the box isn't connected to the site's link yet".to_string()
+        }
+        MachineAskError::NoService => {
+            "the box doesn't offer its API on the site's link yet".to_string()
+        }
+        MachineAskError::Failed(e) => format!("the box didn't answer over the site's link ({e})"),
+    };
+    CallError {
+        message,
+        not_on_link: matches!(e, MachineAskError::NotOnLink),
+    }
+}
+
+/// One HTTP/1.1 request (`Connection: close`, the body's length given).
+fn request_bytes(
+    method: &str,
+    path: &str,
+    host: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str(&format!(
+        "Content-Length: {}\r\n\r\n",
+        body.map_or(0, <[u8]>::len)
+    ));
+    let mut out = req.into_bytes();
+    out.extend_from_slice(body.unwrap_or_default());
+    out
+}
+
+fn text(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// Its answer's error text (`{"error"}`), else the status.
+fn refused(status: u16, body: &[u8]) -> String {
+    let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    match v["error"].as_str() {
+        Some(e) => format!("the box refused it: {e}"),
+        None => format!("the box answered {status}"),
+    }
+}
+
+/// One Vesper Mosaic Display box ([`protocol::mosaic_box`]).
+pub struct VesperClient<'a> {
+    /// The box over the site's link: every call but [`VesperClient::link`].
+    pub over: &'a dyn BoxLink,
+    /// Its direct address, for [`VesperClient::link`] alone (the token it joins the link
+    /// with: a box can't be reached over the link before it has joined it).
+    pub base: &'a str,
+    pub token: &'a str,
+    /// How its HTTPS certificate is checked on that one call: only that box's
+    /// (`lan_client_config`). `None`: an `https://` base isn't used.
+    pub tls: Option<&'a Arc<rustls::ClientConfig>>,
+    /// What it said it is the last time it was read (`None`: not read yet: nothing beyond one
+    /// source per screen is sent).
+    pub info: Option<&'a BoxInfo>,
+}
+
+impl VesperClient<'_> {
+    fn headers(&self, extra: &[(&str, &str)]) -> Vec<(String, String)> {
         let mut headers = vec![(
             "Authorization".to_string(),
             format!("Bearer {}", self.token),
@@ -173,6 +332,60 @@ impl Http<'_> {
         for (k, v) in extra {
             headers.push((k.to_string(), v.to_string()));
         }
+        headers
+    }
+
+    /// One request under `/api/v1/` over the site's link, in `class`: `(status, body)`.
+    fn call_in(
+        &self,
+        class: StreamClass,
+        method: &str,
+        path: &str,
+        extra: &[(&str, &str)],
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>), CallError> {
+        let req = request_bytes(
+            method,
+            &format!("/api/v1/{path}"),
+            protocol::LINK_MOSAIC_SERVICE,
+            &self.headers(extra),
+            body,
+        );
+        let within = match class {
+            StreamClass::Bulk => FILE_WITHIN,
+            _ => CALL_WITHIN,
+        };
+        let raw = self
+            .over
+            .exchange(class, &req, within)
+            .map_err(|e| link_failure(&e))?;
+        parse_answer(&raw).ok_or_else(|| {
+            CallError::plain("the box's answer over the site's link isn't HTTP".into())
+        })
+    }
+
+    /// A control call over the site's link (normal class).
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        extra: &[(&str, &str)],
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>), CallError> {
+        self.call_in(StreamClass::Normal, method, path, extra, body)
+    }
+
+    /// One request under `/api/v1/` straight to the box's address (HTTPS checking its own
+    /// certificate; plain HTTP only to this machine): `POST link` alone.
+    fn direct(
+        &self,
+        method: &str,
+        path: &str,
+        extra: &[(&str, &str)],
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>), String> {
+        let url = format!("{}/api/v1/{path}", self.base);
+        let headers = self.headers(extra);
         let r = if url.starts_with("https://") {
             let tls = self
                 .tls
@@ -195,51 +408,22 @@ impl Http<'_> {
             }
         })
     }
-}
-
-fn text(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
-
-/// Its answer's error text (`{"error"}`), else the status.
-fn refused(status: u16, body: &[u8]) -> String {
-    let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    match v["error"].as_str() {
-        Some(e) => format!("the box refused it: {e}"),
-        None => format!("the box answered {status}"),
-    }
-}
-
-/// One Vesper Mosaic Display box ([`protocol::mosaic_box`]).
-pub struct VesperClient<'a> {
-    pub base: &'a str,
-    pub token: &'a str,
-    /// How its HTTPS certificate is checked: only that box's (`lan_client_config`). `None`: an
-    /// `https://` base isn't used.
-    pub tls: Option<&'a Arc<rustls::ClientConfig>>,
-    /// What it said it is the last time it was read (`None`: not read yet: nothing beyond one
-    /// source per screen is sent).
-    pub info: Option<&'a BoxInfo>,
-}
-
-impl VesperClient<'_> {
-    fn http(&self) -> Http<'_> {
-        Http {
-            base: self.base,
-            token: self.token,
-            tls: self.tls,
-        }
-    }
 
     fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, ReadError> {
         let failed = |message: String| ReadError {
             token_refused: false,
+            not_on_link: false,
             message,
         };
-        let (status, body) = self.http().call("GET", path, &[], None).map_err(failed)?;
+        let (status, body) = self.call("GET", path, &[], None).map_err(|e| ReadError {
+            token_refused: false,
+            not_on_link: e.not_on_link,
+            message: e.message,
+        })?;
         if status != 200 {
             return Err(ReadError {
                 token_refused: status == 401,
+                not_on_link: false,
                 message: refused(status, &body),
             });
         }
@@ -248,7 +432,7 @@ impl VesperClient<'_> {
 
     fn post_json(&self, cmd: &str, body: &impl serde::Serialize) -> Result<(), String> {
         let bytes = serde_json::to_vec(body).map_err(text)?;
-        let (status, answer) = self.http().call(
+        let (status, answer) = self.call(
             "POST",
             cmd,
             &[("Content-Type", "application/json")],
@@ -273,7 +457,8 @@ impl VesperClient<'_> {
     /// `PUT media/{name}`: a file for the box's media folder (the box checks it is whole and
     /// writes it atomically).
     pub fn put_media(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let (status, answer) = self.http().call(
+        let (status, answer) = self.call_in(
+            StreamClass::Bulk,
             "PUT",
             &format!("media/{name}"),
             &[("Content-Type", "application/octet-stream")],
@@ -295,7 +480,8 @@ impl VesperClient<'_> {
 
     /// `PUT slideshow/stills/{sha256}`: a slideshow still (PNG).
     pub fn put_still(&self, sha256: &str, png: &[u8]) -> Result<(), String> {
-        let (status, answer) = self.http().call(
+        let (status, answer) = self.call_in(
+            StreamClass::Bulk,
             "PUT",
             &format!("slideshow/stills/{sha256}"),
             &[("Content-Type", "image/png")],
@@ -326,12 +512,53 @@ impl VesperClient<'_> {
         self.get_json("sound/devices")
     }
 
+    /// `POST link`: the site's enrolment token for the box's IDN Node, which joins the site's
+    /// link with it (`docs/REMOTE-ACCESS-PLAN.md`, L3b). The box takes it at once (`202`, the
+    /// join in the background, `joining`; an older box answers `200` after the join) and
+    /// answers its link. One of the calls straight to the box's address (HTTPS, its own
+    /// certificate): a box isn't on the link before it has joined it.
+    pub fn link(&self, token: &str) -> Result<mosaic_box::BoxLinkState, LinkRefusal> {
+        let bytes = serde_json::to_vec(&mosaic_box::BoxLink {
+            token: token.to_string(),
+        })
+        .map_err(|e| LinkRefusal::Refused(text(e)))?;
+        let (status, answer) = self
+            .direct(
+                "POST",
+                "link",
+                &[("Content-Type", "application/json")],
+                Some(&bytes),
+            )
+            .map_err(LinkRefusal::NoAnswer)?;
+        if status == 404 {
+            return Err(LinkRefusal::Refused(
+                "update this box: it can't join the site's link".into(),
+            ));
+        }
+        if !(200..300).contains(&status) {
+            return Err(LinkRefusal::Refused(refused(status, &answer)));
+        }
+        serde_json::from_slice(&answer)
+            .map_err(|e| LinkRefusal::Refused(format!("the box's link: {e}")))
+    }
+
+    /// `GET link`: the box's link now, and why its last join failed, straight at its address
+    /// as [`VesperClient::link`] (asked while a token it took hasn't brought it onto the link).
+    pub fn link_state(&self) -> Result<mosaic_box::BoxLinkState, String> {
+        let (status, answer) = self.direct("GET", "link", &[], None)?;
+        if status != 200 {
+            return Err(refused(status, &answer));
+        }
+        serde_json::from_slice(&answer).map_err(|e| format!("the box's link: {e}"))
+    }
+
     /// `GET box`: what the box says it is (Vesper Mosaic Display, or an error).
     pub fn info(&self) -> Result<BoxInfo, ReadError> {
         let info: BoxInfo = self.get_json("box")?;
         if info.product != mosaic_box::PRODUCT {
             return Err(ReadError {
                 token_refused: false,
+                not_on_link: false,
                 message: format!("not Vesper Mosaic Display there ({})", info.product),
             });
         }
@@ -388,6 +615,8 @@ impl BoxApi for VesperClient<'_> {
             }
             "power" if self.can(BoxCapability::Power) => self.post_json("power", body),
             "power" => Err(update_needed(self.info, &["display power"]).unwrap_or_default()),
+            "tv" if self.can(BoxCapability::Tv) => self.post_json("tv", body),
+            "tv" => Err(update_needed(self.info, &["TV control"]).unwrap_or_default()),
             other => Err(format!("Vesper Mosaic Display has no {other}")),
         }
     }
@@ -403,7 +632,7 @@ impl BoxApi for VesperClient<'_> {
     }
 
     fn thumbnail(&self, number: u32, width: u32) -> Result<Option<Vec<u8>>, String> {
-        let (status, body) = self.http().call(
+        let (status, body) = self.call(
             "GET",
             &format!("thumbnail?screen={number}&width={}", width.clamp(16, 1920)),
             &[],
@@ -574,17 +803,7 @@ fn https(
         .map_err(|_| bad("not a host name"))?;
     let conn = rustls::ClientConnection::new(tls.clone(), name).map_err(io::Error::other)?;
     let mut s = rustls::StreamOwned::new(conn, tcp);
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {hp}\r\nConnection: close\r\n");
-    for (k, v) in headers {
-        req.push_str(&format!("{k}: {v}\r\n"));
-    }
-    req.push_str(&format!(
-        "Content-Length: {}\r\n\r\n",
-        body.map_or(0, <[u8]>::len)
-    ));
-    let mut out = req.into_bytes();
-    out.extend_from_slice(body.unwrap_or_default());
-    s.write_all(&out)?;
+    s.write_all(&request_bytes(method, path, hp, headers, body))?;
     s.flush()?;
     let mut raw = Vec::new();
     let mut buf = [0u8; 16 << 10];
@@ -832,6 +1051,11 @@ pub fn read_settings(v: &Value) -> MosaicScreenSettings {
             }),
             group: wall["group"].as_str().map(str::to_string),
         }),
+        // A lone screen kept in step reports its 1×1 wall in the group `step:NAME`.
+        step_group: wall["group"]
+            .as_str()
+            .and_then(|g| g.strip_prefix(protocol::STEP_PREFIX))
+            .map(str::to_string),
     }
 }
 
@@ -1122,9 +1346,9 @@ mod tests {
                 if got.is_empty() {
                     continue; // the client refused the certificate
                 }
-                // The box's `GET box`, else an empty answer.
-                let body: &[u8] = if got.starts_with(b"GET /api/v1/box ") {
-                    br#"{"product":"vesper-mosaic-display","version":"0.1.0","api":1,"machine":"m-1"}"#
+                // The box's `POST link`, else an empty answer.
+                let body: &[u8] = if got.starts_with(b"POST /api/v1/link ") {
+                    br#"{"enrolled":true,"connected":true}"#
                 } else {
                     br#"{}"#
                 };
@@ -1161,9 +1385,24 @@ mod tests {
         assert_eq!(host_port("2001:db8::7"), ("2001:db8::7", None));
     }
 
-    /// Batch 15 M3-1, D3: a box is reached only with its own LAN certificate of the site:
-    /// another machine of the site answering with its valid certificate is refused, and so is a
-    /// box whose certificate is another site's; plain HTTP only to this machine.
+    /// A link that never reaches the box (it isn't on the site's link).
+    struct NoLink;
+
+    impl BoxLink for NoLink {
+        fn exchange(
+            &self,
+            _: StreamClass,
+            _: &[u8],
+            _: Duration,
+        ) -> Result<Vec<u8>, MachineAskError> {
+            Err(MachineAskError::NotOnLink)
+        }
+    }
+
+    /// Batch 15 M3-1, D3, L3c: the one call straight to a box (`POST link`, its link token) goes
+    /// only to its own LAN certificate of the site: another machine of the site answering with
+    /// its valid certificate is refused, and so is a box whose certificate is another site's;
+    /// plain HTTP only to this machine. It works while the box isn't on the link.
     #[test]
     fn a_box_is_reached_only_with_its_own_certificate() {
         use idn_open_protocol::trust::pki::{Anchor, Ca, KeyFile};
@@ -1180,33 +1419,40 @@ mod tests {
         let tls_for = |fp: &str| Arc::new(anchor.lan_client_config(fp).unwrap());
         let tls = tls_for(&side.fingerprint());
         let c = VesperClient {
+            over: &NoLink,
             base: &base,
             token: "t",
             tls: Some(&tls),
             info: None,
         };
-        // Its `GET box` passes (the state isn't the test's shape: only the box is read here).
-        let info: BoxInfo = c.get_json("box").expect("its own certificate passes");
-        assert_eq!(info.product, mosaic_box::PRODUCT);
+        // Not on the link: its calls say so; its link token still reaches it.
+        let e = c.state().unwrap_err();
+        assert!(e.not_on_link, "{e:?}");
+        assert_eq!(e.message, NOT_ON_LINK);
+        let st = c.link("IDNJ1-x").expect("its own certificate passes");
+        assert!(st.enrolled);
         let wrong = tls_for(&lobby.fingerprint());
         let c = VesperClient {
+            over: &NoLink,
             base: &base,
             token: "t",
             tls: Some(&wrong),
             info: None,
         };
-        let e = c.state().unwrap_err();
-        assert!(e.message.contains("certificate"), "{}", e.message);
+        let e = c.link("IDNJ1-x").unwrap_err();
+        assert!(matches!(e, LinkRefusal::NoAnswer(_)), "{e:?}");
+        assert!(e.to_string().contains("certificate"), "{e}");
         let none = VesperClient {
+            over: &NoLink,
             base: &base,
             token: "t",
             tls: None,
             info: None,
         };
         assert!(
-            none.state()
+            none.link("IDNJ1-x")
                 .unwrap_err()
-                .message
+                .to_string()
                 .contains("can't be checked")
         );
         // Another site's CA: refused, even for the right machine.
@@ -1214,25 +1460,199 @@ mod tests {
         let other = Arc::new(Anchor::new(other.cert_der()).unwrap());
         let other = Arc::new(other.lan_client_config(&side.fingerprint()).unwrap());
         let c = VesperClient {
+            over: &NoLink,
             base: &base,
             token: "t",
             tls: Some(&other),
             info: None,
         };
-        assert!(c.info().is_err());
+        assert!(c.link("IDNJ1-x").is_err());
         // Plain HTTP goes only to this machine.
         let plain = VesperClient {
+            over: &NoLink,
             base: "http://192.0.2.40:5557",
             token: "t",
             tls: None,
             info: None,
         };
-        assert!(plain.info().unwrap_err().message.contains("only https://"));
+        assert!(
+            plain
+                .link("IDNJ1-x")
+                .unwrap_err()
+                .to_string()
+                .contains("only https://")
+        );
         assert!(loopback_http("http://127.0.0.1:9/api/v1/state"));
         assert!(loopback_http("http://[::1]:9/x"));
         assert!(loopback_http("http://localhost:9"));
         assert!(!loopback_http("http://192.0.2.40:9"));
         assert!(!loopback_http("https://127.0.0.1:9"));
+    }
+
+    /// A box's link service as a TCP box on loopback (as a box's Node hands each stream to its
+    /// API): the request written there, the answer read to its end. Each exchange's class is
+    /// noted.
+    struct TcpLink {
+        at: std::net::SocketAddr,
+        classes: std::sync::Mutex<Vec<StreamClass>>,
+    }
+
+    impl TcpLink {
+        fn to(at: std::net::SocketAddr) -> TcpLink {
+            TcpLink {
+                at,
+                classes: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl BoxLink for TcpLink {
+        fn exchange(
+            &self,
+            class: StreamClass,
+            request: &[u8],
+            within: Duration,
+        ) -> Result<Vec<u8>, MachineAskError> {
+            self.classes.lock().unwrap().push(class);
+            let mut s = TcpStream::connect(self.at).map_err(MachineAskError::Failed)?;
+            s.set_read_timeout(Some(within)).unwrap();
+            s.write_all(request).map_err(MachineAskError::Failed)?;
+            let mut raw = Vec::new();
+            let _ = s.read_to_end(&mut raw);
+            Ok(raw)
+        }
+    }
+
+    /// A box that notes each request's head and answers `204` (`{}` for a GET).
+    fn noting_box() -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let h = heard.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut got = Vec::new();
+                let mut buf = [0u8; 64 << 10];
+                // The head, then the body by its length.
+                loop {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                    if let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&got[..end]).to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if got.len() >= end + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let head = String::from_utf8_lossy(&got)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let get = head.starts_with("GET ");
+                h.lock().unwrap().push(head);
+                let _ = if get {
+                    s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    )
+                } else {
+                    s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                };
+            }
+        });
+        (at, heard)
+    }
+
+    /// L3c: a box's calls go over its link service, control calls in the normal class and
+    /// files (the logo, a slideshow still) in bulk; nothing goes to its address.
+    #[test]
+    fn calls_go_over_the_link_in_their_class() {
+        let (at, heard) = noting_box();
+        let link = TcpLink::to(at);
+        let c = VesperClient {
+            over: &link,
+            // Nothing listens there: only `POST link` would use it.
+            base: "https://192.0.2.40:5557",
+            token: "t",
+            tls: None,
+            info: None,
+        };
+        c.feed(1, "STUDIO (Program)").expect("a control call");
+        c.put_media(mosaic_box::LOGO_MEDIA, &[7u8; 300 << 10])
+            .expect("a file");
+        c.put_still(&"a".repeat(64), &[1u8; 1000]).expect("a still");
+        assert_eq!(
+            *link.classes.lock().unwrap(),
+            vec![StreamClass::Normal, StreamClass::Bulk, StreamClass::Bulk]
+        );
+        let heard = heard.lock().unwrap().clone();
+        assert_eq!(heard.len(), 3, "{heard:?}");
+        assert!(
+            heard[0].starts_with("POST /api/v1/feed HTTP/1.1"),
+            "{heard:?}"
+        );
+        assert!(
+            heard[1].starts_with(&format!(
+                "PUT /api/v1/media/{} HTTP/1.1",
+                mosaic_box::LOGO_MEDIA
+            )),
+            "{heard:?}"
+        );
+        assert!(
+            heard[2].starts_with("PUT /api/v1/slideshow/stills/"),
+            "{heard:?}"
+        );
+    }
+
+    /// L3c: a box not on the site's link (or not connected, or not offering its API there)
+    /// fails with a plain reason; only "not on the link yet" asks for its link token.
+    #[test]
+    fn a_box_off_the_link_gives_a_plain_reason() {
+        let c = VesperClient {
+            over: &NoLink,
+            base: "",
+            token: "t",
+            tls: None,
+            info: None,
+        };
+        let e = c.info().unwrap_err();
+        assert!(e.not_on_link && !e.token_refused, "{e:?}");
+        assert_eq!(e.message, "the box isn't on the site's link yet");
+        assert_eq!(
+            c.feed(1, "X").unwrap_err(),
+            "the box isn't on the site's link yet"
+        );
+        for (e, says) in [
+            (
+                MachineAskError::NotConnected,
+                "isn't connected to the site's link",
+            ),
+            (
+                MachineAskError::NoService,
+                "doesn't offer its API on the site's link",
+            ),
+            (MachineAskError::NoLink, "the site's link isn't running"),
+            (
+                MachineAskError::Failed(io::Error::new(io::ErrorKind::TimedOut, "late")),
+                "didn't answer over the site's link",
+            ),
+        ] {
+            let f = link_failure(&e);
+            assert!(!f.not_on_link, "{f:?}");
+            assert!(f.message.contains(says), "{f:?}");
+        }
     }
 
     /// A plain HTTP box on loopback answering `GET box` and `GET state` with `site_address`.
@@ -1283,9 +1703,10 @@ mod tests {
         ] {
             assert_eq!(box_site_address(said).as_deref(), taken, "{said}");
             let at = http_box(said);
-            let base = format!("http://{at}");
+            let link = TcpLink::to(at);
             let c = VesperClient {
-                base: &base,
+                over: &link,
+                base: "",
                 token: "t",
                 tls: None,
                 info: None,

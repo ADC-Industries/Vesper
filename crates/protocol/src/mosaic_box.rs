@@ -24,6 +24,8 @@
 //! | `GET slideshow` | [`BoxSlideshows`] |
 //! | `PUT slideshow/stills/{sha256}` | a still's PNG bytes (checked against its SHA-256) |
 //! | `POST slideshow` | [`BoxSlideshow`] (a screen's fallback slideshow; no items: none) |
+//! | `POST link` | [`BoxLink`] → `202` [`BoxLinkState`] at once: the site's server enrols the box's Node on the site's link (the join runs in the background, one at a time; a token sent while one runs is answered `joining` and not used) |
+//! | `GET link` | → [`BoxLinkState`]: the box's link, and why the last join failed |
 //!
 //! The screen types reuse the site's Mosaic types ([`crate::mosaic`]): fit, sound, fallback,
 //! a wall's tile, status and sync. No TypeScript bindings: Oriel shows boxes through the site's
@@ -78,6 +80,12 @@ pub enum BoxCapability {
     /// Keeps files Vesper puts (`GET media`, `PUT media/{name}`: the site's logo). A box
     /// without it isn't sent the logo.
     Media,
+    /// Asks its screens' TVs over HDMI-CEC (`POST tv`; the screens' `power.tv`), and takes a
+    /// screen's CEC device (`POST power` with `cecDevice`).
+    Tv,
+    /// Presses its screens' TVs' volume and mute keys over HDMI-CEC (`POST tv` with `volume`,
+    /// `steps`, `mute`), and reports their volume and mute where they say them.
+    TvVolume,
     /// A capability of a newer box this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -230,6 +238,18 @@ pub struct BoxScreenPower {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub cec: bool,
+    /// The device it was set to (`POST power` with `cecDevice`; absent: auto).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cec_set: Option<String>,
+    /// The box's HDMI-CEC devices, to choose from (empty: none; a Windows box has none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub cec_devices: Vec<String>,
+    /// Its TV, as last asked over HDMI-CEC (absent: CEC not used for it, or no device).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tv: Option<crate::mosaic::MosaicTv>,
     /// What went wrong the last time it was switched, for people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -373,6 +393,61 @@ pub struct BoxPower {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cec: Option<bool>,
+    /// With `cec: true`, the device to use for the screen (absent: auto, the adapter on its
+    /// connector, else one left over).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cec_device: Option<String>,
+}
+
+/// `POST tv`: asks a screen's TV over HDMI-CEC (power or input, then the volume key, then the
+/// mute key; the first the TV didn't take ends it); answered `{screen, asked}` once the TV took
+/// the messages, 400 with why otherwise (no CEC on the box, none for the screen, CEC off for
+/// it, no TV, the TV not answering, keys while it is in standby or not yet on).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxTv {
+    /// The screen's number.
+    pub screen: u32,
+    /// What it asks.
+    #[serde(flatten)]
+    pub tv: crate::mosaic::PostMosaicTv,
+}
+
+/// `POST link`: an enrolment token (`IDNJ1-…`) the site's server minted for this box: the
+/// box's IDN Node joins the site's link with it (`docs/REMOTE-ACCESS-PLAN.md`, L3b). Never
+/// logged.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxLink {
+    /// The token.
+    pub token: String,
+}
+
+impl std::fmt::Debug for BoxLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoxLink").field("token", &"******").finish()
+    }
+}
+
+/// The box's link (`GET link`, and `POST link`'s `202` answer, given at once: the join runs in
+/// the background, one at a time).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxLinkState {
+    /// The Node has joined a site over the link.
+    pub enrolled: bool,
+    /// The link is up now.
+    pub connected: bool,
+    /// A join with a token the site's server handed over is still running.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub joining: bool,
+    /// Why it isn't joined: the last join's refusal when it failed, else the link's last
+    /// error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
 }
 
 /// `GET thumbnail` query: a JPEG of what a screen shows.
@@ -588,6 +663,7 @@ mod tests {
                         cec_device: Some("/dev/cec0".into()),
                         cec: true,
                         problem: None,
+                        ..Default::default()
                     }),
                 },
                 BoxScreen {
@@ -729,7 +805,7 @@ mod tests {
             round_trip(&BoxPower {
                 screen: None,
                 on: false,
-                cec: None,
+                ..Default::default()
             }),
             json!({"on": false})
         );
@@ -738,9 +814,92 @@ mod tests {
                 screen: Some(2),
                 on: true,
                 cec: Some(true),
+                cec_device: Some("/dev/cec1".into()),
             }),
-            json!({"screen": 2, "on": true, "cec": true})
+            json!({"screen": 2, "on": true, "cec": true, "cecDevice": "/dev/cec1"})
         );
+        assert_eq!(
+            round_trip(&BoxTv {
+                screen: 1,
+                tv: crate::mosaic::PostMosaicTv {
+                    power: Some(crate::mosaic::MosaicTvPowerAsk::Standby),
+                    ..Default::default()
+                },
+            }),
+            json!({"screen": 1, "power": "standby"})
+        );
+        let input: BoxTv = serde_json::from_value(json!({"screen": 2, "input": true})).unwrap();
+        assert_eq!(input.tv.ask(), Some(crate::mosaic::MosaicTvAsk::Input));
+        assert_eq!(input.tv.check(), Ok(()));
+        let both: BoxTv =
+            serde_json::from_value(json!({"screen": 2, "input": true, "power": "standby"}))
+                .unwrap();
+        assert!(both.tv.check().is_err(), "standby and input contradict");
+        // TV volume (IDN Beta69): the remote's keys, through the box as IDN's `tv` has them.
+        use crate::mosaic::{MosaicTvMute, MosaicTvVolume};
+        assert_eq!(
+            round_trip(&BoxTv {
+                screen: 1,
+                tv: crate::mosaic::PostMosaicTv {
+                    volume: Some(MosaicTvVolume::Up),
+                    steps: Some(3),
+                    mute: Some(MosaicTvMute::Toggle),
+                    ..Default::default()
+                },
+            }),
+            json!({"screen": 1, "volume": "up", "steps": 3, "mute": "toggle"})
+        );
+        for (m, want) in [
+            (json!(true), MosaicTvMute::Muted),
+            (json!(false), MosaicTvMute::Unmuted),
+            (json!("toggle"), MosaicTvMute::Toggle),
+        ] {
+            let t: BoxTv = serde_json::from_value(json!({"screen": 1, "mute": m})).unwrap();
+            assert_eq!(t.tv.mute, Some(want));
+            assert_eq!(t.tv.check(), Ok(()));
+            assert!(t.tv.asks_sound());
+            assert_eq!(t.tv.ask(), None, "no power part");
+        }
+        assert!(serde_json::from_value::<BoxTv>(json!({"screen": 1, "mute": "loud"})).is_err());
+        assert!(serde_json::from_value::<BoxTv>(json!({"screen": 1, "volume": 30})).is_err());
+        let check = |v: Value| serde_json::from_value::<BoxTv>(v).unwrap().tv.check();
+        assert_eq!(check(json!({"screen": 1, "volume": "down"})), Ok(()));
+        assert_eq!(
+            check(json!({"screen": 1, "power": "on", "volume": "down", "steps": 20})),
+            Ok(())
+        );
+        assert!(check(json!({"screen": 1})).is_err(), "nothing asked");
+        assert!(check(json!({"screen": 1, "volume": "up", "steps": 0})).is_err());
+        assert!(check(json!({"screen": 1, "volume": "up", "steps": 21})).is_err());
+        assert!(
+            check(json!({"screen": 1, "steps": 2})).is_err(),
+            "steps alone"
+        );
+        assert!(
+            check(json!({"screen": 1, "power": "standby", "volume": "up"})).is_err(),
+            "a TV in standby takes no keys"
+        );
+        assert!(check(json!({"screen": 1, "power": "standby", "mute": true})).is_err());
+        let one: BoxTv = serde_json::from_value(json!({"screen": 1, "volume": "up"})).unwrap();
+        assert_eq!(one.tv.steps(), 1);
+        // The TV's volume and mute in the state, only where it says them.
+        let tv: crate::mosaic::MosaicTv =
+            serde_json::from_value(json!({"power": "on", "volume": 35, "muted": false})).unwrap();
+        assert_eq!((tv.volume, tv.muted), (Some(35), Some(false)));
+        assert_eq!(
+            serde_json::to_value(crate::mosaic::MosaicTv::default()).unwrap(),
+            json!({})
+        );
+        let caps: Vec<BoxCapability> = serde_json::from_value(json!(["tv", "tvVolume"])).unwrap();
+        assert_eq!(caps, [BoxCapability::Tv, BoxCapability::TvVolume]);
+        assert_eq!(
+            crate::mosaic::parse_cec("/dev/cec2"),
+            Ok(Some(Some("/dev/cec2".into())))
+        );
+        assert_eq!(crate::mosaic::parse_cec("auto"), Ok(Some(None)));
+        assert_eq!(crate::mosaic::parse_cec("off"), Ok(None));
+        assert!(crate::mosaic::parse_cec("/dev/sda").is_err());
+        assert!(crate::mosaic::parse_cec("/dev/cec").is_err());
         // A newer box's power word reads as unknown.
         let p: BoxScreenPower =
             serde_json::from_value(json!({"on": true, "state": "dozing"})).unwrap();

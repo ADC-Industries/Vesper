@@ -7,6 +7,8 @@
 //! | `GET /codex/box-codex` | `BoxCodex[]`: the site's Vesper boxes and the Codex each shows (the site's server; a show box answers `409 codexElsewhere`) |
 //! | `PUT /codex/box-codex/{fingerprint}` | `SetBoxCodex` (admins, audited `codex.boxCodex`) → `BoxCodex[]`; the box takes it at once when online |
 //! | `GET /codex/collections/{id}/items` | `CollectionItems`: its presentations and playlists by name (Open from's picker) |
+//! | `GET /codex/link-library` | `LinkLibrary`: whose media library the site offers over its link, and what it can be (the site's server; elsewhere `409`) |
+//! | `PUT /codex/link-library` | `LinkLibrarySet` (admins, audited `codex.linkLibrary`) → `LinkLibrary`; applied at once ([`crate::codex::link_library`]) |
 
 use crate::api::{AppState, Error, err, parse_body};
 use crate::auth::Access;
@@ -27,6 +29,56 @@ pub fn routes() -> Router<AppState> {
         .route("/codex/box-codex", get(boxes))
         .route("/codex/box-codex/{fingerprint}", put(set_box))
         .route("/codex/collections/{id}/items", get(items))
+        .route(
+            "/codex/link-library",
+            get(link_library).put(set_link_library),
+        )
+}
+
+async fn link_library(State(app): State<AppState>) -> Response {
+    let sh = app.codex.clone();
+    match tokio::task::spawn_blocking(move || crate::codex::link_library::get(&sh)).await {
+        Ok(Ok(l)) => axum::Json(l).into_response(),
+        Ok(Err(e)) => Error(e).into_response(),
+        Err(e) => err(ErrorCode::Internal, e.to_string()).into_response(),
+    }
+}
+
+async fn set_link_library(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> Response {
+    let req: protocol::LinkLibrarySet = match parse_body(&body) {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    let action = "codex.linkLibrary";
+    let detail = json!({"serverId": req.server_id});
+    let actor = match admin(&app, &access, peer, action, &detail).await {
+        Ok(a) => a,
+        Err(e) => return e.into_response(),
+    };
+    let sh = app.codex.clone();
+    let r = tokio::task::spawn_blocking(move || {
+        crate::codex::link_library::set(&sh, req.server_id.as_deref())?;
+        crate::codex::link_library::get(&sh)
+    })
+    .await
+    .unwrap_or_else(|e| Err(protocol::ApiError::new(ErrorCode::Internal, e.to_string())));
+    audit(
+        &app,
+        &actor,
+        action,
+        detail,
+        r.as_ref().err().map(|e| e.message.clone()),
+    )
+    .await;
+    match r {
+        Ok(l) => axum::Json(l).into_response(),
+        Err(e) => Error(e).into_response(),
+    }
 }
 
 async fn site(State(app): State<AppState>) -> Response {

@@ -346,6 +346,7 @@ impl OmtInput {
                     sample_rate,
                     channels,
                     timestamp,
+                    ..
                 } if self.sound => LiveEvent::Sound(Box::new(LiveSound {
                     sample_rate,
                     timecode: timestamp,

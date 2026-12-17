@@ -42,7 +42,20 @@ message: string,
 /**
  * Why, for the app (absent: no picture source, or its pictures stopped).
  */
-code?: TranseptVideoErrorCode, } | { "type": "error", 
+code?: TranseptVideoErrorCode, } | { "type": "idnSource", 
+/**
+ * The stream.
+ */
+stream: TranseptVideoStream, 
+/**
+ * The source's full name on the network, `HOST (name)`.
+ */
+source: string, 
+/**
+ * Its port on the server's machine (for a client that reaches the server directly:
+ * `<server address>:<port>`); absent when not known.
+ */
+port?: number, } | { "type": "error", 
 /**
  * Why, for people.
  */

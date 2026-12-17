@@ -32,6 +32,12 @@
 //!   actions in order ([`check_action`], as slide actions), whether it runs at start. A new one
 //!   has no actions; a macro that actions name and that is deleted leaves those actions doing
 //!   nothing.
+//! - **Transept's scenes and titles** (`/transept-scenes`, `/transept-titles`): documents of
+//!   the collection that every box's Transept shows ([`crate::transept`]). Checked as
+//!   documents only ([`crate::transept::check_scene_doc`]): a layer may name a camera or an
+//!   input this box doesn't have (it shows "input missing" until one exists). Transept's own
+//!   routes (`/transept/scenes`, `/transept/inputs`) check them against the box first and
+//!   write them through here.
 
 use crate::config::{
     ConfigError, body_object, check_name, check_revision, decode, not_found, put, revision,
@@ -48,7 +54,8 @@ use model::{
 use protocol::{
     ApiError, ClearGroupEntry, DocumentChange, EditConflict, ErrorCode, MacroEntry, MessageEntry,
     PresentationEdit, PresentationEditResult, PresentationOp, PropEntry, SlideRef,
-    StageLayoutEntry, TimerEntry,
+    StageLayoutEntry, TimerEntry, TranseptSceneDoc, TranseptSceneEntry, TranseptTitleDoc,
+    TranseptTitleEntry,
 };
 use serde_json::Value;
 
@@ -67,6 +74,10 @@ pub enum DocKind {
     ClearGroup,
     /// Macros.
     Macro,
+    /// Transept's scenes.
+    TranseptScene,
+    /// Transept's titles.
+    TranseptTitle,
 }
 
 impl DocKind {
@@ -78,6 +89,8 @@ impl DocKind {
             DocKind::StageLayout => "stage layout",
             DocKind::ClearGroup => "clear group",
             DocKind::Macro => "macro",
+            DocKind::TranseptScene => "Transept scene",
+            DocKind::TranseptTitle => "Transept title",
         }
     }
 
@@ -90,6 +103,8 @@ impl DocKind {
             DocKind::StageLayout => DocumentKind::StageLayout,
             DocKind::ClearGroup => DocumentKind::ClearGroup,
             DocKind::Macro => DocumentKind::Macro,
+            DocKind::TranseptScene => DocumentKind::TranseptScene,
+            DocKind::TranseptTitle => DocumentKind::TranseptTitle,
         }
     }
 }
@@ -142,6 +157,10 @@ pub enum DocResult {
     ClearGroup(Box<ClearGroupEntry>),
     /// A created / updated macro.
     Macro(Box<MacroEntry>),
+    /// A created / updated Transept scene.
+    TranseptScene(Box<TranseptSceneEntry>),
+    /// A created / updated Transept title.
+    TranseptTitle(Box<TranseptTitleEntry>),
     /// Deleted.
     Deleted,
 }
@@ -161,6 +180,10 @@ pub struct DocPlan {
     pub clear_groups: Option<Vec<ClearGroup>>,
     /// New macro list.
     pub macros: Option<Vec<Macro>>,
+    /// New list of Transept's scenes.
+    pub transept_scenes: Option<Vec<TranseptSceneDoc>>,
+    /// New list of Transept's titles.
+    pub transept_titles: Option<Vec<TranseptTitleDoc>>,
     /// Writes.
     pub writes: Vec<DocWrite>,
     /// `documentChanged` events: kind, ID, change, new revision.
@@ -231,6 +254,142 @@ pub fn macro_entry(m: &Macro) -> MacroEntry {
         revision: revision(m),
         r#macro: m.clone(),
     }
+}
+
+/// A Transept scene with its revision.
+pub fn transept_scene_entry(s: &TranseptSceneDoc) -> TranseptSceneEntry {
+    TranseptSceneEntry {
+        revision: revision(s),
+        scene: s.clone(),
+    }
+}
+
+/// A Transept title with its revision.
+pub fn transept_title_entry(t: &TranseptTitleDoc) -> TranseptTitleEntry {
+    TranseptTitleEntry {
+        revision: revision(t),
+        title: t.clone(),
+    }
+}
+
+/// What the plan needs of Transept's two document kinds.
+trait TranseptDoc:
+    Document + Clone + PartialEq + serde::Serialize + serde::de::DeserializeOwned
+{
+    const WHAT: &'static str;
+    const BASE: &'static str;
+    fn name(&self) -> &str;
+    fn sort_key(&self) -> &str;
+    fn set_id(&mut self, id: uuid::Uuid);
+    fn set_sort_key(&mut self, key: String);
+    fn check(&mut self) -> Result<(), ApiError>;
+}
+
+impl TranseptDoc for TranseptSceneDoc {
+    const WHAT: &'static str = "Transept scene";
+    const BASE: &'static str = "Scene";
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn sort_key(&self) -> &str {
+        &self.sort_key
+    }
+    fn set_id(&mut self, id: uuid::Uuid) {
+        self.id = id.to_string();
+    }
+    fn set_sort_key(&mut self, key: String) {
+        self.sort_key = key;
+    }
+    fn check(&mut self) -> Result<(), ApiError> {
+        crate::transept::check_scene_doc(self)
+    }
+}
+
+impl TranseptDoc for TranseptTitleDoc {
+    const WHAT: &'static str = "Transept title";
+    const BASE: &'static str = "Title";
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn sort_key(&self) -> &str {
+        &self.sort_key
+    }
+    fn set_id(&mut self, id: uuid::Uuid) {
+        self.id = id.to_string();
+    }
+    fn set_sort_key(&mut self, key: String) {
+        self.sort_key = key;
+    }
+    fn check(&mut self) -> Result<(), ApiError> {
+        crate::transept::check_title_doc(self)
+    }
+}
+
+/// A new Transept document in `list` (a name and the last place filled in).
+fn create_transept<T: TranseptDoc>(
+    list: &mut Vec<T>,
+    mut m: serde_json::Map<String, Value>,
+    writes: &mut Vec<DocWrite>,
+    changes: &mut Vec<(DocumentKind, uuid::Uuid, DocumentChange, Option<String>)>,
+) -> Result<T, ConfigError> {
+    let id = new_id(&m, |id| list.iter().any(|x| x.id() == id), T::WHAT)?;
+    if !m.contains_key("name") {
+        m.insert("name".into(), next_name(list, |x| x.name(), T::BASE).into());
+    }
+    let mut x: T = decode(m, id, T::WHAT)?;
+    x.set_id(id);
+    if x.sort_key().is_empty() {
+        x.set_sort_key(last_key(list.iter().map(|x| x.sort_key())));
+    }
+    x.check()?;
+    writes.push(put(&x)?);
+    changes.push((T::KIND, id, DocumentChange::Added, Some(revision(&x))));
+    list.push(x.clone());
+    Ok(x)
+}
+
+/// A Transept document replaced whole (`If-Match` checked; its place kept unless given).
+/// `None` when nothing changed.
+fn update_transept<T: TranseptDoc>(
+    list: &mut [T],
+    id: uuid::Uuid,
+    body: Value,
+    if_match: &Option<String>,
+    writes: &mut Vec<DocWrite>,
+    changes: &mut Vec<(DocumentKind, uuid::Uuid, DocumentChange, Option<String>)>,
+) -> Result<(T, bool), ConfigError> {
+    let i = list.iter().position(|x| x.id() == id);
+    let what = format!("this {}", T::WHAT);
+    check_revision(i.map(|i| &list[i]), entry_value, if_match, &what)?;
+    let i = i.ok_or_else(|| not_found(T::WHAT, id))?;
+    let mut x: T = decode(body_object(body)?, id, T::WHAT)?;
+    x.set_id(id);
+    if x.sort_key().is_empty() {
+        x.set_sort_key(list[i].sort_key().to_string());
+    }
+    x.check()?;
+    if x == list[i] {
+        return Ok((x, false));
+    }
+    writes.push(put(&x)?);
+    changes.push((T::KIND, id, DocumentChange::Changed, Some(revision(&x))));
+    list[i] = x.clone();
+    Ok((x, true))
+}
+
+/// A Transept document deleted (`If-Match` checked).
+fn delete_transept<T: TranseptDoc>(
+    list: &mut Vec<T>,
+    id: uuid::Uuid,
+    if_match: &Option<String>,
+    writes: &mut Vec<DocWrite>,
+) -> Result<(), ConfigError> {
+    let cur = list.iter().find(|x| x.id() == id);
+    check_revision(cur, entry_value, if_match, &format!("this {}", T::WHAT))?;
+    cur.ok_or_else(|| not_found(T::WHAT, id))?;
+    writes.push(DocWrite::delete::<T>(id));
+    list.retain(|x| x.id() != id);
+    Ok(())
 }
 
 fn next_name<T>(list: &[T], name: impl Fn(&T) -> &str, base: &str) -> String {
@@ -599,6 +758,9 @@ pub fn check_action(a: &model::SlideAction) -> Result<(), String> {
         } if t.is_empty() || t.len() > 128 => {
             return Err("a stream target ID is 1–128 characters".into());
         }
+        ActionKind::CantorTrack { track, .. } if !track.is_empty() => {
+            crate::cantor::tracks::check_folder(track).map_err(|e| e.message)?;
+        }
         _ => {}
     }
     Ok(())
@@ -721,6 +883,19 @@ pub fn check_document(
         DocumentKind::StageLayout => validate_stage_layout(&read(v)?),
         DocumentKind::ClearGroup => validate_clear_group(&read(v)?),
         DocumentKind::Macro => validate_macro(&read(v)?, &stored),
+        // Checked (and tidied: names trimmed, layers numbered) as documents, written back.
+        DocumentKind::TranseptScene => {
+            let mut d: TranseptSceneDoc = read(v)?;
+            crate::transept::check_scene_doc(&mut d)?;
+            *v = serde_json::to_value(&d).unwrap_or_default();
+            Ok(())
+        }
+        DocumentKind::TranseptTitle => {
+            let mut d: TranseptTitleDoc = read(v)?;
+            crate::transept::check_title_doc(&mut d)?;
+            *v = serde_json::to_value(&d).unwrap_or_default();
+            Ok(())
+        }
         DocumentKind::Presentation => {
             let p: Presentation = read(v)?;
             p.slides()
@@ -865,6 +1040,9 @@ pub fn plan(
     let mut groups = (*data.clear_groups).clone();
     let mut macros = (*data.macros).clone();
     let mut mc_changed = false;
+    let mut tscenes = (*data.transept_scenes).clone();
+    let mut ttitles = (*data.transept_titles).clone();
+    let (mut ts_changed, mut tt_changed) = (false, false);
     let mut writes = Vec::new();
     let mut changes = Vec::new();
     let mut ops = None;
@@ -1137,6 +1315,16 @@ pub fn plan(
                     mc_changed = true;
                     DocResult::Macro(Box::new(macro_entry(&x)))
                 }
+                DocKind::TranseptScene => {
+                    let x = create_transept(&mut tscenes, m, &mut writes, &mut changes)?;
+                    ts_changed = true;
+                    DocResult::TranseptScene(Box::new(transept_scene_entry(&x)))
+                }
+                DocKind::TranseptTitle => {
+                    let x = create_transept(&mut ttitles, m, &mut writes, &mut changes)?;
+                    tt_changed = true;
+                    DocResult::TranseptTitle(Box::new(transept_title_entry(&x)))
+                }
             }
         }
         DocOp::Update {
@@ -1280,6 +1468,30 @@ pub fn plan(
                     }
                     DocResult::Macro(Box::new(macro_entry(&x)))
                 }
+                DocKind::TranseptScene => {
+                    let (x, changed) = update_transept(
+                        &mut tscenes,
+                        id,
+                        body,
+                        &if_match,
+                        &mut writes,
+                        &mut changes,
+                    )?;
+                    ts_changed |= changed;
+                    DocResult::TranseptScene(Box::new(transept_scene_entry(&x)))
+                }
+                DocKind::TranseptTitle => {
+                    let (x, changed) = update_transept(
+                        &mut ttitles,
+                        id,
+                        body,
+                        &if_match,
+                        &mut writes,
+                        &mut changes,
+                    )?;
+                    tt_changed |= changed;
+                    DocResult::TranseptTitle(Box::new(transept_title_entry(&x)))
+                }
             }
         }
         DocOp::Delete { kind, id, if_match } => {
@@ -1332,6 +1544,14 @@ pub fn plan(
                     writes.push(DocWrite::delete::<Macro>(id));
                     macros.retain(|t| t.id.0 != id);
                     mc_changed = true;
+                }
+                DocKind::TranseptScene => {
+                    delete_transept(&mut tscenes, id, &if_match, &mut writes)?;
+                    ts_changed = true;
+                }
+                DocKind::TranseptTitle => {
+                    delete_transept(&mut ttitles, id, &if_match, &mut writes)?;
+                    tt_changed = true;
                 }
             }
             changes.push((kind.kind(), id, DocumentChange::Removed, None));
@@ -1415,6 +1635,8 @@ pub fn plan(
         stage_layouts: l_changed.then_some(layouts),
         clear_groups: g_changed.then_some(groups),
         macros: mc_changed.then_some(macros),
+        transept_scenes: ts_changed.then_some(tscenes),
+        transept_titles: tt_changed.then_some(ttitles),
         writes,
         changes,
         ops,

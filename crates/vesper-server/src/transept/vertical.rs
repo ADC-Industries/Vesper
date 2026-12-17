@@ -527,6 +527,7 @@ pub(super) fn status_of(inner: &Inner) -> VerticalStatus {
                 position: b.position,
                 ftb: false,
                 ftb_level: 0.0,
+                tally: protocol::TranseptTally::default(),
             }
         }),
     }
@@ -790,6 +791,7 @@ mod tests {
             camera: None,
             layers: vec![layer([0.0, 0.0, 1.0, 1.0])],
             vertical: None,
+            problem: None,
         };
         let ok = VerticalFrame {
             layer: 3,

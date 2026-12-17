@@ -13,6 +13,7 @@
   import { rundownKey } from "./rundown";
   import * as run from "./rundownActions";
   import { VideoClient } from "./videoClient.svelte";
+  import { idnBackend } from "./mediaBackend";
   import { withSession } from "./video";
   import { SESSION_HEADER } from "@vesper/client";
   import CamerasPanel from "./CamerasPanel.svelte";
@@ -72,7 +73,7 @@
     // The key and, signed in, the session in the query: read again at each (re)connect.
     const url = () => withSession(conn.rest.url("/transept/video", {}, true), conn.rest.sessionHeader()[SESSION_HEADER]);
     // `inputs` (the multiview) for the scene list's thumbnails.
-    const c = new VideoClient(url, ["program", "preview", "inputs"]);
+    const c = new VideoClient(url, ["program", "preview", "inputs"], idnBackend(session.server?.capabilities));
     video = c;
     c.start();
     return () => c.stop();

@@ -2,15 +2,20 @@
 //! [`super::api`]): the uploaded `.pptx` is converted by [`pptx_import`] on a blocking thread
 //! (slide pictures by LibreOffice when the server has it), its media are taken into the
 //! collection like uploads (the same checks, deduplication and media library), and the
-//! presentation is written into the collection's library through the Codex writer. One
-//! import runs at a time; the others wait (`queued`). Jobs live in memory (the last
-//! [`KEEP`]); a restart forgets them, and an import cut off by one saved nothing.
+//! presentation is written into the collection's library through the Codex writer. The
+//! `.pptx` itself is kept in the media library ([`keep_original`]): an item in the `Originals`
+//! folder attached to the import's first new picture, named by the presentation's
+//! `originalFile`. One import runs at a time; the others wait (`queued`). Jobs live in memory
+//! (the last [`KEEP`]); a restart forgets them, and an import cut off by one saved nothing.
 
 use crate::api::AppState;
 use crate::auth::Access;
 use crate::content::ContentOp;
 use axum::body::{Body, Bytes};
-use model::{CollectionId, FillKind, Library, LibraryId, MediaAssetId, Presentation};
+use model::{
+    AssetLocation, CollectionId, FillKind, Library, LibraryId, MediaAssetId, OriginalFile,
+    Presentation,
+};
 use pptx_import::render::Renderer;
 use protocol::{
     CreateLibrary, CreatePresentation, CreateUpload, ErrorCode, FinishUpload, PptxImportJob,
@@ -171,6 +176,8 @@ async fn run(
         work_dir: None,
     };
     let j = job.clone();
+    // (A second handle on the same bytes, for the original file: no copy.)
+    let original = bytes.clone();
     let deck = tokio::task::spawn_blocking(move || {
         pptx_import::import(&bytes, &opts, &mut |stage, done, total| {
             let s = match stage {
@@ -192,13 +199,32 @@ async fn run(
     // Media, like uploads (one at a time).
     let total = media.len() as u32;
     let mut assets: HashMap<MediaAssetId, MediaAssetId> = HashMap::new();
+    let mut taken: HashMap<MediaAssetId, Uploaded> = HashMap::new();
     for (i, m) in media.into_iter().enumerate() {
         set(job, PptxImportState::Media, i as u32, total);
-        let id = upload(app, req.collection, &m.name, m.bytes, by.clone()).await?;
-        assets.insert(m.asset, id);
+        let up = upload(app, req.collection, &m.name, m.bytes, by.clone()).await?;
+        assets.insert(m.asset, up.asset);
+        taken.insert(up.asset, up);
     }
     set(job, PptxImportState::Saving, 0, 0);
     remap(&mut presentation, &assets);
+    // The `.pptx` itself, into the media library beside its pictures.
+    let (original_file, original_problem) = match keep_original(
+        app,
+        &req.file_name,
+        original,
+        &presentation,
+        &taken,
+    )
+    .await
+    {
+        Ok(o) => (Some(o), None),
+        Err(e) => {
+            tracing::warn!(file = %req.file_name, "PowerPoint import: the original file isn't kept: {e}");
+            (None, Some(e))
+        }
+    };
+    presentation.original_file = original_file;
     let now = crate::auth::rfc3339(std::time::SystemTime::now(), true);
     presentation.created_at = Some(now.clone());
     presentation.modified_at = Some(now.clone());
@@ -250,7 +276,109 @@ async fn run(
     )
     .await
     .map_err(|e| e.error.message)?;
-    Ok(wire_report(report, pid, name, library, canvas, total))
+    if original_problem.is_none() {
+        // (A presentation's write alone doesn't bring the marks up to date: it now names the
+        // original, which stays marked in use from here.)
+        app.shared.library.marks_due();
+    }
+    let mut wire = wire_report(report, pid, name, library, canvas, total);
+    wire.original_problem = original_problem;
+    Ok(wire)
+}
+
+/// A media file an import took into the collection.
+struct Uploaded {
+    /// The asset it became.
+    asset: MediaAssetId,
+    /// Its media library item.
+    item: Option<String>,
+    /// The library or the collection had it already (another import's, another document's).
+    had: bool,
+}
+
+/// The item an import's original file is attached to: the library item of the first picture
+/// in slide order the import added new (one no other document had before, so deleting that
+/// one in the library takes only what this import brought), else of its first picture; `None`
+/// when it brought none. Its media asset stays in the collection when slides or the
+/// presentation are deleted (the Codex never deletes media assets), so the attachment does
+/// too.
+fn original_parent(p: &Presentation, taken: &HashMap<MediaAssetId, Uploaded>) -> Option<String> {
+    let mut first = None;
+    for e in p.slides().flat_map(|s| s.elements.iter()) {
+        let FillKind::Media { asset, .. } = &e.fill.kind else {
+            continue;
+        };
+        let Some(up) = taken.get(asset) else { continue };
+        let Some(item) = &up.item else { continue };
+        if !up.had {
+            return Some(item.clone());
+        }
+        first.get_or_insert_with(|| item.clone());
+    }
+    first
+}
+
+/// Keeps the imported file (`bytes`, named `file_name`) in the media library: into the
+/// [`ORIGINALS_FOLDER`](crate::codex::library::ORIGINALS_FOLDER) folder (the same bytes
+/// there already: that item), attached to [`original_parent`] with the role
+/// [`ORIGINAL_ROLE`](crate::codex::library::ORIGINAL_ROLE) unless it is attached already (an
+/// earlier import of the same file), and marked in use at once. What the presentation records,
+/// or why nothing was kept.
+async fn keep_original(
+    app: &AppState,
+    file_name: &str,
+    bytes: Bytes,
+    p: &Presentation,
+    taken: &HashMap<MediaAssetId, Uploaded>,
+) -> Result<OriginalFile, String> {
+    use crate::codex::library::{ORIGINAL_ROLE, ORIGINALS_FOLDER};
+    let lib = app.shared.library.clone();
+    if !lib.is_open() {
+        return Err(lib
+            .problem()
+            .map(|why| format!("the media library isn't open ({why})"))
+            .unwrap_or_else(|| "this box has no media library".into()));
+    }
+    let base = file_name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = idn_library::safe_file_name(base).unwrap_or_else(|| "presentation.pptx".into());
+    let size = bytes.len() as u64;
+    let dir = app.shared.codex().layout.uploads();
+    // (A deck without pictures uploaded none: the folder may not be there yet.)
+    std::fs::create_dir_all(&dir).map_err(|e| format!("making {}: {e}", dir.display()))?;
+    crate::codex::uploads::check_space(&app.shared.uploads.options, &dir, size)
+        .map_err(|e| e.message)?;
+    let parent = original_parent(p, taken);
+    let stage = dir.join(uuid::Uuid::new_v4().to_string());
+    let shown = name.clone();
+    let kept = crate::codex::relink::low_priority(move || -> Result<OriginalFile, String> {
+        let file = stage.join(&name);
+        let put = std::fs::create_dir_all(&stage).and_then(|()| std::fs::write(&file, &bytes));
+        let taken_in = put.and_then(|()| lib.import(&file, ORIGINALS_FOLDER));
+        // (The same bytes there already: nothing was moved.)
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&stage);
+        let (item, sha, _) = taken_in.map_err(|e| format!("taking it into the media library: {e}"))?;
+        let attached = lib.catalog_item(&item).and_then(|i| i.attached_to);
+        match (attached, parent) {
+            (None, Some(to)) if to != item => {
+                if let Err(e) = lib.attach(&item, &to, ORIGINAL_ROLE) {
+                    tracing::warn!(item = %item, to = %to, "PowerPoint import: the original file isn't attached to its picture: {e}");
+                }
+            }
+            _ => {}
+        }
+        lib.add_marks(std::slice::from_ref(&item));
+        Ok(OriginalFile {
+            item,
+            name,
+            size,
+            sha256: Some(sha).filter(|s| !s.is_empty()),
+        })
+    })
+    .await
+    .ok_or_else(|| "keeping it stopped".to_string())??;
+    tracing::info!(item = %kept.item, file = %shown, size, "PowerPoint import: the original file is kept in the media library");
+    Ok(kept)
 }
 
 /// Takes one media file into the collection, as an upload; the asset it became.
@@ -260,7 +388,7 @@ async fn upload(
     name: &str,
     bytes: Vec<u8>,
     by: model::ChangeBy,
-) -> Result<MediaAssetId, String> {
+) -> Result<Uploaded, String> {
     let sha: String = sha2::Sha256::digest(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -322,7 +450,18 @@ async fn upload(
         )
         .await
         .map_err(|e| format!("{name}: {}", upload_message(e)))?;
-    Ok(f.asset.id)
+    let had = f.deduplicated || f.existing;
+    let asset = f
+        .asset
+        .ok_or_else(|| format!("{name}: not a picture or video"))?;
+    Ok(Uploaded {
+        asset: asset.id,
+        item: match asset.location {
+            AssetLocation::Library { id, .. } => Some(id),
+            _ => None,
+        },
+        had,
+    })
 }
 
 fn upload_message(e: crate::codex::uploads::UploadError) -> String {
@@ -451,5 +590,6 @@ fn wire_report(
         media,
         renderer: r.renderer,
         renderer_problem: r.renderer_problem,
+        original_problem: None,
     }
 }

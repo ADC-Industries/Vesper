@@ -19,11 +19,13 @@ import {
   sceneBus,
   sceneCamera,
   sceneName,
+  sceneTally,
   speedValue,
   takeDetail,
   tbarKeyEnds,
   tbarRelease,
   tbarShown,
+  tallyOf,
 } from "./switcher";
 
 describe("keys", () => {
@@ -221,6 +223,19 @@ describe("scenes", () => {
     expect(sceneBus("b", { program: "a", preview: "b" })).toBe("preview");
     expect(sceneBus("a", { program: "a", preview: "a" })).toBe("both");
     expect(sceneBus("a", undefined)).toBeNull();
+  });
+  it("tally: red on program, green on preview, from the engine's tally", () => {
+    // A two-shot (c1 and c2 as layers) on program, input t on preview.
+    const sw = { tally: { program: ["c1", "c2", "two"], preview: ["b", "t"] } };
+    expect(tallyOf(["c1"], sw)).toBe("program");
+    expect(tallyOf(["t"], sw)).toBe("preview");
+    expect(tallyOf(["x", null, undefined], sw)).toBeNull();
+    // Program wins over preview.
+    expect(tallyOf(["c1"], { tally: { program: ["c1"], preview: ["c1"] } })).toBe("program");
+    // A camera's own scene follows its camera: on air through the two-shot.
+    expect(sceneTally(scenes[0]!, sw)).toBe("program");
+    expect(sceneTally({ id: "b", camera: undefined }, { tally: { program: [], preview: ["b"] } })).toBe("preview");
+    expect(sceneTally(scenes[0]!, undefined)).toBeNull();
   });
   it("names and cameras", () => {
     expect(sceneName(scenes, "b")).toBe("Pulpit");

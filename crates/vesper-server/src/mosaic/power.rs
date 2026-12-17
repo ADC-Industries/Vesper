@@ -18,7 +18,7 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone};
 use protocol::mosaic_box::{BoxCapability, BoxInfo};
 use protocol::{
     ApiError, ErrorCode, MosaicPower, MosaicPowerEvent, MosaicPowerNext, MosaicPowerState,
-    MosaicScreenPower, PutMosaicPower,
+    MosaicScreenPower, PostMosaicTv, PutMosaicPower,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,6 +59,9 @@ pub struct StoredPower {
     /// The screens that use HDMI-CEC.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub cec: BTreeSet<u32>,
+    /// The HDMI-CEC device an admin chose for a screen that uses it (none: `auto`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub cec_device: BTreeMap<u32, String>,
 }
 
 impl StoredPower {
@@ -86,6 +89,43 @@ impl StoredPower {
         }
         self.screens.retain(|_, m| m.holds(now));
     }
+
+    /// Screen `n`'s HDMI-CEC as the box is told it: (used, the device chosen; `None`: auto).
+    pub fn cec_of(&self, n: u32) -> (bool, Option<String>) {
+        let on = self.cec.contains(&n);
+        (on, on.then(|| self.cec_device.get(&n).cloned()).flatten())
+    }
+
+    /// Sets screen `n`'s HDMI-CEC ([`protocol::parse_cec`]'s value).
+    pub fn set_cec(&mut self, n: u32, cec: Option<Option<String>>) {
+        match cec {
+            None => {
+                self.cec.remove(&n);
+                self.cec_device.remove(&n);
+            }
+            Some(dev) => {
+                self.cec.insert(n);
+                match dev {
+                    Some(d) => self.cec_device.insert(n, d),
+                    None => self.cec_device.remove(&n),
+                };
+            }
+        }
+    }
+}
+
+/// The box's `power` command for screen `n`: on or off, and its HDMI-CEC with the device when
+/// one was chosen.
+pub fn screen_command(
+    n: u32,
+    on: bool,
+    (cec, device): (bool, Option<String>),
+) -> serde_json::Value {
+    let mut body = serde_json::json!({"screen": n, "on": on, "cec": cec});
+    if let Some(d) = device {
+        body["cecDevice"] = serde_json::json!(d);
+    }
+    body
 }
 
 /// Monday = 0 … Sunday = 6.
@@ -249,6 +289,9 @@ pub(super) fn screen_power(
         },
         cec_present: has.cec_device.is_some(),
         cec: p.cec.contains(&n),
+        cec_set: p.cec_of(n).1,
+        cec_devices: has.cec_devices.clone(),
+        tv: has.tv.clone().filter(|_| !offline),
         problem: has.problem.clone(),
     })
 }
@@ -288,16 +331,20 @@ impl Mosaic {
                 continue;
             };
             let (on, _) = p.wanted(n, now.timestamp(), sched);
-            let cec = p.cec.contains(&n);
-            if has.on == on && has.cec == cec {
+            let (cec, device) = p.cec_of(n);
+            // A box before `tv` doesn't know devices: auto is all it can be told.
+            let device = device
+                .filter(|_| info.is_some_and(|i| i.capabilities.contains(&BoxCapability::Tv)));
+            if has.on == on && has.cec == cec && (!cec || has.cec_set == device) {
                 continue;
             }
-            let body = serde_json::json!({"screen": n, "on": on, "cec": cec});
+            let body = screen_command(n, on, (cec, device.clone()));
             match c.post("power", &body) {
                 Ok(()) => {
-                    tracing::info!(box = %machine, screen = n, on, cec, "mosaic: display power");
+                    tracing::info!(box = %machine, screen = n, on, cec, device = ?device, "mosaic: display power");
                     has.on = on;
                     has.cec = cec;
+                    has.cec_set = device;
                 }
                 Err(e) => has.problem = Some(format!("the box didn't take the power change: {e}")),
             }
@@ -331,6 +378,23 @@ impl Mosaic {
                 "cec: set for one screen (…/screens/{n}/power)",
             ));
         }
+        let cec = p
+            .cec
+            .as_deref()
+            .map(protocol::parse_cec)
+            .transpose()
+            .map_err(|e| api(ErrorCode::BadRequest, e))?;
+        if matches!(cec, Some(Some(Some(_))))
+            && !info
+                .as_ref()
+                .is_some_and(|i| i.capabilities.contains(&BoxCapability::Tv))
+        {
+            return Err(api(
+                ErrorCode::Conflict,
+                client::update_needed(info.as_ref(), &["a chosen HDMI-CEC device"])
+                    .unwrap_or_else(|| "this box can't take a chosen HDMI-CEC device".into()),
+            ));
+        }
         if p.on.is_none() && p.cec.is_none() {
             return Err(api(ErrorCode::BadRequest, "on or cec"));
         }
@@ -352,20 +416,12 @@ impl Mosaic {
                     }
                 }
             }
-            if let (Some(c), Some(n)) = (p.cec, n) {
-                if c {
-                    pw.cec.insert(n);
-                } else {
-                    pw.cec.remove(&n);
-                }
+            if let (Some(c), Some(n)) = (cec, n) {
+                pw.set_cec(n, c);
             }
             let sched = scheduled(&pw.schedule, &now);
             let body = match n {
-                Some(n) => serde_json::json!({
-                    "screen": n,
-                    "on": pw.wanted(n, now.timestamp(), sched).0,
-                    "cec": pw.cec.contains(&n),
-                }),
+                Some(n) => screen_command(n, pw.wanted(n, now.timestamp(), sched).0, pw.cec_of(n)),
                 None => serde_json::json!({"on": pw.box_wanted(now.timestamp(), sched)}),
             };
             self.save(&s)?;
@@ -388,6 +444,7 @@ impl Mosaic {
                         has.on = body["on"].as_bool().unwrap_or(has.on);
                         if let Some(c) = body["cec"].as_bool() {
                             has.cec = c;
+                            has.cec_set = body["cecDevice"].as_str().map(str::to_string);
                         }
                         has.problem = None;
                     }
@@ -396,6 +453,60 @@ impl Mosaic {
         }
         self.announce(site);
         r
+    }
+
+    /// `POST /mosaic/boxes/{machine}/screens/{n}/tv` (blocking): asks the screen's TV over
+    /// HDMI-CEC (on, standby, or on and to this box's input; its volume key up or down, 1–20
+    /// presses; its mute key, or muted / not muted). Only for a screen an admin set to use
+    /// HDMI-CEC, on a box that can (`tv`; `tvVolume` for the volume and mute); the box's
+    /// refusal (no CEC there, no TV, the TV not answering, keys while it is in standby or not
+    /// yet on) comes back as it said it.
+    pub fn ask_tv(
+        &self,
+        site: &Site,
+        machine: &str,
+        n: u32,
+        p: &PostMosaicTv,
+    ) -> Result<(), ApiError> {
+        self.managed_box(machine)?;
+        self.check_screen(machine, n)?;
+        p.check().map_err(|e| api(ErrorCode::BadRequest, e))?;
+        let info = lock(&self.live).get(machine).and_then(|l| l.info.clone());
+        let can = |c: BoxCapability| info.as_ref().is_some_and(|i| i.capabilities.contains(&c));
+        let missing = if !can(BoxCapability::Tv) {
+            Some("TV control")
+        } else if p.asks_sound() && !can(BoxCapability::TvVolume) {
+            Some("TV volume")
+        } else {
+            None
+        };
+        if let Some(what) = missing {
+            return Err(api(
+                ErrorCode::Conflict,
+                client::update_needed(info.as_ref(), &[what])
+                    .unwrap_or_else(|| "the box hasn't been read yet: try again shortly".into()),
+            ));
+        }
+        let cec = lock(&self.store)
+            .boxes
+            .get(machine)
+            .and_then(|b| b.power.as_ref())
+            .is_some_and(|p| p.cec.contains(&n));
+        if !cec {
+            return Err(api(
+                ErrorCode::Conflict,
+                "HDMI-CEC is off for this screen: an admin turns it on first",
+            ));
+        }
+        let mut body = serde_json::to_value(p).unwrap_or_default();
+        body["screen"] = serde_json::json!(n);
+        self.on_box(site, machine, "The TV wasn't asked: ", |c| {
+            c.post("tv", &body)
+        })?;
+        tracing::info!(box = %machine, screen = n, ask = ?p.ask(), volume = ?p.volume, steps = ?p.steps, mute = ?p.mute, "mosaic: TV asked");
+        self.kick.notify_one();
+        self.announce(site);
+        Ok(())
     }
 
     /// `PUT /mosaic/power-schedule` (blocking): one weekly schedule for each of `machines`
@@ -671,5 +782,39 @@ mod tests {
         );
         let back: StoredBox = serde_json::from_value(j).unwrap();
         assert_eq!(back.power, b.power);
+    }
+
+    #[test]
+    fn a_screens_cec_setting_maps_to_the_boxs_power_command() {
+        // `cec: [2]` kept before devices could be chosen reads as auto: nothing to convert.
+        let mut p: StoredPower = serde_json::from_value(serde_json::json!({"cec": [2]})).unwrap();
+        assert_eq!(p.cec_of(2), (true, None));
+        assert_eq!(p.cec_of(1), (false, None));
+        assert_eq!(
+            screen_command(2, true, p.cec_of(2)),
+            serde_json::json!({"screen": 2, "on": true, "cec": true})
+        );
+        // A device: sent with it, and kept beside the set.
+        p.set_cec(2, protocol::parse_cec("/dev/cec1").unwrap());
+        assert_eq!(p.cec_of(2), (true, Some("/dev/cec1".into())));
+        assert_eq!(
+            screen_command(2, false, p.cec_of(2)),
+            serde_json::json!({"screen": 2, "on": false, "cec": true, "cecDevice": "/dev/cec1"})
+        );
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            serde_json::json!({"cec": [2], "cecDevice": {"2": "/dev/cec1"}})
+        );
+        // Back to auto drops the device; off drops both.
+        p.set_cec(2, protocol::parse_cec("auto").unwrap());
+        assert_eq!(p.cec_of(2), (true, None));
+        p.set_cec(2, Some(Some("/dev/cec0".into())));
+        p.set_cec(2, protocol::parse_cec("off").unwrap());
+        assert_eq!(p.cec_of(2), (false, None));
+        assert!(p.cec_device.is_empty());
+        assert_eq!(
+            screen_command(2, true, p.cec_of(2)),
+            serde_json::json!({"screen": 2, "on": true, "cec": false})
+        );
     }
 }

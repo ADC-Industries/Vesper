@@ -17,4 +17,12 @@ presentations: Array<CollectionItem>,
 /**
  * Its playlists (not folders) by folder path and name.
  */
-playlists: Array<CollectionItem>, };
+playlists: Array<CollectionItem>, 
+/**
+ * Its Transept scenes, in their order (kind `transeptScene`).
+ */
+transeptScenes?: Array<CollectionItem>, 
+/**
+ * Its Transept titles, in their order (kind `transeptTitle`).
+ */
+transeptTitles?: Array<CollectionItem>, };

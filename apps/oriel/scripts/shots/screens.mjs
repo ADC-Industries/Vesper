@@ -41,6 +41,15 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await shot("screens-output-alpha");
       await page.getByTestId("output-tab-hw").first().click();
     });
+    await step("an IDN output kept in step", async () => {
+      const g = page.getByTestId("output-step-group").first();
+      await g.waitFor({ timeout: 5000 });
+      await g.fill("Front");
+      await g.press("Tab");
+      await settle(300);
+      await page.mouse.move(5, 300);
+      await shot("screens-output-step");
+    });
     await step("colour and corner pin tabs", async () => {
       await page.getByTestId("output-tab-color").first().click();
       await settle(150);

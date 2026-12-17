@@ -410,6 +410,22 @@ export default async function ({ page, stub, openPage, shot, settle, step }) {
       await settle(600);
       await shot("page-library-unreachable");
     });
+    // Off site: the show box reaches its Codex over the site's link (Site ▸ Codex says so).
+    await step("off site, over the site's link", async () => {
+      await ctl(stub.url, { role: "showBox", codexBox, offSite: true });
+      stub.push({ type: "codexChanged", parts: ["status"] });
+      await settle(400);
+      await openPage("Site");
+      await settle(400);
+      await page.getByTestId("site-tab-codex").click();
+      await page.getByTestId("codex-via").waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-codex-off-site");
+      // (The Site page keeps its tab: back on Devices for the pages after this one.)
+      await page.getByTestId("site-tab-devices").click();
+      await openPage("Library");
+      await settle(400);
+    });
     // G15: this show box's own collection, offered for upload to the site's Codex.
     await step("upload the dormant collection", async () => {
       await ctl(stub.url, { role: "showBox", codexBox, dormant: true });

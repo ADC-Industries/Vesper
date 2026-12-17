@@ -4,6 +4,10 @@
 // make, restore states, membership states and time stamps.
 
 import type {
+  DeviceLink,
+  LinkTestLeg,
+  LinkTestResult,
+  SiteLinkNeed,
   DeviceHealth,
   DeviceService,
   ImportCollection,
@@ -18,7 +22,7 @@ import type {
 } from "$protocol";
 import type { Status } from "@vesper/ui";
 
-export type SiteTab = "devices" | "pcs" | "codes" | "join" | "displays" | "codex" | "backups" | "updates" | "security" | "signage";
+export type SiteTab = "devices" | "pcs" | "codes" | "join" | "displays" | "codex" | "backups" | "updates" | "security" | "signage" | "remote" | "cloud";
 
 export const HEALTH: Record<DeviceHealth, { label: string; status: Status }> = {
   online: { label: "Online", status: "ok" },
@@ -35,6 +39,73 @@ export function healthText(d: Pick<SiteDevice, "health" | "reason" | "lastSeen">
   if (d.health === "needsAttention" && d.reason) return `${base}: ${d.reason}`;
   if (d.health === "offline" && d.lastSeen) return `${base} · last seen ${formatWhen(d.lastSeen, now)}`;
   return base;
+}
+
+/** A speed in kbit/s (1000 bits a second) in words: "850 kbit/s", "12.4 Mbit/s". */
+export function kbpsText(k: number): string {
+  if (k < 1000) return `${Math.round(k)} kbit/s`;
+  const m = k / 1000;
+  return `${m < 10 ? Math.round(m * 10) / 10 : Math.round(m)} Mbit/s`;
+}
+
+/** A machine's link now, in one line: how it is carried, the traffic each way over the last
+ *  sample (not what it could carry), loss and round trip. */
+export function linkLine(l: DeviceLink): string {
+  const how = l.transport === "quic" ? "QUIC" : l.transport === "websocket" ? "WebSocket" : l.transport;
+  const parts = [`Link (${how})`];
+  if (l.upKbps != null || l.downKbps != null) parts.push(`up ${kbpsText(l.upKbps ?? 0)}, down ${kbpsText(l.downKbps ?? 0)} in use`);
+  const loss = [l.upLossPct != null ? `${round1(l.upLossPct)} % up` : null, l.downLossPct != null ? `${round1(l.downLossPct)} % down` : null].filter(Boolean);
+  if (loss.length) parts.push(`loss ${loss.join(", ")}`);
+  if (l.rttMs != null) parts.push(`${Math.round(l.rttMs)} ms round trip`);
+  return parts.join(" · ");
+}
+const round1 = (n: number) => Math.round(n * 10) / 10;
+
+/** Why a link counts as slow, in plain words (IDN's reasons; `need`: the site's, for the limits). */
+export function slowReasons(l: DeviceLink, need: SiteLinkNeed | null): string[] {
+  return (l.slow ?? []).map((r) => {
+    switch (r) {
+      case "rtt":
+        return `answers are slow (round trip over ${need?.rttMs ?? 500} ms)`;
+      case "loss":
+        return `it loses data (over ${need?.lossPct ?? 5} % of packets)`;
+      case "test_up":
+        return "its last test sent less than this site needs";
+      case "test_down":
+        return "its last test received less than this site needs";
+      default:
+        return r;
+    }
+  });
+}
+
+/** The "Slow link" warning, null when the link isn't slow. */
+export function slowText(l: DeviceLink, need: SiteLinkNeed | null): string | null {
+  const why = slowReasons(l, need);
+  return why.length ? `Slow link: ${why.join("; ")}` : null;
+}
+
+/** What the site needs of a link, in words. */
+export function needText(n: SiteLinkNeed): string {
+  const speed =
+    n.upKbps || n.downKbps
+      ? `This site needs at least ${kbpsText(n.upKbps)} up and ${kbpsText(n.downKbps)} down on a machine's link`
+      : "This site sets no speed a machine's link must reach";
+  const limits = [n.rttMs ? `a round trip over ${n.rttMs} ms` : null, n.lossPct ? `over ${n.lossPct} % loss` : null].filter(Boolean);
+  return limits.length ? `${speed}; ${limits.join(" or ")} counts as slow.` : `${speed}.`;
+}
+
+const legText = (way: string, l: LinkTestLeg | undefined) =>
+  !l ? null : l.kbps != null ? `${way} ${l.limitedBy === "bytes" ? "at least " : ""}${kbpsText(l.kbps)}` : `${way}: too little to say`;
+
+/** A link test in words, with its time; `status` for its dot. */
+export function testLine(t: LinkTestResult, now = Date.now()): { text: string; status: Status } {
+  if (t.state === "running") return { text: `Testing the link… (at most ${Math.round(t.maxBytes / 1048576)} MiB or ${round1(t.maxMs / 1000)} s each way)`, status: "info" };
+  const when = formatWhen(t.endedAt ?? t.startedAt, now);
+  if (t.state === "failed") return { text: `Link test failed ${when}${t.error ? `: ${t.error}` : ""}`, status: "error" };
+  const ways = [legText("down", t.down), legText("up", t.up)].filter(Boolean).join(", ");
+  const verdict = t.enough === true ? " · enough for this site" : t.enough === false ? " · under what this site needs" : "";
+  return { text: `Tested ${when}: ${ways}${verdict}`, status: t.enough === false ? "warn" : "ok" };
 }
 
 /** How a machine reaches the site now (IDN's machine list), in words; null while it isn't
@@ -69,10 +140,10 @@ export function deviceName(d: Pick<SiteDevice, "name" | "builtIn">): string {
 
 const KIND: Record<string, string> = { app: "App", output: "Output", input: "Input" };
 
-/** What a device is, under its name: its kind, an IDN Node, a site admin, relaying pairings. */
-export function deviceKindLine(d: Pick<SiteDevice, "kind" | "node" | "admin" | "builtIn" | "relay">): string {
+/** What a device is, under its name: its kind, an IDN Node, relaying pairings. */
+export function deviceKindLine(d: Pick<SiteDevice, "kind" | "node" | "builtIn" | "relay">): string {
   if (d.builtIn) return "Part of Vesper on this server";
-  return [KIND[d.kind] ?? d.kind, d.node && "IDN Node", d.admin && "site admin", d.relay && "Relays pairings"].filter((x) => x).join(" · ");
+  return [KIND[d.kind] ?? d.kind, d.node && "IDN Node", d.relay && "Relays pairings"].filter((x) => x).join(" · ");
 }
 
 /** A Vesper box, by Vesper's rule (`vesper-site` `is_vesper_box`): enrolled as an app, with the

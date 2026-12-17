@@ -29,6 +29,12 @@
 //!   (alpha as grey), both opaque (`docs/DISPLAY-OUTPUTS-PLAN.md`, "Fill/Key on two
 //!   connectors"). Display outputs of one screen's fill and key are flipped together on KMS
 //!   ([`crate::displays`]).
+//! - **Keep in step:** IDN outputs with the same `stepGroup` (of any screens) have no worker of
+//!   their own: one sender thread per group ([`StepGroups`]) takes each one's screen's latest
+//!   frame on every tick of the group's rate (its first output's) and sends the tick's frames
+//!   of all of them back to back ([`send_tick`]), as IDN asks for displays that show different
+//!   feeds in step (`docs/MEDIA-API.md` §9: the screens share an explicit sync `group`; one
+//!   sender per group). Display boxes join with a screen's "Keep in step" group.
 //! - **Embedded audio:** an IDN or OMT output whose binding has `embedAudio` sends the program
 //!   audio from a thread of its own ([`crate::sound::spawn_embedded_audio`]), delayed like its
 //!   video.
@@ -247,6 +253,100 @@ fn reshape_frame(f: &RenderedFrame, d: &Delivery, out: (u32, u32)) -> Vec<u8> {
     output::tile::reshape(&f.data, f.width, f.height, d.crop, d.blend.as_ref(), out)
 }
 
+/// What an output makes of a frame before its sink sees it: its crop, scale and blend, then
+/// its fill or key, each kept for the frame it was made from (a frame re-sent while nothing
+/// changes is not made again).
+#[derive(Default)]
+struct Prep {
+    scaled: Option<(u64, Vec<u8>)>,
+    /// The fill or key of the last frame, and which frame it was made from.
+    keyed: (Option<u64>, Vec<u8>),
+}
+
+/// The output's picture of a frame, as [`Prep::make`] made it.
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    width: u32,
+    height: u32,
+    alpha: AlphaMode,
+    reshaped: bool,
+    keyed: bool,
+}
+
+/// A frame's identity for [`Prep`]'s caches.
+fn frame_key(f: &Arc<RenderedFrame>) -> u64 {
+    Arc::as_ptr(f) as u64 ^ f.sequence.rotate_left(32)
+}
+
+impl Prep {
+    /// Whether `f` needs work it hasn't done yet (a crop, scale, blend, fill or key).
+    fn stale(&self, f: &Arc<RenderedFrame>, d: &Delivery) -> bool {
+        let key = Some(frame_key(f));
+        let (w, h) = d.out_size((f.width, f.height));
+        let reshape = d.crop.is_some() || d.blend.is_some() || (w, h) != (f.width, f.height);
+        let keyed = matches!(d.target, OutputTarget::Fill | OutputTarget::Key);
+        (reshape && self.scaled.as_ref().map(|s| s.0) != key) || (keyed && self.keyed.0 != key)
+    }
+
+    /// Makes the output's picture of `f` (see [`Prep::pixels`]).
+    fn make(&mut self, f: &Arc<RenderedFrame>, d: &Delivery) -> Shape {
+        let key = frame_key(f);
+        let (w, h) = d.out_size((f.width, f.height));
+        let reshaped = d.crop.is_some() || d.blend.is_some() || (w, h) != (f.width, f.height);
+        if reshaped && self.scaled.as_ref().map(|s| s.0) != Some(key) {
+            self.scaled = Some((key, reshape_frame(f, d, (w, h))));
+        }
+        let mut alpha = d.alpha.unwrap_or(f.alpha);
+        let keyed = matches!(d.target, OutputTarget::Fill | OutputTarget::Key);
+        if keyed {
+            if self.keyed.0 != Some(key) {
+                let src: &[u8] = match &self.scaled {
+                    Some((_, px)) if reshaped => px,
+                    _ => &f.data,
+                };
+                fill_key(d.target, alpha, src, &mut self.keyed.1);
+                self.keyed.0 = Some(key);
+            }
+            alpha = AlphaMode::Opaque;
+        }
+        Shape {
+            width: w,
+            height: h,
+            alpha,
+            reshaped,
+            keyed,
+        }
+    }
+
+    /// The pixels [`Prep::make`] made of `f`.
+    fn pixels<'a>(&'a self, f: &'a RenderedFrame, s: &Shape) -> &'a [u8] {
+        match (&self.scaled, s.keyed) {
+            (_, true) => &self.keyed.1,
+            (Some((_, px)), false) if s.reshaped => px,
+            _ => &f.data,
+        }
+    }
+}
+
+/// Sends one frame to a sink and counts it.
+fn deliver(sink: &mut dyn FrameSink, frame: &output::Frame<'_>, st: &SinkStats, label: &str) {
+    match sink.send(frame) {
+        Ok(()) => {
+            st.sent.fetch_add(1, Ordering::Relaxed);
+            st.failing.store(false, Ordering::Relaxed);
+        }
+        Err(e) => {
+            let n = st.errors.fetch_add(1, Ordering::Relaxed);
+            let msg = format!("{e:#}");
+            if n == 0 || n.is_power_of_two() {
+                tracing::warn!(output = %label, errors = n + 1, "send failed: {msg}");
+            }
+            *st.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+            st.failing.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 impl SinkWorker {
     fn spawn(
         mut sink: Box<dyn FrameSink>,
@@ -259,59 +359,18 @@ impl SinkWorker {
         let handle = std::thread::Builder::new()
             .name(format!("out {label}").chars().take(15).collect())
             .spawn(move || {
-                let mut scaled: Option<(u64, Vec<u8>)> = None;
-                // The fill or key of the last frame, and which frame it was made from.
-                let mut keyed: (Option<u64>, Vec<u8>) = (None, Vec::new());
+                let mut prep = Prep::default();
                 for job in rx {
-                    let f = &job.frame;
-                    let key = Arc::as_ptr(f) as u64 ^ f.sequence.rotate_left(32);
-                    let (w, h) = delivery.out_size((f.width, f.height));
-                    let reshape = delivery.crop.is_some()
-                        || delivery.blend.is_some()
-                        || (w, h) != (f.width, f.height);
-                    let pixels: &[u8] = if reshape {
-                        if scaled.as_ref().map(|s| s.0) != Some(key) {
-                            scaled = Some((key, reshape_frame(f, &delivery, (w, h))));
-                        }
-                        &scaled.as_ref().expect("scaled").1
-                    } else {
-                        &f.data
-                    };
-                    let mut alpha = delivery.alpha.unwrap_or(f.alpha);
-                    let pixels: &[u8] = match delivery.target {
-                        OutputTarget::Fill | OutputTarget::Key => {
-                            if keyed.0 != Some(key) {
-                                fill_key(delivery.target, alpha, pixels, &mut keyed.1);
-                                keyed.0 = Some(key);
-                            }
-                            alpha = AlphaMode::Opaque;
-                            &keyed.1
-                        }
-                        _ => pixels,
-                    };
+                    let shape = prep.make(&job.frame, &delivery);
                     let frame = output::Frame {
-                        width: w,
-                        height: h,
-                        pixels,
-                        alpha,
+                        width: shape.width,
+                        height: shape.height,
+                        pixels: prep.pixels(&job.frame, &shape),
+                        alpha: shape.alpha,
                         frame_rate: job.frame_rate,
                         timecode: job.timecode,
                     };
-                    match sink.send(&frame) {
-                        Ok(()) => {
-                            st.sent.fetch_add(1, Ordering::Relaxed);
-                            st.failing.store(false, Ordering::Relaxed);
-                        }
-                        Err(e) => {
-                            let n = st.errors.fetch_add(1, Ordering::Relaxed);
-                            let msg = format!("{e:#}");
-                            if n == 0 || n.is_power_of_two() {
-                                tracing::warn!(output = %label, errors = n + 1, "send failed: {msg}");
-                            }
-                            *st.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
-                            st.failing.store(true, Ordering::Relaxed);
-                        }
-                    }
+                    deliver(&mut *sink, &frame, &st, &label);
                 }
                 tracing::debug!(output = %label, "output worker stopped");
                 // Dropping the sink here flushes it (an IDN source stops announcing itself and
@@ -384,6 +443,13 @@ pub struct OutputRuntime {
     /// Why the binding can't run on its screen's arrangement ([`Delivery::problem`]); a
     /// change rebuilds it.
     pub problem: Option<String>,
+    /// Its "Keep in step" group ([`step_group_of`]): its sink goes to the group's sender
+    /// ([`StepGroups`]) instead of a worker of its own.
+    pub step: Option<String>,
+    /// A grouped output's sink until it joins its group ([`OutputRuntime::join_step`]).
+    pending: Mutex<Option<Box<dyn FrameSink>>>,
+    /// The groups it joined (it leaves on [`OutputRuntime::shutdown`]).
+    joined: Mutex<Option<Arc<StepGroups>>>,
 }
 
 impl OutputRuntime {
@@ -399,12 +465,19 @@ impl OutputRuntime {
             .map(|b| Delivery::for_screen(b, screen))
             .unwrap_or_default();
         let stats = Arc::new(SinkStats::default());
-        let (worker, active, detail) = match sink
-            .and_then(|s| SinkWorker::spawn(s, delivery.clone(), stats.clone()))
-        {
+        let step = binding.and_then(step_group_of);
+        let mut pending = None;
+        let (worker, active, detail) = match sink.and_then(|s| match &step {
+            // Its group's sender sends it ([`OutputRuntime::join_step`]).
+            Some(_) => {
+                pending = Some(s);
+                Ok(None)
+            }
+            None => SinkWorker::spawn(s, delivery.clone(), stats.clone()).map(Some),
+        }) {
             Ok(w) => {
-                tracing::info!(screen = %screen.name, output = %name, "output started");
-                (Some(w), true, None)
+                tracing::info!(screen = %screen.name, output = %name, step = ?step, "output started");
+                (w, true, None)
             }
             Err(e) => {
                 let msg = format!("{e:#}");
@@ -442,7 +515,39 @@ impl OutputRuntime {
             own_clock: Mutex::new(None),
             display_signature: None,
             problem: None,
+            step,
+            pending: Mutex::new(pending),
+            joined: Mutex::new(None),
         }
+    }
+
+    /// Whether its group's sender sends it (the screen's clock doesn't offer it frames).
+    pub fn in_step(&self) -> bool {
+        self.step.is_some()
+    }
+
+    /// A grouped output joins its group (`groups`), its frames taken from `screen`'s latest;
+    /// nothing for another output, or one that joined already.
+    pub fn join_step(&self, groups: &Arc<StepGroups>, screen: &Arc<crate::ScreenRuntime>) {
+        let Some(group) = &self.step else { return };
+        let Some(sink) = crate::lock(&self.pending).take() else {
+            return;
+        };
+        groups.join(
+            group,
+            Member {
+                id: self.binding_id(),
+                label: self.name.clone(),
+                source: Box::new(ScreenSource(screen.clone())),
+                sink,
+                delivery: self.delivery.clone(),
+                stats: self.stats.clone(),
+                delay: self.delay.clone(),
+                line: DelayLine::default(),
+                prep: Prep::default(),
+            },
+        );
+        *crate::lock(&self.joined) = Some(groups.clone());
     }
 
     /// The binding's ID (`None` for CLI outputs).
@@ -516,6 +621,11 @@ impl OutputRuntime {
             stop.store(true, Ordering::Release);
             let _ = h.join();
         }
+        if let (Some(groups), Some(group)) = (crate::lock(&self.joined).take(), &self.step) {
+            // Its sink is dropped (the IDN source withdrawn) before this returns.
+            groups.leave(group, self.binding_id());
+        }
+        crate::lock(&self.pending).take();
         let w = crate::lock(&self.worker).take();
         drop(w);
         crate::lock(&self.line).items.clear();
@@ -559,7 +669,260 @@ impl OutputRuntime {
             embed_audio: self.audio.is_some(),
             audio_db: self.audio.as_ref().map(|a| a.get().0).unwrap_or(0.0),
             audio_muted: self.audio.as_ref().is_some_and(|a| a.get().1),
+            step_group: crate::lock(&self.joined)
+                .is_some()
+                .then(|| self.step.clone())
+                .flatten(),
         }
+    }
+}
+
+/// An output's "Keep in step" group: its binding's `stepGroup`, trimmed, for an IDN output
+/// (`None`: none, or another transport).
+pub fn step_group_of(b: &OutputBinding) -> Option<String> {
+    let g = b.step_group.as_deref()?.trim();
+    (!g.is_empty() && matches!(b.transport, OutputTransport::Idn { .. })).then(|| g.to_string())
+}
+
+/// Where a grouped output's frames come from: its screen's latest frame and frame rate.
+pub trait FrameSource: Send {
+    /// The latest frame (`None`: nothing rendered yet).
+    fn latest(&self) -> Option<Arc<RenderedFrame>>;
+    /// The screen's frame rate now.
+    fn rate(&self) -> FrameRate;
+}
+
+/// A running screen as a [`FrameSource`].
+struct ScreenSource(Arc<crate::ScreenRuntime>);
+
+impl FrameSource for ScreenSource {
+    fn latest(&self) -> Option<Arc<RenderedFrame>> {
+        crate::lock(&self.0.latest).clone()
+    }
+    fn rate(&self) -> FrameRate {
+        self.0.frame_rate()
+    }
+}
+
+/// One output of a "Keep in step" group, owned by the group's sender thread.
+pub struct Member {
+    /// Its binding (`None`: an output made in a test).
+    pub id: Option<OutputId>,
+    /// Its name, for the log.
+    pub label: String,
+    /// Its screen.
+    pub source: Box<dyn FrameSource>,
+    /// Its sink.
+    pub sink: Box<dyn FrameSink>,
+    delivery: Delivery,
+    stats: Arc<SinkStats>,
+    delay: Arc<AtomicU32>,
+    line: DelayLine<Arc<RenderedFrame>>,
+    prep: Prep,
+}
+
+impl Member {
+    /// A member for tests and tools: `sink` fed from `source` with `delivery`.
+    pub fn new(
+        label: &str,
+        source: Box<dyn FrameSource>,
+        sink: Box<dyn FrameSink>,
+        delivery: Delivery,
+    ) -> Member {
+        Member {
+            id: None,
+            label: label.to_string(),
+            source,
+            sink,
+            delivery,
+            stats: Arc::new(SinkStats::default()),
+            delay: Arc::new(AtomicU32::new(0)),
+            line: DelayLine::default(),
+            prep: Prep::default(),
+        }
+    }
+
+    /// Its frame rate: its override, else its screen's.
+    fn rate(&self) -> FrameRate {
+        self.delivery.rate.unwrap_or_else(|| self.source.rate())
+    }
+}
+
+/// One tick of a "Keep in step" group (`docs/MEDIA-API.md` §9, "wall … group"; IDN's word
+/// for different feeds in step: one sender per group, a tick's frames for all of the group's
+/// outputs sent back to back): every member's frame for the tick is made first (crop, scale,
+/// fill or key; on threads of their own when more than one has such work), then all of them
+/// go to their sinks one right after the other, in the group's order, with the tick's
+/// `timecode` and the group's `rate`. A member whose screen has rendered nothing yet is left
+/// out of the tick. Returns how many were sent.
+pub fn send_tick(members: &mut [Member], timecode: i64, rate: FrameRate) -> usize {
+    let frames: Vec<Option<Arc<RenderedFrame>>> = members
+        .iter_mut()
+        .map(|m| {
+            let f = m.source.latest()?;
+            Some(m.line.push(f, m.delay.load(Ordering::Relaxed)))
+        })
+        .collect();
+    let busy = members
+        .iter()
+        .zip(&frames)
+        .filter(|(m, f)| f.as_ref().is_some_and(|f| m.prep.stale(f, &m.delivery)))
+        .count();
+    let shapes: Vec<Option<Shape>> = if busy > 1 {
+        std::thread::scope(|sc| {
+            let jobs: Vec<_> = members
+                .iter_mut()
+                .zip(&frames)
+                .map(|(m, f)| {
+                    let f = f.clone();
+                    sc.spawn(move || f.map(|f| m.prep.make(&f, &m.delivery)))
+                })
+                .collect();
+            jobs.into_iter().map(|j| j.join().ok().flatten()).collect()
+        })
+    } else {
+        members
+            .iter_mut()
+            .zip(&frames)
+            .map(|(m, f)| f.as_ref().map(|f| m.prep.make(f, &m.delivery)))
+            .collect()
+    };
+    let mut sent = 0;
+    // Back to back: nothing but the sends between the first and the last.
+    for ((m, f), shape) in members.iter_mut().zip(&frames).zip(&shapes) {
+        let (Some(f), Some(shape)) = (f, shape) else {
+            continue;
+        };
+        let Member {
+            sink,
+            prep,
+            stats,
+            label,
+            ..
+        } = m;
+        let frame = output::Frame {
+            width: shape.width,
+            height: shape.height,
+            pixels: prep.pixels(f, shape),
+            alpha: shape.alpha,
+            frame_rate: rate,
+            timecode,
+        };
+        deliver(&mut **sink, &frame, stats, label);
+        sent += 1;
+    }
+    sent
+}
+
+/// A "Keep in step" group's sender: one thread at the rate of the group's first output,
+/// sending each tick's frames of all its outputs back to back ([`send_tick`]).
+struct StepGroup {
+    members: Arc<Mutex<Vec<Member>>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+fn step_loop(members: Arc<Mutex<Vec<Member>>>, stop: Arc<AtomicBool>) {
+    let mut fr: Option<FrameRate> = None;
+    let mut period = std::time::Duration::from_millis(33);
+    let mut next_due = std::time::Instant::now();
+    while !stop.load(Ordering::Acquire) {
+        let now = std::time::Instant::now();
+        let Some(rate) = crate::lock(&members).first().map(Member::rate) else {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            continue;
+        };
+        if fr != Some(rate) {
+            fr = Some(rate);
+            period = crate::engine::period_of(rate);
+            next_due = crate::engine::on_grid(now, period);
+        }
+        if now < next_due {
+            std::thread::sleep((next_due - now).min(std::time::Duration::from_millis(50)));
+            continue;
+        }
+        // The instant this tick presents, as the screens' clocks stamp it (same grid).
+        let timecode = audio::timecode(next_due);
+        send_tick(&mut crate::lock(&members), timecode, rate);
+        next_due += period;
+        if next_due < now {
+            next_due = crate::engine::on_grid(now, period);
+        }
+    }
+}
+
+/// This server's "Keep in step" groups ([`OutputBinding::step_group`]), by name.
+#[derive(Default)]
+pub struct StepGroups {
+    groups: Mutex<std::collections::HashMap<String, StepGroup>>,
+}
+
+impl StepGroups {
+    /// Puts `m` at the end of `group`, starting the group's sender with its first output.
+    pub fn join(&self, group: &str, m: Member) {
+        let mut all = crate::lock(&self.groups);
+        if let Some(g) = all.get(group) {
+            crate::lock(&g.members).push(m);
+            return;
+        }
+        let members = Arc::new(Mutex::new(vec![m]));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ms, st) = (members.clone(), stop.clone());
+        let handle = std::thread::Builder::new()
+            .name(format!("step {group}").chars().take(15).collect())
+            .spawn(move || step_loop(ms, st))
+            .map_err(|e| tracing::error!(group, "cannot start the step group's sender: {e}"))
+            .ok();
+        tracing::info!(group, "keep-in-step group started");
+        all.insert(
+            group.to_string(),
+            StepGroup {
+                members,
+                stop,
+                handle,
+            },
+        );
+    }
+
+    /// Takes the output `id` out of `group`: its sink is dropped (an IDN source withdrawn)
+    /// before this returns; the group's last output stops its sender.
+    pub fn leave(&self, group: &str, id: Option<OutputId>) {
+        let mut all = crate::lock(&self.groups);
+        let Some(g) = all.get(group) else { return };
+        let gone: Vec<Member> = {
+            let mut ms = crate::lock(&g.members);
+            let (out, keep): (Vec<Member>, Vec<Member>) = ms.drain(..).partition(|m| m.id == id);
+            *ms = keep;
+            out
+        };
+        drop(gone);
+        if crate::lock(&g.members).is_empty()
+            && let Some(mut g) = all.remove(group)
+        {
+            g.stop.store(true, Ordering::Release);
+            if let Some(h) = g.handle.take() {
+                let _ = h.join();
+            }
+            tracing::info!(group, "keep-in-step group stopped");
+        }
+    }
+
+    /// The groups and their outputs' names, in sending order.
+    pub fn list(&self) -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<(String, Vec<String>)> = crate::lock(&self.groups)
+            .iter()
+            .map(|(n, g)| {
+                (
+                    n.clone(),
+                    crate::lock(&g.members)
+                        .iter()
+                        .map(|m| m.label.clone())
+                        .collect(),
+                )
+            })
+            .collect();
+        out.sort();
+        out
     }
 }
 
@@ -768,6 +1131,194 @@ pub fn bindings_of<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type SendLog = Arc<Mutex<Vec<(String, i64, (u32, u32), FrameRate)>>>;
+
+    /// A sink that writes down what it was sent, in order, into a log shared by a group.
+    struct LogSink {
+        name: String,
+        log: SendLog,
+    }
+
+    impl FrameSink for LogSink {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn send(&mut self, f: &output::Frame<'_>) -> anyhow::Result<()> {
+            assert_eq!(f.pixels.len(), (f.width * f.height * 4) as usize);
+            self.log.lock().unwrap().push((
+                self.name.clone(),
+                f.timecode,
+                (f.width, f.height),
+                f.frame_rate,
+            ));
+            Ok(())
+        }
+    }
+
+    /// A screen with a fixed latest frame (`None`: nothing rendered yet).
+    struct Still(Option<Arc<RenderedFrame>>, FrameRate);
+
+    impl FrameSource for Still {
+        fn latest(&self) -> Option<Arc<RenderedFrame>> {
+            self.0.clone()
+        }
+        fn rate(&self) -> FrameRate {
+            self.1
+        }
+    }
+
+    fn frame(w: u32, h: u32, seq: u64) -> Arc<RenderedFrame> {
+        Arc::new(RenderedFrame {
+            width: w,
+            height: h,
+            data: vec![128; (w * h * 4) as usize],
+            alpha: AlphaMode::Opaque,
+            sequence: seq,
+        })
+    }
+
+    fn member(name: &str, f: Option<Arc<RenderedFrame>>, d: Delivery, log: &SendLog) -> Member {
+        Member::new(
+            name,
+            Box::new(Still(f, FrameRate::FPS30)),
+            Box::new(LogSink {
+                name: name.into(),
+                log: log.clone(),
+            }),
+            d,
+        )
+    }
+
+    #[test]
+    fn a_step_groups_tick_goes_out_back_to_back_in_order() {
+        let log: SendLog = Arc::default();
+        let scaled = Delivery {
+            size: Some((64, 36)),
+            ..Delivery::default()
+        };
+        let key = Delivery {
+            target: OutputTarget::Key,
+            size: Some((32, 18)),
+            ..Delivery::default()
+        };
+        let mut ms = vec![
+            member("left", Some(frame(128, 72, 1)), Delivery::default(), &log),
+            // Two members with work to do: made on threads of their own, sent in order.
+            member("centre", Some(frame(128, 72, 2)), scaled, &log),
+            member("right", Some(frame(96, 54, 3)), key, &log),
+            // Nothing rendered yet: left out of the tick.
+            member("late", None, Delivery::default(), &log),
+        ];
+        for (tick, tc) in [(0, 1_000), (1, 1_333)] {
+            assert_eq!(send_tick(&mut ms, tc, FrameRate::FPS50), 3, "tick {tick}");
+        }
+        let log = log.lock().unwrap();
+        let names: Vec<&str> = log.iter().map(|e| e.0.as_str()).collect();
+        assert_eq!(
+            names,
+            ["left", "centre", "right", "left", "centre", "right"]
+        );
+        // One tick's frames carry its timecode and the group's rate; each its own size.
+        assert!(
+            log[..3]
+                .iter()
+                .all(|e| e.1 == 1_000 && e.3 == FrameRate::FPS50)
+        );
+        assert!(log[3..].iter().all(|e| e.1 == 1_333));
+        assert_eq!(
+            log[..3].iter().map(|e| e.2).collect::<Vec<_>>(),
+            [(128, 72), (64, 36), (32, 18)]
+        );
+    }
+
+    #[test]
+    fn a_step_member_keeps_its_video_delay() {
+        let log: SendLog = Arc::default();
+        let src = Arc::new(Mutex::new(frame(8, 8, 1)));
+        struct Moving(Arc<Mutex<Arc<RenderedFrame>>>);
+        impl FrameSource for Moving {
+            fn latest(&self) -> Option<Arc<RenderedFrame>> {
+                Some(self.0.lock().unwrap().clone())
+            }
+            fn rate(&self) -> FrameRate {
+                FrameRate::FPS25
+            }
+        }
+        let m = Member::new(
+            "delayed",
+            Box::new(Moving(src.clone())),
+            Box::new(LogSink {
+                name: "delayed".into(),
+                log: log.clone(),
+            }),
+            Delivery::default(),
+        );
+        m.delay.store(1, Ordering::Relaxed);
+        assert_eq!(m.rate(), FrameRate::FPS25, "its screen's rate");
+        let mut ms = vec![m];
+        for seq in 1..=3u64 {
+            *src.lock().unwrap() = frame(8, 8, seq);
+            send_tick(&mut ms, seq as i64, FrameRate::FPS25);
+        }
+        assert_eq!(log.lock().unwrap().len(), 3);
+        // The line holds the delay plus one; the oldest goes out.
+        assert_eq!(ms[0].line.len(), 2);
+        assert_eq!(ms[0].line.items.front().map(|f| f.sequence), Some(2));
+    }
+
+    #[test]
+    fn step_groups_start_with_their_first_output_and_stop_with_their_last() {
+        let groups = StepGroups::default();
+        let log: SendLog = Arc::default();
+        let a = OutputId::new();
+        let b = OutputId::new();
+        let mut ma = member("A", Some(frame(4, 4, 1)), Delivery::default(), &log);
+        ma.id = Some(a);
+        let mut mb = member("B", Some(frame(4, 4, 1)), Delivery::default(), &log);
+        mb.id = Some(b);
+        groups.join("Front", ma);
+        groups.join("Front", mb);
+        assert_eq!(
+            groups.list(),
+            [("Front".to_string(), vec!["A".to_string(), "B".to_string()])]
+        );
+        // The sender ticks: both go out, A before B on each tick.
+        let t0 = std::time::Instant::now();
+        while log.lock().unwrap().len() < 4 && t0.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        {
+            let l = log.lock().unwrap();
+            assert!(l.len() >= 4, "the group's sender sends");
+            for pair in l.chunks(2).filter(|c| c.len() == 2) {
+                assert_eq!((pair[0].0.as_str(), pair[1].0.as_str()), ("A", "B"));
+                assert_eq!(pair[0].1, pair[1].1, "one tick, one timecode");
+            }
+        }
+        groups.leave("Front", Some(a));
+        assert_eq!(groups.list()[0].1, ["B"]);
+        groups.leave("Front", Some(b));
+        assert!(groups.list().is_empty(), "the last output stops the group");
+    }
+
+    #[test]
+    fn only_idn_outputs_have_a_step_group() {
+        let mut b = OutputBinding {
+            transport: OutputTransport::Idn {
+                source_name: "Left".into(),
+                groups: Vec::new(),
+            },
+            step_group: Some("  Front ".into()),
+            ..OutputBinding::default()
+        };
+        assert_eq!(step_group_of(&b).as_deref(), Some("Front"));
+        b.step_group = Some("   ".into());
+        assert_eq!(step_group_of(&b), None);
+        b.step_group = Some("Front".into());
+        b.transport = OutputTransport::Omt { name: "x".into() };
+        assert_eq!(step_group_of(&b), None);
+    }
 
     #[test]
     fn delay_line_delivers_in_order_after_n_frames() {

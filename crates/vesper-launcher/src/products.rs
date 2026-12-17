@@ -36,7 +36,7 @@ pub struct RoleOption {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductView {
-    /// Its key: `oriel`, `transept`, `server`, `codex`, `display`.
+    /// Its key: `oriel`, `transept`, `cantor`, `server`, `codex`, `display`.
     pub key: &'static str,
     /// Its packages' product ID (none for Codex, the server's library).
     #[serde(skip_serializing_if = "str::is_empty")]
@@ -305,6 +305,7 @@ impl Launcher {
             have: Have {
                 oriel: self.product_installed("vesper-oriel"),
                 transept: self.product_installed("vesper-transept"),
+                cantor: self.product_installed("vesper-cantor"),
                 server,
                 codex: server && f.library.unwrap_or_default().here(),
                 display: mosaic,
@@ -510,6 +511,7 @@ impl Launcher {
         // without it removes it, and removing the server needs the person's word (R11 B4-2).
         h.have.oriel |= self.run_installing("oriel");
         h.have.transept |= self.run_installing("transept");
+        h.have.cantor |= self.run_installing("cantor");
         h.have.server |= self.run_installing("server");
         h.have.display |= self.run_installing("display");
         let want: Vec<&'static str> = machine::PRODUCTS
@@ -983,6 +985,34 @@ impl Launcher {
         }
         self.progress_done(key, "removed", "Removed");
         Ok(Some(format!("{} removed", def.name)))
+    }
+
+    /// A product added with "Add app" (the `install` action: the Launcher's "More apps…",
+    /// Oriel's "Add app to <machine>…") on a PC whose role was chosen here: ticked in the
+    /// choice, so the roles pass keeps it instead of removing what the role doesn't tick (the
+    /// mirror of [`Launcher::uninstall_product`]'s untick). Nothing without a chosen role, or
+    /// for a product that isn't one of the role's products.
+    pub fn tick_added(&self, product: &str) {
+        let Some(def) = machine::PRODUCTS
+            .iter()
+            .find(|d| !d.product.is_empty() && d.product == product)
+        else {
+            return;
+        };
+        let Some(mut c) = self.machine_choice() else {
+            return;
+        };
+        if c.products.get(def.key) == Some(&true) {
+            return;
+        }
+        c.products.insert(def.key.to_string(), true);
+        match self.set_machine(c, None, None) {
+            Ok(()) => tracing::info!("{}: added, so ticked in this PC's products", def.name),
+            Err(e) => tracing::warn!(
+                "{}: added, but not ticked in this PC's products: {e}",
+                def.name
+            ),
+        }
     }
 
     /// Uninstalls `product` and stops managing it (`POST /launcher/v1/products/{p}/uninstall`,

@@ -29,11 +29,21 @@
 //! | `GET /codex/storage` | `CodexStorage`: disk, per collection, shared and unused media, trashes, thumbnails, uploads |
 //! | `GET /codex/blobs/{sha}.{ext}/thumbnail` | its 320 px JPEG (`ETag`) |
 //! | `GET /codex/library?q=&kind=&limit=` | `LibraryItems`: the media library's items by path, for a relink to any of them (on a show box: `409 codexElsewhere`) |
+//! | `GET /codex/fonts` | `LibraryFonts`: the media library's fonts (family, style, weight, item id), where each stands on this box and on the show boxes that told the Codex box |
+//! | `GET /codex/library/{id}` | `LibraryItem`: one item as the library lists it now (a client's "load theirs" after a `409` with `LibraryConflict`) |
+//! | `GET /codex/library/{id}/versions` | `LibraryVersions`: what overwrites of the item replaced, newest first |
+//! | `POST /codex/library/versions/{version}/restore` | `RestoreLibraryVersion {rev?}` → `LibraryItem`: the item given back what the version had (`409` with `LibraryConflict` when it changed since `rev`) |
+//! | `POST /codex/library/{id}/choose` | `ChooseLibraryCopy {theirs}` → `LibraryItem`: an item changed at two places of a synced library settled (a content edit: any paired client) |
+//! | `GET`, `PUT /codex/previews`, `GET`, `HEAD /codex/library/{id}/preview` | preview copies of the library's videos: the setting (admins), the maker's state, a copy with byte ranges ([`previews`]) |
+//! | `GET`, `PUT /codex/library/sharing`, `POST …/sharing/attach`, `GET /codex/library/ready?playlist=&collection=`, `POST /codex/library/fetch`, `POST /codex/library/pin` | sharing media between campuses, media ready per box, Fetch now, pins by hand ([`campuses`]) |
+//! | `GET /codex/library/duplicates` | `LibraryDuplicates`: copies of the same file (media kinds), the suggested keeper and why, where the Codex uses each, files not hashed yet |
+//! | `POST /codex/library/merge` | `MergeDuplicates {keep, drop}` → `MergeReport`: each dropped copy merged into the kept one or refused with why (admins, audited) |
 //! | `GET /codex/search?q=&collection=&kinds=&limit=` | `SearchResults`: this box's active collection, one collection or `all` ([`super::search`]; on a show box beyond its collection: asked of the Codex) |
 //! | `GET /codex/backups`, `POST /codex/backups/snapshots`, `…/backups/{set}/snapshots[/{snapshot}[/preview, /restore]]`, `…/backups/restores[/{id}]`, `GET`, `PUT /codex/backups/oriel` | settings backups and restores ([`super::backups::api`]) |
 //! | `POST /codex/export`, `GET`, `PUT /codex/export/settings`, `PUT`, `DELETE /codex/export/passphrase`, `GET /codex/export/scheduled`, `POST /codex/export/imports`, `DELETE …/imports/{id}`, `POST …/imports/{id}/preview`, `POST …/imports/{id}/apply` | encrypted export and import (admins; the two `GET`s: any paired client; [`super::export::api`]) |
 //! | `GET`, `PUT /codex/media-prep`, `POST …/media/{asset}/prepare`, `PUT …/media/{asset}/trim`, `POST …/media/{asset}/original` | media preparation: status and settings (admins), prepare, trim, play the original ([`media_prep`]) |
 //! | `POST /codex/imports/pptx?collection=&library=&name=&fileName=`, `GET /codex/imports/pptx[/{id}]` | PowerPoint import: the `.pptx` as the body → `202 PptxImportJob`; the jobs ([`super::pptx`]) |
+//! | `GET`, `DELETE /codex/collections/{c}/presentations/{p}/original` | an imported presentation's original file: download it; remove it (admins) → `OriginalRemoved` ([`originals`]) |
 //! | `GET`, `POST /codex/sync-links`, `DELETE /codex/sync-links/{id}`, `POST …/{id}/run`, `POST …/{id}/dismiss` | two-way sync of a collection with the site server's Codex, on a box showing its own ([`sync`]) |
 //! | `GET /codex/site`, `GET /codex/box-codex`, `PUT /codex/box-codex/{fingerprint}`, `GET /codex/collections/{id}/items` | several Codexes in one site: the site's Codexes, the Codex each box shows, Open from's picker ([`site_codexes`]) |
 //! | `GET`, `POST`, `DELETE /codex/dormant/upload` | a show box's own, dormant collection: the offer and progress (`DormantUpload`); upload it to the site's Codex (`StartDormantUpload`, admins) → `202`; cancel (admins) → `204` ([`super::adopt`]) |
@@ -44,11 +54,14 @@
 
 mod adopt;
 mod backups;
+mod campuses;
 mod export;
 mod history;
 mod media_prep;
+mod originals;
 mod package;
 mod pptx;
+mod previews;
 mod site_codexes;
 mod sync;
 
@@ -135,6 +148,17 @@ pub fn routes() -> Router<AppState> {
         .route("/codex/trash/{id}/restore", post(restore))
         .route("/codex/search", get(search))
         .route("/codex/library", get(library_items))
+        .route("/codex/library/duplicates", get(library_duplicates))
+        .route("/codex/library/merge", post(merge_library_copies))
+        .route("/codex/fonts", get(library_fonts))
+        .route("/codex/library/{id}", get(library_item))
+        .route("/codex/library/{id}/choose", post(choose_library_copy))
+        .route("/codex/library/{id}/versions", get(library_versions))
+        .route(
+            "/codex/library/versions/{version}/restore",
+            post(restore_library_version),
+        )
+        .merge(campuses::routes())
         .merge(backups::routes())
         .merge(export::routes())
         .merge(history::routes())
@@ -142,8 +166,194 @@ pub fn routes() -> Router<AppState> {
         .merge(adopt::routes())
         .merge(media_prep::routes())
         .merge(pptx::routes())
+        .merge(originals::routes())
+        .merge(previews::routes())
         .merge(site_codexes::routes())
         .merge(sync::routes())
+}
+
+/// A change of a library item refused, as an answer: `409` with [`protocol::LibraryConflict`]
+/// (`current`) when it was changed elsewhere since the revision sent, else `409` with IDN's
+/// words.
+fn library_refusal(
+    item: &str,
+    sent_rev: Option<u64>,
+    mine: Value,
+    e: super::library::LibraryRefusal,
+) -> ConfigError {
+    use super::library::LibraryRefusal;
+    match e {
+        LibraryRefusal::ChangedElsewhere(now) => {
+            let theirs = idn_library::Item::from_json(&now);
+            let theirs_data = theirs
+                .as_ref()
+                .and_then(|i| i.data.get(super::library::HOLDER).cloned())
+                .unwrap_or(Value::Null);
+            let current = theirs.map(|t| protocol::LibraryConflict {
+                item: item.to_string(),
+                sent_rev: sent_rev.unwrap_or_default(),
+                theirs: super::library::to_library_item(t),
+                theirs_data,
+                mine,
+            });
+            ConfigError {
+                error: protocol::ApiError::new(
+                    ErrorCode::Conflict,
+                    "the media item was changed elsewhere meanwhile: load it again, or send the change again to overwrite",
+                ),
+                current: current.and_then(|c| serde_json::to_value(c).ok()),
+            }
+        }
+        LibraryRefusal::Refused(why) => protocol::ApiError::new(ErrorCode::Conflict, why).into(),
+    }
+}
+
+/// `GET /codex/library/{id}` (any paired client): the item as the library lists it now.
+async fn library_item(State(app): State<AppState>, Path(id): Path<String>) -> Response {
+    let lib = app.shared.library.clone();
+    let open = lib.is_open();
+    match tokio::task::spawn_blocking(move || lib.library_item(&id)).await {
+        Ok(Some(item)) => axum::Json(item).into_response(),
+        Ok(None) if open => {
+            err(ErrorCode::NotFound, "the media library has no such item").into_response()
+        }
+        Ok(None) => err(
+            ErrorCode::Unavailable,
+            "the media library isn't open on this box",
+        )
+        .into_response(),
+        Err(e) => err(ErrorCode::Internal, e.to_string()).into_response(),
+    }
+}
+
+/// `GET /codex/library/{id}/versions` (any paired client): what overwrites replaced.
+async fn library_versions(State(app): State<AppState>, Path(id): Path<String>) -> Response {
+    let lib = app.shared.library.clone();
+    match tokio::task::spawn_blocking(move || lib.versions(&id)).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => err(ErrorCode::Unavailable, e.to_string()).into_response(),
+        Err(e) => err(ErrorCode::Internal, e.to_string()).into_response(),
+    }
+}
+
+/// `POST /codex/library/versions/{version}/restore` (a content edit: any paired client).
+async fn restore_library_version(
+    State(app): State<AppState>,
+    Path(version): Path<String>,
+    body: Bytes,
+) -> Response {
+    let body: protocol::RestoreLibraryVersion = if body.is_empty() {
+        protocol::RestoreLibraryVersion::default()
+    } else {
+        match parse_body(&body) {
+            Ok(b) => b,
+            Err(e) => return e.into_response(),
+        }
+    };
+    let lib = app.shared.library.clone();
+    match tokio::task::spawn_blocking(move || lib.restore_version(&version, body.rev)).await {
+        Ok(Ok(item)) => axum::Json(item).into_response(),
+        Ok(Err(e)) => {
+            let of = match &e {
+                super::library::LibraryRefusal::ChangedElsewhere(now) => {
+                    now["id"].as_str().unwrap_or_default().to_string()
+                }
+                _ => String::new(),
+            };
+            library_refusal(&of, body.rev, Value::Null, e).into_response()
+        }
+        Err(e) => err(ErrorCode::Internal, e.to_string()).into_response(),
+    }
+}
+
+/// `POST /codex/library/{id}/choose` (a content edit: any paired client): settles an item
+/// changed at two places of a synced library.
+async fn choose_library_copy(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let body: protocol::ChooseLibraryCopy = match parse_body(&body) {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    let lib = app.shared.library.clone();
+    match tokio::task::spawn_blocking(move || lib.choose(&id, body.theirs)).await {
+        Ok(Ok(item)) => axum::Json(item).into_response(),
+        Ok(Err(e)) => err(ErrorCode::Conflict, e.to_string()).into_response(),
+        Err(e) => err(ErrorCode::Internal, e.to_string()).into_response(),
+    }
+}
+
+/// `GET /codex/library/duplicates` (any paired client): the library's copies of the same
+/// file, for a person to merge.
+async fn library_duplicates(State(app): State<AppState>) -> Response {
+    let sh = app.shared.codex_server();
+    match tokio::task::spawn_blocking(move || super::duplicates::list(&*sh)).await {
+        Ok(Ok(d)) => axum::Json(d).into_response(),
+        Ok(Err(e)) => err(ErrorCode::Unavailable, e).into_response(),
+        Err(e) => err(ErrorCode::Internal, e.to_string()).into_response(),
+    }
+}
+
+/// `POST /codex/library/merge`: merges copies of a file into one. The site's admins (a merge
+/// changes every collection's media and moves files into the library's trash, like the
+/// Codex's other library-wide removals: emptying the trash, deleting a collection), audited.
+async fn merge_library_copies(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> Response {
+    let action = "codex.mergeMedia";
+    let body: protocol::MergeDuplicates = match parse_body(&body) {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    if body.keep.is_empty() || body.drop.is_empty() {
+        return err(
+            ErrorCode::BadRequest,
+            "say the copy to keep and at least one to merge into it",
+        )
+        .into_response();
+    }
+    let detail = json!({"keep": body.keep, "drop": body.drop});
+    let actor = match admin(&app, &access, peer, action, &detail).await {
+        Ok(a) => a,
+        Err(e) => return e.into_response(),
+    };
+    let by = match &actor.user {
+        Some(u) if actor.signed_in => format!("{} ({u})", actor.client),
+        _ => actor.client.clone(),
+    };
+    let lib = app.shared.library.clone();
+    let (keep, drop) = (body.keep.clone(), body.drop.clone());
+    let r = match tokio::task::spawn_blocking(move || {
+        super::duplicates::merge(&lib, &keep, &drop, &by)
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => Err(e.to_string()),
+    };
+    match r {
+        Ok(report) => {
+            let detail =
+                json!({"keep": body.keep, "merged": report.merged, "refused": report.refused});
+            audit(&app, &actor, action, detail, None).await;
+            axum::Json(report).into_response()
+        }
+        Err(e) => {
+            audit(&app, &actor, action, detail, Some(e.clone())).await;
+            err(ErrorCode::Conflict, e).into_response()
+        }
+    }
+}
+
+/// `GET /codex/fonts` (any paired client): the library's fonts, with each box's state where
+/// known.
+async fn library_fonts(State(app): State<AppState>) -> Response {
+    axum::Json(super::library::library_fonts(&app.codex)).into_response()
 }
 
 /// `GET /codex/library?q=&kind=&limit=` (any paired client): the media library's items, for
@@ -1060,6 +1270,7 @@ async fn relink_media(
 ) -> Response {
     use model::AssetLocation;
     use protocol::{ApiError, RelinkTarget};
+    let mut conflict: Option<ConfigError> = None;
     let r = async {
         let collection = parse_collection(&id)?;
         let asset: model::MediaAssetId =
@@ -1071,8 +1282,10 @@ async fn relink_media(
             })?;
         let target: RelinkTarget = parse_body(&body)?;
         let content = content_of(&app, collection)?;
+        let mut library_target = None;
         let location = match target {
-            RelinkTarget::Library { id } => {
+            RelinkTarget::Library { id, rev, overwrite } => {
+                library_target = Some((id.clone(), rev, overwrite));
                 let sha = app
                     .shared
                     .library
@@ -1132,6 +1345,30 @@ async fn relink_media(
                 AssetLocation::Linked { root, path }
             }
         };
+        // The relink hint travels with the file as the Codex's data on the item, written
+        // against the revision the client saw: a change made elsewhere since refuses the
+        // relink (nothing relinked), with both versions.
+        if let Some((item, rev, overwrite)) = library_target
+            && let Some(cur) = content.assets.get(&asset)
+        {
+            let lib = app.shared.library.clone();
+            let hint = super::item_data::RelinkHint::of(cur);
+            let i = item.clone();
+            let written = tokio::task::spawn_blocking(move || {
+                super::item_data::note_relink(&lib, &i, hint, rev, overwrite)
+            })
+            .await
+            .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+            match written {
+                Ok(()) => {}
+                Err((mine, e @ super::library::LibraryRefusal::ChangedElsewhere(_))) => {
+                    conflict = Some(library_refusal(&item, rev, mine, e));
+                    return Err(err(ErrorCode::Conflict, "changed elsewhere"));
+                }
+                // The hint is a help for later relinks, never a reason to refuse this one.
+                Err((_, e)) => tracing::warn!(item, "the relink hint isn't kept with the media item: {e}"),
+            }
+        }
         let by = crate::api::change_by(&app.shared);
         let mut changed = false;
         app.shared
@@ -1181,6 +1418,9 @@ async fn relink_media(
         })
     }
     .await;
+    if let Some(c) = conflict {
+        return c.into_response();
+    }
     match r {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => e.into_response(),

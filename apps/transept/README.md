@@ -58,8 +58,13 @@ program `vesper-transept`).
   scene on preview (never program); ▲ / ▼, Page Up / Page Down (anywhere on the page) and ↑ / ↓
   (in the list) step. The time is counted from the server's `onAirSince` on this PC's clock.
 - **Scenes** (left, "Scenes" tab): every scene with its live thumbnail (its multiview tile, as
-  in the Library; the page's video client subscribes to `inputs` for it), its number (1–9), its
-  camera and PGM / PVW; click puts it on preview, double-click on program.
+  in the Library; the page's video client subscribes to `inputs` for it; a scene the multiview
+  leaves out shows the engine's drawing of it, as in the Library), its number (1–9), its
+  camera and PGM / PVW; click puts it on preview, double-click on program. Each thumbnail has
+  its **tally**: a red border while it is on program (on air), green on preview, from the
+  engine's tally (`SwitcherStatus.tally`: shown there itself or as a layer of the scene there);
+  a camera's own scene lights when its camera does. The Cameras panel's camera chips and the
+  Library's input and scene thumbnails show the same.
 - **Transition bar** under Preview: Cut, the T-bar (drag; let go from halfway on and the server
   finishes it, short of it it goes back), the length, the kind (Cut, Mix, Fade through black,
   Wipe with its direction, Luma with its pattern input, plain or inverted, in one list;
@@ -114,8 +119,8 @@ The right-hand column (the owner's TranseptMain), on `GET /api/v1/transept/strea
   it becomes **End the stream…**, which asks first.
 - **Record** / **Stop recording** (asks first) / **Pause** and resume; the recording's state with
   its time (REC 32:05, PAUSED 12:00), its file and ISO cameras, and the **disk**: free space and
-  how long it lasts, at the recording's real rate once it has run half a minute, else at what the
-  settings take.
+  how long it lasts as the server works it out (`secondsLeft`: at the recording's real rate once
+  it has run half a minute, else at what the settings take), with a warning under 10 minutes.
 - The **encoder** (small) and a **clock** (the time here, and LIVE with the stream's time or Off air).
 - Operators and admins use it; failures are toasts in the server's words.
 
@@ -198,6 +203,12 @@ it refused a format change with `409`.
   the program's, the summary says "plus a vertical version", the GPU note weighs it above 30 fps
   and the top bar's chip reads "1080p30 · + vertical" while it is made. The logic is
   `src/lib/vertical.ts` (unit tested); the requests `src/lib/verticalActions.ts`.
+- **Multiview** (a card below; capability `transeptThumbs`): the layout of the engine's
+  multiview, the picture the live thumbnails are cut from: **Everything** (the default),
+  **Scenes**, **Cameras** or **Preview and Program**, saved at once (`PUT
+  /api/v1/transept/multiview`, admins; no restart, program untouched, not locked while live).
+  Scenes it leaves out show the engine's drawing of them instead. The design has no place for it,
+  so it sits under Output. `src/lib/ConfigMultiview.svelte`.
 - **Operators** see it read-only.
 - **The format dialog** (the top bar's format, the owner's TranseptFormat): the same controls,
   compact; the restart is asked in the dialog (the button becomes "Restart in …"); operators get
@@ -280,15 +291,18 @@ section of the same style.
 
 From the owner's design (TranseptScenes), on the library API (protocol README, "Inputs, scenes
 and layers"; capability `transeptLibrary`). Tabs on the left: **Rundowns** (below, "Library ▸
-Rundowns"), **Inputs** and **Scenes**. Admins change things; operators show and hide layers and
-change a title's text; the others read. The server's errors are shown where they happen (a
+Rundowns"), **Inputs** and **Scenes**. Operators make and change scenes and titles (the
+collection's documents), show and hide layers and change a title's text; admins also set up the
+other inputs and the global layers; the others read. The server's errors are shown where they happen (a
 `409` "in use" names what uses it).
 
 - **Inputs**: every input with its live thumbnail and kind (a dot for its `problem`). The one
   picked shows its picture (its multiview tile, cut from the video socket's `inputs` stream;
   else a still's image, a colour, a title drawn here), its problem, the scenes and global
   layers that show it, **Edit** and **Remove** (asks first; the server's `409` names what uses
-  it). A title has its **live text** (both lines, `PUT …/inputs/{id}/text`) for operators too.
+  it; a title's for operators, the others' for admins). A title has its **live text** (both
+  lines, `PUT …/inputs/{id}/text`) for operators too. Operators get **Add title** (the dialog
+  without the kind picker), admins **Add input**.
 - **Add / edit an input**: its name and kind: a **network source** (picked from
   `GET /api/v1/sources` or typed), a **still** (an image from Vesper's media library: a bin,
   then its images), a **colour**, a **Vesper screen** (`GET /api/v1/screens`), a **title**
@@ -296,14 +310,20 @@ change a title's text; the others read. The server's errors are shown where they
   and band colours; a preview) or a **camera preset** (camera and preset 1–16). The form checks
   first; the server's `field` lands on its field.
 - **Scenes**: every scene in the switcher's order with a live thumbnail (its multiview tile, a
-  camera's scene its camera's; else drawn from its layers; a thumbnail cuts off the tile's label
+  camera's scene its camera's; else the engine's drawing of the scene, `GET
+  /api/v1/transept/scenes/{id}/thumbnail`, asked for every 3 s while on screen and 0.6 s after
+  its layers or the global layers settle, `src/lib/SceneStill.svelte` and `src/lib/sceneThumb.ts`;
+  drawn from its layers until that arrives or without it; a thumbnail cuts off the tile's label
   strip, `LABEL_STRIP` of its height, when the tile is big enough), its number, PGM / PVW and its layer
-  count. Admins drag one to reorder (`PUT …/scene-order`; Alt+↑ / ↓ too) and make a new one.
+  count, or **Input missing** (its `problem` as the tooltip) for a scene from the collection
+  naming a camera or input this box doesn't have. The scenes made here and the titles are
+  documents of the collection the server shows (protocol README, "Scenes and titles as
+  documents"), so every box showing it has them. Operators and admins drag one to reorder (`PUT …/scene-order`; Alt+↑ / ↓ too) and make a new one.
   Under them the **global layers** with their eyes (operators), and Edit / Open for the global
   layers alone.
-- **Scene editor**: the name (admins), the layer count against 16 (the global layers counted),
+- **Scene editor**: the name (operators and admins), the layer count against 16 (the global layers counted),
   the safe area (5 %), **Send to preview** (operators; while the scene is on preview its real
-  picture shows under the boxes), Duplicate and Delete (admins; a camera's own scene is read-only,
+  picture shows under the boxes), Duplicate and Delete (operators and admins; a camera's own scene is read-only,
   Duplicate makes an editable copy). The canvas is at the program's aspect; each layer a box
   (the global ones over the scene's): drag to move, the handles to resize; edges and centres
   snap to the frame, its middle and the safe area (Alt: no snap; Shift on a corner keeps the
@@ -319,7 +339,7 @@ change a title's text; the others read. The server's errors are shown where they
   shows the scene in the 9:16 frame, each layer where the vertical version shows it (dashed: the
   centre crop, solid: placed by hand). Drag a box to move it, its handles to resize; the picked
   layer's **Pan** across its picture and **Width** shown set its crop; **Back to the centre**
-  per layer, **All to the centre**, Revert and **Save** (`PUT …/scenes/{id}/vertical`, admins;
+  per layer, **All to the centre**, Revert and **Save** (`PUT …/scenes/{id}/vertical`, operators and admins;
   a camera's own scene too). Global layers are placed by the server. While the vertical version
   follows program a note says the framing isn't used until it is switched on its own. The centre crop's
   arithmetic is the server's, in `src/lib/vertical.ts` (unit tested).
@@ -373,7 +393,7 @@ src/
   lib/InputDialog.svelte       add / edit an input (every kind)
   lib/SceneEditor.svelte       the scene editor: canvas, layers panel, save
   lib/LayerProps.svelte        the picked layer's properties
-  lib/Thumb.svelte             a live thumbnail cut from the multiview (SceneMini: a scene drawn from its layers)
+  lib/Thumb.svelte             a live thumbnail cut from the multiview (SceneStill: the engine's drawing of a scene; SceneMini: a scene drawn from its layers)
   lib/library.ts               the Library's decisions, pure (unit tested)
   lib/libraryActions.ts        the Library's requests
   lib/VerticalPair.svelte      the Switcher's vertical Preview / Program, Cut and Take

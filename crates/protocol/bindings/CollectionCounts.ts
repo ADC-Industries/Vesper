@@ -55,4 +55,12 @@ clearGroups: number,
 /**
  * Stage layouts.
  */
-stageLayouts: number, };
+stageLayouts: number, 
+/**
+ * Vesper Transept's scenes.
+ */
+transeptScenes: number, 
+/**
+ * Vesper Transept's titles.
+ */
+transeptTitles: number, };

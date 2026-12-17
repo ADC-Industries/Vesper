@@ -93,6 +93,7 @@
 pub mod actor;
 pub mod api;
 pub mod audio_inputs;
+pub mod cantor;
 pub mod captions;
 pub mod ccli;
 pub mod codex;
@@ -104,10 +105,12 @@ pub mod edit;
 pub mod element_video;
 pub mod engine;
 pub mod exports;
+pub mod fonts_missing;
 pub mod gateways;
 pub mod heap;
 pub mod idn_doctor;
 pub mod inputs;
+pub mod link_api;
 pub mod live;
 pub mod live_sound;
 pub mod live_sources;
@@ -240,6 +243,10 @@ pub struct ServerConfig {
     /// The Vesper Launcher's local API on this machine (`http://127.0.0.1:5556`), which
     /// `/api/v1/server-machine` passes admins' requests on to (tests: a fake Launcher).
     pub launcher_api: String,
+    /// Vesper Cantor's in-ear phones' HTTPS port ([`protocol::CANTOR_PHONE_PORT`], IDN's desk
+    /// network port; 0: any free one, as tests use), opened while Cantor's desk runs (see
+    /// [`cantor::iem_port`]).
+    pub cantor_phone_port: u16,
 }
 
 impl ServerConfig {
@@ -272,13 +279,98 @@ impl ServerConfig {
             captions: captions::CaptionsOptions::default(),
             idn_doctor: None,
             launcher_api: format!("http://{}", vesper_launcher::config::DEFAULT_LISTEN),
+            cantor_phone_port: protocol::CANTOR_PHONE_PORT,
         }
     }
 }
 
-/// What Transept's library borrows of this server: its screens' pictures and the media
-/// library's images (see [`transept::Host`]).
-struct TranseptHost(std::sync::Weak<Shared>);
+/// What Transept's library borrows of this server: its screens' pictures, the media
+/// library's images and the collection's documents (see [`transept::Host`]). Both weak: the
+/// host lives in the shared state, which the show actor holds.
+struct TranseptHost(std::sync::Weak<Shared>, actor::WeakShowHandle);
+
+impl TranseptHost {
+    /// Runs one change of a Transept document: through the Codex writer on this box, or
+    /// forwarded to the site's Codex from a show box (as a client's write is).
+    fn write_one(
+        &self,
+        sh: &Arc<Shared>,
+        rt: &tokio::runtime::Handle,
+        op: showdocs::DocOp,
+    ) -> Result<(), protocol::ApiError> {
+        use protocol::{ApiError, ErrorCode};
+        if sh.codex().config.role != model::CodexRole::Client {
+            let by = model::ChangeBy {
+                client: "Transept".into(),
+                client_id: None,
+                machine: sh.auth.identity().id.to_string(),
+            };
+            let show = self
+                .1
+                .upgrade()
+                .ok_or_else(|| ApiError::new(ErrorCode::Unavailable, "the server is stopping"))?;
+            return rt
+                .block_on(codex::server::docs(sh, &show, op, None, by))
+                .map(|_| ())
+                .map_err(|e| e.error);
+        }
+        let (method, path, body) = match op {
+            showdocs::DocOp::Create(kind, v) => ("POST", docs_path(kind).to_string(), v),
+            showdocs::DocOp::Update { kind, id, body, .. } => {
+                ("PUT", format!("{}/{id}", docs_path(kind)), body)
+            }
+            showdocs::DocOp::Delete { kind, id, .. } => (
+                "DELETE",
+                format!("{}/{id}", docs_path(kind)),
+                serde_json::Value::Null,
+            ),
+            _ => {
+                return Err(ApiError::new(
+                    ErrorCode::Internal,
+                    "not a Transept document",
+                ));
+            }
+        };
+        let body = if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        let mut req = axum::http::Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", protocol::API_PREFIX))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body))
+            .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
+        req.extensions_mut().insert(auth::Access::Local);
+        rt.block_on(async {
+            let r = codex::write_through::forward(&sh.codex_server(), req).await;
+            if r.status().is_success() {
+                return Ok(());
+            }
+            let status = r.status();
+            let bytes = axum::body::to_bytes(r.into_body(), 1 << 20)
+                .await
+                .unwrap_or_default();
+            Err(serde_json::from_slice::<protocol::ErrorResponse>(&bytes)
+                .map(|e| e.error)
+                .unwrap_or_else(|_| {
+                    ApiError::new(
+                        ErrorCode::Unavailable,
+                        format!("the site's Codex answered {status}"),
+                    )
+                }))
+        })
+    }
+}
+
+/// The REST path of Transept's documents of `kind`.
+fn docs_path(kind: showdocs::DocKind) -> &'static str {
+    match kind {
+        showdocs::DocKind::TranseptTitle => "/transept-titles",
+        _ => "/transept-scenes",
+    }
+}
 
 impl transept::Host for TranseptHost {
     fn screen_frame(&self, screen: &str) -> Option<Arc<RenderedFrame>> {
@@ -313,6 +405,72 @@ impl transept::Host for TranseptHost {
             return Err(format!("{} isn't a picture", asset.name));
         }
         d.content.asset_path(id)
+    }
+
+    fn documents(&self) -> Option<transept::Documents> {
+        let sh = self.0.upgrade()?;
+        let d = sh.data();
+        Some(transept::Documents {
+            scenes: d.content.transept_scenes.clone(),
+            titles: d.content.transept_titles.clone(),
+        })
+    }
+
+    fn write_documents(&self, changes: Vec<transept::DocChange>) -> Result<(), protocol::ApiError> {
+        use protocol::{ApiError, ErrorCode};
+        use showdocs::{DocKind, DocOp};
+        let sh = self
+            .0
+            .upgrade()
+            .ok_or_else(|| ApiError::new(ErrorCode::Unavailable, "the server is stopping"))?;
+        let rt = tokio::runtime::Handle::try_current().map_err(|_| {
+            ApiError::new(ErrorCode::Internal, "Transept's documents: no runtime here")
+        })?;
+        for c in changes {
+            let d = sh.data();
+            let (kind, id, doc, exists) = match c {
+                transept::DocChange::Scene(id, doc) => {
+                    let exists = d.content.transept_scenes.iter().any(|x| x.id == id);
+                    let doc = doc.map(|x| serde_json::to_value(x).unwrap_or_default());
+                    (DocKind::TranseptScene, id, doc, exists)
+                }
+                transept::DocChange::Title(id, doc) => {
+                    let exists = d.content.transept_titles.iter().any(|x| x.id == id);
+                    let doc = doc.map(|x| serde_json::to_value(x).unwrap_or_default());
+                    (DocKind::TranseptTitle, id, doc, exists)
+                }
+            };
+            let uuid: uuid::Uuid = id
+                .parse()
+                .map_err(|_| ApiError::invalid("id", "a Transept document's ID is a UUID"))?;
+            let op = match (doc, exists) {
+                (Some(body), true) => DocOp::Update {
+                    kind,
+                    id: uuid,
+                    body,
+                    if_match: None,
+                },
+                (Some(body), false) => DocOp::Create(kind, body),
+                (None, true) => DocOp::Delete {
+                    kind,
+                    id: uuid,
+                    if_match: None,
+                },
+                (None, false) => continue,
+            };
+            // On a thread of its own: the caller may be any thread (blocking it is the point).
+            std::thread::scope(|s| {
+                s.spawn(|| self.write_one(&sh, &rt, op))
+                    .join()
+                    .unwrap_or_else(|_| {
+                        Err(ApiError::new(
+                            ErrorCode::Internal,
+                            "writing a Transept document failed",
+                        ))
+                    })
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -426,8 +584,17 @@ pub struct Shared {
     /// The renderer's cache sizes, published by the render thread every few seconds
     /// (`/server/stats`).
     pub render_caches: Mutex<Vec<render::CacheSize>>,
-    /// Installed font families and the fallback family (set once the renderer is up).
+    /// Installed font families and the fallback family (set once the renderer is up, again
+    /// whenever the media library's fonts it takes in change).
     pub fonts: Mutex<(Vec<render::FontFamily>, String)>,
+    /// Up with every change of [`Shared::fonts`].
+    pub fonts_generation: AtomicU64,
+    /// The media library's font files on this box, for the renderer and the measurer (set
+    /// by the Codex's media library, [`codex::library::MediaLibrary::set_font_sink`]).
+    pub library_fonts: Arc<render::LibraryFonts>,
+    /// The shown collection's fonts this box lacks, as last worked out
+    /// ([`fonts_missing::collection_missing`]).
+    pub(crate) fonts_missing_memo: Mutex<Option<fonts_missing::Memo>>,
     /// The sans-serif face of printouts' text ([`exports`]), from the renderer's fonts.
     pub print_fonts: exports::PrintFonts,
     /// Slide exports: their spool folder, one at a time.
@@ -472,6 +639,8 @@ pub struct Shared {
     pub live_sources: live_sources::LiveSources,
     /// The box's physical displays (see [`displays`]).
     pub displays: displays::Displays,
+    /// The "Keep in step" groups of IDN outputs and their senders (see [`outputs::StepGroups`]).
+    pub step_groups: Arc<outputs::StepGroups>,
     /// Plays of the audio layer by play ID (kept in step with the show state by the actor).
     pub audios: Mutex<std::collections::HashMap<u64, Arc<sound::LiveAudio>>>,
     /// Who has what open, and the edit locks (see [`presence`]).
@@ -505,6 +674,8 @@ pub struct Shared {
     /// Transept's stream mix: the sound of the streams and recordings (see
     /// [`transept_sound`]).
     pub transept_sound: Arc<transept_sound::TranseptSound>,
+    /// Vesper Cantor: the mixing desk (see [`cantor`]).
+    pub cantor: Arc<cantor::Cantor>,
 }
 
 impl Shared {
@@ -546,6 +717,22 @@ impl Shared {
         }
     }
 
+    /// What Cantor's desk is handed at a start: where it announces itself and the machine's
+    /// IDN Node (see [`cantor::Discovery`]).
+    pub fn cantor_discovery(&self) -> cantor::Discovery {
+        cantor::Discovery {
+            mdns: self.mdns_on.load(Ordering::Relaxed),
+            server: live_sources::discovery_server(self),
+            node: self.mosaic.machine_node(),
+        }
+    }
+
+    /// Cantor's recordings go into the Codex's media library: this box hosts the Codex and its
+    /// library is open ([`cantor::Cantor::set_library`]).
+    pub fn cantor_library(&self) -> bool {
+        self.codex_is_host() && self.library.is_open()
+    }
+
     /// This box holds the site's Codex (role `host`).
     pub fn codex_is_host(&self) -> bool {
         self.codex().config.role == model::CodexRole::Host
@@ -558,8 +745,31 @@ impl Shared {
 
     /// Replaces the documents (reload).
     pub fn set_data(&self, data: Arc<ShowData>) {
-        *self.data.write().unwrap_or_else(|e| e.into_inner()) = data;
+        let old = std::mem::replace(
+            &mut *self.data.write().unwrap_or_else(|e| e.into_inner()),
+            data.clone(),
+        );
         self.search.changed();
+        self.transept_follows(&old, &data);
+    }
+
+    /// Transept takes the collection's scenes and titles when they changed (off this thread:
+    /// it may wait for Transept's own change that wrote them).
+    fn transept_follows(&self, old: &ShowData, new: &ShowData) {
+        if Arc::ptr_eq(&old.content.transept_scenes, &new.content.transept_scenes)
+            && Arc::ptr_eq(&old.content.transept_titles, &new.content.transept_titles)
+        {
+            return;
+        }
+        let t = self.transept.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn_blocking(move || t.take_documents());
+            }
+            Err(_) => {
+                std::thread::spawn(move || t.take_documents());
+            }
+        }
     }
 
     /// The Codex: its collections and this box's active one, with every other collection's
@@ -594,13 +804,15 @@ impl Shared {
     /// Replaces the documents and the Codex state together (a switch of the active collection,
     /// a reload): readers of [`Shared::collection_content`] see both or neither.
     pub fn set_both(&self, data: Arc<ShowData>, codex: Arc<codex::CodexState>) {
+        let old;
         {
             let mut c = self.codex.write().unwrap_or_else(|e| e.into_inner());
             let mut d = self.data.write().unwrap_or_else(|e| e.into_inner());
-            *d = data;
+            old = std::mem::replace(&mut *d, data.clone());
             *c = codex;
         }
         self.search.changed();
+        self.transept_follows(&old, &data);
     }
 
     /// Render-side version of the show state (bumped on every publish).
@@ -1036,6 +1248,7 @@ impl RunningServer {
             sh.transept_streams.shutdown();
             sh.transept_sound.shutdown();
             sh.transept.stop();
+            sh.cantor.stop();
         })
         .await?;
         if let Some(tx) = self.shutdown.take() {
@@ -1086,6 +1299,7 @@ impl Drop for RunningServer {
             sh.transept_streams.shutdown();
             sh.transept_sound.shutdown();
             sh.transept.stop();
+            sh.cantor.stop();
         };
         if let Err(e) = std::thread::Builder::new()
             .name("server-drop".into())
@@ -1232,6 +1446,18 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         let nodes = mosaic_nodes.clone();
         Arc::new(move || nodes.status())
     });
+    // The Node hosted here, named to the site's Site Manager at each of its starts. `vesper`
+    // opens its Node before the server starts, so the first start has it already.
+    site.report_host_node({
+        let nodes = mosaic_nodes.clone();
+        Arc::new(move || nodes.host_identity())
+    });
+    // ...and told, after each of those starts, that this Site Manager is its own: in the site
+    // with no join code or approval, and in the restored site after a restore.
+    site.report_own_site_manager({
+        let nodes = mosaic_nodes.clone();
+        Arc::new(move |sm| nodes.own_site_manager(sm))
+    });
 
     let mut ropts = config.renderer.clone();
     ropts.font_substitutions = data.font_substitutions.clone();
@@ -1240,6 +1466,18 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     let font_dir = data.root.join("fonts");
     if font_dir.is_dir() {
         ropts.font_dirs.push(font_dir);
+    }
+    // The media library's fonts on this box: the renderer and the measurer take them in
+    // whenever they change.
+    let library_fonts = render::LibraryFonts::new();
+    ropts.library_fonts = Some(library_fonts.clone());
+    {
+        let lf = library_fonts.clone();
+        library.set_font_sink(Box::new(move |files| {
+            if lf.set(files) {
+                tracing::info!("the media library's fonts on this box changed");
+            }
+        }));
     }
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1280,6 +1518,9 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         adapter: Mutex::new(None),
         render_caches: Mutex::new(Vec::new()),
         fonts: Mutex::new((Vec::new(), String::new())),
+        fonts_generation: AtomicU64::new(0),
+        library_fonts,
+        fonts_missing_memo: Mutex::new(None),
         print_fonts: exports::PrintFonts::new(ropts.font_dirs.clone(), ropts.system_fonts),
         slide_exports: exports::SlideExports::new(config.data_dir.join("export-spool")),
         font_options: ropts.clone(),
@@ -1297,6 +1538,11 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         transept_streams,
         transept_sound,
         transept_video: Arc::new(transept_video::VideoHub::new()),
+        cantor: Arc::new(cantor::Cantor::load(
+            &config.data_dir,
+            events.clone(),
+            config.cantor_phone_port,
+        )),
         signage: Arc::new(signage::Signage::load(
             &config.data_dir,
             config.open_meteo.clone(),
@@ -1314,6 +1560,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         video_durations: Mutex::new(Default::default()),
         sound: sound::Hub::start(&data.audio_device, config.audio_device.clone()),
         live_sources: live_sources::LiveSources::default(),
+        step_groups: Arc::default(),
         displays: displays::Displays::new(
             config
                 .displays
@@ -1378,6 +1625,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     let show = actor::spawn(shared.clone(), initial);
     let signage_show = show.clone();
     let mirror_show = show.clone();
+    let transept_show = show.clone();
+    let bins_show = show.clone();
     let thumbs = Arc::new(thumbs::Thumbnails::new(shared.clone()));
     let (stx, srx) = tokio::sync::watch::channel(false);
     let (media_stop, media_srx) = tokio::sync::watch::channel(false);
@@ -1458,6 +1707,28 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         tokio::task::spawn_blocking(move || remote_compat::load_settings(&root)).await?;
     compat.apply(&app, compat_settings).await;
     let router = api::router(app);
+    // The Vesper API over IDN's link (the LAN's PCs and remote access): served into this
+    // router in-process.
+    {
+        let site = shared.site.clone();
+        let h = link_api::handler(router.clone(), tokio::runtime::Handle::current());
+        // The pairing routes alone, for machines joined with an off-site join token.
+        let pairing = link_api::pairing_handler(router.clone(), tokio::runtime::Handle::current());
+        // The site's Codex to the site's machines over the link (L3b), in-process too.
+        let codex = vesper_codex::link_stream::site_service(
+            &shared.codex_server(),
+            tokio::runtime::Handle::current(),
+        );
+        // And its media library (`codex::link_library`), at every start of the link.
+        let cs = shared.codex_server();
+        tokio::task::spawn_blocking(move || {
+            site.set_link_api(h);
+            site.set_link_service(protocol::LINK_PAIRING_SERVICE, pairing);
+            site.set_link_service(protocol::LINK_CODEX_SERVICE, codex);
+            vesper_codex::link_library::apply(&cs);
+        })
+        .await?;
+    }
     // The Codex runs show boxes' forwarded writes through these routes (write-through).
     shared.codex_link.set_router(router.clone(), addr);
     let mut srx_serve = srx;
@@ -1557,6 +1828,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         sh.site.start_up();
         // The Codex joins its own site (at once: the Site Manager runs beside it).
         sh.codex_member.follow(&sh.site, sh.codex_is_host());
+        // So does Cantor's desk while Cantor is on (its phones' tokens and port).
+        sh.cantor.follow_site(&sh.site);
         sh.codex_link
             .follow(&sh.codex_server(), sh.codex_member.enrollment());
     })
@@ -1593,6 +1866,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             let ticked = tokio::task::spawn_blocking(move || {
                 s.site.tick();
                 s.codex_member.follow(&s.site, s.codex_is_host());
+                s.cantor.follow_site(&s.site);
+                s.cantor.set_library(s.cantor_library());
                 s.codex_link
                     .follow(&s.codex_server(), s.codex_member.enrollment());
                 s.adopt.resume(&s.codex_server());
@@ -1633,14 +1908,45 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         )));
     shared.transept_streams.start();
     shared.transept_sound.start(shared.sound.engine.tap());
-    shared
-        .transept
-        .set_host(Arc::new(TranseptHost(Arc::downgrade(&shared))));
+    shared.transept_sound.set_cantor(&shared.cantor);
+    // Cantor's audio follows video: the switcher this server runs (Transept), while it runs.
+    let weak = Arc::downgrade(&shared);
+    shared.cantor.set_switcher(Arc::new(move || {
+        let sh = weak.upgrade()?;
+        let st = sh.transept.status();
+        if !st.running {
+            return None;
+        }
+        Some(protocol::CantorSwitcher {
+            name: output::idn::full_name(transept::PROGRAM_NAME).ok()?,
+            cameras: st.cameras.into_iter().map(|c| c.camera.name).collect(),
+        })
+    }));
+    shared.transept.set_host(Arc::new(TranseptHost(
+        Arc::downgrade(&shared),
+        transept_show.downgrade(),
+    )));
     let sh = shared.clone();
     tokio::task::spawn_blocking(move || {
         let discovery = sh.transept_discovery();
         sh.transept.start_saved(&discovery);
     });
+
+    // Vesper Cantor: the desk takes Vesper's program sound, and starts when the setting is on.
+    let weak = Arc::downgrade(&shared);
+    shared.cantor.set_tap(Arc::new(move || {
+        weak.upgrade().map(|sh| sh.sound.engine.tap())
+    }));
+    let sh = shared.clone();
+    tokio::task::spawn_blocking(move || {
+        let discovery = sh.cantor_discovery();
+        // Recordings into the Codex's media library while this box hosts it.
+        sh.cantor.set_library(sh.cantor_library());
+        sh.cantor.start_saved(&discovery);
+    });
+
+    // Cantor's phones: their expiry dates, looked at every second.
+    cantor::voice::start(&shared, stx.subscribe());
 
     // Mosaic: the site's display boxes, read every few seconds (on the site's server).
     mosaic::start(&shared, stx.subscribe());
@@ -1653,6 +1959,9 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     // Presence and edit locks site-wide (a show box reports to the site's Codex; the Codex box
     // pushes the site's list to the boxes).
     codex::site_presence::start(&shared);
+    // The Codex on this machine's own link, where this server is a machine of another
+    // server's site (L3b).
+    codex::link_service::start(&shared);
 
     // Settings backups: this box's settings looked at every `poll` (the daily snapshot, and
     // one a while after they last changed).
@@ -1709,6 +2018,24 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             sh.codex_writer.refresh_marks(&sh.codex_server()).await;
         }
     });
+
+    // Manual media bins on the media library's sets (on the box that hosts the Codex): the
+    // one-time conversion at the first pass, then after writes and the library's set changes.
+    tokio::spawn(codex::bin_sets::run(
+        shared.codex_server(),
+        Arc::new(bins_show.clone()),
+        stx.subscribe(),
+    ));
+    // Sharing media between campuses (the library's sync of chosen sets, on-demand, the
+    // Codex's pins): applied at the start, after changes and every few seconds.
+    tokio::spawn(codex::campuses::run(shared.codex_server(), stx.subscribe()));
+    // Media files' settings changed elsewhere (the library's `data_changed`), into what their
+    // assets leave unset.
+    tokio::spawn(codex::item_data::run(
+        shared.codex_server(),
+        Arc::new(bins_show),
+        stx.subscribe(),
+    ));
 
     // Vesper's releases on GitHub, into the site's update channel (when a check is due).
     let sh = shared.clone();

@@ -52,6 +52,8 @@
           ["Themes", counts.themes],
           ["Props", counts.props],
           ["Stage themes", counts.stageLayouts],
+          ["Transept scenes", counts.transeptScenes],
+          ["Transept titles", counts.transeptTitles],
         ]
       : [],
   );

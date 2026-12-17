@@ -145,6 +145,8 @@ pub async fn run_action(
             if let Some(cur) = l.installed(product).version
                 && l.products().iter().any(|p| &p.product == product)
             {
+                // Kept by the machine's chosen role from now on.
+                l.tick_added(product);
                 return Ok(UpdateOutcome {
                     from: Some(cur.clone()),
                     to: cur,
@@ -178,6 +180,12 @@ pub async fn run_action(
             .await;
             if added && !matches!(&r, Ok(o) if o.result == protocol::UpdateResult::Installed) {
                 l.forget_added(product);
+            }
+            // Added: ticked in the choice of a role chosen here, or the roles pass (every
+            // check) would remove what it doesn't tick (Transept and Cantor, which no role
+            // ticks by default).
+            if matches!(&r, Ok(o) if o.result == protocol::UpdateResult::Installed) {
+                l.tick_added(product);
             }
             // Reported with its reason (a product whose first install failed isn't managed
             // here any more, so its own outcome isn't).

@@ -1308,7 +1308,11 @@ async fn pairing_keys_never_used_are_revoked_after_a_day() {
         .collect();
     assert_eq!(
         states,
-        [("oriel", "notInstalled"), ("transept", "notInstalled")],
+        [
+            ("oriel", "notInstalled"),
+            ("transept", "notInstalled"),
+            ("cantor", "notInstalled")
+        ],
         "{pcs}"
     );
     server.shutdown().await.unwrap();

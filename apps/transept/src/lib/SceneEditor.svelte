@@ -103,7 +103,9 @@
   let confirmDelete = $state(false);
   let deleteError = $state<string | null>(null);
 
-  let readonly = $derived(!rights.edit || !!scene?.camera);
+  // Scenes are operators' too; the global layers are set up by admins.
+  let canEdit = $derived(scene ? rights.scenes : rights.edit);
+  let readonly = $derived(!canEdit || !!scene?.camera);
   let sceneDirty = $derived(!!scene && !scene.camera && (name.trim() !== scene.name || !sameLayers(layers, scene.layers)));
   let dirtyGlobals = $derived(gdraft.filter((g) => !sameLayers([g], globals.filter((x) => x.id === g.id))));
   let dirty = $derived(sceneDirty || dirtyGlobals.length > 0);
@@ -398,7 +400,7 @@
           { id: "colour", label: "Colour" },
         ]),
   );
-  let canAdd = $derived(rights.edit && (scene ? !scene.camera && room > 0 : globals.length < MAX_GLOBAL_LAYERS && layerRoomForGlobal()));
+  let canAdd = $derived(canEdit && (scene ? !scene.camera && room > 0 : globals.length < MAX_GLOBAL_LAYERS && layerRoomForGlobal()));
   function layerRoomForGlobal(): boolean {
     return scenes.every((s) => s.camera || s.layers.length + globals.length < MAX_LAYERS);
   }
@@ -422,7 +424,7 @@
         <Button size="sm" icon={Send} disabled={!rights.live || !sw || onPreview} title={onPreview ? "This scene is on preview" : "Puts this scene on preview in the switcher, so its real picture shows under the boxes"} onclick={() => void act.toPreview(scene.id)}>
           {onPreview ? "On preview" : "Send to preview"}
         </Button>
-        {#if rights.edit}
+        {#if canEdit}
           {#if scene.camera}
             <Button size="sm" icon={Copy} onclick={() => void duplicate()}>Duplicate</Button>
           {:else}
@@ -436,7 +438,7 @@
           {/if}
         {/if}
       {/if}
-      {#if rights.edit && (!scene || !scene.camera)}
+      {#if canEdit && (!scene || !scene.camera)}
         <Button size="sm" icon={Undo} iconOnly aria-label="Revert" title="Revert: drop the changes not saved" disabled={!dirty || busy} onclick={revert} />
         <Button size="sm" variant="primary" disabled={!dirty || busy} onclick={() => void save()} data-testid="save-scene">
           {#if busy}<Loader size={14} class="spin" />{/if}
@@ -453,10 +455,10 @@
     {#if scene?.camera}
       <p class="note" role="status">
         This is {cameras.find((c) => c.id === scene.camera)?.name ?? "a camera"}'s own scene: it follows its camera and isn't changed here.
-        {#if rights.edit}Duplicate it to make a scene you can change.{/if}
+        {#if canEdit}Duplicate it to make a scene you can change.{/if}
       </p>
-    {:else if !rights.edit}
-      <p class="note" role="status">{rights.live ? "Operators show and hide layers here; admins change scenes." : "Only admins change scenes."}</p>
+    {:else if !canEdit}
+      <p class="note" role="status">{scene ? "Only operators and admins change scenes." : rights.live ? "Operators show and hide global layers here; admins change them." : "Only admins change the global layers."}</p>
     {/if}
 
     <div class="stage">
@@ -520,7 +522,7 @@
   <aside class="side" aria-label="Layers">
     <div class="lhead">
       <h2 class="label">Layers · top to bottom</h2>
-      {#if rights.edit}
+      {#if canEdit}
         <div class="add">
           <Button size="sm" icon={Plus} disabled={!canAdd} onclick={() => (addOpen = !addOpen)} title={canAdd ? "Add a layer" : scene?.camera ? "A camera's own scene isn't changed" : "No room: 16 layers at most, the global ones counted"} aria-expanded={addOpen}>
             {scene ? "Add layer" : "Add global layer"}

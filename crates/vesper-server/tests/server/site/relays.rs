@@ -23,7 +23,6 @@ fn enroll(fx: &Fixture, ds_port: u16, name: &str, role: DeviceRole) -> Arc<Enrol
         name: name.into(),
         role,
         passphrase: None,
-        admin_code: None,
     })
     .expect("enrollment starts")
 }

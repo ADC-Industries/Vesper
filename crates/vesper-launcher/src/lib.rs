@@ -30,6 +30,8 @@
 //!   the name for this PC and its short code.
 //! - [`http`]: a minimal HTTP/1.0 client for the LAN (`vesper-client`'s, which also pairs,
 //!   talks to the site's server and stores the site's keys).
+//! - [`link`]: the PC's link to its site over IDN's link (joined at pairing with the site's
+//!   enrolment token) and the apps' local proxy to the server's API over it.
 //! - [`cli`]: the command line: `vesper-launcher join` (a headless join), `site create` (a
 //!   headless server's new site and its first PC's code), `admin-password reset`.
 
@@ -38,14 +40,17 @@
 pub mod api;
 pub mod channel;
 pub mod cli;
+pub mod cloudflared;
 pub mod config;
 pub mod diagnostics;
 pub mod github;
 pub mod health;
 pub mod install;
 pub mod launcher;
+pub mod link;
 pub mod machine;
 pub mod mosaic_display;
+pub mod offsite;
 pub mod own_log;
 pub mod products;
 pub mod roles;

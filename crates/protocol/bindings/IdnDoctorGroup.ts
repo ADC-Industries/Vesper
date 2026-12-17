@@ -8,7 +8,7 @@ import type { IdnDoctorCheck } from "./IdnDoctorCheck";
 export type IdnDoctorGroup = { 
 /**
  * IDN's group id: `network`, `node`, `clock`, `firewall`, `shared_network`, `discovery`,
- * `media` or `gpu`.
+ * `media` or `gpu`; or Vesper's own `helpers` (its helper programs).
  */
 id: string, 
 /**

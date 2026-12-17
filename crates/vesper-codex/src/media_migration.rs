@@ -506,7 +506,7 @@ pub fn run(
 /// Takes one blob in (see the module docs). `Ok(None)`: the library doesn't take it (left in
 /// the old store).
 fn take_in(
-    server: &idn_open_protocol::library::server::LibraryServer,
+    server: &idn_library::server::LibraryServer,
     library: &MediaLibrary,
     media: &Path,
     staging: &Path,

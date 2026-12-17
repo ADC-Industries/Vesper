@@ -4,7 +4,9 @@
 //!
 //! This version answers `GET box`, `GET state`, `GET thumbnail`, `GET diagnostics`,
 //! `GET sound/devices`, `POST feed`, `POST settings`, `POST identify`, `POST test_pattern`,
-//! `POST power` ([`crate::power`]), `GET media`, `PUT` / `DELETE media/{name}`, the screens'
+//! `POST power` ([`crate::power`]), `POST link` (the site's server enrols the box's IDN Node on
+//! the site's link, `docs/REMOTE-ACCESS-PLAN.md` L3b: `202` at once, the join in the
+//! background) and `GET link` (the link, and why the last join failed), `GET media`, `PUT` / `DELETE media/{name}`, the screens'
 //! fallback slideshows (`GET`/`POST slideshow`, `PUT slideshow/stills/{sha256}`: [`crate::slideshow`]),
 //! and on loopback alone `POST join` / `GET join` (the site's join code for the Node the service
 //! hosts, [`local_only`]). The loopback port reads (`GET media`, `GET slideshow` too) but
@@ -19,8 +21,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use protocol::mosaic_box::{
-    BoxFeed, BoxIdentify, BoxInfo, BoxMediaList, BoxPower, BoxSettings, BoxSlideshow,
-    BoxSlideshows, BoxState, BoxTestPattern, ThumbnailQuery,
+    BoxFeed, BoxIdentify, BoxInfo, BoxLink, BoxLinkState, BoxMediaList, BoxPower, BoxSettings,
+    BoxSlideshow, BoxSlideshows, BoxState, BoxTestPattern, BoxTv, ThumbnailQuery,
 };
 use protocol::{ApiError, ErrorCode};
 use std::sync::Arc;
@@ -76,6 +78,11 @@ pub trait Backend: Send + Sync + 'static {
     fn power(&self, _p: &BoxPower) -> Result<(), ApiError> {
         Err(not_yet("display power"))
     }
+    /// `POST tv` (blocking: the TV takes up to a second to answer): asks a screen's TV over
+    /// HDMI-CEC.
+    fn tv(&self, _t: &BoxTv) -> Result<(), ApiError> {
+        Err(not_yet("TV control"))
+    }
     /// `GET slideshow`: the screens' fallback slideshows and the stills the box has.
     fn slideshows(&self) -> Result<BoxSlideshows, ApiError> {
         Err(not_yet("fallback slideshows"))
@@ -87,6 +94,17 @@ pub trait Backend: Send + Sync + 'static {
     /// `POST slideshow`: a screen's fallback slideshow (no items: none).
     fn set_slideshow(&self, _show: &BoxSlideshow) -> Result<(), ApiError> {
         Err(not_yet("fallback slideshows"))
+    }
+    /// `POST link` (the network, with a site token): the box's IDN Node joins the site's link
+    /// with the token the site's server minted for it, in the background (one join at a time:
+    /// a token that comes while one runs isn't used). The link now, at once (`joining`).
+    fn link(&self, _req: &BoxLink) -> Result<BoxLinkState, ApiError> {
+        Err(not_yet("the site's link"))
+    }
+    /// `GET link` (the network, with a site token): the box's link now, and why the last join
+    /// failed (blocking: reads the Node's link).
+    fn link_state(&self) -> Result<BoxLinkState, ApiError> {
+        Err(not_yet("the site's link"))
     }
     /// `POST join` (loopback): hands the code to the site (blocking: a site search may take
     /// a few seconds). The membership just after.
@@ -287,6 +305,26 @@ async fn post_settings(
     Ok(axum::Json(b.state()))
 }
 
+/// `202` at once: the join runs in the background (it may wait up to half a minute for the
+/// site's answer, longer than the site's server waits for this one).
+async fn post_link(
+    State(b): State<Shared>,
+    body: Result<axum::Json<BoxLink>, JsonRejection>,
+) -> Result<(StatusCode, axum::Json<BoxLinkState>), Failure> {
+    let axum::Json(req) = body.map_err(bad_body)?;
+    let st = tokio::task::spawn_blocking(move || b.link(&req))
+        .await
+        .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
+    Ok((StatusCode::ACCEPTED, axum::Json(st)))
+}
+
+async fn get_link(State(b): State<Shared>) -> Result<axum::Json<BoxLinkState>, Failure> {
+    let st = tokio::task::spawn_blocking(move || b.link_state())
+        .await
+        .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
+    Ok(axum::Json(st))
+}
+
 async fn post_power(
     State(b): State<Shared>,
     body: Result<axum::Json<BoxPower>, JsonRejection>,
@@ -296,6 +334,20 @@ async fn post_power(
         .await
         .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
     Ok(axum::Json(st))
+}
+
+async fn post_tv(
+    State(b): State<Shared>,
+    body: Result<axum::Json<BoxTv>, JsonRejection>,
+) -> Result<axum::Json<serde_json::Value>, Failure> {
+    let axum::Json(t) = body.map_err(bad_body)?;
+    let screen = t.screen;
+    tokio::task::spawn_blocking(move || b.tv(&t))
+        .await
+        .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
+    Ok(axum::Json(
+        serde_json::json!({"screen": screen, "asked": true}),
+    ))
 }
 
 async fn get_thumbnail(
@@ -464,6 +516,8 @@ pub fn network_router(backend: Shared, tokens: Arc<dyn Tokens>) -> Router {
         .route("/api/v1/identify", post(post_identify))
         .route("/api/v1/test_pattern", post(post_test_pattern))
         .route("/api/v1/power", post(post_power))
+        .route("/api/v1/tv", post(post_tv))
+        .route("/api/v1/link", post(post_link).get(get_link))
         .route(
             "/api/v1/media/{name}",
             axum::routing::put(put_media).delete(delete_media).layer(
@@ -495,6 +549,8 @@ pub fn loopback_router(backend: Shared, secret: Arc<str>) -> Router {
         .route("/api/v1/identify", any(read_only))
         .route("/api/v1/test_pattern", any(read_only))
         .route("/api/v1/power", any(read_only))
+        .route("/api/v1/tv", any(read_only))
+        .route("/api/v1/link", any(read_only))
         .route("/api/v1/media/{name}", any(read_only))
         .route("/api/v1/slideshow", post(read_only))
         .route("/api/v1/slideshow/stills/{sha256}", any(read_only))

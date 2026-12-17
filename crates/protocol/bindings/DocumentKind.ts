@@ -4,4 +4,4 @@
  * The kinds of stored documents (one directory each). Also usable as the `{kind}`
  * segment of generic REST routes.
  */
-export type DocumentKind = "library" | "presentation" | "globalGroup" | "playlistNode" | "mediaBin" | "mediaAsset" | "mediaRoot" | "theme" | "screen" | "look" | "mask" | "videoInput" | "audioInput" | "timer" | "stageLayout" | "clearGroup" | "prop" | "message" | "macro" | "showSettings" | "outputBinding" | "inputBinding" | "audioInputBinding" | "mediaRootBinding" | "audioDeviceConfig" | "fontSubstitutionTable" | "captionsConfig" | "codexInfo" | "collection" | "codexConfig" | "unknown";
+export type DocumentKind = "library" | "presentation" | "globalGroup" | "playlistNode" | "mediaBin" | "mediaAsset" | "mediaRoot" | "theme" | "screen" | "look" | "mask" | "videoInput" | "audioInput" | "timer" | "stageLayout" | "clearGroup" | "prop" | "message" | "macro" | "transeptScene" | "transeptTitle" | "showSettings" | "outputBinding" | "inputBinding" | "audioInputBinding" | "mediaRootBinding" | "audioDeviceConfig" | "fontSubstitutionTable" | "captionsConfig" | "codexInfo" | "collection" | "codexConfig" | "unknown";

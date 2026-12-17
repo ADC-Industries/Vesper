@@ -42,7 +42,7 @@
   let dirty = $derived(!!draft && !!settings && JSON.stringify(recordingPayload(draft)) !== JSON.stringify(recordingPayload(recordingFormFrom(settings.recording))));
   let errors = $state<RecordingErrors>({});
   let busy = $state(false);
-  let disk = $derived(diskLeft(streams.status?.disk, streams.status?.recording, settings?.recording.minFreeGb));
+  let disk = $derived(diskLeft(streams.status?.disk));
   /** The default folder: the one in use while none is set. */
   let defaultFolder = $derived(settings && !settings.recording.folder ? settings.recordingsFolder : null);
   let qualities = $derived(QUALITIES.map((q) => ({ value: q, label: `${qualityName(q)} · ${scaledMbps(RECORDING_MBPS[q], format, true)} Mb/s` })));
@@ -155,7 +155,7 @@
         </div>
         {#if disk}
           <p class="space" class:low={disk.low} data-testid="rec-disk">
-            <span class="lbl">Space</span>{disk.text}{dirty ? " (as saved)" : ""}{disk.low ? ": too little to start a recording" : ""}
+            <span class="lbl">Space</span>{disk.text}{dirty ? " (as saved)" : ""}{disk.tooLittle ? ": too little to start a recording" : disk.warn ? `: ${disk.warn.charAt(0).toLowerCase()}${disk.warn.slice(1)}` : ""}
           </p>
         {/if}
       </section>

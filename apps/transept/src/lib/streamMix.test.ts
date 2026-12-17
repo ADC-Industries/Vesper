@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import type { TranseptSoundSource } from "$protocol";
 import {
+  CANTOR_VERTICAL_BUS,
   MAX_DB,
   MIN_DB,
   canTapMore,
   dbText,
   dbToPos,
+  deskBusName,
+  deskBusOptions,
   meterHeight,
   meterZone,
   posToDb,
@@ -131,5 +134,25 @@ describe("throttle", () => {
     t.flush();
     expect(sent).toEqual([1, 3, 4]);
     vi.useRealTimers();
+  });
+});
+
+describe("Cantor's desk buses", () => {
+  it("names desk buses for people", () => {
+    expect(deskBusName("stream")).toBe("Stream bus");
+    expect(deskBusName("main")).toBe("Main");
+    expect(deskBusName("matrix:2")).toBe("Matrix 2");
+    expect(deskBusName("group:3")).toBe("Group 3");
+    expect(deskBusName("aux:12")).toBe("Aux 12");
+    expect(deskBusName("odd")).toBe("odd");
+  });
+
+  it("offers the matrix mixes first, then main, the groups and the auxes", () => {
+    const o = deskBusOptions();
+    expect(o).toHaveLength(8 + 1 + 8 + 16);
+    expect(o[0]).toEqual({ value: CANTOR_VERTICAL_BUS, label: "Matrix 1" });
+    expect(o[8]!.value).toBe("main");
+    expect(o.at(-1)!.value).toBe("aux:16");
+    expect(o.some((b) => b.value === "stream")).toBe(false);
   });
 });

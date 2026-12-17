@@ -29,12 +29,14 @@
 //! IDN's captions worker with whisper's buffers and `media-convert`, have it too). The trimmer
 //! stays for what is left on glibc.
 //!
-//! **Not IDN's `idn_common::memory::tune()`** (IDN v0.3.8-Beta18): it makes the same two
-//! settings (256 KiB, 4 arenas), but takes its values from its own switches (`IDN_MALLOC_TUNE`,
-//! `IDN_MALLOC_MMAP_KB`, `IDN_MALLOC_ARENAS`) and doesn't leave a setting the environment makes
-//! in `GLIBC_TUNABLES` or `MALLOC_MMAP_THRESHOLD_` / `MALLOC_ARENA_MAX` to the admin, as this
-//! one does (an admin's service override, or a soak run measuring other values with
-//! `GLIBC_TUNABLES`, would be overridden).
+//! **Not IDN's `idn_common::memory::tune()`** (since IDN v0.3.8-Beta18, unchanged in
+//! v0.4.30-Beta65, whose docs/HOSTING.md asks every program hosting IDN's parts to call it; the
+//! Vesper Launcher and Mosaic Display do): it makes the same two settings (256 KiB, 4 arenas),
+//! but takes its values from its own switches (`IDN_MALLOC_TUNE`, `IDN_MALLOC_MMAP_KB`,
+//! `IDN_MALLOC_ARENAS`) and doesn't leave a setting the environment makes in `GLIBC_TUNABLES`
+//! or `MALLOC_MMAP_THRESHOLD_` / `MALLOC_ARENA_MAX` to the admin, as this one does (an admin's
+//! service override, or a soak run measuring other values with `GLIBC_TUNABLES`, would be
+//! overridden).
 //!
 //! **Switches.** Both are cargo features of `vesper-server`, independent: `glibc-tuning` (the C
 //! side, on by default) and `mimalloc` (Rust's allocator, off by default). Changing either is a

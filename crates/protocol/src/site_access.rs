@@ -4,7 +4,7 @@
 //! server machine's Vesper Launcher.
 //!
 //! - **PCs** ([`SitePc`]): one row per PC in the site, with the keys its apps hold (its Vesper
-//!   Launcher's machine key, and one key per app ([`PcApp`]: Oriel, Transept)), its role
+//!   Launcher's machine key, and one key per app ([`PcApp`]: Oriel, Transept, Cantor)), its role
 //!   ([`PcRole`]) and when it was last seen. Approving a Launcher's pairing makes them all at
 //!   once; the Launcher holds the app keys until each app is installed and takes its own. A
 //!   display box gets its Launcher key only. Oriel paired by itself (no Launcher) is a row with
@@ -105,9 +105,10 @@ pub struct PcKey {
     pub last_used: Option<String>,
 }
 
-/// A Vesper app that holds a key of its own on each PC (`Oriel – <PC>`, `Transept – <PC>`): made
-/// with the PC's Launcher pairing, held by the Launcher and handed to the app on that PC
-/// (`GET /launcher/v1/app-key/{app}`). Spelled `oriel`, `transept` on the wire and in paths.
+/// A Vesper app that holds a key of its own on each PC (`Oriel – <PC>`, `Transept – <PC>`,
+/// `Cantor – <PC>`): made with the PC's Launcher pairing, held by the Launcher and handed to the
+/// app on that PC (`GET /launcher/v1/app-key/{app}`). Spelled `oriel`, `transept`, `cantor` on
+/// the wire and in paths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum PcApp {
@@ -115,17 +116,20 @@ pub enum PcApp {
     Oriel,
     /// Vesper Transept, the livestream switcher's app.
     Transept,
+    /// Cantor | Live, the sound desk's app (of the Vesper Cantor family).
+    Cantor,
 }
 
 impl PcApp {
     /// Every app, in the order they are listed.
-    pub const ALL: [PcApp; 2] = [PcApp::Oriel, PcApp::Transept];
+    pub const ALL: [PcApp; 3] = [PcApp::Oriel, PcApp::Transept, PcApp::Cantor];
 
     /// Its id, as on the wire and in paths (`oriel`).
     pub fn as_str(self) -> &'static str {
         match self {
             PcApp::Oriel => "oriel",
             PcApp::Transept => "transept",
+            PcApp::Cantor => "cantor",
         }
     }
 
@@ -134,6 +138,7 @@ impl PcApp {
         match self {
             PcApp::Oriel => "Oriel",
             PcApp::Transept => "Transept",
+            PcApp::Cantor => "Cantor | Live",
         }
     }
 
@@ -180,7 +185,8 @@ pub struct SitePc {
     /// Launcher; `pc-` and 16 hex digits for one paired by Oriel alone (or a browser).
     pub id: String,
     /// Its name (the Launcher's machine name, or the name Oriel paired with). Its keys are named
-    /// after it: `Vesper Launcher – <name>`, `Oriel – <name>`, `Transept – <name>`.
+    /// after it: `Vesper Launcher – <name>`, `Oriel – <name>`, `Transept – <name>`,
+    /// `Cantor – <name>`.
     pub name: String,
     /// Its role.
     pub role: PcRole,
@@ -471,7 +477,8 @@ mod tests {
             assert_eq!(s(&a), format!("\"{a}\""));
             assert_eq!(PcApp::parse(a.as_str()), Some(a));
         }
-        assert_eq!(PcApp::parse("cantor"), None);
+        assert_eq!(PcApp::parse("cantor"), Some(PcApp::Cantor));
+        assert_eq!(PcApp::parse("mosaic"), None);
         let keys: std::collections::BTreeMap<PcApp, u8> = [(PcApp::Transept, 2)].into();
         assert_eq!(s(&keys), r#"{"transept":2}"#, "an app is a map key too");
         assert_eq!(

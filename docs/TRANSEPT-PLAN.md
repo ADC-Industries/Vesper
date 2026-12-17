@@ -98,10 +98,62 @@ The Library UI (lane U3) is done: `apps/transept` README, "The Library page".
   `Source` has no file input: needs a file/media input first); the rest of the engine's layer
   look (rotation, blend modes, borders, rounded corners) and filters (chroma/luma keys, LUTs);
   title fields, clocks, timers and data-driven titles; a lower third fed from Vesper's current
-  slide text (a screen input showing a lower-third look does that today); scene thumbnails
-  from `scene_jpeg`; a chosen multiview layout (`set_multiview_layout`); storing scenes and
-  titles as Vesper documents so the Codex carries them (they're in `machine/transept.json`, which
-  the settings backups take).
+  slide text (a screen input showing a lower-third look does that today). (Scenes and titles as
+  Vesper documents: done, lane T3 below; scene thumbnails from `scene_jpeg` and a chosen
+  multiview layout: done, lane T7 below.)
+
+## Done: scenes and titles as Vesper documents (lane T3)
+
+Server side (`crates/vesper-server/src/transept/documents.rs`; the protocol README's "Scenes and
+titles as documents"). Designed as the nearest collection document kinds (macros and clear
+groups: `showdocs`, `CollectionUpdate`, the Codex writer).
+
+- **Two collection document kinds**, `transeptScene` (`TranseptSceneDoc`: name, sort key,
+  layers, vertical framing) and `transeptTitle` (`TranseptTitleDoc`: name, sort key, the
+  `TranseptTitle`), in `data::COLLECTION_KINDS`: loaded with the collection, written by the
+  Codex writer (change log, trash, `documentChanged`), in packages and exports (Open from can
+  pick a scene, with the titles and scenes it shows), two-way sync (deletes through
+  `/transept-scenes`/`/transept-titles`), show boxes' mirrors and write-through. Generic routes
+  `/api/v1/transept-scenes` and `/api/v1/transept-titles`, checked as documents only.
+- **Roles (owner, 2026-12-07):** operators make, change, reorder, duplicate and delete scenes
+  and titles (the documents routes, Transept's own scene routes, a scene's vertical framing, a
+  title input); viewers read them. The other inputs, the global layers and the rest of the
+  setup stay admins'. Transept's Library gives operators the scene editor and **Add title**.
+  Open question for the owner: a camera's own scene's vertical framing is operators' too for
+  now (the route doesn't tell the scenes apart); say if it should stay admins'.
+- **Stay the box's** (`machine/transept.json`, its settings backups): the setting, format,
+  cameras and their own scenes, the other inputs (network sources, stills, colours, screens,
+  presets: per-box hardware and media), global layers, rundowns, captions, the vertical
+  version's setup, the stream mix, the buses; and the **show-time state**: layers shown or
+  hidden by operators and a title's live text where they differ from the documents (an
+  operator's change is never a Codex write: it must work while a show box's Codex is away),
+  and the order of the scenes (new ones from the collection go last, by sort key).
+- **One view:** the library keeps working on one document; scenes and titles come from the
+  collection (`compose`), the file keeps the rest (`machine_part`). A change through
+  Transept's routes is checked against the box, written into the collection (forwarded to the
+  Codex from a show box; `503`, nothing kept, while it can't be reached), then the file.
+  Any change of the documents (an edit here or on another box, a sync, a package, a switch of
+  collection) is taken at once (`Shared::set_data` → `Transept::take_documents`): titles set
+  again, scenes added, renamed or removed and every scene's layers sent again.
+- **Moved, not kept twice:** a settings file from before (an older server, an old settings
+  backup restored) has its scenes and titles written into the collection at the next start or
+  restore and dropped from the file (a document already there wins). While the collection
+  can't take them (a show box whose Codex is away) they stay in the file and the library works
+  from it as before, until the next start.
+- **Decision: a scene naming a machine-local input on another box** (a camera, an input or a
+  scene that box doesn't have) is **kept**, shown as **"input missing"**: the layer shows
+  nothing (transparent on the engine, never black), the scene's `problem` names the layers, and it
+  works as soon as a camera or input of that name exists there: a scene document carries the
+  names of the cameras and inputs it shows (`names`, by ID), and a box without that ID shows
+  its own of the same name (ignoring case; found again when one is added or renamed, and then
+  saved with this box's ID, the name kept, so every box keeps finding it). It stays editable there, its missing
+  layers kept as they are. (A title is a document, so a scene showing a title finds it on
+  every box of the collection.)
+- **Settings backups** no longer hold the scenes and titles: the collection does (its export,
+  a sync, the trash and history of the Codex).
+- **Not done:** Oriel's Open from dialog doesn't list Transept scenes yet (the API does);
+  the Transept app has no Send to / Open from of its own; a title's history (only presentations,
+  playlists, themes and macros keep versions).
 
 ## Done: the Switcher page (lane U2)
 
@@ -166,8 +218,9 @@ Frontend only (`apps/transept`); details in `apps/transept/README.md`, "Output".
 
 ## Done: settings backups and the video's stop notice (lane BN)
 
-- **Backups:** `machine/transept.json` (the setting, format, cameras and presets, scenes, the
-  buses, the transition) is an item of the box's settings snapshot (key
+- **Backups:** `machine/transept.json` (the setting, format, cameras and presets, the cameras'
+  scenes, the buses, the transition; since lane T3 not the scenes made here nor the titles,
+  which are collection documents) is an item of the box's settings snapshot (key
   `machine/transept.json`, kind `transept`; `vesper-codex`'s `backups/vesper.rs`). A restore
   that writes or removes it has the server take it at once (`codex::Server::reload_transept` →
   `Transept::reload_restored`): the engine stopped, the file read again, the engine started
@@ -263,6 +316,29 @@ The owner's simple stream mix (Cantor's full mixer comes later). Server:
   (`AudioSource::Routed`, `take_feed`), the program's follow-cut sound (`FollowProgram`) as a
   source, stems as recording tracks, Opus for the monitor off the LAN, loudness metering, and the
   design's channel settings dialog and strip reordering.
+
+## Done: Transept on Cantor (lane C4)
+
+While Vesper Cantor's desk runs on the same server, the stream is **mixed in Cantor**: its sound
+is the desk's stream bus, and the Switcher's Stream mix strip shows "Mixed in Cantor", a fader
+per desk channel (its send into the stream bus) and the stream bus as the master. When the desk
+stops, Transept's own mix (above) is back at once; the switch is a 100 ms crossfade, nothing
+restarts. Server: `src/cantor/stream.rs` (the desk's buses tapped, the strip's view and moves)
+and `src/transept_sound.rs` (the queue and the crossfade, the vertical gateways); API in the
+protocol README, "Stream mix" ▸ "Mixed in Cantor"; the plan in `docs/CANTOR-PLAN.md`.
+
+- **Why in process, not `switcher_feed`:** the engine's `switcher_feed` routes a desk bus to a
+  switcher output over the routing matrix; its documented buses are main, aux, group and matrix
+  (not the stream bus), and it needs the machine's IDN Node. Both engines run in Vesper's
+  process, so Vesper taps the desk's output (`Console::output().tap`) and feeds the program's
+  gateways itself, as it already does with Vesper's own sound. Asked IDN's maintainers whether
+  `switcher_feed` takes the stream bus (queued); nothing here depends on the answer.
+- **The vertical version:** follow mode takes the stream bus; separate mode a desk bus an admin
+  picks in Config ▸ Stream sound (default Matrix 1), put on two more desk outputs.
+- **Switcher outputs as desk inputs:** the engine's own (`switcher_inputs`, with the machine's
+  IDN Node); Cantor's routing takes them.
+- **Left:** solo from Transept's strip (the desk's solo is the engineer's headphones, lane C3),
+  the desk's stream loudness (the typed meters' `stream`, `bus_lufs` place 41) on the strip, "Open in Cantor".
 
 ## Done: Stream & record and Config ▸ Streaming / Recording (lane U4)
 
@@ -386,6 +462,79 @@ captions control under Program and Config ▸ Captions (`apps/transept/README.md
   used: Vesper hands lines in process; a caption style setting (font, position) for the band;
   translations into a second caption channel.
 
+## Done: Stream Deck keys and MIDI pads (lane T5)
+
+App only (no server change): Config ▸ Controllers in Transept, Oriel's Settings ▸ Controllers on
+the same code. The devices (Stream Decks over USB HID, MIDI inputs and pad lights, key images) are
+the crate `vesper-controllers`, which both apps' shells wrap in the same Tauri commands; the
+mapping model (decks, pages, MIDI learning, press flash, export and import) is
+`@vesper/client/controllers`. Each app keeps its own actions and mappings (local storage, this
+computer only).
+
+- **Actions** (`apps/transept/src/lib/controllerActions.ts`): preview input N (the Nth scene, as
+  the keys 1–9), a scene to preview, cut, auto (take), fade to black, a camera preset (a camera, or
+  the camera of the scene on preview), go live / stop (the destinations ticked for Go live),
+  record start / stop, captions on / off, a global layer shown / hidden, deck pages. They go
+  through the Switcher's own requests, for operators and admins only.
+- **Hold:** fade to black, going live or stopping, and stopping a recording go only after the key
+  or pad is held 0.5 s (the Switcher's fade-to-black rule; the key shows an amber ring meanwhile).
+  A MIDI pad's release is its note off, or a control change going below 64; a program change can't
+  hold, so it doesn't run those.
+- **Feedback:** keys with a scene show tally (red background and ring on program, green on
+  preview); go live, record and fade to black light red while on; captions, a shown global layer
+  and a running take light green. MIDI pads with lights follow the same state.
+- **Linux:** the Transept .deb installs its own udev rule
+  (`60-vesper-transept-streamdeck.rules`, same contents as Oriel's) and depends on `libasound2`.
+- **Not verified here:** the Tauri shells weren't built in the lane (the combined run builds them);
+  with a real Stream Deck and MIDI controller. Oriel and Transept running on one computer both
+  open the same decks (each draws its own keys): one app per deck is the operator's choice for now.
+
+## Done: tally and the recording disk's time left (lane T6)
+
+- **Tally from the engine:** the engine's state already says, per input, whether it shows on
+  program (on air) or on preview, itself or through a scene (its `inputs[].program` /
+  `preview`: shown layers, nested scenes, global layers). The server maps those to Vesper's IDs
+  and sends them as `SwitcherStatus.tally {program, preview}` (cameras, inputs and scenes, each
+  list sorted; nothing on the vertical version's switcher). No tally is worked out in Vesper.
+- **The app's tiles:** a red border on program, green on preview, on the Switcher's scene tiles
+  (a camera's own scene also when its camera is a layer of the scene there), the Cameras
+  panel's camera chips, and Library ▸ Inputs / Scenes thumbnails and an input's picture
+  (`tallyOf` / `sceneTally` in `src/lib/switcher.ts`; `Thumb`'s `tally`).
+- **Camera tally lights: not offered.** The engine's README and public doc comments document no
+  tally output for PTZ control (no VISCA tally lamp command); they say the engine tells tally
+  to its network *sources* itself (the tally message on the source's own connection), so a
+  network camera that shows tally from that lights already, without a Vesper setting. A
+  per-camera "Tally light" option waits for the engine to document a camera tally output.
+- **Disk:** `TranseptDiskStatus` gains `secondsLeft` (the free space less the half of
+  `minFreeGb` where a recording stops, at the running recording's own rate over every file once
+  it has run 30 s and isn't paused, `atCurrentRate`; else at the settings' `bytesPerHour`) and
+  `low` (under 10 minutes, `TRANSEPT_DISK_LOW_S`, or less free than a recording needs). Free
+  space comes from `vesper_codex::disk::space` (statvfs / `GetDiskFreeSpaceExW`, already in the
+  tree). Stream & record shows it and warns under 10 minutes; Config ▸ Recording says so too.
+  The app no longer works the time out itself.
+
+## Done: scene thumbnails and the multiview's layout (lane T7)
+
+Capability `transeptThumbs`; the protocol README's "Multiview" (Transept) has the API.
+
+- **Scene thumbnails** (`crates/vesper-server/src/transept/thumbs.rs`,
+  `GET /api/v1/transept/scenes/{id}/thumbnail`): the engine's `scene_jpeg`, 320 wide, kept per
+  scene; drawn again at most every 3 s while unchanged, or 0.5 s after the scene's layers or the
+  global layers changed (one drawing at a time; never one from an earlier engine). Any paired
+  client, `ETag` / `304`. The engine keeps a scene's inputs in use at a thumbnail's size for 5 s
+  after each drawing, so asking every few seconds shows them live.
+- **App:** a scene without a live multiview tile (the Switcher's scene buttons, Library ▸ Scenes)
+  shows that drawing, asked for every 3 s while on screen (not while scrolled away or the window
+  hidden) and 0.6 s after its look settles; drawn from its layers until it arrives.
+- **Multiview layout** (`crates/vesper-server/src/transept/multiview.rs`,
+  `PUT /api/v1/transept/multiview`, admins): `all` (the engine's own), `scenes`, `cameras` or
+  `buses` (preview and program only), made with the engine's `default_layout` geometry for the
+  scenes or cameras chosen; kept in `machine/transept.json`, handed to the engine
+  (`set_multiview_layout`) at once, at each start and whenever scenes, cameras, inputs or the
+  scene order change. App: Config ▸ Output's Multiview card (the design has no place for it).
+- **Not done:** a layout of the app's own drawing (tiles placed by hand), labels and tally
+  borders switched off per tile, mixes on the multiview.
+
 ## Release notes (draft)
 
 - PCs where Oriel was paired without the Launcher must pair again and get their role set again
@@ -406,8 +555,8 @@ Each entry lists what the engine already offers, per its README at v0.4.7-Beta46
   shots (`Source::Virtual`, `virtual_view`), setups saved by name, undo and redo, triggers, and a
   show (cue list).
 - **Vesper:** feed Vesper's own screens (lyrics, lower thirds) into Transept as
-  `Source::Feed` inputs. Store scenes and titles as Vesper documents, so that settings backups
-  and the Codex carry them.
+  `Source::Feed` inputs. Scenes and titles are Vesper documents the Codex carries (done, lane
+  T3).
 
 ### 5. Captions (done: lane S8a, below)
 
@@ -562,3 +711,60 @@ and `src/api/transept_video.rs` (the socket); the wire format is in the protocol
   full-size picture (1080p on the GPU) per camera at the program's rate, scaled on the CPU:
   many times the work, and without the multiview's labels and scenes. Its cost: at most 15
   pictures a second, through a JPEG.
+
+## Previews as IDN media (lane M2)
+
+On the site's LAN the Transept app receives Program, Preview and the multiview as **IDN media**
+through the PC's IDN Node instead of the video socket's H.264/JPEG; the vertical streams, the
+meters and everything else stay on the sockets. Off-site media (through IDN's site entry point)
+is not part of this: off site the app uses the socket as before. Capability `transeptIdnMedia`;
+the wire is in the protocol README, "Transept" ▸ "Previews as IDN media".
+
+- **Server** (`crates/vesper-server/src/transept/media.rs`): the sources are the switcher
+  engine's own outputs, named as IDN names them: the program `HOST (Transept)` (announced while
+  there is a scene), the preview bus `HOST (Transept (Preview))` (`preview_output`, on from the
+  engine's start: the engine has no switch for it at run time) and the multiview
+  `HOST (Transept (Multiview))` (`multiview_output`, turned on by the first client that holds it
+  and off when the last lets go; an engine started meanwhile sends it from its start). The video
+  socket carries the request and the answer: `subscribe` with `format: "idn"` → `idnSource`
+  (the source's full name and port) or `streamError` (why not); a hold lasts while the stream
+  stays subscribed so. IDN encodes an output only for its receivers, at the size each asks for,
+  so the receiver's `max_size` is the low-resolution preview profile and nothing is encoded
+  while nobody receives; on the server's own machine the receiver reads the output's
+  shared-memory rings (`machine/1`), with no encode at all.
+- **App shell** (`apps/transept/src-tauri/src/media.rs`): connects to the PC's IDN Node (the one
+  the Launcher hosts for the PC's link, its endpoint in `LauncherLink.nodeEndpoint`; else the
+  machine's own, which a Vesper server or Mosaic Display on the PC hosts on the machine's
+  endpoint) and opens one IDN input per stream with the Node's `secure_config` and
+  `link_config` (the site's encryption), asking 960 × 540 for Program and Preview and
+  1280 × 720 for the multiview. Each picture is turned into I420 (nearest samples, fitted inside
+  that size) and sent to the webview as raw bytes on a Tauri channel behind a 32-byte header
+  (stream, size, the source's frame time, when it was handed over); the webview says when it
+  drew it (`media_ready`) before the next is sent, so nothing queues.
+- **Webview** (`apps/transept/src/lib/media.ts`, `videoClient.svelte.ts`): makes a WebCodecs
+  `VideoFrame` of the I420 samples (`format: "I420"`) and draws it on the panel's canvas, the
+  same path as the H.264 decoder's frames.
+- **Why this way:** an IDN input hands over decoded pictures (SpeedHQ is decoded by the library;
+  compressed video only reaches an input that brings its own decoder), so feeding WebCodecs
+  H.264 would mean encoding every picture again in the app. Raw I420 at preview size over Tauri's
+  IPC protocol (a fetched `ArrayBuffer`, no JSON) and a `VideoFrame` cost a copy and a GPU
+  upload: about 0.8 MB a picture at 960 × 540.
+- **Fallback, automatic and for good** (until the window opens again): no IDN Node on the PC
+  (or the Node holds the app back), a receiver that fails, a source that shows no picture within
+  6 s of being opened or stays lost that long, or a web view that can't make the frame → every
+  stream that came as IDN media is subscribed as `h264` (or `jpeg`) on the socket. A stream the
+  server has no source for yet (Transept off, nothing on program) is asked again every 3 s
+  without falling back; so is one whose source goes away while it is received: the server looks
+  at the sources a client holds every second and lets go of one whose engine stopped or started
+  again (or the program taken off the lists) with a `streamError`. The browser build and servers without the capability use the socket.
+- **Status for support:** each live panel's heading says "IDN media" or "web previews" and the
+  pictures' age when drawn (median of the last 30: now against the frame time the server stamped,
+  so as good as the two clocks agree; the same readout for both paths). The reason for web
+  previews is the label's tooltip.
+- **Latency:** not measured here (no end-to-end run in the lane); the readout above measures it
+  in place, for both paths.
+- **Tests:** server `transept_video::the_previews_are_offered_as_idn_sources` (the `idnSource`
+  answers, a picture from the preview's source, the multiview held and let go) and the unit tests
+  in `transept/media.rs`; the shell's `media` unit tests (I420 conversion, the header, a
+  synthetic IDN source received in-process); vitest `media.test.ts` and `videoClient.test.ts`
+  (the IDN subscribe, every fallback, the retry).

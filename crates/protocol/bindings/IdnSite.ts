@@ -36,8 +36,4 @@ revoked?: boolean,
 /**
  * It locked this machine (while active, switching away is refused).
  */
-locked?: boolean, 
-/**
- * The machine holds the site's administrator role (else a member).
- */
-admin?: boolean, };
+locked?: boolean, };

@@ -332,10 +332,6 @@ pub struct IdnSite {
     #[ts(optional, as = "Option<bool>")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
-    /// The machine holds the site's administrator role (else a member).
-    #[ts(optional, as = "Option<bool>")]
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub admin: bool,
 }
 
 /// What a machine's IDN Node did with its sites ([`IdnSiteNotice`]).
@@ -750,8 +746,6 @@ pub struct SiteDevice {
     pub name: String,
     /// `app`, `output` or `input`.
     pub kind: String,
-    /// May administer the site remotely.
-    pub admin: bool,
     /// Health.
     pub health: DeviceHealth,
     /// What needs attention, the first of `problems` (`needsAttention`).
@@ -811,8 +805,8 @@ pub struct SiteDevice {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub relay: bool,
-    /// How it is connected to the site now (IDN's machine list; empty: offline). A Vesper site
-    /// has no link component, so it is `lan` alone today.
+    /// How it is connected to the site now (IDN's machine list; empty: offline): `lan`,
+    /// `link` (IDN's site link, from outside the site's network or a PC's Launcher).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<DeviceConnection>>")]
     pub connections: Vec<DeviceConnection>,
@@ -822,6 +816,170 @@ pub struct SiteDevice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub idn_compat: Option<IdnCompat>,
+    /// Its link to the site's server, while it is reached over IDN's site link (IDN's
+    /// `link.online`: speed, loss, round trip, "slow", the last link test). Absent: not on
+    /// the link now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub link: Option<DeviceLink>,
+}
+
+/// A machine's link to the site's server (IDN idn-link.md §L.4.9). **Up** is what the machine
+/// sends, **down** what it receives; kbit/s are 1000 bits a second. The speeds are the
+/// traffic the link carried over the last sample (an idle link reads near 0), not what it
+/// could carry: a link test ([`LinkTestResult`]) says that.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceLink {
+    /// The link machine's fingerprint (the device's own, or the one its Node linked as).
+    pub machine: String,
+    /// How it is carried: `quic` or `websocket` (IDN's words).
+    pub transport: String,
+    /// The round trip, ms (none until the first answer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rtt_ms: Option<f64>,
+    /// What the machine sent over the last sample, kbit/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub up_kbps: Option<u64>,
+    /// What the machine received over the last sample, kbit/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub down_kbps: Option<u64>,
+    /// The machine's packets lost, % (QUIC only; none when too few were sent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub up_loss_pct: Option<f64>,
+    /// The packets to the machine lost, % (as `up_loss_pct`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub down_loss_pct: Option<f64>,
+    /// When the last sample was taken (RFC 3339; none yet: absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sampled_at: Option<String>,
+    /// Why the link counts as slow now (IDN's words: `rtt`, `loss`, `test_up`,
+    /// `test_down`); empty: it doesn't.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub slow: Vec<String>,
+    /// Since when it has (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub slow_since: Option<String>,
+    /// The last link test, running or ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub test: Option<LinkTestResult>,
+}
+
+/// A link test's state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkTestState {
+    /// Under way.
+    #[default]
+    Running,
+    /// Ended with its result.
+    Done,
+    /// Ended without one (`error` says why).
+    Failed,
+}
+
+/// A link test (`POST /api/v1/site/devices/{fp}/link-test`): a short burst down, then up, at
+/// bulk priority (live media first), each way at most [`LinkTestResult::max_bytes`] or
+/// [`LinkTestResult::max_ms`] (IDN: 16 MiB or 5 s). Refused while the link carries more than
+/// 2 Mbit/s either way.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkTestResult {
+    /// Running, done or failed.
+    pub state: LinkTestState,
+    /// When it started (RFC 3339).
+    pub started_at: String,
+    /// When it ended (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended_at: Option<String>,
+    /// Its limit each way, bytes.
+    pub max_bytes: u64,
+    /// Its limit each way, ms.
+    pub max_ms: u64,
+    /// What it was judged against up, kbit/s (0: not judged).
+    pub need_up_kbps: u64,
+    /// What it was judged against down, kbit/s (0: not judged).
+    pub need_down_kbps: u64,
+    /// What the machine sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub up: Option<LinkTestLeg>,
+    /// What the machine received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub down: Option<LinkTestLeg>,
+    /// Both ways reached what was needed; absent with nothing needed, or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub enough: Option<bool>,
+    /// Why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+/// One way of a link test, measured where it arrived.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkTestLeg {
+    /// kbit/s; absent when too little arrived to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kbps: Option<u64>,
+    /// The bytes that arrived.
+    pub bytes: u64,
+    /// From the first byte to the last, ms.
+    pub ms: u64,
+    /// What ended it: `bytes` (all of it arrived: the speed is at least this) or `time`.
+    pub limited_by: String,
+}
+
+/// What the site needs of a machine's link (`GET/PUT /api/v1/site/link-need`; IDN's
+/// `link_need`): under it the link counts as slow (`site_link_slow`), and a link test is judged
+/// on it. 0: not judged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteLinkNeed {
+    /// kbit/s the machine must send (0: not judged).
+    pub up_kbps: u64,
+    /// kbit/s the machine must receive (0: not judged).
+    pub down_kbps: u64,
+    /// A round trip over this, ms, counts as slow (0: not checked).
+    pub rtt_ms: u64,
+    /// A loss over this, %, counts as slow (0: not checked).
+    pub loss_pct: f64,
+}
+
+/// `PUT /api/v1/site/link-need` (admins): those given change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteLinkNeedPut {
+    /// [`SiteLinkNeed::up_kbps`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub up_kbps: Option<u64>,
+    /// [`SiteLinkNeed::down_kbps`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub down_kbps: Option<u64>,
+    /// [`SiteLinkNeed::rtt_ms`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rtt_ms: Option<u64>,
+    /// [`SiteLinkNeed::loss_pct`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub loss_pct: Option<f64>,
 }
 
 /// How a machine reaches the site's Site Manager (IDN's `connections`).
@@ -1068,6 +1226,13 @@ pub enum SiteEventName {
     KeyRequestCancelled,
     /// A machine left the site by itself (it may join again).
     DeviceLeft,
+    /// A machine asks off site to join with an off-site join token (`detail.pairing`: its
+    /// `j<n>` in `GET /api/v1/site/pairings`; `detail.token`: the token's id): it is not on the
+    /// site until a person approves it.
+    JoinWaiting,
+    /// A machine's off-site request to join ended (`detail.admitted`: approved, it joins at its
+    /// next asking; else refused).
+    JoinWaitingEnded,
 }
 
 /// How much a site event matters.
@@ -1091,7 +1256,7 @@ pub enum SiteEventLevel {
 pub struct SiteEvent {
     /// Its name: a [`SiteEventName`], or a newer one.
     #[ts(
-        type = "\"join_requested\" | \"join_cancelled\" | \"device_joined\" | \"device_online\" | \"device_offline\" | \"join_denied\" | \"join_refused\" | \"join_withdrawn\" | \"device_revoked\" | \"join_code_issued\" | \"join_code_used\" | \"join_code_wrong\" | \"join_code_burned\" | \"join_code_expired\" | \"join_code_cancelled\" | \"already_in_site\" | \"site_manager_unreachable\" | \"revoked\" | \"two_sites\" | \"key_requested\" | \"key_request_cancelled\" | \"device_left\" | (string & {})"
+        type = "\"join_requested\" | \"join_cancelled\" | \"device_joined\" | \"device_online\" | \"device_offline\" | \"join_denied\" | \"join_refused\" | \"join_withdrawn\" | \"device_revoked\" | \"join_code_issued\" | \"join_code_used\" | \"join_code_wrong\" | \"join_code_burned\" | \"join_code_expired\" | \"join_code_cancelled\" | \"already_in_site\" | \"site_manager_unreachable\" | \"revoked\" | \"two_sites\" | \"key_requested\" | \"key_request_cancelled\" | \"device_left\" | \"join_waiting\" | \"join_waiting_ended\" | (string & {})"
     )]
     pub name: String,
     /// Level.
@@ -1160,6 +1325,11 @@ pub enum SitePart {
     /// `GET /api/v1/site/pairing-code` and `…/pairing-codes`: the rolling code rotated, or a
     /// minted code was made, used, taken back or ended.
     PairingCodes,
+    /// `GET /api/v1/site/remote-access`: its settings changed, or the link started or stopped.
+    RemoteAccess,
+    /// `GET /api/v1/site/cloud-backup`: its settings changed, or a "Back up now" or a Google
+    /// Drive sign-in was made (its status moves on its own: read it again while shown).
+    CloudBackup,
 }
 
 /// A client's pairing waiting for a site admin's approval (`GET /api/v1/site/pairings`):
@@ -1168,7 +1338,8 @@ pub enum SitePart {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingRequest {
-    /// Its id here (`p<n>`: at this server; `k<n>`: relayed by another server of the site).
+    /// Its id here (`p<n>`: at this server; `k<n>`: relayed by another server of the site;
+    /// `j<n>`: a machine asking off site to join, [`PairingRequest::asking_to_join`]).
     pub id: String,
     /// The client's name (as its key will be named: `Oriel – Booth laptop`).
     pub client: String,
@@ -1200,6 +1371,24 @@ pub struct PairingRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub check_code: Option<String>,
+    /// A machine asking off site with an off-site join token (`OffSiteJoin`): the token's name
+    /// (its id when it has none). The token only let it ask: approving it is what lets it
+    /// join (and, for a Vesper Launcher, makes it a PC of the site with the role chosen).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub off_site_join: Option<String>,
+    /// A machine asking off site to join the site (ids `j<n>`): it is not on the site at
+    /// all yet. Approved, it joins the site's link; a Vesper Launcher on it is then paired at
+    /// once with the role chosen. Denied, or unanswered for an hour, it is refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub asking_to_join: bool,
+    /// A Vesper Launcher giving the machine ID of a PC the site has already: that PC's name.
+    /// Approved, it takes that PC's place, and the PC's keys, sessions and link from before
+    /// are revoked. Approve only if it is that PC pairing again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replaces_pc: Option<String>,
 }
 
 /// `POST /api/v1/site/pairings/{id}/deny` body (optional).
@@ -1327,7 +1516,7 @@ mod tests {
         let decl = <SiteEvent as TS>::decl(&cfg);
         let names = <SiteEventName as TS>::decl(&cfg);
         let listed: Vec<&str> = names.split('"').skip(1).step_by(2).collect();
-        assert_eq!(listed.len(), 22, "{names}");
+        assert_eq!(listed.len(), 24, "{names}");
         for n in listed {
             assert!(
                 decl.contains(&format!("\"{n}\"")),

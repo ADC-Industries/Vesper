@@ -1,4 +1,4 @@
-//! The Codex's media library: IDN's site media library (`idn_open_protocol::library`), hosted
+//! The Codex's media library: IDN's site media library (`idn_library`), hosted
 //! by the Codex box in `<data>/codex/library/` (owner, 2026-11-22: **IDN hosts the media
 //! files**). Media assets refer to its items as [`AssetLocation::Library`]`{id, sha256}`: the
 //! item's lasting ID (it survives renames and moves) and the SHA-256 of its file.
@@ -18,16 +18,33 @@
 //!   item → file map ([`MediaLibrary::resolve`]), brought up to date by following the library's
 //!   changes ([`follow`]), so the render threads never wait on IDN's index. Items the
 //!   collections use that change or vanish are announced (`codexChanged` with `media`).
+//!   An item is in the map while the library lists it: one whose file went is dropped when
+//!   the library's look at the folder tells `removed` (and taken back on its `added`), not
+//!   when its file is missing a moment (`path_of` looks at the disk at the time of the call;
+//!   a file back before the library's next look is told nothing at all).
 //! - **Probing**: IDN probes every item once in the background with the Codex's prober (the
 //!   media crate's probe); the probe of an asset after an upload or a relink shares it
 //!   ([`ProbeMemo`]: one probe per file, whoever asks first).
+//! - **Preview copies**: a small copy of each video, made by the library itself on this box
+//!   for looking (never for playout; [`super::previews`]).
 //! - **In use**: the Codex marks every item a document uses (holder [`HOLDER`],
 //!   [`MediaLibrary::set_marks`]); IDN refuses to delete a marked item unless a person types
 //!   its name back. The Codex never deletes library items itself.
+//! - **Fonts** (IDN's kind `font`, uploaded into the [`FONTS_FOLDER`] folder): not media of
+//!   the Codex's (the media browser lists only [`MEDIA_KINDS`]), but every render box takes them
+//!   in ([`MediaLibrary::set_font_sink`]: the server hands the files to its renderers). On the
+//!   box hosting the Codex they are the library's own files, followed with its changes; on a
+//!   show box the cache keeps every font of the library (`pin_kinds` for [`HOLDER`],
+//!   [`super::mirror`]), and a font not copied yet is simply not there yet.
+//! - **Originals** (an imported PowerPoint deck's own file, kept beside what it became): an
+//!   item of kind `document` in the [`ORIGINALS_FOLDER`] folder, attached to the import's first
+//!   new picture with the role [`ORIGINAL_ROLE`] (IDN's `attach`: it goes into the trash and
+//!   comes back with that picture). Not media (never listed); the presentation names it
+//!   (`originalFile`), which marks it in use ([`super::storage`]).
 
 use crate::blobs;
-use idn_open_protocol::library::cache::{Cache, ItemState};
-use idn_open_protocol::library::server::LibraryServer;
+use idn_library::cache::{Cache, ItemState};
+use idn_library::server::LibraryServer;
 use model::{CollectionId, MediaKind, MediaProbe};
 use protocol::{CodexPart, ServerMessage};
 use serde_json::{Value, json};
@@ -43,6 +60,26 @@ pub const DIR: &str = "library";
 pub const NAME: &str = "Codex";
 /// The Codex's name as the holder of "in use" marks.
 pub const HOLDER: &str = "vesper-codex";
+/// The end of [`MediaLibrary::resolve`]'s answer for an item the library doesn't list (now):
+/// a file still copying or just put back is listed again once the library has looked at it,
+/// so a player may try again then.
+pub const NOT_IN_LIBRARY: &str = "is not in the media library";
+/// The end of [`MediaLibrary::resolve`]'s answer for an item the library lists whose file is
+/// elsewhere (IDN's `not_local`): unavailable to play, never fetched while it plays.
+pub const NOT_LOCAL: &str = "is not on this box (the media library holds it elsewhere)";
+/// A restore of a version that is of a set, not of a media item, is refused with this.
+pub const NOT_AN_ITEM: &str = "that version is of a set, not a media item";
+
+/// The library folder imported presentations' original files go into.
+pub const ORIGINALS_FOLDER: &str = "Originals";
+/// The role of an original file attached to its presentation's picture (IDN's `attach`).
+pub const ORIGINAL_ROLE: &str = "original";
+
+/// The library's kind of font files.
+pub const FONT_KIND: &str = "font";
+/// The library folder uploaded fonts go into.
+pub const FONTS_FOLDER: &str = "Fonts";
+
 /// The most items one holder marks in use (IDN Beta8: 10 000 per holder).
 pub const MAX_MARKS: usize = 10_000;
 /// How long one wait for the library's changes lasts (the follower looks at `stop` between:
@@ -56,6 +93,201 @@ pub struct ItemFile {
     pub path: PathBuf,
     /// Its SHA-256, once IDN worked it out.
     pub sha256: Option<String>,
+    /// Its revision in the library (IDN's `rev`: up with every change to it).
+    pub rev: u64,
+    /// Its file is on this box (IDN's `state` `local`; `not_local`: an item of a synced or
+    /// on-demand library whose bytes are elsewhere: unavailable, never fetched while it plays).
+    pub local: bool,
+    /// Not here and over the campuses' sync size limit (IDN's `too_big`): fetched only on
+    /// request or when pinned.
+    pub too_big: bool,
+    /// Its file's bytes.
+    pub size: u64,
+}
+
+impl ItemFile {
+    fn of(path: PathBuf, it: &idn_library::Item) -> ItemFile {
+        ItemFile {
+            path,
+            sha256: it.sha256.clone(),
+            rev: it.rev,
+            local: !it.away,
+            too_big: it.away && it.too_big,
+            size: it.size,
+        }
+    }
+}
+
+/// One font of the library as this box knows it ([`MediaLibrary::fonts`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontItem {
+    /// The item's lasting ID.
+    pub id: String,
+    /// Its family, as its file gives it (its title when the library couldn't read its names).
+    pub family: String,
+    /// Its style ("Bold Italic"; "Regular" when not known).
+    pub style: String,
+    /// Its weight, 100–900 (400 when not known).
+    pub weight: u16,
+    /// Its path in the library.
+    pub path: String,
+    /// Where its file stands on this box.
+    pub state: protocol::LibraryItemState,
+    /// Its file on this box, when here.
+    pub file: Option<PathBuf>,
+}
+
+impl FontItem {
+    /// Library item `it` (a font), its file standing as `state` here (`file` when here).
+    pub fn of(
+        it: &idn_library::Item,
+        state: protocol::LibraryItemState,
+        file: Option<PathBuf>,
+    ) -> FontItem {
+        let names = it.font.clone().unwrap_or_default();
+        FontItem {
+            id: it.id.clone(),
+            family: if names.family.trim().is_empty() {
+                it.title.clone()
+            } else {
+                names.family
+            },
+            style: if names.style.trim().is_empty() {
+                "Regular".into()
+            } else {
+                names.style
+            },
+            weight: if names.weight == 0 { 400 } else { names.weight },
+            path: it.path.clone(),
+            state,
+            file: file.filter(|_| state == protocol::LibraryItemState::Local),
+        }
+    }
+
+    /// As the Codex tells clients (`boxes` filled by the caller).
+    pub fn to_protocol(&self) -> protocol::LibraryFont {
+        protocol::LibraryFont {
+            id: self.id.clone(),
+            family: self.family.clone(),
+            style: self.style.clone(),
+            weight: self.weight,
+            path: self.path.clone(),
+            state: self.state,
+            boxes: Vec::new(),
+        }
+    }
+}
+
+/// The fonts of library items `items` (others left out), by family, weight and style; each
+/// item's state and file here from `here`.
+pub fn font_items(
+    items: impl IntoIterator<Item = idn_library::Item>,
+    here: impl Fn(&idn_library::Item) -> (protocol::LibraryItemState, Option<PathBuf>),
+) -> Vec<FontItem> {
+    let mut out: Vec<FontItem> = items
+        .into_iter()
+        .filter(|it| it.kind == FONT_KIND)
+        .map(|it| {
+            let (state, file) = here(&it);
+            FontItem::of(&it, state, file)
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.family
+            .to_lowercase()
+            .cmp(&b.family.to_lowercase())
+            .then(a.weight.cmp(&b.weight))
+            .then(a.style.cmp(&b.style))
+            .then(a.id.cmp(&b.id))
+    });
+    out
+}
+
+/// The local font files of `fonts`.
+fn font_files(fonts: &[FontItem]) -> Vec<PathBuf> {
+    fonts.iter().filter_map(|f| f.file.clone()).collect()
+}
+
+/// Where the library's fonts go on this box (the server's renderers).
+pub type FontSink = Box<dyn Fn(Vec<PathBuf>) + Send + Sync>;
+
+/// A change of a library item refused ([`MediaLibrary::set_file_data`],
+/// [`MediaLibrary::restore_version`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LibraryRefusal {
+    /// Made against a revision the item no longer has (IDN's `changed_elsewhere`): the item
+    /// as it is now, in the library's form.
+    ChangedElsewhere(Value),
+    /// Any other refusal, in IDN's words (or this box has no library open).
+    Refused(String),
+}
+
+impl LibraryRefusal {
+    fn of(e: String) -> LibraryRefusal {
+        if let Some(rest) = e.strip_prefix(idn_library::index::CHANGED_ELSEWHERE)
+            && let Ok(now) = serde_json::from_str::<Value>(rest.trim())
+        {
+            return LibraryRefusal::ChangedElsewhere(now);
+        }
+        LibraryRefusal::Refused(e)
+    }
+}
+
+impl std::fmt::Display for LibraryRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LibraryRefusal::ChangedElsewhere(_) => {
+                f.write_str("the media library's item was changed elsewhere meanwhile")
+            }
+            LibraryRefusal::Refused(e) => f.write_str(e),
+        }
+    }
+}
+
+/// The library's item `i` as the Codex tells clients.
+pub fn to_library_item(i: idn_library::Item) -> protocol::LibraryItem {
+    protocol::LibraryItem {
+        state: if i.away {
+            protocol::LibraryItemState::NotLocal
+        } else {
+            protocol::LibraryItemState::Local
+        },
+        too_big: i.away && i.too_big,
+        rev: i.rev,
+        id: i.id,
+        path: i.path,
+        title: i.title,
+        kind: i.kind,
+        size: i.size,
+        sha256: i.sha256,
+        duration: i.duration,
+    }
+}
+
+/// Item `id`'s state as a synced library's item answer says it, when it says more than
+/// `local` / `not_local`.
+fn sync_state(srv: &LibraryServer, id: &str) -> Option<protocol::LibraryItemState> {
+    use protocol::LibraryItemState as S;
+    let v = srv.item_state(id)?;
+    match v["state"].as_str()? {
+        "fetching" => Some(S::Fetching),
+        "failed" => Some(S::Failed),
+        "needs_choice" => Some(S::NeedsChoice),
+        _ => None,
+    }
+}
+
+/// A show box's cache state of an item, as the Codex tells clients.
+pub(crate) fn cache_state(s: &ItemState) -> protocol::LibraryItemState {
+    use protocol::LibraryItemState as S;
+    match s {
+        ItemState::Local(_) => S::Local,
+        ItemState::Fetching { .. } => S::Fetching,
+        ItemState::Waiting => S::Waiting,
+        ItemState::Missing => S::Missing,
+        ItemState::Failed(_) => S::Failed,
+        ItemState::NotLocal => S::NotLocal,
+    }
 }
 
 enum State {
@@ -76,6 +308,9 @@ pub struct MediaLibrary {
     state: RwLock<State>,
     /// Item ID → its file, as last looked at.
     items: RwLock<HashMap<String, ItemFile>>,
+    /// Merged ID → the ID of the item it was merged into (IDN's merge: a dropped copy's ID
+    /// answers as the kept item for ever), as last looked at.
+    aliases: RwLock<HashMap<String, String>>,
     /// Item ID → the collections whose documents use it (live ones; from the last marks).
     used: RwLock<HashMap<String, BTreeSet<CollectionId>>>,
     stop: Arc<AtomicBool>,
@@ -88,6 +323,48 @@ pub struct MediaLibrary {
     events: OnceLock<tokio::sync::broadcast::Sender<Arc<ServerMessage>>>,
     /// Probes of the library's files, shared by IDN's prober and the media worker.
     pub probes: Arc<ProbeMemo>,
+    /// What the site's link was last set to carry ([`super::link_library::apply`]).
+    pub link_served: Mutex<Option<String>>,
+    /// Sets and items' data the library's feed told changed, not taken yet
+    /// ([`MediaLibrary::take_changed`]).
+    changed: Mutex<Followed>,
+    /// Woken when the feed told such a change.
+    followed: tokio::sync::Notify,
+    /// The bins' sets are due a pass ([`super::bin_sets`]): a write, a set's change.
+    bins_due: tokio::sync::Notify,
+    /// The sets the Codex holds for its bins (at the last pass), for the limits' check.
+    sets_in_use: std::sync::atomic::AtomicUsize,
+    /// The library's fonts as this box has them ([`MediaLibrary::fonts`]).
+    fonts: RwLock<Vec<FontItem>>,
+    /// Where their files on this box go when they change.
+    font_sink: OnceLock<FontSink>,
+    /// What the campuses' sharing last gave the library, and its problems
+    /// ([`super::campuses`]).
+    pub sharing: Mutex<super::campuses::Runtime>,
+    /// The campuses' sharing is due to be applied again (settings changed, a collection
+    /// attached).
+    sharing_due: tokio::sync::Notify,
+    /// The items pinned by hand on this box ([`super::campuses::pin`]), as last loaded.
+    pub hand_pins: RwLock<BTreeSet<String>>,
+}
+
+/// Sets and items' data the library's feed told changed ([`MediaLibrary::take_changed`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Followed {
+    /// Sets told `set_changed`, by id.
+    pub sets: BTreeSet<String>,
+    /// Items told `data_changed` (some program's data on them), by id.
+    pub data: BTreeSet<String>,
+    /// Some changes are no longer kept (the feed said `missed`): every set and item may have
+    /// changed.
+    pub all: bool,
+}
+
+impl Followed {
+    /// Nothing was told.
+    pub fn is_empty(&self) -> bool {
+        self.sets.is_empty() && self.data.is_empty() && !self.all
+    }
 }
 
 fn read<T>(l: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
@@ -99,7 +376,7 @@ fn write<T>(l: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 }
 
 /// Has the media library take every ending Vesper plays ([`blobs::IMAGE_ENDINGS`] and the
-/// others) beside its own (`idn_open_protocol::library::take_endings`; once per program), so
+/// others) beside its own (`idn_library::take_endings`; once per program), so
 /// what Vesper plays, the library takes.
 pub fn take_vesper_endings() {
     static DONE: std::sync::Once = std::sync::Once::new();
@@ -109,7 +386,7 @@ pub fn take_vesper_endings() {
             (blobs::VIDEO_ENDINGS, "video"),
             (blobs::AUDIO_ENDINGS, "sound"),
         ] {
-            if let Err(e) = idn_open_protocol::library::take_endings(endings, kind) {
+            if let Err(e) = idn_library::take_endings(endings, kind) {
                 tracing::error!("the media library won't take Vesper's {kind} endings: {e}");
             }
         }
@@ -123,6 +400,7 @@ impl MediaLibrary {
         Arc::new(MediaLibrary {
             state: RwLock::new(State::Closed),
             items: RwLock::new(HashMap::new()),
+            aliases: RwLock::new(HashMap::new()),
             used: RwLock::new(HashMap::new()),
             stop: Arc::new(AtomicBool::new(false)),
             follower: Mutex::new(None),
@@ -130,7 +408,65 @@ impl MediaLibrary {
             marks_over: std::sync::atomic::AtomicUsize::new(0),
             events: OnceLock::new(),
             probes: Arc::new(ProbeMemo::default()),
+            link_served: Mutex::new(None),
+            changed: Mutex::new(Followed::default()),
+            followed: tokio::sync::Notify::new(),
+            bins_due: tokio::sync::Notify::new(),
+            sets_in_use: std::sync::atomic::AtomicUsize::new(0),
+            fonts: RwLock::new(Vec::new()),
+            font_sink: OnceLock::new(),
+            sharing: Mutex::new(super::campuses::Runtime::default()),
+            sharing_due: tokio::sync::Notify::new(),
+            hand_pins: RwLock::new(BTreeSet::new()),
         })
+    }
+
+    /// Where the library's font files on this box go whenever they change (the server's
+    /// renderers; called at once with those known now).
+    pub fn set_font_sink(&self, sink: FontSink) {
+        let files = font_files(&read(&self.fonts));
+        if self.font_sink.set(sink).is_ok()
+            && let Some(s) = self.font_sink.get()
+        {
+            s(files);
+        }
+    }
+
+    /// The library's fonts as this box has them: on the box hosting the Codex its own items;
+    /// on a show box the site's Codex's, with their files as far as copied here.
+    pub fn fonts(&self) -> Vec<FontItem> {
+        read(&self.fonts).clone()
+    }
+
+    /// The library's fonts now (the files that are here go to the font sink when they
+    /// changed). A show box's mirror sets them from the site's Codex and its cache.
+    pub fn set_fonts(&self, fonts: Vec<FontItem>) {
+        let mut cur = write(&self.fonts);
+        if *cur == fonts {
+            return;
+        }
+        let changed_files = font_files(&cur) != font_files(&fonts);
+        tracing::debug!(
+            fonts = fonts.len(),
+            "Codex: the media library's fonts changed"
+        );
+        *cur = fonts;
+        let files = font_files(&cur);
+        drop(cur);
+        if changed_files && let Some(s) = self.font_sink.get() {
+            s(files);
+        }
+    }
+
+    /// The fonts of the open library `srv`, read again.
+    fn refresh_fonts(&self, srv: &LibraryServer) {
+        self.set_fonts(font_items(srv.catalog().items, |it| {
+            if it.away {
+                (protocol::LibraryItemState::NotLocal, None)
+            } else {
+                (protocol::LibraryItemState::Local, file_of(srv, it))
+            }
+        }));
     }
 
     /// The library of content loaded outside a Codex (tools, tests): never opened.
@@ -159,27 +495,21 @@ impl MediaLibrary {
             Ok(server) => {
                 let memo = self.probes.clone();
                 server.set_prober(Arc::new(move |p: &Path| memo.facts(p)));
+                crate::previews::start(&server);
                 // Changes from here on are followed; the map is read after, so none is lost.
                 let (_, since, _) = server.changes(0, Duration::ZERO);
-                let mut items = HashMap::new();
-                for it in server.catalog().items {
-                    if let Some(path) = server.path_of(&it.id) {
-                        items.insert(
-                            it.id.clone(),
-                            ItemFile {
-                                path,
-                                sha256: it.sha256.clone(),
-                            },
-                        );
-                    }
-                }
+                let (items, aliases) = whole_map(&server);
                 tracing::info!(
                     dir = %dir.display(),
                     items = items.len(),
                     "Codex: media library open"
                 );
                 *write(&self.items) = items;
+                *write(&self.aliases) = aliases;
+                // (A library opened again has been given none of the campuses' sharing.)
+                crate::lock(&self.sharing).forget_given();
                 *write(&self.state) = State::Open(server.clone());
+                self.refresh_fonts(&server);
                 let (me, weak) = (Arc::downgrade(self), Arc::downgrade(&server));
                 let spawned = std::thread::Builder::new()
                     .name("codex-library".into())
@@ -238,19 +568,233 @@ impl MediaLibrary {
                 if let Some(p) = cache.path(id) {
                     return Ok(p);
                 }
+                // Not on this box: unavailable to play now, never read from the network.
                 return Err(match cache.state(id) {
                     ItemState::Missing => "not in the site's media library".to_string(),
                     ItemState::Failed(e) => {
                         format!("copying it to this box failed ({e}); tried again")
                     }
-                    _ => "still copying to this box".to_string(),
+                    ItemState::Fetching { .. } | ItemState::Waiting | ItemState::NotLocal => {
+                        "still copying to this box".to_string()
+                    }
+                    // Here a moment after the look for its file: asked again, it plays.
+                    ItemState::Local(_) => "on this box just now: try again".to_string(),
                 });
             }
         }
-        read(&self.items)
-            .get(id)
-            .map(|f| f.path.clone())
-            .ok_or_else(|| format!("item {id} is not in the media library"))
+        match self.item(id) {
+            Some(f) if f.local => Ok(f.path),
+            // Listed, its bytes elsewhere (a synced or on-demand library): unavailable now,
+            // never fetched while it plays.
+            Some(_) => Err(format!("item {id} {NOT_LOCAL}")),
+            None => Err(format!("item {id} {NOT_IN_LIBRARY}")),
+        }
+    }
+
+    /// Item `id` as this box sees it (for clients: "not on this box", "needs a choice"):
+    /// on the library's box from the Codex's map, on a show box from its cache (no
+    /// revision there). `None` where this box has no library.
+    pub fn item_status(&self, id: &str) -> Option<protocol::LibraryItemStatus> {
+        use protocol::LibraryItemState as S;
+        match &*read(&self.state) {
+            State::Open(srv) => {
+                let file = self.item(id);
+                let (mut state, rev) = match &file {
+                    Some(f) if f.local => (S::Local, Some(f.rev)),
+                    Some(f) => (S::NotLocal, Some(f.rev)),
+                    None => (S::Missing, None),
+                };
+                // The sync also says `fetching`, `failed` and `needs_choice` (changed at
+                // two places; `LibraryServer::item_state`, nothing where it syncs nothing).
+                if state != S::Missing
+                    && let Some(s) = sync_state(srv, id)
+                {
+                    state = s;
+                }
+                Some(protocol::LibraryItemStatus {
+                    id: id.to_string(),
+                    too_big: state == S::NotLocal && file.as_ref().is_some_and(|f| f.too_big),
+                    size: file.as_ref().map(|f| f.size),
+                    pinned: read(&self.hand_pins).contains(&self.canonical(id)),
+                    state,
+                    rev,
+                })
+            }
+            State::Remote(Some(cache)) => Some(protocol::LibraryItemStatus {
+                id: id.to_string(),
+                state: cache_state(&cache.state(id)),
+                rev: None,
+                too_big: false,
+                size: None,
+                pinned: false,
+            }),
+            State::Remote(None) => Some(protocol::LibraryItemStatus {
+                id: id.to_string(),
+                state: S::Waiting,
+                rev: None,
+                too_big: false,
+                size: None,
+                pinned: false,
+            }),
+            State::Closed | State::Failed(_) => None,
+        }
+    }
+
+    /// `POST /codex/library/{id}/choose`: settles item `id`, changed at two places of a
+    /// synced library (`needs_choice`): `theirs` takes the other place's version, else this
+    /// box's stays and is sent on (`LibraryServer::choose`). The item now. Blocking.
+    pub fn choose(&self, id: &str, theirs: bool) -> Result<protocol::LibraryItem, LibraryRefusal> {
+        let server = self.server().ok_or_else(|| {
+            LibraryRefusal::Refused(
+                self.problem()
+                    .unwrap_or_else(|| "this box has no media library".into()),
+            )
+        })?;
+        let now = server
+            .choose(&self.canonical(id), theirs)
+            .map_err(LibraryRefusal::of)?;
+        let item = idn_library::Item::from_json(&now).ok_or_else(|| {
+            LibraryRefusal::Refused("the media library's answer can't be read".into())
+        })?;
+        self.note_item(&item);
+        Ok(to_library_item(item))
+    }
+
+    /// Item `id` was merged into item `into` (a merge this box asked for): the map takes it
+    /// at once, before the library's feed tells it, so a media asset naming `id` plays the
+    /// kept item's file from now on.
+    pub fn note_merged(&self, id: &str, into: &str) {
+        let into = self.canonical(into);
+        write(&self.items).remove(id);
+        write(&self.aliases).insert(id.to_string(), into);
+    }
+
+    /// `GET /codex/library/{id}`: item `id` as the library lists it now (a client's "load
+    /// theirs" after a conflict). `None`: no library open here, or no such item.
+    pub fn library_item(&self, id: &str) -> Option<protocol::LibraryItem> {
+        self.server()?.item(id).map(to_library_item)
+    }
+
+    /// A request of the library's own (`LibraryServer::local`: a program on the library's
+    /// machine, by a request's name: `sets`, `set_items`, `item_data`, `replaced`…), made as
+    /// holder [`HOLDER`] acting as an operator (never an administrator's powers: a set
+    /// another program owns stays its own). Blocking (IDN writes its index).
+    pub fn local_request(&self, mut v: Value) -> Result<Value, LibraryRefusal> {
+        let server = self.server().ok_or_else(|| {
+            LibraryRefusal::Refused(
+                self.problem()
+                    .unwrap_or_else(|| "this box has no media library".into()),
+            )
+        })?;
+        v["as"] = json!({"role": "operator", "user": HOLDER});
+        server.local(&v).map_err(LibraryRefusal::of)
+    }
+
+    /// The campuses' sharing is due to be applied again ([`super::campuses::run`]).
+    pub fn sharing_due(&self) {
+        self.sharing_due.notify_one();
+    }
+
+    /// Waits until the campuses' sharing is due.
+    pub async fn wait_sharing_due(&self) {
+        self.sharing_due.notified().await;
+    }
+
+    /// Writes the Codex's own data on item `id` (IDN's `item_data` for holder [`HOLDER`];
+    /// `null` removes it), made against revision `rev` as the caller saw it (`None`: the
+    /// latest wins; `overwrite`: over a change made elsewhere, what it replaces kept as a
+    /// version). The item now. Blocking.
+    pub fn set_file_data(
+        &self,
+        id: &str,
+        data: &Value,
+        rev: Option<u64>,
+        overwrite: bool,
+    ) -> Result<idn_library::Item, LibraryRefusal> {
+        let mut v = json!({"op": "item_data", "id": id, "holder": HOLDER, "data": data});
+        if let Some(r) = rev {
+            v["rev"] = json!(r);
+        }
+        if overwrite {
+            v["overwrite"] = json!(true);
+        }
+        let now = self.local_request(v)?;
+        let item = idn_library::Item::from_json(&now).ok_or_else(|| {
+            LibraryRefusal::Refused("the media library's answer can't be read".into())
+        })?;
+        self.note_item(&item);
+        Ok(item)
+    }
+
+    /// The Codex's own data on item `id` as the library has it now (`None`: none, or no
+    /// such item).
+    pub fn file_data(&self, id: &str) -> Option<Value> {
+        self.server()?.item(id)?.data.get(HOLDER).cloned()
+    }
+
+    /// `GET /codex/library/{id}/versions`: what overwrites of item `id` replaced, newest
+    /// first (IDN's `replaced`). Blocking.
+    pub fn versions(&self, id: &str) -> Result<protocol::LibraryVersions, LibraryRefusal> {
+        let v = self.local_request(json!({"op": "replaced", "of": id}))?;
+        let versions = v["versions"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter(|x| x["what"] == "item")
+                    .filter_map(|x| {
+                        Some(protocol::LibraryVersion {
+                            id: x["id"].as_str()?.to_string(),
+                            of: x["of"].as_str()?.to_string(),
+                            at: x["at"].as_u64().unwrap_or(0),
+                            by: x["by"].as_str().unwrap_or_default().to_string(),
+                            was: x["was"].clone(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(protocol::LibraryVersions { versions })
+    }
+
+    /// `POST /codex/library/versions/{version}/restore`: gives the item that `version` is of
+    /// back what the version had (IDN's `replaced_restore`: title, tags, kind, programs'
+    /// data; not its file), made against the item's revision `rev` as the caller saw it.
+    /// The item now. A version of a set is refused before anything is restored (IDN's
+    /// `replaced` list says what each version is of). Blocking.
+    pub fn restore_version(
+        &self,
+        version: &str,
+        rev: Option<u64>,
+    ) -> Result<protocol::LibraryItem, LibraryRefusal> {
+        let listed = self.local_request(json!({"op": "replaced"}))?;
+        let what = listed["versions"].as_array().and_then(|a| {
+            a.iter()
+                .find(|x| x["id"].as_str() == Some(version))
+                .map(|x| x["what"].clone())
+        });
+        if what.is_some_and(|w| w != "item") {
+            return Err(LibraryRefusal::Refused(NOT_AN_ITEM.into()));
+        }
+        // (A version not listed: the library refuses it as no longer there.)
+        let mut v = json!({"op": "replaced_restore", "id": version, "holder": HOLDER});
+        if let Some(r) = rev {
+            v["rev"] = json!(r);
+        }
+        let now = self.local_request(v)?;
+        let item = idn_library::Item::from_json(&now)
+            .ok_or_else(|| LibraryRefusal::Refused(NOT_AN_ITEM.into()))?;
+        self.note_item(&item);
+        Ok(to_library_item(item))
+    }
+
+    /// Item `item` as the library answered a change of it: the map takes its revision at
+    /// once (the feed tells it too, a moment later).
+    fn note_item(&self, item: &idn_library::Item) {
+        if let Some(f) = write(&self.items).get_mut(&item.id) {
+            f.rev = item.rev;
+            f.local = !item.away;
+            f.sha256 = item.sha256.clone();
+        }
     }
 
     /// An item with this SHA-256 (the first by ID), if the library has one.
@@ -265,13 +809,19 @@ impl MediaLibrary {
             .min_by(|a, b| a.0.cmp(&b.0))
     }
 
-    /// Item `id` as the Codex knows it.
+    /// Item `id` as the Codex knows it (an ID merged into another item: that item's).
     pub fn item(&self, id: &str) -> Option<ItemFile> {
-        read(&self.items).get(id).cloned()
+        let items = read(&self.items);
+        if let Some(f) = items.get(id) {
+            return Some(f.clone());
+        }
+        let kept = read(&self.aliases).get(id).cloned()?;
+        items.get(&kept).cloned()
     }
 
     /// `GET /codex/library`: the items whose path or title holds every word of `q` (any case),
-    /// of `kind` (`video`, `picture`, `sound`; `None`: all), by path, at most `limit`.
+    /// of `kind` (`video`, `picture`, `sound`; `None`: any of those three, never the library's
+    /// other kinds such as fonts or documents), by path, at most `limit`.
     /// Blocking (IDN looks at the folder for files copied in by hand). `None` while the
     /// library isn't open.
     pub fn list(
@@ -286,20 +836,15 @@ impl MediaLibrary {
             .catalog()
             .items
             .into_iter()
-            .filter(|i| kind.is_none_or(|k| i.kind == k))
+            .filter(|i| match kind {
+                Some(k) => i.kind == k,
+                None => MEDIA_KINDS.contains(&i.kind.as_str()),
+            })
             .filter(|i| {
                 let hay = format!("{} {}", i.path, i.title).to_lowercase();
                 words.iter().all(|w| hay.contains(w.as_str()))
             })
-            .map(|i| protocol::LibraryItem {
-                id: i.id,
-                path: i.path,
-                title: i.title,
-                kind: i.kind,
-                size: i.size,
-                sha256: i.sha256,
-                duration: i.duration,
-            })
+            .map(to_library_item)
             .collect();
         items.sort_by_key(|i| i.path.to_lowercase());
         let total = items.len() as u32;
@@ -332,10 +877,47 @@ impl MediaLibrary {
                 ItemFile {
                     path: p,
                     sha256: e.sha256.clone(),
+                    rev: e.rev,
+                    local: !e.away,
+                    too_big: false,
+                    size: e.size,
                 },
             );
         }
         Ok((e.id, sha, existed))
+    }
+
+    /// Attaches item `id` to item `to` with `role` (IDN's `attach`, as the Codex): it goes with
+    /// `to` from now on (into the trash and back). The item now. Blocking.
+    pub fn attach(
+        &self,
+        id: &str,
+        to: &str,
+        role: &str,
+    ) -> Result<idn_library::Item, LibraryRefusal> {
+        let now = self.local_request(json!({"op": "attach", "id": id, "to": to, "role": role}))?;
+        let item = idn_library::Item::from_json(&now).ok_or_else(|| {
+            LibraryRefusal::Refused("the media library's answer can't be read".into())
+        })?;
+        self.note_item(&item);
+        Ok(item)
+    }
+
+    /// Item `id` as the library lists it now (on the box hosting the library; `None`
+    /// elsewhere, or no such item).
+    pub fn catalog_item(&self, id: &str) -> Option<idn_library::Item> {
+        self.server()?.item(id)
+    }
+
+    /// Deletes item `id` into the library's trash, by `by`, although the Codex marks it in use
+    /// (its id typed back: a person asked for it, such as an admin removing a presentation's
+    /// original file). Restorable from the library's trash for its days. Blocking.
+    pub fn delete_item(&self, id: &str, by: &str) -> Result<(), String> {
+        let server = self.server().ok_or_else(|| {
+            self.problem()
+                .unwrap_or_else(|| "this box has no media library".into())
+        })?;
+        server.delete(id, by, Some(id)).map(|_| ())
     }
 
     /// Replaces the Codex's "in use" marks with `ids` (`used`: which live collections use
@@ -401,9 +983,79 @@ impl MediaLibrary {
         }
     }
 
-    /// Asks for the marks to be set again (after writes that change media references).
+    /// The sets and items' data the library's feed told changed since the last call (the
+    /// bins' sets read them back, the files' settings follow them).
+    pub fn take_changed(&self) -> Followed {
+        std::mem::take(&mut *crate::lock(&self.changed))
+    }
+
+    /// Waits until the feed told a change of a set or of an item's data.
+    pub async fn wait_changed(&self) {
+        self.followed.notified().await;
+    }
+
+    fn note_followed(&self, f: impl FnOnce(&mut Followed)) {
+        let mut changed = crate::lock(&self.changed);
+        f(&mut changed);
+        let sets = !changed.sets.is_empty() || changed.all;
+        drop(changed);
+        self.followed.notify_one();
+        if sets {
+            self.bins_due.notify_one();
+        }
+    }
+
+    /// The bins' sets are due a pass (after a write; [`super::bin_sets`]).
+    pub fn bins_due(&self) {
+        self.bins_due.notify_one();
+    }
+
+    /// Waits until the bins' sets are due a pass.
+    pub async fn wait_bins_due(&self) {
+        self.bins_due.notified().await;
+    }
+
+    /// The sets the Codex holds for its bins, as its last pass left them (`None` before the
+    /// first, or where this box hosts no library).
+    pub fn sets_in_use(&self) -> Option<usize> {
+        if !self.is_open() {
+            return None;
+        }
+        match self.sets_in_use.load(Ordering::Relaxed) {
+            0 => None,
+            n => Some(n),
+        }
+    }
+
+    /// The bins' sets' pass counted the sets the Codex holds.
+    pub fn note_sets_in_use(&self, n: usize) {
+        self.sets_in_use.store(n, Ordering::Relaxed);
+    }
+
+    /// The id item `id` answers as (a copy merged into another: that item's), as last looked
+    /// at.
+    pub fn canonical(&self, id: &str) -> String {
+        if read(&self.items).contains_key(id) {
+            return id.to_string();
+        }
+        read(&self.aliases)
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    /// The id the library lists item `id` under now (itself, or the item a merged copy
+    /// answers as), `None` when it lists no such item.
+    pub fn listed_as(&self, id: &str) -> Option<String> {
+        let c = self.canonical(id);
+        read(&self.items).contains_key(&c).then_some(c)
+    }
+
+    /// Asks for the marks to be set again (after writes that change media references), and
+    /// the bins' sets a pass.
     pub fn marks_due(&self) {
         self.marks_due.notify_one();
+        self.bins_due.notify_one();
     }
 
     /// Waits until the marks are due.
@@ -421,7 +1073,12 @@ impl MediaLibrary {
         if self.stop.load(Ordering::Relaxed) {
             return;
         }
+        let was_remote = self.is_remote();
         *write(&self.state) = State::Remote(cache);
+        // (A show box's fonts come from its mirror; another Codex's are another list.)
+        if !was_remote {
+            self.set_fonts(Vec::new());
+        }
     }
 
     /// This box is a show box (Codex role `client`).
@@ -443,7 +1100,7 @@ impl MediaLibrary {
         let Some(cache) = self.cache() else {
             return false;
         };
-        if matches!(cache.state(id), ItemState::Cached(_)) {
+        if matches!(cache.state(id), ItemState::Local(_)) {
             return true;
         }
         cache.want(id);
@@ -457,7 +1114,7 @@ impl MediaLibrary {
             State::Remote(None) => true,
             State::Remote(Some(cache)) => matches!(
                 cache.state(id),
-                ItemState::Fetching { .. } | ItemState::Waiting | ItemState::NotKept
+                ItemState::Fetching { .. } | ItemState::Waiting | ItemState::NotLocal
             ),
             _ => false,
         }
@@ -489,6 +1146,8 @@ impl MediaLibrary {
         {
             let _ = h.join();
         }
+        self.set_fonts(Vec::new());
+        crate::lock(&self.sharing).forget_given();
         if let State::Open(server) = state {
             // IDN's close: returns once its work has stopped and its index is saved (up to
             // 10 s while a request still holds it; then it ends with that request).
@@ -540,20 +1199,11 @@ fn follow(
         let (changes, next, missed) = srv.changes(since, FOLLOW_WAIT);
         let Some(lib) = me.upgrade() else { return };
         let mut touched = HashSet::new();
+        // A font came, changed or went: the fonts are read again.
+        let mut fonts = missed;
         if missed {
             // Some changes are no longer kept: the whole map again.
-            let mut items = HashMap::new();
-            for it in srv.catalog().items {
-                if let Some(path) = srv.path_of(&it.id) {
-                    items.insert(
-                        it.id.clone(),
-                        ItemFile {
-                            path,
-                            sha256: it.sha256.clone(),
-                        },
-                    );
-                }
-            }
+            let (items, aliases) = whole_map(&srv);
             let mut map = write(&lib.items);
             for (id, f) in map.iter() {
                 if items.get(id) != Some(f) {
@@ -566,26 +1216,150 @@ fn follow(
                 }
             }
             *map = items;
+            drop(map);
+            let mut known = write(&lib.aliases);
+            for (id, kept) in known.iter().chain(aliases.iter()) {
+                if known.get(id) != aliases.get(id) {
+                    touched.insert(id.clone());
+                    touched.insert(kept.clone());
+                }
+            }
+            *known = aliases;
+            drop(known);
+            lib.note_followed(|f| f.all = true);
         } else {
-            let ids: BTreeSet<String> = changes.into_iter().map(|c| c.id).collect();
+            // Each change's item looked at again, whatever its kind (kinds this Codex doesn't
+            // know, such as a set's change, are only that: a set's id is no item). A merge
+            // makes its id an alias of the kept item, never a removal; an unmerge ends that.
+            let mut ids: BTreeSet<String> = BTreeSet::new();
+            for c in changes {
+                match c.kind {
+                    "merged" => {
+                        let into = c
+                            .detail
+                            .as_ref()
+                            .and_then(|d| d.get("into"))
+                            .and_then(Value::as_str);
+                        if let Some(into) = into {
+                            write(&lib.aliases).insert(c.id.clone(), into.to_string());
+                            touched.insert(c.id.clone());
+                            ids.insert(into.to_string());
+                        }
+                    }
+                    "unmerged" => {
+                        let was = write(&lib.aliases).remove(&c.id);
+                        if was.is_some() {
+                            touched.insert(c.id.clone());
+                        }
+                    }
+                    // A set's change: no item (its id is a set's), for the bins' sets.
+                    "set_changed" => {
+                        let id = c.id.clone();
+                        lib.note_followed(|f| {
+                            f.sets.insert(id);
+                        });
+                        continue;
+                    }
+                    // Some program's data on the item (its `rev` is read again below).
+                    "data_changed" => {
+                        let id = c.id.clone();
+                        lib.note_followed(|f| {
+                            f.data.insert(id);
+                        });
+                    }
+                    _ => {}
+                }
+                ids.insert(c.id);
+            }
             for id in ids {
-                let now = srv.path_of(&id).map(|path| ItemFile {
-                    path,
-                    sha256: srv.item(&id).and_then(|i| i.sha256),
-                });
+                // Whether the item is in the map follows the library's listing (its index,
+                // brought up to date by its looks at the folder and told on the feed), never
+                // a momentary `path_of`: that one looks at the disk at the time of the call
+                // and says `None` while a file is away, before the library has looked. A file
+                // back before the library's next look is told nothing more (no `removed`,
+                // no `added`): the item must still be here then. So an item listed with its
+                // file away stays, at the file the library lists for it ("file not found"
+                // when opened), until the library's look tells `removed`.
+                let item = srv.item(&id);
+                fonts |= match &item {
+                    Some(it) => it.kind == FONT_KIND,
+                    None => read(&lib.fonts).iter().any(|f| f.id == id),
+                };
+                // (An id merged into another is no item of its own: its alias says where.)
+                let now = item
+                    .as_ref()
+                    .filter(|it| it.id == id)
+                    .and_then(|it| file_of(&srv, it).map(|path| ItemFile::of(path, it)));
+                // Its merged copies' ids follow it.
+                if let Some(it) = &item {
+                    let mut known = write(&lib.aliases);
+                    for a in it.aliases.iter().filter(|a| **a != id) {
+                        if known.insert(a.clone(), id.clone()).as_ref() != Some(&id) {
+                            touched.insert(a.clone());
+                        }
+                    }
+                }
                 let mut map = write(&lib.items);
                 let before = match &now {
                     Some(f) => map.insert(id.clone(), f.clone()),
                     None => map.remove(&id),
                 };
                 if before != now {
+                    // Its merged copies' ids change with it.
+                    let known = read(&lib.aliases);
+                    touched.extend(
+                        known
+                            .iter()
+                            .filter(|(_, kept)| **kept == id)
+                            .map(|(a, _)| a.clone()),
+                    );
                     touched.insert(id);
                 }
             }
         }
         since = next;
+        if fonts {
+            lib.refresh_fonts(&srv);
+        }
         if !touched.is_empty() {
             lib.announce(&touched);
+        }
+    }
+}
+
+/// The kinds of library items the Codex's media are: the library also indexes fonts,
+/// documents, subtitles and other files (IDN Beta64), which are no media of ours.
+pub const MEDIA_KINDS: [&str; 3] = ["video", "picture", "sound"];
+
+/// The library's whole map: item ID → its file, and merged ID → the item it answers as.
+fn whole_map(srv: &LibraryServer) -> (HashMap<String, ItemFile>, HashMap<String, String>) {
+    let mut items = HashMap::new();
+    let mut aliases = HashMap::new();
+    for it in srv.catalog().items {
+        for a in &it.aliases {
+            aliases.insert(a.clone(), it.id.clone());
+        }
+        if let Some(path) = file_of(srv, &it) {
+            items.insert(it.id.clone(), ItemFile::of(path, &it));
+        }
+    }
+    (items, aliases)
+}
+
+/// The file of listed item `it`: where it is now (`path_of`), else, while the library still
+/// lists it with its file away (the file gone a moment, the library not looked yet), the file
+/// its listed path names: in the library's folder, or for `@NAME/…` in the indexed folder
+/// `NAME` (`roots`). `None` only for an item of an indexed folder no longer indexed.
+fn file_of(srv: &LibraryServer, it: &idn_library::Item) -> Option<PathBuf> {
+    if let Some(p) = srv.path_of(&it.id) {
+        return Some(p);
+    }
+    match it.path.strip_prefix('@') {
+        None => Some(srv.dir().join(&it.path)),
+        Some(rest) => {
+            let (root, inner) = rest.split_once('/')?;
+            let base = srv.roots()["roots"][root].as_str().map(PathBuf::from)?;
+            Some(base.join(inner))
         }
     }
 }
@@ -617,11 +1391,75 @@ pub fn folder_for(name: &str, id: CollectionId) -> String {
     }
 }
 
-/// A file name the library takes: IDN knows its ending as video, picture or sound (its own
-/// endings and Vesper's, [`take_vesper_endings`]).
+/// The font files the Codex takes (the endings the renderer's font database reads).
+pub const FONT_ENDINGS: &[&str] = &["ttf", "otf", "ttc", "otc"];
+
+/// A font file's name (an ending of [`FONT_ENDINGS`], any case): uploaded into
+/// [`FONTS_FOLDER`], no media asset of the Codex's. (`idn_library::kind_of` names only media
+/// kinds, so the Codex decides this itself; the library makes such a file an item of kind
+/// `font` when it takes it in.)
+pub fn takes_font(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| FONT_ENDINGS.iter().any(|f| e.eq_ignore_ascii_case(f)))
+}
+
+/// The library's fonts as the Codex tells clients (`GET /codex/fonts`): this box's, each
+/// with where it stands on the show boxes that told it at their last poll (on the box hosting
+/// the Codex).
+pub fn library_fonts(sh: &crate::Shared) -> protocol::LibraryFonts {
+    let boxes = if sh.codex_is_host() {
+        sh.codex_link().box_fonts()
+    } else {
+        Vec::new()
+    };
+    protocol::LibraryFonts {
+        fonts: sh
+            .library()
+            .fonts()
+            .iter()
+            .map(|f| {
+                let mut p = f.to_protocol();
+                p.boxes = boxes
+                    .iter()
+                    .filter_map(|b| {
+                        b.fonts.items.get(&f.id).map(|s| protocol::LibraryFontBox {
+                            name: b.name.clone(),
+                            state: *s,
+                        })
+                    })
+                    .collect();
+                p
+            })
+            .collect(),
+    }
+}
+
+/// What a show box tells the site's Codex of its fonts at each poll ([`super::link::HELLO`]):
+/// where the library's fonts stand here, and the fonts its collection uses that it lacks
+/// (`None` on a box that isn't a show box).
+pub fn box_fonts(sh: &crate::Shared) -> Option<super::link::BoxFonts> {
+    if !sh.library().is_remote() {
+        return None;
+    }
+    Some(super::link::BoxFonts {
+        items: sh
+            .library()
+            .fonts()
+            .into_iter()
+            .map(|f| (f.id, f.state))
+            .collect(),
+        missing: sh.fonts_missing(),
+    })
+}
+
+/// A file name the library takes as media: IDN knows its ending as video, picture or sound
+/// (its own endings and Vesper's, [`take_vesper_endings`]); its other kinds (fonts,
+/// documents, …) are no media of ours.
 pub fn takes(name: &str) -> bool {
     take_vesper_endings();
-    idn_open_protocol::library::kind_of(name).is_some()
+    idn_library::kind_of(name).is_some_and(|k| MEDIA_KINDS.contains(&k))
 }
 
 type ProbeKey = (PathBuf, u64, u128);
@@ -784,6 +1622,319 @@ mod tests {
         assert_eq!(again, want);
     }
 
+    /// A library written by IDN Beta63 (its `.library/index.json`, as that release wrote it
+    /// for these three synthetic files) opens on the pinned release with every item under
+    /// its old ID: the assets' `AssetLocation::Library {id, sha256}` keep finding their
+    /// files after the upgrade (IDN writes the index in a new form at the first start).
+    #[test]
+    fn a_library_from_idn_beta63_keeps_its_item_ids() {
+        const MTIME: u64 = 1_797_322_095;
+        const INDEX: &str = r#"{"items":[{"added":1797322095,"id":"5431907d9966f020","mtime":1797322095,"path":"synthetic-three.wav","sha256":"ad71b362fa922f900f3de60d59102620d55391c2daad2bb08c7e36c9536aa8c4","size":660,"tags":[],"title":""},{"added":1797322095,"id":"6602201d383a7eee","mtime":1797322095,"path":"Backgrounds/synthetic-two.mp4","sha256":"ec116822b478976c0efc4b3db6237ad27e1a04e4c85166abda1e58ebcd0ab356","size":1000,"tags":[],"title":""},{"added":1797322095,"id":"ef3e31795d2df7e2","mtime":1797322095,"path":"Backgrounds/synthetic-one.png","sha256":"c7541996d00fc6b14efad07597da8fbd009204451a638501f235ef33d882aad4","size":880,"tags":[],"title":""}],"marks":{},"roots":{},"seq":6,"trash":[],"trash_days":30}"#;
+        let files: [(&str, Vec<u8>, &str, &str); 3] = [
+            (
+                "Backgrounds/synthetic-one.png",
+                b"synthetic picture one ".repeat(40),
+                "ef3e31795d2df7e2",
+                "c7541996d00fc6b14efad07597da8fbd009204451a638501f235ef33d882aad4",
+            ),
+            (
+                "Backgrounds/synthetic-two.mp4",
+                b"synthetic video two ".repeat(50),
+                "6602201d383a7eee",
+                "ec116822b478976c0efc4b3db6237ad27e1a04e4c85166abda1e58ebcd0ab356",
+            ),
+            (
+                "synthetic-three.wav",
+                b"synthetic sound three ".repeat(30),
+                "5431907d9966f020",
+                "ad71b362fa922f900f3de60d59102620d55391c2daad2bb08c7e36c9536aa8c4",
+            ),
+        ];
+        let dir =
+            std::env::temp_dir().join(format!("vesper-codex-beta63-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("Backgrounds")).unwrap();
+        std::fs::create_dir_all(dir.join(".library")).unwrap();
+        let then = std::time::UNIX_EPOCH + Duration::from_secs(MTIME);
+        for (path, bytes, _, _) in &files {
+            std::fs::write(dir.join(path), bytes).unwrap();
+            let f = std::fs::File::options()
+                .write(true)
+                .open(dir.join(path))
+                .unwrap();
+            f.set_modified(then).unwrap();
+        }
+        std::fs::write(dir.join(".library/index.json"), INDEX).unwrap();
+        let lib = MediaLibrary::new();
+        lib.ensure_open(&dir);
+        assert!(lib.server().is_some(), "the old library opens");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        for (path, _, id, sha256) in &files {
+            loop {
+                if let Some(item) = lib.item(id) {
+                    assert_eq!(item.path, dir.join(path), "item {id}");
+                    assert_eq!(item.sha256.as_deref(), Some(*sha256), "item {id}");
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "item {id} ({path}) is not in the library under its old ID"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        assert_eq!(lib.list("", None, 100).unwrap().total, 3, "no item twice");
+        lib.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// IDN Beta64's merge: a dropped copy's ID answers as the kept item for ever. The Codex
+    /// resolves it to the kept item's file (an asset that used the dropped copy keeps
+    /// playing), as soon as the merge is in the library's changes and after the library is
+    /// opened again (its whole map read anew). The library's other kinds (here a document)
+    /// are no media: not listed. Synthetic files.
+    #[test]
+    fn a_merged_copy_answers_as_the_kept_item() {
+        let dir = std::env::temp_dir().join(format!("vesper-codex-merge-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = b"synthetic picture bytes for a merge test ".repeat(64);
+        std::fs::write(dir.join("first.png"), &bytes).unwrap();
+        std::fs::write(dir.join("second.png"), &bytes).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"synthetic notes").unwrap();
+        let wait = |what: &str, mut ok: Box<dyn FnMut() -> bool + '_>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !ok() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        let lib = MediaLibrary::new();
+        lib.ensure_open(&dir);
+        let srv = lib.server().expect("the library opens");
+        let mut pair: Vec<String> = Vec::new();
+        wait(
+            "the two copies are found",
+            Box::new(|| {
+                srv.catalog();
+                let d = srv.duplicates(None, None);
+                pair = d["groups"]
+                    .as_array()
+                    .and_then(|g| g.first())
+                    .and_then(|g| g["items"].as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|i| i["id"].as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                pair.len() == 2
+            }),
+        );
+        let (keep, dropped) = (pair[0].clone(), pair[1].clone());
+        wait(
+            "the Codex maps both",
+            Box::new(|| lib.resolve(&keep).is_ok() && lib.resolve(&dropped).is_ok()),
+        );
+        let kept_file = lib.resolve(&keep).unwrap();
+        let listed = lib.list("", None, 100).unwrap();
+        assert_eq!(listed.total, 2, "only the two pictures: {:?}", listed.items);
+        let admin = idn_library::server::Caller {
+            role: "admin".into(),
+            ..Default::default()
+        };
+        let merged = srv
+            .merge(
+                &admin,
+                &keep,
+                std::slice::from_ref(&dropped),
+                "test",
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(merged["merged"][0], dropped.as_str(), "{merged}");
+        wait(
+            "the dropped copy answers as the kept item",
+            Box::new(|| lib.resolve(&dropped).ok().as_ref() == Some(&kept_file)),
+        );
+        lib.stop();
+        drop(srv);
+        // Opened again: the whole map, the alias in it.
+        let again = MediaLibrary::new();
+        again.ensure_open(&dir);
+        assert_eq!(again.resolve(&dropped).ok(), Some(kept_file.clone()));
+        assert_eq!(again.resolve(&keep).ok(), Some(kept_file));
+        again.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A file away a moment (moved out and back before the library's next look at the
+    /// folder) stays in the Codex's map: a change told for its item meanwhile (here a new
+    /// title; in the field the library's hash or its prober's facts) finds `path_of` saying
+    /// `None`, but the library still lists it, and nothing more is told when the file comes
+    /// back. Dropping it then lost it for good (bug run 4, X1). Synthetic file.
+    #[test]
+    fn an_item_whose_file_is_away_a_moment_stays_in_the_map() {
+        let dir = std::env::temp_dir().join(format!("vesper-codex-away-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        let file = dir.join("lib/clip.mp4");
+        std::fs::write(
+            &file,
+            b"synthetic video bytes for the away test ".repeat(64),
+        )
+        .unwrap();
+        let lib = MediaLibrary::new();
+        lib.ensure_open(&dir.join("lib"));
+        let srv = lib.server().expect("the library opens");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let id = loop {
+            if let Some(i) = srv.catalog().items.into_iter().find(|i| i.sha256.is_some())
+                && lib.item(&i.id).is_some()
+            {
+                break i.id;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the file is never mapped"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let away = dir.join("away.mp4");
+        std::fs::rename(&file, &away).unwrap();
+        assert_eq!(srv.path_of(&id), None, "path_of looks at the disk");
+        srv.set_info(&id, "Renamed while away", &[]).unwrap();
+        // The follower has read the change (it waits at most FOLLOW_WAIT for one).
+        std::thread::sleep(FOLLOW_WAIT * 4);
+        assert_eq!(
+            lib.item(&id).map(|f| f.path),
+            Some(file.clone()),
+            "still listed by the library: still in the map, at its listed file"
+        );
+        std::fs::rename(&away, &file).unwrap();
+        assert_eq!(lib.resolve(&id).ok(), Some(file.clone()));
+        lib.stop();
+        drop(srv);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A library opened on `files` (synthetic) in a new folder, once the Codex maps each of
+    /// them: the folder, the library, the items' ids in the order given.
+    fn library_with(files: &[(&str, Vec<u8>)]) -> (PathBuf, Arc<MediaLibrary>, Vec<String>) {
+        let dir = std::env::temp_dir().join(format!("vesper-codex-lib-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, bytes) in files {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        let lib = MediaLibrary::new();
+        lib.ensure_open(&dir);
+        let srv = lib.server().expect("the library opens");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let ids = loop {
+            let ids: Vec<Option<String>> = files
+                .iter()
+                .map(|(name, _)| {
+                    srv.id_of(name)
+                        .filter(|id| lib.item(id).is_some_and(|f| f.sha256.is_some()))
+                })
+                .collect();
+            if ids.iter().all(Option::is_some) {
+                break ids.into_iter().flatten().collect();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the files are never mapped"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        (dir, lib, ids)
+    }
+
+    /// The Codex's data on an item is written against the revision the writer saw: a change
+    /// made elsewhere since is refused with the item as it is now; an overwrite goes ahead and
+    /// keeps what it replaced as a version, which can be given back. The item's state and
+    /// revision reach clients (listed, and as an asset's library status).
+    #[test]
+    fn file_data_is_written_against_the_revision_seen() {
+        let (dir, lib, ids) = library_with(&[("clip.mp4", b"synthetic clip ".repeat(64))]);
+        let id = &ids[0];
+        let rev0 = lib.item(id).unwrap().rev;
+        let st = lib.item_status(id).unwrap();
+        assert_eq!(
+            (st.state, st.rev),
+            (protocol::LibraryItemState::Local, Some(rev0))
+        );
+        let a = json!({"relink": {"name": "A"}});
+        let now = lib.set_file_data(id, &a, Some(rev0), false).unwrap();
+        assert!(now.rev > rev0);
+        assert_eq!(
+            lib.item(id).unwrap().rev,
+            now.rev,
+            "the map takes the new revision"
+        );
+        match lib.set_file_data(id, &json!({"relink": {"name": "B"}}), Some(rev0), false) {
+            Err(LibraryRefusal::ChangedElsewhere(theirs)) => {
+                assert_eq!(theirs["data"][HOLDER], a, "{theirs}");
+                assert_eq!(theirs["rev"], now.rev);
+            }
+            other => panic!("not refused as changed elsewhere: {other:?}"),
+        }
+        lib.set_file_data(id, &json!({"relink": {"name": "B"}}), Some(rev0), true)
+            .unwrap();
+        assert_eq!(lib.file_data(id).unwrap()["relink"]["name"], "B");
+        let versions = lib.versions(id).unwrap().versions;
+        assert_eq!(versions.len(), 1, "{versions:?}");
+        assert_eq!(versions[0].was["data"][HOLDER], a);
+        let back = lib.restore_version(&versions[0].id, None).unwrap();
+        assert_eq!(lib.file_data(id).unwrap(), a, "given back");
+        let listed = lib.list("", None, 10).unwrap();
+        assert_eq!(listed.items[0].rev, back.rev);
+        assert_eq!(listed.items[0].state, protocol::LibraryItemState::Local);
+        lib.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A version an overwrite of a set kept is refused as a media item's version before
+    /// anything is given back: the set stays as it is.
+    #[test]
+    fn a_sets_version_is_refused_before_anything_is_restored() {
+        let (dir, lib, _) = library_with(&[("clip.mp4", b"synthetic clip ".repeat(64))]);
+        let made = lib
+            .local_request(json!({"op": "set_make", "name": "First", "holder": HOLDER}))
+            .unwrap();
+        let set = idn_library::Set::from_json(&made).unwrap();
+        lib.local_request(json!({"op": "set_change", "id": set.id, "holder": HOLDER,
+                                 "rev": set.rev, "name": "Second"}))
+            .unwrap();
+        lib.local_request(json!({"op": "set_change", "id": set.id, "holder": HOLDER,
+                                 "rev": set.rev, "name": "Third", "overwrite": true}))
+            .unwrap();
+        let listed = lib.local_request(json!({"op": "replaced"})).unwrap();
+        let version = listed["versions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["what"] == "set")
+            .expect("the overwrite kept the set's version")["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        match lib.restore_version(&version, None) {
+            Err(LibraryRefusal::Refused(e)) => assert_eq!(e, NOT_AN_ITEM),
+            other => panic!("not refused: {other:?}"),
+        }
+        let sets = lib.local_request(json!({"op": "sets"})).unwrap();
+        let now = sets["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == set.id.as_str())
+            .cloned()
+            .unwrap();
+        assert_eq!(now["name"], "Third", "nothing was given back: {now}");
+        lib.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn folder_names() {
         let id = CollectionId::new();
@@ -795,5 +1946,123 @@ mod tests {
             format!("Collection {}", &id.to_string()[..8])
         );
         assert!(takes("Clip.MP4") && !takes("notes.txt"));
+        for name in [
+            "Made-up Serif.ttf",
+            "Made-up Serif.TTF",
+            "x.otf",
+            "x.ttc",
+            "x.otc",
+        ] {
+            assert!(takes_font(name) && !takes(name), "{name}");
+        }
+        assert!(!takes_font("Clip.mp4") && !takes_font("x.woff2") && !takes_font("ttf"));
+    }
+
+    /// IDN's font items (its `fonts` answer, a catalog's items of kind `font`) become the
+    /// Codex's fonts: the names the library read from the file, the title when it read none,
+    /// a file only where the item is here; other kinds left out; by family, weight, style.
+    #[test]
+    fn the_librarys_font_names_are_mapped() {
+        use protocol::LibraryItemState as S;
+        let font = |id: &str, title: &str, names: Option<(&str, &str, u16)>| idn_library::Item {
+            id: id.into(),
+            path: format!("Fonts/{title}.ttf"),
+            title: title.into(),
+            kind: FONT_KIND.into(),
+            font: names.map(|(family, style, weight)| idn_library::FontNames {
+                family: family.into(),
+                style: style.into(),
+                weight,
+            }),
+            ..idn_library::Item::default()
+        };
+        let items = vec![
+            font(
+                "b",
+                "MadeUpSerif-Bold",
+                Some(("Made-up Serif", "Bold", 700)),
+            ),
+            font("a", "MadeUpSerif", Some(("Made-up Serif", "Regular", 400))),
+            font("c", "Unreadable", None),
+            idn_library::Item {
+                id: "d".into(),
+                kind: "picture".into(),
+                ..idn_library::Item::default()
+            },
+            font("e", "Odd", Some(("", "", 0))),
+        ];
+        let fonts = font_items(items, |it| match it.id.as_str() {
+            "a" => (S::Local, Some(PathBuf::from("/lib/a.ttf"))),
+            // (A file named but not here: none taken.)
+            "b" => (S::Fetching, Some(PathBuf::from("/lib/b.ttf"))),
+            _ => (S::NotLocal, None),
+        });
+        type Row<'a> = (&'a str, &'a str, &'a str, u16, S, Option<&'a Path>);
+        let got: Vec<Row> = fonts
+            .iter()
+            .map(|f| {
+                (
+                    f.id.as_str(),
+                    f.family.as_str(),
+                    f.style.as_str(),
+                    f.weight,
+                    f.state,
+                    f.file.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "a",
+                    "Made-up Serif",
+                    "Regular",
+                    400,
+                    S::Local,
+                    Some(Path::new("/lib/a.ttf"))
+                ),
+                ("b", "Made-up Serif", "Bold", 700, S::Fetching, None),
+                ("e", "Odd", "Regular", 400, S::NotLocal, None),
+                ("c", "Unreadable", "Regular", 400, S::NotLocal, None),
+            ]
+        );
+        assert_eq!(font_files(&fonts), vec![PathBuf::from("/lib/a.ttf")]);
+        let p = fonts[1].to_protocol();
+        assert_eq!(
+            (p.id.as_str(), p.path.as_str(), p.weight),
+            ("b", "Fonts/MadeUpSerif-Bold.ttf", 700)
+        );
+    }
+
+    /// The font sink hears the files on this box when they change, not otherwise.
+    #[test]
+    fn the_font_sink_hears_changed_files_only() {
+        let lib = MediaLibrary::new();
+        let heard: Arc<Mutex<Vec<Vec<PathBuf>>>> = Arc::default();
+        let h = heard.clone();
+        lib.set_font_sink(Box::new(move |files| h.lock().unwrap().push(files)));
+        let item = |id: &str, file: Option<&str>| FontItem {
+            id: id.into(),
+            family: "Made-up Sans".into(),
+            style: "Regular".into(),
+            weight: 400,
+            path: format!("Fonts/{id}.ttf"),
+            state: if file.is_some() {
+                protocol::LibraryItemState::Local
+            } else {
+                protocol::LibraryItemState::Fetching
+            },
+            file: file.map(PathBuf::from),
+        };
+        lib.set_fonts(vec![item("a", None)]);
+        lib.set_fonts(vec![item("a", Some("/c/a.ttf"))]);
+        lib.set_fonts(vec![item("a", Some("/c/a.ttf"))]);
+        lib.set_fonts(Vec::new());
+        assert_eq!(
+            *heard.lock().unwrap(),
+            vec![vec![], vec![PathBuf::from("/c/a.ttf")], vec![]]
+        );
+        assert!(lib.fonts().is_empty());
     }
 }

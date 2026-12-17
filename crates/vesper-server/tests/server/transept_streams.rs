@@ -466,6 +466,40 @@ async fn a_recording_needs_free_space_and_good_settings() {
     assert_eq!(s["busy"], false);
     assert!(s["disk"]["neededBytes"].as_u64().unwrap() >= 9_999_000_000_000);
     assert!(s["disk"]["bytesPerHour"].as_u64().unwrap() > 0);
+    // The time left: read from the disk, at the settings' rate (nothing records), and low
+    // with less free than a recording needs.
+    assert!(s["disk"]["freeBytes"].as_u64().is_some(), "{s}");
+    assert!(s["disk"]["secondsLeft"].as_u64().is_some(), "{s}");
+    assert_eq!(s["disk"]["atCurrentRate"], false, "{s}");
+    assert_eq!(s["disk"]["low"], true, "{s}");
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/transept/recording/settings",
+            Some(json!({"minFreeGb": 0.0})),
+        )
+        .await,
+        200,
+        "no minimum",
+    );
+    let s = get_json(addr, "/api/v1/transept/streams/status").await;
+    let (free, per_hour) = (
+        s["disk"]["freeBytes"].as_u64().unwrap(),
+        s["disk"]["bytesPerHour"].as_u64().unwrap(),
+    );
+    let left = s["disk"]["secondsLeft"].as_u64().unwrap();
+    let want = (free as f64 / per_hour as f64 * 3600.0) as u64;
+    // The disk is read afresh for each status: other writers move it a little.
+    assert!(
+        left.abs_diff(want) <= want / 100 + 1,
+        "{left} vs {want}: {s}"
+    );
+    assert_eq!(
+        s["disk"]["low"],
+        left < 600 || free < s["disk"]["neededBytes"].as_u64().unwrap(),
+        "{s}"
+    );
     for bad in [
         json!({"folder": "relative/path"}),
         json!({"splitMinutes": 5000}),

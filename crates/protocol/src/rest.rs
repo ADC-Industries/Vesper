@@ -51,6 +51,10 @@ pub enum AuthStatus {
     Paired,
     /// No (valid) token: only `GET /api/v1/server` and `POST /api/v1/pair` work.
     Unpaired,
+    /// A site key was shown that can't be checked right now (the site's Site Manager isn't
+    /// running yet: the server just started, or it restarts): keep the key and try again
+    /// shortly. Other routes answer `503 unavailable` meanwhile, never `401`.
+    Unchecked,
 }
 
 /// `POST /api/v1/pair` request (README, "Site access and pairing").
@@ -135,6 +139,15 @@ pub struct PairResponse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<crate::PairedAppKey>>")]
     pub app_keys: Vec<crate::PairedAppKey>,
+    /// A Launcher's pairing: an enrolment token (`IDNJ1-…`, single use, valid one hour) with
+    /// which the PC joins the site as a machine over IDN's link, tagged
+    /// [`crate::LINK_PC_TAG`] so it may open the Vesper API there
+    /// ([`crate::LINK_API_SERVICE`]). Its addresses are the site's public ones; the Launcher
+    /// puts the server's LAN address first. Absent for other clients, through a relay, and
+    /// while the site's link isn't running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub link_token: Option<String>,
 }
 
 /// `GET /api/v1/state`: the current state, for scripts that do not keep a WebSocket open.
@@ -657,8 +670,9 @@ pub struct OutputTransportInfo {
     pub detail: Option<String>,
 }
 
-/// `GET /api/v1/fonts`: the font families the server can render (system fonts plus
-/// `<data>/fonts`), and the machine's substitution table. Font pickers offer these families;
+/// `GET /api/v1/fonts`: the font families the server can render (system fonts,
+/// `<data>/fonts` and the media library's fonts on this box), and the machine's substitution
+/// table. Font pickers offer these families;
 /// anything else renders through a substitution or the fallback family.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -679,6 +693,53 @@ pub struct FontFamilyInfo {
     pub family: String,
     /// Its faces, by weight then upright before italic.
     pub faces: Vec<FontFaceInfo>,
+    /// Some of its faces come from the media library (every render box takes them in; one
+    /// wins over the system's face of the same family and style).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub library: bool,
+}
+
+/// A font a document uses: its family, weight and style ([`MissingFonts`]).
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct FontUse {
+    /// Family name ("Open Sans").
+    pub family: String,
+    /// CSS weight (400 regular, 700 bold).
+    pub weight: u16,
+    /// Italic.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub italic: bool,
+}
+
+/// One box's fonts missing for a presentation or playlist ([`MissingFonts`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxMissingFonts {
+    /// The box's name ("Lobby box").
+    pub name: String,
+    /// The box answering the request (the others are the show boxes of the site's Codex,
+    /// as each told it at its last poll).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub this_box: bool,
+    /// The fonts it has neither in the media library (on the box) nor in its system: their
+    /// text renders in a substitute or the fallback family there.
+    pub missing: Vec<FontUse>,
+}
+
+/// `GET /api/v1/fonts/missing?presentation=ID` or `?playlist=ID`: per box, the fonts the
+/// presentation (or the playlist's presentations) use that the box lacks. Only boxes with
+/// something missing are listed: empty when every box has every font.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingFonts {
+    /// The boxes lacking fonts, this box first, then by name.
+    pub boxes: Vec<BoxMissingFonts>,
 }
 
 /// One installed face of a family.

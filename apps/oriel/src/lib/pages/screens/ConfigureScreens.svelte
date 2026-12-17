@@ -706,7 +706,7 @@
    * can't be had (a browser's coordinates aren't physical with mixed scaling; Wayland has
    * none); null when Oriel is on another computer (it can't be on the server's monitors). */
   async function orielPoint(): Promise<DesktopPoint | "unknown" | null> {
-    if (!serverIsLocal(session.baseUrl || window.location.href)) return null;
+    if (!serverIsLocal(session.link.address || session.baseUrl || window.location.href)) return null;
     return (await windowCentre()) ?? "unknown";
   }
   /** Where Oriel is, for the full screen note (refreshed while the page is open). */
@@ -1343,6 +1343,20 @@
                                 const g = e.currentTarget.value.split(",").map((x) => x.trim()).filter(Boolean);
                                 const t = o.doc.transport;
                                 if (t?.type === "idn") o.doc.transport = g.length ? { ...t, groups: g } : { type: t.type, sourceName: t.sourceName };
+                              }}
+                            />
+                          </label>
+                          <label><span>Keep in step:</span>
+                            <input
+                              data-testid="output-step-group"
+                              placeholder="No group"
+                              maxlength="48"
+                              title="Outputs with the same group name are sent together, frame by frame. Display boxes whose screens have the same group show them in step (within one refresh, no genlock)."
+                              value={o.doc.stepGroup ?? ""}
+                              onchange={(e) => {
+                                const g = e.currentTarget.value.trim();
+                                if (g) o.doc.stepGroup = g;
+                                else delete o.doc.stepGroup;
                               }}
                             />
                           </label>

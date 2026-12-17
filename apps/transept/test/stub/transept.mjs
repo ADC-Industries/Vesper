@@ -6,7 +6,8 @@
 // `formatLocked` is set), the cameras' setup (add, change, remove, with the server's field errors),
 // the network sources (`GET /api/v1/sources`), the library (inputs of every kind, titles' live
 // text, fonts, scenes made here with their layers, duplicate, order, layers shown and hidden,
-// global layers, the multiview's layout) and the streams and recording (destinations with
+// global layers, the multiview's layout and its choice, `PUT /api/v1/transept/multiview`; scene
+// thumbnails, `GET …/scenes/{id}/thumbnail`, drawn here as SVG) and the streams and recording (destinations with
 // write-only keys, going live, recording, the settings, the recordings list; the
 // `transeptStreamsChanged` event), answered from `control`. The video socket itself is mocked by the shots
 // (`scripts/shots.mjs`, Playwright's `routeWebSocket`). Synthetic data only.
@@ -31,6 +32,8 @@ export function transeptControl() {
     compositor: "gpu",
     /** `PUT /transept/format` answers `409` with this message (null: it takes the format). */
     formatLocked: null,
+    /** The multiview's layout chosen (`all`, `scenes`, `cameras`, `buses`). */
+    multiviewLayout: "all",
     /** The vertical version: the setting, its buses and transition; made while on and the program is landscape. */
     vertical: { enabled: false, mode: "follow", program: "scene-1", preview: "scene-2", transition: { kind: "mix", durationMs: 1000 } },
     /** Scenes' vertical framings placed by hand, by scene ID. */
@@ -136,6 +139,16 @@ export function transeptControl() {
           { id: 2, name: "", source: { kind: "input", input: "in-logo" }, rect: [0.3, 0.25, 0.4, 0.5], crop: [0, 0, 1, 1], opacity: 1, visible: true, fade: 0.5 },
         ],
       },
+      {
+        // From the collection, made on another box: one layer names an input this box lacks.
+        id: "scene-campus",
+        name: "Campus welcome",
+        layers: [
+          { id: 1, name: "", source: { kind: "camera", camera: "cam-1" }, rect: [0, 0, 1, 1], crop: [0, 0, 1, 1], opacity: 1, visible: true, fade: 0.5 },
+          { id: 2, name: "Campus logo", source: { kind: "input", input: "in-campus-logo" }, rect: [0.05, 0.05, 0.2, 0.2], crop: [0, 0, 1, 1], opacity: 1, visible: true, fade: 0.5 },
+        ],
+        problem: 'input missing: "Campus logo" (input in-campus-logo)',
+      },
     ],
     globalLayers: [
       { id: 1, name: "Logo bug", source: { kind: "input", input: "in-logo" }, rect: [0.86, 0.05, 0.1, 0.1], crop: [0, 0, 1, 1], opacity: 0.9, visible: true, fade: 0.5 },
@@ -169,13 +182,60 @@ const scenesOf = (c) => {
 
 /** The multiview as the engine lays it out: preview and program across the top, then a tile per camera and scene. */
 export function multiviewOf(c) {
+  const layout = c.multiviewLayout ?? "all";
+  if (layout === "buses") {
+    return [
+      { kind: "preview", rect: [0, 0.25, 0.5, 0.5], label: true },
+      { kind: "program", rect: [0.5, 0.25, 0.5, 0.5], label: true },
+    ];
+  }
   const tiles = [
     { kind: "preview", rect: [0, 0, 0.5, 0.5], label: true },
     { kind: "program", rect: [0.5, 0, 0.5, 0.5], label: true },
   ];
-  const below = [...c.cameras.map((x) => ({ kind: "camera", id: x.id })), ...c.scenes.map((s) => ({ kind: "scene", id: s.id })), ...c.inputs.filter((i) => i.source.kind !== "title").slice(0, 3).map((i) => ({ kind: "input", id: i.id }))];
+  const below =
+    layout === "scenes"
+      ? scenesOf(c).map((s) => ({ kind: "scene", id: s.id }))
+      : layout === "cameras"
+        ? c.cameras.map((x) => ({ kind: "camera", id: x.id }))
+        : [...c.cameras.map((x) => ({ kind: "camera", id: x.id })), ...c.scenes.map((s) => ({ kind: "scene", id: s.id })), ...c.inputs.filter((i) => i.source.kind !== "title").slice(0, 3).map((i) => ({ kind: "input", id: i.id }))];
   below.slice(0, 8).forEach((t, i) => tiles.push({ ...t, rect: [(i % 4) * 0.25, 0.5 + Math.floor(i / 4) * 0.25, 0.25, 0.25], label: true }));
   return tiles;
+}
+
+/** A scene's synthetic thumbnail (the engine's drawing stands in): its layers as coloured boxes over a dark ground. */
+function sceneSvg(scene, c) {
+  const hues = { camera: 260, input: 205, scene: 150 };
+  const boxes = [...scene.layers, ...(scene.camera ? [] : c.globalLayers ?? [])]
+    .filter((l) => l.visible !== false)
+    .map((l, i) => {
+      const [x, y, w, h] = l.rect ?? [0, 0, 1, 1];
+      const fill = l.source.kind === "colour" ? l.source.colour : `hsl(${hues[l.source.kind] ?? 0} 35% ${30 + i * 8}%)`;
+      return `<rect x="${x * 320}" y="${y * 180}" width="${w * 320}" height="${h * 180}" fill="${fill}" opacity="${l.opacity ?? 1}"/>`;
+    })
+    .join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1d2433"/><stop offset="1" stop-color="#0b0d12"/></linearGradient></defs><rect width="320" height="180" fill="url(#g)"/>${boxes}<circle cx="290" cy="24" r="6" fill="#e5484d"/></svg>`;
+}
+
+/** Tally as the engine says it: what a scene shows through its shown layers (nested scenes and,
+ *  for scenes made here, the global layers too), on program and preview. */
+export function tallyOf(c, sw = c.switcher) {
+  const scenes = scenesOf(c);
+  const shown = (id, out, depth = 0) => {
+    const sc = scenes.find((s) => s.id === id);
+    if (!sc || depth > 4 || out.has(id)) return out;
+    out.add(id);
+    const layers = [...sc.layers, ...(sc.camera ? [] : c.globalLayers ?? [])].filter((l) => l.visible !== false);
+    for (const l of layers) {
+      const src = l.source;
+      if (src.kind === "camera") out.add(src.camera);
+      else if (src.kind === "input") out.add(src.input);
+      else if (src.kind === "scene") shown(src.scene, out, depth + 1);
+    }
+    return out;
+  };
+  const list = (id) => (id ? [...shown(id, new Set())].sort() : []);
+  return { program: list(sw?.program), preview: list(sw?.preview) };
 }
 
 /** The status as the server sends it. */
@@ -183,7 +243,7 @@ export function transeptStatus(c) {
   return {
     enabled: c.enabled,
     running: c.enabled,
-    ...(c.enabled ? { programName: "Transept", runningFormat: c.runningFormat ?? c.format, switcher: c.switcher, compositor: c.compositor } : {}),
+    ...(c.enabled ? { programName: "Transept", runningFormat: c.runningFormat ?? c.format, switcher: { ...c.switcher, tally: tallyOf(c) }, compositor: c.compositor } : {}),
     programPublished: c.enabled,
     cameras: c.enabled ? c.cameras : [],
     scenes: scenesOf(c),
@@ -193,6 +253,7 @@ export function transeptStatus(c) {
     inputs: c.inputs,
     globalLayers: c.globalLayers,
     multiview: c.enabled ? multiviewOf(c) : [],
+    multiviewLayout: c.multiviewLayout ?? "all",
     format: c.format,
     vertical: verticalOf(c),
     streamMix: streamMixOf(c),
@@ -217,8 +278,8 @@ export function verticalOf(c) {
     transition: v.transition,
     ...(running
       ? follow
-        ? { switcher: { ...sw } }
-        : { switcher: { program: v.program, preview: v.preview, transition: v.transition, inTransition: false, position: 0, ftb: false, ftbLevel: 0 } }
+        ? { switcher: { ...sw, tally: { program: [], preview: [] } } }
+        : { switcher: { program: v.program, preview: v.preview, transition: v.transition, inTransition: false, position: 0, ftb: false, ftbLevel: 0, tally: { program: [], preview: [] } } }
       : {}),
   };
 }
@@ -283,13 +344,28 @@ export function streamsSettings(c) {
   return { destinations: c.destinations.map(publicDest), recording: c.recordingSettings, recordingsFolder: c.recordingSettings.folder ?? c.recordingsFolder, ...(c.encoder ? { encoder: c.encoder } : {}) };
 }
 
+/** The recordings disk as the server works it out: the time left at the recording's own rate
+ *  once it has run 30 s (not paused), else at the settings'; low under ten minutes. */
+function diskOf(c, perHour) {
+  const r = c.recordingSettings;
+  const neededBytes = Math.max(r.minFreeGb * 1e9, perHour / 4);
+  const disk = { folder: r.folder ?? c.recordingsFolder, bytesPerHour: perHour, neededBytes, atCurrentRate: false, low: false };
+  if (c.freeBytes === null) return disk;
+  const rec = c.recording;
+  const written = rec ? rec.bytes + rec.isos.reduce((n, i) => n + i.bytes, 0) + (rec.vertical?.bytes ?? 0) : 0;
+  const current = !!rec && !rec.paused && rec.durationS >= 30 && written > 0;
+  const perSecond = current ? written / rec.durationS : perHour / 3600;
+  const secondsLeft = Math.floor(Math.max(0, c.freeBytes - (r.minFreeGb * 1e9) / 2) / perSecond);
+  return { ...disk, freeBytes: c.freeBytes, secondsLeft, atCurrentRate: current, low: c.freeBytes < neededBytes || secondsLeft < 600 };
+}
+
 export function streamsStatus(c) {
   const r = c.recordingSettings;
   const perHour = (RECORDING_MBPS[r.quality] * 1e6 * 3600) / 8 * (r.iso ? 1 + c.cameras.length : 1);
   return {
     streams: c.live,
     ...(c.recording ? { recording: c.recording } : {}),
-    disk: { folder: r.folder ?? c.recordingsFolder, ...(c.freeBytes !== null ? { freeBytes: c.freeBytes } : {}), bytesPerHour: perHour, neededBytes: Math.max(r.minFreeGb * 1e9, perHour / 4) },
+    disk: diskOf(c, perHour),
     alerts: c.alerts,
     busy: c.live.length > 0 || !!c.recording,
   };
@@ -369,11 +445,12 @@ export const transeptRoutes = (c) => (ctx) => (req, res, { path }) => {
   const changed = () => ctx.push({ type: "transeptChanged", transept: transeptStatus(c) });
   const swAnswer = () => {
     changed();
-    ctx.json(res, 200, c.switcher);
+    // (A SwitcherStatus, as the server answers: with the engine's tally.)
+    ctx.json(res, 200, { ...c.switcher, tally: tallyOf(c) });
   };
   if (path === "/server" && req.method === "GET") {
     const server = ctx.fx.get("server");
-    ctx.json(res, 200, { ...server, name: "Booth A", capabilities: [...server.capabilities, "transept", "transeptStreams", ...(c.video ? ["transeptVideo"] : [])] });
+    ctx.json(res, 200, { ...server, name: "Booth A", capabilities: [...server.capabilities, "transept", "transeptStreams", "transeptThumbs", ...(c.video ? ["transeptVideo"] : [])] });
     return true;
   }
   if (path === "/site/session" && req.method === "GET") {
@@ -403,6 +480,25 @@ export const transeptRoutes = (c) => (ctx) => (req, res, { path }) => {
       changed();
       ctx.json(res, 200, transeptStatus(c));
     });
+    return true;
+  }
+  if (path === "/transept/multiview" && req.method === "PUT") {
+    void body(req).then((b) => {
+      if (c.role !== "admin") return ctx.apiError(res, 403, "forbidden", "the multiview's layout is for the site's admins");
+      if (!["all", "scenes", "cameras", "buses"].includes(b.layout)) return ctx.apiError(res, 400, "badRequest", "no such layout");
+      c.multiviewLayout = b.layout;
+      changed();
+      ctx.json(res, 200, transeptStatus(c));
+    });
+    return true;
+  }
+  const thumb = path.match(/^\/transept\/scenes\/([^/]+)\/thumbnail$/);
+  if (thumb && req.method === "GET") {
+    const scene = scenesOf(c).find((s) => s.id === decodeURIComponent(thumb[1]));
+    if (!scene) return ctx.apiError(res, 404, "notFound", "no such scene"), true;
+    if (!c.enabled) return ctx.apiError(res, 409, "conflict", "Transept is off on this server: turn it on first"), true;
+    res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "no-cache" });
+    res.end(sceneSvg(scene, c));
     return true;
   }
   if (path === "/sources" && req.method === "GET") {

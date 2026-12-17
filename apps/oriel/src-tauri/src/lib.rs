@@ -224,6 +224,7 @@ pub fn run() {
             launch_link,
             launcher::launcher_app_key,
             launcher::launcher_app_key_reissue,
+            launcher::launcher_link,
             ppimport::pp_default_folder,
             ppimport::pp_pick_folder,
             ppimport::pp_scan,

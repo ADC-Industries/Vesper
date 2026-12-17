@@ -2,7 +2,7 @@
 // unit tested. A screen's power in words, a weekly schedule in words and as rows to edit (days,
 // a time, on or off), and the boxes a schedule can be set for (Vesper Mosaic Display boxes).
 
-import type { MosaicBox, MosaicPower, MosaicPowerEvent, MosaicPowerNext, MosaicScreenPower, MosaicState } from "$protocol";
+import type { MosaicBox, MosaicPower, MosaicPowerEvent, MosaicPowerNext, MosaicScreenPower, MosaicState, MosaicTv, MosaicTvAsk, MosaicTvPower, PostMosaicTv, SiteRole } from "$protocol";
 import type { Status } from "@vesper/ui";
 
 /** Monday = 0 … Sunday = 6, as the server counts. */
@@ -121,4 +121,148 @@ export function sampleRows(): PowerRow[] {
     { days: [6], time: "06:00", on: true },
     { days: [6], time: "13:00", on: false },
   ];
+}
+
+// ---- HDMI-CEC: a screen's TV (lane screens) --------------------------------------------------
+
+/** Said under the TV controls: nothing here has been tried on a real TV yet. */
+export const TV_HELP = "HDMI-CEC needs a Linux box with a CEC adapter (a graphics card's own or a USB one). It hasn't been tried on a real TV yet.";
+
+/** The HDMI-CEC setting's choices for a screen: off, auto, and the box's devices (the one set
+ * kept even when the box no longer lists it). */
+export function cecChoices(p: MosaicScreenPower): { value: string; label: string }[] {
+  const devices = [...(p.cecDevices ?? [])];
+  if (p.cecSet && !devices.includes(p.cecSet)) devices.push(p.cecSet);
+  return [
+    { value: "off", label: "Off (DPMS only)" },
+    { value: "auto", label: "Auto (the adapter on its connector)" },
+    ...devices.map((d) => ({ value: d, label: d })),
+  ];
+}
+
+/** The screen's HDMI-CEC setting as the server sends it back: `off`, `auto` or a device. */
+export function cecValue(p: MosaicScreenPower): string {
+  return !p.cec ? "off" : (p.cecSet ?? "auto");
+}
+
+/** Whether the screen's HDMI-CEC list can't be changed here: the server takes it from the site's
+ *  admins only (`role`: this window's, as the site's status says), and a box with no HDMI-CEC
+ *  device has nothing to choose. */
+export function cecLocked(p: MosaicScreenPower, role: SiteRole | null | undefined): boolean {
+  return role !== "admin" || (!p.cecPresent && !p.cec && !p.cecDevices?.length);
+}
+
+/** Whether the TV buttons can be used, and if not, one plain line why (`hidden`: the box can't
+ * control TVs at all, or doesn't switch displays). */
+export function tvControls(box: Pick<MosaicBox, "capabilities" | "power">, p: MosaicScreenPower | null | undefined): { hidden: boolean; enabled: boolean; why: string | null } {
+  if (!box.power || !p) return { hidden: true, enabled: false, why: null };
+  if (!box.capabilities?.includes("tv")) return { hidden: false, enabled: false, why: "This box's version can't control TVs: update it." };
+  if (!p.cecPresent && !p.cecDevices?.length && !p.cecSet)
+    return { hidden: false, enabled: false, why: "No HDMI-CEC adapter on this box, so its TVs can't be controlled (Windows boxes have none)." };
+  if (!p.cec) return { hidden: false, enabled: false, why: "HDMI-CEC is off for this screen: an admin sets it to Auto or a device." };
+  if (!p.cecPresent) return { hidden: false, enabled: false, why: "No HDMI-CEC device reaches this screen: an admin chooses one." };
+  return { hidden: false, enabled: true, why: null };
+}
+
+const TV_WORDS: Record<MosaicTvPower, string> = { on: "On", standby: "Standby", turningOn: "Turning on", turningOff: "Turning off" };
+const ASK_WORDS: Record<MosaicTvAsk, string> = { on: "turn on", standby: "go to standby", input: "switch to this input" };
+
+/** The TV's power as a status dot. */
+export function tvStatus(tv: MosaicTv | null | undefined): { status: Status; label: string; title?: string } {
+  if (!tv) return { status: "off", label: "Not asked yet" };
+  if (!tv.power) return { status: "warn", label: "No answer", title: tv.error ?? undefined };
+  const status: Status = tv.power === "on" ? "ok" : tv.power === "standby" ? "off" : "warn";
+  return { status, label: TV_WORDS[tv.power] };
+}
+
+/** Whether the TV's volume buttons (Vol −, Vol +, Mute) can be used: as the TV's power buttons,
+ * the box's version presses volume keys (`tvVolume`), and the TV doesn't say it is in standby or
+ * turning off (it takes no keys then); `why` only for what the TV row doesn't already say. */
+export function tvVolumeControls(box: Pick<MosaicBox, "capabilities" | "power">, p: MosaicScreenPower | null | undefined): { enabled: boolean; why: string | null } {
+  const tv = tvControls(box, p);
+  if (!tv.enabled) return { enabled: false, why: null };
+  if (!box.capabilities?.includes("tvVolume")) return { enabled: false, why: "This box's version can't change TV volume: update it." };
+  if (p?.tv?.power === "standby") return { enabled: false, why: "The TV is off (standby): turn it on first." };
+  if (p?.tv?.power === "turningOff") return { enabled: false, why: "The TV is turning off." };
+  return { enabled: true, why: null };
+}
+
+/** The most volume key presses one TV ask takes (`steps`; the protocol's `TV_STEPS_MOST`). */
+export const TV_STEPS_MOST = 20;
+
+/** The TV ask for Vol + / Vol − presses that add up to `net` (up positive), at most
+ * {@link TV_STEPS_MOST} presses; `null`: they cancel out. */
+export function tvVolumeAsk(net: number): PostMosaicTv | null {
+  if (net === 0) return null;
+  const volume = net > 0 ? "up" : "down";
+  const steps = Math.min(Math.abs(net), TV_STEPS_MOST);
+  return steps === 1 ? { volume } : { volume, steps };
+}
+
+/** Presses (+1 / −1) sent one ask at a time: the first goes at once; those made while an ask is on
+ * its way go together in one next ask (their sum). `busy` says when asks start and stop being on
+ * their way. */
+export function pressMerger(send: (net: number) => Promise<unknown>, busy: (on: boolean) => void): (step: 1 | -1) => Promise<void> {
+  let pending = 0;
+  let sending = false;
+  return async (step) => {
+    pending += step;
+    if (sending) return;
+    sending = true;
+    busy(true);
+    try {
+      while (pending !== 0) {
+        const net = pending;
+        pending = 0;
+        await send(net);
+      }
+    } catch {
+      pending = 0;
+    } finally {
+      sending = false;
+      busy(false);
+    }
+  };
+}
+
+/** The TV's sound in words, as it says it: "Volume 35", "Muted", or that it doesn't say (many TVs
+ * don't, or only while their own speakers play). `null`: nothing to say (not asked yet, or it
+ * didn't answer at all). */
+export function tvSoundText(tv: MosaicTv | null | undefined): string | null {
+  if (!tv?.power) return null;
+  if (tv.muted) return "Muted";
+  if (tv.volume != null) return `Volume ${tv.volume}`;
+  if (tv.muted === false) return "Not muted · this TV doesn't report its volume";
+  return "This TV doesn't report its volume";
+}
+
+/** What a TV ask is doing, for the error line when it is refused ("Turning the TV's volume up:
+ * …"). */
+export function tvAskWords(body: PostMosaicTv): string {
+  if (body.input) return "Switching the TV to this input";
+  if (body.power === "standby") return "Turning the TV off (standby)";
+  if (body.power === "on") return "Turning the TV on";
+  if (body.volume) return body.volume === "up" ? "Turning the TV's volume up" : "Turning the TV's volume down";
+  if (body.mute === "toggle") return "Muting or unmuting the TV";
+  if (body.mute !== undefined) return body.mute ? "Muting the TV" : "Unmuting the TV";
+  return "Asking the TV";
+}
+
+/** "3 min ago" of a Unix time, against `now` (Unix seconds). */
+export function agoText(at: number, now: number): string {
+  const s = Math.max(0, Math.round(now - at));
+  if (s < 60) return s <= 5 ? "just now" : `${s} s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
+}
+
+/** What happened to the TV lately, in words (its `tv` and `tv_asked` events): "Asked to switch
+ * to this input just now · was Standby, changed 2 min ago". Empty: nothing yet. */
+export function tvNote(tv: MosaicTv | null | undefined, now: number): string {
+  if (!tv) return "";
+  const parts: string[] = [];
+  if (tv.asked && tv.askedAt != null) parts.push(`Asked to ${ASK_WORDS[tv.asked]} ${agoText(tv.askedAt, now)}`);
+  if (tv.was && tv.changedAt != null) parts.push(`was ${TV_WORDS[tv.was]}, changed ${agoText(tv.changedAt, now)}`);
+  return parts.join(" · ");
 }

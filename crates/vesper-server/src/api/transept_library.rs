@@ -1,21 +1,21 @@
 //! `/transept/…`: Transept's library ([`crate::transept`]'s `library`): inputs besides the
 //! cameras, scenes made here, their layers, global layers and titles (capability
-//! `transeptLibrary`). Reads: any paired client. Setting them up (inputs, scenes, global
-//! layers): admins. Show-time changes (a layer or global layer shown or hidden, a title's
-//! text): operators. Changes and refusals are audited (`transept.input.*`,
+//! `transeptLibrary`). Reads: any paired client. Scenes and titles (the collection's
+//! documents): operators. Other inputs and global layers: admins. Show-time changes (a layer
+//! or global layer shown or hidden, a title's text): operators. Changes and refusals are audited (`transept.input.*`,
 //! `transept.scene.*`, `transept.global.*`, `transept.title.text`); showing and hiding layers
 //! isn't (a show does it often; a refusal is).
 //!
 //! | Route | |
 //! |---|---|
-//! | `GET/POST /transept/inputs` | `TranseptInputEntry[]`; `PutTranseptInput` (admins) → `201 TranseptInputEntry` |
-//! | `GET/PUT/DELETE /transept/inputs/{id}` | one input; `PutTranseptInput`, whole (admins); delete (admins; `409` in use) → `204` |
+//! | `GET/POST /transept/inputs` | `TranseptInputEntry[]`; `PutTranseptInput` (admins; a title: operators) → `201 TranseptInputEntry` |
+//! | `GET/PUT/DELETE /transept/inputs/{id}` | one input; `PutTranseptInput`, whole (admins; a title kept a title: operators); delete (admins; a title: operators; `409` in use) → `204` |
 //! | `PUT  /transept/inputs/{id}/text` | `PutTitleText {text, subtext?}` (operators): a title's text → `TranseptInputEntry` |
 //! | `GET  /transept/fonts` | the font families titles can use (`409` Transept off) |
-//! | `POST /transept/scenes` | `PutTranseptScene {name, layers}` (admins) → `201 TranseptScene` |
-//! | `GET/PUT/DELETE /transept/scenes/{id}` | one scene; `PutTranseptScene`, whole (admins; `409` a camera's scene); delete (admins) → `204` |
-//! | `POST /transept/scenes/{id}/duplicate` | (admins) a copy made here → `201 TranseptScene` |
-//! | `PUT  /transept/scene-order` | `SceneOrder {scenes}` (admins) → `TranseptScene[]` |
+//! | `POST /transept/scenes` | `PutTranseptScene {name, layers}` (operators) → `201 TranseptScene` |
+//! | `GET/PUT/DELETE /transept/scenes/{id}` | one scene; `PutTranseptScene`, whole (operators; `409` a camera's scene); delete (operators) → `204` |
+//! | `POST /transept/scenes/{id}/duplicate` | (operators) a copy made here → `201 TranseptScene` |
+//! | `PUT  /transept/scene-order` | `SceneOrder {scenes}` (operators) → `TranseptScene[]` |
 //! | `POST /transept/scenes/{id}/layers/{layer}/visible` | `LayerVisible {on}` (operators) → `TranseptScene` |
 //! | `GET/POST /transept/global-layers` | `SceneLayer[]`; `SceneLayer` (admins) → `201 SceneLayer` |
 //! | `PUT/DELETE /transept/global-layers/{id}` | `SceneLayer`, whole (admins) → `SceneLayer`; delete (admins) → `204` |
@@ -25,7 +25,7 @@ use super::transept::{Who, run};
 use super::*;
 use protocol::{
     LayerVisible, PutTitleText, PutTranseptInput, PutTranseptScene, SceneLayer, SceneOrder,
-    TranseptInputEntry, TranseptScene,
+    TranseptInputEntry, TranseptInputSource, TranseptScene,
 };
 use serde_json::{Value, json};
 
@@ -71,25 +71,19 @@ fn layer_no(s: &str, what: &str) -> Result<u32, Error> {
         .ok_or_else(|| err(ErrorCode::BadRequest, format!("{what} is a number from 1")))
 }
 
-/// Runs an admin's change, audited, answering `201` with what it made.
+/// Runs a change by `who`, audited, answering `201` with what it made.
 async fn created<T: serde::Serialize + Send + 'static>(
     app: &AppState,
     access: &Access,
     peer: SocketAddr,
+    who: Who,
     action: &str,
     detail: Value,
     f: impl FnOnce(&Arc<crate::transept::Transept>) -> Result<T, ApiError> + Send + 'static,
 ) -> Response {
-    match run(
-        app,
-        access,
-        peer,
-        Who::Admin,
-        action,
-        detail,
-        true,
-        move |t, _| f(t),
-    )
+    match run(app, access, peer, who, action, detail, true, move |t, _| {
+        f(t)
+    })
     .await
     {
         Ok(v) => (StatusCode::CREATED, axum::Json(v)).into_response(),
@@ -97,29 +91,36 @@ async fn created<T: serde::Serialize + Send + 'static>(
     }
 }
 
-/// Runs an admin's removal, audited, answering `204`.
+/// Runs a removal by `who`, audited, answering `204`.
 async fn removed(
     app: &AppState,
     access: &Access,
     peer: SocketAddr,
+    who: Who,
     action: &str,
     detail: Value,
     f: impl FnOnce(&Arc<crate::transept::Transept>) -> Result<(), ApiError> + Send + 'static,
 ) -> Response {
-    match run(
-        app,
-        access,
-        peer,
-        Who::Admin,
-        action,
-        detail,
-        true,
-        move |t, _| f(t),
-    )
+    match run(app, access, peer, who, action, detail, true, move |t, _| {
+        f(t)
+    })
     .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),
+    }
+}
+
+/// Titles are the collection's documents, operators' to change; any other input (or a title
+/// made into one, or one that isn't there) is an admin's.
+fn title_or_admin<const N: usize>(sources: [Option<&TranseptInputSource>; N]) -> Who {
+    if sources
+        .iter()
+        .all(|s| matches!(s, Some(TranseptInputSource::Title { .. })))
+    {
+        Who::Operator
+    } else {
+        Who::Admin
     }
 }
 
@@ -151,10 +152,12 @@ async fn add_input(
     // Its ID is made here, so the audit entry carries it.
     let id = uuid::Uuid::new_v4().to_string();
     let detail = json!({"input": id, "name": b.name, "source": b.source});
+    let who = title_or_admin([Some(&b.source)]);
     created(
         &app,
         &access,
         peer,
+        who,
         "transept.input.add",
         detail,
         move |t| t.add_input(&id, b),
@@ -171,15 +174,19 @@ async fn put_input(
 ) -> ApiResult<TranseptInputEntry> {
     let b: PutTranseptInput = parse_body(&body)?;
     let detail = json!({"input": id, "name": b.name, "source": b.source});
+    let now = app.shared.transept.input(&id).ok();
+    let who = title_or_admin([Some(&b.source), now.as_ref().map(|i| &i.input.source)]);
+    // (Checked again under the library's lock: the input may change in between.)
+    let titles_only = matches!(who, Who::Operator);
     let r = run(
         &app,
         &access,
         peer,
-        Who::Admin,
+        who,
         "transept.input.update",
         detail,
         true,
-        move |t, _| t.update_input(&id, b),
+        move |t, _| t.update_input(&id, b, titles_only),
     )
     .await?;
     ok(r)
@@ -192,13 +199,17 @@ async fn delete_input(
     Path(id): Path<String>,
 ) -> Response {
     let detail = json!({"input": id});
+    let now = app.shared.transept.input(&id).ok();
+    let who = title_or_admin([now.as_ref().map(|i| &i.input.source)]);
+    let titles_only = matches!(who, Who::Operator);
     removed(
         &app,
         &access,
         peer,
+        who,
         "transept.input.remove",
         detail,
-        move |t| t.remove_input(&id),
+        move |t| t.remove_input(&id, titles_only),
     )
     .await
 }
@@ -267,6 +278,7 @@ async fn add_scene(
         &app,
         &access,
         peer,
+        Who::Operator,
         "transept.scene.add",
         detail,
         move |t| t.add_scene(&id, b),
@@ -287,7 +299,7 @@ async fn put_scene(
         &app,
         &access,
         peer,
-        Who::Admin,
+        Who::Operator,
         "transept.scene.update",
         detail,
         true,
@@ -308,6 +320,7 @@ async fn delete_scene(
         &app,
         &access,
         peer,
+        Who::Operator,
         "transept.scene.remove",
         detail,
         move |t| t.remove_scene(&id),
@@ -327,6 +340,7 @@ async fn duplicate_scene(
         &app,
         &access,
         peer,
+        Who::Operator,
         "transept.scene.add",
         detail,
         move |t| t.duplicate_scene(&id, &new_id),
@@ -346,7 +360,7 @@ async fn order_scenes(
         &app,
         &access,
         peer,
-        Who::Admin,
+        Who::Operator,
         "transept.scene.order",
         detail,
         true,
@@ -400,6 +414,7 @@ async fn add_global_layer(
         &app,
         &access,
         peer,
+        Who::Admin,
         "transept.global.add",
         detail,
         move |t| t.add_global_layer(b),
@@ -445,6 +460,7 @@ async fn delete_global_layer(
         &app,
         &access,
         peer,
+        Who::Admin,
         "transept.global.remove",
         json!({"id": id}),
         move |t| t.remove_global_layer(id),

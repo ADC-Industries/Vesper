@@ -637,12 +637,92 @@ impl Identity for FakeIdentity {
     }
 }
 
+/// A Node whose link join waits until released, then is refused.
+#[derive(Default)]
+struct SlowJoin {
+    release: std::sync::atomic::AtomicBool,
+    joins: Mutex<Vec<String>>,
+}
+
+impl Identity for SlowJoin {
+    fn fingerprint(&self) -> Option<String> {
+        Some("fp-0123".into())
+    }
+    fn site_address(&self) -> Option<String> {
+        None
+    }
+    fn warning(&self) -> Option<String> {
+        None
+    }
+    fn enrol_link(&self, token: &str) -> Result<protocol::mosaic_box::BoxLinkState, String> {
+        self.joins.lock().unwrap().push(token.to_string());
+        while !self.release.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err("the site refused the token".into())
+    }
+}
+
+/// `POST link` answers at once while the join runs in the background (it may take longer than
+/// the site's server waits); a token that comes meanwhile isn't used; a failed join is told
+/// by the link's state afterwards.
+#[test]
+fn the_link_join_runs_in_the_background_one_at_a_time() {
+    let (fake, engine, dir) = rig(
+        "link-join",
+        vec![FakeDisplays::display("HDMI-A-1", "", true)],
+    );
+    let node = Arc::new(SlowJoin::default());
+    let app = App {
+        link_join: Default::default(),
+        screens: screens(&fake, &engine, &dir),
+        identity: node.clone(),
+        machine: "machine-a".into(),
+        problem: None,
+        media: crate::media_store::MediaStore::new(&dir),
+        diag: no_idn_diag(),
+        power: no_cec(&fake),
+        slideshows: None,
+    };
+    let tok = |t: &str| protocol::mosaic_box::BoxLink { token: t.into() };
+    let st = app.link(&tok("IDNJ1-first")).unwrap();
+    assert!(st.joining && !st.enrolled, "{st:?}");
+    let st = app.link(&tok("IDNJ1-second")).unwrap();
+    assert!(st.joining, "a join still runs: {st:?}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while node.joins.lock().unwrap().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the join didn't start"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    node.release
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let st = loop {
+        let st = app.link_state().unwrap();
+        if !st.joining {
+            break st;
+        }
+        assert!(std::time::Instant::now() < deadline, "the join didn't end");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert_eq!(
+        *node.joins.lock().unwrap(),
+        ["IDNJ1-first"],
+        "one join at a time"
+    );
+    assert!(!st.enrolled);
+    assert_eq!(st.error.as_deref(), Some("the site refused the token"));
+}
+
 /// `GET state` lists the sites the box's IDN Node remembers and its latest switch (the server
 /// shows it in Oriel; the Launcher's This PC reads it on loopback).
 #[test]
 fn the_box_state_lists_its_remembered_sites() {
     let (fake, engine, dir) = rig("sites", vec![FakeDisplays::display("HDMI-A-1", "", true)]);
     let app = App {
+        link_join: Default::default(),
         screens: screens(&fake, &engine, &dir),
         identity: Arc::new(FakeIdentity(Some("fp-0123"))),
         machine: "machine-a".into(),
@@ -659,6 +739,7 @@ fn the_box_state_lists_its_remembered_sites() {
     assert_eq!(st["siteNotice"]["kind"], "switched");
     assert_eq!(st["siteNotice"]["auto"], true);
     let lonely = App {
+        link_join: Default::default(),
         identity: Arc::new(FakeIdentity(None)),
         ..app
     };
@@ -673,6 +754,7 @@ fn the_box_state_lists_its_remembered_sites() {
 fn the_box_says_what_it_is() {
     let (fake, engine, dir) = rig("app", vec![FakeDisplays::display("HDMI-A-1", "", true)]);
     let app = App {
+        link_join: Default::default(),
         screens: screens(&fake, &engine, &dir),
         identity: Arc::new(FakeIdentity(Some("fp-0123"))),
         machine: "machine-a".into(),
@@ -693,6 +775,8 @@ fn the_box_says_what_it_is() {
             BoxCapability::Media,
             BoxCapability::Audio,
             BoxCapability::Power,
+            BoxCapability::Tv,
+            BoxCapability::TvVolume,
         ],
         "the slideshow comes later; CEC only with a CEC device"
     );
@@ -704,6 +788,7 @@ fn the_box_says_what_it_is() {
     assert_eq!(st.warning, None);
 
     let lonely = App {
+        link_join: Default::default(),
         identity: Arc::new(FakeIdentity(None)),
         problem: Some("no GPU renderer".into()),
         ..app
@@ -734,9 +819,27 @@ struct FakeBackend {
     feeds: Mutex<Vec<BoxFeed>>,
     settings: Mutex<Vec<BoxSettings>>,
     joins: Mutex<Vec<api::JoinRequest>>,
+    links: Mutex<Vec<String>>,
 }
 
 impl Backend for FakeBackend {
+    fn link(
+        &self,
+        req: &protocol::mosaic_box::BoxLink,
+    ) -> Result<protocol::mosaic_box::BoxLinkState, ApiError> {
+        self.links.lock().unwrap().push(req.token.clone());
+        Ok(protocol::mosaic_box::BoxLinkState {
+            joining: true,
+            ..Default::default()
+        })
+    }
+    fn link_state(&self) -> Result<protocol::mosaic_box::BoxLinkState, ApiError> {
+        Ok(protocol::mosaic_box::BoxLinkState {
+            enrolled: true,
+            connected: true,
+            ..Default::default()
+        })
+    }
     fn info(&self) -> BoxInfo {
         BoxInfo {
             product: "vesper-mosaic-display".into(),
@@ -945,6 +1048,39 @@ fn bearer_tokens_are_read_from_the_header() {
     assert_eq!(api::bearer(&h), None);
 }
 
+/// L3b: the site's server hands the box's Node a link token over HTTPS with a site token
+/// (`POST link`); never on loopback, never without a token.
+#[tokio::test]
+async fn a_link_token_reaches_the_nodes_join_over_https_only() {
+    let (r, b) = net();
+    let body = json!({"token": "IDNJ1-example"});
+    let (s, _, _) = call(&r, "POST", "/api/v1/link", None, Some(body.clone())).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _, out) = call(&r, "POST", "/api/v1/link", Some("good"), Some(body.clone())).await;
+    assert_eq!(
+        s,
+        StatusCode::ACCEPTED,
+        "answered at once, the join in the background"
+    );
+    assert_eq!(
+        json_of(&out),
+        json!({"enrolled": false, "connected": false, "joining": true})
+    );
+    assert_eq!(*b.links.lock().unwrap(), ["IDNJ1-example"]);
+    let (s, _, _) = call(&r, "GET", "/api/v1/link", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _, out) = call(&r, "GET", "/api/v1/link", Some("good"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(json_of(&out), json!({"enrolled": true, "connected": true}));
+    let (s, _, _) = call(&r, "POST", "/api/v1/link", Some("good"), Some(json!({}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "a body without a token");
+
+    let lo = api::loopback_router(b.clone(), "s3cret".into());
+    let (s, _, _) = call(&lo, "POST", "/api/v1/link", None, Some(body)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "the loopback port is read-only");
+    assert_eq!(b.links.lock().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn feeds_and_settings_reach_the_box() {
     let (r, b) = net();
@@ -1090,7 +1226,7 @@ mod join {
     use crate::node::{Timing, exit, forget_with, join_with, leave_with};
     use idn_open_protocol::node::clock::ClockInfo;
     use idn_open_protocol::trust::Enrollment;
-    use idn_open_protocol::web::TokenCheck;
+    use idn_web::TokenCheck;
     use std::cell::RefCell;
     use std::io;
     use std::net::{IpAddr, Ipv4Addr};
@@ -1100,7 +1236,7 @@ mod join {
     use std::time::Duration;
     use vesper_idn_host::{
         Backend, HostedNode, Hosting, MachineNode, Notice, Options, PlaceKind, RememberedSite,
-        SiteInfo, SiteRole, SiteStatus,
+        SiteInfo, SiteStatus,
     };
 
     /// The fake Node's script and what it was asked.
@@ -1177,7 +1313,7 @@ mod join {
             None
         }
         fn token_check(&self, engine: &str) -> Arc<TokenCheck> {
-            TokenCheck::new(engine, || None)
+            TokenCheck::builder(engine).keys(|| None).build()
         }
         fn set_site(&self, server: Option<&str>) -> io::Result<()> {
             let mut s = self.0.borrow_mut();
@@ -1198,6 +1334,10 @@ mod join {
         fn leave_site(&self) -> Result<(), String> {
             self.0.borrow_mut().calls.push("leave".into());
             Ok(())
+        }
+        fn set_own_site_manager(&self, _sm: Option<(&std::path::Path, &str)>) {
+            // A display box runs no Site Manager of its own.
+            self.0.borrow_mut().calls.push("own_site_manager".into());
         }
         fn sites_found(&self) -> Vec<SiteInfo> {
             self.0.borrow().found.clone()
@@ -1249,7 +1389,6 @@ mod join {
             name: name.into(),
             server: server.into(),
             last_address: None,
-            role: SiteRole::Member,
             active,
             found: true,
             locked: false,
@@ -1912,6 +2051,7 @@ mod loopback_join {
     fn a_service_without_a_node_of_its_own_says_so() {
         let (fake, engine, dir) = rig("join-nonode", vec![]);
         let app = App {
+            link_join: Default::default(),
             screens: screens(&fake, &engine, &dir),
             identity: Arc::new(FakeIdentity(None)),
             machine: "m".into(),
@@ -2352,6 +2492,7 @@ fn sound_settings_are_kept_and_bad_ones_refused() {
 fn the_box_says_it_keeps_media_and_plays_sound() {
     let (fake, engine, dir) = rig("caps", vec![]);
     let app = App {
+        link_join: Default::default(),
         screens: screens(&fake, &engine, &dir),
         identity: Arc::new(FakeIdentity(Some("fp-1"))),
         machine: "m".into(),
@@ -2371,6 +2512,7 @@ fn the_box_says_it_keeps_media_and_plays_sound() {
 fn app_router(name: &str) -> (axum::Router, Arc<FakeEngine>, PathBuf) {
     let (fake, engine, dir) = rig(name, vec![FakeDisplays::display("HDMI-A-1", "", true)]);
     let app = Arc::new(App {
+        link_join: Default::default(),
         screens: screens(&fake, &engine, &dir),
         identity: Arc::new(FakeIdentity(Some("fp-1"))),
         machine: "m".into(),
@@ -2537,6 +2679,7 @@ mod diagnostics {
             ],
         );
         let app = Arc::new(App {
+            link_join: Default::default(),
             screens: screens(&fake, &engine, &dir),
             identity: Arc::new(CertIdentity),
             machine: "machine-a".into(),
@@ -2644,6 +2787,7 @@ mod diagnostics {
         let held = gate.lock().unwrap();
         let g = gate.clone();
         let app = App {
+            link_join: Default::default(),
             diag: Arc::new(crate::diag::Diag::new(Arc::new(move || {
                 let _wait = g.lock().unwrap();
                 protocol::IdnDoctorReport::not_run("synthetic network check", "-")
@@ -2680,6 +2824,7 @@ mod diagnostics {
     fn a_box_outside_a_site_without_a_gpu_has_problems() {
         let (fake, engine, dir) = rig("diag-lonely", vec![]);
         let app = App {
+            link_join: Default::default(),
             screens: screens(&fake, &engine, &dir),
             identity: Arc::new(FakeIdentity(None)),
             machine: "m".into(),
@@ -2709,21 +2854,30 @@ mod diagnostics {
 
 mod power {
     use super::*;
-    use crate::power::{Cec, CecAdapter, Power};
+    use crate::power::{Cec, CecAdapter, Power, TvAudio};
     use protocol::DiagMark;
     use protocol::diag::BOX_SECTION;
-    use protocol::mosaic::MosaicPowerState;
+    use protocol::mosaic::{MosaicPowerState, MosaicTvAsk, MosaicTvPower};
     use protocol::mosaic_box::{BoxCapability, BoxPower};
     use std::sync::mpsc;
 
-    /// A CEC adapter that notes what it was asked; its TV answers `tv`.
+    /// A CEC adapter that notes what it was asked; its TV answers `tv`, and its sound `audio`
+    /// (`None`: a TV that doesn't say; its keys still work). Sound asks are counted in
+    /// `audio_asks`, not noted in `calls`.
     #[derive(Default)]
     struct FakeCec {
         adapters: Mutex<Vec<CecAdapter>>,
         calls: Mutex<Vec<String>>,
-        tv: Mutex<Option<MosaicPowerState>>,
+        tv: Mutex<Option<MosaicTvPower>>,
+        audio: Mutex<Option<TvAudio>>,
+        audio_asks: Mutex<u32>,
         /// The next standby says it started, then waits to be let go (a slow TV).
         gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+        /// Its power asks get no answer, whatever it is (a TV that doesn't say).
+        silent: Mutex<bool>,
+        /// Coming on: this many more power asks say so, then it says on (`None`: it stays
+        /// coming on).
+        on_after: Mutex<Option<u32>>,
     }
 
     impl Cec for FakeCec {
@@ -2732,7 +2886,12 @@ mod power {
         }
         fn wake(&self, path: &str) -> anyhow::Result<()> {
             self.calls.lock().unwrap().push(format!("wake {path}"));
-            *self.tv.lock().unwrap() = Some(MosaicPowerState::On);
+            *self.tv.lock().unwrap() = Some(MosaicTvPower::On);
+            Ok(())
+        }
+        fn input(&self, path: &str) -> anyhow::Result<()> {
+            self.calls.lock().unwrap().push(format!("input {path}"));
+            *self.tv.lock().unwrap() = Some(MosaicTvPower::TurningOn);
             Ok(())
         }
         fn standby(&self, path: &str) -> anyhow::Result<()> {
@@ -2742,12 +2901,62 @@ mod power {
                 go.recv_timeout(Duration::from_secs(10)).unwrap();
             }
             self.calls.lock().unwrap().push(format!("standby {path}"));
-            *self.tv.lock().unwrap() = Some(MosaicPowerState::Standby);
+            *self.tv.lock().unwrap() = Some(MosaicTvPower::Standby);
             Ok(())
         }
-        fn power_status(&self, path: &str) -> anyhow::Result<MosaicPowerState> {
+        fn power_status(&self, path: &str) -> anyhow::Result<MosaicTvPower> {
             self.calls.lock().unwrap().push(format!("status {path}"));
-            (*self.tv.lock().unwrap()).ok_or_else(|| anyhow::anyhow!("the TV didn't answer"))
+            if *self.silent.lock().unwrap() {
+                anyhow::bail!("the TV didn't answer");
+            }
+            let mut tv = self.tv.lock().unwrap();
+            if *tv == Some(MosaicTvPower::TurningOn)
+                && let Some(n) = self.on_after.lock().unwrap().as_mut()
+            {
+                if *n == 0 {
+                    *tv = Some(MosaicTvPower::On);
+                } else {
+                    *n -= 1;
+                }
+            }
+            (*tv).ok_or_else(|| anyhow::anyhow!("the TV didn't answer"))
+        }
+        fn volume(&self, path: &str, up: bool, steps: u8) -> anyhow::Result<()> {
+            let dir = if up { "up" } else { "down" };
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("volume {dir} {steps} {path}"));
+            if let Some(a) = self.audio.lock().unwrap().as_mut() {
+                let v = i32::from(a.volume.unwrap_or(0));
+                let v = if up {
+                    v + i32::from(steps)
+                } else {
+                    v - i32::from(steps)
+                };
+                a.volume = Some(v.clamp(0, 100) as u8);
+            }
+            Ok(())
+        }
+        fn mute_key(&self, path: &str) -> anyhow::Result<()> {
+            self.calls.lock().unwrap().push(format!("mute {path}"));
+            if let Some(a) = self.audio.lock().unwrap().as_mut() {
+                a.muted = !a.muted;
+            }
+            Ok(())
+        }
+        fn mute_set(&self, path: &str, muted: bool) -> anyhow::Result<()> {
+            let to = if muted { "on" } else { "off" };
+            self.calls.lock().unwrap().push(format!("mute {to} {path}"));
+            if let Some(a) = self.audio.lock().unwrap().as_mut() {
+                a.muted = muted;
+            }
+            Ok(())
+        }
+        fn audio_status(&self, _path: &str) -> anyhow::Result<TvAudio> {
+            *self.audio_asks.lock().unwrap() += 1;
+            (*self.audio.lock().unwrap())
+                .ok_or_else(|| anyhow::anyhow!("the TV doesn't say its volume"))
         }
     }
 
@@ -2768,6 +2977,7 @@ mod power {
             ],
         );
         let app = Arc::new(App {
+            link_join: Default::default(),
             screens: screens(&fake, &engine, &dir),
             identity: Arc::new(FakeIdentity(Some("fp-0123"))),
             machine: "machine-a".into(),
@@ -2806,6 +3016,7 @@ mod power {
         let (app, fake) = app("power-dpms", Arc::new(FakeCec::default()));
         let hold = Arc::new(Hold::default());
         let app = App {
+            link_join: Default::default(),
             power: Power::with_hold(fake.clone(), Arc::new(FakeCec::default()), hold.clone()),
             media: app.media.clone(),
             screens: app.screens.clone(),
@@ -2825,6 +3036,7 @@ mod power {
             screen: Some(1),
             on: false,
             cec: None,
+            cec_device: None,
         })
         .unwrap();
         assert!(fake.shown("HDMI-A-1").power_off);
@@ -2840,6 +3052,7 @@ mod power {
                 screen: None,
                 on: true,
                 cec: None,
+                cec_device: None,
             })
             .unwrap();
         }
@@ -2858,6 +3071,7 @@ mod power {
             screen: None,
             on: false,
             cec: None,
+            cec_device: None,
         })
         .unwrap();
         assert_eq!(hold.0.lock().unwrap().last(), Some(&"release"));
@@ -2867,6 +3081,7 @@ mod power {
                 screen: Some(9),
                 on: false,
                 cec: None,
+                cec_device: None,
             })
             .unwrap_err();
         assert_eq!(e.code, ErrorCode::NotFound);
@@ -2901,6 +3116,7 @@ mod power {
             screen: Some(2),
             on: false,
             cec: None,
+            cec_device: None,
         })
         .unwrap();
         assert!(cec.calls.lock().unwrap().is_empty());
@@ -2910,6 +3126,7 @@ mod power {
             screen: Some(2),
             on: false,
             cec: Some(true),
+            cec_device: None,
         })
         .unwrap();
         assert_eq!(
@@ -2924,7 +3141,7 @@ mod power {
         );
 
         // Someone switches the TV on with its remote: the next ask says so.
-        *cec.tv.lock().unwrap() = Some(MosaicPowerState::On);
+        *cec.tv.lock().unwrap() = Some(MosaicTvPower::On);
         app.power.ask_tvs(&app.screens, true);
         assert_eq!(power_of(&app.state(), 2).state, MosaicPowerState::On);
         // Asked again only after a while.
@@ -2938,6 +3155,7 @@ mod power {
             screen: None,
             on: true,
             cec: None,
+            cec_device: None,
         })
         .unwrap();
         assert_eq!(cec.calls.lock().unwrap()[0], "wake /dev/cec0");
@@ -2970,6 +3188,7 @@ mod power {
                 screen: Some(2),
                 on: false,
                 cec: Some(true),
+                cec_device: None,
             })
             .unwrap()
         });
@@ -3005,6 +3224,7 @@ mod power {
             screen: Some(1),
             on: false,
             cec: Some(true),
+            cec_device: None,
         })
         .unwrap();
         assert!(fake.shown("HDMI-A-1").power_off);
@@ -3088,6 +3308,575 @@ mod power {
         assert_eq!(s, StatusCode::FORBIDDEN);
         assert!(fake.shown("HDMI-A-2").power_off);
     }
+
+    fn tv(app: &App, screen: u32, body: serde_json::Value) -> Result<(), protocol::ApiError> {
+        let mut b = body;
+        b["screen"] = json!(screen);
+        api::Backend::tv(app, &serde_json::from_value(b).unwrap())
+    }
+
+    #[test]
+    fn a_screens_tv_is_asked_on_off_and_to_this_input() {
+        let cec = Arc::new(FakeCec::default());
+        *cec.adapters.lock().unwrap() = vec![
+            CecAdapter {
+                path: "/dev/cec0".into(),
+                connector: Some((1, 80)),
+            },
+            CecAdapter {
+                path: "/dev/cec1".into(),
+                connector: None,
+            },
+        ];
+        *cec.tv.lock().unwrap() = Some(MosaicTvPower::Standby);
+        let (app, _fake) = app("power-tv", cec.clone());
+        // CEC off for the screen (the default): refused, nothing sent.
+        let e = tv(&app, 2, json!({"power": "on"})).unwrap_err();
+        assert!(e.message.contains("HDMI-CEC is off"), "{}", e.message);
+        assert!(cec.calls.lock().unwrap().is_empty());
+        let p = power_of(&app.state(), 2);
+        assert_eq!(p.tv, None, "no TV view while CEC isn't used");
+        assert_eq!(p.cec_devices, ["/dev/cec0", "/dev/cec1"]);
+
+        app.power(&BoxPower {
+            screen: Some(2),
+            on: true,
+            cec: Some(true),
+            cec_device: None,
+        })
+        .unwrap();
+        cec.calls.lock().unwrap().clear();
+        // Contradicting or empty asks are refused.
+        assert!(tv(&app, 2, json!({"power": "standby", "input": true})).is_err());
+        assert!(tv(&app, 2, json!({})).is_err());
+        assert!(tv(&app, 9, json!({"input": true})).is_err());
+        // To this input: one touch play on its adapter, then its power asked.
+        tv(&app, 2, json!({"input": true})).unwrap();
+        assert_eq!(
+            *cec.calls.lock().unwrap(),
+            ["input /dev/cec0", "status /dev/cec0"]
+        );
+        let t = power_of(&app.state(), 2).tv.expect("its TV");
+        assert_eq!(t.power, Some(MosaicTvPower::TurningOn));
+        assert_eq!(t.asked, Some(MosaicTvAsk::Input));
+        assert!(t.asked_at.is_some());
+        // The `tv` event: on, from on its way; kept with when.
+        *cec.tv.lock().unwrap() = Some(MosaicTvPower::On);
+        app.power.ask_tvs(&app.screens, true);
+        let t = power_of(&app.state(), 2).tv.unwrap();
+        assert_eq!(
+            (t.power, t.was),
+            (Some(MosaicTvPower::On), Some(MosaicTvPower::TurningOn))
+        );
+        assert!(t.changed_at.is_some());
+        assert_eq!(power_of(&app.state(), 2).state, MosaicPowerState::On);
+        // Standby.
+        cec.calls.lock().unwrap().clear();
+        tv(&app, 2, json!({"power": "standby"})).unwrap();
+        assert_eq!(cec.calls.lock().unwrap()[0], "standby /dev/cec0");
+        assert_eq!(
+            power_of(&app.state(), 2).tv.unwrap().asked,
+            Some(MosaicTvAsk::Standby)
+        );
+        // A TV that doesn't answer: kept as no answer, with why.
+        *cec.tv.lock().unwrap() = None;
+        app.power.ask_tvs(&app.screens, true);
+        let t = power_of(&app.state(), 2).tv.unwrap();
+        assert_eq!(t.power, None);
+        assert!(t.error.unwrap().contains("didn't answer"));
+    }
+
+    /// IDN Beta69's TV volume: the remote's volume and mute keys through `POST tv`; the TV's
+    /// volume and mute in the state where it says them.
+    #[test]
+    fn a_screens_tv_takes_volume_and_mute_keys() {
+        let cec = Arc::new(FakeCec::default());
+        *cec.adapters.lock().unwrap() = vec![CecAdapter {
+            path: "/dev/cec0".into(),
+            connector: Some((1, 80)),
+        }];
+        *cec.tv.lock().unwrap() = Some(MosaicTvPower::On);
+        *cec.audio.lock().unwrap() = Some(TvAudio {
+            volume: Some(30),
+            muted: false,
+        });
+        let (app, _fake) = app("power-tv-volume", cec.clone());
+        assert!(app.info().capabilities.contains(&BoxCapability::TvVolume));
+        // CEC off for the screen: refused, no key pressed.
+        let e = tv(&app, 2, json!({"volume": "up"})).unwrap_err();
+        assert!(e.message.contains("HDMI-CEC is off"), "{}", e.message);
+        app.power(&BoxPower {
+            screen: Some(2),
+            on: true,
+            cec: Some(true),
+            cec_device: None,
+        })
+        .unwrap();
+        // Asked with its power: the TV's sound is in the state.
+        let t = power_of(&app.state(), 2).tv.expect("its TV");
+        assert_eq!((t.volume, t.muted), (Some(30), Some(false)));
+        cec.calls.lock().unwrap().clear();
+
+        // Up three: three key presses (one call), then its power and sound asked.
+        tv(&app, 2, json!({"volume": "up", "steps": 3})).unwrap();
+        assert_eq!(
+            *cec.calls.lock().unwrap(),
+            ["volume up 3 /dev/cec0", "status /dev/cec0"]
+        );
+        assert_eq!(power_of(&app.state(), 2).tv.unwrap().volume, Some(33));
+        // Down once by default.
+        cec.calls.lock().unwrap().clear();
+        tv(&app, 2, json!({"volume": "down"})).unwrap();
+        assert_eq!(cec.calls.lock().unwrap()[0], "volume down 1 /dev/cec0");
+        assert_eq!(power_of(&app.state(), 2).tv.unwrap().volume, Some(32));
+        // Steps out of range, standby with keys, steps alone: refused, nothing pressed.
+        cec.calls.lock().unwrap().clear();
+        for bad in [
+            json!({"volume": "up", "steps": 21}),
+            json!({"volume": "up", "steps": 0}),
+            json!({"power": "standby", "volume": "down"}),
+            json!({"power": "standby", "mute": "toggle"}),
+            json!({"steps": 2}),
+        ] {
+            let e = tv(&app, 2, bad.clone()).unwrap_err();
+            assert_eq!(e.code, ErrorCode::BadRequest, "{bad}");
+        }
+        assert!(cec.calls.lock().unwrap().is_empty());
+
+        // Mute toggle: the mute key, whatever it is.
+        tv(&app, 2, json!({"mute": "toggle"})).unwrap();
+        assert_eq!(cec.calls.lock().unwrap()[0], "mute /dev/cec0");
+        assert_eq!(power_of(&app.state(), 2).tv.unwrap().muted, Some(true));
+        // Mute true while muted: asked first, no key pressed.
+        cec.calls.lock().unwrap().clear();
+        tv(&app, 2, json!({"mute": true})).unwrap();
+        assert!(
+            !cec.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.starts_with("mute")),
+            "already muted: {:?}",
+            cec.calls.lock().unwrap()
+        );
+        // Mute false: the key, once.
+        tv(&app, 2, json!({"mute": false})).unwrap();
+        assert_eq!(
+            cec.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.starts_with("mute"))
+                .count(),
+            1
+        );
+        assert_eq!(power_of(&app.state(), 2).tv.unwrap().muted, Some(false));
+        // Power, volume and mute in one ask: in that order.
+        cec.calls.lock().unwrap().clear();
+        tv(
+            &app,
+            2,
+            json!({"power": "on", "volume": "up", "mute": "toggle"}),
+        )
+        .unwrap();
+        // (The keys after on wait for the TV to say it is on: here at once.)
+        assert_eq!(
+            *cec.calls.lock().unwrap(),
+            [
+                "wake /dev/cec0",
+                "status /dev/cec0",
+                "volume up 1 /dev/cec0",
+                "mute /dev/cec0",
+                "status /dev/cec0"
+            ]
+        );
+
+        // A TV that doesn't say its sound: no volume or mute in the state, the keys still
+        // go; mute true or false (bug run 7) presses the keys that set it either way.
+        *cec.audio.lock().unwrap() = None;
+        app.power.ask_tvs(&app.screens, true);
+        let t = power_of(&app.state(), 2).tv.unwrap();
+        assert_eq!((t.volume, t.muted), (None, None));
+        assert_eq!(t.power, Some(MosaicTvPower::On), "its power still says");
+        cec.calls.lock().unwrap().clear();
+        let asks = *cec.audio_asks.lock().unwrap();
+        tv(&app, 2, json!({"volume": "up"})).unwrap();
+        assert_eq!(
+            *cec.audio_asks.lock().unwrap(),
+            asks + 1,
+            "asked again once after a key press"
+        );
+        tv(&app, 2, json!({"mute": "toggle"})).unwrap();
+        tv(&app, 2, json!({"mute": true})).unwrap();
+        tv(&app, 2, json!({"mute": false})).unwrap();
+        assert_eq!(
+            *cec.audio_asks.lock().unwrap(),
+            asks + 1,
+            "then not again for a while"
+        );
+        assert_eq!(
+            cec.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| !c.starts_with("status"))
+                .cloned()
+                .collect::<Vec<_>>(),
+            [
+                "volume up 1 /dev/cec0",
+                "mute /dev/cec0",
+                "mute on /dev/cec0",
+                "mute off /dev/cec0"
+            ]
+        );
+
+        // A TV that doesn't answer its power isn't asked its sound.
+        *cec.tv.lock().unwrap() = None;
+        let asks = *cec.audio_asks.lock().unwrap();
+        app.power.ask_tvs(&app.screens, true);
+        assert_eq!(*cec.audio_asks.lock().unwrap(), asks);
+    }
+
+    #[test]
+    fn a_box_without_cec_refuses_tv_volume_with_why() {
+        let (app, _fake) = app("power-tv-volume-none", Arc::new(FakeCec::default()));
+        app.power(&BoxPower {
+            screen: Some(1),
+            on: true,
+            cec: Some(true),
+            cec_device: None,
+        })
+        .unwrap();
+        let e = tv(&app, 1, json!({"volume": "down"})).unwrap_err();
+        assert_eq!(e.message, crate::power::NO_CEC);
+        let e = tv(&app, 1, json!({"mute": "toggle"})).unwrap_err();
+        assert_eq!(e.message, crate::power::NO_CEC);
+    }
+
+    /// Bug run 7 (1): *Give Audio Status*'s follower is the Audio System (a sound bar or
+    /// receiver, address 5); the TV (0) is asked when none says, and who said it is asked
+    /// first next time.
+    #[test]
+    fn the_sound_is_asked_of_the_sound_system_then_the_tv() {
+        use crate::power::{CEC_AUDIO_SYSTEM, CEC_TV, audio_from_either};
+        let said = TvAudio {
+            volume: Some(20),
+            muted: false,
+        };
+        // Asks in order, answering where `answers` says.
+        let run = |known: Option<u8>, answers: &[u8]| {
+            let mut asked = Vec::new();
+            let (r, from) = audio_from_either(known, |to| {
+                asked.push(to);
+                if answers.contains(&to) {
+                    Ok(said)
+                } else {
+                    Err(anyhow::anyhow!("{to} doesn't say"))
+                }
+            });
+            (r.map_err(|e| format!("{e:#}")), from, asked)
+        };
+        assert_eq!(
+            run(None, &[CEC_AUDIO_SYSTEM, CEC_TV]),
+            (Ok(said), Some(CEC_AUDIO_SYSTEM), vec![CEC_AUDIO_SYSTEM]),
+            "the sound system first"
+        );
+        assert_eq!(
+            run(None, &[CEC_TV]),
+            (Ok(said), Some(CEC_TV), vec![CEC_AUDIO_SYSTEM, CEC_TV]),
+            "no sound system: the TV"
+        );
+        assert_eq!(
+            run(Some(CEC_TV), &[CEC_AUDIO_SYSTEM, CEC_TV]),
+            (Ok(said), Some(CEC_TV), vec![CEC_TV]),
+            "the TV said it last: asked first"
+        );
+        assert_eq!(
+            run(Some(CEC_TV), &[CEC_AUDIO_SYSTEM]),
+            (
+                Ok(said),
+                Some(CEC_AUDIO_SYSTEM),
+                vec![CEC_TV, CEC_AUDIO_SYSTEM]
+            ),
+            "a sound bar plugged in since"
+        );
+        assert_eq!(
+            run(Some(CEC_AUDIO_SYSTEM), &[CEC_TV]),
+            (Ok(said), Some(CEC_TV), vec![CEC_AUDIO_SYSTEM, CEC_TV])
+        );
+        let (r, from, asked) = run(None, &[]);
+        assert_eq!((from, asked), (None, vec![CEC_AUDIO_SYSTEM, CEC_TV]));
+        assert_eq!(r.unwrap_err(), "5 doesn't say; 0 doesn't say");
+    }
+
+    /// Bug run 7 (4): a TV whose sound isn't said is asked it again only now and then (each
+    /// ask can take a second), and once after a key press; a TV in standby isn't asked it.
+    #[test]
+    fn a_tv_that_doesnt_say_its_sound_is_asked_it_only_now_and_then() {
+        use crate::power::{AUDIO_ASK_QUIET, audio_due};
+        use std::time::Instant;
+        let now = Instant::now();
+        assert!(audio_due(None, false), "said, or not asked yet");
+        assert!(!audio_due(Some((now, false)), false));
+        assert!(
+            audio_due(Some((now, false)), true),
+            "once after a key press"
+        );
+        assert!(!audio_due(Some((now, true)), true), "only once");
+        if let Some(long_ago) = now.checked_sub(AUDIO_ASK_QUIET + Duration::from_secs(1)) {
+            assert!(
+                audio_due(Some((long_ago, true)), false),
+                "again after a while"
+            );
+        }
+
+        let cec = Arc::new(FakeCec::default());
+        *cec.adapters.lock().unwrap() = vec![CecAdapter {
+            path: "/dev/cec0".into(),
+            connector: Some((1, 80)),
+        }];
+        *cec.tv.lock().unwrap() = Some(MosaicTvPower::On);
+        let (app, _fake) = app("power-tv-quiet", cec.clone());
+        app.power(&BoxPower {
+            screen: Some(2),
+            on: true,
+            cec: Some(true),
+            cec_device: None,
+        })
+        .unwrap();
+        let asks = || *cec.audio_asks.lock().unwrap();
+        assert_eq!(asks(), 1, "asked with its power");
+        // The hot-plug round and switches ask its power, not its sound, again.
+        let status = || {
+            cec.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.starts_with("status"))
+                .count()
+        };
+        let before = status();
+        for _ in 0..3 {
+            app.power.ask_tvs(&app.screens, true);
+        }
+        assert_eq!(status(), before + 3);
+        assert_eq!(asks(), 1);
+        app.power(&BoxPower {
+            screen: None,
+            on: true,
+            cec: None,
+            cec_device: None,
+        })
+        .unwrap();
+        assert_eq!(asks(), 1);
+
+        // It says it after all (its own speakers play now): the next key press finds it,
+        // and from then it is asked with its power each time.
+        *cec.audio.lock().unwrap() = Some(TvAudio {
+            volume: Some(12),
+            muted: false,
+        });
+        tv(&app, 2, json!({"volume": "up"})).unwrap();
+        assert_eq!(asks(), 2);
+        assert_eq!(power_of(&app.state(), 2).tv.unwrap().volume, Some(13));
+        app.power.ask_tvs(&app.screens, true);
+        assert_eq!(asks(), 3);
+
+        // In standby: its power only; no sound in the state.
+        tv(&app, 2, json!({"power": "standby"})).unwrap();
+        assert_eq!(asks(), 3);
+        let t = power_of(&app.state(), 2).tv.unwrap();
+        assert_eq!(
+            (t.power, t.volume, t.muted),
+            (Some(MosaicTvPower::Standby), None, None)
+        );
+    }
+
+    /// [`app`] whose box waits `within` for a TV asked on to say so before its keys.
+    fn app_waiting(name: &str, cec: Arc<FakeCec>, within: Duration) -> Arc<App> {
+        let (app, fake) = app(name, cec.clone());
+        Arc::new(App {
+            link_join: Default::default(),
+            power: Power::with_tv_on_within(fake.clone(), cec, within),
+            media: app.media.clone(),
+            screens: app.screens.clone(),
+            identity: Arc::new(FakeIdentity(Some("fp-0123"))),
+            machine: "machine-a".into(),
+            problem: None,
+            diag: no_idn_diag(),
+            slideshows: None,
+        })
+    }
+
+    /// Bug run 7 (5): keys for a TV in standby are refused (it is asked again first: someone
+    /// may have switched it on with its remote); keys after on wait for it to say it is on,
+    /// and aren't sent when it doesn't in time. A TV that doesn't answer gets them as before.
+    #[test]
+    fn keys_wait_for_the_tv_to_be_on() {
+        let cec = Arc::new(FakeCec::default());
+        *cec.adapters.lock().unwrap() = vec![CecAdapter {
+            path: "/dev/cec0".into(),
+            connector: Some((1, 80)),
+        }];
+        *cec.tv.lock().unwrap() = Some(MosaicTvPower::On);
+        let app = app_waiting("power-tv-keys-on", cec.clone(), Duration::from_secs(1));
+        app.power(&BoxPower {
+            screen: Some(2),
+            on: true,
+            cec: Some(true),
+            cec_device: None,
+        })
+        .unwrap();
+        let calls = || std::mem::take(&mut *cec.calls.lock().unwrap());
+        tv(&app, 2, json!({"power": "standby"})).unwrap();
+        calls();
+
+        // In standby: asked again, refused, no key pressed.
+        let e = tv(&app, 2, json!({"volume": "up"})).unwrap_err();
+        assert_eq!(e.code, ErrorCode::BadRequest);
+        assert!(e.message.contains("turn it on first"), "{}", e.message);
+        let e = tv(&app, 2, json!({"mute": "toggle"})).unwrap_err();
+        assert!(e.message.contains("turn it on first"), "{}", e.message);
+        assert_eq!(calls(), ["status /dev/cec0", "status /dev/cec0"]);
+
+        // Switched on with its remote since: the keys go.
+        *cec.tv.lock().unwrap() = Some(MosaicTvPower::On);
+        tv(&app, 2, json!({"volume": "up"})).unwrap();
+        assert_eq!(
+            calls(),
+            [
+                "status /dev/cec0",
+                "volume up 1 /dev/cec0",
+                "status /dev/cec0"
+            ]
+        );
+
+        // To this input with a key: it stays coming on, so the key isn't sent.
+        tv(&app, 2, json!({"power": "standby"})).unwrap();
+        calls();
+        let e = tv(&app, 2, json!({"input": true, "volume": "up"})).unwrap_err();
+        assert!(e.message.contains("were not sent"), "{}", e.message);
+        let c = calls();
+        assert_eq!(c[0], "input /dev/cec0");
+        assert!(!c.iter().any(|c| c.starts_with("volume")), "{c:?}");
+        let t = power_of(&app.state(), 2).tv.unwrap();
+        assert_eq!(
+            (t.power, t.asked),
+            (Some(MosaicTvPower::TurningOn), Some(MosaicTvAsk::Input)),
+            "what it said is kept"
+        );
+
+        // Coming on, then on: the key once it says so.
+        tv(&app, 2, json!({"power": "standby"})).unwrap();
+        calls();
+        *cec.on_after.lock().unwrap() = Some(1);
+        tv(&app, 2, json!({"input": true, "volume": "up", "steps": 2})).unwrap();
+        assert_eq!(
+            calls(),
+            [
+                "input /dev/cec0",
+                "status /dev/cec0",
+                "status /dev/cec0",
+                "volume up 2 /dev/cec0",
+                "status /dev/cec0"
+            ]
+        );
+
+        // A TV that doesn't answer its power: not waited for, the keys go as before.
+        *cec.silent.lock().unwrap() = true;
+        tv(&app, 2, json!({"power": "on", "volume": "down"})).unwrap();
+        assert_eq!(
+            calls(),
+            [
+                "wake /dev/cec0",
+                "status /dev/cec0",
+                "volume down 1 /dev/cec0",
+                "status /dev/cec0"
+            ]
+        );
+        // Nor refused for standby when it doesn't say.
+        tv(&app, 2, json!({"mute": "toggle"})).unwrap();
+        assert_eq!(calls(), ["mute /dev/cec0", "status /dev/cec0"]);
+    }
+
+    #[test]
+    fn a_chosen_cec_device_wins_over_the_connectors() {
+        let cec = Arc::new(FakeCec::default());
+        *cec.adapters.lock().unwrap() = vec![
+            CecAdapter {
+                path: "/dev/cec0".into(),
+                connector: Some((1, 80)),
+            },
+            CecAdapter {
+                path: "/dev/cec1".into(),
+                connector: None,
+            },
+        ];
+        let (app, _fake) = app("power-tv-device", cec.clone());
+        // Screen 2 told to use the USB adapter: its own goes unused, screen 1 gets none.
+        app.power(&BoxPower {
+            screen: Some(2),
+            on: true,
+            cec: Some(true),
+            cec_device: Some("/dev/cec1".into()),
+        })
+        .unwrap();
+        let st = app.state();
+        let p2 = power_of(&st, 2);
+        assert_eq!(
+            (p2.cec_device.as_deref(), p2.cec_set.as_deref()),
+            (Some("/dev/cec1"), Some("/dev/cec1"))
+        );
+        assert_eq!(power_of(&st, 1).cec_device, None, "/dev/cec1 is taken");
+        cec.calls.lock().unwrap().clear();
+        tv(&app, 2, json!({"power": "on"})).unwrap();
+        assert_eq!(cec.calls.lock().unwrap()[0], "wake /dev/cec1");
+        // Back to auto: its own adapter again.
+        app.power(&BoxPower {
+            screen: Some(2),
+            on: true,
+            cec: Some(true),
+            cec_device: None,
+        })
+        .unwrap();
+        let p2 = power_of(&app.state(), 2);
+        assert_eq!(
+            (p2.cec_device.as_deref(), p2.cec_set),
+            (Some("/dev/cec0"), None)
+        );
+    }
+
+    #[test]
+    fn a_box_without_cec_says_why_its_tvs_cant_be_asked() {
+        let (app, _fake) = app("power-tv-none", Arc::new(FakeCec::default()));
+        app.power(&BoxPower {
+            screen: Some(1),
+            on: true,
+            cec: Some(true),
+            cec_device: None,
+        })
+        .unwrap();
+        let e = tv(&app, 1, json!({"power": "on"})).unwrap_err();
+        assert_eq!(e.message, crate::power::NO_CEC);
+        assert!(app.info().capabilities.contains(&BoxCapability::Tv));
+        assert!(!app.info().capabilities.contains(&BoxCapability::Cec));
+    }
+
+    #[tokio::test]
+    async fn tv_goes_over_https_with_a_token_never_on_loopback() {
+        let (app, _fake) = app("power-tv-api", Arc::new(FakeCec::default()));
+        let r = api::network_router(app.clone(), Arc::new(FakeTokens));
+        let body = Some(json!({"screen": 1, "power": "on"}));
+        let (s, _, _) = call(&r, "POST", "/api/v1/tv", None, body.clone()).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        // CEC off for it: refused with why.
+        let (s, _, b) = call(&r, "POST", "/api/v1/tv", Some("good"), body.clone()).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(String::from_utf8_lossy(&b).contains("HDMI-CEC is off"));
+        let lo = api::loopback_router(app.clone(), "s3cret".into());
+        let (s, _, _) = call(&lo, "POST", "/api/v1/tv", None, body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
 }
 
 // ---- the fallback slideshow through the API (D9) ----------------------------------------------
@@ -3099,6 +3888,7 @@ async fn a_slideshow_goes_through_the_api_and_shows_in_the_state() {
         vec![FakeDisplays::display("HDMI-A-1", "", true)],
     );
     let app = Arc::new(App {
+        link_join: Default::default(),
         screens: screens(&fake, &engine, &dir),
         identity: Arc::new(FakeIdentity(Some("fp-0123"))),
         machine: "machine-a".into(),

@@ -5,6 +5,7 @@ import type { AutoAdvance } from "./AutoAdvance";
 import type { ContentDestination } from "./ContentDestination";
 import type { ImportInfo } from "./ImportInfo";
 import type { LibraryId } from "./LibraryId";
+import type { OriginalFile } from "./OriginalFile";
 import type { PresentationId } from "./PresentationId";
 import type { RichText } from "./RichText";
 import type { ScriptureRef } from "./ScriptureRef";
@@ -110,4 +111,8 @@ lastUsedAt?: string,
 /**
  * Import provenance.
  */
-import?: ImportInfo, };
+import?: ImportInfo, 
+/**
+ * The file it was imported from (a PowerPoint deck), kept in the media library.
+ */
+originalFile?: OriginalFile, };

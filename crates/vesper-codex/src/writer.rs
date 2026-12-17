@@ -151,6 +151,9 @@ fn applied(content: &CollectionContent, update: &CollectionUpdate) -> Collection
             macros,
             clear_groups,
         } => content.with_actions(macros.clone(), clear_groups.clone()),
+        CollectionUpdate::Transept { scenes, titles } => {
+            content.with_transept(scenes.clone(), titles.clone())
+        }
         CollectionUpdate::Switch(_) => content.clone(),
         CollectionUpdate::Mirror(c) => (**c).clone(),
     }
@@ -179,9 +182,11 @@ pub fn writable(sh: &Shared) -> Result<(), ApiError> {
 
 tokio::task_local! {
     /// A show box's forwarded write ([`super::write_through::execute`]): by when the route
-    /// must have the writer, or it is refused. The box stops waiting soon after, and a write
-    /// it gave up on must never be applied later; a long job that queued meanwhile (an import,
-    /// an export) must not slip in ahead and hold the write past that.
+    /// must have the writer, or it is refused. The box stops waiting soon after (its validity,
+    /// counted from the request's arrival), and a write it gave up on must not be applied
+    /// later (only the transit isn't seen: its retry then gets the first answer, by id); a long
+    /// job that queued meanwhile (an import, an export) must not slip in ahead and hold the
+    /// write past that.
     pub(crate) static WRITER_DEADLINE: tokio::time::Instant;
 }
 
@@ -407,15 +412,27 @@ impl Writer {
         let mut events = Vec::new();
         let mut change = ContentChange::default();
         let mut revisions = Vec::new();
+        let mut library_assets = Vec::new();
         for mut a in p.assets {
+            let old = content.assets.get(&a.id);
+            // A new library asset, or one relinked to another item: what it leaves unset is
+            // seeded from the item's data (`item_data`: the asset's own values win).
+            if let model::AssetLocation::Library { id, .. } = &a.location
+                && old.is_none_or(|o| o.location != a.location)
+            {
+                let data = sh.library().file_data(id);
+                super::item_data::seed(&mut a, data.as_ref());
+            }
             // The schema version it is written with, kept in memory too (its revision stays
             // the same after a reload).
             if let Ok(v) = serde_json::to_value(&a) {
                 a.schema_version = model::version_for(&v);
             }
-            let old = content.assets.get(&a.id);
             if old == Some(&a) {
                 continue;
+            }
+            if matches!(a.location, model::AssetLocation::Library { .. }) {
+                library_assets.push(a.clone());
             }
             let rev = revision(&a);
             writes.push(DocWrite::put(&a).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?);
@@ -455,6 +472,21 @@ impl Writer {
         let planned = Planned::new(writes, CollectionUpdate::Content(change), events);
         self.commit(sh, show, collection, &content, planned, client_id, &by)
             .await?;
+        // The library assets' file settings travel with their files (`item_data`).
+        if !library_assets.is_empty() {
+            let lib = sh.library().clone();
+            let kept = tokio::task::spawn_blocking(move || {
+                for a in &library_assets {
+                    if let Err(e) = super::item_data::keep_settings(&lib, a) {
+                        tracing::warn!(asset = %a.id.0, "Codex: a media file's settings aren't kept with it in the library: {e}");
+                    }
+                }
+            })
+            .await;
+            if let Err(e) = kept {
+                tracing::error!("Codex: keeping media files' settings in the library: {e}");
+            }
+        }
         Ok(revisions)
     }
 
@@ -624,6 +656,9 @@ impl Writer {
         if trash_changed || media_touched {
             sh.library().marks_due();
         }
+        // Any write may change a bin, a bin's media or a collection's name: the bins' sets
+        // follow (`bin_sets`).
+        sh.library().bins_due();
         Ok(())
     }
 
@@ -1209,6 +1244,9 @@ impl Writer {
                     }
                 }
             }
+            if let Some(n) = name_given(kind, &mut v) {
+                notes.push(n);
+            }
             let skip = |out: &mut protocol::PackageImported, reason: String| {
                 out.skipped.push(protocol::PackageSkipped {
                     kind,
@@ -1225,6 +1263,8 @@ impl Writer {
                     | DocumentKind::StageLayout
                     | DocumentKind::ClearGroup
                     | DocumentKind::Macro
+                    | DocumentKind::TranseptScene
+                    | DocumentKind::TranseptTitle
             ) {
                 show_docs.push((kind, v));
                 continue;
@@ -1308,10 +1348,70 @@ impl Writer {
             self.commit(sh, show, collection, &content, planned, None, &by)
                 .await?;
         }
-        // Clear groups and macros after the documents they name.
+        // Clear groups and macros after the documents they name; Transept's scenes after its
+        // titles (both in one list).
+        let (transept_docs, show_docs): (Vec<_>, Vec<_>) =
+            show_docs.into_iter().partition(|(k, _)| {
+                matches!(k, DocumentKind::TranseptScene | DocumentKind::TranseptTitle)
+            });
         let (show_docs, action_docs): (Vec<_>, Vec<_>) = show_docs
             .into_iter()
             .partition(|(k, _)| !matches!(k, DocumentKind::ClearGroup | DocumentKind::Macro));
+        if !transept_docs.is_empty() {
+            let content = self.content_of(sh, collection)?;
+            let mut scenes = (*content.transept_scenes).clone();
+            let mut titles = (*content.transept_titles).clone();
+            let (mut writes, mut events) = (Vec::new(), Vec::new());
+            for (kind, mut v) in transept_docs {
+                let name = name_of(&v);
+                let doc_id = v
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if let Err(e) = sh.check_show_doc(kind, &mut v, None) {
+                    out.skipped.push(protocol::PackageSkipped {
+                        kind,
+                        id: doc_id,
+                        name,
+                        reason: e.error.message.clone(),
+                    });
+                    continue;
+                }
+                let r = match kind {
+                    DocumentKind::TranseptScene => merge_list(&mut scenes, v),
+                    _ => merge_list(&mut titles, v),
+                };
+                match r {
+                    Ok((Merged::Same, _)) => out.same += 1,
+                    Ok((m, Some((w, ev)))) => {
+                        if m == Merged::Added {
+                            out.added += 1;
+                        } else {
+                            out.replaced += 1;
+                        }
+                        writes.push(w);
+                        events.push(ev);
+                    }
+                    Ok((_, None)) => {}
+                    Err((id, e)) => out.skipped.push(protocol::PackageSkipped {
+                        kind,
+                        id,
+                        name,
+                        reason: e,
+                    }),
+                }
+            }
+            if !writes.is_empty() {
+                let update = CollectionUpdate::Transept {
+                    scenes: Some(scenes),
+                    titles: Some(titles),
+                };
+                let planned = Planned::new(writes, update, events);
+                self.commit(sh, show, collection, &content, planned, None, &by)
+                    .await?;
+            }
+        }
         for (docs, actions) in [(show_docs, false), (action_docs, true)] {
             if docs.is_empty() {
                 continue;
@@ -1530,6 +1630,38 @@ impl Writer {
             Ok(Err(e)) => tracing::warn!("marking media in use: {e}"),
             Err(e) => tracing::error!("marking media in use: {e}"),
         }
+    }
+
+    /// Deletes media library item `item` into the library's trash, by `by`, unless a document
+    /// of the Codex still names it ([`super::storage::references`]: another presentation's
+    /// original file, a media asset, a document in a trash): an admin removed a presentation's
+    /// original file. Whether it went (`false` too when the library no longer has it). Holds
+    /// the writer meanwhile, so no write names it in between.
+    pub async fn delete_unused_item(
+        &self,
+        sh: &Arc<Shared>,
+        item: &str,
+        by: &str,
+    ) -> Result<bool, String> {
+        let _w = self.lock.lock().await;
+        let entries = self.trash_entries(sh).await;
+        let (s, item, by) = (sh.clone(), item.to_string(), by.to_string());
+        let r = tokio::task::spawn_blocking(move || {
+            if super::storage::references(&s, &entries)
+                .all()
+                .contains(&item)
+                || s.library().catalog_item(&item).is_none()
+            {
+                return Ok(false);
+            }
+            s.library().delete_item(&item, &by).map(|()| true)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if matches!(r, Ok(true)) {
+            sh.library().marks_due();
+        }
+        r
     }
 
     /// `POST /codex/collections`: a new, empty collection.
@@ -2056,6 +2188,39 @@ fn dir_bytes(dir: &Path) -> u64 {
         .sum()
 }
 
+/// The name a presentation or playlist gets when it arrives without one.
+pub const NO_NAME: &str = "Untitled";
+
+/// A presentation or playlist always has a name (owner, 2026-12-17): creating and renaming
+/// refuse a blank one, and a document that arrives whole without one (an import, a package,
+/// another Codex) is named [`NO_NAME`]; one longer than [`MAX_NAME`] characters is cut to
+/// that. What was changed, in words (`None`: nothing, or another kind of document).
+pub fn name_given(kind: DocumentKind, doc: &mut Value) -> Option<String> {
+    if !matches!(
+        kind,
+        DocumentKind::Presentation | DocumentKind::PlaylistNode
+    ) {
+        return None;
+    }
+    let obj = doc.as_object_mut()?;
+    let name = obj.get("name").and_then(Value::as_str).unwrap_or_default();
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let t = clean.trim();
+    if t.is_empty() {
+        obj.insert("name".into(), Value::String(NO_NAME.into()));
+        return Some(format!("it had no name: named \"{NO_NAME}\""));
+    }
+    if t.chars().count() > MAX_NAME {
+        let cut: String = t.chars().take(MAX_NAME).collect();
+        obj.insert("name".into(), Value::String(cut.trim_end().to_string()));
+        return Some(format!("its name was cut to {MAX_NAME} characters"));
+    }
+    None
+}
+
 /// A collection's documents, per kind.
 pub fn counts(c: &CollectionContent) -> CollectionCounts {
     let n = |x: usize| x as u32;
@@ -2073,6 +2238,8 @@ pub fn counts(c: &CollectionContent) -> CollectionCounts {
         macros: n(c.macros.len()),
         clear_groups: n(c.clear_groups.len()),
         stage_layouts: n(c.stage_layouts.len()),
+        transept_scenes: n(c.transept_scenes.len()),
+        transept_titles: n(c.transept_titles.len()),
     }
 }
 
@@ -2101,6 +2268,7 @@ pub fn status(sh: &Shared) -> CodexStatus {
             available: sh.library().is_open(),
             problem: sh.library().problem(),
             served: sh.library().is_open() && sh.codex_link().serving(),
+            previews: crate::previews::status(sh),
         },
         sync: sh.mirror().status(sh),
         dormant_collection: codex
@@ -2331,6 +2499,16 @@ pub fn current_revision(
         DocumentKind::StageLayout => c.stage_layouts.iter().find(|d| d.id.0 == id).map(revision),
         DocumentKind::ClearGroup => c.clear_groups.iter().find(|d| d.id.0 == id).map(revision),
         DocumentKind::Macro => c.macros.iter().find(|d| d.id.0 == id).map(revision),
+        DocumentKind::TranseptScene => c
+            .transept_scenes
+            .iter()
+            .find(|d| d.id() == id)
+            .map(revision),
+        DocumentKind::TranseptTitle => c
+            .transept_titles
+            .iter()
+            .find(|d| d.id() == id)
+            .map(revision),
         _ => None,
     }
 }
@@ -2356,6 +2534,8 @@ pub fn doc_revision(kind: DocumentKind, v: &Value) -> Option<String> {
         DocumentKind::StageLayout => r::<model::StageLayout>(v),
         DocumentKind::ClearGroup => r::<model::ClearGroup>(v),
         DocumentKind::Macro => r::<model::Macro>(v),
+        DocumentKind::TranseptScene => r::<protocol::TranseptSceneDoc>(v),
+        DocumentKind::TranseptTitle => r::<protocol::TranseptTitleDoc>(v),
         _ => None,
     }
 }
@@ -2636,6 +2816,18 @@ fn restore_plan(
                 clear_groups: None,
             })
         }
+        DocumentKind::TranseptScene => restore_show_doc(&content.transept_scenes, one()?, |l| {
+            CollectionUpdate::Transept {
+                scenes: Some(l),
+                titles: None,
+            }
+        }),
+        DocumentKind::TranseptTitle => restore_show_doc(&content.transept_titles, one()?, |l| {
+            CollectionUpdate::Transept {
+                scenes: None,
+                titles: Some(l),
+            }
+        }),
         DocumentKind::Library
         | DocumentKind::Presentation
         | DocumentKind::PlaylistNode
@@ -2673,6 +2865,28 @@ fn restore_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_presentation_or_playlist_without_a_name_gets_one() {
+        use serde_json::json;
+        for kind in [DocumentKind::Presentation, DocumentKind::PlaylistNode] {
+            for blank in [json!({}), json!({"name": ""}), json!({"name": "  \t "})] {
+                let mut v = blank;
+                assert!(name_given(kind, &mut v).is_some(), "{kind:?}");
+                assert_eq!(v["name"], NO_NAME);
+            }
+            let mut v = json!({"name": "Sunday set"});
+            assert_eq!(name_given(kind, &mut v), None);
+            assert_eq!(v["name"], "Sunday set");
+            let mut v = json!({"name": "x".repeat(MAX_NAME + 40)});
+            assert!(name_given(kind, &mut v).is_some());
+            assert_eq!(v["name"].as_str().unwrap().chars().count(), MAX_NAME);
+        }
+        // Other kinds are left as they are.
+        let mut v = json!({"name": ""});
+        assert_eq!(name_given(DocumentKind::Theme, &mut v), None);
+        assert_eq!(v["name"], "");
+    }
 
     /// E04-3: a forwarded write that reaches the writer after its deadline is refused, even
     /// with the writer free; before the deadline it gets it.

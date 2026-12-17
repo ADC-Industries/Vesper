@@ -6,6 +6,7 @@
     "packages/ui",
     "packages/client",
     "apps/oriel",
-    "apps/transept"
+    "apps/transept",
+    "apps/cantor"
   ]
 }

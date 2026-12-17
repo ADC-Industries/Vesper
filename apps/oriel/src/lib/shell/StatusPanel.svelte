@@ -19,7 +19,8 @@
   const activity = live.activity;
 
   let online = $derived($status.phase === "online");
-  let host = $derived(session.baseUrl.replace(/^https?:\/\//, ""));
+  // The server's own address (through the Launcher's link, requests go to its local proxy).
+  let host = $derived((session.link.address || session.baseUrl).replace(/^https?:\/\//, "") + (session.link.viaLink ? " · through the Launcher" : ""));
 
   function groupActive(g: ClearGroup): boolean {
     const a = $activity;

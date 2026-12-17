@@ -4,7 +4,7 @@
 #
 #   scripts/release.sh <product> <version> [--beta] [--dry-run] [--no-build] [--windows-only]
 #
-#   <product>   server | oriel | transept | launcher | mosaic-display
+#   <product>   server | oriel | transept | cantor | launcher | mosaic-display
 #   <version>   the product's version (what its sources say; refused otherwise)
 #   --beta      a beta: published as a GitHub pre-release (the "beta" channel)
 #   --dry-run   everything but publishing: builds, signs, writes the manifest, prints the
@@ -15,7 +15,7 @@
 #
 # One release line per product on one repository, told apart by the tag's prefix:
 # server-v<version>, oriel-v<version>, transept-v<version> (Vesper Transept, the livestream
-# switcher app), launcher-v<version>, mosaic-display-v<version> (Vesper Mosaic Display, the
+# switcher app), cantor-v<version> (Cantor | Live, Vesper Cantor's live sound desk app), launcher-v<version>, mosaic-display-v<version> (Vesper Mosaic Display, the
 # display box program: a .deb and a Windows installer). (The idn-node-v
 # line of earlier releases is retired: the server hosts the machine's IDN Node since 0.2.0.)
 #
@@ -23,7 +23,7 @@
 # packaging/windows/build-server.sh, build-launcher.sh and build-mosaic-display.sh (the Windows
 # installers),
 # packaging/oriel/build.sh linux|windows (Oriel), packaging/transept/build.sh linux|windows
-# (Transept). Each asset is signed with the release
+# (Transept), packaging/cantor/build.sh linux|windows (Cantor). Each asset is signed with the release
 # automation key in minisign's format, with the trusted comment the Launcher checks
 # ("vesper-package product=… version=… platform=…", crates/vesper-releases/src/package.rs), and
 # described in manifest.json (product, version, channel; per asset its product, platform, file,
@@ -36,6 +36,7 @@
 #                         only its path is passed to minisign, nothing here reads it
 #   MINISIGN              the minisign program (default: ~/.local/bin/minisign, else on PATH)
 #   VESPER_PACKAGES_DIR   where the packages are (default packaging/out; with --no-build)
+#   VESPER_RELEASE_NOTE   a sentence or two added to the release's notes on GitHub
 #
 # The tag is made by GitHub on the repository's default branch: publish the code first.
 set -euo pipefail
@@ -52,7 +53,7 @@ fi
 out="${VESPER_PACKAGES_DIR:-$root/packaging/out}"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
-usage() { echo "usage: $0 server|oriel|transept|launcher|mosaic-display <version> [--beta] [--dry-run] [--no-build] [--windows-only]" >&2; exit 2; }
+usage() { echo "usage: $0 server|oriel|transept|cantor|launcher|mosaic-display <version> [--beta] [--dry-run] [--no-build] [--windows-only]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 product="$1"; version="$2"; shift 2
 beta=0; dry=0; build=1; winonly=0
@@ -101,6 +102,7 @@ case "$product" in
   mosaic-display) name="Vesper Mosaic Display"; want="$(cargo_version vesper-mosaic-display)" ;;
   oriel) name="Vesper Oriel"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/oriel/src-tauri/tauri.conf.json" | head -n1)" ;;
   transept) name="Vesper Transept"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/transept/src-tauri/tauri.conf.json" | head -n1)" ;;
+  cantor) name="Cantor | Live"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/cantor/src-tauri/tauri.conf.json" | head -n1)" ;;
   *) usage ;;
 esac
 [[ "$version" == "$want" ]] \
@@ -125,6 +127,9 @@ if [[ $build == 1 ]]; then
     transept)
       [[ $winonly == 1 ]] || "$root/packaging/transept/build.sh" linux
       "$root/packaging/transept/build.sh" windows ;;
+    cantor)
+      [[ $winonly == 1 ]] || "$root/packaging/cantor/build.sh" linux
+      "$root/packaging/cantor/build.sh" windows ;;
   esac
 fi
 
@@ -166,6 +171,13 @@ case "$product" in
       assets+=("$out/Vesper Transept_${version}_amd64.AppImage|vesper-transept_${version}_amd64.AppImage|vesper-transept|$linux-appimage")
     fi
     assets+=("$out/Vesper Transept_${version}_x64-setup.exe|vesper-transept_${version}_x64-setup.exe|vesper-transept|windows-x86_64") ;;
+  cantor)
+    # As Oriel's: Tauri's names, published without the space.
+    if [[ $winonly == 0 ]]; then
+      assets+=("$out/Vesper Cantor_${version}_amd64.deb|vesper-cantor_${version}_amd64.deb|vesper-cantor|$linux")
+      assets+=("$out/Vesper Cantor_${version}_amd64.AppImage|vesper-cantor_${version}_amd64.AppImage|vesper-cantor|$linux-appimage")
+    fi
+    assets+=("$out/Vesper Cantor_${version}_x64-setup.exe|vesper-cantor_${version}_x64-setup.exe|vesper-cantor|windows-x86_64") ;;
 esac
 for a in "${assets[@]}"; do
   f="${a%%|*}"
@@ -246,6 +258,8 @@ notes="$name $version."
 # (On Linux the Launcher's package carries its tray since 0.2.0's separate vesper-launcher-tray
 # package, which installing it replaces: said once in the Launcher's notes.)
 [[ $product == launcher ]] && notes+=" On Linux, vesper-launcher carries the tray (no vesper-launcher-tray package any more: installing vesper-launcher replaces it)."
+# What this release brings, in a sentence or two, from the one who publishes it.
+[[ -n "${VESPER_RELEASE_NOTE:-}" ]] && notes+=" $VESPER_RELEASE_NOTE"
 notes+=" Every file is signed with the Vesper release key (minisign; \`.minisig\` beside it, public key in packaging/keys/vesper-automation.pub); manifest.json lists each file's platform, size and SHA-256."
 cmd=(gh release create "$tag" --repo "$repo" --title "$title" --notes "$notes")
 [[ $beta == 1 ]] && cmd+=(--prerelease)

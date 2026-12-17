@@ -1226,6 +1226,83 @@ async fn the_switcher_cuts_takes_and_fades_between_camera_scenes() {
     server.shutdown().await.unwrap();
 }
 
+/// `id` is in the switcher's tally for `bus` (`program` or `preview`).
+fn tallied(st: &Value, bus: &str, id: &str) -> bool {
+    st["switcher"]["tally"][bus]
+        .as_array()
+        .is_some_and(|l| l.iter().any(|x| x == id))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tally_says_what_is_on_program_and_preview_through_scenes() {
+    let fx = fixture("transept-tally");
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    let a = add(addr, json!({"name": "Cam A"})).await;
+    let b = add(addr, json!({"name": "Cam B"})).await;
+    let c = add(addr, json!({"name": "Cam C"})).await;
+    let st = enable(addr, true).await;
+    let (sa, sb, sc) = (scene_of(&st, &a), scene_of(&st, &b), scene_of(&st, &c));
+    // A scene made here with two cameras as layers: both on air through it.
+    let two = ok(
+        &post(
+            addr,
+            "/api/v1/transept/scenes",
+            json!({"name": "Two shot", "layers": [
+                {"source": {"kind": "camera", "camera": a}, "rect": [0.0, 0.0, 0.5, 1.0]},
+                {"source": {"kind": "camera", "camera": b}, "rect": [0.5, 0.0, 0.5, 1.0]},
+            ]}),
+        )
+        .await,
+        201,
+        "the two-shot",
+    );
+    let two = two["id"].as_str().unwrap().to_string();
+    status_until(addr, "running", |t| t["running"] == true).await;
+
+    switched(addr, "program", json!({"scene": two})).await;
+    switched(addr, "preview", json!({"scene": sc})).await;
+    let st = status_until(addr, "tally: the two-shot on program, C on preview", |t| {
+        tallied(t, "program", &two)
+            && tallied(t, "program", &a)
+            && tallied(t, "program", &b)
+            && tallied(t, "preview", &c)
+            && tallied(t, "preview", &sc)
+    })
+    .await;
+    for (bus, id) in [
+        ("program", &c),
+        ("program", &sc),
+        ("preview", &a),
+        ("preview", &b),
+    ] {
+        assert!(!tallied(&st, bus, id), "{id} not on {bus}: {st}");
+    }
+    // A's own scene isn't on a bus; its camera is (through the two-shot).
+    assert!(!tallied(&st, "program", &sa), "{st}");
+    let program = st["switcher"]["tally"]["program"].as_array().unwrap();
+    let mut sorted = program.clone();
+    sorted.sort_by(|x, y| x.as_str().cmp(&y.as_str()));
+    assert_eq!(*program, sorted, "sorted: {st}");
+
+    // Cut: C on air, the two-shot and its cameras on preview.
+    switched(addr, "cut", json!({})).await;
+    let st = status_until(addr, "tally after the cut", |t| {
+        tallied(t, "program", &c)
+            && tallied(t, "preview", &two)
+            && tallied(t, "preview", &a)
+            && tallied(t, "preview", &b)
+    })
+    .await;
+    assert!(!tallied(&st, "program", &a), "{st}");
+    assert!(!tallied(&st, "program", &sb), "{st}");
+
+    // Off: no switcher, no tally.
+    let st = enable(addr, false).await;
+    assert!(st.get("switcher").is_none(), "{st}");
+    server.shutdown().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn buses_scenes_transition_and_format_are_kept_across_a_restart() {
     let fx = fixture("transept-switcher-kept");

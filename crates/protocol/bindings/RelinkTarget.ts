@@ -9,7 +9,18 @@ export type RelinkTarget = { "type": "library",
 /**
  * The item's ID.
  */
-id: string, } | { "type": "blob", 
+id: string, 
+/**
+ * The item's revision as the client saw it (`LibraryItem.rev`): Vesper's data on the
+ * item (the relink hint, the file's settings) is written against it, and a change
+ * made elsewhere since is a `409` with [`LibraryConflict`] (nothing relinked).
+ * `None`: the latest wins.
+ */
+rev?: number, 
+/**
+ * Write over a change made elsewhere (what it replaces is kept as a version).
+ */
+overwrite?: boolean, } | { "type": "blob", 
 /**
  * Its SHA-256.
  */

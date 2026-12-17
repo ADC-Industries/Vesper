@@ -96,6 +96,11 @@ pub enum TranseptVideoFormat {
     /// JPEG pictures at most [`TRANSEPT_VIDEO_JPEG_FPS`] a second, for a client without an
     /// H.264 decoder.
     Jpeg,
+    /// IDN media (capability `transeptIdnMedia`): no pictures on this socket; the stream is
+    /// answered with [`TranseptVideoMessage::IdnSource`], the IDN source to receive it from
+    /// (through the PC's IDN Node), kept offered while the stream stays subscribed so. Only
+    /// `program`, `preview` and `inputs`; the vertical streams answer `streamError`.
+    Idn,
 }
 
 /// Why a stream has no pictures, for the app ([`TranseptVideoMessage::StreamError`]).
@@ -174,6 +179,22 @@ pub enum TranseptVideoMessage {
         #[ts(optional)]
         code: Option<TranseptVideoErrorCode>,
     },
+    /// The IDN source a stream subscribed as [`TranseptVideoFormat::Idn`] comes from: the
+    /// switcher engine's output, received through the PC's IDN Node (site encryption) or,
+    /// on the server's own machine, from its shared memory. Sent again when it changes (an
+    /// engine restart). A `streamError` instead says why there is none (the client then
+    /// subscribes in `h264` or `jpeg`).
+    IdnSource {
+        /// The stream.
+        stream: TranseptVideoStream,
+        /// The source's full name on the network, `HOST (name)`.
+        source: String,
+        /// Its port on the server's machine (for a client that reaches the server directly:
+        /// `<server address>:<port>`); absent when not known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        port: Option<u16>,
+    },
     /// A message from the client couldn't be read.
     Error {
         /// Why, for people.
@@ -248,6 +269,38 @@ impl TranseptVideoHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idn_format_and_source_message_on_the_wire() {
+        let r: TranseptVideoRequest = serde_json::from_str(
+            r#"{"type":"subscribe","streams":["program","inputs"],"format":"idn"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            TranseptVideoRequest::Subscribe {
+                streams: vec![TranseptVideoStream::Program, TranseptVideoStream::Inputs],
+                format: Some(TranseptVideoFormat::Idn),
+            }
+        );
+        let m = TranseptVideoMessage::IdnSource {
+            stream: TranseptVideoStream::Preview,
+            source: "BOX (Transept (Preview))".into(),
+            port: Some(5962),
+        };
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"type": "idnSource", "stream": "preview",
+                "source": "BOX (Transept (Preview))", "port": 5962})
+        );
+        let m = TranseptVideoMessage::IdnSource {
+            stream: TranseptVideoStream::Program,
+            source: "BOX (Transept)".into(),
+            port: None,
+        };
+        assert!(serde_json::to_value(&m).unwrap().get("port").is_none());
+    }
 
     #[test]
     fn header_round_trips() {

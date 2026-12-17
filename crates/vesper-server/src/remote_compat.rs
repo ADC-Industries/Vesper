@@ -16,7 +16,9 @@
 //!
 //! The endpoints covered are listed in `docs/CONTROL-SURFACES-PLAN.md` and the protocol README.
 
-use crate::api::{AppState, Error, Pages, dispatch, err, request_access};
+use crate::api::{
+    AppState, Error, Pages, dispatch, err, key_unchecked, request_access, unchecked_answer,
+};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, Request, State};
@@ -277,7 +279,15 @@ async fn authenticate(
     req: Request,
     next: Next,
 ) -> Response {
-    if !request_access(&app, peer, &req, Pages::None).allowed() {
+    // Read before the key is checked ([`crate::api::key_unchecked`]).
+    let checkers = app.shared.site.key_checkers();
+    let access = request_access(&app, peer, &req, Pages::None);
+    if !access.allowed() {
+        // A good key the site's Site Manager can't check right now (it restarts): "try
+        // again", never "not paired", as on `/api/v1`.
+        if key_unchecked(&app, &access, &req, checkers) {
+            return unchecked_answer();
+        }
         return err(
             ErrorCode::Unauthorized,
             "this client is not paired with the server: send a site key (Authorization: Bearer <key>, or ?token=<key>)",

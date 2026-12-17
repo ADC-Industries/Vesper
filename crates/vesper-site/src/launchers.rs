@@ -12,7 +12,7 @@
 //!   only picks up that machine's queued actions ([`Site::verify_launcher`]). A new key for the
 //!   same machine (the wizard run again) revokes the one before.
 //! - with it, unless the machine is a display box, the PC's **app keys**, one per app
-//!   ([`protocol::PcApp`]: Oriel, Transept; `PairResponse.appKeys`), which the Launcher holds
+//!   ([`protocol::PcApp`]: Oriel, Transept, Cantor; `PairResponse.appKeys`), which the Launcher holds
 //!   until each app is installed, and re-issues one at a time with its Launcher key
 //!   ([`Site::reissue_app_key`]).
 //!

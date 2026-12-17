@@ -42,6 +42,8 @@ cd apps/oriel && npm run check && npx vitest run && npm run build
 
 - Platforms: every UI runs on Windows and Linux. The server runs on Linux (Ubuntu LTS, primary) and
   Windows. On Linux, system FFmpeg comes from apt, dynamically linked, never bundled; VA-API decode.
+  The one exception: IDN's helper programs (`idn-codec`, `ffmpeg`, `ffprobe`) ship with the Linux
+  packages in `/usr/lib/vesper/idn/bin`, for IDN only; the server itself still uses apt's FFmpeg.
   On Windows the server bundles a shared, LGPL-only FFmpeg build next to `vesper.exe`. Packages and
   installers: `docs/PACKAGING.md`.
 - The server's integration tests are ONE test binary (`crates/vesper-server/tests/server/`, one

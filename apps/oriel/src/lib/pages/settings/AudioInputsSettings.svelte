@@ -158,7 +158,7 @@
   <p class="note">
     An input that is on stays on until an action turns it off, or the audio layer is cleared (Clear All too).
     One whose mode is On is turned on when the server starts, and clears leave it on: only an Off action or its button turns it off.
-    Its sound reaches the speakers about 40 ms after the microphone: right for a stream or recording, not for the room.
+    Its sound reaches the speakers about 50 ms after the microphone: right for a stream or recording, not for the room.
   </p>
 </div>
 

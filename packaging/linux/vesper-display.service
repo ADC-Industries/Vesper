@@ -31,6 +31,8 @@ Group=vesper
 SupplementaryGroups=render video audio idn
 EnvironmentFile=-/etc/default/vesper
 Environment=HOME=/var/lib/vesper XDG_CACHE_HOME=/var/cache/vesper
+# Cloud backup's rclone, shipped in the package (IDN runs only that exact file).
+Environment=IDN_RCLONE=/usr/lib/vesper/rclone
 ExecStart=/usr/bin/vesper --data /var/lib/vesper --ui-dir /usr/share/vesper/ui $VESPER_ARGS
 WorkingDirectory=/var/lib/vesper
 StateDirectory=vesper

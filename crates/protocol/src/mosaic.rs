@@ -149,7 +149,18 @@ pub struct MosaicScreenSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tile: Option<MosaicTile>,
+    /// "Keep in step": screens with the same group show their pictures in step, within a
+    /// refresh of each other, even with different feeds, as long as the feeds come from one
+    /// Vesper server whose outputs share the group (IDN's display rule: one sender per group).
+    /// The box gets a 1×1 wall tile with the sync group `step:` and the name ([`STEP_PREFIX`]);
+    /// a screen in a video wall keeps its wall's. Absent or empty: none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub step_group: Option<String>,
 }
+
+/// The sync group of a "Keep in step" screen on its box: this, then the group's name.
+pub const STEP_PREFIX: &str = "step:";
 
 impl Default for MosaicScreenSettings {
     fn default() -> Self {
@@ -161,6 +172,7 @@ impl Default for MosaicScreenSettings {
             fallback: MosaicFallback::Logo,
             fallback_after_seconds: 5,
             tile: None,
+            step_group: None,
         }
     }
 }
@@ -737,15 +749,246 @@ pub struct MosaicScreenPower {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub cec: bool,
+    /// The HDMI-CEC device an admin chose for it (`/dev/cec1`; absent: `auto`, the adapter on
+    /// its connector, else one left over). Only with `cec`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cec_set: Option<String>,
+    /// The box's HDMI-CEC devices (empty: none, or a Windows box: none there).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub cec_devices: Vec<String>,
+    /// Its TV over HDMI-CEC, as the box last asked it (absent: CEC not used for it, or no
+    /// device for it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tv: Option<MosaicTv>,
     /// What went wrong switching it, for people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub problem: Option<String>,
 }
 
+/// A TV's power as it says it over HDMI-CEC (*Report Power Status*).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MosaicTvPower {
+    /// On.
+    On,
+    /// In standby.
+    Standby,
+    /// Coming out of standby.
+    TurningOn,
+    /// Going to standby.
+    TurningOff,
+}
+
+/// What a TV was asked (`POST …/screens/{n}/tv`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MosaicTvAsk {
+    /// Out of standby (*Image View On*).
+    On,
+    /// On, and to this box's input (*Image View On*, then *Active Source*).
+    Input,
+    /// To standby (*Standby*).
+    Standby,
+}
+
+/// A screen's TV over HDMI-CEC ([`MosaicScreenPower::tv`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MosaicTv {
+    /// As the TV last said it (absent: it didn't answer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub power: Option<MosaicTvPower>,
+    /// Why it couldn't be asked, or didn't answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+    /// Its power before its last change (the `tv` event), and when that was (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub was: Option<MosaicTvPower>,
+    /// When its power last changed, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub changed_at: Option<u64>,
+    /// What it was last asked (the `tv_asked` event), and when (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asked: Option<MosaicTvAsk>,
+    /// When it was last asked, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asked_at: Option<u64>,
+    /// Its volume, 0–100, where the TV says it (*Report Audio Status*; many TVs don't, or only
+    /// while their own speakers play).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub volume: Option<u8>,
+    /// Whether it is muted, where the TV says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub muted: Option<bool>,
+}
+
+/// The most volume key presses one `tv` command takes (`steps`).
+pub const TV_STEPS_MOST: u8 = 20;
+
+/// `POST /api/v1/mosaic/boxes/{machine}/screens/{n}/tv` (operators) and the box's `POST tv`:
+/// asks a screen's TV over HDMI-CEC (IDN's `tv {screen, power?, input?, volume?, steps?,
+/// mute?}`): `power` on or standby, or `input` (on, and to this box's input); `volume` up or
+/// down, the remote's key pressed `steps` times (1–20, default 1); `mute` true, false or
+/// `"toggle"` (the remote's mute key; for true or false the sound is asked first and the key
+/// pressed only when it differs; where it isn't said, the remote's *Mute Function* or *Restore
+/// Volume Function*). At least one; standby with input, volume or mute is refused (a TV in
+/// standby takes no keys), and so are volume or mute alone while the TV says standby. Keys
+/// after `power` on or `input` wait a few seconds for the TV to say it is on, and are not sent
+/// (refused, with why) when it doesn't. There is no volume set to a number (HDMI-CEC has no
+/// such message).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PostMosaicTv {
+    /// On or standby.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub power: Option<MosaicTvPowerAsk>,
+    /// On, and switched to this box's input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub input: bool,
+    /// The remote's volume key, up or down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub volume: Option<MosaicTvVolume>,
+    /// How many times the volume key is pressed (1 to [`TV_STEPS_MOST`]; absent: once). Only
+    /// with `volume`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub steps: Option<u8>,
+    /// Muted (`true`), not muted (`false`), or the other of what it is (`"toggle"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "boolean | \"toggle\"")]
+    pub mute: Option<MosaicTvMute>,
+}
+
+impl PostMosaicTv {
+    /// The power part of it (`None`: neither `power` nor `input`). [`PostMosaicTv::check`]
+    /// refuses standby with input.
+    pub fn ask(&self) -> Option<MosaicTvAsk> {
+        match (self.power, self.input) {
+            (_, true) => Some(MosaicTvAsk::Input),
+            (Some(MosaicTvPowerAsk::On), false) => Some(MosaicTvAsk::On),
+            (Some(MosaicTvPowerAsk::Standby), false) => Some(MosaicTvAsk::Standby),
+            (None, false) => None,
+        }
+    }
+
+    /// Whether it asks something that can be sent; `Err` why not, for people.
+    pub fn check(&self) -> Result<(), String> {
+        if self.power.is_none() && !self.input && self.volume.is_none() && self.mute.is_none() {
+            return Err(
+                "power (on or standby), input: true, volume (up or down) or mute (true, false \
+                 or \"toggle\")"
+                    .into(),
+            );
+        }
+        if self.power == Some(MosaicTvPowerAsk::Standby)
+            && (self.input || self.volume.is_some() || self.mute.is_some())
+        {
+            return Err(
+                "standby goes with no input, volume or mute (a TV in standby takes no keys)".into(),
+            );
+        }
+        match self.steps {
+            Some(_) if self.volume.is_none() => Err("steps: only with volume".into()),
+            Some(s) if !(1..=TV_STEPS_MOST).contains(&s) => {
+                Err(format!("steps: 1 to {TV_STEPS_MOST}"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// How many times the volume key is pressed.
+    pub fn steps(&self) -> u8 {
+        self.steps.unwrap_or(1)
+    }
+
+    /// It asks for the TV's sound (`volume` or `mute`): a box needs
+    /// [`crate::mosaic_box::BoxCapability::TvVolume`].
+    pub fn asks_sound(&self) -> bool {
+        self.volume.is_some() || self.mute.is_some()
+    }
+}
+
+/// The remote's volume key ([`PostMosaicTv::volume`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MosaicTvVolume {
+    /// Volume up.
+    Up,
+    /// Volume down.
+    Down,
+}
+
+/// What a TV's mute is asked to be ([`PostMosaicTv::mute`]): `true`, `false` or `"toggle"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "MuteWord", into = "MuteWord")]
+pub enum MosaicTvMute {
+    /// Muted (`true`).
+    Muted,
+    /// Not muted (`false`).
+    Unmuted,
+    /// The other of what it is (`"toggle"`: the remote's mute key).
+    Toggle,
+}
+
+/// [`MosaicTvMute`] as JSON has it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum MuteWord {
+    Set(bool),
+    Word(String),
+}
+
+impl TryFrom<MuteWord> for MosaicTvMute {
+    type Error = String;
+    fn try_from(w: MuteWord) -> Result<Self, String> {
+        match w {
+            MuteWord::Set(true) => Ok(MosaicTvMute::Muted),
+            MuteWord::Set(false) => Ok(MosaicTvMute::Unmuted),
+            MuteWord::Word(t) if t == "toggle" => Ok(MosaicTvMute::Toggle),
+            MuteWord::Word(_) => Err("mute: true, false or \"toggle\"".into()),
+        }
+    }
+}
+
+impl From<MosaicTvMute> for MuteWord {
+    fn from(m: MosaicTvMute) -> MuteWord {
+        match m {
+            MosaicTvMute::Muted => MuteWord::Set(true),
+            MosaicTvMute::Unmuted => MuteWord::Set(false),
+            MosaicTvMute::Toggle => MuteWord::Word("toggle".into()),
+        }
+    }
+}
+
+/// A TV's power asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MosaicTvPowerAsk {
+    /// On.
+    On,
+    /// Standby.
+    Standby,
+}
+
 /// `POST /api/v1/mosaic/boxes/{machine}/power` and `…/screens/{n}/power` (operators): turns
-/// the displays on or off until the next scheduled change; `cec` (a screen, admins) uses
-/// HDMI-CEC for it or not.
+/// the displays on or off until the next scheduled change; `cec` (a screen, admins): HDMI-CEC
+/// for it, IDN's setting: `auto` (the adapter on its connector, else one left over), `off`, or
+/// a device (`/dev/cec1`: a USB adapter, or a connector its adapter doesn't name).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PutMosaicPower {
@@ -753,10 +996,29 @@ pub struct PutMosaicPower {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub on: Option<bool>,
-    /// HDMI-CEC for this screen (absent: unchanged).
+    /// HDMI-CEC for this screen: `auto`, `off` or a device (absent: unchanged).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub cec: Option<bool>,
+    pub cec: Option<String>,
+}
+
+/// A screen's HDMI-CEC setting ([`PutMosaicPower::cec`]): `None` off, `Some(None)` auto,
+/// `Some(Some(device))` that device; `Err` why it isn't one.
+#[allow(clippy::type_complexity)]
+pub fn parse_cec(v: &str) -> Result<Option<Option<String>>, String> {
+    let v = v.trim();
+    match v {
+        "off" => Ok(None),
+        "auto" | "" => Ok(Some(None)),
+        d if is_cec_device(d) => Ok(Some(Some(d.to_string()))),
+        _ => Err("cec: auto, off or a device /dev/cecN".into()),
+    }
+}
+
+/// `/dev/cec` and a number.
+pub fn is_cec_device(d: &str) -> bool {
+    d.strip_prefix("/dev/cec")
+        .is_some_and(|n| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// `PUT /api/v1/mosaic/power-schedule` (admins): one weekly schedule for a group of boxes

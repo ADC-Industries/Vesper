@@ -133,7 +133,16 @@ method?: HttpMethod, } | { "type": "capture",
  * What to do (always written; missing reads as [`CaptureOperation::Unknown`], which
  * does nothing: never a recording nobody asked for).
  */
-operation: CaptureOperation, } | { "type": "unsupported", 
+operation: CaptureOperation, } | { "type": "cantorTrack", 
+/**
+ * The track's folder in the desk's tracks folder.
+ */
+track?: string, 
+/**
+ * Count in before it plays (the track's own count-in, else one bar of the desk's
+ * click); `false`: it plays at once.
+ */
+countIn?: boolean, } | { "type": "unsupported", 
 /**
  * Source action type (e.g. `"ACTION_TYPE_COMMUNICATION"`).
  */

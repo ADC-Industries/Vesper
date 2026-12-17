@@ -8,6 +8,10 @@ avutil, swresample, swscale, avdevice, avfilter) and Vesper Mosaic Display
 (vesper-mosaic-display.exe: only the libraries it decodes with). You may replace them with
 your own compatible build of the same FFmpeg major version.
 
+Beside vesper.exe, IDN Open Protocol's helper programs use the same DLLs: idn-codec.exe (IDN's
+codec program, MIT OR Apache-2.0, linked to them dynamically) and FFmpeg's own ffmpeg.exe and
+ffprobe.exe from the same build, shipped unmodified.
+
 This is an LGPL-only build (no GPL or non-free components): FFmpeg is licensed under the GNU
 Lesser General Public License version 2.1 or later; this build is distributed under the
 LGPL version 3 (FFMPEG-LICENSE.txt).

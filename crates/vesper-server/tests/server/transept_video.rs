@@ -845,3 +845,185 @@ async fn turning_transept_off_and_on_is_told_to_the_video() {
     .await;
     server.shutdown().await.unwrap();
 }
+
+/// The previews as IDN media (capability `transeptIdnMedia`): subscribed as `idn`, Program,
+/// Preview and the multiview are answered with the engine's IDN sources (no pictures on the
+/// socket), the vertical streams with why not; the preview's source sends pictures to an IDN
+/// receiver; the multiview is held while subscribed so and let go with the socket.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_previews_are_offered_as_idn_sources() {
+    use idn_open_protocol::input::{Input, InputConfig, InputEvent};
+
+    let fx = fixture("transept-idn-media");
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    let caps = get_json(addr, "/api/v1/server").await["capabilities"].to_string();
+    assert!(caps.contains("transeptIdnMedia"), "{caps}");
+
+    // Off: each stream says why.
+    let mut ws = open(addr, None, None).await.expect("the socket opens");
+    send(
+        &mut ws,
+        json!({"type": "subscribe", "streams": ["preview"], "format": "idn"}),
+    )
+    .await;
+    let e = next_text(&mut ws).await;
+    assert_eq!(e["type"], "streamError", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("off"), "{e}");
+    drop(ws);
+
+    let cams = "/api/v1/transept/cameras";
+    let a = answered(addr, "POST", cams, json!({"name": "Cam A"}), 201).await["id"].clone();
+    let b = answered(addr, "POST", cams, json!({"name": "Cam B"}), 201).await["id"].clone();
+    answered(
+        addr,
+        "PUT",
+        "/api/v1/transept",
+        json!({"enabled": true}),
+        200,
+    )
+    .await;
+    let st = transept_until(addr, "the engine runs with its scenes", |t| {
+        t["running"] == true && t["scenes"].as_array().is_some_and(|s| s.len() == 2)
+    })
+    .await;
+    let scene = |cam: &Value| {
+        st["scenes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["camera"] == *cam)
+            .unwrap()["id"]
+            .clone()
+    };
+    let (sa, sb) = (scene(&a), scene(&b));
+    answered(
+        addr,
+        "POST",
+        "/api/v1/transept/program",
+        json!({"scene": sa}),
+        200,
+    )
+    .await;
+    answered(
+        addr,
+        "POST",
+        "/api/v1/transept/preview",
+        json!({"scene": sb}),
+        200,
+    )
+    .await;
+    transept_until(addr, "buses read back", |t| t["switcher"]["preview"] == sb).await;
+
+    let mut ws = open(addr, None, None).await.expect("the socket opens");
+    send(
+        &mut ws,
+        json!({"type": "subscribe", "streams": ["program", "preview", "inputs", "vertProgram"], "format": "idn"}),
+    )
+    .await;
+    let mut answers = std::collections::HashMap::new();
+    while answers.len() < 4 {
+        match next(&mut ws).await {
+            Got::Text(v) => {
+                answers.insert(v["stream"].as_str().unwrap().to_string(), v);
+            }
+            Got::Picture(h, _) => panic!("no pictures on the socket for IDN media: {h:?}"),
+        }
+    }
+    let source = |stream: &str, suffix: &str| {
+        let v = &answers[stream];
+        assert_eq!(v["type"], "idnSource", "{v}");
+        let name = v["source"].as_str().unwrap();
+        assert!(name.ends_with(suffix), "{stream}: {v}");
+        v["port"].as_u64().expect("its port") as u16
+    };
+    source("program", "(Transept)");
+    let preview_port = source("preview", "(Transept (Preview))");
+    source("inputs", "(Transept (Multiview))");
+    assert_eq!(answers["vertProgram"]["type"], "streamError");
+    assert!(
+        answers["vertProgram"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("isn't offered as IDN media"),
+        "{}",
+        answers["vertProgram"]
+    );
+    assert_eq!(server.shared.transept.multiview_holders(), 1);
+
+    // The preview's source sends pictures (on this machine: its shared memory), at most the
+    // size asked for.
+    let got = tokio::task::spawn_blocking(move || {
+        let mut cfg = InputConfig::new(&format!("127.0.0.1:{preview_port}"));
+        cfg.receiver_name = "Transept test".into();
+        cfg.max_size = Some((960, 540));
+        let input = Input::open(cfg).expect("the input opens");
+        let until = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < until {
+            if let Some(InputEvent::Video(v)) = input.recv(Duration::from_millis(200)) {
+                return Some((v.picture.width, v.picture.height));
+            }
+        }
+        None
+    })
+    .await
+    .unwrap();
+    let (w, h) = got.expect("a picture from the preview's IDN source");
+    assert!(w > 0 && h > 0, "{w}x{h}");
+
+    // Subscribed as H.264 again: the multiview is let go; so with the socket.
+    send(
+        &mut ws,
+        json!({"type": "subscribe", "streams": ["inputs"], "format": "h264"}),
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while server.shared.transept.multiview_holders() != 0 {
+        assert!(Instant::now() < deadline, "the multiview still held");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    send(
+        &mut ws,
+        json!({"type": "subscribe", "streams": ["inputs"], "format": "idn"}),
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while server.shared.transept.multiview_holders() != 1 {
+        assert!(Instant::now() < deadline, "the multiview held again");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Bug run 2 (H3-3): Transept turned off while the sources are held: each IDN subscriber
+    // is told (`streamError`, so the app asks again rather than falling back) and its hold
+    // let go.
+    answered(
+        addr,
+        "PUT",
+        "/api/v1/transept",
+        json!({"enabled": false}),
+        200,
+    )
+    .await;
+    let mut told = std::collections::HashMap::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while told.len() < 3 {
+        assert!(Instant::now() < deadline, "IDN subscribers told: {told:?}");
+        if let Got::Text(v) = next(&mut ws).await
+            && v["type"] == "streamError"
+        {
+            told.insert(v["stream"].as_str().unwrap().to_string(), v);
+        }
+    }
+    for s in ["program", "preview", "inputs"] {
+        assert!(told.contains_key(s), "{s}: {told:?}");
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while server.shared.transept.multiview_holders() != 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the multiview let go when Transept stopped"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(ws);
+    server.shutdown().await.unwrap();
+}

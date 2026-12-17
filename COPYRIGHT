@@ -25,6 +25,18 @@ Third-party components keep their own licences, including:
  * mimalloc (the server's memory allocator), MIT, Copyright (c) 2018-2025
    Microsoft Corporation, Daan Leijen; compiled into the server from the
    `mimalloc` crate.
+ * rclone v1.76.1 (rclone.org), MIT, Copyright (C) 2019 by Nick Craig-Wood:
+   the program IDN Open Protocol's cloud backup runs, shipped unchanged beside
+   the server in its packages (not in this repository; packaging/fetch-rclone.sh
+   downloads and checks it; licence text: packaging/RCLONE-NOTICE.txt).
+ * FFmpeg (ffmpeg.org), LGPL: BtbN's LGPL-only shared build, shipped unchanged
+   in the server's packages (not in this repository): on Windows the DLLs
+   beside vesper.exe and ffmpeg.exe / ffprobe.exe; on Linux, for IDN Open
+   Protocol's helper programs only (idn-codec, built from IDN's release, and
+   ffmpeg / ffprobe in /usr/lib/vesper/idn/), the server itself using
+   Ubuntu's FFmpeg. packaging/linux/fetch-ffmpeg.sh and
+   packaging/windows/fetch-ffmpeg.sh download and check them; notices:
+   packaging/linux/FFMPEG-NOTICE.txt, packaging/windows/FFMPEG-NOTICE.txt.
 
 Network video is described as "compatible with NDI®". NDI® is a registered
 trademark of Vizrt NDI AB. ProPresenter is a trademark of Renewed Vision. This

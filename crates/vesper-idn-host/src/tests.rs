@@ -109,7 +109,6 @@ fn remembered(slot: &str, name: &str, active: bool) -> RememberedSite {
         name: name.into(),
         server: "192.0.2.1:5960".into(),
         last_address: None,
-        role: SiteRole::Member,
         active,
         found: true,
         locked: false,
@@ -154,9 +153,12 @@ impl HostedNode for FakeHandle {
     fn enrollment(&self) -> Option<Arc<Enrollment>> {
         None
     }
+    fn device_spki_hex(&self) -> Option<String> {
+        Some("3059301306072a8648ce3d0201".into())
+    }
     fn token_check(&self, engine: &str) -> Arc<TokenCheck> {
         called(format!("token_check {engine}"));
-        TokenCheck::new(engine, || None)
+        TokenCheck::builder(engine).keys(|| None).build()
     }
     fn set_site(&self, server: Option<&str>) -> io::Result<()> {
         called(format!("set_site {server:?}"));
@@ -194,6 +196,12 @@ impl HostedNode for FakeHandle {
     fn forget_site(&self, which: &str) -> Result<(), String> {
         called(format!("forget {which}"));
         Err("refused: the active site".into())
+    }
+    fn set_own_site_manager(&self, sm: Option<(&Path, &str)>) {
+        called(format!(
+            "own_site_manager {:?}",
+            sm.map(|(d, s)| (d.display().to_string(), s.to_string()))
+        ));
     }
     fn notices_since(&self, seq: u64) -> (Vec<Notice>, u64) {
         NOTICES.with(|n| {
@@ -368,6 +376,8 @@ fn machine_node_reports_and_stops_a_hosted_node() {
     assert_eq!(n.site_address(), Some(IpAddr::from([192, 0, 2, 10])));
     assert_eq!(n.site_status().map(|s| s.state), Some("none".into()));
     assert!(n.clock().is_some());
+    // Its device key, for the Site Manager beside it (`host::Config::host`).
+    assert_eq!(n.host_spki().as_deref(), Some("3059301306072a8648ce3d0201"));
     // A hosted Node isn't dropped as a lost client.
     n.client_lost();
     assert_eq!(n.mode(), Mode::Hosted);
@@ -390,6 +400,8 @@ fn a_client_whose_node_went_hosts_it_here_next_time() {
     assert_eq!(n.mode(), Mode::Client);
     assert_eq!(n.site_address(), None);
     assert!(n.site_status().is_none());
+    // A client's Node isn't this program's: no key for a Site Manager beside it.
+    assert_eq!(n.host_spki(), None);
     n.client_lost();
     assert_eq!(n.mode(), Mode::Unavailable);
     assert_eq!(n.endpoint_now().as_deref(), Ok("machine.sock"));
@@ -459,6 +471,10 @@ fn a_hosted_node_joins_leaves_and_checks_tokens() {
     assert_eq!(n.sites_found()[0].server(), "192.0.2.1:5960");
     // The Node's refusal comes back as it said it.
     assert!(n.leave_site().unwrap_err().contains("locked"));
+    // The Site Manager this program runs beside it.
+    n.set_own_site_manager(Some((Path::new("sm"), "127.0.0.1:5960")))
+        .unwrap();
+    n.set_own_site_manager(None).unwrap();
     assert_eq!(
         calls(),
         [
@@ -467,6 +483,8 @@ fn a_hosted_node_joins_leaves_and_checks_tokens() {
             "join 482913",
             "search",
             "leave",
+            "own_site_manager Some((\"sm\", \"127.0.0.1:5960\"))",
+            "own_site_manager None",
         ]
     );
     n.stop().unwrap();
@@ -489,6 +507,7 @@ fn a_client_cant_change_the_machines_membership() {
     );
     assert!(n.set_site(None).is_err());
     assert!(n.leave_site().is_err());
+    assert!(n.set_own_site_manager(None).is_err());
     assert!(n.token_check("x").is_none());
     assert!(n.sites_found().is_empty());
     n.search_sites();
@@ -663,9 +682,17 @@ fn the_auto_switch_goes_to_the_hosting_config() {
         .never_auto_switch();
     assert_eq!(server.auto_switch, Some(false));
     let cfg = Idn::from(&server).config(place.clone());
-    assert!(!cfg.link, "no link component or modules");
-    assert_eq!(cfg.local_api, None, "no local API port");
+    assert!(cfg.link, "the machine's one link");
+    assert_eq!(
+        cfg.local_api,
+        Some(LINK_API),
+        "the local API for the machine's other programs (the Launcher)"
+    );
     assert_eq!(cfg.auto_switch, Some(false));
+    // IDN's programs folder is the process's (set by `programs::init`, else the program's
+    // own): never one IDN would refuse as differing from it.
+    assert_eq!(cfg.programs_dir, crate::programs::dir());
+    assert!(cfg.programs_dir.is_some());
     assert_eq!(cfg.product.as_deref(), Some("vesper"));
     assert_eq!(cfg.product_version.as_deref(), Some("0.5.1"));
     assert_eq!(
@@ -673,14 +700,22 @@ fn the_auto_switch_goes_to_the_hosting_config() {
         Some(Carrier::vesper("vesper", "0.5.1").release_key)
     );
     let boxed = Options::new("data").product("Vesper Mosaic Display");
-    let cfg = Idn::from(&boxed).config(place);
-    assert!(!cfg.link, "no link component or modules");
-    assert_eq!(cfg.local_api, None, "no local API port");
+    let cfg = Idn::from(&boxed).config(place.clone());
+    assert!(cfg.link, "the machine's one link");
+    assert_eq!(cfg.local_api, Some(LINK_API));
     assert_eq!(cfg.auto_switch, None);
     // No carrier: IDN takes no releases for the Node.
     assert_eq!(
         (cfg.product, cfg.release_key, cfg.product_version),
         (None, None, None)
+    );
+    // A test's Node on a port of its own; or none.
+    let mut own = Options::new("data");
+    own.link_api = None;
+    assert_eq!(Idn::from(&own).config(place).local_api, None);
+    assert_eq!(
+        api_token_path(Path::new("/var/lib/vesper")),
+        Path::new("/var/lib/vesper/idn-node/api.token")
     );
 }
 
@@ -833,11 +868,10 @@ fn site_notices_read_exactly() {
 #[test]
 fn remembered_sites_and_notices_go_on_the_wire() {
     let mut r = remembered("site-3", "Chapel", false);
-    r.role = SiteRole::Admin;
     r.revoked = true;
     let w = site_to_wire(&r);
     assert_eq!(w.name, "Chapel");
-    assert!(w.admin && w.revoked && !w.active && w.joined);
+    assert!(w.revoked && !w.active && w.joined);
     r.id.clear();
     assert_eq!(site_to_wire(&r).id, None, "waiting to join: no id yet");
 
@@ -1057,20 +1091,17 @@ fn client_sites_and_notices_map_to_the_hosted_types() {
     r.name = "Chapel".into();
     r.server = "192.0.2.3:5960".into();
     r.last_address = Some("192.0.2.3".into());
-    r.admin = true;
     r.found = true;
     r.joined = true;
     r.last_active = 1_800_000_000;
     let m = remembered_of(&r);
     assert_eq!(
-        (m.slot.as_str(), m.id.as_str(), m.name.as_str(), m.role),
-        ("site-3", "00000000000000c3", "Chapel", SiteRole::Admin)
+        (m.slot.as_str(), m.id.as_str(), m.name.as_str()),
+        ("site-3", "00000000000000c3", "Chapel")
     );
     assert_eq!(m.last_address.as_deref(), Some("192.0.2.3"));
     assert!(m.found && m.joined && !m.active && !m.revoked && !m.locked);
     assert_eq!(m.last_active, 1_800_000_000);
-    r.admin = false;
-    assert_eq!(remembered_of(&r).role, SiteRole::Member);
 
     for (level, want) in [
         ("error", idn_node::host::Level::Error),
