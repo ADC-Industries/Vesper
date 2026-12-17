@@ -1,6 +1,6 @@
 [package]
 name = "vesper-mosaic-display"
-version = "0.4.7"
+version = "0.4.8"
 edition.workspace = true
 license.workspace = true
 description = "Vesper Mosaic Display: the program on a Mosaic display box (receives sources, shows them on the box's screens, managed by the site's server)"
@@ -23,6 +23,8 @@ idn-doctor = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag 
 idn-web = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
 # glibc's allocator set up first thing in `main` (the box hosts a Node for days).
 idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+# HDMI-CEC (Linux only; elsewhere the crate is an empty answer).
+idn-cec = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
 
 anyhow = "1.0.104"
 axum = "0.8.9"

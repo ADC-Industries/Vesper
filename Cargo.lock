@@ -2962,6 +2962,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "idn-cec"
+version = "0.4.35"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.35-Beta70#9058b202a4073a5ed1161bc6bd67ff97a40e39b8"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "idn-cloud"
 version = "0.4.35"
 source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.35-Beta70#9058b202a4073a5ed1161bc6bd67ff97a40e39b8"
@@ -7507,7 +7515,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-mosaic-display"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "anyhow",
  "audio",
@@ -7517,6 +7525,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "idn-cec",
  "idn-common",
  "idn-doctor",
  "idn-open-protocol",

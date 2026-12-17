@@ -1,8 +1,9 @@
 //! Display power (`docs/MOSAIC-DISPLAY-PLAN.md` §2 "Power", owner decision 7): `POST power`
 //! switches a screen's display off and on with DPMS through the display source
 //! ([`DisplaySource::set_power`]: the KMS connector's `DPMS` property on Linux) and, where a
-//! screen has it switched on, with HDMI-CEC (the Linux kernel's `/dev/cecN`: *Standby* and
-//! *Image View On* to the TV, and *Give Device Power Status* to read whether it is on).
+//! screen has it switched on, with HDMI-CEC (IDN's `idn-cec` library on the Linux kernel's
+//! `/dev/cecN`: *Standby* and *Image View On* to the TV, and *Give Device Power Status* to
+//! read whether it is on).
 //!
 //! CEC is off by default per screen (`cec` in `POST power`). Which CEC device reaches which
 //! screen: the one an admin chose for it (`cecDevice`: a USB adapter, or a connector its adapter
@@ -176,11 +177,11 @@ impl Cec for NoCec {
     }
 }
 
-/// The platform's CEC: the kernel's on Linux, none elsewhere.
+/// The platform's CEC: IDN's library on Linux, none elsewhere.
 pub fn platform_cec() -> Arc<dyn Cec> {
     #[cfg(target_os = "linux")]
     {
-        Arc::new(linux::LinuxCec::new("/dev"))
+        Arc::new(linux::IdnCec::default())
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -865,297 +866,55 @@ impl Power {
 
 #[cfg(target_os = "linux")]
 pub mod linux {
-    //! The Linux kernel's CEC API (`linux/cec.h`): one `/dev/cecN` per adapter, used through
-    //! its ioctls. The box takes a Playback logical address on an adapter that has none (and
-    //! lets it pick its own), else sends as the address it has; an adapter that can't take one
-    //! sends as *Unregistered*, which the kernel lets through to the TV.
+    //! HDMI-CEC by IDN's `idn-cec` library (its `docs/HOSTING.md` §4), which speaks to the
+    //! Linux kernel's `/dev/cecN`: the adapters, the TV on, to this input, to standby, its
+    //! power, the volume and mute keys and its sound. An adapter with no logical address
+    //! takes a Playback one at the first ask, and the TV shows the box as [`NAME`].
+    //!
+    //! Two messages the library doesn't have are sent over its [`Bus`], as it sends its own:
+    //! the sound asked of the Audio System ([`audio_of_system`]: a sound bar or receiver says
+    //! it where the TV doesn't), and the *Mute Function* and *Restore Volume Function* keys
+    //! ([`mute_function`]).
 
     use super::{CecAdapter, MosaicTvPower, TvAudio};
+    use idn_cec::{Adapter, Bus};
     use std::collections::HashMap;
-    use std::fs::File;
-    use std::os::fd::AsRawFd;
-    use std::path::PathBuf;
+    use std::path::Path;
     use std::sync::Mutex;
 
-    #[repr(C)]
-    struct Caps {
-        driver: [u8; 32],
-        name: [u8; 32],
-        available_log_addrs: u32,
-        capabilities: u32,
-        version: u32,
-    }
+    /// The name a TV shows for the box.
+    pub const NAME: &str = "Vesper";
 
-    #[repr(C)]
-    struct LogAddrs {
-        log_addr: [u8; 4],
-        log_addr_mask: u16,
-        cec_version: u8,
-        num_log_addrs: u8,
-        vendor_id: u32,
-        flags: u32,
-        osd_name: [u8; 15],
-        primary_device_type: [u8; 4],
-        log_addr_type: [u8; 4],
-        all_device_types: [u8; 4],
-        features: [[u8; 12]; 4],
-    }
-
-    #[repr(C)]
-    struct Msg {
-        tx_ts: u64,
-        rx_ts: u64,
-        len: u32,
-        timeout: u32,
-        sequence: u32,
-        flags: u32,
-        msg: [u8; 16],
-        reply: u8,
-        rx_status: u8,
-        tx_status: u8,
-        tx_arb_lost_cnt: u8,
-        tx_nack_cnt: u8,
-        tx_low_drive_cnt: u8,
-        tx_error_cnt: u8,
-    }
-
-    #[repr(C)]
-    struct ConnectorInfo {
-        kind: u32,
-        raw: [u32; 16],
-    }
-
-    // The kernel's sizes (`linux/cec.h`).
-    const _: () = assert!(std::mem::size_of::<Caps>() == 76);
-    const _: () = assert!(std::mem::size_of::<LogAddrs>() == 92);
-    const _: () = assert!(std::mem::size_of::<Msg>() == 56);
-    const _: () = assert!(std::mem::size_of::<ConnectorInfo>() == 68);
-
-    const fn ioc(dir: u64, nr: u64, size: usize) -> u64 {
-        (dir << 30) | ((size as u64) << 16) | ((b'a' as u64) << 8) | nr
-    }
-    const READ: u64 = 2;
-    const RW: u64 = 3;
-    const G_CAPS: u64 = ioc(RW, 0, std::mem::size_of::<Caps>());
-    const G_LOG_ADDRS: u64 = ioc(READ, 3, std::mem::size_of::<LogAddrs>());
-    const S_LOG_ADDRS: u64 = ioc(RW, 4, std::mem::size_of::<LogAddrs>());
-    const TRANSMIT: u64 = ioc(RW, 5, std::mem::size_of::<Msg>());
-    const G_CONNECTOR_INFO: u64 = ioc(READ, 10, std::mem::size_of::<ConnectorInfo>());
-    const G_PHYS_ADDR: u64 = ioc(READ, 1, std::mem::size_of::<u16>());
-    const PHYS_ADDR_INVALID: u16 = 0xffff;
-    const BROADCAST: u8 = 0xf;
-    const OP_ACTIVE_SOURCE: u8 = 0x82;
-
-    const CAP_LOG_ADDRS: u32 = 1 << 1;
-    const CAP_CONNECTOR_INFO: u32 = 1 << 8;
-    const CONNECTOR_TYPE_DRM: u32 = 1;
-    const TX_STATUS_OK: u8 = 1;
-    const RX_STATUS_OK: u8 = 1;
-    const RX_STATUS_FEATURE_ABORT: u8 = 1 << 2;
-    const LOG_ADDR_INVALID: u8 = 0xff;
-    const UNREGISTERED: u8 = 0xf;
     const TV: u8 = super::CEC_TV;
     const AUDIO_SYSTEM: u8 = super::CEC_AUDIO_SYSTEM;
-
-    const OP_IMAGE_VIEW_ON: u8 = 0x04;
-    const OP_STANDBY: u8 = 0x36;
-    const OP_GIVE_DEVICE_POWER_STATUS: u8 = 0x8f;
-    const OP_REPORT_POWER_STATUS: u8 = 0x90;
     const OP_USER_CONTROL_PRESSED: u8 = 0x44;
     const OP_USER_CONTROL_RELEASED: u8 = 0x45;
     const OP_GIVE_AUDIO_STATUS: u8 = 0x71;
     const OP_REPORT_AUDIO_STATUS: u8 = 0x7a;
-    // The remote's keys (*UI Command*).
-    const UI_VOLUME_UP: u8 = 0x41;
-    const UI_VOLUME_DOWN: u8 = 0x42;
-    const UI_MUTE: u8 = 0x43;
     const UI_MUTE_FUNCTION: u8 = 0x65;
     const UI_RESTORE_VOLUME_FUNCTION: u8 = 0x66;
 
-    fn ioctl<T>(f: &File, req: u64, arg: &mut T) -> std::io::Result<()> {
-        // SAFETY: `arg` is the `#[repr(C)]` struct (or the `u16`) of the kernel's size for
-        // `req` (asserted above), valid and exclusively borrowed for the call.
-        let r = unsafe { libc::ioctl(f.as_raw_fd(), req as _, arg as *mut T) };
-        if r < 0 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
-    }
-
-    fn zeroed<T>() -> T {
-        // SAFETY: only used for the plain-integer `#[repr(C)]` structs above, for which all
-        // zero bytes are a valid value.
-        unsafe { std::mem::zeroed() }
-    }
-
-    /// The kernel's CEC adapters under a device folder (`/dev`).
-    pub struct LinuxCec {
-        dev: PathBuf,
+    /// The box's HDMI-CEC adapters, by IDN's library.
+    #[derive(Default)]
+    pub struct IdnCec {
         /// Per adapter, who said the sound last: the Audio System or the TV
         /// ([`super::audio_from_either`]).
         audio_from: Mutex<HashMap<String, u8>>,
     }
 
-    impl LinuxCec {
-        pub fn new(dev: impl Into<PathBuf>) -> LinuxCec {
-            LinuxCec {
-                dev: dev.into(),
-                audio_from: Mutex::new(HashMap::new()),
-            }
-        }
-
-        /// *Give Audio Status* to logical address `to`: its *Report Audio Status*.
-        fn audio_on(f: &File, to: u8) -> anyhow::Result<TvAudio> {
-            let m = Self::send_on(
-                f,
-                to,
-                OP_GIVE_AUDIO_STATUS,
-                &[],
-                Some(OP_REPORT_AUDIO_STATUS),
-            )?;
-            // One that doesn't say answers *Feature Abort* (the kernel hands that back).
-            if m.rx_status & RX_STATUS_FEATURE_ABORT != 0 || m.msg[1] != OP_REPORT_AUDIO_STATUS {
-                anyhow::bail!("{} doesn't say its volume", who(to));
-            }
-            if m.len < 3 {
-                anyhow::bail!("a short answer from {}", who(to));
-            }
-            Ok(audio_of(m.msg[2]))
-        }
-
-        fn open(path: &str) -> anyhow::Result<File> {
-            std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(path)
-                .map_err(|e| anyhow::anyhow!("cannot open {path}: {e}"))
-        }
-
-        /// The logical address to send from: the adapter's, else a Playback one it takes now,
-        /// else Unregistered.
-        fn source(f: &File) -> anyhow::Result<u8> {
-            let mut la: LogAddrs = zeroed();
-            ioctl(f, G_LOG_ADDRS, &mut la)?;
-            if la.num_log_addrs > 0 && la.log_addr[0] != LOG_ADDR_INVALID {
-                return Ok(la.log_addr[0]);
-            }
-            let mut caps: Caps = zeroed();
-            ioctl(f, G_CAPS, &mut caps)?;
-            if caps.capabilities & CAP_LOG_ADDRS == 0 {
-                return Ok(UNREGISTERED);
-            }
-            let mut want: LogAddrs = zeroed();
-            want.cec_version = 5; // CEC 1.4
-            want.num_log_addrs = 1;
-            want.vendor_id = 0xffff_ffff; // none
-            want.osd_name[..6].copy_from_slice(b"Vesper");
-            want.log_addr_type[0] = 3; // Playback
-            want.primary_device_type[0] = 4; // Playback
-            want.all_device_types[0] = 0x10; // Playback
-            match ioctl(f, S_LOG_ADDRS, &mut want) {
-                Ok(()) if want.log_addr[0] != LOG_ADDR_INVALID => Ok(want.log_addr[0]),
-                Ok(()) => Ok(UNREGISTERED),
-                Err(e) => {
-                    tracing::debug!("HDMI-CEC: no logical address ({e}); sending as Unregistered");
-                    Ok(UNREGISTERED)
-                }
-            }
-        }
-
-        fn send(path: &str, opcode: u8, reply: Option<u8>) -> anyhow::Result<Msg> {
-            let f = Self::open(path)?;
-            Self::send_on(&f, TV, opcode, &[], reply)
-        }
-
-        /// The adapter's physical address (where it sits on the HDMI tree: `1.0.0.0`).
-        fn phys_addr(f: &File) -> anyhow::Result<u16> {
-            let mut pa: u16 = PHYS_ADDR_INVALID;
-            ioctl(f, G_PHYS_ADDR, &mut pa)?;
-            if pa == PHYS_ADDR_INVALID {
-                anyhow::bail!(
-                    "the adapter has no physical address (no TV on its HDMI, or a USB adapter \
-                     not told where it is plugged)"
-                );
-            }
-            Ok(pa)
-        }
-
-        /// *Image View On* to the TV, then *Active Source* (broadcast) with this adapter's
-        /// physical address: CEC's "one touch play".
-        fn play(path: &str) -> anyhow::Result<()> {
-            let f = Self::open(path)?;
-            let pa = Self::phys_addr(&f)?;
-            Self::send_on(&f, TV, OP_IMAGE_VIEW_ON, &[], None)?;
-            Self::send_on(&f, BROADCAST, OP_ACTIVE_SOURCE, &active_source(pa), None).map(|_| ())
-        }
-
-        /// The remote's key `key` to the TV `times` times: *User Control Pressed*, then *User
-        /// Control Released*, as a remote does.
-        fn keys(path: &str, key: u8, times: u8) -> anyhow::Result<()> {
-            let f = Self::open(path)?;
-            for _ in 0..times {
-                Self::send_on(&f, TV, OP_USER_CONTROL_PRESSED, &[key], None)?;
-                Self::send_on(&f, TV, OP_USER_CONTROL_RELEASED, &[], None)?;
-            }
-            Ok(())
-        }
-
-        fn send_on(
-            f: &File,
-            to: u8,
-            opcode: u8,
-            params: &[u8],
-            reply: Option<u8>,
-        ) -> anyhow::Result<Msg> {
-            let from = Self::source(f)?;
-            let mut m: Msg = zeroed();
-            let params = &params[..params.len().min(14)];
-            m.len = 2 + params.len() as u32;
-            m.msg[0] = (from << 4) | to;
-            m.msg[1] = opcode;
-            m.msg[2..2 + params.len()].copy_from_slice(params);
-            if let Some(r) = reply {
-                m.reply = r;
-                m.timeout = 1000;
-            }
-            ioctl(f, TRANSMIT, &mut m).map_err(|e| anyhow::anyhow!("{e}"))?;
-            if m.tx_status & TX_STATUS_OK == 0 {
-                if to == AUDIO_SYSTEM {
-                    anyhow::bail!(
-                        "no sound system took the message (tx status {:#04x})",
-                        m.tx_status
-                    );
-                }
-                anyhow::bail!(
-                    "the TV didn't take the message (tx status {:#04x}: no TV, or its CEC is off)",
-                    m.tx_status
-                );
-            }
-            if reply.is_some() && m.rx_status & RX_STATUS_OK == 0 {
-                anyhow::bail!("{} didn't answer (rx status {:#04x})", who(to), m.rx_status);
-            }
-            Ok(m)
-        }
+    /// `f` on the adapter `path`, opened for it.
+    fn on<T>(path: &str, f: impl FnOnce(&mut dyn Bus) -> Result<T, String>) -> anyhow::Result<T> {
+        let mut a = Adapter::open(Path::new(path), NAME).map_err(anyhow::Error::msg)?;
+        f(&mut a).map_err(anyhow::Error::msg)
     }
 
-    /// Who a logical address is, for people.
-    fn who(to: u8) -> &'static str {
-        if to == AUDIO_SYSTEM {
-            "the sound system"
-        } else {
-            "the TV"
-        }
-    }
-
-    /// `Report Power Status`'s value (`None`: a value CEC doesn't define).
-    pub fn power_of(status: u8) -> Option<MosaicTvPower> {
-        match status {
-            0 => Some(MosaicTvPower::On),
-            1 => Some(MosaicTvPower::Standby),
-            2 => Some(MosaicTvPower::TurningOn), // in transition, standby to on
-            3 => Some(MosaicTvPower::TurningOff), // in transition, on to standby
-            _ => None,
+    /// IDN's word for a TV's power as ours.
+    pub fn power_of(p: idn_cec::Power) -> MosaicTvPower {
+        match p {
+            idn_cec::Power::On => MosaicTvPower::On,
+            idn_cec::Power::Standby => MosaicTvPower::Standby,
+            idn_cec::Power::TurningOn => MosaicTvPower::TurningOn,
+            idn_cec::Power::TurningOff => MosaicTvPower::TurningOff,
         }
     }
 
@@ -1169,88 +928,98 @@ pub mod linux {
         }
     }
 
-    /// *Active Source*'s operand: the physical address, high byte first.
-    pub fn active_source(phys: u16) -> [u8; 2] {
-        phys.to_be_bytes()
+    /// *Give Audio Status* to the Audio System (a sound bar or receiver): its *Report Audio
+    /// Status*.
+    pub fn audio_of_system(bus: &mut dyn Bus) -> Result<TvAudio, String> {
+        let me = bus.own()?;
+        let m = bus
+            .send(
+                &[me << 4 | AUDIO_SYSTEM, OP_GIVE_AUDIO_STATUS],
+                Some(OP_REPORT_AUDIO_STATUS),
+            )
+            .map_err(|e| {
+                if e == idn_cec::REFUSED {
+                    "the sound system doesn't say its volume".to_string()
+                } else {
+                    format!("the sound system: {e}")
+                }
+            })?;
+        match m.as_slice() {
+            [_, OP_REPORT_AUDIO_STATUS, status, ..] => Ok(audio_of(*status)),
+            _ => Err("a short answer from the sound system".into()),
+        }
     }
 
-    impl super::Cec for LinuxCec {
+    /// The remote's *Mute Function* (`muted`) or *Restore Volume Function* key to the TV,
+    /// pressed and let go.
+    pub fn mute_function(bus: &mut dyn Bus, muted: bool) -> Result<(), String> {
+        let key = if muted {
+            UI_MUTE_FUNCTION
+        } else {
+            UI_RESTORE_VOLUME_FUNCTION
+        };
+        let me = bus.own()?;
+        bus.send(&[me << 4 | TV, OP_USER_CONTROL_PRESSED, key], None)?;
+        bus.send(&[me << 4 | TV, OP_USER_CONTROL_RELEASED], None)?;
+        Ok(())
+    }
+
+    impl super::Cec for IdnCec {
         fn adapters(&self) -> Vec<CecAdapter> {
-            let Ok(rd) = std::fs::read_dir(&self.dev) else {
-                return Vec::new();
-            };
-            let mut out: Vec<CecAdapter> = rd
-                .flatten()
-                .filter_map(|e| {
-                    let name = e.file_name().to_string_lossy().to_string();
-                    let n = name.strip_prefix("cec")?;
-                    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-                        .then(|| e.path().to_string_lossy().to_string())
+            idn_cec::adapters()
+                .into_iter()
+                .map(|a| CecAdapter {
+                    connector: Adapter::open(&a.device, NAME)
+                        .ok()
+                        .and_then(|a| a.connector()),
+                    path: a.device.to_string_lossy().to_string(),
                 })
-                .map(|path| {
-                    let connector = Self::open(&path).ok().and_then(|f| {
-                        let mut caps: Caps = zeroed();
-                        ioctl(&f, G_CAPS, &mut caps).ok()?;
-                        if caps.capabilities & CAP_CONNECTOR_INFO == 0 {
-                            return None;
-                        }
-                        let mut ci: ConnectorInfo = zeroed();
-                        ioctl(&f, G_CONNECTOR_INFO, &mut ci).ok()?;
-                        (ci.kind == CONNECTOR_TYPE_DRM).then_some((ci.raw[0], ci.raw[1]))
-                    });
-                    CecAdapter { path, connector }
-                })
-                .collect();
-            out.sort_by(|a, b| a.path.cmp(&b.path));
-            out
+                .collect()
         }
 
         fn wake(&self, path: &str) -> anyhow::Result<()> {
-            Self::send(path, OP_IMAGE_VIEW_ON, None).map(|_| ())
+            on(path, |b| idn_cec::on(b, false))
         }
 
         fn standby(&self, path: &str) -> anyhow::Result<()> {
-            Self::send(path, OP_STANDBY, None).map(|_| ())
+            on(path, idn_cec::standby)
         }
 
         fn input(&self, path: &str) -> anyhow::Result<()> {
-            Self::play(path)
+            on(path, |b| idn_cec::on(b, true))
         }
 
         fn power_status(&self, path: &str) -> anyhow::Result<MosaicTvPower> {
-            let m = Self::send(
-                path,
-                OP_GIVE_DEVICE_POWER_STATUS,
-                Some(OP_REPORT_POWER_STATUS),
-            )?;
-            if m.len < 3 {
-                anyhow::bail!("a short answer");
-            }
-            power_of(m.msg[2])
-                .ok_or_else(|| anyhow::anyhow!("a power status CEC doesn't define ({})", m.msg[2]))
+            on(path, idn_cec::power).map(power_of)
         }
 
         fn volume(&self, path: &str, up: bool, steps: u8) -> anyhow::Result<()> {
-            Self::keys(path, if up { UI_VOLUME_UP } else { UI_VOLUME_DOWN }, steps)
+            on(path, |b| idn_cec::volume(b, up, u32::from(steps)))
         }
 
         fn mute_key(&self, path: &str) -> anyhow::Result<()> {
-            Self::keys(path, UI_MUTE, 1)
+            on(path, |b| idn_cec::mute(b, None)).map(|_| ())
         }
 
         fn mute_set(&self, path: &str, muted: bool) -> anyhow::Result<()> {
-            let key = if muted {
-                UI_MUTE_FUNCTION
-            } else {
-                UI_RESTORE_VOLUME_FUNCTION
-            };
-            Self::keys(path, key, 1)
+            on(path, |b| mute_function(b, muted))
         }
 
         fn audio_status(&self, path: &str) -> anyhow::Result<TvAudio> {
-            let f = Self::open(path)?;
+            let mut a = Adapter::open(Path::new(path), NAME).map_err(anyhow::Error::msg)?;
             let known = super::lock(&self.audio_from).get(path).copied();
-            let (r, from) = super::audio_from_either(known, |to| Self::audio_on(&f, to));
+            let (r, from) = super::audio_from_either(known, |to| {
+                if to == AUDIO_SYSTEM {
+                    audio_of_system(&mut a).map_err(anyhow::Error::msg)
+                } else {
+                    idn_cec::audio(&mut a)
+                        .map(|s| TvAudio {
+                            volume: s.volume,
+                            muted: s.muted,
+                        })
+                        .map_err(anyhow::Error::msg)
+                }
+            });
             let mut kept = super::lock(&self.audio_from);
             match from {
                 Some(a) => {
@@ -1269,34 +1038,77 @@ pub mod linux {
         use super::*;
         use crate::power::Cec;
 
-        #[test]
-        fn the_ioctl_numbers_are_the_kernels() {
-            // From `linux/cec.h` as built on x86-64.
-            assert_eq!(G_CAPS, 0xc04c_6100);
-            assert_eq!(G_LOG_ADDRS, 0x805c_6103);
-            assert_eq!(S_LOG_ADDRS, 0xc05c_6104);
-            assert_eq!(TRANSMIT, 0xc038_6105);
-            assert_eq!(G_CONNECTOR_INFO, 0x8044_610a);
+        /// A bus that keeps what it was sent and answers from a list.
+        struct Wire {
+            phys: u16,
+            sent: Vec<Vec<u8>>,
+            /// An answer per opcode asked (`Err`: refused).
+            says: HashMap<u8, Result<Vec<u8>, String>>,
+        }
+
+        impl Wire {
+            fn new() -> Wire {
+                Wire {
+                    phys: 0x1000,
+                    sent: Vec::new(),
+                    says: HashMap::new(),
+                }
+            }
+        }
+
+        impl Bus for Wire {
+            fn phys(&mut self) -> Result<u16, String> {
+                Ok(self.phys)
+            }
+            fn own(&mut self) -> Result<u8, String> {
+                Ok(4)
+            }
+            fn send(&mut self, msg: &[u8], reply: Option<u8>) -> Result<Vec<u8>, String> {
+                self.sent.push(msg.to_vec());
+                match reply {
+                    None => Ok(Vec::new()),
+                    Some(_) => self
+                        .says
+                        .get(&msg[1])
+                        .cloned()
+                        .unwrap_or_else(|| Err(idn_cec::REFUSED.to_string())),
+                }
+            }
         }
 
         #[test]
-        fn power_statuses_read_with_their_transitions() {
-            assert_eq!(power_of(0), Some(MosaicTvPower::On));
-            assert_eq!(power_of(1), Some(MosaicTvPower::Standby));
-            assert_eq!(power_of(2), Some(MosaicTvPower::TurningOn));
-            assert_eq!(power_of(3), Some(MosaicTvPower::TurningOff));
-            assert_eq!(power_of(9), None);
-            // As the display's power: on while on or coming on.
+        fn power_reads_with_its_transitions() {
             use crate::power::display_state;
             use protocol::mosaic::MosaicPowerState;
+            assert_eq!(power_of(idn_cec::Power::On), MosaicTvPower::On);
+            assert_eq!(power_of(idn_cec::Power::Standby), MosaicTvPower::Standby);
             assert_eq!(
-                display_state(MosaicTvPower::TurningOn),
+                display_state(power_of(idn_cec::Power::TurningOn)),
                 MosaicPowerState::On
             );
             assert_eq!(
-                display_state(MosaicTvPower::TurningOff),
+                display_state(power_of(idn_cec::Power::TurningOff)),
                 MosaicPowerState::Standby
             );
+            // The library's own asks, as the box makes them: on and to this input, standby,
+            // the power asked.
+            let mut w = Wire::new();
+            idn_cec::on(&mut w, true).unwrap();
+            assert_eq!(w.sent, [vec![0x40, 0x04], vec![0x4f, 0x82, 0x10, 0x00]]);
+            let mut w = Wire::new();
+            idn_cec::standby(&mut w).unwrap();
+            assert_eq!(w.sent, [vec![0x40, 0x36]]);
+            let mut w = Wire::new();
+            w.says.insert(0x8f, Ok(vec![0x04, 0x90, 1]));
+            assert_eq!(
+                idn_cec::power(&mut w).map(power_of),
+                Ok(MosaicTvPower::Standby)
+            );
+            // No TV on the cable: said, nothing sent.
+            let mut w = Wire::new();
+            w.phys = idn_cec::NO_PHYS;
+            assert!(idn_cec::on(&mut w, false).is_err());
+            assert!(w.sent.is_empty());
         }
 
         #[test]
@@ -1315,7 +1127,7 @@ pub mod linux {
                     muted: true
                 }
             );
-            // 0x7f: the TV doesn't know its volume; the mute bit still says.
+            // 0x7f: it doesn't know its volume; the mute bit still says.
             assert_eq!(
                 audio_of(0xff),
                 TvAudio {
@@ -1324,50 +1136,80 @@ pub mod linux {
                 }
             );
             assert_eq!(audio_of(101).volume, None);
+        }
+
+        #[test]
+        fn the_sound_system_is_asked_its_sound() {
+            // Bug run 7: the sound asked of the Audio System (its follower), not only of the TV.
+            let mut w = Wire::new();
+            w.says.insert(0x71, Ok(vec![0x54, 0x7a, 0x80 | 12]));
             assert_eq!(
-                (OP_USER_CONTROL_PRESSED, OP_USER_CONTROL_RELEASED),
-                (0x44, 0x45)
+                audio_of_system(&mut w),
+                Ok(TvAudio {
+                    volume: Some(12),
+                    muted: true
+                })
             );
-            assert_eq!((UI_VOLUME_UP, UI_VOLUME_DOWN, UI_MUTE), (0x41, 0x42, 0x43));
-            assert_eq!((OP_GIVE_AUDIO_STATUS, OP_REPORT_AUDIO_STATUS), (0x71, 0x7a));
-            // Bug run 7: mute either way where the sound isn't said; the sound asked of the
-            // Audio System (its follower), not only of the TV.
-            assert_eq!((UI_MUTE_FUNCTION, UI_RESTORE_VOLUME_FUNCTION), (0x65, 0x66));
-            assert_eq!((TV, AUDIO_SYSTEM), (0, 5));
-            assert_eq!(who(AUDIO_SYSTEM), "the sound system");
-            assert_eq!(who(TV), "the TV");
+            assert_eq!(w.sent, [vec![0x45, 0x71]]);
+            let mut w = Wire::new();
+            assert_eq!(
+                audio_of_system(&mut w).unwrap_err(),
+                "the sound system doesn't say its volume"
+            );
+            w.says.insert(0x71, Ok(vec![0x54, 0x7a]));
+            assert!(audio_of_system(&mut w).unwrap_err().contains("short"));
+            // The TV itself, by the library: to the TV's address.
+            let mut w = Wire::new();
+            w.says.insert(0x71, Ok(vec![0x04, 0x7a, 30]));
+            let a = idn_cec::audio(&mut w).unwrap();
+            assert_eq!((a.volume, a.muted), (Some(30), false));
+            assert_eq!(w.sent, [vec![0x40, 0x71]]);
         }
 
         #[test]
-        fn active_source_names_the_adapters_place() {
-            // 1.0.0.0 (the TV's HDMI 1) and 2.1.0.0.
-            assert_eq!(active_source(0x1000), [0x10, 0x00]);
-            assert_eq!(active_source(0x2100), [0x21, 0x00]);
-            assert_eq!(G_PHYS_ADDR, 0x8002_6101);
-            assert_eq!(OP_ACTIVE_SOURCE, 0x82);
+        fn keys_are_pressed_and_let_go() {
+            // Bug run 7: mute either way where the sound isn't said.
+            let mut w = Wire::new();
+            mute_function(&mut w, true).unwrap();
+            mute_function(&mut w, false).unwrap();
+            assert_eq!(
+                w.sent,
+                [
+                    vec![0x40, 0x44, 0x65],
+                    vec![0x40, 0x45],
+                    vec![0x40, 0x44, 0x66],
+                    vec![0x40, 0x45]
+                ]
+            );
+            // The library's: volume twice, and the mute key with nothing asked first.
+            let mut w = Wire::new();
+            idn_cec::volume(&mut w, true, 2).unwrap();
+            assert_eq!(w.sent.len(), 4);
+            assert_eq!(w.sent[0], [0x40, 0x44, 0x41]);
+            assert_eq!(w.sent[1], [0x40, 0x45]);
+            let mut w = Wire::new();
+            idn_cec::volume(&mut w, false, 1).unwrap();
+            assert_eq!(w.sent[0], [0x40, 0x44, 0x42]);
+            let mut w = Wire::new();
+            assert_eq!(idn_cec::mute(&mut w, None), Ok(true));
+            assert_eq!(w.sent, [vec![0x40, 0x44, 0x43], vec![0x40, 0x45]]);
         }
 
         #[test]
-        fn adapters_are_the_cec_devices_of_the_folder() {
+        fn a_device_that_is_no_adapter_fails_with_a_sentence() {
             let dir = std::env::temp_dir().join(format!("vesper-cec-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            for n in ["cec1", "cec0", "cecx", "video0", "cec"] {
-                std::fs::write(dir.join(n), b"").unwrap();
-            }
-            let a = LinuxCec::new(&dir).adapters();
-            let names: Vec<String> = a
-                .iter()
-                .map(|a| a.path.rsplit('/').next().unwrap().to_string())
-                .collect();
-            assert_eq!(names, ["cec0", "cec1"]);
-            // Plain files answer no ioctl: no connector, and sending fails with a sentence.
-            assert!(a.iter().all(|a| a.connector.is_none()));
-            assert!(LinuxCec::new(&dir).standby(&a[0].path).is_err());
-            assert!(LinuxCec::new(&dir).input(&a[0].path).is_err());
-            assert!(LinuxCec::new(&dir).volume(&a[0].path, true, 2).is_err());
-            assert!(LinuxCec::new(&dir).audio_status(&a[0].path).is_err());
-            assert!(LinuxCec::new(&dir).mute_set(&a[0].path, true).is_err());
+            let f = dir.join("cec0");
+            std::fs::write(&f, b"").unwrap();
+            let path = f.to_string_lossy().to_string();
+            let cec = IdnCec::default();
+            assert!(cec.standby(&path).is_err());
+            assert!(cec.input(&path).is_err());
+            assert!(cec.volume(&path, true, 2).is_err());
+            assert!(cec.audio_status(&path).is_err());
+            assert!(cec.mute_set(&path, true).is_err());
+            assert!(cec.power_status("/nonexistent/cec9").is_err());
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

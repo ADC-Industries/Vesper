@@ -140,7 +140,7 @@ it (the server's `live_sources::LiveReceiver` model), so a one-box wall decodes 
   `problem` (lane D11). Every switch goes through one seam, `power::DisplayHold` (`take` while
   any screen is meant to be on, `release` when all are off; nothing on Linux), where the Windows
   box's keep-awake (`SetThreadExecutionState`, the screen saver) plugs in. **HDMI-CEC** (Linux only, owner decision 7), off by default per screen:
-  the kernel's `/dev/cecN` (*Image View On* / *Standby* to the TV, *Give Device Power Status* to
+  IDN's `idn-cec` library on the kernel's `/dev/cecN` (*Image View On* / *Standby* to the TV, *Give Device Power Status* to
   read it, asked again every minute while CEC is used). The box takes a Playback logical address
   on an adapter that has none, else uses the one it has; it needs read-write access to
   `/dev/cec*` (group `video`, which the service's user is in, and `DeviceAllow=char-cec` in the
@@ -248,7 +248,7 @@ switched on in their own menu (Anynet+, Bravia Sync, SimpLink, …).
 | Health | Per screen: `idle`, `connecting`, `playing`, `lost`, `fallback`, `disconnected`, with fps, drops, decode errors, sync figures | `MosaicScreenStatus` |
 | Thumbnails | A JPEG of what a screen shows, made from the read-back frame on request | `image` |
 | Logo and media pushed | `PUT /api/v1/media/{name}` from the site's server (size and hash checked, written atomically). Replaces `media_send` and the `logo-a`/`logo-b` turns: a screen shows the new file as soon as it is whole | — |
-| CEC power *(suggested)* | Linux kernel CEC (`/dev/cecN`, standby / image view on) where the box has CEC on its HDMI (many mini PCs don't: a USB-CEC adapter, documented); DPMS where not. Power by group and on a schedule in Oriel. Windows: DPMS-like monitor off only | new, small |
+| CEC power *(suggested)* | IDN's `idn-cec` library on Linux kernel CEC (`/dev/cecN`, standby / image view on) where the box has CEC on its HDMI (many mini PCs don't: a USB-CEC adapter, documented); DPMS where not. Power by group and on a schedule in Oriel. Windows: DPMS-like monitor off only | new, small |
 
 ## 5. Signage
 
