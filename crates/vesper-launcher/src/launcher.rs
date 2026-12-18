@@ -1384,10 +1384,18 @@ impl Launcher {
             }
             kind => {
                 let kind = kind.clone();
-                tokio::task::spawn_blocking(move || install::service(&kind, false))
-                    .await
-                    .map_err(io)?
-                    .map_err(LauncherError::Io)?;
+                // (Windows: the folder its programs run from, beside its uninstaller.)
+                let dir = matches!(kind, InstallKind::Nsis { .. })
+                    .then(|| self.cfg.system.uninstallers.get(product))
+                    .flatten()
+                    .and_then(|u| u.parent().map(Path::to_path_buf));
+                tokio::task::spawn_blocking(move || {
+                    install::service(&kind, false)?;
+                    dir.map_or(Ok(()), |d| install::end_programs_under(&d))
+                })
+                .await
+                .map_err(io)?
+                .map_err(LauncherError::Io)?;
             }
         }
         if let Some(r) = lock(&self.runtimes).get_mut(product) {

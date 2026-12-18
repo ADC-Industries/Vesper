@@ -458,15 +458,64 @@ pub fn service(kind: &InstallKind, start: bool) -> Result<(), String> {
                 )?;
                 check(run("schtasks", &["/Run", "/TN", t])?, "starting the task")
             } else {
-                // Ended even when it isn't running (an error then), and disabled.
-                let _ = run("schtasks", &["/End", "/TN", t]);
+                // Disabled first, or its every-minute trigger starts it again while it is
+                // being ended; then ended, even when it isn't running (an error then).
+                // Ending the task ends only the program the task started: the programs
+                // themselves go by [`end_programs_under`].
                 check(
                     run("schtasks", &["/Change", "/TN", t, "/DISABLE"])?,
                     "disabling the task",
-                )
+                )?;
+                let _ = run("schtasks", &["/End", "/TN", t]);
+                Ok(())
             }
         }
         InstallKind::Dir { .. } => Ok(()),
+    }
+}
+
+/// The PowerShell command that ends every program run from `dir` (Windows), the product's
+/// own first and the helpers beside it after, and waits up to 30 s until none is left. A
+/// product's task may run it through another program (the server in a person's session runs
+/// under Windows' console host), and ending the task then leaves the product itself running:
+/// Stop showed it "running" again, as if restarted. Matched by the executable's path under
+/// the folder (with its `\`, so `Vesper\` never matches `Vesper Launcher\`), as the
+/// installers do.
+pub fn end_programs_command(dir: &Path) -> String {
+    let prefix = format!("{}\\", dir.to_string_lossy().trim_end_matches(['\\', '/']))
+        .to_lowercase()
+        .replace('\'', "''");
+    format!(
+        "$p='{prefix}'; $until=(Get-Date).AddSeconds(30); while ($true) {{ \
+         $left=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | \
+         Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().StartsWith($p) }} | \
+         Sort-Object @{{ Expression = {{ if ($_.Name -ieq 'vesper.exe') {{ 0 }} else {{ 1 }} }} }}); \
+         if ($left.Count -eq 0) {{ exit 0 }}; \
+         $left | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}; \
+         if ((Get-Date) -gt $until) {{ exit 1 }}; Start-Sleep -Milliseconds 300 }}"
+    )
+}
+
+/// Ends every program run from `dir` (a product stopped by hand on Windows; nothing
+/// elsewhere, where the service manager ends its whole unit).
+pub fn end_programs_under(dir: &Path) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(end_programs_command(dir))
+        .output()
+        .map_err(|e| format!("powershell didn't start: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "programs in {} are still running ({}): {}",
+            dir.display(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
     }
 }
 
@@ -590,6 +639,22 @@ fn open_log(log: &Path) -> std::io::Result<(std::process::Stdio, std::process::S
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stop_ends_the_programs_of_one_folder_only() {
+        let c = super::end_programs_command(std::path::Path::new(r"C:\Program Files\Vesper\"));
+        // The folder with its backslash, lower case: `Vesper Launcher\` doesn't start with it.
+        assert!(c.contains(r"$p='c:\program files\vesper\';"), "{c}");
+        assert!(
+            !r"c:\program files\vesper launcher\vesper-launcher.exe"
+                .starts_with(r"c:\program files\vesper\")
+        );
+        // The product's own program first, waited for, and said when something is left.
+        assert!(c.contains("vesper.exe") && c.contains("exit 1") && c.contains("Stop-Process"));
+        // A quote in a folder name stays inside the PowerShell string.
+        let q = super::end_programs_command(std::path::Path::new(r"C:\It's here"));
+        assert!(q.contains(r"$p='c:\it''s here\';"), "{q}");
+    }
+
     use super::*;
 
     #[test]
