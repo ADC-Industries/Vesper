@@ -12,7 +12,6 @@
   import { ADMIN_APP } from "./config";
   import TopBar from "./TopBar.svelte";
   import ConsolePage from "./console/ConsolePage.svelte";
-  import RoutingPage from "./routing/RoutingPage.svelte";
   import ConfigPage from "./config/ConfigPage.svelte";
   import DevicesPage from "./devices/DevicesPage.svelte";
   import RecordingsPage from "./recordings/RecordingsPage.svelte";
@@ -61,8 +60,6 @@
       {/if}
       {#if session.page === "console"}
         <ConsolePage />
-      {:else if session.page === "routing"}
-        <RoutingPage {readOnly} />
       {:else if session.page === "phones"}
         <DevicesPage />
       {:else if session.page === "recordings"}

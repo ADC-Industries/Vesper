@@ -746,7 +746,14 @@ impl MediaLibrary {
                             id: x["id"].as_str()?.to_string(),
                             of: x["of"].as_str()?.to_string(),
                             at: x["at"].as_u64().unwrap_or(0),
-                            by: x["by"].as_str().unwrap_or_default().to_string(),
+                            // A name; from another campus (IDN Beta71) `{campus, name}`,
+                            // the name null until that campus has said it.
+                            by: x["by"]
+                                .as_str()
+                                .or(x["by"]["name"].as_str())
+                                .or(x["by"]["campus"].as_str())
+                                .unwrap_or_default()
+                                .to_string(),
                             was: x["was"].clone(),
                         })
                     })

@@ -1,6 +1,6 @@
 [package]
 name = "vesper-launcher"
-version = "0.5.6"
+version = "0.5.7"
 edition.workspace = true
 license.workspace = true
 description = "Vesper Launcher: installs, updates (signed, with automatic rollback), starts and monitors the Vesper products on a machine; its local API; minisign-compatible package signatures"
@@ -18,10 +18,10 @@ path = "src/main.rs"
 # `idn-doctor`: IDN's network checks as the diagnostics page shows them.
 protocol = { path = "../protocol", features = ["discover", "idn-doctor"] }
 # IDN's network checks (`doctor`), run by the diagnostics page.
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
-idn-doctor = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.36-Beta71" }
+idn-doctor = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.36-Beta71" }
 # glibc's allocator set up first thing in `main` (the Launcher hosts a Node for days).
-idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.36-Beta71" }
 # Signatures, packages and Vesper's releases on GitHub (the direct mode, "Add app").
 vesper-releases = { path = "../vesper-releases" }
 # The site's server: pairing, its REST API and update channel, the stored site keys.
@@ -54,6 +54,6 @@ libc = "0.2.191"
 [dev-dependencies]
 tempfile = "3.27.0"
 # Synthetic enrolment tokens for the off-site join's tests.
-idn-link = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+idn-link = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.36-Beta71" }
 tower = { version = "0.5.3", features = ["util"] }
 vesper-releases = { path = "../vesper-releases", features = ["fake"] }

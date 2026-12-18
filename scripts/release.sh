@@ -15,7 +15,7 @@
 #
 # One release line per product on one repository, told apart by the tag's prefix:
 # server-v<version>, oriel-v<version>, transept-v<version> (Vesper Transept, the livestream
-# switcher app), cantor-v<version> (Cantor | Live, Vesper Cantor's live sound desk app), launcher-v<version>, mosaic-display-v<version> (Vesper Mosaic Display, the
+# switcher app), cantor-v<version> (Vesper Cantor | Live, the live sound desk app), launcher-v<version>, mosaic-display-v<version> (Vesper Mosaic Display, the
 # display box program: a .deb and a Windows installer). (The idn-node-v
 # line of earlier releases is retired: the server hosts the machine's IDN Node since 0.2.0.)
 #
@@ -102,7 +102,7 @@ case "$product" in
   mosaic-display) name="Vesper Mosaic Display"; want="$(cargo_version vesper-mosaic-display)" ;;
   oriel) name="Vesper Oriel"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/oriel/src-tauri/tauri.conf.json" | head -n1)" ;;
   transept) name="Vesper Transept"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/transept/src-tauri/tauri.conf.json" | head -n1)" ;;
-  cantor) name="Cantor | Live"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/cantor/src-tauri/tauri.conf.json" | head -n1)" ;;
+  cantor) name="Vesper Cantor | Live"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/cantor/src-tauri/tauri.conf.json" | head -n1)" ;;
   *) usage ;;
 esac
 [[ "$version" == "$want" ]] \

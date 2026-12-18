@@ -174,6 +174,14 @@ class Session {
     });
   }
 
+  /** Turns Cantor off in this server (admins): the desk stops, its settings are kept. */
+  async turnOff(): Promise<void> {
+    await this.act(async (conn) => {
+      const c = await putCantor(conn, { enabled: false });
+      if (this.conn === conn) this.take(c);
+    });
+  }
+
   /** Signs this window in as a site user (access `users`). */
   async signIn(body: SiteSignIn): Promise<void> {
     await this.act(async (conn) => {

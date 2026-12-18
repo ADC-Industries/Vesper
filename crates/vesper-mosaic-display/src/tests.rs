@@ -3553,62 +3553,6 @@ mod power {
         assert_eq!(e.message, crate::power::NO_CEC);
     }
 
-    /// Bug run 7 (1): *Give Audio Status*'s follower is the Audio System (a sound bar or
-    /// receiver, address 5); the TV (0) is asked when none says, and who said it is asked
-    /// first next time.
-    #[test]
-    fn the_sound_is_asked_of_the_sound_system_then_the_tv() {
-        use crate::power::{CEC_AUDIO_SYSTEM, CEC_TV, audio_from_either};
-        let said = TvAudio {
-            volume: Some(20),
-            muted: false,
-        };
-        // Asks in order, answering where `answers` says.
-        let run = |known: Option<u8>, answers: &[u8]| {
-            let mut asked = Vec::new();
-            let (r, from) = audio_from_either(known, |to| {
-                asked.push(to);
-                if answers.contains(&to) {
-                    Ok(said)
-                } else {
-                    Err(anyhow::anyhow!("{to} doesn't say"))
-                }
-            });
-            (r.map_err(|e| format!("{e:#}")), from, asked)
-        };
-        assert_eq!(
-            run(None, &[CEC_AUDIO_SYSTEM, CEC_TV]),
-            (Ok(said), Some(CEC_AUDIO_SYSTEM), vec![CEC_AUDIO_SYSTEM]),
-            "the sound system first"
-        );
-        assert_eq!(
-            run(None, &[CEC_TV]),
-            (Ok(said), Some(CEC_TV), vec![CEC_AUDIO_SYSTEM, CEC_TV]),
-            "no sound system: the TV"
-        );
-        assert_eq!(
-            run(Some(CEC_TV), &[CEC_AUDIO_SYSTEM, CEC_TV]),
-            (Ok(said), Some(CEC_TV), vec![CEC_TV]),
-            "the TV said it last: asked first"
-        );
-        assert_eq!(
-            run(Some(CEC_TV), &[CEC_AUDIO_SYSTEM]),
-            (
-                Ok(said),
-                Some(CEC_AUDIO_SYSTEM),
-                vec![CEC_TV, CEC_AUDIO_SYSTEM]
-            ),
-            "a sound bar plugged in since"
-        );
-        assert_eq!(
-            run(Some(CEC_AUDIO_SYSTEM), &[CEC_TV]),
-            (Ok(said), Some(CEC_TV), vec![CEC_AUDIO_SYSTEM, CEC_TV])
-        );
-        let (r, from, asked) = run(None, &[]);
-        assert_eq!((from, asked), (None, vec![CEC_AUDIO_SYSTEM, CEC_TV]));
-        assert_eq!(r.unwrap_err(), "5 doesn't say; 0 doesn't say");
-    }
-
     /// Bug run 7 (4): a TV whose sound isn't said is asked it again only now and then (each
     /// ask can take a second), and once after a key press; a TV in standby isn't asked it.
     #[test]

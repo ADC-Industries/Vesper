@@ -1,6 +1,6 @@
 <script lang="ts">
   // The header from the owner's design (CantorConsoleB): the mark and the program's name
-  // ("Cantor | Live"), Console / Routing / Phones / Recordings / Tracks / Config, the server's name,
+  // ("Cantor | Live"), Console / Phones / Recordings / Tracks / Config, the server's name,
   // the Marker button (while it records) and the Record button (the time running while it records), the Snapshot menu and the connection
   // badge (click: disconnect), and the window's title ("Cantor | Live — <server>").
   import Segmented from "@vesper/ui/Segmented.svelte";

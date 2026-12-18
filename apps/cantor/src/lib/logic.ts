@@ -8,27 +8,32 @@ import type { Status } from "@vesper/ui";
 import type { CantorStatus } from "$protocol";
 
 /** The app's pages (the header's nav). */
-export type PageId = "console" | "routing" | "phones" | "recordings" | "tracks" | "config";
+export type PageId = "console" | "phones" | "recordings" | "tracks" | "config";
 
 export const PAGES: { id: PageId; label: string; title: string }[] = [
   { id: "console", label: "Console", title: "Channels, buses, sends and the main mix" },
-  { id: "routing", label: "Routing", title: "Where inputs come from and outputs go" },
   { id: "phones", label: "Phones", title: "The musicians' phones: talkback, pairing and their in-ear mixes" },
   { id: "recordings", label: "Recordings", title: "Multitrack recordings and the virtual soundcheck" },
   { id: "tracks", label: "Tracks", title: "Backing tracks with a click for the in-ears: the set list and the player" },
-  { id: "config", label: "Config", title: "Names, colours, layers, talkback and snapshots" },
+  { id: "config", label: "Config", title: "Routing, names, colours, layers, talkback and snapshots" },
 ];
 
-/** The page in a URL hash (`#routing`), else the Console. */
+/** The page in a URL hash (`#phones`; `#config/routing`: Config, its Routing section), else the
+ *  Console. */
 export function pageFromHash(hash: string): PageId {
-  const id = hash.replace(/^#\/?/, "");
+  const id = hash.replace(/^#\/?/, "").split("/")[0];
   return PAGES.some((p) => p.id === id) ? (id as PageId) : "console";
 }
 
-/** Pages only admins change (routing and setup); operators see them read-only. (Phones is the
+/** What follows the page in a URL hash (`#config/routing` → `routing`), else "". */
+export function sectionFromHash(hash: string): string {
+  return hash.replace(/^#\/?/, "").split("/")[1] ?? "";
+}
+
+/** Pages only admins change (Config: routing and setup); operators see them read-only. (Phones is the
  *  operators' too: only its talkback channel setup is the admins'; Recordings and Tracks are the
  *  sound operators' as the Console is.) */
-export const adminPage = (page: PageId): boolean => page === "routing" || page === "config";
+export const adminPage = (page: PageId): boolean => page === "config";
 
 /**
  * The role this window acts with: the site session's (`GET /site/session`), else, when the

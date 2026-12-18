@@ -21,8 +21,8 @@
 //! The same `POST tv` presses the TV's volume and mute keys (IDN Beta69's `tv {volume?, steps?,
 //! mute?}`): *User Control Pressed* Volume Up, Volume Down or Mute, then *User Control
 //! Released*, to the TV (one that plays through a sound bar or receiver passes them on). Where
-//! it is said (*Give Audio Status*, to the sound system first, its follower in HDMI-CEC, else
-//! to the TV: many TVs don't say, or only while their own speakers play), the volume and mute
+//! it is said (*Give Audio Status*, to the TV, else to the sound system it plays through:
+//! many TVs don't say, or only while their own speakers play), the volume and mute
 //! are asked with the TV's power while it is on, and kept the same way; a TV whose sound isn't
 //! said is asked again only now and then ([`AUDIO_ASK_QUIET`], and once after a key press).
 //! Mute true or false where the sound isn't said: the remote's *Mute Function* or *Restore
@@ -76,47 +76,14 @@ pub trait Cec: Send + Sync + 'static {
     fn volume(&self, path: &str, up: bool, steps: u8) -> anyhow::Result<()>;
     /// The remote's mute key to the TV (it mutes or unmutes: the other of what it is).
     fn mute_key(&self, path: &str) -> anyhow::Result<()>;
-    /// The remote's *Mute Function* (`muted`) or *Restore Volume Function* key to the TV: it
-    /// mutes, or unmutes, whatever it is now (where the TV knows these keys).
+    /// The TV muted (`muted`) or unmuted, whatever it is now: the mute key to whoever says the
+    /// sound (the TV, or the sound bar or receiver it plays through) when it differs, else,
+    /// where nobody says it, the remote's *Mute Function* or *Restore Volume Function* key.
     fn mute_set(&self, path: &str, muted: bool) -> anyhow::Result<()>;
     /// *Give Audio Status* (blocks up to about a second per device asked): the volume and
-    /// mute, from the sound system (a sound bar or receiver) or else the TV
-    /// ([`audio_from_either`]). `Err`: neither said it (many TVs don't).
+    /// mute, from the TV or else the sound system it plays through (a sound bar or receiver),
+    /// whichever said it last first. `Err`: neither said it (many TVs don't).
     fn audio_status(&self, path: &str) -> anyhow::Result<TvAudio>;
-}
-
-/// HDMI-CEC's logical address of the TV.
-pub const CEC_TV: u8 = 0;
-/// HDMI-CEC's logical address of the Audio System (a sound bar or receiver): the follower of
-/// *Give Audio Status*.
-pub const CEC_AUDIO_SYSTEM: u8 = 5;
-
-/// *Give Audio Status* to whoever says a TV's sound: the one that said it last (`known`)
-/// first, else the Audio System (the message's follower in HDMI-CEC), then the other (some TVs
-/// say it themselves); `ask` asks one logical address. The answer, and who gave it (`None`:
-/// neither, so the next ask starts with the Audio System again).
-pub fn audio_from_either(
-    known: Option<u8>,
-    mut ask: impl FnMut(u8) -> anyhow::Result<TvAudio>,
-) -> (anyhow::Result<TvAudio>, Option<u8>) {
-    let first = if known == Some(CEC_TV) {
-        CEC_TV
-    } else {
-        CEC_AUDIO_SYSTEM
-    };
-    let second = if first == CEC_TV {
-        CEC_AUDIO_SYSTEM
-    } else {
-        CEC_TV
-    };
-    let e1 = match ask(first) {
-        Ok(a) => return (Ok(a), Some(first)),
-        Err(e) => e,
-    };
-    match ask(second) {
-        Ok(a) => (Ok(a), Some(second)),
-        Err(e2) => (Err(anyhow::anyhow!("{e1:#}; {e2:#}")), None),
-    }
 }
 
 /// A TV whose sound wasn't said is asked it again this long after (each ask can take another
@@ -762,11 +729,12 @@ impl Power {
                     let want = m == MosaicTvMute::Muted;
                     match self.sound_now(&connector, &dev) {
                         Some(a) if a.muted == want => "none",
+                        // The mute key to whoever says the sound.
                         Some(_) => {
-                            self.cec.mute_key(&dev).map_err(refused)?;
+                            self.cec.mute_set(&dev, want).map_err(refused)?;
                             "mute key"
                         }
-                        // It doesn't say: the keys that set it either way.
+                        // Nobody says it: the keys that set it either way.
                         None => {
                             self.cec.mute_set(&dev, want).map_err(refused)?;
                             if want {
@@ -868,44 +836,46 @@ impl Power {
 pub mod linux {
     //! HDMI-CEC by IDN's `idn-cec` library (its `docs/HOSTING.md` §4), which speaks to the
     //! Linux kernel's `/dev/cecN`: the adapters, the TV on, to this input, to standby, its
-    //! power, the volume and mute keys and its sound. An adapter with no logical address
-    //! takes a Playback one at the first ask, and the TV shows the box as [`NAME`].
-    //!
-    //! Two messages the library doesn't have are sent over its [`Bus`], as it sends its own:
-    //! the sound asked of the Audio System ([`audio_of_system`]: a sound bar or receiver says
-    //! it where the TV doesn't), and the *Mute Function* and *Restore Volume Function* keys
-    //! ([`mute_function`]).
+    //! power, the volume and mute keys and its sound (the TV's, or the sound bar's or
+    //! receiver's it plays through). An adapter with no logical address takes a Playback one
+    //! at the first ask, and the TV shows the box as [`NAME`].
 
     use super::{CecAdapter, MosaicTvPower, TvAudio};
-    use idn_cec::{Adapter, Bus};
+    use idn_cec::{Adapter, Tv, Which};
     use std::collections::HashMap;
-    use std::path::Path;
+    use std::path::PathBuf;
     use std::sync::Mutex;
 
     /// The name a TV shows for the box.
     pub const NAME: &str = "Vesper";
 
-    const TV: u8 = super::CEC_TV;
-    const AUDIO_SYSTEM: u8 = super::CEC_AUDIO_SYSTEM;
-    const OP_USER_CONTROL_PRESSED: u8 = 0x44;
-    const OP_USER_CONTROL_RELEASED: u8 = 0x45;
-    const OP_GIVE_AUDIO_STATUS: u8 = 0x71;
-    const OP_REPORT_AUDIO_STATUS: u8 = 0x7a;
-    const UI_MUTE_FUNCTION: u8 = 0x65;
-    const UI_RESTORE_VOLUME_FUNCTION: u8 = 0x66;
-
     /// The box's HDMI-CEC adapters, by IDN's library.
     #[derive(Default)]
     pub struct IdnCec {
-        /// Per adapter, who said the sound last: the Audio System or the TV
-        /// ([`super::audio_from_either`]).
-        audio_from: Mutex<HashMap<String, u8>>,
+        /// The TV on each adapter asked so far (the library keeps who said its sound last).
+        /// One that failed is opened again at the next ask: its adapter may have been
+        /// unplugged since.
+        tvs: Mutex<HashMap<String, Tv>>,
     }
 
-    /// `f` on the adapter `path`, opened for it.
-    fn on<T>(path: &str, f: impl FnOnce(&mut dyn Bus) -> Result<T, String>) -> anyhow::Result<T> {
-        let mut a = Adapter::open(Path::new(path), NAME).map_err(anyhow::Error::msg)?;
-        f(&mut a).map_err(anyhow::Error::msg)
+    impl IdnCec {
+        /// `f` on the TV of adapter `path`.
+        fn on<T>(&self, path: &str, f: impl FnOnce(&Tv) -> Result<T, String>) -> anyhow::Result<T> {
+            let known = super::lock(&self.tvs).get(path).cloned();
+            let tv = match known {
+                Some(tv) => tv,
+                None => {
+                    let tv = Tv::open_as(Which::Device(PathBuf::from(path)), NAME)
+                        .map_err(anyhow::Error::msg)?;
+                    super::lock(&self.tvs).insert(path.to_string(), tv.clone());
+                    tv
+                }
+            };
+            f(&tv).map_err(|e| {
+                super::lock(&self.tvs).remove(path);
+                anyhow::Error::msg(e)
+            })
+        }
     }
 
     /// IDN's word for a TV's power as ours.
@@ -918,50 +888,12 @@ pub mod linux {
         }
     }
 
-    /// *Report Audio Status*'s operand: the mute bit on top, the volume (0–100; 0x7f: unknown)
-    /// below it.
-    pub fn audio_of(status: u8) -> TvAudio {
-        let v = status & 0x7f;
+    /// IDN's word for a TV's sound as ours (whoever said it).
+    pub fn audio_of(a: idn_cec::Audio) -> TvAudio {
         TvAudio {
-            volume: (v <= 100).then_some(v),
-            muted: status & 0x80 != 0,
+            volume: a.volume,
+            muted: a.muted,
         }
-    }
-
-    /// *Give Audio Status* to the Audio System (a sound bar or receiver): its *Report Audio
-    /// Status*.
-    pub fn audio_of_system(bus: &mut dyn Bus) -> Result<TvAudio, String> {
-        let me = bus.own()?;
-        let m = bus
-            .send(
-                &[me << 4 | AUDIO_SYSTEM, OP_GIVE_AUDIO_STATUS],
-                Some(OP_REPORT_AUDIO_STATUS),
-            )
-            .map_err(|e| {
-                if e == idn_cec::REFUSED {
-                    "the sound system doesn't say its volume".to_string()
-                } else {
-                    format!("the sound system: {e}")
-                }
-            })?;
-        match m.as_slice() {
-            [_, OP_REPORT_AUDIO_STATUS, status, ..] => Ok(audio_of(*status)),
-            _ => Err("a short answer from the sound system".into()),
-        }
-    }
-
-    /// The remote's *Mute Function* (`muted`) or *Restore Volume Function* key to the TV,
-    /// pressed and let go.
-    pub fn mute_function(bus: &mut dyn Bus, muted: bool) -> Result<(), String> {
-        let key = if muted {
-            UI_MUTE_FUNCTION
-        } else {
-            UI_RESTORE_VOLUME_FUNCTION
-        };
-        let me = bus.own()?;
-        bus.send(&[me << 4 | TV, OP_USER_CONTROL_PRESSED, key], None)?;
-        bus.send(&[me << 4 | TV, OP_USER_CONTROL_RELEASED], None)?;
-        Ok(())
     }
 
     impl super::Cec for IdnCec {
@@ -978,58 +910,42 @@ pub mod linux {
         }
 
         fn wake(&self, path: &str) -> anyhow::Result<()> {
-            on(path, |b| idn_cec::on(b, false))
+            self.on(path, |tv| tv.on(false))
         }
 
         fn standby(&self, path: &str) -> anyhow::Result<()> {
-            on(path, idn_cec::standby)
+            self.on(path, Tv::standby)
         }
 
         fn input(&self, path: &str) -> anyhow::Result<()> {
-            on(path, |b| idn_cec::on(b, true))
+            self.on(path, |tv| tv.on(true))
         }
 
         fn power_status(&self, path: &str) -> anyhow::Result<MosaicTvPower> {
-            on(path, idn_cec::power).map(power_of)
+            self.on(path, Tv::power).map(power_of)
         }
 
         fn volume(&self, path: &str, up: bool, steps: u8) -> anyhow::Result<()> {
-            on(path, |b| idn_cec::volume(b, up, u32::from(steps)))
+            let steps = u32::from(steps);
+            self.on(path, |tv| {
+                if up {
+                    tv.volume_up(steps)
+                } else {
+                    tv.volume_down(steps)
+                }
+            })
         }
 
         fn mute_key(&self, path: &str) -> anyhow::Result<()> {
-            on(path, |b| idn_cec::mute(b, None)).map(|_| ())
+            self.on(path, |tv| tv.mute(None)).map(|_| ())
         }
 
         fn mute_set(&self, path: &str, muted: bool) -> anyhow::Result<()> {
-            on(path, |b| mute_function(b, muted))
+            self.on(path, |tv| tv.mute(Some(muted))).map(|_| ())
         }
 
         fn audio_status(&self, path: &str) -> anyhow::Result<TvAudio> {
-            let mut a = Adapter::open(Path::new(path), NAME).map_err(anyhow::Error::msg)?;
-            let known = super::lock(&self.audio_from).get(path).copied();
-            let (r, from) = super::audio_from_either(known, |to| {
-                if to == AUDIO_SYSTEM {
-                    audio_of_system(&mut a).map_err(anyhow::Error::msg)
-                } else {
-                    idn_cec::audio(&mut a)
-                        .map(|s| TvAudio {
-                            volume: s.volume,
-                            muted: s.muted,
-                        })
-                        .map_err(anyhow::Error::msg)
-                }
-            });
-            let mut kept = super::lock(&self.audio_from);
-            match from {
-                Some(a) => {
-                    kept.insert(path.to_string(), a);
-                }
-                None => {
-                    kept.remove(path);
-                }
-            }
-            r
+            self.on(path, Tv::audio).map(audio_of)
         }
     }
 
@@ -1037,41 +953,51 @@ pub mod linux {
     mod tests {
         use super::*;
         use crate::power::Cec;
+        use idn_cec::Bus;
+        use std::sync::Arc;
 
-        /// A bus that keeps what it was sent and answers from a list.
-        struct Wire {
-            phys: u16,
+        /// What a [`Wire`] was sent, and what answers: per (receiver, opcode asked) the
+        /// answer's bytes; anything else is refused.
+        #[derive(Default)]
+        struct Line {
             sent: Vec<Vec<u8>>,
-            /// An answer per opcode asked (`Err`: refused).
-            says: HashMap<u8, Result<Vec<u8>, String>>,
+            says: HashMap<(u8, u8), Vec<u8>>,
         }
 
+        /// A bus that keeps what it was sent and answers from a list.
+        #[derive(Clone, Default)]
+        struct Wire(Arc<Mutex<Line>>);
+
         impl Wire {
-            fn new() -> Wire {
-                Wire {
-                    phys: 0x1000,
-                    sent: Vec::new(),
-                    says: HashMap::new(),
-                }
+            fn says(&self, to: u8, opcode: u8, answer: &[u8]) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .says
+                    .insert((to, opcode), answer.to_vec());
+            }
+            fn sent(&self) -> Vec<Vec<u8>> {
+                std::mem::take(&mut self.0.lock().unwrap().sent)
             }
         }
 
         impl Bus for Wire {
             fn phys(&mut self) -> Result<u16, String> {
-                Ok(self.phys)
+                Ok(0x1000)
             }
             fn own(&mut self) -> Result<u8, String> {
                 Ok(4)
             }
             fn send(&mut self, msg: &[u8], reply: Option<u8>) -> Result<Vec<u8>, String> {
-                self.sent.push(msg.to_vec());
+                let mut line = self.0.lock().unwrap();
+                line.sent.push(msg.to_vec());
                 match reply {
                     None => Ok(Vec::new()),
-                    Some(_) => self
+                    Some(_) => line
                         .says
-                        .get(&msg[1])
+                        .get(&(msg[0] & 0xf, msg[1]))
                         .cloned()
-                        .unwrap_or_else(|| Err(idn_cec::REFUSED.to_string())),
+                        .ok_or_else(|| idn_cec::REFUSED.to_string()),
                 }
             }
         }
@@ -1092,88 +1018,70 @@ pub mod linux {
             );
             // The library's own asks, as the box makes them: on and to this input, standby,
             // the power asked.
-            let mut w = Wire::new();
-            idn_cec::on(&mut w, true).unwrap();
-            assert_eq!(w.sent, [vec![0x40, 0x04], vec![0x4f, 0x82, 0x10, 0x00]]);
-            let mut w = Wire::new();
-            idn_cec::standby(&mut w).unwrap();
-            assert_eq!(w.sent, [vec![0x40, 0x36]]);
-            let mut w = Wire::new();
-            w.says.insert(0x8f, Ok(vec![0x04, 0x90, 1]));
-            assert_eq!(
-                idn_cec::power(&mut w).map(power_of),
-                Ok(MosaicTvPower::Standby)
-            );
-            // No TV on the cable: said, nothing sent.
-            let mut w = Wire::new();
-            w.phys = idn_cec::NO_PHYS;
-            assert!(idn_cec::on(&mut w, false).is_err());
-            assert!(w.sent.is_empty());
+            let w = Wire::default();
+            let tv = Tv::on_bus(w.clone());
+            tv.on(true).unwrap();
+            assert_eq!(w.sent(), [vec![0x40, 0x04], vec![0x4f, 0x82, 0x10, 0x00]]);
+            tv.standby().unwrap();
+            assert_eq!(w.sent(), [vec![0x40, 0x36]]);
+            w.says(0, 0x8f, &[0x04, 0x90, 1]);
+            assert_eq!(tv.power().map(power_of), Ok(MosaicTvPower::Standby));
         }
 
+        /// Bug run 7 (1), by the library since IDN Beta71: the sound is the TV's, else the
+        /// Audio System's (a sound bar or receiver, address 5), and who said it is asked
+        /// first next time.
         #[test]
-        fn audio_status_reads_volume_and_mute() {
+        fn the_sound_is_the_tvs_or_its_sound_systems() {
+            let w = Wire::default();
+            let tv = Tv::on_bus(w.clone());
+            w.says(0, 0x71, &[0x04, 0x7a, 30]);
             assert_eq!(
-                audio_of(35),
-                TvAudio {
-                    volume: Some(35),
-                    muted: false
-                }
-            );
-            assert_eq!(
-                audio_of(0x80 | 20),
-                TvAudio {
-                    volume: Some(20),
-                    muted: true
-                }
-            );
-            // 0x7f: it doesn't know its volume; the mute bit still says.
-            assert_eq!(
-                audio_of(0xff),
-                TvAudio {
-                    volume: None,
-                    muted: true
-                }
-            );
-            assert_eq!(audio_of(101).volume, None);
-        }
-
-        #[test]
-        fn the_sound_system_is_asked_its_sound() {
-            // Bug run 7: the sound asked of the Audio System (its follower), not only of the TV.
-            let mut w = Wire::new();
-            w.says.insert(0x71, Ok(vec![0x54, 0x7a, 0x80 | 12]));
-            assert_eq!(
-                audio_of_system(&mut w),
+                tv.audio().map(audio_of),
                 Ok(TvAudio {
-                    volume: Some(12),
+                    volume: Some(30),
+                    muted: false
+                })
+            );
+            assert_eq!(w.sent(), [vec![0x40, 0x71]]);
+            // The TV doesn't say, its sound bar does (muted, at 12): asked second, then first.
+            let w = Wire::default();
+            let tv = Tv::on_bus(w.clone());
+            w.says(5, 0x71, &[0x54, 0x7a, 0x80 | 12]);
+            let said = TvAudio {
+                volume: Some(12),
+                muted: true,
+            };
+            assert_eq!(tv.audio().map(audio_of), Ok(said));
+            assert_eq!(w.sent(), [vec![0x40, 0x71], vec![0x45, 0x71]]);
+            assert_eq!(tv.audio().map(audio_of), Ok(said));
+            assert_eq!(w.sent(), [vec![0x45, 0x71]]);
+            // 0x7f: it doesn't know its volume; the mute bit still says.
+            w.says(5, 0x71, &[0x54, 0x7a, 0xff]);
+            assert_eq!(
+                tv.audio().map(audio_of),
+                Ok(TvAudio {
+                    volume: None,
                     muted: true
                 })
             );
-            assert_eq!(w.sent, [vec![0x45, 0x71]]);
-            let mut w = Wire::new();
-            assert_eq!(
-                audio_of_system(&mut w).unwrap_err(),
-                "the sound system doesn't say its volume"
-            );
-            w.says.insert(0x71, Ok(vec![0x54, 0x7a]));
-            assert!(audio_of_system(&mut w).unwrap_err().contains("short"));
-            // The TV itself, by the library: to the TV's address.
-            let mut w = Wire::new();
-            w.says.insert(0x71, Ok(vec![0x04, 0x7a, 30]));
-            let a = idn_cec::audio(&mut w).unwrap();
-            assert_eq!((a.volume, a.muted), (Some(30), false));
-            assert_eq!(w.sent, [vec![0x40, 0x71]]);
+            // Neither says: an error in words.
+            let tv = Tv::on_bus(Wire::default());
+            assert!(tv.audio().is_err());
         }
 
+        /// Bug run 7 (2), by the library since IDN Beta71: mute to a state presses the mute
+        /// key where the sound is said and differs, and the keys that set it either way
+        /// where nobody says it.
         #[test]
         fn keys_are_pressed_and_let_go() {
-            // Bug run 7: mute either way where the sound isn't said.
-            let mut w = Wire::new();
-            mute_function(&mut w, true).unwrap();
-            mute_function(&mut w, false).unwrap();
+            let w = Wire::default();
+            let tv = Tv::on_bus(w.clone());
+            assert_eq!(tv.mute(Some(true)), Ok(true));
+            assert_eq!(tv.mute(Some(false)), Ok(true));
+            let keys: Vec<Vec<u8>> = w.sent().into_iter().filter(|m| m[1] != 0x71).collect();
             assert_eq!(
-                w.sent,
+                keys,
                 [
                     vec![0x40, 0x44, 0x65],
                     vec![0x40, 0x45],
@@ -1181,18 +1089,25 @@ pub mod linux {
                     vec![0x40, 0x45]
                 ]
             );
-            // The library's: volume twice, and the mute key with nothing asked first.
-            let mut w = Wire::new();
-            idn_cec::volume(&mut w, true, 2).unwrap();
-            assert_eq!(w.sent.len(), 4);
-            assert_eq!(w.sent[0], [0x40, 0x44, 0x41]);
-            assert_eq!(w.sent[1], [0x40, 0x45]);
-            let mut w = Wire::new();
-            idn_cec::volume(&mut w, false, 1).unwrap();
-            assert_eq!(w.sent[0], [0x40, 0x44, 0x42]);
-            let mut w = Wire::new();
-            assert_eq!(idn_cec::mute(&mut w, None), Ok(true));
-            assert_eq!(w.sent, [vec![0x40, 0x44, 0x43], vec![0x40, 0x45]]);
+            // Said by the TV, not muted: already so, no key; to muted, the mute key.
+            w.says(0, 0x71, &[0x04, 0x7a, 30]);
+            assert_eq!(tv.mute(Some(false)), Ok(false));
+            assert!(w.sent().iter().all(|m| m[1] == 0x71));
+            assert_eq!(tv.mute(Some(true)), Ok(true));
+            let keys: Vec<Vec<u8>> = w.sent().into_iter().filter(|m| m[1] != 0x71).collect();
+            assert_eq!(keys, [vec![0x40, 0x44, 0x43], vec![0x40, 0x45]]);
+            // Volume twice, and the mute key with nothing asked first: to the TV.
+            let w = Wire::default();
+            let tv = Tv::on_bus(w.clone());
+            tv.volume_up(2).unwrap();
+            let sent = w.sent();
+            assert_eq!(sent.len(), 4);
+            assert_eq!(sent[0], [0x40, 0x44, 0x41]);
+            assert_eq!(sent[1], [0x40, 0x45]);
+            tv.volume_down(1).unwrap();
+            assert_eq!(w.sent()[0], [0x40, 0x44, 0x42]);
+            assert_eq!(tv.mute(None), Ok(true));
+            assert_eq!(w.sent(), [vec![0x40, 0x44, 0x43], vec![0x40, 0x45]]);
         }
 
         #[test]
@@ -1210,6 +1125,8 @@ pub mod linux {
             assert!(cec.audio_status(&path).is_err());
             assert!(cec.mute_set(&path, true).is_err());
             assert!(cec.power_status("/nonexistent/cec9").is_err());
+            // One that failed isn't kept: it is opened again at the next ask.
+            assert!(crate::power::lock(&cec.tvs).is_empty());
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

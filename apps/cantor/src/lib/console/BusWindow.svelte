@@ -250,7 +250,7 @@
               <button type="button" class="btn lreset" title={resetTip} onclick={() => void resetIntegrated()} data-testid="bw-loudness-reset">Reset integrated</button>
               <p class="lnote">Resets every integrated reading on the desk, not only this bus's.</p>
             {:else}
-              <p class="lnote">Off: switch on to see its LUFS here and on Routing's outputs.</p>
+              <p class="lnote">Off: switch on to see its LUFS here and on Config ▸ Routing's outputs.</p>
             {/if}
           </div>
         {/if}

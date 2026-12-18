@@ -218,7 +218,7 @@
       {inputs.rows.filter((r) => !r.parked).length} channels on the desk · {inputs.groups
         .filter((g) => g.kind === "device")
         .map((g) => g.name)
-        .join(" · ") || "no IDN sources routed yet (Config ▸ Inputs & outputs adds them)"} · {iem.channels.length} channels in the in-ear flow
+        .join(" · ") || "no IDN sources routed yet (Inputs & outputs adds them)"} · {iem.channels.length} channels in the in-ear flow
     </footer>
   {:else}
     <div class="mixes" role="tabpanel" id="routing-panel-out" aria-labelledby="routing-tab-out">

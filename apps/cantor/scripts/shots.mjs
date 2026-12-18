@@ -160,14 +160,14 @@ for (const [w, h] of SIZES) {
 
   stub.setMode("local");
   // An admin with Cantor on: the three pages.
-  for (const p of ["console", "routing", "phones", "recordings", "tracks", "config"]) {
+  for (const p of ["console", "phones", "recordings", "tracks", "config"]) {
     await open({}, `#${p}`);
     await step(p, () => page.getByTestId(`page-${p}`).waitFor({ timeout: 3000 }));
     await shot(p);
   }
   // Routing: the Mixes tab (endpoints, listeners, delays, levels, the IEM flow), a mix sent to
   // an output, a new output being added.
-  await open({}, "#routing", 1000);
+  await open({}, "#config/routing", 1000);
   await step("routing mixes", async () => {
     await page.getByRole("tab", { name: "Mixes → outputs" }).click();
     await page.getByTestId("routing-mixes").waitFor({ timeout: 3000 });
@@ -622,7 +622,8 @@ for (const [w, h] of SIZES) {
   await shot("bus-loudness");
   await step("routing: a metered aux", async () => {
     await page.getByTestId("bus-window").getByRole("button", { name: "Close" }).click();
-    await page.getByRole("radiogroup", { name: "Pages" }).getByRole("radio", { name: "Routing" }).click();
+    await page.getByRole("radiogroup", { name: "Pages" }).getByRole("radio", { name: "Config" }).click();
+    await page.getByTestId("config-routing").click();
     await page.getByRole("tab", { name: "Mixes → outputs" }).click();
     await page.getByTestId("routing-mixes").waitFor({ timeout: 3000 });
     await page.getByTestId("lufs-Wedges-lufs:1:1").waitFor({ timeout: 3000 });
@@ -740,8 +741,8 @@ for (const [w, h] of SIZES) {
   await shot("snapshot-menu-empty");
 
   // An operator on Routing: what admins change, read-only.
-  await open({ role: "operator", access: "operatorPcs" }, "#routing");
-  await step("routing (operator)", () => page.getByText("A site admin changes these").waitFor({ timeout: 3000 }));
+  await open({ role: "operator", access: "operatorPcs" }, "#config/routing");
+  await step("routing (operator)", () => page.getByTestId("routing-readonly").waitFor({ timeout: 3000 }));
   await shot("routing-operator");
 
   // On, but the desk doesn't run.

@@ -538,6 +538,11 @@ fn main() {
                 .title("Vesper Launcher")
                 .inner_size(FLY_W, 300.0)
                 .decorations(false)
+                // No window shadow: on Windows it puts a white border (and Windows 11's
+                // rounded frame) around a borderless window. The page draws its own border;
+                // the window behind it is the page's colour, not white, while it loads.
+                .shadow(false)
+                .background_color(tauri::window::Color(0x1a, 0x1c, 0x21, 0xff))
                 .always_on_top(true)
                 .skip_taskbar(true)
                 .resizable(false)

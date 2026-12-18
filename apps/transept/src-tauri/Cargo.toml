@@ -3,7 +3,7 @@
 # ../README.md, "Desktop app").
 [package]
 name = "transept"
-version = "0.1.1"
+version = "0.1.2"
 description = "Vesper Transept, the livestream switcher's control app (desktop shell)"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -32,7 +32,7 @@ vesper-controllers = { path = "../../../crates/vesper-controllers" }
 tauri-plugin-dialog = "2"
 # Previews as IDN media (`media`): the PC's IDN Node and IDN inputs (the same tag as the
 # server's crates).
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.35-Beta70" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.36-Beta71" }
 
 [profile.release]
 codegen-units = 1

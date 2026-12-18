@@ -20,16 +20,22 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const num = (v: unknown, d: number): number => (typeof v === "number" && Number.isFinite(v) ? v : d);
 const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : d);
 
-export type SectionId = "io" | "desk" | "monitoring" | "snapshots" | "surfaces" | "engine";
+export type SectionId = "routing" | "io" | "desk" | "monitoring" | "snapshots" | "surfaces" | "engine";
 
 export const SECTIONS: { id: SectionId; label: string; hint: string }[] = [
+  { id: "routing", label: "Routing", hint: "Where inputs come from and outputs go" },
   { id: "io", label: "Inputs & outputs", hint: "Sources on IDN, named outputs, who listens" },
   { id: "desk", label: "Desk", hint: "Names, colours, custom layers" },
   { id: "monitoring", label: "Monitoring & IEM", hint: "Talkback, wedges, headphones" },
   { id: "snapshots", label: "Snapshots", hint: "Recall scope, fade, safes" },
   { id: "surfaces", label: "Control surfaces", hint: "Mackie Control faders, OSC tablets" },
-  { id: "engine", label: "Engine", hint: "Clock, block size" },
+  { id: "engine", label: "Engine", hint: "Clock, block size, the desk on or off" },
 ];
+
+/** The section a URL hash names (`#config/routing`), else the first. */
+export function sectionOf(name: string): SectionId {
+  return SECTIONS.find((s) => s.id === name)?.id ?? "routing";
+}
 
 /** Config ▸ Control surfaces' OSC allow list as typed (addresses split by commas, spaces or
  *  lines), and what's wrong with it (null: nothing; the server checks again). OSC has no

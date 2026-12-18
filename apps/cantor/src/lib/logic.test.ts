@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { adminPage, connectionBadge, deskInfo, deskLine, effectiveRole, engineLine, mainState, newerState, pageFromHash, rateText, snapshotLabel, windowTitle } from "./logic";
+import { adminPage, connectionBadge, deskInfo, deskLine, effectiveRole, engineLine, mainState, newerState, pageFromHash, rateText, sectionFromHash, snapshotLabel, windowTitle } from "./logic";
 
 const on = { enabled: true, running: true };
 const caps = ["ws", "site", "cantor"];
@@ -114,7 +114,11 @@ describe("the header and footer", () => {
 
 describe("the shell", () => {
   it("reads the page from the hash", () => {
-    expect(pageFromHash("#routing")).toBe("routing");
+    expect(pageFromHash("#config/routing")).toBe("config");
+    expect(sectionFromHash("#config/routing")).toBe("routing");
+    expect(sectionFromHash("#/config")).toBe("");
+    // Routing is a section of Config, not a page.
+    expect(pageFromHash("#routing")).toBe("console");
     expect(pageFromHash("#/config")).toBe("config");
     expect(pageFromHash("#phones")).toBe("phones");
     expect(pageFromHash("#nope")).toBe("console");
@@ -123,7 +127,6 @@ describe("the shell", () => {
 
   it("knows the admins' pages", () => {
     expect(adminPage("console")).toBe(false);
-    expect(adminPage("routing")).toBe(true);
     expect(adminPage("config")).toBe(true);
     expect(adminPage("phones")).toBe(false);
     expect(adminPage("recordings")).toBe(false);

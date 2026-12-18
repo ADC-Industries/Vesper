@@ -220,7 +220,7 @@ fn default_uninstallers() -> std::collections::BTreeMap<String, PathBuf> {
             "vesper-cantor",
             // Cantor Live's installer keeps the product name "Vesper Cantor" (its folder,
             // uninstall key and Debian package `vesper-cantor`); only its shortcuts say
-            // "Cantor Live" (apps/cantor/src-tauri/windows/hooks.nsh).
+            // "Vesper Cantor Live" (apps/cantor/src-tauri/windows/hooks.nsh).
             pf.join("Vesper Cantor").join("uninstall.exe"),
         ),
         (

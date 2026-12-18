@@ -22,7 +22,7 @@ Vesper's installs an IDN Node. The `vesper-idn-node` package and the Launcher's 
 more (no display box was ever set up with them, so there is no migration), and old
 `vesper-idn-node` packages in a site's update channel are listed as "IDN Node (retired)".
 
-**No IDN components either** (IDN v0.4.35-Beta70). Since 0.4 IDN ships no installers, packages or
+**No IDN components either** (IDN v0.4.36-Beta71). Since 0.4 IDN ships no installers, packages or
 UI of its own: a release's assets are components for the installers of the applications that
 carry IDN (`idn-{linux,windows}-x64-VER-TAG.zip`, laid out as IDN's `docs/LINUX-COMPONENTS.md`
 and `docs/WINDOWS-COMPONENTS.md` say). Vesper ships none of them: the server and Vesper Mosaic
@@ -655,7 +655,7 @@ bundler's product name stays "Vesper Cantor" on purpose, with identifier `org.ve
 program `vesper-cantor`: Tauri derives the `.deb` package name (`vesper-cantor`, which the
 Launcher looks for), the Windows install folder, the uninstall key and the upgrade check from
 it, so changing it would break updates. The installer's hooks (`src-tauri/windows/hooks.nsh`)
-rename the Start menu and desktop shortcuts to "Cantor Live.lnk"; Apps & features keeps the
+rename the Start menu and desktop shortcuts to "Vesper Cantor Live.lnk"; Apps & features keeps the
 product name. Its own version (0.1.0 to start). The Linux `.deb` depends on WebKitGTK (added by Tauri's bundler) and on GStreamer's
 `gstreamer1.0-plugins-base` and `gstreamer1.0-plugins-good` (WebKitGTK plays and records sound
 with them: the engineer's headphones and talkback). The Windows installer installs per machine
