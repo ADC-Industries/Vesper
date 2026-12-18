@@ -58,6 +58,59 @@ struct OpenRequest {
 struct Opened {
     window: Arc<Window>,
     size: Arc<AtomicU64>,
+    target: SurfaceWindow,
+}
+
+/// What a GPU surface is made from: the window with its raw handles, read once on the loop's
+/// thread. On Windows winit answers a window's handle on the event loop's thread only ("the
+/// underlying handle is not available" anywhere else), and the surface is made on the
+/// output's thread, again after a GPU reset; the handles themselves (an `HWND`, an X11
+/// window, a Wayland surface) may be used from any thread to make a surface.
+#[derive(Clone)]
+struct SurfaceWindow {
+    /// Keeps the window, and so the handles, alive as long as any surface made from them.
+    _window: Arc<Window>,
+    window: winit::raw_window_handle::RawWindowHandle,
+    display: winit::raw_window_handle::RawDisplayHandle,
+}
+
+// SAFETY: the raw handles are plain identifiers of a window that `_window` keeps alive; they
+// are only handed to the GPU's surface creation, which every platform here allows off the
+// window's thread.
+unsafe impl Send for SurfaceWindow {}
+// SAFETY: as above; nothing is mutated through them.
+unsafe impl Sync for SurfaceWindow {}
+
+impl SurfaceWindow {
+    /// Reads `window`'s handles; call on the event loop's thread.
+    fn of(window: &Arc<Window>) -> anyhow::Result<SurfaceWindow> {
+        use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+        Ok(SurfaceWindow {
+            window: window.window_handle()?.as_raw(),
+            display: window.display_handle()?.as_raw(),
+            _window: window.clone(),
+        })
+    }
+}
+
+impl winit::raw_window_handle::HasWindowHandle for SurfaceWindow {
+    fn window_handle(
+        &self,
+    ) -> Result<winit::raw_window_handle::WindowHandle<'_>, winit::raw_window_handle::HandleError>
+    {
+        // SAFETY: the handle is of the live window `_window` holds.
+        Ok(unsafe { winit::raw_window_handle::WindowHandle::borrow_raw(self.window) })
+    }
+}
+
+impl winit::raw_window_handle::HasDisplayHandle for SurfaceWindow {
+    fn display_handle(
+        &self,
+    ) -> Result<winit::raw_window_handle::DisplayHandle<'_>, winit::raw_window_handle::HandleError>
+    {
+        // SAFETY: the display outlives the window `_window` holds.
+        Ok(unsafe { winit::raw_window_handle::DisplayHandle::borrow_raw(self.display) })
+    }
 }
 
 enum Cmd {
@@ -312,6 +365,7 @@ impl App {
         let window = Arc::new(el.create_window(attrs)?);
         window.set_cursor_visible(!plan.hide_pointer);
         show(&window, plan.no_activate);
+        let target = SurfaceWindow::of(&window)?;
         let s = window.inner_size();
         let size = Arc::new(AtomicU64::new(pack((s.width, s.height))));
         self.windows.insert(
@@ -322,7 +376,11 @@ impl App {
                 monitor: req.fullscreen.then_some(req.monitor),
             },
         );
-        Ok(Opened { window, size })
+        Ok(Opened {
+            window,
+            size,
+            target,
+        })
     }
 
     /// A full screen window that left its monitor (the OS moves windows off a monitor that
@@ -513,7 +571,7 @@ impl DisplaySource for WindowDisplays {
             e
         };
         let presenter = render::present::WindowPresenter::new(
-            opened.window.clone(),
+            opened.target.clone(),
             unpack(opened.size.load(Ordering::Acquire)),
         )
         .map_err(close)?;
@@ -531,6 +589,7 @@ impl DisplaySource for WindowDisplays {
             name: format!("Display: {}", display.connector),
             presenter: Healing::new(presenter),
             window: opened.window,
+            target: opened.target,
             size: opened.size,
         }))
     }
@@ -606,6 +665,8 @@ struct WindowSink {
     name: String,
     presenter: Healing<render::present::WindowPresenter>,
     window: Arc<Window>,
+    /// What a new surface is made from after a GPU reset.
+    target: SurfaceWindow,
     size: Arc<AtomicU64>,
 }
 
@@ -619,12 +680,12 @@ impl FrameSink for WindowSink {
         let size = unpack(self.size.load(Ordering::Acquire));
         // After a GPU reset, present from the replacement device (the old surface goes
         // first); while that can't be made the output reports failing and it is retried.
-        let (window, name) = (&self.window, &self.name);
+        let (target, name) = (&self.target, &self.name);
         let p = self.presenter.get(
             Instant::now(),
             |p| p.is_lost(),
             || {
-                let p = render::present::WindowPresenter::new(window.clone(), size)?;
+                let p = render::present::WindowPresenter::new(target.clone(), size)?;
                 tracing::warn!(display = %name, adapter = %p.info().adapter, "presenting again after a GPU reset");
                 Ok(p)
             },
