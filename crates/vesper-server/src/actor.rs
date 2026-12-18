@@ -2100,6 +2100,7 @@ impl Actor {
     /// Builds and sends a new revision of the full state.
     fn broadcast(&mut self) {
         self.note_song_use();
+        self.note_last_used();
         self.revision += 1;
         let state = self.build();
         self.captions_key = state.captions.clone();
@@ -2139,6 +2140,30 @@ impl Actor {
             }),
             chrono::Local::now(),
         );
+    }
+
+    /// Notes the presentations and playlists live now for the lists' "Last used" (see
+    /// [`crate::last_used`]): the slide and announcements layers' presentations and the
+    /// playlists they were triggered from, the audio layer's playlist, and the media,
+    /// slide-media and audio layers' assets.
+    fn note_last_used(&self) {
+        let s = &self.state;
+        let mut live: Vec<uuid::Uuid> = Vec::with_capacity(5);
+        for l in [&s.slide, &s.announcements].into_iter().flatten() {
+            live.push(l.presentation.0);
+            if let Some(c) = &l.playlist {
+                live.push(c.playlist.0);
+            }
+        }
+        if let Some(c) = &s.audio_playlist {
+            live.push(c.playlist.0);
+        }
+        // The media, slide-media and audio layers' assets (the media lists' "Last used").
+        for m in [&s.media, &s.slide_media, &s.audio].into_iter().flatten() {
+            live.push(m.asset.0);
+        }
+        let at = crate::auth::rfc3339(std::time::SystemTime::now(), true);
+        self.shared.last_used.observe(&live, &at);
     }
 
     fn refresh_status(&mut self) {

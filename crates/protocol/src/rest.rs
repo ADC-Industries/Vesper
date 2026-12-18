@@ -209,10 +209,21 @@ pub struct PresentationSummary {
     pub slide_count: u32,
     /// Slide or announcements layer.
     pub destination: ContentDestination,
-    /// Last modification (RFC 3339).
+    /// When it was made (RFC 3339): the document's own time, else its file's earliest known
+    /// time (its first kept version, else the file's last write).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub created_at: Option<String>,
+    /// Last change of its content (RFC 3339): the document's own time, else its file's last
+    /// write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub modified_at: Option<String>,
+    /// When this server last showed one of its slides live (RFC 3339; this server's own record, not synced;
+    /// omitted when never).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_used_at: Option<String>,
     /// Song, scripture, text or media (read off the document, see `Presentation::kind`).
     #[serde(default)]
     pub kind: PresentationKind,
@@ -253,6 +264,22 @@ pub struct PlaylistTreeNode {
     pub purpose: Option<PlaylistPurpose>,
     /// Items (playlists only).
     pub item_count: u32,
+    /// When it was made (RFC 3339): the document's own time, else its file's earliest known
+    /// time (its first kept version, else the file's last write).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub created_at: Option<String>,
+    /// Last change of its name or items (RFC 3339): the document's own time, else its file's last
+    /// write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub modified_at: Option<String>,
+    /// When this server last showed one of its items live (RFC 3339; a slide or an audio track
+    /// played from it; this server's own record, not synced; omitted when never and for
+    /// folders).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_used_at: Option<String>,
     /// Child nodes in order (folders only).
     pub children: Vec<PlaylistTreeNode>,
 }
@@ -320,6 +347,16 @@ pub struct ThemeSummary {
     /// Presentations that follow it (linked themes).
     #[serde(default)]
     pub used_by: u32,
+    /// When it was made (RFC 3339): the document's own time, else its file's earliest known
+    /// time (its first kept version, else the file's last write).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub created_at: Option<String>,
+    /// Last change of its content (RFC 3339): the document's own time, else its file's last
+    /// write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub modified_at: Option<String>,
 }
 
 /// `GET /api/v1/themes/{id}`: the theme and its revision (also the `ETag`).
@@ -442,6 +479,15 @@ pub struct MediaBinItemInfo {
     pub enabled: bool,
     /// Length of a video or audio file, seconds (`null` = still image or unknown).
     pub duration: Option<f64>,
+    /// When the item was put in the bin (RFC 3339 UTC; absent for items from before this was
+    /// kept): the bin's "Date added" sort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub added_at: Option<String>,
+    /// When this server last showed its asset live (media, slide-media or audio layer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_used_at: Option<String>,
 }
 
 /// Whether a media file can be found on the server.

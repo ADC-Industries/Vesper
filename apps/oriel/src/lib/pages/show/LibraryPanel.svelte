@@ -3,7 +3,9 @@
   // playlist tree) over the contents of whichever is picked. Playlists and folders drag to
   // reorder or move (spring-loaded folders, a "move to the top level" zone); presentations drag
   // onto playlists or into the open playlist; playlist items drag to reorder. Double-click
-  // renames inline; headers carry their colour and a ✕.
+  // renames inline; headers carry their colour and a ✕. A library's presentations and a
+  // folder's playlists (a click on the folder) are sorted and filtered by the operator (the
+  // sort button, listSort.ts); a playlist's items keep their saved order.
   import Plus from "lucide-svelte/icons/plus";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
@@ -29,6 +31,7 @@
   import type { MenuItem } from "../../shell/menu";
   import { drag, type DragPayload, type DropHandlers } from "../../dnd.svelte";
   import Chip from "@vesper/ui/Chip.svelte";
+  import ChoiceBadge from "../../components/ChoiceBadge.svelte";
   import Splitter from "@vesper/ui/Splitter.svelte";
   import { withoutAudioPlaylists } from "./audio";
   import { KIND_DOT, nodePlace, summaryMeta, treeMove } from "./sections";
@@ -38,6 +41,10 @@
   import { itemCopy, itemsFromClip, listClipboard } from "../../edit/listClipboard.svelte";
   import { uuid } from "../../edit/ids";
   import type { PlaylistOp } from "$protocol";
+  import SortControl from "../../components/SortControl.svelte";
+  import { sortList, timeNote, timeValue } from "../../listSort";
+  import { liveUses } from "../../state/liveUses.svelte";
+  import { listSorts } from "../../state/listSorts.svelte";
 
   const live = useLive();
   const livePlaylistItem = live.livePlaylistItem;
@@ -48,16 +55,44 @@
   let collection = $derived(siteState.codex?.collectionName || "Library");
 
   let q = $derived(libraryState.search.trim().toLowerCase());
-  let presentations = $derived(q ? libraryState.libraryItems.filter((p) => p.name.toLowerCase().includes(q)) : libraryState.libraryItems);
+  let presentations = $derived(
+    sortList(q ? libraryState.libraryItems.filter((p) => p.name.toLowerCase().includes(q)) : libraryState.libraryItems, listSorts.get("presentations"), {
+      name: (p) => p.name,
+      id: (p) => p.id,
+      added: (p) => timeValue(p.createdAt),
+      changed: (p) => timeValue(p.modifiedAt),
+      lastUsed: (p) => timeValue(liveUses.at(p.id, p.lastUsedAt)),
+    }),
+  );
+  /** The folder whose playlists the list shows (a click on it in the tree). */
+  let shownFolder = $derived(showView.openFolder ? findNode(serviceTree, showView.openFolder) : null);
+  /** Its subfolders first, then its playlists, each in the operator's order. */
+  let folderRows = $derived.by(() => {
+    const kids = (shownFolder?.children ?? []).filter((n) => !q || n.name.toLowerCase().includes(q));
+    const s = listSorts.get("playlists");
+    const values = {
+      name: (n: PlaylistTreeNode) => n.name,
+      id: (n: PlaylistTreeNode) => n.id,
+      items: (n: PlaylistTreeNode) => (n.kind === "folder" ? countPlaylists(n) : n.itemCount),
+      added: (n: PlaylistTreeNode) => timeValue(n.createdAt),
+      changed: (n: PlaylistTreeNode) => timeValue(n.modifiedAt),
+      lastUsed: (n: PlaylistTreeNode) => timeValue(n.kind === "folder" ? undefined : liveUses.at(n.id, n.lastUsedAt)),
+    };
+    return [...sortList(kids.filter((n) => n.kind === "folder"), s, values), ...sortList(kids.filter((n) => n.kind !== "folder"), s, values)];
+  });
   let playlistItems = $derived.by(() => {
     const items = session.playlist?.items ?? [];
     return q ? items.filter((i) => i.kind.type === "header" || i.displayName.toLowerCase().includes(q)) : items;
   });
   let fromLibrary = $derived(showView.listSource === "library");
   let srcName = $derived(
-    fromLibrary ? (libraryState.libraries.find((l) => l.id === libraryState.libraryId)?.name ?? "Library") : (session.playlist?.name ?? "Playlist"),
+    shownFolder ? shownFolder.name : fromLibrary ? (libraryState.libraries.find((l) => l.id === libraryState.libraryId)?.name ?? "Library") : (session.playlist?.name ?? "Playlist"),
   );
   let srcCount = $derived.by(() => {
+    if (shownFolder) {
+      const n = shownFolder.children.length;
+      return q ? `${folderRows.length} of ${n}` : `${n} ${n === 1 ? "playlist" : "playlists"}`;
+    }
     if (fromLibrary) return q ? `${presentations.length} of ${libraryState.libraryItems.length}` : `${libraryState.libraryItems.length} items`;
     const n = (session.playlist?.items ?? []).filter((i) => i.kind.type !== "header").length;
     return `${n} ${n === 1 ? "item" : "items"}`;
@@ -65,6 +100,29 @@
 
   function countPlaylists(n: PlaylistTreeNode): number {
     return n.children.reduce((c, x) => c + (x.kind === "folder" ? countPlaylists(x) : 1), 0);
+  }
+
+  function findNode(nodes: PlaylistTreeNode[], id: string): PlaylistTreeNode | null {
+    for (const n of nodes) {
+      if (n.id === id) return n;
+      const f = n.kind === "folder" ? findNode(n.children, id) : null;
+      if (f) return f;
+    }
+    return null;
+  }
+
+  /** A folder in the tree: the first click shows its playlists (and opens it), the next one
+   * closes it. */
+  function clickFolder(id: string) {
+    if (showView.openFolder === id) showView.toggleFolder(id);
+    else showView.showFolder(id);
+  }
+
+  /** A row of a folder's list: a subfolder shows its own list, a playlist opens. */
+  function clickFolderRow(n: PlaylistTreeNode) {
+    if (drag.consumeClick()) return;
+    if (n.kind === "folder") showView.showFolder(n.id);
+    else void session.selectPlaylist(n.id);
   }
 
   /** The kind's dot for a playlist item (the summary's song, scripture, text or media). */
@@ -183,6 +241,8 @@
     if (e.key === "Escape" && libraryState.search) {
       libraryState.search = "";
       e.stopPropagation();
+    } else if (e.key === "Enter" && shownFolder && folderRows[0]) {
+      clickFolderRow(folderRows[0]);
     } else if (e.key === "Enter" && fromLibrary && presentations[0]) {
       void session.openPresentation(presentations[0].id);
     }
@@ -376,7 +436,7 @@
         <button
           class="row"
           class:folder
-          class:selected={!folder && showView.listSource === "playlist" && session.playlistId === n.id}
+          class:selected={folder ? showView.openFolder === n.id : !showView.openFolder && showView.listSource === "playlist" && session.playlistId === n.id}
           class:live={!folder && $liveSlide?.playlist?.playlist === n.id}
           class:ring
           class:before={drag.overNode === `before:${n.id}`}
@@ -384,11 +444,11 @@
           style:padding-left={`${6 + depth * 16}px`}
           aria-expanded={folder ? open : undefined}
           aria-current={!folder && session.playlistId === n.id && showView.listSource === "playlist" ? "page" : undefined}
-          aria-label={folder ? `${open ? "Collapse" : "Expand"} folder ${n.name}` : `Playlist ${n.name}`}
-          title="Double-click to rename · drag to move"
+          aria-label={folder ? `Folder ${n.name}` : `Playlist ${n.name}`}
+          title={folder ? "Click to list its playlists (again to close it) · double-click to rename · drag to move" : "Double-click to rename · drag to move"}
           onclick={() => {
             if (drag.consumeClick()) return;
-            if (folder) showView.toggleFolder(n.id);
+            if (folder) clickFolder(n.id);
             else void session.selectPlaylist(n.id);
           }}
           ondblclick={() => rename("playlist", n.id)}
@@ -406,6 +466,7 @@
             <ListMusic size={15} />
           {/if}
           <span class="label">{n.name}</span>
+          <ChoiceBadge id={n.id} compact />
           <span class="n">{folder ? countPlaylists(n) : n.itemCount}</span>
         </button>
       {/if}
@@ -428,8 +489,8 @@
           {:else}
             <button
               class="row"
-              class:selected={fromLibrary && libraryState.libraryId === l.id}
-              aria-current={fromLibrary && libraryState.libraryId === l.id ? "page" : undefined}
+              class:selected={!shownFolder && fromLibrary && libraryState.libraryId === l.id}
+              aria-current={!shownFolder && fromLibrary && libraryState.libraryId === l.id ? "page" : undefined}
               onclick={() => libraryState.selectLibrary(l.id)}
               ondblclick={() => rename("library", l.id)}
               oncontextmenu={(e) => libraryMenu(e, l)}
@@ -437,6 +498,7 @@
             >
               <LibraryIcon size={15} />
               <span class="label">{l.name}</span>
+              <ChoiceBadge id={l.id} compact />
               <span class="n">{l.presentationCount}</span>
             </button>
           {/if}
@@ -467,7 +529,12 @@
     <div class="chdr">
       <h2 title={srcName}>{srcName}</h2>
       <span class="n">{srcCount}</span>
-      {#if fromLibrary}
+      {#if shownFolder}
+        {@const f = shownFolder}
+        <SortControl kind="playlists" compact />
+        <button class="ibtn" onclick={() => session.newPlaylist(false, f.id)} title="New playlist in this folder" aria-label="New playlist in this folder"><Plus size={15} /></button>
+      {:else if fromLibrary}
+        <SortControl kind="presentations" compact />
         <button class="ibtn" onclick={() => session.newPresentation()} title="New presentation (Ctrl+N)" aria-label="New presentation"><Plus size={15} /></button>
       {:else}
         {#if session.playlist && siteState.has("codex")}<MediaReady playlist={session.playlist.id} />{/if}
@@ -478,11 +545,11 @@
       <Search size={13} />
       <input
         type="search"
-        placeholder={fromLibrary ? `Search ${srcName}` : "Filter the playlist"}
+        placeholder={shownFolder ? "Filter playlists" : fromLibrary ? `Search ${srcName}` : "Filter the playlist"}
         bind:value={libraryState.search}
         onkeydown={onFilterKey}
         spellcheck="false"
-        aria-label={fromLibrary ? "Filter library" : "Filter the playlist"}
+        aria-label={shownFolder ? "Filter playlists" : fromLibrary ? "Filter library" : "Filter the playlist"}
       />
       {#if libraryState.search}
         <button class="ibtn clear" onclick={() => (libraryState.search = "")} aria-label="Clear filter"><X size={12} /></button>
@@ -490,7 +557,35 @@
     </label>
 
     <div class="items">
-      {#if fromLibrary}
+      {#if shownFolder}
+        <ul class="list pl" aria-label="Folder contents">
+          {#each folderRows as n (n.id)}
+            {@const sub = n.kind === "folder"}
+            <!-- The time the list is sorted by (a folder is never "used"). -->
+            {@const when = sub && listSorts.get("playlists").field === "lastUsed" ? null : timeNote(listSorts.get("playlists"), { added: n.createdAt, changed: n.modifiedAt, lastUsed: liveUses.at(n.id, n.lastUsedAt) })}
+            <li>
+              <button
+                class="row item"
+                class:folder={sub}
+                class:live={!sub && $liveSlide?.playlist?.playlist === n.id}
+                class:dragging={drag.payload?.kind === "node" && drag.payload.id === n.id}
+                onclick={() => clickFolderRow(n)}
+                oncontextmenu={(e) => playlistMenu(e, n)}
+                onpointerdown={(e) => press(e, { kind: "node", id: n.id, name: n.name, folder: sub })}
+                title={sub ? `Show the playlists in ${n.name}` : "Click to open · drag onto a folder in the list above to move"}
+                data-folder-row={n.id}
+              >
+                {#if sub}<Folder size={15} />{:else}<ListMusic size={15} />{/if}
+                <span class="label" class:two={!!when}>{n.name}{#if when}<small>{when}</small>{/if}</span>
+                <ChoiceBadge id={n.id} />
+                <span class="n">{sub ? countPlaylists(n) : n.itemCount}</span>
+              </button>
+            </li>
+          {:else}
+            <li class="empty">{q ? `Nothing matches “${libraryState.search}”.` : "No playlists in this folder"}</li>
+          {/each}
+        </ul>
+      {:else if fromLibrary}
         <ul class="list" aria-label="Presentations" {@attach editTarget(presentationsTarget)}>
           {#each presentations as p (p.id)}
             {@const isLive = $liveSlide?.presentation === p.id}
@@ -510,8 +605,16 @@
                   title="Double-click or drag onto a playlist to add"
                   data-presentation={p.id}
                 >
-                  <span class="dname">{p.name}{#if isLive}<Chip kind="live" />{/if}</span>
-                  <span class="dsub">{[p.category, `${p.slideCount} ${p.slideCount === 1 ? "slide" : "slides"}`].filter(Boolean).join(" · ")}</span>
+                  <span class="dname">{p.name}{#if isLive}<Chip kind="live" />{/if}<ChoiceBadge id={p.id} /></span>
+                  <span class="dsub"
+                    >{[
+                      timeNote(listSorts.get("presentations"), { added: p.createdAt, changed: p.modifiedAt, lastUsed: liveUses.at(p.id, p.lastUsedAt) }),
+                      p.category,
+                      `${p.slideCount} ${p.slideCount === 1 ? "slide" : "slides"}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}</span
+                  >
                 </button>
               {/if}
             </li>
@@ -565,6 +668,7 @@
                     {#if it.kind.type === "media"}<Film size={13} />{/if}
                     <span class="label" class:two={!!summaryMeta(it.presentation)}>{it.displayName}{#if summaryMeta(it.presentation)}<small>{summaryMeta(it.presentation)}</small>{/if}</span>
                     {#if isLive}<Chip kind="live" />{/if}
+                    {#if it.presentation}<ChoiceBadge id={it.presentation.id} />{/if}
                     {#if missing}<span class="tag">missing</span>{/if}
                   </button>
                   {#if playable}

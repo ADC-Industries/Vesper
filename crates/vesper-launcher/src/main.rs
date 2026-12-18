@@ -168,7 +168,13 @@ async fn launcher_main() -> anyhow::Result<()> {
     let filter =
         || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     let mut log_problem = None;
-    match args.log_file.as_deref().map(|p| (p, open_log(p))) {
+    // The self-update helper (a task or a transient unit, no console): beside its request,
+    // `self-update/helper.log`.
+    let log_file = args.log_file.clone().or_else(|| match &args.command {
+        Some(Command::SelfUpdate { request }) => request.parent().map(|d| d.join("helper.log")),
+        _ => None,
+    });
+    match log_file.as_deref().map(|p| (p, open_log(p))) {
         Some((p, Ok(f))) => {
             vesper_launcher::own_log::set_file(p.to_path_buf());
             tracing_subscriber::fmt()

@@ -374,6 +374,7 @@ pub fn build(dir: &Path, outputs: u32, (w, h): (u32, u32), tag: &str) -> Result<
             },
             ..MediaTrigger::new(a.id, MediaLayer::Background)
         },
+        added_at: None,
     };
     let mut bin_items = vec![
         item(&loop_video, Repeat::Loop),

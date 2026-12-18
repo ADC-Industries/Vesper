@@ -111,6 +111,12 @@ export interface Overview {
   settings?: Settings;
   lastCheck?: CheckView | null;
   releaseChannel?: ReleaseChannel;
+  /** A person at this PC may start updates (`false`: the site manages them, from Oriel). Absent: yes. */
+  localUpdates?: boolean;
+  /** The program of each installed app with a window (Oriel, Transept, Cantor | Live): the tray app opens it. */
+  programs?: Record<string, string>;
+  /** How the last Open of each app went, as the tray app said. */
+  opened?: Record<string, { at: string; problem?: string | null }>;
 }
 
 /** A role the setup offers (`GET /machine`'s `roles`). */

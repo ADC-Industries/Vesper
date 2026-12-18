@@ -14,7 +14,17 @@
 //! file under a media root). So the bin document stays where those live and stays the bin's
 //! record for the bin API and protocol types Oriel uses (unchanged); the set carries the
 //! bin's library items and their order, for the library's own tools, other programs and
-//! other campuses. Both ways:
+//! other campuses.
+//!
+//! **The bin's settings entry** (owner's plan, stage 6): what the items hold beyond their
+//! media travels with the set as one entry of kind [`BIN_ENTRY_KIND`], its content a file
+//! `vesper.bin` in `<collection folder>/Vesper/Bins` ([`ItemSettings`] per library item, in
+//! the bin's order: name, enabled switch, trigger settings, when it was added). It names no
+//! bin, item or asset ids, so campuses whose bins agree write the same file. Written when the
+//! bin's settings change here (never over a change made elsewhere not taken in yet); read
+//! back when its file's SHA-256 changed elsewhere, the n-th bin item of a library item
+//! taking the n-th settings of that item. Media that aren't library items, and the same media
+//! more often there than here, don't travel. Both ways:
 //!
 //! - **Bin → set** ([`reconcile`], after every write of the Codex and at its load): the sets
 //!   are made, renamed, moved, filled, reordered and deleted to match the bins.
@@ -44,13 +54,28 @@
 //! ([`check_bin`]); a bin past them anyway (an import) is left without its set, said in the
 //! log.
 //!
+//! **Reading the sets** (each pass): every set in brief (IDN's `sets {"brief": true}`: its
+//! place, name, owner, revision and counts), and whole only a set that holds media items,
+//! with its entries of kind [`BIN_ENTRY_KIND`] alone (`sets {"id", "kinds"}`), so a pass
+//! never reads the entries of a collection's content parts ([`super::content_sets`]: sets
+//! with a `vesper-part` marker, which can hold 50 000 entries). A part set is never a bin's:
+//! never found again by name as one, never adopted from another campus.
+//!
 //! **Show boxes** read bins as documents through their copy of the collection, as before: the
 //! show-box cache (`idn_library::cache::Cache`) offers no sets (an IDN gap).
+//! **Deletes from another campus** (for every campus, accepted here: IDN's
+//! `deleted_elsewhere` for a bin's set or a folder's set above it, read from the set events
+//! since [`Record::seq`], [`deleted_elsewhere`]): the bin goes into Vesper's trash, as a
+//! document deleted elsewhere does, unless its media are live (then at a later pass); its set
+//! is never made again ([`Record::gone_elsewhere`]).
+//!
 //! **Sync between Codexes** carries bins as documents, as before; each Codex keeps its own
 //! library's sets from its own bins.
 
 use crate::Shared;
 use crate::Show;
+use crate::content_file::{ContentFile, ContentFormat};
+use crate::content_sets;
 use crate::library::{HOLDER, LibraryRefusal, MediaLibrary};
 use model::{
     AssetLocation, BinBrowser, ChangeBy, CollectionId, MediaAsset, MediaAssetId, MediaBin,
@@ -96,6 +121,29 @@ pub fn bin_name_ok(name: &str) -> bool {
 pub const RECORD_FILE: &str = "bin-sets.json";
 /// The name of the set the audio bins of a collection are under.
 pub const AUDIO_SET: &str = "Audio";
+/// The entry kind of a bin's settings in its set ([`ItemSettings`]; one entry per set, its
+/// content a file of format `vesper.bin`): a set is read with its entries of this kind only.
+pub const BIN_ENTRY_KIND: &str = "bin";
+/// The name of a bin's settings entry (and, with the set's short id, of its file).
+pub const BIN_ENTRY_NAME: &str = "Bin settings";
+
+/// One bin item's own settings as its bin's settings entry carries them, by library item:
+/// what a set can't hold (its display name, enabled switch, trigger settings, when it was
+/// added). The same for every campus (no bin, item or asset ids), so campuses that agree
+/// write the same file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemSettings {
+    /// The library item it plays.
+    pub item: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub enabled: bool,
+    /// Its trigger without the asset (layer, display, playback, audio, transition).
+    pub trigger: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<String>,
+}
 
 /// What the Codex records of its bins' sets (`<data>/codex/bin-sets.json`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -110,6 +158,22 @@ pub struct Record {
     pub folders: BTreeMap<String, String>,
     /// Bin → its set as the Codex last wrote or read it.
     pub bins: BTreeMap<MediaBinId, BinSet>,
+    /// Bins ([`bin_key`]) and folders ([`folder_key`]) whose set's delete goes to every
+    /// campus the collection is synced with (a person's choice,
+    /// [`super::content_deletes`]): taken by the pass that deletes the set.
+    pub everywhere: BTreeSet<String>,
+    /// The place (`seq`) in the library's set events read up to, for deletes made at another
+    /// campus ([`deleted_elsewhere`]); `None`: never read.
+    pub seq: Option<u64>,
+    /// Bins whose set (or a folder's set above it) a delete made at another campus for every
+    /// campus took here: their documents go into the trash once not in use, their sets are
+    /// never made again.
+    pub gone_elsewhere: BTreeMap<MediaBinId, CollectionId>,
+}
+
+/// A bin's key in [`Record::everywhere`]: `bin/<id>`.
+pub fn bin_key(id: MediaBinId) -> String {
+    format!("bin/{}", id.0)
 }
 
 /// A bin's set as the Codex last wrote or read it.
@@ -126,6 +190,11 @@ pub struct BinSet {
     pub items: Vec<String>,
     /// Its name then.
     pub name: String,
+    /// Its settings entry ([`BIN_ENTRY_KIND`]) and that entry's file's SHA-256 then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub entry_sha: String,
 }
 
 impl Record {
@@ -138,11 +207,26 @@ impl Record {
             .unwrap_or_default()
     }
 
-    /// Writes it (atomically).
+    /// Writes it (atomically; not when the file holds it already).
     pub fn save(&self, codex: &Path) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        vesper_core::fs::write_atomic(&codex.join(RECORD_FILE), &bytes)
+        let path = codex.join(RECORD_FILE);
+        // (Nothing changed: nothing written.)
+        if std::fs::read(&path).is_ok_and(|now| now == bytes) {
+            return Ok(());
+        }
+        vesper_core::fs::write_atomic(&path, &bytes)
             .map_err(|e| format!("keeping the bins' sets: {e}"))
+    }
+
+    /// Every set the record knows (the collections', folders' and bins').
+    pub fn known_sets(&self) -> BTreeSet<String> {
+        self.collections
+            .values()
+            .chain(self.folders.values())
+            .cloned()
+            .chain(self.bins.values().map(|b| b.set.clone()))
+            .collect()
     }
 
     fn known(&self, set: &str) -> bool {
@@ -171,6 +255,73 @@ pub fn folder_key(collection: CollectionId, audio: bool, path: &[String]) -> Str
     k
 }
 
+/// Bins whose set, or a folder's set above them, a delete made at another campus for every
+/// campus deleted here since the record's place (IDN's `deleted_elsewhere` for a set, in the
+/// set events since [`Record::seq`]; accepted here, as the campuses' setting says): put in
+/// [`Record::gone_elsewhere`], their records and the deleted folders' forgotten. The first
+/// time, or after events were lost (a catch-up `reset`), only the place is taken: nothing
+/// is known gone. Blocking.
+pub fn deleted_elsewhere(
+    lib: &MediaLibrary,
+    wanted: &[WantedCollection],
+    record: &mut Record,
+) -> Result<usize, String> {
+    use content_sets::CatchUp;
+    let c =
+        content_sets::catch_up(lib, record.seq.unwrap_or(0), None).map_err(|e| e.to_string())?;
+    let (events, seq) = match (record.seq, c) {
+        (Some(_), CatchUp::Events { events, seq }) => (events, seq),
+        (_, CatchUp::Events { seq, .. }) | (_, CatchUp::Reset { seq }) => (Vec::new(), seq),
+    };
+    record.seq = Some(seq);
+    Ok(take_deleted_elsewhere(events, wanted, record))
+}
+
+/// [`deleted_elsewhere`] with the events read: the bins found gone, how many.
+pub fn take_deleted_elsewhere(
+    events: Vec<content_sets::SetEvent>,
+    wanted: &[WantedCollection],
+    record: &mut Record,
+) -> usize {
+    use content_sets::SetChange;
+    let gone: BTreeSet<String> = events
+        .into_iter()
+        .filter_map(|e| match e.change {
+            SetChange::DeletedElsewhere { ids, .. } if ids.is_empty() => Some(e.set),
+            _ => None,
+        })
+        .collect();
+    if gone.is_empty() {
+        return 0;
+    }
+    let mut n = 0;
+    for c in wanted {
+        for b in &c.bins {
+            let own = record
+                .bins
+                .get(&b.id)
+                .is_some_and(|r| gone.contains(&r.set));
+            let mut chain: Vec<String> = Vec::new();
+            if b.audio {
+                chain.push(folder_key(c.id, true, &[]));
+            }
+            for k in 1..=b.folder.len() {
+                chain.push(folder_key(c.id, b.audio, &b.folder[..k]));
+            }
+            let above = chain
+                .iter()
+                .any(|k| record.folders.get(k).is_some_and(|s| gone.contains(s)));
+            if own || above {
+                record.gone_elsewhere.insert(b.id, c.id);
+                record.bins.remove(&b.id);
+                n += 1;
+            }
+        }
+    }
+    record.folders.retain(|_, s| !gone.contains(s));
+    n
+}
+
 /// A manual bin as its set should be.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WantedBin {
@@ -184,6 +335,9 @@ pub struct WantedBin {
     pub audio: bool,
     /// The library items it plays, in its order, each once.
     pub items: Vec<String>,
+    /// Its library items' own settings, in its order (an item there twice: twice), for its
+    /// settings entry.
+    pub settings: Vec<ItemSettings>,
 }
 
 /// A collection and its manual bins as their sets should be.
@@ -200,6 +354,8 @@ pub struct WantedCollection {
     /// ([`Adopted`]), a bin's set deleted elsewhere isn't made again, and its top-level set is
     /// waited for while it hasn't arrived.
     pub shared: bool,
+    /// Its folder in the media library (where its bins' settings files go).
+    pub library_folder: String,
 }
 
 /// Collection `c`'s manual bins as their sets should be: their library items as the library
@@ -216,10 +372,20 @@ pub fn wanted_bins(
                 return None;
             };
             let mut seen = BTreeSet::new();
-            let items = items
+            let mut settings = Vec::new();
+            for i in items {
+                let Some(id) = assets
+                    .get(&i.trigger.asset)
+                    .and_then(library_id)
+                    .and_then(|id| known(&id))
+                else {
+                    continue;
+                };
+                settings.push(item_settings(i, id));
+            }
+            let items = settings
                 .iter()
-                .filter_map(|i| library_id(assets.get(&i.trigger.asset)?))
-                .filter_map(|id| known(&id))
+                .map(|s| s.item.clone())
                 .filter(|id| seen.insert(id.clone()))
                 .collect();
             Some(WantedBin {
@@ -228,9 +394,112 @@ pub fn wanted_bins(
                 folder: b.folder.clone(),
                 audio: b.browser == BinBrowser::Audio,
                 items,
+                settings,
             })
         })
         .collect()
+}
+
+/// Bin item `i`'s own settings, it playing library item `item`.
+fn item_settings(i: &MediaBinItem, item: String) -> ItemSettings {
+    let mut trigger = serde_json::to_value(&i.trigger).unwrap_or(Value::Null);
+    if let Value::Object(o) = &mut trigger {
+        o.remove("asset");
+    }
+    ItemSettings {
+        item,
+        name: i.name.clone(),
+        enabled: i.enabled,
+        trigger,
+        added_at: i.added_at.clone(),
+    }
+}
+
+/// Bin item `i` with settings `s` taken in (its asset kept).
+fn take_item_settings(i: &mut MediaBinItem, s: &ItemSettings) {
+    let mut trigger = s.trigger.clone();
+    if let Value::Object(o) = &mut trigger {
+        o.insert("asset".into(), json!(i.trigger.asset));
+    }
+    if let Ok(t) = serde_json::from_value::<MediaTrigger>(trigger) {
+        i.trigger = t;
+    }
+    i.name = s.name.clone();
+    i.enabled = s.enabled;
+    if s.added_at.is_some() {
+        i.added_at = s.added_at.clone();
+    }
+}
+
+/// The settings entry's write for set `set` of a bin whose items' settings are `settings`, in
+/// collection folder `library_folder` (`None`: it can't be one, said in the log).
+fn settings_write(
+    set: &str,
+    settings: &[ItemSettings],
+    library_folder: &str,
+) -> Option<content_sets::ContentWrite> {
+    let file = ContentFile::of(
+        ContentFormat::MediaBin,
+        &json!({"id": set, "items": settings}),
+        BTreeMap::new(),
+    )
+    .ok()?;
+    let sha = crate::content_file::sha256_hex(&file.encode());
+    content_sets::ContentWrite::named(
+        &file,
+        BIN_ENTRY_NAME,
+        &sha[..16.min(sha.len())],
+        library_folder,
+        None,
+    )
+    .inspect_err(|e| tracing::warn!("Codex: a bin's settings entry: {e}"))
+    .ok()
+}
+
+/// Set `s`'s settings entry: the one recorded (`recorded`), else the first that isn't the
+/// second of a pair kept twice.
+fn bin_entry<'a>(
+    s: &'a idn_library::Set,
+    recorded: Option<&str>,
+) -> Option<&'a idn_library::index::SetEntry> {
+    let mine = s.entries.values().filter(|e| e.kind == BIN_ENTRY_KIND);
+    recorded
+        .and_then(|id| s.entries.get(id).filter(|e| e.kind == BIN_ENTRY_KIND))
+        .or_else(|| mine.clone().find(|e| e.conflict_of.is_none()))
+        .or_else(|| mine.min_by(|a, b| a.id.cmp(&b.id)))
+}
+
+/// A settings entry's file's SHA-256, as its data says.
+fn entry_sha(e: &idn_library::index::SetEntry) -> String {
+    e.data
+        .as_ref()
+        .and_then(|d| d.get("sha256"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The items' settings a settings entry's file holds (`None`: its file isn't on this box yet,
+/// or can't be read). A file not here yet (a library synced on demand) is fetched, for a
+/// later pass.
+fn read_settings(
+    lib: &MediaLibrary,
+    e: &idn_library::index::SetEntry,
+) -> Option<Vec<ItemSettings>> {
+    let item = e.item.as_deref()?;
+    if lib.item(item).is_some_and(|f| !f.local) {
+        let one: BTreeSet<String> = [item.to_string()].into();
+        if let Err(err) = super::campuses::fetch_here(lib, &one) {
+            tracing::debug!("Codex: fetching a bin's settings: {err}");
+        }
+        return None;
+    }
+    let path = lib.server()?.path_of(item)?;
+    let bytes = std::fs::read(path).ok()?;
+    let file = ContentFile::decode_as(&bytes, ContentFormat::MediaBin)
+        .inspect_err(|err| tracing::warn!("Codex: a bin's settings entry: {err}"))
+        .ok()?;
+    serde_json::from_value(file.document.get("items")?.clone()).ok()
 }
 
 fn library_id(a: &MediaAsset) -> Option<String> {
@@ -265,20 +534,27 @@ pub fn check_bin(bin: &MediaBin, new: bool, sets_now: Option<usize>) -> Result<(
     Ok(())
 }
 
-/// The library's sets as the Codex reads them: by id.
-fn library_sets(lib: &MediaLibrary) -> Result<BTreeMap<String, idn_library::Set>, String> {
-    let v = lib
-        .local_request(json!({"op": "sets"}))
-        .map_err(|e| e.to_string())?;
-    Ok(v["sets"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(idn_library::Set::from_json)
-                .map(|s| (s.id.clone(), s))
-                .collect()
-        })
-        .unwrap_or_default())
+/// The library's sets as a pass needs them, by id, and the content parts' sets (with any
+/// set under them), which bins leave alone. Every set in brief (its place, name, owner,
+/// revision; IDN's `sets {"brief": true}`); read whole (its media items) only a set that
+/// holds media items and isn't a part's, with its entries of kind [`BIN_ENTRY_KIND`] alone
+/// (`sets {"id", "kinds"}`).
+fn pass_sets(
+    lib: &MediaLibrary,
+) -> Result<(BTreeMap<String, idn_library::Set>, BTreeSet<String>), String> {
+    let brief = content_sets::sets_brief(lib).map_err(|e| e.to_string())?;
+    let parts = content_sets::part_sets(&brief);
+    let mut sets = BTreeMap::new();
+    for (id, b) in brief {
+        let entries = b.kinds.get(BIN_ENTRY_KIND).copied().unwrap_or(0);
+        let s = if (b.items == Some(0) && entries == 0) || parts.contains(&id) {
+            b.set
+        } else {
+            content_sets::read_set(lib, &id, &[BIN_ENTRY_KIND]).map_err(|e| e.to_string())?
+        };
+        sets.insert(id, s);
+    }
+    Ok((sets, parts))
 }
 
 fn set_of(v: &Value) -> Result<idn_library::Set, String> {
@@ -301,6 +577,9 @@ pub struct Readback {
     pub order: Vec<String>,
     /// The bin's items didn't change since then either: the set's order is taken whole.
     pub take_order: bool,
+    /// Its items' settings, when its settings entry changed elsewhere ([`ItemSettings`]):
+    /// taken into the bin's items of the same library items.
+    pub settings: Option<Vec<ItemSettings>>,
     /// The set as read now: kept in the record once the bin took it in
     /// ([`Record::read_back`]), never before.
     pub seen: BinSet,
@@ -324,6 +603,10 @@ pub struct Adopted {
     pub audio: bool,
     /// The folders' sets on the way: (record key, set).
     pub folder_sets: Vec<(String, String)>,
+    /// Its settings entry, that entry's file's SHA-256 and the items' settings in it.
+    pub entry: Option<String>,
+    pub entry_sha: String,
+    pub settings: Option<Vec<ItemSettings>>,
 }
 
 /// What one pass did.
@@ -337,6 +620,9 @@ pub struct Pass {
     pub readbacks: Vec<Readback>,
     /// Sets of shared collections made at another campus: to become bins.
     pub adopted: Vec<Adopted>,
+    /// Bins deleted at another campus for every campus, to put into the trash here
+    /// ([`Record::gone_elsewhere`]).
+    pub gone_elsewhere: Vec<(CollectionId, MediaBinId)>,
     /// Bins left without their set this pass, and why (a limit, a refusal).
     pub problems: Vec<String>,
     /// The pass was cut off (`budget` spent) before it was done.
@@ -347,6 +633,8 @@ pub struct Pass {
 struct Ops<'a> {
     lib: &'a MediaLibrary,
     sets: BTreeMap<String, idn_library::Set>,
+    /// The content parts' sets: never a bin's.
+    parts: BTreeSet<String>,
     /// Writes left (`budget`).
     left: usize,
 }
@@ -392,6 +680,7 @@ impl Ops<'_> {
                 && s.parent.as_deref() == parent
                 && s.holder.as_deref() == Some(HOLDER)
                 && !record.known(&s.id)
+                && !self.parts.contains(&s.id)
         }) {
             return Ok(found.clone());
         }
@@ -428,14 +717,17 @@ impl Ops<'_> {
         Ok((self.ask(v)?, true))
     }
 
-    /// Deletes set `id` (and the sets under it, `with_children`); one already gone is no
-    /// error.
-    fn delete(&mut self, id: &str, with_children: bool) -> Result<(), String> {
+    /// Deletes set `id` (and the sets under it, `with_children`; `everywhere`: at every
+    /// campus that syncs it, else here only); one already gone is no error.
+    fn delete(&mut self, id: &str, with_children: bool, everywhere: bool) -> Result<(), String> {
         if !self.sets.contains_key(id) {
             return Ok(());
         }
-        let v = json!({"op": "set_delete", "id": id, "with_children": with_children,
-                       "holder": HOLDER});
+        let mut v = json!({"op": "set_delete", "id": id, "with_children": with_children,
+                           "holder": HOLDER});
+        if everywhere {
+            v["everywhere"] = json!(true);
+        }
         let r = self.lib.local_request(v).map_err(|e| e.to_string())?;
         for d in r["deleted"].as_array().into_iter().flatten() {
             if let Some(d) = d.as_str() {
@@ -449,7 +741,11 @@ impl Ops<'_> {
 /// One pass: the sets made to match `wanted` (every manual bin of every collection), what
 /// changed elsewhere found first ([`Readback`]). `record` is kept up to date and saved
 /// (`save`) after every step. `budget`: at most this many writes to the library (tests: a run
-/// cut off part way). Blocking (IDN writes its index).
+/// cut off part way). `keep`: top-level sets synced with other campuses (a collection gone
+/// leaves its set). `trashed`: collections in the collection trash: their sets stay as they
+/// are, all of them (the bins', the folders', the top-level set with the content parts under
+/// it), until the collection is purged (then it is neither wanted nor trashed, and its sets go
+/// here only: never a delete for every campus). Blocking (IDN writes its index).
 pub fn reconcile(
     lib: &MediaLibrary,
     wanted: &[WantedCollection],
@@ -457,10 +753,13 @@ pub fn reconcile(
     save: &dyn Fn(&Record),
     budget: Option<usize>,
     keep: &BTreeSet<String>,
+    trashed: &BTreeSet<CollectionId>,
 ) -> Result<Pass, String> {
+    let (sets, parts) = pass_sets(lib)?;
     let mut ops = Ops {
         lib,
-        sets: library_sets(lib)?,
+        sets,
+        parts,
         left: budget.unwrap_or(usize::MAX),
     };
     let mut pass = Pass::default();
@@ -474,9 +773,22 @@ pub fn reconcile(
             let Some(s) = ops.sets.get(&r.set) else {
                 continue;
             };
-            if s.rev == r.rev {
+            // Its settings entry changed elsewhere (another campus, the library's tools).
+            let e = bin_entry(s, r.entry.as_deref());
+            let sha_now = e.map(entry_sha).unwrap_or_default();
+            let settings_changed = !sha_now.is_empty() && sha_now != r.entry_sha;
+            if s.rev == r.rev && !settings_changed {
                 continue;
             }
+            // (Its file not here yet: read at a later pass, the entry recorded as it was.)
+            let settings = e
+                .filter(|_| settings_changed)
+                .and_then(|e| read_settings(lib, e));
+            let (entry, entry_now) = if settings_changed && settings.is_none() {
+                (r.entry.clone(), r.entry_sha.clone())
+            } else {
+                (e.map(|e| e.id.clone()), sha_now)
+            };
             let theirs: Vec<String> = s.items.clone();
             let added: Vec<String> = theirs
                 .iter()
@@ -496,8 +808,10 @@ pub fn reconcile(
                 rev: s.rev,
                 items: theirs.clone(),
                 name: s.name.clone(),
+                entry,
+                entry_sha: entry_now,
             };
-            if theirs != r.items || renamed.is_some() {
+            if theirs != r.items || renamed.is_some() || settings.is_some() {
                 // Recorded once the bin took it in (`Record::read_back`): until then the set is
                 // read back at every pass and never written over.
                 pass.readbacks.push(Readback {
@@ -508,6 +822,7 @@ pub fn reconcile(
                     removed,
                     order: theirs,
                     take_order: b.items == r.items,
+                    settings,
                     seen: now,
                 });
             } else {
@@ -571,6 +886,10 @@ pub fn reconcile(
             }
         };
         'bins: for b in &c.bins {
+            // Deleted at another campus for every campus: going into the trash here.
+            if record.gone_elsewhere.contains_key(&b.id) {
+                continue;
+            }
             if b.folder.len() > MAX_BIN_FOLDER_DEPTH {
                 pass.problems.push(format!(
                     "bin {:?}: its folders go deeper than the media library's sets",
@@ -657,6 +976,7 @@ pub fn reconcile(
                             rev: s.rev,
                             items: s.items.clone(),
                             name: s.name.clone(),
+                            ..BinSet::default()
                         },
                     );
                     save(record);
@@ -716,12 +1036,49 @@ pub fn reconcile(
                     }
                 }
             }
+            // Its items' settings in its settings entry, written when they changed here (one
+            // changed elsewhere and not taken in yet is never written over).
+            let was = record.bins.get(&b.id).cloned().unwrap_or_default();
+            let (mut entry, mut entry_now) = (was.entry.clone(), was.entry_sha.clone());
+            if !b.settings.is_empty()
+                && let Some(w) = settings_write(&s.id, &b.settings, &c.library_folder)
+            {
+                let e = bin_entry(&s, was.entry.as_deref());
+                let have = e.map(entry_sha).unwrap_or_default();
+                if have == w.sha256() {
+                    entry = e.map(|e| e.id.clone());
+                    entry_now = have;
+                } else if have.is_empty() || have == was.entry_sha {
+                    if ops.spend().is_err() {
+                        pass.cut = true;
+                        break 'collections;
+                    }
+                    let done = match e {
+                        Some(e) => content_sets::change_entry(lib, &s.id, &e.id, e.rev, false, &w),
+                        None => content_sets::make_entry(lib, &s.id, &w),
+                    };
+                    match done {
+                        Ok(e) => {
+                            pass.changed += 1;
+                            entry = Some(e.id);
+                            entry_now = w.sha256().to_string();
+                        }
+                        // Changed elsewhere just now: read back at the next pass.
+                        Err(content_sets::ContentSetError::ChangedElsewhere(_)) => {}
+                        Err(e) => pass
+                            .problems
+                            .push(format!("bin {:?}: its settings entry: {e}", b.name)),
+                    }
+                }
+            }
             let now = BinSet {
                 set: s.id.clone(),
                 collection: Some(c.id),
                 rev: s.rev,
                 items: s.items.clone(),
                 name: s.name.clone(),
+                entry,
+                entry_sha: entry_now,
             };
             if record.bins.get(&b.id) != Some(&now) {
                 record.bins.insert(b.id, now);
@@ -729,7 +1086,7 @@ pub fn reconcile(
             }
         }
         if c.shared {
-            adopt(lib, &ops.sets, record, c, &top, &mut pass);
+            adopt(lib, &ops.sets, &ops.parts, record, c, &top, &mut pass);
         }
     }
     if pass.cut {
@@ -737,18 +1094,28 @@ pub fn reconcile(
     }
 
     // What is no longer there: its sets go (bins first, then folders innermost first, then
-    // collections with what is left under them).
+    // collections with what is left under them). A trashed collection's stay.
+    let in_trash = |c: Option<CollectionId>| c.is_some_and(|c| trashed.contains(&c));
     let gone: Vec<(MediaBinId, String)> = record
         .bins
         .iter()
-        .filter(|(b, _)| !wanted_bins.contains(b))
+        .filter(|(b, r)| !wanted_bins.contains(b) && !in_trash(r.collection))
         .map(|(b, r)| (*b, r.set.clone()))
         .collect();
     for (b, set) in gone {
-        match ops.delete(&set, false) {
+        let everywhere = record.everywhere.contains(&bin_key(b));
+        // (Refused for every campus, e.g. the set no longer synced: here at least.)
+        let done = ops
+            .delete(&set, false, everywhere)
+            .or_else(|e| match everywhere {
+                true => ops.delete(&set, false, false),
+                false => Err(e),
+            });
+        match done {
             Ok(()) => {
                 pass.deleted += 1;
                 record.bins.remove(&b);
+                record.everywhere.remove(&bin_key(b));
                 save(record);
             }
             Err(e) => pass.problems.push(format!("deleting a bin's set: {e}")),
@@ -757,15 +1124,25 @@ pub fn reconcile(
     let mut gone: Vec<(String, String)> = record
         .folders
         .iter()
-        .filter(|(k, _)| !wanted_folders.contains(*k))
+        .filter(|(k, _)| {
+            !wanted_folders.contains(*k) && !trashed.iter().any(|c| k.starts_with(&format!("{c}/")))
+        })
         .map(|(k, s)| (k.clone(), s.clone()))
         .collect();
     gone.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
     for (k, set) in gone {
-        match ops.delete(&set, false) {
+        let everywhere = record.everywhere.contains(&k);
+        let done = ops
+            .delete(&set, false, everywhere)
+            .or_else(|e| match everywhere {
+                true => ops.delete(&set, false, false),
+                false => Err(e),
+            });
+        match done {
             Ok(()) => {
                 pass.deleted += 1;
                 record.folders.remove(&k);
+                record.everywhere.remove(&k);
                 save(record);
             }
             Err(e) => pass
@@ -777,7 +1154,7 @@ pub fn reconcile(
     let gone: Vec<(CollectionId, String)> = record
         .collections
         .iter()
-        .filter(|(c, _)| !wanted_collections.contains(c))
+        .filter(|(c, _)| !wanted_collections.contains(c) && !trashed.contains(c))
         .map(|(c, s)| (*c, s.clone()))
         .collect();
     for (c, set) in gone {
@@ -788,7 +1165,7 @@ pub fn reconcile(
             save(record);
             continue;
         }
-        match ops.delete(&set, true) {
+        match ops.delete(&set, true, false) {
             Ok(()) => {
                 pass.deleted += 1;
                 record.collections.remove(&c);
@@ -810,9 +1187,11 @@ pub fn reconcile(
 /// (made at another campus), as bins to make ([`Adopted`]): a set with sets under it is a bin
 /// folder, the set [`AUDIO_SET`] directly under the top the audio bins' folder, any other set
 /// a bin, taken once every item it holds is in the library (so no item is lost on the way).
+/// A content part's set (`parts`) is never a bin, nor anything under it.
 fn adopt(
     lib: &MediaLibrary,
     sets: &BTreeMap<String, idn_library::Set>,
+    parts: &BTreeSet<String>,
     record: &Record,
     c: &WantedCollection,
     top: &idn_library::Set,
@@ -833,6 +1212,9 @@ fn adopt(
             break;
         }
         let Some(s) = sets.get(&id) else { continue };
+        if parts.contains(&s.id) {
+            continue;
+        }
         let at_top = folder.is_empty() && !audio && chain.is_empty();
         if !s.children.is_empty() || (at_top && s.name == AUDIO_SET) {
             // A folder: its sets next.
@@ -883,6 +1265,14 @@ fn adopt(
             ));
             continue;
         }
+        // Its items' settings, when its settings entry's file is here (else the items get
+        // default settings, and the entry is read back once its file arrives).
+        let e = bin_entry(s, None);
+        let settings = e.and_then(|e| read_settings(lib, e));
+        let (entry, entry_sha) = match (e, &settings) {
+            (Some(e), Some(_)) => (Some(e.id.clone()), self::entry_sha(e)),
+            _ => (None, String::new()),
+        };
         pass.adopted.push(Adopted {
             collection: c.id,
             set: s.id.clone(),
@@ -892,6 +1282,9 @@ fn adopt(
             folder,
             audio,
             folder_sets: chain,
+            entry,
+            entry_sha,
+            settings,
         });
     }
 }
@@ -925,12 +1318,15 @@ pub fn bin_for_adopted(
         removed: Vec::new(),
         order: a.items.clone(),
         take_order: true,
+        settings: a.settings.clone(),
         seen: BinSet {
             set: a.set.clone(),
             collection: Some(a.collection),
             rev: a.rev,
             items: a.items.clone(),
             name: a.name.clone(),
+            entry: a.entry.clone(),
+            entry_sha: a.entry_sha.clone(),
         },
     };
     apply_readback(&empty, &r, assets, canonical, new_asset)
@@ -1024,6 +1420,7 @@ pub fn apply_readback(
             name: None,
             enabled: true,
             trigger: MediaTrigger::new(asset.id, layer),
+            added_at: Some(crate::auth::rfc3339(std::time::SystemTime::now(), true)),
         };
         // After the item before it in the set's order, else first.
         let upto = r
@@ -1054,6 +1451,22 @@ pub fn apply_readback(
         });
         for (slot, item) in slots.into_iter().zip(lib_items) {
             items[slot] = item;
+        }
+    }
+    // The items' settings from the settings entry: the n-th item here of a library item takes
+    // the n-th settings of that item there.
+    if let Some(settings) = &r.settings {
+        let mut taken: BTreeMap<String, usize> = BTreeMap::new();
+        for i in items.iter_mut() {
+            let Some(id) = lib_of(&*i, &made) else {
+                continue;
+            };
+            let n = taken.entry(id.clone()).or_default();
+            let theirs = settings.iter().filter(|s| canonical(&s.item) == id).nth(*n);
+            *n += 1;
+            if let Some(s) = theirs {
+                take_item_settings(i, s);
+            }
         }
     }
     Some((b, made))
@@ -1130,7 +1543,7 @@ pub async fn run(
 /// meanwhile) for at most [`PASS_WRITES`] writes to the library; read-backs written after,
 /// each kept in the record once its bin took it in. Whether the pass was cut off (more to do).
 pub async fn pass(sh: &Arc<Shared>, show: &dyn Show) -> bool {
-    let (readbacks, adopted, cut) = {
+    let (readbacks, adopted, gone, cut) = {
         let _w = sh.codex_writer().exclusive().await;
         let s = sh.clone();
         match tokio::task::spawn_blocking(move || pass_blocking(&s)).await {
@@ -1147,18 +1560,21 @@ pub async fn pass(sh: &Arc<Shared>, show: &dyn Show) -> bool {
                 for problem in &p.problems {
                     tracing::warn!("Codex: a bin's set in the media library: {problem}");
                 }
-                (p.readbacks, p.adopted, p.cut)
+                (p.readbacks, p.adopted, p.gone_elsewhere, p.cut)
             }
             Ok(Err(e)) => {
                 tracing::warn!("Codex: the bins' sets in the media library: {e}");
-                (Vec::new(), Vec::new(), false)
+                (Vec::new(), Vec::new(), Vec::new(), false)
             }
             Err(e) => {
                 tracing::error!("Codex: the bins' sets in the media library: {e}");
-                (Vec::new(), Vec::new(), false)
+                (Vec::new(), Vec::new(), Vec::new(), false)
             }
         }
     };
+    if !gone.is_empty() {
+        trash_gone(sh, show, gone).await;
+    }
     if !adopted.is_empty() {
         take_adopted(sh, show, adopted).await;
     }
@@ -1340,6 +1756,8 @@ async fn take_adopted(sh: &Arc<Shared>, show: &dyn Show, adopted: Vec<Adopted>) 
                             rev: a.rev,
                             items: a.items.clone(),
                             name: a.name.clone(),
+                            entry: a.entry.clone(),
+                            entry_sha: a.entry_sha.clone(),
                         },
                     );
                     tracing::info!(%collection, bin = %bin.0, name = %a.name, "Codex: a bin shared by another campus taken in");
@@ -1376,6 +1794,7 @@ fn pass_blocking(sh: &Arc<Shared>) -> Result<Pass, String> {
             name: c.collection.name.clone(),
             bins: wanted_bins(&content.media_bins, &content.assets, |id| lib.listed_as(id)),
             shared: super::campuses::shared(&sharing, c.collection.id),
+            library_folder: super::library::folder_for(&c.collection.name, c.collection.id),
         });
     }
     let mut record = Record::load(&dir);
@@ -1385,14 +1804,111 @@ fn pass_blocking(sh: &Arc<Shared>) -> Result<Pass, String> {
         }
     };
     let keep = super::campuses::sets_synced(&lib);
-    let pass = reconcile(&lib, &wanted, &mut record, &save, Some(PASS_WRITES), &keep);
+    let trashed: BTreeSet<CollectionId> = codex.deleted.iter().map(|d| d.collection.id).collect();
+    // Deletes made at another campus for every campus, accepted here: those bins go.
+    let before = record.clone();
+    match deleted_elsewhere(&lib, &wanted, &mut record) {
+        Ok(n) if n > 0 => {
+            tracing::info!(
+                bins = n,
+                "Codex: bins' sets deleted at another campus for every campus: the bins go into the trash"
+            )
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("Codex: reading the library's set events: {e}"),
+    }
+    // (A bin no longer there is no longer waited for.)
+    let live: BTreeSet<MediaBinId> = wanted
+        .iter()
+        .flat_map(|c| c.bins.iter().map(|b| b.id))
+        .collect();
+    record.gone_elsewhere.retain(|b, _| live.contains(b));
+    if record != before {
+        save(&record);
+    }
+    let mut pass = reconcile(
+        &lib,
+        &wanted,
+        &mut record,
+        &save,
+        Some(PASS_WRITES),
+        &keep,
+        &trashed,
+    );
+    if let Ok(p) = &mut pass {
+        p.gone_elsewhere = record
+            .gone_elsewhere
+            .iter()
+            .map(|(b, c)| (*c, *b))
+            .collect();
+    }
     lib.note_sets_in_use(record.collections.len() + record.folders.len() + record.bins.len());
     pass
+}
+
+/// Whether bin `bin` of `collection` is in use on this box: something of it live (its media
+/// on a layer now).
+fn bin_in_use(sh: &Shared, collection: CollectionId, bin: MediaBinId) -> bool {
+    if sh.codex().active != collection {
+        return false;
+    }
+    let live = sh.live_documents();
+    if live.contains(&(model::DocumentKind::MediaBin, bin.0)) {
+        return true;
+    }
+    let Some(c) = sh.collection_content(collection) else {
+        return false;
+    };
+    let Some(b) = c.media_bins.iter().find(|b| b.id == bin) else {
+        return false;
+    };
+    let MediaBinKind::Manual { items } = &b.kind else {
+        return false;
+    };
+    items
+        .iter()
+        .any(|i| live.contains(&(model::DocumentKind::MediaAsset, i.trigger.asset.0)))
+}
+
+/// The bins deleted at another campus for every campus put into the trash here, those in
+/// use left for a later pass (said in the log).
+async fn trash_gone(sh: &Arc<Shared>, show: &dyn Show, gone: Vec<(CollectionId, MediaBinId)>) {
+    let by = ChangeBy {
+        client: "another campus".into(),
+        client_id: None,
+        machine: sh.auth().identity().id.to_string(),
+    };
+    for (collection, bin) in gone {
+        if bin_in_use(sh, collection, bin) {
+            tracing::info!(%collection, bin = %bin.0, "Codex: a bin deleted at another campus is in use here: it goes into the trash once it isn't");
+            continue;
+        }
+        let r = sh
+            .codex_writer()
+            .delete_from_elsewhere(
+                sh,
+                show,
+                collection,
+                model::DocumentKind::MediaBin,
+                bin.0,
+                by.clone(),
+            )
+            .await;
+        match r {
+            Ok(_) => {
+                tracing::info!(%collection, bin = %bin.0, "Codex: a bin deleted at another campus put into the trash");
+            }
+            Err(e) => {
+                tracing::warn!(%collection, bin = %bin.0, "Codex: a bin deleted at another campus: {}", e.error.message)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content_sets::Part;
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -1421,6 +1937,7 @@ mod tests {
                         name: Some(format!("own name {}", a.id.0)),
                         enabled: true,
                         trigger: MediaTrigger::new(a.id, MediaLayer::Foreground),
+                        added_at: Some(crate::auth::rfc3339(std::time::SystemTime::now(), true)),
                     })
                     .collect(),
             },
@@ -1478,6 +1995,66 @@ mod tests {
         assert_eq!(w[0].items, ids(&["bbbb"]));
     }
 
+    /// A bin's items' settings travel by library item: another campus's bin of the same
+    /// media (its own item and asset ids) takes them, and then writes the same settings file,
+    /// so the two never write over each other.
+    #[test]
+    fn bin_settings_travel_by_library_item_and_agree_both_ways() {
+        let (a, b) = (asset("aaaa"), asset("bbbb"));
+        let here: HashMap<_, _> = [&a, &b].iter().map(|x| (x.id, (*x).clone())).collect();
+        let mut mine = bin_of(&[&b, &a]);
+        if let MediaBinKind::Manual { items } = &mut mine.kind {
+            items[0].name = Some("Intro".into());
+            items[0].enabled = false;
+            items[0].trigger.layer = MediaLayer::Background;
+            items[0].added_at = Some("2026-01-04T10:00:00Z".into());
+        }
+        let ours = wanted_bins(std::slice::from_ref(&mine), &here, |id| {
+            Some(id.to_string())
+        });
+        assert_eq!(ours[0].settings.len(), 2);
+        assert!(ours[0].settings[0].trigger.get("asset").is_none());
+        let w = settings_write("set-1", &ours[0].settings, "Sunday").unwrap();
+        assert_eq!(w.kind, BIN_ENTRY_KIND);
+        assert_eq!(w.library_folder, "Sunday/Vesper/Bins");
+        assert!(content_sets::is_content_path(&format!(
+            "{}/{}",
+            w.library_folder, w.file_name
+        )));
+
+        // The other campus: the same media, its own assets and items, in another order.
+        let (a2, b2) = (asset("aaaa"), asset("bbbb"));
+        let there: HashMap<_, _> = [&a2, &b2].iter().map(|x| (x.id, (*x).clone())).collect();
+        let theirs = bin_of(&[&a2, &b2]);
+        let r = Readback {
+            collection: CollectionId::new(),
+            bin: theirs.id,
+            name: None,
+            added: Vec::new(),
+            removed: Vec::new(),
+            order: ids(&["bbbb", "aaaa"]),
+            take_order: true,
+            settings: Some(ours[0].settings.clone()),
+            seen: BinSet::default(),
+        };
+        let (out, made) =
+            apply_readback(&theirs, &r, &there, |s| s.to_string(), |_| NewAsset::Never).unwrap();
+        assert!(made.is_empty());
+        let MediaBinKind::Manual { items } = &out.kind else {
+            panic!()
+        };
+        assert_eq!(items[0].trigger.asset, b2.id, "its own asset kept");
+        assert_eq!(items[0].name.as_deref(), Some("Intro"));
+        assert!(!items[0].enabled);
+        assert_eq!(items[0].trigger.layer, MediaLayer::Background);
+        assert_eq!(items[0].added_at.as_deref(), Some("2026-01-04T10:00:00Z"));
+        let back = wanted_bins(std::slice::from_ref(&out), &there, |id| {
+            Some(id.to_string())
+        });
+        let w2 = settings_write("set-1", &back[0].settings, "Sunday").unwrap();
+        assert_eq!(w2.sha256(), w.sha256(), "the same file at both campuses");
+    }
+
     #[test]
     fn a_read_back_keeps_the_bins_own_settings_and_both_sides_changes() {
         let (a, b, c) = (asset("aaaa"), asset("bbbb"), asset("cccc"));
@@ -1493,6 +2070,7 @@ mod tests {
             removed: ids(&["aaaa"]),
             order: ids(&["dddd", "bbbb", "cccc"]),
             take_order: true,
+            settings: None,
             seen: BinSet::default(),
         };
         let (out, made) = apply_readback(
@@ -1553,6 +2131,7 @@ mod tests {
             removed: Vec::new(),
             order: ids(&["aaaa", "bbbb", "eeee"]),
             take_order: true,
+            settings: None,
             seen: BinSet::default(),
         };
         assert!(
@@ -1622,6 +2201,7 @@ mod tests {
             removed: Vec::new(),
             order: ids(&["aaaa"]),
             take_order: true,
+            settings: None,
             seen: BinSet::default(),
         };
         let (out, _) =
@@ -1663,6 +2243,7 @@ mod tests {
             id: c,
             name: "Sunday".into(),
             bins,
+            library_folder: "Sunday".into(),
         }]
     }
 
@@ -1673,7 +2254,24 @@ mod tests {
             folder: folder.iter().map(|s| s.to_string()).collect(),
             audio: false,
             items: items.to_vec(),
+            settings: Vec::new(),
         }
+    }
+
+    /// Every set whole (as the pass read them before it read them in brief).
+    fn library_sets(lib: &MediaLibrary) -> Result<BTreeMap<String, idn_library::Set>, String> {
+        let v = lib
+            .local_request(json!({"op": "sets"}))
+            .map_err(|e| e.to_string())?;
+        Ok(v["sets"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(idn_library::Set::from_json)
+                    .map(|s| (s.id.clone(), s))
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     fn ours(lib: &MediaLibrary) -> Vec<idn_library::Set> {
@@ -1702,7 +2300,16 @@ mod tests {
         );
         let mut record = Record::default();
         // Cut off after two writes (the collection's set and the first bin's).
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, Some(2), &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            Some(2),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert!(p.cut && !record.converted);
         assert_eq!(ours(&lib).len(), 2);
         // A set made but not recorded (a crash between the two): found again by its name.
@@ -1710,7 +2317,16 @@ mod tests {
             .local_request(json!({"op": "set_make", "name": "Motion", "holder": HOLDER,
                                   "parent": record.collections[&c]}))
             .unwrap();
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert!(!p.cut && p.problems.is_empty(), "{p:?}");
         assert!(record.converted);
         assert_eq!(
@@ -1726,7 +2342,16 @@ mod tests {
         assert_eq!(walk.parent.as_deref(), motion["id"].as_str());
         assert_eq!(by_id[&record.bins[&b1].set].items, items[..2].to_vec());
         // Again: nothing to do.
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!((p.made, p.changed, p.deleted), (0, 0, 0), "{p:?}");
         // Saved and loaded: the same.
         record.save(&dir).unwrap();
@@ -1745,14 +2370,32 @@ mod tests {
         let b1 = MediaBinId::new();
         let mut record = Record::default();
         let mut w = wanted(c, vec![bin(b1, "Backgrounds", &[], &items[..1])]);
-        reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         let set_id = record.bins[&b1].set.clone();
         let set = |lib: &MediaLibrary| library_sets(lib).unwrap()[&set_id].clone();
         // Add, reorder, rename, move into a folder.
         w[0].bins[0].items = vec![items[2].clone(), items[0].clone(), items[1].clone()];
         w[0].bins[0].name = "Stills".into();
         w[0].bins[0].folder = vec!["Seasons".into()];
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert!(
             p.readbacks.is_empty(),
             "the Codex's own writes are no change elsewhere"
@@ -1766,7 +2409,16 @@ mod tests {
         );
         // Remove.
         w[0].bins[0].items.remove(1);
-        reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(set(&lib).items, w[0].bins[0].items);
         // An operator naming no holder can't change it (IDN: an owned set).
         let refused = lib.local_request(
@@ -1783,7 +2435,16 @@ mod tests {
             &json!({"op": "set_items", "id": set_id, "how": "set", "ids": [items[1], items[0], items[2]]}),
         )
         .unwrap();
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(p.readbacks.len(), 1, "{p:?}");
         let r = &p.readbacks[0];
         assert_eq!(
@@ -1799,15 +2460,42 @@ mod tests {
         w[0].bins[0].items = r.order.clone();
         let r = r.clone();
         record.read_back(&r);
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert!(p.readbacks.is_empty() && p.changed == 0, "{p:?}");
         // Deleted: its set and its emptied folder's go; the collection's stays.
         w[0].bins.clear();
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(p.deleted, 2, "{p:?}");
         assert_eq!(ours(&lib).len(), 1);
         // The collection gone: its set too.
-        let p = reconcile(&lib, &[], &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &[],
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(p.deleted, 1);
         assert!(ours(&lib).is_empty());
         lib.stop();
@@ -1825,7 +2513,16 @@ mod tests {
         let b1 = MediaBinId::new();
         let mut record = Record::default();
         let w = wanted(c, vec![bin(b1, "Backgrounds", &[], &items[..1])]);
-        reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         let set_id = record.bins[&b1].set.clone();
         let kept = record.bins[&b1].clone();
         let srv = lib.server().unwrap();
@@ -1836,7 +2533,16 @@ mod tests {
         let theirs = vec![items[0].clone(), items[1].clone()];
         // The bin hasn't taken it in (waiting, or its write refused): the bin unchanged.
         for _ in 0..2 {
-            let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+            let p = reconcile(
+                &lib,
+                &w,
+                &mut record,
+                &|_| {},
+                None,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+            )
+            .unwrap();
             assert_eq!(p.readbacks.len(), 1, "{p:?}");
             assert_eq!(p.readbacks[0].added, vec![items[1].clone()]);
             assert_eq!(p.readbacks[0].seen.items, theirs);
@@ -1845,13 +2551,31 @@ mod tests {
             assert_eq!(record.bins[&b1], kept, "the kept revision didn't move on");
         }
         // Taken in: kept; the bin as the set is now, nothing more to do.
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         let r = p.readbacks[0].clone();
         record.read_back(&r);
         assert_eq!(record.bins[&b1], r.seen);
         let mut w = w;
         w[0].bins[0].items = r.order.clone();
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert!(p.readbacks.is_empty() && p.changed == 0, "{p:?}");
         assert_eq!(library_sets(&lib).unwrap()[&set_id].items, theirs);
         lib.stop();
@@ -1873,7 +2597,16 @@ mod tests {
         loop {
             passes += 1;
             assert!(passes < 20, "never done");
-            let p = reconcile(&lib, &w, &mut record, &|_| {}, Some(3), &BTreeSet::new()).unwrap();
+            let p = reconcile(
+                &lib,
+                &w,
+                &mut record,
+                &|_| {},
+                Some(3),
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+            )
+            .unwrap();
             if !p.cut {
                 break;
             }
@@ -1902,7 +2635,16 @@ mod tests {
         let mut record = Record::default();
         let mut w = wanted(c, vec![]);
         w[0].shared = true;
-        reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         let top = record.collections[&c].clone();
         // Another campus: renames the top set, adds a folder with a bin, an audio bin, and a
         // bin holding an item not here.
@@ -1929,7 +2671,16 @@ mod tests {
         };
         fill(&loops, &items[..2]);
         fill(&pads, &items[2..]);
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         let mut got: Vec<(String, Vec<String>, bool, Vec<String>)> = p
             .adopted
             .iter()
@@ -1976,6 +2727,7 @@ mod tests {
                     rev: a.rev,
                     items: a.items.clone(),
                     name: a.name.clone(),
+                    ..BinSet::default()
                 },
             );
         }
@@ -1984,12 +2736,30 @@ mod tests {
         let mut b_pads = bin(b2, "Pads", &[], &items[2..]);
         b_pads.audio = true;
         w[0].bins = vec![b_loops, b_pads];
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert!(p.adopted.is_empty() && p.made == 0, "{p:?}");
         // Deleted elsewhere: not made again.
         lib.local_request(json!({"op": "set_delete", "id": loops, "holder": HOLDER}))
             .unwrap();
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(p.made, 0, "{p:?}");
         assert!(
             p.problems
@@ -1999,7 +2769,16 @@ mod tests {
         );
         // The collection gone while its set is synced: the set stays.
         let keep: BTreeSet<String> = [top.clone()].into_iter().collect();
-        reconcile(&lib, &[], &mut record, &|_| {}, None, &keep).unwrap();
+        reconcile(
+            &lib,
+            &[],
+            &mut record,
+            &|_| {},
+            None,
+            &keep,
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert!(library_sets(&lib).unwrap().contains_key(&top));
         assert!(!record.collections.contains_key(&c));
         lib.stop();
@@ -2016,7 +2795,16 @@ mod tests {
         let mut record = Record::default();
         let mut w = wanted(c, vec![]);
         w[0].shared = true;
-        reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         let top = record.collections[&c].clone();
         let mk = |name: &str, parent: &str| -> String {
             lib.local_request(
@@ -2045,7 +2833,16 @@ mod tests {
         fill(&deep, &items[..1]);
         let fits = mk("Fits", &at_most);
         fill(&fits, &items[1..]);
-        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &BTreeSet::new()).unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         let names: Vec<&str> = p.adopted.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, vec!["Fits"], "{p:?}");
         assert_eq!(p.adopted[0].folder.len(), MAX_BIN_FOLDER_DEPTH);
@@ -2055,6 +2852,376 @@ mod tests {
                 .any(|x| x.contains("Too deep") && x.contains("deeper than bins go")),
             "{p:?}"
         );
+        lib.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A pass's reading (every set in brief, whole only the sets that hold media items, a
+    /// part's never) sees each set as reading every set whole did: place, name, owner,
+    /// revision, children and items.
+    #[test]
+    fn the_pass_sees_the_sets_as_a_whole_read_does() {
+        let (dir, lib, items) = library(3);
+        let c = CollectionId::new();
+        let (b1, b2) = (MediaBinId::new(), MediaBinId::new());
+        let w = wanted(
+            c,
+            vec![
+                bin(b1, "Backgrounds", &[], &items[..2]),
+                bin(b2, "Empty", &["Motion"], &[]),
+            ],
+        );
+        let mut record = Record::default();
+        reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let top = record.collections[&c].clone();
+        let parts = content_sets::find_or_make_parts(&lib, &top, &record.known_sets())
+            .unwrap()
+            .parts;
+        let (seen, part_ids) = pass_sets(&lib).unwrap();
+        let whole = library_sets(&lib).unwrap();
+        assert_eq!(
+            seen.keys().collect::<Vec<_>>(),
+            whole.keys().collect::<Vec<_>>()
+        );
+        let view = |s: &idn_library::Set| {
+            (
+                s.name.clone(),
+                s.parent.clone(),
+                s.holder.clone(),
+                s.rev,
+                s.children.clone(),
+                s.items.clone(),
+            )
+        };
+        for (id, s) in &whole {
+            assert_eq!(view(&seen[id]), view(s), "set {id}");
+        }
+        let want: BTreeSet<String> = Part::ALL.iter().map(|p| parts.of(*p).to_string()).collect();
+        assert_eq!(part_ids, want);
+        // The parts' entries (their markers) are never read by the pass.
+        for p in &part_ids {
+            assert!(seen[p].entries.is_empty(), "{:?}", seen[p]);
+        }
+        lib.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A shared collection's content parts (sets with a `vesper-part` marker under its
+    /// top-level set) never become bins; a bin made at another campus beside them does.
+    #[test]
+    fn a_shared_collections_content_parts_are_never_taken_as_bins() {
+        let (dir, lib, items) = library(2);
+        let c = CollectionId::new();
+        let mut record = Record::default();
+        let mut w = wanted(c, vec![]);
+        w[0].shared = true;
+        reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let top = record.collections[&c].clone();
+        let parts = content_sets::find_or_make_parts(&lib, &top, &record.known_sets())
+            .unwrap()
+            .parts;
+        let loops = lib
+            .local_request(
+                json!({"op": "set_make", "name": "Loops", "parent": top, "holder": HOLDER}),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rev = library_sets(&lib).unwrap()[&loops].rev;
+        lib.local_request(json!({"op": "set_items", "id": loops, "how": "set", "ids": items, "holder": HOLDER, "rev": rev}))
+            .unwrap();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let names: Vec<&str> = p.adopted.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["Loops"], "{p:?}");
+        assert!(p.problems.is_empty(), "{p:?}");
+        assert_eq!((p.made, p.deleted), (0, 0), "{p:?}");
+        let brief = content_sets::sets_brief(&lib).unwrap();
+        for part in Part::ALL {
+            assert!(brief[parts.of(part)].is_part());
+        }
+        lib.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A bin named like a part ("Themes") at a collection's top gets a set of its own: a part
+    /// set is never found again by name as a bin's, and the bins' passes leave the parts as
+    /// they are.
+    #[test]
+    fn a_bin_named_like_a_part_gets_its_own_set() {
+        let (dir, lib, items) = library(1);
+        let c = CollectionId::new();
+        let mut record = Record::default();
+        let mut w = wanted(c, vec![]);
+        reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let top = record.collections[&c].clone();
+        let parts = content_sets::find_or_make_parts(&lib, &top, &record.known_sets())
+            .unwrap()
+            .parts;
+        let b = MediaBinId::new();
+        w[0].bins = vec![bin(b, "Themes", &[], &items)];
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert!(p.problems.is_empty(), "{p:?}");
+        let set = record.bins[&b].set.clone();
+        assert_ne!(set, parts.themes);
+        assert_eq!(library_sets(&lib).unwrap()[&set].items, items);
+        // The bin gone again: its set goes, the parts stay.
+        w[0].bins.clear();
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(p.deleted, 1, "{p:?}");
+        let brief = content_sets::sets_brief(&lib).unwrap();
+        assert!(!brief.contains_key(&set));
+        for part in Part::ALL {
+            assert!(brief[parts.of(part)].is_part());
+            assert_eq!(library_sets(&lib).unwrap()[parts.of(part)].entries.len(), 1);
+        }
+        lib.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A bin and a bin folder deleted "everywhere": the pass that deletes their sets takes
+    /// the person's choice (and a bin deleted "only here" leaves none behind).
+    #[test]
+    fn a_delete_everywhere_is_taken_by_the_pass_that_deletes_the_set() {
+        let (dir, lib, items) = library(2);
+        let c = CollectionId::new();
+        let (b1, b2) = (MediaBinId::new(), MediaBinId::new());
+        let w = wanted(
+            c,
+            vec![
+                bin(b1, "Backgrounds", &["Motion"], &items[..1]),
+                bin(b2, "Walk-in", &[], &items[1..]),
+            ],
+        );
+        let mut record = Record::default();
+        let none = BTreeSet::new();
+        let trashed = BTreeSet::new();
+        reconcile(&lib, &w, &mut record, &|_| {}, None, &none, &trashed).unwrap();
+        let folder = folder_key(c, false, &["Motion".to_string()]);
+        assert!(record.folders.contains_key(&folder), "{record:?}");
+        let (set1, set2) = (record.bins[&b1].set.clone(), record.bins[&b2].set.clone());
+        record.everywhere.insert(bin_key(b1));
+        record.everywhere.insert(folder.clone());
+        // The folder deleted with its bin.
+        let w = wanted(c, vec![bin(b2, "Walk-in", &[], &items[1..])]);
+        let p = reconcile(&lib, &w, &mut record, &|_| {}, None, &none, &trashed).unwrap();
+        assert!(p.problems.is_empty(), "{p:?}");
+        let left = content_sets::sets_brief(&lib).unwrap();
+        assert!(!left.contains_key(&set1));
+        assert!(!record.folders.contains_key(&folder));
+        assert!(
+            record.everywhere.is_empty(),
+            "taken: {:?}",
+            record.everywhere
+        );
+        // The other bin, only here: nothing recorded, its set goes.
+        let p = reconcile(
+            &lib,
+            &wanted(c, Vec::new()),
+            &mut record,
+            &|_| {},
+            None,
+            &none,
+            &trashed,
+        )
+        .unwrap();
+        assert!(p.problems.is_empty(), "{p:?}");
+        assert!(!content_sets::sets_brief(&lib).unwrap().contains_key(&set2));
+        lib.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A bin's set, and a folder's set with a bin under it, deleted at another campus for
+    /// every campus (IDN's `deleted_elsewhere` for a set): those bins wait for the trash and
+    /// their sets are never made again; a delete of entries only, or of another set, takes
+    /// nothing.
+    #[test]
+    fn bins_deleted_everywhere_at_another_campus_go_and_are_not_made_again() {
+        use content_sets::{SetChange, SetEvent};
+        let (dir, lib, items) = library(3);
+        let c = CollectionId::new();
+        let (b1, b2, b3) = (MediaBinId::new(), MediaBinId::new(), MediaBinId::new());
+        let w = wanted(
+            c,
+            vec![
+                bin(b1, "Backgrounds", &[], &items[..1]),
+                bin(b2, "Walk-in", &["Motion"], &items[1..2]),
+                bin(b3, "Countdown", &[], &items[2..]),
+            ],
+        );
+        let mut record = Record::default();
+        let none = BTreeSet::new();
+        reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &none,
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let folder = record.folders[&folder_key(c, false, &["Motion".to_string()])].clone();
+        let ev = |set: &str, ids: Vec<String>| SetEvent {
+            set: set.to_string(),
+            rev: None,
+            seq: None,
+            more: false,
+            change: SetChange::DeletedElsewhere { ids, by: None },
+        };
+        let events = vec![
+            ev(&record.bins[&b1].set, vec![]),
+            ev(&folder, vec![]),
+            // Entries of a set deleted: not the set.
+            ev(&record.bins[&b3].set, vec!["0000000000000001".into()]),
+        ];
+        // (As the library has it: those sets gone here.)
+        lib.local_request(json!({"op": "set_delete", "id": record.bins[&b1].set,
+                                 "holder": HOLDER}))
+            .unwrap();
+        lib.local_request(
+            json!({"op": "set_delete", "id": folder, "with_children": true,
+                                 "holder": HOLDER}),
+        )
+        .unwrap();
+        assert_eq!(take_deleted_elsewhere(events, &w, &mut record), 2);
+        let gone: Vec<MediaBinId> = record.gone_elsewhere.keys().copied().collect();
+        let mut want = vec![b1, b2];
+        want.sort();
+        assert_eq!(gone, want);
+        assert!(record.bins.contains_key(&b3));
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &none,
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert!(p.problems.is_empty(), "{p:?}");
+        assert_eq!(p.made, 0, "nothing made again: {p:?}");
+        assert!(!record.bins.contains_key(&b1) && !record.bins.contains_key(&b2));
+        lib.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A collection in the collection trash keeps every set (its top-level set with the parts
+    /// under it, its folders', its bins'), and its record; purged (neither wanted nor in the
+    /// trash), they go.
+    #[test]
+    fn a_trashed_collection_keeps_its_sets_until_it_is_purged() {
+        let (dir, lib, items) = library(1);
+        let c = CollectionId::new();
+        let b = MediaBinId::new();
+        let w = wanted(c, vec![bin(b, "Loops", &["Motion"], &items)]);
+        let mut record = Record::default();
+        let none = BTreeSet::new();
+        reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &none,
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let top = record.collections[&c].clone();
+        let parts = content_sets::find_or_make_parts(&lib, &top, &record.known_sets())
+            .unwrap()
+            .parts;
+        let before = ours(&lib).len();
+        let kept = record.clone();
+        // In the trash: nothing deleted, the record as it was.
+        let trashed: BTreeSet<CollectionId> = [c].into_iter().collect();
+        let p = reconcile(&lib, &[], &mut record, &|_| {}, None, &none, &trashed).unwrap();
+        assert_eq!(p.deleted, 0, "{p:?}");
+        assert_eq!(ours(&lib).len(), before);
+        assert_eq!(record, kept);
+        // Restored: the same sets again, nothing made.
+        let p = reconcile(
+            &lib,
+            &w,
+            &mut record,
+            &|_| {},
+            None,
+            &none,
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!((p.made, p.deleted), (0, 0), "{p:?}");
+        // Purged: every set goes, the parts with the top-level set.
+        let p = reconcile(
+            &lib,
+            &[],
+            &mut record,
+            &|_| {},
+            None,
+            &none,
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert!(p.deleted >= 3, "{p:?}");
+        let left = content_sets::sets_brief(&lib).unwrap();
+        assert!(!left.contains_key(&top));
+        assert!(!left.contains_key(parts.of(Part::Themes)));
+        assert!(record.collections.is_empty() && record.bins.is_empty());
         lib.stop();
         std::fs::remove_dir_all(&dir).ok();
     }

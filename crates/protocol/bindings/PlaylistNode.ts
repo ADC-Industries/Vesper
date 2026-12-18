@@ -32,6 +32,15 @@ sortKey?: string,
  */
 kind?: PlaylistNodeKind, 
 /**
+ * Creation time (unset on documents from before it was kept: the lists then use the
+ * file's earliest known time).
+ */
+createdAt?: string, 
+/**
+ * Last change of its content (moves and order changes don't count; unset as `createdAt`).
+ */
+modifiedAt?: string, 
+/**
  * Import provenance.
  */
 import?: ImportInfo, };

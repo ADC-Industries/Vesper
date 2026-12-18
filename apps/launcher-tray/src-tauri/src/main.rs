@@ -11,8 +11,12 @@
 //! (the flyout, under the top bar by the pointer), "Open Vesper Launcher" and "Quit".
 //!
 //! The flyout's buttons navigate to `/tray/do/<action>` (`open`, `diagnostics`, `hide`, `quit`,
-//! `size?h=`, `open-url?u=`); the tray acts on those navigations and stops them, so its pages
-//! need no Tauri commands. `open-url` (Site settings, from the flyout or the window) opens the
+//! `size?h=`, `open-url?u=`, `launch?p=`); the tray acts on those navigations and stops them, so
+//! its pages need no Tauri commands. `launch?p=<product>` (Open, in the flyout and the window)
+//! starts an installed app (Oriel, Transept, Cantor | Live) in the person's session, which the
+//! service can't: the program the service's overview names for it (`programs`, never one from
+//! the link), and says how it went to the service (`POST /launcher/v1/products/{p}/opened`). The
+//! apps are single-instance: one already running comes to the front. `open-url` (Site settings, from the flyout or the window) opens the
 //! site's settings on the desktop with the system's opener: the service runs as SYSTEM/root and
 //! can't, so the tray, in the person's session, does. It opens only Oriel's `vesper-oriel://site`
 //! and `vesper-oriel://open` links and the server's web control (`http(s)://<server>:<port>/…`),
@@ -121,6 +125,116 @@ fn overview(addr: SocketAddr) -> Option<serde_json::Value> {
         .nth(1)
         .filter(|c| *c == "200")
         .and_then(|_| serde_json::from_str(body).ok())
+}
+
+/// `POST path` with a JSON `body` to the service, as a program on this machine: whether it
+/// answered 2xx.
+fn post_json(addr: SocketAddr, path: &str, body: &str) -> bool {
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    if write!(
+        s,
+        "POST {path} HTTP/1.0\r\nHost: {addr}\r\nUser-Agent: vesper-launcher-tray\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .is_err()
+    {
+        return false;
+    }
+    let mut b = Vec::new();
+    let _ = s.read_to_end(&mut b);
+    String::from_utf8_lossy(&b)
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|c| c.starts_with('2'))
+}
+
+/// The program to start for `product`'s Open, from the service's overview (`programs`, only
+/// installed apps whose program is there), or why not in plain words.
+fn launch_target(
+    overview: Option<&serde_json::Value>,
+    product: &str,
+) -> Result<std::path::PathBuf, String> {
+    let Some(o) = overview else {
+        return Err("the Vesper Launcher service isn't answering".into());
+    };
+    let ok_id = !product.is_empty()
+        && product
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let program = o["programs"][product].as_str().filter(|_| ok_id);
+    let Some(program) = program else {
+        return Err("it isn't installed on this PC".into());
+    };
+    let path = std::path::PathBuf::from(program);
+    if !path.is_absolute() {
+        return Err(format!("its program {program} isn't a full path"));
+    }
+    Ok(path)
+}
+
+/// `/tray/do/launch?p=<product>`: starts the app in this session and tells the service how it
+/// went (it shows a failure on the app's row).
+fn launch(action: &Url) {
+    let Some(product) = action
+        .query_pairs()
+        .find(|(k, _)| k == "p")
+        .map(|(_, v)| v.into_owned())
+    else {
+        return;
+    };
+    let addr = api_addr();
+    let problem = launch_target(overview(addr).as_ref(), &product).and_then(|exe| {
+        let mut c = std::process::Command::new(&exe);
+        if let Some(dir) = exe.parent() {
+            c.current_dir(dir);
+        }
+        let mut child = c
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("it didn't start: {e}"))?;
+        // An app that stops at once with an error didn't open (one already running passes
+        // the request to it and ends with 0).
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            match child.try_wait() {
+                Ok(Some(st)) if !st.success() => {
+                    return Err(format!("it closed as it started ({st})"));
+                }
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                _ => break,
+            }
+        }
+        // (Waited for so that it leaves no zombie behind.)
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    });
+    let problem = problem.err();
+    if let Some(p) = &problem {
+        log(&format!("couldn't open {product}: {p}"));
+    }
+    let body = serde_json::json!({ "problem": problem }).to_string();
+    let path: String = format!(
+        "/launcher/v1/products/{}/opened",
+        product
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect::<String>()
+    );
+    if !post_json(addr, &path, &body) {
+        log(&format!(
+            "couldn't tell the service how opening {product} went"
+        ));
+    }
 }
 
 /// Whether the tray stays when started at sign-in, from the service's overview: not when its
@@ -421,6 +535,10 @@ fn flyout_action(app: &AppHandle, url: &Url) {
             hide();
             open_url(url);
         }
+        "launch" => {
+            hide();
+            launch(url);
+        }
         "quit" => app.exit(0),
         "size" => {
             let h = url
@@ -525,6 +643,14 @@ fn main() {
                         if from_service(url) {
                             let url = url.clone();
                             std::thread::spawn(move || open_url(&url));
+                        }
+                        return false;
+                    }
+                    // Open an app (its card's Open): started here, in the person's session.
+                    if url.path() == "/tray/do/launch" {
+                        if from_service(url) {
+                            let url = url.clone();
+                            std::thread::spawn(move || launch(&url));
                         }
                         return false;
                     }
@@ -694,5 +820,22 @@ mod tests {
         // Without a site, only this PC's server.
         assert!(!alone("http://192.0.2.10:5555/#/site"));
         assert!(!alone("vesper-oriel://site?server=192.0.2.10%3A5555"));
+    }
+
+    #[test]
+    fn open_starts_only_the_program_the_service_names() {
+        let o = serde_json::json!({"programs": {"vesper-oriel": "/usr/bin/vesper-oriel", "odd": "vesper"}});
+        assert_eq!(
+            launch_target(Some(&o), "vesper-oriel").unwrap(),
+            std::path::PathBuf::from("/usr/bin/vesper-oriel")
+        );
+        assert!(launch_target(Some(&o), "vesper-transept")
+            .unwrap_err()
+            .contains("isn't installed"));
+        assert!(launch_target(Some(&o), "../etc").is_err());
+        assert!(launch_target(Some(&o), "odd").is_err(), "not a full path");
+        assert!(launch_target(None, "vesper-oriel")
+            .unwrap_err()
+            .contains("isn't answering"));
     }
 }

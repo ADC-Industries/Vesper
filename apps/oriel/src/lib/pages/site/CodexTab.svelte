@@ -7,7 +7,7 @@
   import type { Snippet } from "svelte";
   import { Button, StatusDot } from "@vesper/ui";
   import { useSite } from "../../site/host";
-  import { formatBytes } from "../library/logic";
+  import { formatBytes, storageParts } from "../library/logic";
   import { boxName } from "../../server/codexBox";
   import { formatWhen } from "./logic";
   import ExportCard from "./ExportCard.svelte";
@@ -53,7 +53,7 @@
   <span class="fig"><span class="st-meta">Shown here</span><span>{codex?.collectionName ?? "–"}</span></span>
   <span class="fig"><span class="st-meta">Collections</span><span>{codex?.collections ?? "–"}</span></span>
   {#if st}
-    <span class="fig"><span class="st-meta">Media</span><span>{formatBytes(st.library.bytes)} · {st.library.items} files</span></span>
+    {#each storageParts(st) as part (part.label)}<span class="fig" data-testid="codex-storage-part"><span class="st-meta">{part.label}</span><span>{part.text}</span></span>{/each}
     <span class="fig"><span class="st-meta">Disk free</span><span>{formatBytes(st.disk.available)} of {formatBytes(st.disk.total)}</span></span>
   {/if}
   <span class="fig"><span class="st-meta">Last export</span><span>{formatWhen(sitePage.exportStatus?.last?.createdAt)}</span></span>

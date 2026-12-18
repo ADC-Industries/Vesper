@@ -42,6 +42,7 @@ fn extras(fx: &Fixture) -> (MediaBin, MediaAsset, MediaAsset, Presentation) {
         name: None,
         enabled: true,
         trigger: MediaTrigger::new(a.id, MediaLayer::Background),
+        added_at: None,
     };
     let bin = MediaBin {
         name: "Backgrounds".into(),

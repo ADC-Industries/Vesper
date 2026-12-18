@@ -46,9 +46,19 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/looks", get(looks))
 }
 
-fn summary(d: &ShowData, p: &Presentation) -> PresentationSummary {
+/// The last uses this server noted (see [`crate::last_used`]), for the summaries.
+type Used = HashMap<uuid::Uuid, String>;
+
+fn summary(d: &ShowData, p: &Presentation, used: &Used) -> PresentationSummary {
     let song = p.song_info.as_ref();
     let theme = crate::themes::presentation_theme(p);
+    let times = crate::doc_times::times(
+        &d.content.root,
+        model::DocumentKind::Presentation,
+        p.id.0,
+        p.created_at.as_deref(),
+        p.modified_at.as_deref(),
+    );
     PresentationSummary {
         id: p.id,
         name: p.name.clone(),
@@ -56,7 +66,9 @@ fn summary(d: &ShowData, p: &Presentation) -> PresentationSummary {
         category: p.category.clone(),
         slide_count: p.slides().count() as u32,
         destination: p.destination,
-        modified_at: p.modified_at.clone(),
+        created_at: times.created,
+        modified_at: times.modified,
+        last_used_at: used.get(&p.id.0).cloned(),
         kind: p.kind(),
         authors: song
             .and_then(|s| s.authors.clone())
@@ -110,6 +122,7 @@ async fn library_presentations(
 ) -> ApiResult<Vec<PresentationSummary>> {
     let id: LibraryId = parse_id(&id, "library id")?;
     let d = app.shared.data();
+    let used = app.shared.last_used.times();
     if !d.content.libraries.contains_key(&id) {
         return Err(err(
             ErrorCode::NotFound,
@@ -120,16 +133,17 @@ async fn library_presentations(
         .presentations
         .iter()
         .filter(|p| p.library == Some(id))
-        .map(|p| summary(&d, p))
+        .map(|p| summary(&d, p, &used))
         .collect())
 }
 
 async fn presentations(State(app): State<AppState>) -> ApiResult<Vec<PresentationSummary>> {
     let d = app.shared.data();
+    let used = app.shared.last_used.times();
     ok(d.content
         .presentations
         .iter()
-        .map(|p| summary(&d, p))
+        .map(|p| summary(&d, p, &used))
         .collect())
 }
 
@@ -206,7 +220,7 @@ async fn presentation_original(
     })
 }
 
-fn tree(d: &ShowData) -> Vec<PlaylistTreeNode> {
+fn tree(d: &ShowData, used: &Used) -> Vec<PlaylistTreeNode> {
     let mut children: HashMap<Option<PlaylistId>, Vec<&model::PlaylistNode>> = HashMap::new();
     for n in d.content.playlists.values() {
         let parent = n.parent.filter(|p| d.content.playlists.contains_key(p));
@@ -221,6 +235,8 @@ fn tree(d: &ShowData) -> Vec<PlaylistTreeNode> {
         });
     }
     fn build(
+        d: &ShowData,
+        used: &Used,
         parent: Option<PlaylistId>,
         children: &HashMap<Option<PlaylistId>, Vec<&model::PlaylistNode>>,
         seen: &mut HashSet<PlaylistId>,
@@ -238,22 +254,32 @@ fn tree(d: &ShowData) -> Vec<PlaylistTreeNode> {
                 ),
                 _ => (PlaylistNodeType::Folder, 0, None),
             };
+            let times = crate::doc_times::times(
+                &d.content.root,
+                model::DocumentKind::PlaylistNode,
+                n.id.0,
+                n.created_at.as_deref(),
+                n.modified_at.as_deref(),
+            );
             out.push(PlaylistTreeNode {
                 id: n.id,
                 name: n.name.clone(),
                 kind,
                 purpose,
                 item_count,
-                children: build(Some(n.id), children, seen),
+                created_at: times.created,
+                modified_at: times.modified,
+                last_used_at: purpose.and_then(|_| used.get(&n.id.0).cloned()),
+                children: build(d, used, Some(n.id), children, seen),
             });
         }
         out
     }
-    build(None, &children, &mut HashSet::new())
+    build(d, used, None, &children, &mut HashSet::new())
 }
 
 async fn playlists(State(app): State<AppState>) -> ApiResult<Vec<PlaylistTreeNode>> {
-    ok(tree(&app.shared.data()))
+    ok(tree(&app.shared.data(), &app.shared.last_used.times()))
 }
 
 async fn playlist(
@@ -270,6 +296,7 @@ async fn playlist(
     let PlaylistNodeKind::Playlist { purpose, items } = &n.kind else {
         return Err(err(ErrorCode::BadRequest, format!("{} is a folder", id.0)));
     };
+    let used = app.shared.last_used.times();
     let items = items
         .iter()
         .map(|it| {
@@ -277,7 +304,7 @@ async fn playlist(
                 PlaylistItemKind::Presentation { presentation, .. } => d
                     .content
                     .presentation(presentation.id)
-                    .map(|p| summary(&d, p)),
+                    .map(|p| summary(&d, p, &used)),
                 _ => None,
             };
             let fallback = match &it.kind {

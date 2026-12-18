@@ -668,13 +668,15 @@ pub fn suffix_for(origin: Option<&PackageOrigin>) -> String {
     }
 }
 
-/// Fields of a document's place and use, not its content: a re-import compares without them
-/// (showing a song changes when it was last used, on either side).
+/// Fields of a document's place, times and use, not its content: a re-import compares without
+/// them (showing a song changes when it was last used, on either side; a copy made elsewhere
+/// has its own times).
 const PLACEMENT: &[&str] = &[
     "library",
     "sortKey",
     "parent",
     "schemaVersion",
+    "createdAt",
     "modifiedAt",
     "lastUsedAt",
 ];

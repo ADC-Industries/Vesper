@@ -21,4 +21,9 @@ enabled?: boolean,
 /**
  * What triggering the item does.
  */
-trigger: MediaTrigger, };
+trigger: MediaTrigger, 
+/**
+ * When it was put into the bin (RFC 3339 UTC), for the bin's "Date added" sort; `None`
+ * for one from before times were kept.
+ */
+addedAt?: string, };

@@ -127,6 +127,7 @@ fn add_clip(
             playback,
             ..MediaTrigger::new(asset.id, MediaLayer::Background)
         },
+        added_at: None,
     };
     (Clip { asset }, item)
 }

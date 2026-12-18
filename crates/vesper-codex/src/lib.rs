@@ -76,6 +76,13 @@
 //! - [`library`]: the Codex's media library (IDN's), its items' files, "in use" marks, serving.
 //! - [`item_data`]: the Codex's own data on library items (travels with the file).
 //! - [`bin_sets`]: manual media bins on the library's sets (holder `vesper-codex`), both ways.
+//! - [`content_sets`]: a collection's presentations, themes and playlists on its part sets of
+//!   the library (Presentations, Themes, Playlists under its top-level set), and
+//!   [`content_file`]: the content file each entry's item holds; [`content_publish`]: the
+//!   documents (the working copy) published to them after every write, the conversion;
+//!   [`content_readback`]: what reaches them from elsewhere read back into the documents;
+//!   [`content_choices`]: documents waiting for a person's choice, and the choice;
+//!   [`content_deletes`]: a delete's scope (here or everywhere) in a synced collection.
 //! - [`media_migration`]: the old managed media store moved into the library.
 //! - [`uploads`]: resumable media uploads (SHA-256 checked, taken into the library, deduplicated
 //!   by it).
@@ -110,6 +117,12 @@ pub mod blobs;
 pub mod campuses;
 pub mod collection_trash;
 pub mod collision;
+pub mod content_choices;
+pub mod content_deletes;
+pub mod content_file;
+pub mod content_publish;
+pub mod content_readback;
+pub mod content_sets;
 pub mod data;
 pub mod disk;
 pub mod duplicates;

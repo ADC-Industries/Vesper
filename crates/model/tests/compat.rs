@@ -262,6 +262,7 @@ fn media_asset_relink_state_round_trips() {
                 name: None,
                 enabled: true,
                 trigger: defaults.trigger(asset.id),
+                added_at: None,
             }],
             import_behavior: defaults,
             scanned_at: None,

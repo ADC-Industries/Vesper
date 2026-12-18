@@ -37,6 +37,15 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await settle(300);
       await shot("site-updates-add-app-queued");
     });
+    await step("site updates: local control of updates off", async () => {
+      await page.getByTestId("updates-local").scrollIntoViewIfNeeded();
+      await page.getByTestId("updates-local-control").click();
+      await page.getByTestId("updates-local-hint").getByText("Off: updates are started only here").waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-updates-local-off");
+      await page.getByTestId("updates-local-control").click();
+      await page.getByTestId("updates-local-hint").getByText("On: someone at a PC").waitFor({ timeout: 5000 });
+    });
     await step("site updates: releases from GitHub", async () => {
       await page.getByTestId("updates-github").scrollIntoViewIfNeeded();
       await page.getByTestId("updates-github-status").getByText("Last checked").waitFor({ timeout: 5000 });

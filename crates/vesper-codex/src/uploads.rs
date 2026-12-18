@@ -1097,6 +1097,7 @@ fn bin_item_for(asset: model::MediaAssetId, kind: MediaKind) -> MediaBinItem {
         name: None,
         enabled: true,
         trigger: MediaTrigger::new(asset, layer),
+        added_at: Some(crate::auth::rfc3339(std::time::SystemTime::now(), true)),
     }
 }
 

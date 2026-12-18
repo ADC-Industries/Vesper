@@ -4,7 +4,7 @@
 // rest of Oriel reads them (`mediaState.mediaBins`, `session.globalGroups`); they are read again
 // after each write here (the `documentChanged` that follows does the same for other Oriels).
 
-import type { CollectionMedia, GlobalGroup, MediaBinDetail, PlaylistDetail } from "$protocol";
+import type { BinBrowser, CollectionMedia, GlobalGroup, MediaBinDetail, PlaylistDetail } from "$protocol";
 import { type Connection, ApiRequestError, type RestClient, errorText } from "@vesper/client";
 import { addToBinOps, addToPlaylistOps, binLabel, binMove, groupMove, mediaBinRows, nameOk, type BinRow } from "../pages/library/bins";
 import { mediaKind } from "../pages/library/logic";
@@ -14,6 +14,8 @@ import { mediaState } from "./media.svelte";
 import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";
 import { sitePage } from "./site.svelte";
+import { contentChoices } from "./contentChoices.svelte";
+import { deleteQuery } from "../contentChoices";
 
 /** What a drop or "Add to" puts media into. */
 export type BinTarget = { kind: "bin"; id: string } | { kind: "playlist"; id: string };
@@ -140,16 +142,50 @@ class BinsPage {
     if (await this.op(`Moving “${row.name}”`, (rest) => rest.updateMediaBin(row.id, { after: m.after }))) await this.refresh();
   }
 
+  /** Deletes a bin: a manual bin holding items asks where they go (the trash with it, or
+   * another manual bin); a synced collection asks only here or everywhere. */
   async deleteBin(row: BinRow) {
-    const ok = await shell.confirm(
-      `Delete “${binLabel(row)}”`,
-      `The bin goes to Recently deleted. Its ${row.itemCount === 1 ? "file stays" : "files stay"} in the collection.`,
-      "Delete",
-      true,
-    );
-    if (!ok) return;
-    if (!(await this.op(`Deleting “${row.name}”`, (rest) => rest.deleteMediaBin(row.id)))) return;
+    const n = row.itemCount;
+    const targets = this.rows.filter((r) => r.kind === "manual" && r.id !== row.id).map((r) => ({ value: r.id, label: binLabel(r) }));
+    const a = await shell.askDelete({
+      title: `Delete “${binLabel(row)}”`,
+      message: `The bin goes to Recently deleted. Its ${n === 1 ? "file stays" : "files stay"} in the collection.`,
+      campuses: contentChoices.syncedTo(),
+      ...(row.kind === "manual" && n > 0 ? { contents: { holder: "bin" as const, what: `It holds ${n === 1 ? "1 item" : `${n} items`}.`, targets } } : {}),
+    });
+    if (!a) return;
+    const conn = session.conn;
+    const del = () => conn!.rest.deleteMediaBin(row.id, deleteQuery(a));
+    const d = await this.op(`Deleting “${row.name}”`, del);
+    if (!d) return;
+    // Undo: the bin back from the trash, with the items it moved into another bin.
+    session.editor?.recordBinDelete("Delete Bin", d, del, () => void Promise.all([this.refresh(), libraryPage.loadTrash()]));
     libraryPage.go({ kind: "media", media: "image" });
+    await Promise.all([this.refresh(), libraryPage.loadTrash()]);
+  }
+
+  /** Deletes a bin folder (`path`: the folder's, outermost first): its bins go up a level,
+   * into the trash, or their items into another manual bin. */
+  async deleteBinFolder(f: { path: string[]; browser: BinBrowser }) {
+    const inside = (r: BinRow) => f.path.every((p, i) => r.path[i] === p);
+    const bins = this.rows.filter(inside).length;
+    const targets = this.rows.filter((r) => r.kind === "manual" && !inside(r)).map((r) => ({ value: r.id, label: binLabel(r) }));
+    const name = f.path.join(" › ");
+    const a = await shell.askDelete({
+      title: `Delete the folder “${name}”`,
+      message: "The folder goes away; files stay in the collection.",
+      campuses: contentChoices.syncedTo(),
+      contents: { holder: "binFolder", what: `It holds ${bins === 1 ? "1 bin" : `${bins} bins`}.`, targets },
+    });
+    if (!a?.contents) return;
+    const contents = a.contents;
+    const conn = session.conn;
+    const del = () =>
+      conn!.rest.deleteMediaBinFolder({ browser: f.browser, folder: f.path, contents, everywhere: a.everywhere, ...(contents === "move" && a.to ? { to: a.to } : {}) });
+    const d = await this.op(`Deleting “${name}”`, del);
+    if (!d) return;
+    // Undo: its bins back from the trash (and the items they moved), or back into the folder.
+    session.editor?.recordBinDelete("Delete Folder", d, del, () => void Promise.all([this.refresh(), libraryPage.loadTrash()]));
     await Promise.all([this.refresh(), libraryPage.loadTrash()]);
   }
 
@@ -217,9 +253,14 @@ class BinsPage {
   }
 
   async deleteMediaPlaylist(p: { id: string; name: string }) {
-    const ok = await shell.confirm(`Delete “${p.name}”`, "The playlist goes to Recently deleted. Its files stay in the collection.", "Delete", true);
-    if (!ok) return;
-    if (!(await this.op(`Deleting “${p.name}”`, (rest) => rest.deletePlaylist(p.id)))) return;
+    const a = await shell.askDelete({
+      title: `Delete “${p.name}”`,
+      message: "The playlist goes to Recently deleted. Its files stay in the collection.",
+      // A media playlist is one of the collection's playlists: their own sync.
+      campuses: contentChoices.playlistsSyncedTo(),
+    });
+    if (!a) return;
+    if (!(await this.op(`Deleting “${p.name}”`, (rest) => rest.deletePlaylist(p.id, deleteQuery(a))))) return;
     libraryPage.go({ kind: "media", media: "image" });
     await session.refetch("playlistNode", async (conn) => {
       session.playlistTree = await conn.rest.playlists();

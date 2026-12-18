@@ -26,4 +26,14 @@ slides: Array<TemplateSlideSummary>,
 /**
  * Presentations that follow it (linked themes).
  */
-usedBy: number, };
+usedBy: number, 
+/**
+ * When it was made (RFC 3339): the document's own time, else its file's earliest known
+ * time (its first kept version, else the file's last write).
+ */
+createdAt?: string, 
+/**
+ * Last change of its content (RFC 3339): the document's own time, else its file's last
+ * write.
+ */
+modifiedAt?: string, };

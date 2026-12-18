@@ -367,6 +367,7 @@ async fn keep_package(l: &Arc<Launcher>, product: &str, version: &str) {
 pub fn report_once(c: &Channel, l: &Launcher) -> anyhow::Result<Vec<LauncherAction>> {
     let r = c.report(&l.report()).map(|a| {
         l.note_site_github(a.github);
+        l.note_local_control(&c.url, a.local_control);
         a.actions
     });
     // The key refused: the PC was removed from the site (or the site reset).

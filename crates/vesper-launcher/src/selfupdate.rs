@@ -16,7 +16,16 @@
 //!
 //! The outcome is written to `self-update/result.json`; the Launcher that starts (new or old)
 //! finds its update marked under way in the manifest and records the outcome from there
-//! ([`finish`]).
+//! ([`finish`]). The helper writes `self-update/started` first and logs to
+//! `self-update/helper.log`. The Launcher that started it shows its own product `updating`
+//! until it is restarted; a helper that never starts (within [`HELPER_START`]) or doesn't
+//! restart it in time is recorded as a failed update with why ([`verdict`]), so it never
+//! looks as if nothing happened, and the update can be started again.
+//!
+//! On Windows the helper's task is made from a task definition (XML) that lets it start and
+//! keep running on battery and without a time limit, as every other Vesper task (a task
+//! `schtasks /Create` makes by itself starts only on AC power, and `schtasks /Run` then
+//! "attempts" it and says it succeeded), and it is run with `/I` (whatever its conditions).
 
 use crate::config::{Config, InstallKind, ProductConfig};
 use crate::launcher::Launcher;
@@ -71,6 +80,80 @@ fn result_path(state: &Path) -> PathBuf {
     dir(state).join("result.json")
 }
 
+fn started_path(state: &Path) -> PathBuf {
+    dir(state).join("started")
+}
+
+/// The helper's log (`self-update/helper.log`).
+pub fn log_path(state: &Path) -> PathBuf {
+    dir(state).join("helper.log")
+}
+
+/// How long a started helper may take to say it runs.
+pub const HELPER_START: Duration = Duration::from_secs(120);
+
+/// Whether the helper for the update to `to` started (its `started` marker names `to`).
+pub fn helper_started(state: &Path, to: &str) -> bool {
+    std::fs::read_to_string(started_path(state)).is_ok_and(|t| t.lines().next() == Some(to))
+}
+
+/// How long the Launcher waits for its helper: `(to start, to restart it)`: the install (dpkg's
+/// lock waited for), the restart and the health check, and going back the same way.
+pub fn limits(cfg: &Config) -> (Duration, Duration) {
+    let health = cfg.health_timeout_secs.max(1);
+    let whole = cfg.dpkg.lock_timeout_secs + 2 * health + 10 * 60;
+    (HELPER_START, Duration::from_secs(whole))
+}
+
+/// The Launcher's own update to `to`, under way for `elapsed`, seen from the Launcher that
+/// started it (still running: the helper hasn't restarted it): `None` while the helper may
+/// still do it, else what is recorded: the helper's own outcome when it finished without
+/// restarting the Launcher, or `failed` when it never started (`started`: its marker) within
+/// `limits.0` or didn't finish within `limits.1`.
+pub fn verdict(
+    elapsed: Duration,
+    started: bool,
+    outcome: Option<&Outcome>,
+    to: &str,
+    (start_limit, whole_limit): (Duration, Duration),
+) -> Option<(UpdateResult, String)> {
+    if let Some(o) = outcome.filter(|o| o.done && o.to == to) {
+        return Some(match o.result {
+            // (Installed, and this Launcher still runs: it wasn't restarted into it.)
+            UpdateResult::Installed => (
+                UpdateResult::Failed,
+                format!(
+                    "{to} was installed, but the Launcher wasn't restarted into it: restart the computer, or the Launcher's service"
+                ),
+            ),
+            r => (r, o.message.clone()),
+        });
+    }
+    if !started && elapsed >= start_limit {
+        let how = if cfg!(windows) {
+            format!(
+                "Windows didn't run its scheduled task \"{WINDOWS_TASK}\" (Task Scheduler shows why)"
+            )
+        } else {
+            "systemd-run didn't start it (the Launcher's log may say why)".to_string()
+        };
+        return Some((
+            UpdateResult::Failed,
+            format!("the update to {to} didn't start, so nothing changed: {how}. Try again."),
+        ));
+    }
+    if started && elapsed >= whole_limit {
+        return Some((
+            UpdateResult::Failed,
+            format!(
+                "the update to {to} didn't finish in {} minutes: see self-update/helper.log in the Launcher's folder. Try again.",
+                whole_limit.as_secs() / 60
+            ),
+        ));
+    }
+    None
+}
+
 /// The helper's last outcome, if any.
 pub fn read_outcome(state: &Path) -> Option<Outcome> {
     crate::setup::read(&result_path(state)).ok().flatten()
@@ -87,6 +170,7 @@ pub fn spawn(cfg: &Config, req: &Request) -> Result<(), String> {
     let d = dir(&cfg.state_dir);
     std::fs::create_dir_all(&d).map_err(|e| format!("can't make {}: {e}", d.display()))?;
     let _ = std::fs::remove_file(result_path(&cfg.state_dir));
+    let _ = std::fs::remove_file(started_path(&cfg.state_dir));
     // Linux: the running program itself, even when an upgrade by hand already replaced its file.
     let exe = if cfg!(target_os = "linux") && Path::new("/proc/self/exe").exists() {
         PathBuf::from("/proc/self/exe")
@@ -106,9 +190,91 @@ pub fn spawn(cfg: &Config, req: &Request) -> Result<(), String> {
     start_helper(cfg, &helper, &req_path)
 }
 
+/// The helper's scheduled task (Windows), as Task Scheduler's XML: run as SYSTEM with the
+/// highest rights, by hand only (no trigger), on battery too and never stopped for it, no time
+/// limit, one at a time. (`schtasks /Create /TR` alone makes a task that starts only on AC
+/// power: on a laptop on battery the Launcher's update never started.)
+pub fn windows_task_xml(helper: &Path, req: &Path) -> String {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let args = format!("self-update --request \"{}\"", req.display());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Vesper Launcher: installs the Launcher's own update and restarts it</Description>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Author">
+      <UserId>S-1-5-18</UserId>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{}</Command>
+      <Arguments>{}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        esc(&helper.display().to_string()),
+        esc(&args)
+    )
+}
+
+/// `schtasks` arguments that make the helper's task from its XML file (`xml`) and run it now,
+/// whatever its conditions (`/I`).
+pub fn windows_task_commands(xml: &Path) -> [Vec<String>; 2] {
+    let s = |v: &str| v.to_string();
+    [
+        vec![
+            s("/Create"),
+            s("/F"),
+            s("/TN"),
+            s(WINDOWS_TASK),
+            s("/XML"),
+            xml.display().to_string(),
+        ],
+        vec![s("/Run"), s("/I"), s("/TN"), s(WINDOWS_TASK)],
+    ]
+}
+
+/// UTF-16 (little-endian, with its byte-order mark), as Task Scheduler reads a task's XML.
+pub fn utf16_le(text: &str) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xFE];
+    for u in text.encode_utf16() {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    out
+}
+
 #[cfg(windows)]
 fn start_helper(cfg: &Config, helper: &Path, req: &Path) -> Result<(), String> {
-    let run = |args: &[&str]| {
+    let run = |args: &[String]| {
         std::process::Command::new(&cfg.system.schtasks)
             .args(args)
             .output()
@@ -124,28 +290,12 @@ fn start_helper(cfg: &Config, helper: &Path, req: &Path) -> Result<(), String> {
                 }
             })
     };
-    let tr = format!(
-        "\"{}\" self-update --request \"{}\"",
-        helper.display(),
-        req.display()
-    );
-    run(&[
-        "/Create",
-        "/F",
-        "/TN",
-        WINDOWS_TASK,
-        "/SC",
-        "ONCE",
-        "/ST",
-        "00:00",
-        "/RU",
-        "SYSTEM",
-        "/RL",
-        "HIGHEST",
-        "/TR",
-        &tr,
-    ])?;
-    run(&["/Run", "/TN", WINDOWS_TASK])
+    let xml = dir(&cfg.state_dir).join("task.xml");
+    std::fs::write(&xml, utf16_le(&windows_task_xml(helper, req)))
+        .map_err(|e| format!("can't write {}: {e}", xml.display()))?;
+    let [create, start] = windows_task_commands(&xml);
+    run(&create)?;
+    run(&start)
 }
 
 #[cfg(not(windows))]
@@ -212,7 +362,7 @@ fn restart(cfg: &Config, p: &ProductConfig) -> Result<(), String> {
             // The installer ended and started the task again; running it again is harmless
             // (it is already running then) and starts it if the installer didn't.
             let _ = std::process::Command::new(&cfg.system.schtasks)
-                .args(["/Run", "/TN", &task])
+                .args(["/Run", "/I", "/TN", &task])
                 .output();
             return Ok(());
         }
@@ -247,6 +397,18 @@ pub fn run_helper(request: &Path) -> anyhow::Result<Outcome> {
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("no product {} in the configuration", req.product))?;
     let state = cfg.state_dir.clone();
+    // Said first: the Launcher waiting for it knows it runs.
+    if let Err(e) = std::fs::write(
+        started_path(&state),
+        format!("{}\n{}\n", req.to, crate::launcher::now()),
+    ) {
+        tracing::warn!("can't write {}: {e}", started_path(&state).display());
+    }
+    tracing::info!(
+        "the Launcher's update {} → {}: installing",
+        req.from.as_deref().unwrap_or("?"),
+        req.to
+    );
     let timeout = Duration::from_secs(cfg.health_timeout_secs);
     let outcome = |result, message: String, done| Outcome {
         to: req.to.clone(),
@@ -335,5 +497,93 @@ pub async fn finish(l: &Launcher, to: &str) -> (UpdateResult, String) {
                 crate::VERSION
             ),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The owner's laptop (Launcher 0.5.6 → 0.5.7 from Oriel): the helper's task was made with
+    /// `schtasks /Create /SC ONCE … /TR`, which starts only on AC power, and run with a plain
+    /// `/Run`, which on battery "attempts" it and succeeds without starting it. The task is
+    /// now made from XML that allows battery and no time limit, and run with `/I`.
+    #[test]
+    fn the_windows_helper_task_runs_on_battery_and_at_once() {
+        let helper =
+            Path::new(r"C:\ProgramData\Vesper Launcher\self-update\vesper-launcher-update.exe");
+        let req = Path::new(r"C:\ProgramData\Vesper Launcher\self-update\request.json");
+        let xml = windows_task_xml(helper, req);
+        for want in [
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+            "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+            "<UserId>S-1-5-18</UserId>",
+            "<RunLevel>HighestAvailable</RunLevel>",
+            r"<Command>C:\ProgramData\Vesper Launcher\self-update\vesper-launcher-update.exe</Command>",
+            r"<Arguments>self-update --request &quot;C:\ProgramData\Vesper Launcher\self-update\request.json&quot;</Arguments>",
+        ] {
+            assert!(xml.contains(want), "{want} missing in\n{xml}");
+        }
+        let [create, run] = windows_task_commands(Path::new(r"C:\x\task.xml"));
+        assert_eq!(
+            create,
+            [
+                "/Create",
+                "/F",
+                "/TN",
+                WINDOWS_TASK,
+                "/XML",
+                r"C:\x\task.xml"
+            ]
+        );
+        assert_eq!(run, ["/Run", "/I", "/TN", WINDOWS_TASK]);
+        // UTF-16 with its byte-order mark, as the XML says.
+        let b = utf16_le("<T");
+        assert_eq!(b, [0xFF, 0xFE, b'<', 0, b'T', 0]);
+    }
+
+    #[test]
+    fn a_helper_that_never_starts_or_never_finishes_is_said_in_time() {
+        let limits = (Duration::from_secs(120), Duration::from_secs(1800));
+        let min = |m: u64| Duration::from_secs(m * 60);
+        // Still in time: nothing to say.
+        assert_eq!(verdict(min(1), false, None, "0.5.7", limits), None);
+        assert_eq!(verdict(min(20), true, None, "0.5.7", limits), None);
+        // Never started: failed, nothing changed, try again.
+        let (r, m) = verdict(min(3), false, None, "0.5.7", limits).unwrap();
+        assert_eq!(r, UpdateResult::Failed);
+        assert!(m.contains("didn't start, so nothing changed"), "{m}");
+        // Started, never done.
+        let (r, m) = verdict(min(31), true, None, "0.5.7", limits).unwrap();
+        assert_eq!(r, UpdateResult::Failed);
+        assert!(m.contains("helper.log"), "{m}");
+        // The helper's own word, when it finished without restarting this Launcher.
+        let o = |result, done, to: &str| Outcome {
+            to: to.into(),
+            result,
+            message: "the installer failed (exit 2); 0.5.6 is back".into(),
+            done,
+            at: "2026-12-17T10:00:00Z".into(),
+        };
+        let back = o(UpdateResult::RolledBack, true, "0.5.7");
+        assert_eq!(
+            verdict(Duration::ZERO, true, Some(&back), "0.5.7", limits),
+            Some((UpdateResult::RolledBack, back.message.clone()))
+        );
+        // Not finished yet, or another update's: waited for.
+        let going = o(UpdateResult::RolledBack, false, "0.5.7");
+        assert_eq!(verdict(min(1), true, Some(&going), "0.5.7", limits), None);
+        let other = o(UpdateResult::Failed, true, "0.5.5");
+        assert_eq!(verdict(min(1), true, Some(&other), "0.5.7", limits), None);
+        let (r, _) = verdict(
+            min(1),
+            true,
+            Some(&o(UpdateResult::Installed, true, "0.5.7")),
+            "0.5.7",
+            limits,
+        )
+        .unwrap();
+        assert_eq!(r, UpdateResult::Failed);
     }
 }

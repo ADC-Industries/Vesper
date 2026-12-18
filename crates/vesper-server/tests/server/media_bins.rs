@@ -185,7 +185,7 @@ async fn media_bins_are_created_renamed_reordered_and_deleted() {
         &call(
             addr,
             "DELETE",
-            &format!("/api/v1/media-bins/{loops_id}"),
+            &format!("/api/v1/media-bins/{loops_id}?contents=trash"),
             None,
         )
         .await,

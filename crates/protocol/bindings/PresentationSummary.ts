@@ -35,9 +35,20 @@ slideCount: number,
  */
 destination: ContentDestination, 
 /**
- * Last modification (RFC 3339).
+ * When it was made (RFC 3339): the document's own time, else its file's earliest known
+ * time (its first kept version, else the file's last write).
+ */
+createdAt?: string, 
+/**
+ * Last change of its content (RFC 3339): the document's own time, else its file's last
+ * write.
  */
 modifiedAt?: string, 
+/**
+ * When this server last showed one of its slides live (RFC 3339; this server's own record, not synced;
+ * omitted when never).
+ */
+lastUsedAt?: string, 
 /**
  * Song, scripture, text or media (read off the document, see `Presentation::kind`).
  */

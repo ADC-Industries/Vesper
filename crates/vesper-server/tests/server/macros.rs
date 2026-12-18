@@ -160,6 +160,7 @@ async fn macro_actions_send_slides_to_the_stage_and_play_playlists() {
                 name: None,
                 enabled: true,
                 trigger: MediaTrigger::new(fx.asset.id, MediaLayer::Background),
+                added_at: None,
             }],
         },
         ..MediaBin::default()

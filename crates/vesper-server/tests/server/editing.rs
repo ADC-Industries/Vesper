@@ -550,7 +550,7 @@ async fn library_and_playlist_crud() {
     let r = http(
         addr,
         "DELETE",
-        &format!("/api/v1/playlists/{folder}"),
+        &format!("/api/v1/playlists/{folder}?contents=trash"),
         &[],
         None,
     )

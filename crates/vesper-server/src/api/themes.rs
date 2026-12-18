@@ -27,20 +27,31 @@ async fn themes(State(app): State<AppState>) -> ApiResult<Vec<ThemeSummary>> {
         .content
         .themes
         .values()
-        .map(|t| ThemeSummary {
-            id: t.id,
-            name: t.name.clone(),
-            canvas_size: t.canvas_size,
-            slides: t
-                .slides
-                .iter()
-                .map(|s| TemplateSlideSummary {
-                    id: s.id,
-                    name: s.name.clone(),
-                    slide: s.slide.id,
-                })
-                .collect(),
-            used_by: counts.get(&t.id).copied().unwrap_or(0),
+        .map(|t| {
+            let times = crate::doc_times::times(
+                &d.content.root,
+                model::DocumentKind::Theme,
+                t.id.0,
+                t.created_at.as_deref(),
+                t.modified_at.as_deref(),
+            );
+            ThemeSummary {
+                id: t.id,
+                name: t.name.clone(),
+                canvas_size: t.canvas_size,
+                slides: t
+                    .slides
+                    .iter()
+                    .map(|s| TemplateSlideSummary {
+                        id: s.id,
+                        name: s.name.clone(),
+                        slide: s.slide.id,
+                    })
+                    .collect(),
+                used_by: counts.get(&t.id).copied().unwrap_or(0),
+                created_at: times.created,
+                modified_at: times.modified,
+            }
         })
         .collect();
     out.sort_by(|a, b| {
@@ -138,7 +149,7 @@ async fn duplicate(
     }
 }
 
-/// `DELETE /themes/{id}?reassign=<theme>` or `?unlink=true`.
+/// `DELETE /themes/{id}?reassign=<theme>` or `?unlink=true` (and `everywhere=`).
 async fn remove(
     State(app): State<AppState>,
     Path(id): Path<String>,
@@ -153,14 +164,24 @@ async fn remove(
             None => None,
         };
         let unlink = matches!(query_param(q.as_deref(), "unlink"), Some("true" | "1"));
-        Ok::<_, Error>((id, DeleteTheme { reassign, unlink }))
+        let scope = super::edit::delete_query(q.as_deref())?;
+        Ok::<_, Error>((id, DeleteTheme { reassign, unlink }, scope.everywhere))
     })();
     match r {
-        Ok((id, opts)) => {
-            content(
+        Ok((id, opts, everywhere)) => {
+            let keys = crate::codex::content_deletes::DeleteKeys {
+                content: vec![crate::codex::content_publish::doc_key(
+                    crate::codex::content_sets::EntryKind::Theme,
+                    id.0,
+                )],
+                bins: Vec::new(),
+            };
+            super::edit::content_scoped(
                 &app,
                 ContentOp::DeleteTheme(id, opts, if_match(&headers)),
                 client_header(&headers),
+                keys,
+                everywhere,
             )
             .await
         }

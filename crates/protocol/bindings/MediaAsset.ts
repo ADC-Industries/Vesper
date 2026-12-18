@@ -67,4 +67,13 @@ import?: ImportInfo,
  * Media preparation (`docs/MEDIA-PREP-PLAN.md`): trim, loudness gain, poster frame and
  * the house-format copy it plays instead of an awkward original.
  */
-prep?: MediaPrep, };
+prep?: MediaPrep, 
+/**
+ * When it was added to the collection (RFC 3339 UTC), for the lists' "Date added" sort;
+ * `None` for one from before times were kept (the lists then use its file's).
+ */
+createdAt?: string, 
+/**
+ * Its last change (its settings, its file relinked), for "Date changed".
+ */
+modifiedAt?: string, };

@@ -7396,6 +7396,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "futures-util",
  "getrandom 0.4.3",
@@ -7466,7 +7467,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-launcher"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "anyhow",
  "axum",
@@ -7602,7 +7603,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-server"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "anyhow",
  "audio",

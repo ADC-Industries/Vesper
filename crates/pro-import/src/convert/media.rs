@@ -1957,6 +1957,7 @@ fn media_bin(
                     name: item_name(ctx, e.name, trigger.asset),
                     enabled: e.cue.is_enabled,
                     trigger,
+                    added_at: None,
                 });
             }
             let import_behavior = trigger_defaults(ctx, behavior, &last_scan);
@@ -1994,6 +1995,7 @@ fn media_bin(
                     name: item_name(ctx, e.name, trigger.asset),
                     enabled: e.cue.is_enabled,
                     trigger,
+                    added_at: None,
                 });
             }
             MediaBinKind::Manual { items }

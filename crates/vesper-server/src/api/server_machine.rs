@@ -38,8 +38,13 @@ fn ask(
     body: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<(u16, Vec<u8>), String> {
+    // An admin's action from Oriel: the Launcher runs it even when the site has turned local
+    // control of updates off.
     let headers: &[(&str, &str)] = if body.is_some() {
-        &[("Content-Type", "application/json")]
+        &[
+            ("Content-Type", "application/json"),
+            (vesper_launcher::api::SITE_ACTION_HEADER, "1"),
+        ]
     } else {
         &[]
     };

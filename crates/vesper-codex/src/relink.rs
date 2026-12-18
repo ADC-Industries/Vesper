@@ -188,7 +188,8 @@ fn status_for(stored: MediaStatus, exists: bool) -> MediaStatus {
 }
 
 /// `GET /codex/collections/{id}/media?status=`: `status` is a comma-separated set of `online`,
-/// `missing`, `unsupported` (stored), or `all` (default). Sorted by name.
+/// `missing`, `unsupported` (stored), or `all` (default). Sorted by name. The times are the
+/// asset's own; the server fills in the rest (its files' times, its last use).
 pub fn list(c: &CollectionContent, status: Option<&str>) -> Result<Vec<CollectionMedia>, ApiError> {
     let wanted: Vec<String> = status
         .unwrap_or("all")
@@ -223,6 +224,9 @@ pub fn list(c: &CollectionContent, status: Option<&str>) -> Result<Vec<Collectio
                     AssetLocation::Library { id, .. } => c.library.item_status(id),
                     _ => None,
                 },
+                created_at: a.created_at.clone(),
+                modified_at: a.modified_at.clone(),
+                last_used_at: None,
                 asset: a.clone(),
                 availability,
                 problem,

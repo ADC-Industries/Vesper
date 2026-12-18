@@ -2,8 +2,9 @@
 //! versions kept once per interval when a presentation changes, listed newest first with who
 //! replaced them, read back, restored as a new change (keeping what it replaced: the undo),
 //! the settings (admin, bounds), and the refusals (a kind without a history, a deleted
-//! document, an unknown version). Themes and macros keep their last 20 copies on disk, for
-//! undo only, whatever the settings, with no versions REST.
+//! document, an unknown version). Themes, macros and libraries keep their last 20 copies on
+//! disk whatever the settings; themes' and libraries' are listed and restored as versions,
+//! macros' are for undo only.
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -186,11 +187,11 @@ async fn versions_are_kept_listed_and_restored() {
     let r = call(
         addr,
         "GET",
-        &format!("/api/v1/codex/history/theme/{pid}"),
+        &format!("/api/v1/codex/history/macro/{pid}"),
         None,
     )
     .await;
-    ok(&r, 400, "theme");
+    ok(&r, 400, "macro");
     ok(
         &call(
             addr,
@@ -229,11 +230,12 @@ fn copies_on_disk(fx: &Fixture, main: &str, kind: &str, id: &str) -> Vec<String>
         .collect()
 }
 
-/// Themes and macros keep the copies their edits replace for undo only: every edit counts (the
+/// Themes, macros and libraries keep the copies their edits replace: every edit counts (the
 /// settings' interval and `keep` are not theirs), the last 20 stay (21+ edits prune the
-/// oldest), and the versions REST refuses them (`400`), listing, reading and restoring alike.
+/// oldest). Themes' and libraries' copies are listed and restored as versions (the undo of a
+/// choice between campuses); macros' are for undo only (`400` listing, reading and restoring).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn theme_and_macro_copies_are_kept_for_undo_only() {
+async fn theme_macro_and_library_copies_are_kept_and_themes_and_libraries_restored() {
     let fx = fixture("codex-copies");
     let server = start_server(&fx, true, false).await;
     let addr = server.addr;
@@ -257,9 +259,18 @@ async fn theme_and_macro_copies_are_kept_for_undo_only() {
     let tid = ok(&r, 201, "theme")["id"].as_str().unwrap().to_string();
     let r = call(addr, "POST", "/api/v1/macros", Some(json!({"name": "M0"}))).await;
     let mid = ok(&r, 201, "macro")["id"].as_str().unwrap().to_string();
-    let (tpath, mpath) = (
+    let r = call(
+        addr,
+        "POST",
+        "/api/v1/libraries",
+        Some(json!({"name": "L0"})),
+    )
+    .await;
+    let lid = ok(&r, 201, "library")["id"].as_str().unwrap().to_string();
+    let (tpath, mpath, lpath) = (
         format!("/api/v1/themes/{tid}"),
         format!("/api/v1/macros/{mid}"),
+        format!("/api/v1/libraries/{lid}"),
     );
     for i in 1..=22 {
         let r = call(
@@ -273,33 +284,78 @@ async fn theme_and_macro_copies_are_kept_for_undo_only() {
         let mut m = get_json(addr, &mpath).await;
         m["name"] = json!(format!("M{i}"));
         ok(&call(addr, "PUT", &mpath, Some(m)).await, 200, "macro edit");
+        let r = call(
+            addr,
+            "PUT",
+            &lpath,
+            Some(json!({ "name": format!("L{i}") })),
+        )
+        .await;
+        ok(&r, 200, "library edit");
     }
     // 22 copies replaced (T0 to T21): the oldest two pruned.
     let want = |p: &str| -> Vec<String> { (2..=21).map(|i| format!("{p}{i}")).collect() };
     assert_eq!(copies_on_disk(&fx, &main, "theme", &tid), want("T"));
     assert_eq!(copies_on_disk(&fx, &main, "macro", &mid), want("M"));
+    assert_eq!(copies_on_disk(&fx, &main, "library", &lid), want("L"));
 
-    for (kind, id) in [("theme", &tid), ("macro", &mid)] {
+    // Macros: no versions to list, read or restore.
+    let path = format!("/api/v1/codex/history/macro/{mid}");
+    let r = call(addr, "GET", &path, None).await;
+    assert!(
+        ok(&r, 400, "macro")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("themes and libraries"),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    ok(
+        &call(addr, "GET", &format!("{path}/0000000000001"), None).await,
+        400,
+        "read",
+    );
+    ok(
+        &call(addr, "POST", &format!("{path}/0000000000001/restore"), None).await,
+        400,
+        "restore",
+    );
+
+    // Themes and libraries: listed newest first, read, restored as a new change.
+    for (kind, id, doc, p) in [("theme", &tid, &tpath, "T"), ("library", &lid, &lpath, "L")] {
         let path = format!("/api/v1/codex/history/{kind}/{id}");
-        let r = call(addr, "GET", &path, None).await;
-        assert!(
-            ok(&r, 400, kind)["error"]["message"]
-                .as_str()
+        let v = ok(&call(addr, "GET", &path, None).await, 200, kind);
+        let versions = v["versions"].as_array().unwrap();
+        assert_eq!(versions.len(), 20, "{v}");
+        assert_eq!(versions[0]["name"], format!("{p}21"), "{v}");
+        assert!(v["current"].is_string(), "{v}");
+        let pick = versions
+            .iter()
+            .find(|x| x["name"] == format!("{p}5"))
+            .unwrap_or_else(|| panic!("{p}5 kept: {v}"))["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let r = call(addr, "GET", &format!("{path}/{pick}"), None).await;
+        assert!(ok(&r, 200, "read").to_string().contains(&format!("{p}5")));
+        let r = call(addr, "POST", &format!("{path}/{pick}/restore"), None).await;
+        ok(&r, 200, "restore");
+        let now = if kind == "theme" {
+            get_json(addr, doc).await["theme"]["name"].clone()
+        } else {
+            get_json(addr, "/api/v1/libraries")
+                .await
+                .as_array()
                 .unwrap()
-                .contains("presentations and playlists"),
-            "{}",
-            String::from_utf8_lossy(&r.body)
-        );
-        ok(
-            &call(addr, "GET", &format!("{path}/0000000000001"), None).await,
-            400,
-            "read",
-        );
-        ok(
-            &call(addr, "POST", &format!("{path}/0000000000001/restore"), None).await,
-            400,
-            "restore",
-        );
+                .iter()
+                .find(|l| l["id"] == **id)
+                .unwrap()["name"]
+                .clone()
+        };
+        assert_eq!(now, format!("{p}5"), "{kind}");
+        // The version it replaced is kept too.
+        let after = ok(&call(addr, "GET", &path, None).await, 200, kind);
+        assert_eq!(after["versions"][0]["name"], format!("{p}22"), "{after}");
     }
     server.shutdown().await.unwrap();
 }

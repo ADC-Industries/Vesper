@@ -1,7 +1,9 @@
 <script lang="ts">
   // One product on this PC: its tile, version and state, the "stopped by itself" panel, the
-  // update's question and a failed update's outcome, and Start / Stop / Update / Go back / Logs.
-  // Its actions go through the shared machine state (`st.products`).
+  // update's question and a failed update's outcome, and Open / Start / Stop / Update / Go back /
+  // Logs. Its actions go through the shared machine state (`st.products`). Update and Go back
+  // only while the site leaves updates to this PC (`L.localUpdates`); Open (an app with a
+  // window, in the tray app's window) asks the tray app to start it.
   import type { LauncherProduct } from "$protocol";
   import * as L from "../logic";
   import type { LauncherState } from "../state.svelte";
@@ -13,13 +15,15 @@
   let cls = $derived(L.productState(p)[1]);
   let tile = $derived(L.tile(p.product, p.name));
   let avail = $derived(ov.available[p.product]);
-  let c = $derived(L.card(ov, p));
+  let open = $derived(L.openApp(ov, p, st.inTray, !!ui.busy));
+  let c = $derived(L.card(ov, p, open.show));
   let running = $derived(p.state === "running");
   let busy = $derived(!!ui.busy || ["starting", "updating", "rollingBack"].includes(p.state));
   let what = $derived(st.machine?.products?.find((x) => x.product === p.product)?.what ?? (p.product === "vesper-launcher" ? "Installs, updates and watches Vesper on this PC" : ""));
   let lu = $derived(p.lastUpdate);
   let undone = $derived(!!lu && lu.result !== "installed" && !ui.dismissed);
   let state = $derived(avail && !busy && !c.crashed ? label + " · update available" : (ui.busy ?? label));
+  let local = $derived(L.localUpdates(ov));
   const set = (v: { asking?: boolean; dismissed?: boolean }) => (st.cardUi[p.product] = { ...st.cardUi[p.product], ...v });
   const run = (fn: () => Promise<unknown>) => void st.act(fn);
 </script>
@@ -50,7 +54,7 @@
       </div>
     </div>
   {/if}
-  {#if ui.asking && avail}
+  {#if ui.asking && avail && local}
     <div class="panel ask">
       <span class="t">Update {p.name} to {avail}?</span><span class="b"
         >{running ? p.name + " will close for about a minute and open again by itself. " : ""}Don't update during a service. If anything goes wrong, the Launcher puts version {p.version ?? ""} back.</span
@@ -69,18 +73,29 @@
     <div role="alert" class="panel warn">
       <span class="t">{lu.result === "rolledBack" ? "The update didn't work, so nothing changed" : "The update didn't work"}</span><span class="b">{lu.message}</span>
       <div class="row">
-        {#if avail}<button type="button" class="btn sm" data-act="update-now" onclick={() => run(() => st.updateOrRollback(p.product, "update-now"))}>Try again</button>{/if}
+        {#if avail && local}<button type="button" class="btn sm" data-act="update-now" onclick={() => run(() => st.updateOrRollback(p.product, "update-now"))}>Try again</button>{/if}
         {#if c.logs}<button type="button" class="btn sm" data-act="logs" onclick={() => void st.showLogs(p.product)}>See what happened</button>{/if}
         <button type="button" class="btn sm" data-act="dismiss" onclick={() => set({ dismissed: true })}>OK</button>
       </div>
     </div>
   {/if}
   <div class="acts">
-    <span class="note">{c.note}</span>
+    {#if open.show && open.disabled}<span class="note" id="open-why-{p.product}" data-testid="open-why">{open.disabled}</span
+      >{:else if open.problem}<span class="note c-bad" role="alert" data-testid="open-problem">{open.problem}</span
+      >{:else}<span class="note">{c.note}</span>{/if}
+    {#if open.show}<button
+        type="button"
+        class="btn pri sm"
+        data-act="open-app"
+        disabled={!!open.disabled}
+        title={open.disabled || `Open ${p.name}`}
+        aria-describedby={open.disabled ? `open-why-${p.product}` : undefined}
+        onclick={() => st.openApp(p.product)}>Open</button
+      >{/if}
     {#if c.start}<button type="button" class="btn pri sm" data-act="start" disabled={busy} onclick={() => run(() => st.startStop(p.product, "start"))}>Start</button>{/if}
     {#if c.stop}<button type="button" class="btn sm" data-act="stop" disabled={busy} onclick={() => run(() => st.startStop(p.product, "stop"))}>Stop</button>{/if}
-    {#if avail && !ui.asking && !c.crashed}<button type="button" class="btn sm" data-act="update-ask" disabled={busy} onclick={() => set({ asking: true })}>Update to {avail}</button>{/if}
-    {#if lu?.result === "installed" && p.previous && !busy}<button type="button" class="btn sm" data-act="rollback" onclick={() => run(() => st.updateOrRollback(p.product, "rollback"))}
+    {#if avail && local && !ui.asking && !c.crashed}<button type="button" class="btn sm" data-act="update-ask" disabled={busy} onclick={() => set({ asking: true })}>Update to {avail}</button>{/if}
+    {#if lu?.result === "installed" && p.previous && !busy && local}<button type="button" class="btn sm" data-act="rollback" onclick={() => run(() => st.updateOrRollback(p.product, "rollback"))}
         >Go back to {p.previous}</button
       >{/if}
     {#if c.logs}<button type="button" class="btn sm" data-act="logs" onclick={() => void st.showLogs(p.product)}>Logs</button>{/if}

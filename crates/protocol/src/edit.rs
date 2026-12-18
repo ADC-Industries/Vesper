@@ -1162,7 +1162,9 @@ pub struct DocumentRevision {
 }
 
 /// Answer of the delete routes: the deleted documents as they were, so a client can undo by
-/// sending each back as `{"document": …}` to the create route.
+/// sending each back as `{"document": …}` to the create route; a folder's or bin's delete
+/// that moved its contents (`up`, `move`) undoes with the trash restore instead
+/// (`POST /codex/trash/{trashEntry}/restore {"putBack": true}`), which puts them back too.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DeletedDocuments {
@@ -1171,6 +1173,15 @@ pub struct DeletedDocuments {
     /// The documents (a folder deletes its subtree: parents first).
     #[ts(type = "Array<unknown>")]
     pub documents: Vec<serde_json::Value>,
+    /// What the delete moved out of the folder or bin, from where to where (contents `up` or
+    /// `move`; absent: nothing moved).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub moved: Option<model::MovedContents>,
+    /// The trash entry the documents went into (absent: nothing went to the trash).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub trash_entry: Option<String>,
 }
 
 /// `GET /api/v1/groups`: the global groups (name, colour, hotkey) the group pickers offer.

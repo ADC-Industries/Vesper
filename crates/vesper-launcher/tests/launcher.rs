@@ -2301,6 +2301,70 @@ async fn the_launchers_self_update_helper_keeps_a_healthy_version_and_goes_back_
     assert_eq!(l.overview().kinds["vesper-launcher"], "self");
 }
 
+/// The Launcher's own update started from Oriel (owner, 0.5.6 → 0.5.7 on a Windows laptop:
+/// "I clicked update and nothing happened"). Once the Launcher started its helper, the next
+/// health check saw the old Launcher answer and showed it `running` again, with no outcome:
+/// Oriel showed nothing, and when the helper never ran the update stayed marked under way for
+/// good (every later Update refused as "under way"). Now it shows `updating` while the helper
+/// may still restart it, and when the helper never started it is recorded as a failed update
+/// with why, and can be started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_launchers_own_update_shows_updating_and_says_when_its_helper_never_ran() {
+    let fx = deb_fixture("0.5.6-1");
+    let mut cfg = fx.cfg.clone();
+    cfg.products[0].product = "vesper-launcher".into();
+    cfg.products[0].name = "Vesper Launcher".into();
+    cfg.products[0].is_self = true;
+    std::fs::create_dir_all(&cfg.state_dir).unwrap();
+    let under_way = |since: chrono::DateTime<chrono::Utc>| {
+        let manifest = serde_json::json!({"products": {"vesper-launcher": {
+            "version": "0.5.6-1",
+            "inProgress": {"from": "0.5.6-1", "to": "0.5.7-1",
+                "since": since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)},
+        }}});
+        std::fs::write(cfg.state_dir.join("manifest.json"), manifest.to_string()).unwrap();
+        Launcher::open(cfg.clone()).unwrap()
+    };
+    let state = |l: &Launcher| {
+        l.report()
+            .products
+            .iter()
+            .find(|p| p.product == "vesper-launcher")
+            .unwrap()
+            .clone()
+    };
+
+    // Just started: its helper may still install 0.5.7 and restart the Launcher.
+    let l = under_way(chrono::Utc::now());
+    l.check().await;
+    l.check().await;
+    assert_eq!(
+        state(&l).state,
+        ProductState::Updating,
+        "not shown running on 0.5.6"
+    );
+    assert!(l.installed("vesper-launcher").in_progress.is_some());
+
+    // Ten minutes on, the helper never said it started: failed, with why, and over.
+    let l = under_way(chrono::Utc::now() - chrono::Duration::minutes(10));
+    l.check().await;
+    let i = l.installed("vesper-launcher");
+    assert!(i.in_progress.is_none(), "the update can be started again");
+    assert_eq!(i.version.as_deref(), Some("0.5.6-1"));
+    let p = state(&l);
+    assert_eq!(p.state, ProductState::Running);
+    let o = p
+        .last_update
+        .expect("Oriel and the window show the outcome");
+    assert_eq!(o.result, UpdateResult::Failed);
+    assert_eq!(o.to, "0.5.7-1");
+    assert!(
+        o.message.contains("didn't start, so nothing changed"),
+        "{}",
+        o.message
+    );
+}
+
 /// Rolling the Launcher itself back goes through the self-update helper like an update (the
 /// running Launcher never installs its own package): here, with no configuration file for the
 /// helper, it fails saying so and dpkg never runs.
@@ -4334,6 +4398,107 @@ async fn updates_are_installed_by_themselves_as_the_setting_says() {
     assert_eq!(l.auto_update_at(at(1, 15)).await.len(), 1);
     assert_eq!(installed(), "2.0.0");
     assert!(l.auto_update_at(at(1, 15)).await.is_empty());
+}
+
+/// The site's "Local control of updates" off (Oriel's Site ▸ Updates, with the report's
+/// answer): a person at the PC can't start an update or a rollback (the local API refuses it,
+/// with one sentence), the PC's own "Install updates" setting does nothing, and the updates
+/// Oriel queues still run; an admin's action the site's server on this PC passes on runs too.
+#[tokio::test(flavor = "multi_thread")]
+async fn when_the_site_manages_updates_only_its_updates_run() {
+    use vesper_launcher::settings::{SettingsChange, UpdateWhen};
+    let fx = fixture();
+    let l = &fx.launcher;
+    fx.add("1.0.0", true);
+    l.update("fake", "1.0.0").await.unwrap();
+    fx.add("2.0.0", true);
+    assert!(l.local_updates(), "no site: under local control");
+
+    let (site, _) = fake_site_with(Vec::new());
+    l.join(&site.to_string(), Some("123456".into()), None)
+        .await
+        .unwrap();
+    let server = l.channel().unwrap().url;
+    l.note_local_control(&server, None);
+    assert!(l.local_updates(), "the server didn't say: on");
+    l.note_local_control(&server, Some(false));
+    assert!(!l.local_updates());
+    assert!(!l.overview().local_updates);
+
+    // The window (and any program) asking: refused with why.
+    let (addr, host) = serve_api(l);
+    let post = |extra: &str, body: &str| {
+        format!(
+            "POST /launcher/v1/actions HTTP/1.0\r\nHost: {host}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let update = r#"{"type":"update","product":"fake","version":"2.0.0"}"#;
+    let (s, body) = send(addr, &post("", update)).await;
+    assert_eq!(s, 403, "{body}");
+    assert!(
+        body.contains("managedBySite") && body.contains("managed by the site"),
+        "{body}"
+    );
+    let (s, _) = send(addr, &post("", r#"{"type":"rollback","product":"fake"}"#)).await;
+    assert_eq!(s, 403);
+    // A web page can't claim to be the site.
+    let (s, _) = send(
+        addr,
+        &post(
+            &format!("X-Vesper-Site-Action: 1\r\nOrigin: http://{host}\r\n"),
+            update,
+        ),
+    )
+    .await;
+    assert_eq!(s, 403);
+    assert_eq!(l.installed("fake").version.as_deref(), Some("1.0.0"));
+
+    // Its own setting does nothing.
+    l.set_settings(&SettingsChange {
+        updates: Some(UpdateWhen::AsSoon),
+        ..Default::default()
+    })
+    .unwrap();
+    l.reported(
+        None,
+        Some([("fake".to_string(), "2.0.0".to_string())].into()),
+    );
+    assert!(
+        l.auto_update_at(chrono::Local::now().naive_local())
+            .await
+            .is_empty()
+    );
+    assert_eq!(l.installed("fake").version.as_deref(), Some("1.0.0"));
+
+    // Oriel's queued update (with the report's answer) runs.
+    let o = vesper_launcher::channel::run_action(
+        l,
+        &protocol::LauncherAction::Update {
+            product: "fake".into(),
+            version: "2.0.0".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(o.result, UpdateResult::Installed, "{}", o.message);
+    // An admin's update the site's server on this PC passes on (Oriel ▸ the server machine).
+    // (Its package comes now: an install keeps only the current and previous packages.)
+    fx.add("3.0.0", true);
+    let (s, body) = send(
+        addr,
+        &post(
+            "X-Vesper-Site-Action: 1\r\n",
+            r#"{"type":"update","product":"fake","version":"3.0.0"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(l.installed("fake").version.as_deref(), Some("3.0.0"));
+
+    // On again: the PC may start them.
+    l.note_local_control(&server, Some(true));
+    assert!(l.local_updates());
 }
 
 /// L3: "Setting up another computer?": the code comes from the Vesper server on this PC

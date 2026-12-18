@@ -206,6 +206,13 @@ function reset(s) {
   s.restorableLayers = (s.restorableLayers ?? []).filter((l) => l !== "videoInput");
 }
 
+/** A playlist node's synthetic times: made, changed and (if given) last shown by this server. */
+const at = (made, changed, used) => ({
+  createdAt: `${made}T09:00:00Z`,
+  modifiedAt: `${changed}T18:30:00Z`,
+  ...(used ? { lastUsedAt: `${used}T10:15:00Z` } : {}),
+});
+
 export default function ({ fx, json, apiError, state, bump }) {
   const { docs, items } = build();
   for (const d of docs) fx.set(`presentations__${d.id}`, d);
@@ -219,7 +226,14 @@ export default function ({ fx, json, apiError, state, bump }) {
       kind: "folder",
       purpose: null,
       itemCount: 0,
-      children: [{ id: PLAYLIST, name: "Harvest Gathering", kind: "playlist", purpose: "service", itemCount: items.length, children: [] }],
+      // Saved (sidebar) order, not A to Z: the folder's list sorts them (synthetic names; only
+      // Harvest Gathering opens).
+      children: [
+        { id: PLAYLIST, name: "Harvest Gathering", kind: "playlist", purpose: "service", itemCount: items.length, ...at("2026-09-20", "2026-10-11", "2026-10-12"), children: [] },
+        { id: "5eed0000-0000-4000-8000-00000000f101", name: "Thanksgiving Night", kind: "playlist", purpose: "service", itemCount: 4, ...at("2026-11-01", "2026-11-25", "2026-11-26"), children: [] },
+        { id: "5eed0000-0000-4000-8000-00000000f102", name: "Advent Candlelight", kind: "playlist", purpose: "service", itemCount: 9, ...at("2026-11-15", "2026-12-12", "2026-12-14"), children: [] },
+        { id: "5eed0000-0000-4000-8000-00000000f103", name: "Easter Sunrise", kind: "playlist", purpose: "service", itemCount: 12, ...at("2026-03-02", "2026-04-04"), children: [] },
+      ],
     });
 
   const body = (req) =>

@@ -22,6 +22,7 @@
   let typed = $derived(ov.setup.machineName !== ov.setup.defaultMachineName);
   let s = $derived(ov.settings ?? { autoRestart: true, updates: "ask", trayAtLogin: true });
   let rc = $derived(ov.releaseChannel ?? { channel: "stable", from: "config" });
+  let local = $derived(L.localUpdates(ov));
   let linux = $derived(L.osName(ov.status.platform) === "Linux");
   let checked = $derived(st.checking?.text ?? (ov.lastCheck ? L.checkedAt(ov.lastCheck.at).replace(/^c/, "C") : ""));
   let idn = $derived(L.idnSites(st.machine?.idnSites));
@@ -108,10 +109,17 @@
     >Only products the Launcher runs itself. A product installed as a service of this computer (a Linux package, a Windows task) is started again the way that service is set up.</span
   >
   <label class="chk"
-    >Install updates<select class="field" data-act="setting" data-k="updates" value={s.updates} onchange={(e) => run(() => st.setSetting("updates", e.currentTarget.value))}
-      >{#each L.UPDATE_CHOICES as [id, n] (id)}<option value={id}>{n}</option>{/each}</select
+    >Install updates<select
+      class="field"
+      data-act="setting"
+      data-k="updates"
+      value={s.updates}
+      disabled={!local}
+      aria-describedby={local ? undefined : "updates-managed-hint"}
+      onchange={(e) => run(() => st.setSetting("updates", e.currentTarget.value))}>{#each L.UPDATE_CHOICES as [id, n] (id)}<option value={id}>{n}</option>{/each}</select
     ></label
   >
+  {#if !local}<span class="hint" id="updates-managed-hint" data-testid="updates-managed" style="margin-top:-5px;line-height:1.45">{L.MANAGED_WORDS}</span>{/if}
   <label class="chk"
     >Release channel<select
       class="field"

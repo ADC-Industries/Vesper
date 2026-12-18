@@ -43,6 +43,15 @@ slides?: Array<TemplateSlide>,
  */
 secondLanguage?: SecondLanguageStyle, 
 /**
+ * Creation time (unset on documents from before it was kept: the lists then use the
+ * file's earliest known time).
+ */
+createdAt?: string, 
+/**
+ * Last change of its content (moves and order changes don't count; unset as `createdAt`).
+ */
+modifiedAt?: string, 
+/**
  * Import provenance (legacy internal name of macOS-authored themes in `originalName`).
  */
 import?: ImportInfo, };

@@ -143,6 +143,9 @@ export interface AudioRow {
   duration: number | null;
   /** The file is on the server. */
   online: boolean;
+  /** A bin's file: when it was put in the bin, and when this server last played it. */
+  addedAt?: string;
+  lastUsedAt?: string;
 }
 
 /** Rows of a bin (`durations` fills in unknown lengths, by asset). */
@@ -153,6 +156,8 @@ export function binRows(bin: MediaBinDetail): AudioRow[] {
     asset: it.asset,
     duration: it.duration,
     online: it.availability !== "missing",
+    addedAt: it.addedAt,
+    lastUsedAt: it.lastUsedAt,
   }));
 }
 

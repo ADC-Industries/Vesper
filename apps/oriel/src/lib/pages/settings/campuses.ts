@@ -44,11 +44,27 @@ export function entryOf(s: LibrarySharingSettings, collection: string): Collecti
   return s.collections.find((c) => c.collection === collection) ?? { collection, mode: "notShared", keepReady: true };
 }
 
+/** How a collection's playlists are shared: their own set and switch, apart from its songs and
+ *  media (left out: not shared). */
+export function playlistsMode(e: CollectionSharing): SharingMode {
+  return e.playlists ?? "notShared";
+}
+
+/** An entry as the server keeps it: the playlists' switch left out while it is "not shared". */
+function normEntry(e: CollectionSharing): CollectionSharing {
+  const { playlists, ...rest } = e;
+  return playlists && playlists !== "notShared" ? { ...rest, playlists } : rest;
+}
+
+/** Whether an entry says anything but the defaults. */
+function isDefault(e: CollectionSharing): boolean {
+  return e.mode === "notShared" && e.keepReady && playlistsMode(e) === "notShared";
+}
+
 /** The settings with one collection's entry changed (defaults left out, as the server keeps them). */
 export function withEntry(s: LibrarySharingSettings, e: CollectionSharing): LibrarySharingSettings {
   const rest = s.collections.filter((c) => c.collection !== e.collection);
-  const keep = e.mode !== "notShared" || !e.keepReady;
-  return { ...s, collections: keep ? [...rest, e] : rest };
+  return { ...s, collections: isDefault(e) ? rest : [...rest, normEntry(e)] };
 }
 
 /** Whether two settings say the same (collections in any order). */
@@ -56,13 +72,24 @@ export function sameSharing(a: LibrarySharingSettings, b: LibrarySharingSettings
   const norm = (s: LibrarySharingSettings) =>
     JSON.stringify({
       enabled: s.enabled,
+      acceptDeletesEverywhere: s.acceptDeletesEverywhere,
       place: s.place.kind === "folder" ? { kind: "folder", path: s.place.path.trim() } : { kind: "none" },
       campusName: s.campusName.trim(),
       keepFiles: s.keepFiles,
       syncMaxMb: s.syncMaxMb,
-      collections: [...s.collections].filter((c) => c.mode !== "notShared" || !c.keepReady).sort((x, y) => x.collection.localeCompare(y.collection)),
+      collections: s.collections
+        .filter((c) => !isDefault(c))
+        .map(normEntry)
+        .sort((x, y) => x.collection.localeCompare(y.collection)),
     });
   return norm(a) === norm(b);
+}
+
+/** A collection's status rows: its own set's, and its playlists' set's (`playlists: true`),
+ *  which belongs to the collection's row, not a collection of its own. */
+export function statusOf(shared: readonly SharedCollectionStatus[], collection: string): { own: SharedCollectionStatus | null; playlists: SharedCollectionStatus | null } {
+  const rows = shared.filter((s) => s.collection === collection);
+  return { own: rows.find((s) => !s.playlists) ?? null, playlists: rows.find((s) => !!s.playlists) ?? null };
 }
 
 /** One shared collection's state in a line ("2 waiting · 1 needs a choice · with North"). */

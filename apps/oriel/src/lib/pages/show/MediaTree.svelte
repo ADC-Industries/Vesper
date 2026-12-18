@@ -1,6 +1,6 @@
 <script lang="ts">
   // The bottom bin's Media tab, left side: the media bins (and their folders). Picking one
-  // shows it in the bin.
+  // shows it in the bin; a folder's context menu deletes it (binsPage.deleteBinFolder).
   import ChevronRight from "lucide-svelte/icons/chevron-right";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import Folder from "lucide-svelte/icons/folder";
@@ -11,6 +11,19 @@
   import type { MediaBinNode } from "$protocol";
   import { mediaState } from "../../state/media.svelte";
   import { showView } from "../../state/show.svelte";
+  import { shell } from "../../state/shell.svelte";
+  import { binsPage } from "../../state/bins.svelte";
+
+  function folderMenu(e: MouseEvent, n: MediaBinNode) {
+    e.preventDefault();
+    e.stopPropagation();
+    shell.popover = null;
+    shell.contextMenu = {
+      x: e.clientX,
+      y: e.clientY,
+      items: [{ type: "item", id: "delete-folder", label: "Delete Folder…", run: () => void binsPage.deleteBinFolder({ path: n.path, browser: n.browser }) }],
+    };
+  }
 
   /** Media bins only (audio bins are the Audio tab's); folders left empty are dropped. */
   function mediaOnly(nodes: MediaBinNode[]): MediaBinNode[] {
@@ -31,7 +44,7 @@
       {@const key = n.path.join("/")}
       {@const open = !!showView.expandedBinFolders[key]}
       <li>
-        <button class="row" style:padding-left={`${6 + depth * 14}px`} aria-expanded={open} onclick={() => showView.toggleBinFolder(key)}>
+        <button class="row" style:padding-left={`${6 + depth * 14}px`} aria-expanded={open} onclick={() => showView.toggleBinFolder(key)} oncontextmenu={(e) => folderMenu(e, n)}>
           <span class="tw">{#if open}<ChevronDown size={12} />{:else}<ChevronRight size={12} />{/if}</span>
           {#if open}<FolderOpen size={15} />{:else}<Folder size={15} />{/if}
           <span class="label">{n.name}</span>

@@ -64,6 +64,10 @@ pub struct InProgress {
     pub from: Option<String>,
     /// The version being installed.
     pub to: String,
+    /// When it started (RFC 3339): the Launcher's own update says it failed when its helper
+    /// hasn't started or finished in time ([`crate::selfupdate::stalled`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -82,6 +86,9 @@ pub enum LauncherError {
     Signature(String),
     /// Something failed on this machine.
     Io(String),
+    /// An update a person at this PC started while the site manages its updates
+    /// ([`crate::local`]).
+    ManagedBySite(String),
     /// Leaving the site on the PC whose own Vesper server runs it ([`Launcher::site_here`]):
     /// it would join again by itself (`409 siteRunHere`, with the site named).
     SiteRunHere(protocol::ErrorSite),
@@ -92,9 +99,10 @@ impl std::fmt::Display for LauncherError {
         match self {
             LauncherError::UnknownProduct(p) => write!(f, "this machine doesn't manage {p:?}"),
             LauncherError::SiteRunHere(site) => f.write_str(&protocol::site_run_here_message(site)),
-            LauncherError::Invalid(m) | LauncherError::Signature(m) | LauncherError::Io(m) => {
-                f.write_str(m)
-            }
+            LauncherError::Invalid(m)
+            | LauncherError::Signature(m)
+            | LauncherError::Io(m)
+            | LauncherError::ManagedBySite(m) => f.write_str(m),
         }
     }
 }
@@ -217,6 +225,11 @@ pub struct Launcher {
     app_key_busy: Mutex<BTreeMap<PcApp, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) auto_tried: Mutex<std::collections::BTreeSet<(String, String)>>,
     pub(crate) auto_night: Mutex<Option<chrono::NaiveDate>>,
+    /// The site's "Local control of updates", as its server last said
+    /// (`site-updates.json`, [`crate::local`]).
+    pub(crate) site_updates: Mutex<crate::local::SiteUpdates>,
+    /// How the last "Open" of each app went, as the tray app said ([`crate::local`]).
+    pub(crate) opened: Mutex<BTreeMap<String, crate::local::Opened>>,
 }
 
 /// The site's update channel as the tray shows it (`GET /launcher/v1/overview`).
@@ -298,6 +311,14 @@ pub struct Overview {
     /// The site this machine is in, when the Vesper server on this PC runs it
     /// ([`Launcher::site_here`]): the window offers no Leave then, and says why.
     pub site_here: Option<protocol::ErrorSite>,
+    /// Whether a person at this PC may start updates here ([`crate::local`]): `false` when the
+    /// site turned "Local control of updates" off.
+    pub local_updates: bool,
+    /// The program of each installed app with a window (Oriel, Transept, Cantor | Live), by
+    /// product: the tray app opens it in the person's session ("Open").
+    pub programs: BTreeMap<String, String>,
+    /// How the last "Open" of each app went, by product (as the tray app said).
+    pub opened: BTreeMap<String, crate::local::Opened>,
     /// The PC's link to its site and the apps' proxy (`GET /launcher/v1/link`): the window
     /// says "Pair this PC again" for a PC paired before the link existed.
     pub link: protocol::LauncherLink,
@@ -460,6 +481,8 @@ impl Launcher {
         let settings: crate::settings::Settings =
             crate::setup::read(&crate::settings::path(&cfg.state_dir))?.unwrap_or_default();
         let auto_restart = Arc::new(std::sync::atomic::AtomicBool::new(settings.auto_restart));
+        let site_updates: crate::local::SiteUpdates =
+            crate::setup::read(&crate::local::path(&cfg.state_dir))?.unwrap_or_default();
         let l = Arc::new(Launcher {
             cfg,
             added: Mutex::new(added),
@@ -498,6 +521,8 @@ impl Launcher {
             app_key_busy: Mutex::new(BTreeMap::new()),
             auto_tried: Mutex::new(std::collections::BTreeSet::new()),
             auto_night: Mutex::new(None),
+            site_updates: Mutex::new(site_updates),
+            opened: Mutex::new(BTreeMap::new()),
         });
         for p in &l.products() {
             if matches!(p.install, InstallKind::Deb { .. })
@@ -1267,6 +1292,9 @@ impl Launcher {
             last_check: lock(&self.last_check).clone(),
             site_here: self.site_here(),
             link: self.link_view(),
+            local_updates: self.local_updates(),
+            programs: self.programs(),
+            opened: lock(&self.opened).clone(),
         }
     }
 
@@ -1895,6 +1923,7 @@ impl Launcher {
             i.in_progress = Some(InProgress {
                 from,
                 to: version.to_string(),
+                since: Some(now()),
             })
         });
         self.set_state(product, ProductState::Updating);
@@ -2036,6 +2065,54 @@ impl Launcher {
                 o
             }
         }
+    }
+
+    /// The Launcher's own update (or rollback) this Launcher started is still under way: it
+    /// shows `updating` while its helper may still install the new version and restart the
+    /// Launcher. When the helper never started, or didn't restart the Launcher in time, or
+    /// finished without restarting it, the outcome is recorded with why (`failed`, or the
+    /// helper's own) and the update can be started again: `false`, checked as usual.
+    fn self_update_waits(&self, p: &ProductConfig) -> bool {
+        let Some(ip) = self.installed(&p.product).in_progress else {
+            return false;
+        };
+        let elapsed = ip
+            .since
+            .as_deref()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| {
+                (chrono::Utc::now() - t.with_timezone(&chrono::Utc))
+                    .to_std()
+                    .unwrap_or_default()
+            })
+            .unwrap_or_else(|| self.started.elapsed());
+        let state = &self.cfg.state_dir;
+        let verdict = crate::selfupdate::verdict(
+            elapsed,
+            crate::selfupdate::helper_started(state, &ip.to),
+            crate::selfupdate::read_outcome(state).as_ref(),
+            &ip.to,
+            crate::selfupdate::limits(&self.cfg),
+        );
+        // (Not while the update itself still runs: it holds `busy` until the helper started.)
+        let Some((result, message)) = verdict.filter(|_| self.busy.try_lock().is_ok()) else {
+            self.set_state(&p.product, ProductState::Updating);
+            return true;
+        };
+        tracing::error!("the Launcher's update to {}: {message}", ip.to);
+        let o = UpdateOutcome {
+            from: ip.from.clone(),
+            to: ip.to.clone(),
+            result,
+            message,
+            at: now(),
+        };
+        self.set_installed(&p.product, |i| {
+            i.last_update = Some(o);
+            i.in_progress = None;
+        });
+        self.set_state(&p.product, ProductState::Running);
+        false
     }
 
     /// Finishes the updates and rollbacks a stopped Launcher left under way (the installer
@@ -2253,6 +2330,7 @@ impl Launcher {
             i.in_progress = Some(InProgress {
                 from,
                 to: prev.clone(),
+                since: Some(now()),
             })
         });
         self.set_state(product, ProductState::RollingBack);
@@ -2363,6 +2441,11 @@ impl Launcher {
         self.pick_up_product_files();
         let busy = self.busy.try_lock().is_err();
         for p in &self.products() {
+            // The Launcher's own update under way: its helper restarts it (shown updating
+            // until then, not running on the old version), or said in time why not.
+            if p.is_self && self.self_update_waits(p) {
+                continue;
+            }
             let state = lock(&self.runtimes).get(&p.product).map(|r| r.state);
             if busy
                 && matches!(

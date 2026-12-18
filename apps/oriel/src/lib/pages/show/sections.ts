@@ -256,6 +256,33 @@ export function mediaCues(actions: readonly SlideAction[] | undefined): MediaCue
   return out;
 }
 
+/** Every media file a slide names: its media cues and its elements' media fills (nested
+ *  groups included), each once, in order. A tile marks the first one that isn't here. */
+export function slideMedia(slide: { elements?: unknown; actions?: unknown }): string[] {
+  const out = new Set<string>();
+  const walk = (v: unknown) => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== "object") return;
+    const o = v as Record<string, unknown>;
+    if (o.type === "media" && typeof o.asset === "string") out.add(o.asset);
+    for (const k in o) if (k !== "asset") walk(o[k]);
+  };
+  // Disabled cues don't play: left out, as `mediaCues` does.
+  walk((Array.isArray(slide.actions) ? slide.actions : []).filter((a) => (a as SlideAction).enabled !== false));
+  walk(slide.elements);
+  return [...out];
+}
+
+/** The media files of every slide of a presentation that names any, by slide ID. */
+export function mediaBySlide(p: Presentation): Map<string, string[]> {
+  const m = new Map<string, string[]>();
+  for (const sec of p.sections ?? []) for (const s of sec.slides ?? []) {
+    const a = slideMedia(s);
+    if (a.length) m.set(s.id, a);
+  }
+  return m;
+}
+
 /** Media cues of every slide of a presentation, by slide ID. */
 export function cuesBySlide(p: Presentation): Map<string, MediaCue[]> {
   const m = new Map<string, MediaCue[]>();

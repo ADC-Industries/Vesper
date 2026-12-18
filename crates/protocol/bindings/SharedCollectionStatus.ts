@@ -15,6 +15,11 @@ collection?: CollectionId,
  */
 set: string, 
 /**
+ * This is the collection's playlists' own set (`<collection> · Playlists`), not its
+ * top-level set. Left out: not.
+ */
+playlists?: boolean, 
+/**
  * How it is shared, as the library has it.
  */
 mode: SharingMode, 

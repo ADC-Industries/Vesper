@@ -18,4 +18,9 @@ mode: SharingMode,
  * Keep its playlists' and bins' media ready on this campus's boxes (pinned: copied ahead,
  * never removed to make room). On by default.
  */
-keepReady: boolean, };
+keepReady: boolean, 
+/**
+ * How its playlists are shared: their own set (`<collection> · Playlists`), with its
+ * own switch (owner, 2026-12-17). Not shared by default; left out: not shared.
+ */
+playlists?: SharingMode, };

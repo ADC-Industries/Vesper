@@ -1,6 +1,7 @@
 // Campuses (sharing media between campuses), for Settings ▸ Campuses and the playlist's "media
 // ready" mark: `GET/PUT /codex/library/sharing` (the library stub's collections; "Main Hall"
-// published and shared with "South Campus", one file on the way and one needing a choice), `POST
+// published and shared with "South Campus", one file on the way and one needing a choice; its
+// playlists shared both ways, their own set "Main Hall · Playlists" up to date), `POST
 // …/sharing/attach` (a collection another campus offers taken into a new collection or an
 // existing one), `GET /codex/library/ready?playlist=` (the Codex box and two show boxes, the
 // Lobby box behind), `POST /codex/library/fetch` (after it, every box has them; items given:
@@ -38,7 +39,8 @@ function initial() {
       campusName: "North Campus",
       keepFiles: "all",
       syncMaxMb: 1024,
-      collections: main ? [{ collection: main, mode: "publish", keepReady: true }] : [],
+      collections: main ? [{ collection: main, mode: "publish", keepReady: true, playlists: "both" }] : [],
+      acceptDeletesEverywhere: true,
     },
     available: OFFERED.map((o) => ({ ...o })),
     sets: main ? { [main]: "5e7a0000000000a1" } : {},
@@ -53,6 +55,20 @@ export default function campusesRoutes({ json, apiError }) {
   const sharing = () => {
     const s = state();
     const codex = stubCodex();
+    // A collection's playlists are a set of their own (`playlists: true`), on its row.
+    const playlists = s.settings.collections
+      .filter((c) => (c.playlists ?? "notShared") !== "notShared")
+      .map((c) => ({
+        collection: c.collection,
+        set: `5e7a00000000${String(c.collection).slice(0, 4)}`.replace(/.$/, "p"),
+        playlists: true,
+        mode: c.playlists,
+        campuses: ["South Campus"],
+        waiting: 0,
+        needsChoice: 0,
+        failed: 0,
+        errors: [],
+      }));
     const shared = s.settings.collections
       .filter((c) => c.mode !== "notShared")
       .map((c) => {
@@ -69,7 +85,7 @@ export default function campusesRoutes({ json, apiError }) {
         };
       });
     const connected = s.settings.place.kind === "folder";
-    return { settings: s.settings, connected, shared, available: connected ? s.available : [] };
+    return { settings: s.settings, connected, shared: [...shared, ...playlists], available: connected ? s.available : [] };
   };
 
   const box = (name, fingerprint, codex, local, more = {}) => ({
@@ -112,11 +128,13 @@ export default function campusesRoutes({ json, apiError }) {
           return;
         }
         s.settings = {
+          enabled: b.enabled ?? false,
+          acceptDeletesEverywhere: b.acceptDeletesEverywhere ?? true,
           place: b.place ?? { kind: "none" },
           campusName: String(b.campusName ?? "").trim(),
           keepFiles: b.keepFiles ?? "all",
           syncMaxMb: Number.isInteger(b.syncMaxMb) ? b.syncMaxMb : 1024,
-          collections: (b.collections ?? []).filter((c) => c.mode !== "notShared" || c.keepReady === false),
+          collections: (b.collections ?? []).filter((c) => c.mode !== "notShared" || c.keepReady === false || (c.playlists ?? "notShared") !== "notShared"),
         };
         json(res, 200, sharing());
       });

@@ -11,7 +11,7 @@
 // Releases from GitHub: the server's check (on, stable, checked 42 minutes ago; one package came
 // from it) and the catalogue "Add app" offers (Vesper, Vesper Oriel), filtered per machine as the
 // server does (platform, role, what it has). The channel still has a package of the retired IDN
-// Node (listed, never offered).
+// Node (listed, never offered). The site's update settings: "Local control of updates" on.
 //
 // Stub control (not part of the API): `POST /api/v1/__stub/updates` with
 //   {"reset": true}   everything as at start
@@ -67,6 +67,7 @@ function offered(k) {
 function initial() {
   NOW = Date.now();
   return {
+    settings: { localControl: true },
     github: {
       settings: { enabled: true, repository: "ADC-Industries/Vesper", channel: "stable", intervalHours: 6 },
       lastCheck: at(42),
@@ -263,6 +264,19 @@ export default function updatesRoutes(ctx) {
         if (!/^[\w.-]+\/[\w.-]+$/.test(v.repository ?? "")) return apiError(res, 400, "badRequest", "the repository is owner/name, as on GitHub");
         st.github = { ...st.github, settings: v, error: undefined };
         json(res, 200, st.github);
+      });
+      return true;
+    }
+    if (path === "/updates/settings" && m === "GET") {
+      json(res, 200, st.settings);
+      return true;
+    }
+    if (path === "/updates/settings" && m === "PUT") {
+      readBody(req, (b) => {
+        const v = JSON.parse(b.toString() || "{}");
+        if (typeof v.localControl !== "boolean") return apiError(res, 400, "badRequest", "localControl is true or false");
+        st.settings = { localControl: v.localControl };
+        json(res, 200, st.settings);
       });
       return true;
     }

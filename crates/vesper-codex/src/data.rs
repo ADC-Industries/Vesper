@@ -310,11 +310,14 @@ fn load_kind<T: Document>(
     let dir = root.join(section).join(kind_dir(T::KIND));
     let mut out = Vec::new();
     for path in json_files(&dir) {
+        // The fingerprint of the document as decoded, as an edit computes it ([`doc_hash`]):
+        // a document edited, then loaded again, keeps the fingerprint the edit gave it.
         match read_doc(&path, T::KIND).and_then(|v| {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            v.to_string().hash(&mut h);
             serde_json::from_value::<T>(v)
-                .map(|d| (d, h.finish()))
+                .map(|d| {
+                    let h = doc_hash(&d);
+                    (d, h)
+                })
                 .map_err(|e| (format!("invalid document: {e}"), false))
         }) {
             Ok((doc, h)) => {

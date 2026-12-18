@@ -42,11 +42,12 @@ export function updateFor(e: LauncherEntry, product: string): string | null {
   return e.updates.find((u) => u.product === product)?.version ?? null;
 }
 
-/** A queued action for a product, in words ("Update to 1.1.0 queued"). */
+/** A queued action for a product, in words ("Update to 1.1.0 queued: its Launcher takes it within 30 seconds"). */
 export function pendingFor(e: LauncherEntry, product: string): string | null {
   const a = e.pending.find((p: LauncherAction) => p.type !== "unknown" && p.product === product);
   if (!a || a.type === "unknown") return null;
-  return a.type === "update" ? `Update to ${a.version} queued` : a.type === "install" ? `Adding ${a.version} queued` : "Roll back queued";
+  const when = ": its Launcher takes it within 30 seconds";
+  return a.type === "update" ? `Update to ${a.version} queued${when}` : a.type === "install" ? `Adding ${a.version} queued${when}` : `Roll back queued${when}`;
 }
 
 /** A product can be acted on: its machine is online and nothing is queued or running for it. */

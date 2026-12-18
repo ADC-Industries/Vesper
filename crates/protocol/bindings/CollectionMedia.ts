@@ -28,4 +28,17 @@ problem?: string,
  * For a library asset: its item as this box sees it (`notLocal`: "not on this box";
  * `needsChoice`: "needs a choice"), with the revision a relink sends back.
  */
-library?: LibraryItemStatus, };
+library?: LibraryItemStatus, 
+/**
+ * When the asset was made (RFC 3339 UTC): its own `createdAt`, else its file's; for the
+ * media lists' "Date added" sort.
+ */
+createdAt?: string, 
+/**
+ * When it last changed: its own `modifiedAt`, else its file's last write.
+ */
+modifiedAt?: string, 
+/**
+ * When this server last showed it live (media, slide-media or audio layer); never synced.
+ */
+lastUsedAt?: string, };

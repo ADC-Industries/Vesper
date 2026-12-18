@@ -1,12 +1,15 @@
 <script lang="ts">
   // The Library's "what" column (the board's second part): the folder's items as a sortable
   // table with a filter / search box (Codex search: this collection or all collections) and an
-  // A–Z rail when sorted by title; media as a tile grid; Recently deleted with Restore.
+  // A–Z rail when sorted by title; media as a tile grid; Recently deleted with Restore. The
+  // order is the operator's own (the sort button or a column header, listSort.ts, remembered on
+  // this PC per list); the order the server keeps is never used.
   // Click selects; double-click or Enter adds a song to the toolbar's playlist. Round 4: media
   // Import, the Missing filter and relinking (MediaTools), the storage line, uploads in progress
   // (UploadsTray), the all-collections view (CollectionsList), and while a song is in Edit its
   // slides grouped by section (the slide editor's EditSlides).
   import Search from "lucide-svelte/icons/search";
+  import ChoiceBadge from "../../components/ChoiceBadge.svelte";
   import { presence } from "../../state/presence.svelte";
   import { personLabel } from "../../state/presenceLogic";
   import RotateCcw from "lucide-svelte/icons/rotate-ccw";
@@ -15,13 +18,17 @@
   import type { SnippetPart } from "$protocol";
   import type { Connection } from "@vesper/client";
   import { CodexClient, assetBlob } from "../../server/codex";
-  import { Button, Segmented, nextSort, sortRows, type SortValue, Select } from "@vesper/ui";
+  import { Button, Segmented, Select } from "@vesper/ui";
+  import SortControl from "../../components/SortControl.svelte";
+  import { pickField, sortList, timeNote, timeValue, type ListKind } from "../../listSort";
+  import { liveUses } from "../../state/liveUses.svelte";
+  import { listSorts } from "../../state/listSorts.svelte";
   import { libraryPage, libraryState, type SearchScope } from "../../state/library.svelte";
   import { session } from "../../state/session.svelte";
   import { mediaPrep } from "../../state/mediaPrep.svelte";
   import { prepBadge } from "./prep";
   import { shell } from "../../state/shell.svelte";
-  import { RAIL, compareTitles, daysLeft, formatBytes, formatDuration, matchesFilter, mediaKind, plural, railIndex, railTarget, shortTime } from "./logic";
+  import { RAIL, daysLeft, formatBytes, formatDuration, matchesFilter, mediaKind, plural, railIndex, railTarget, shortTime, storageParts } from "./logic";
   import Plus from "lucide-svelte/icons/plus";
   import MediaTools from "./MediaTools.svelte";
   import UploadsTray from "./UploadsTray.svelte";
@@ -50,6 +57,12 @@
     c4?: string;
     /** Songs only: the kind's dot colour (song, scripture, text, media). */
     dot?: string;
+    /** When it was made, last changed and (songs) last shown by this server (ms since the
+     * epoch; sorting), and the same as the server sent them (the row's note when sorted so). */
+    added?: number;
+    changed?: number;
+    lastUsed?: number;
+    times?: { added?: string | null; changed?: string | null; lastUsed?: string | null };
     note: SnippetPart[] | null;
     /** Another collection's (a search over every collection): it can't be added here. */
     collectionName: string | null;
@@ -90,6 +103,10 @@
           c3: p.copyrightYear ?? "",
           c4: p.library ? (shelfName.get(p.library) ?? "") : "",
           dot: KIND_DOT[p.kind ?? "text"],
+          added: timeValue(p.createdAt),
+          changed: timeValue(p.modifiedAt),
+          lastUsed: timeValue(liveUses.at(p.id, p.lastUsedAt)),
+          times: { added: p.createdAt, changed: p.modifiedAt, lastUsed: liveUses.at(p.id, p.lastUsedAt) },
           note: noteOf(p.id),
           collectionName: null,
         }));
@@ -102,57 +119,104 @@
     if (view.kind === "themes") {
       return libraryPage.themes
         .filter((t) => visible(t.id, t.name))
-        .map((t) => ({ id: t.id, title: t.name, c2: String(t.slides.length), c3: t.usedBy ?? 0, note: null, collectionName: null }));
+        .map((t) => ({
+          id: t.id,
+          title: t.name,
+          c2: String(t.slides.length),
+          c3: t.usedBy ?? 0,
+          added: timeValue(t.createdAt),
+          changed: timeValue(t.modifiedAt),
+          times: { added: t.createdAt, changed: t.modifiedAt },
+          note: null,
+          collectionName: null,
+        }));
     }
     if (view.kind === "props") {
       return libraryPage.props
         .filter((p) => visible(p.id, p.name ?? ""))
-        .map((p) => ({ id: p.id, title: p.name ?? "Untitled prop", c2: "Props layer", c3: "", note: null, collectionName: null }));
+        .map((p) => ({
+          id: p.id,
+          title: p.name ?? "Untitled prop",
+          c2: "Props layer",
+          c3: "",
+          added: timeValue(p.createdAt),
+          changed: timeValue(p.modifiedAt),
+          times: { added: p.createdAt, changed: p.modifiedAt },
+          note: null,
+          collectionName: null,
+        }));
     }
     return [];
   });
 
-  let heads = $derived(
+  /** The table's columns; `field` is the sort field a header click picks (none: not sortable). */
+  let heads = $derived<{ key: string; label: string; field?: string }[]>(
     view.kind === "themes"
       ? [
-          { key: "title", label: "Theme" },
-          { key: "c2", label: "Slides" },
-          { key: "c3", label: "Used by" },
+          { key: "title", label: "Theme", field: "name" },
+          { key: "c2", label: "Slides", field: "slides" },
+          { key: "c3", label: "Used by", field: "usedBy" },
         ]
       : view.kind === "props"
         ? [
-            { key: "title", label: "Prop" },
+            { key: "title", label: "Prop", field: "name" },
             { key: "c2", label: "Layer" },
             { key: "c3", label: "" },
           ]
         : [
-            { key: "title", label: "Title" },
-            { key: "c2", label: "Author" },
-            { key: "c3", label: "Year" },
-            { key: "c4", label: "Shelf" },
+            { key: "title", label: "Title", field: "name" },
+            { key: "c2", label: "Author", field: "author" },
+            { key: "c3", label: "Year", field: "year" },
+            { key: "c4", label: "Shelf", field: "shelf" },
           ],
   );
 
-  let sorted = $derived.by(() => {
-    const s = libraryPage.sort;
-    if (!s) return rows;
-    if (s.key === "title") {
-      const out = [...rows].sort((a, b) => compareTitles(a.title, b.title));
-      return s.dir === "asc" ? out : out.reverse();
-    }
-    return sortRows(rows, (r) => (r[s.key as "c2" | "c3" | "c4"] ?? "") as SortValue, s.dir);
-  });
+  /** The list whose sort the table uses (each remembers its own). */
+  let tableKind = $derived<ListKind>(view.kind === "themes" ? "themes" : view.kind === "props" ? "props" : "songs");
+  let tableSort = $derived(listSorts.get(tableKind));
+  let sorted = $derived(
+    sortList(rows, tableSort, {
+      name: (r) => r.title,
+      id: (r) => `${r.id}${r.collectionName ?? ""}`,
+      author: (r) => r.c2,
+      year: (r) => r.c3,
+      shelf: (r) => r.c4,
+      added: (r) => r.added,
+      changed: (r) => r.changed,
+      lastUsed: (r) => r.lastUsed,
+      slides: (r) => Number(r.c2),
+      usedBy: (r) => r.c3,
+    }),
+  );
+  function sortBy(field: string) {
+    listSorts.set(tableKind, pickField(tableKind, tableSort, field));
+  }
 
-  let rail = $derived(libraryPage.sort?.key === "title" && view.kind === "songs" && sorted.length > 12 ? railIndex(sorted, (r) => r.title) : null);
+  let rail = $derived(tableSort.field === "name" && view.kind === "songs" && sorted.length > 12 ? railIndex(sorted, (r) => r.title) : null);
 
   let missing = $derived(view.kind === "media" ? libraryPage.media.filter((m) => mediaKind(m.asset) === view.media && m.availability === "missing").length : 0);
   let media = $derived(
     view.kind === "media"
-      ? libraryPage.media
-          .filter((m) => mediaKind(m.asset) === view.media && visible(m.asset.id, m.asset.name ?? "") && (libraryPage.mediaFilter === "all" || m.availability === "missing"))
-          .sort((a, b) => compareTitles(a.asset.name ?? "", b.asset.name ?? ""))
+      ? sortList(
+          libraryPage.media.filter(
+            (m) => mediaKind(m.asset) === view.media && visible(m.asset.id, m.asset.name ?? "") && (libraryPage.mediaFilter === "all" || m.availability === "missing"),
+          ),
+          listSorts.get("media"),
+          {
+            name: (m) => m.asset.name ?? "",
+            id: (m) => m.asset.id,
+            length: (m) => m.asset.probe?.duration ?? undefined,
+            added: (m) => timeValue(m.createdAt),
+            changed: (m) => timeValue(m.modifiedAt),
+            lastUsed: (m) => timeValue(liveUses.at(m.asset.id, m.lastUsedAt)),
+          },
+        )
       : [],
   );
+  /** "Added 2 Dec" / "Last used 13 Dec" under a file while the media are sorted by a time. */
+  function mediaWhen(m: (typeof media)[number]): string | null {
+    return timeNote(listSorts.get("media"), { added: m.createdAt, changed: m.modifiedAt, lastUsed: liveUses.at(m.asset.id, m.lastUsedAt) });
+  }
 
   /** A bin, media playlist or the groups (G17): their own content. */
   let binView = $derived(view.kind === "bin" || view.kind === "mediaPlaylist" || view.kind === "groups");
@@ -223,9 +287,13 @@
     const st = libraryPage.storage;
     if (!st) return null;
     const mine = st.collections.find((c) => c.collection === activeCollection);
+    // The library's media and its content files (presentations, themes, playlists) apart.
+    const [media, content] = storageParts(st);
+    const lines = [`${media!.label} ${media!.text}${mine ? ` · this collection uses ${formatBytes(mine.mediaBytes)}` : ""}`, `${content!.label} ${content!.text}`];
     return {
       main: `${formatBytes(st.disk.available)} free of ${formatBytes(st.disk.total)}`,
-      detail: `Media library ${formatBytes(st.library.bytes)} in ${plural(st.library.items, "file")}${mine ? ` · this collection uses ${formatBytes(mine.mediaBytes)}` : ""}`,
+      lines,
+      detail: lines.join("\n"),
       low: st.disk.available < st.disk.keepFree * 1.5,
     };
   });
@@ -286,7 +354,7 @@
 
   function jump(letter: string) {
     if (!rail) return;
-    const at = railTarget(rail, letter, libraryPage.sort?.dir === "desc");
+    const at = railTarget(rail, letter, tableSort.dir === "desc");
     const r = at === null ? null : sorted[at];
     if (!r) return;
     select(r.id);
@@ -344,12 +412,15 @@
 
   {#if view.kind !== "trash" && view.kind !== "collections" && !binView && !editing}
     <div class="search">
-      <label class="field">
-        <Search size={15} strokeWidth={1.8} aria-hidden="true" />
-        {#key libraryState.searchFocus}
-          <input type="search" placeholder={placeholder} bind:value={libraryPage.query} spellcheck="false" aria-label={placeholder} {@attach focusSearch} />
-        {/key}
-      </label>
+      <div class="frow">
+        <label class="field">
+          <Search size={15} strokeWidth={1.8} aria-hidden="true" />
+          {#key libraryState.searchFocus}
+            <input type="search" placeholder={placeholder} bind:value={libraryPage.query} spellcheck="false" aria-label={placeholder} {@attach focusSearch} />
+          {/key}
+        </label>
+        <SortControl kind={view.kind === "media" ? "media" : tableKind} />
+      </div>
       {#if q}
         <div class="scope">
           <Segmented size="sm" label="Search in" options={scopes} bind:value={libraryPage.scope} />
@@ -392,6 +463,7 @@
               {:else if m.asset.probe?.duration}<span class="badge">{formatDuration(m.asset.probe.duration)}</span>{/if}
             </span>
             <span class="tname">{(m.asset.name ?? "").replace(/\.[^.]+$/, "")}</span>
+            {#if mediaWhen(m)}<span class="tsub" data-testid="row-time">{mediaWhen(m)}</span>{/if}
             <span class="tsub">{m.asset.probe?.width ? `${m.asset.probe.width}×${m.asset.probe.height}` : ""}{m.asset.name?.match(/\.([^.]+)$/) ? ` · ${m.asset.name.match(/\.([^.]+)$/)![1]!.toUpperCase()}` : ""}</span>
           </button>
         {:else}
@@ -411,7 +483,7 @@
       <div class="storage" class:low={storageLine.low} title={storageLine.detail}>
         <span class="sl">Codex storage</span>
         <span class="sv">{storageLine.main}</span>
-        <span class="sd">{storageLine.detail}</span>
+        {#each storageLine.lines as line (line)}<span class="sd" data-testid="storage-line">{line}</span>{/each}
       </div>
     {/if}
   {:else if view.kind === "trash"}
@@ -433,13 +505,16 @@
     <div class="table" class:four={heads.length > 3}>
       <div class="thead" role="row">
         {#each heads as h (h.key)}
-          {#if h.label}
-            <button type="button" class="th" role="columnheader" aria-sort={libraryPage.sort?.key === h.key ? (libraryPage.sort.dir === "asc" ? "ascending" : "descending") : "none"} onclick={() => (libraryPage.sort = nextSort(libraryPage.sort, h.key))}>
+          {#if h.field}
+            {@const f = h.field}
+            <button type="button" class="th" role="columnheader" aria-sort={tableSort.field === f ? (tableSort.dir === "asc" ? "ascending" : "descending") : "none"} onclick={() => sortBy(f)}>
               {h.label}
-              {#if libraryPage.sort?.key === h.key}
-                {#if libraryPage.sort.dir === "asc"}<ArrowUp size={12} strokeWidth={2} aria-hidden="true" />{:else}<ArrowDown size={12} strokeWidth={2} aria-hidden="true" />{/if}
+              {#if tableSort.field === f}
+                {#if tableSort.dir === "asc"}<ArrowUp size={12} strokeWidth={2} aria-hidden="true" />{:else}<ArrowDown size={12} strokeWidth={2} aria-hidden="true" />{/if}
               {/if}
             </button>
+          {:else if h.label}
+            <span class="th" role="columnheader">{h.label}</span>
           {:else}<span></span>{/if}
         {/each}
       </div>
@@ -460,10 +535,14 @@
               ondblclick={() => add(r)}
             >
               <span class="c1">
-                <span class="name">{#if r.dot}<span class="kdot" style:background={r.dot} aria-hidden="true"></span>{/if}{r.title}</span>
+                <span class="name">{#if r.dot}<span class="kdot" style:background={r.dot} aria-hidden="true"></span>{/if}{r.title}<ChoiceBadge id={r.id} /></span>
                 {#if !r.collectionName}
                   {@const lk = presence.lockedBy(view.kind === "themes" ? "theme" : view.kind === "props" ? "prop" : "presentation", r.id)}
                   {#if lk}<span class="editing" data-editing-note>{personLabel(lk)} is editing</span>{/if}
+                {/if}
+                {#if !r.note && r.times}
+                  {@const when = timeNote(tableSort, r.times)}
+                  {#if when}<span class="note" data-testid="row-time">{when}</span>{/if}
                 {/if}
                 {#if r.note}<span class="note">{#each r.note as part, j (j)}{#if part.mark}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}</span>{/if}
               </span>
@@ -585,7 +664,14 @@
     gap: 6px;
     padding: 0 12px 8px;
   }
+  .frow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
   .field {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 6px;

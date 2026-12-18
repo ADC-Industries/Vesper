@@ -8,19 +8,21 @@ import { SvelteMap } from "svelte/reactivity";
 import type { Presentation } from "$protocol";
 import { flattenSlides, type GridSlide } from "../../model";
 import type { Connection } from "@vesper/client";
-import { cuesBySlide, thumbVersions, type MediaCue } from "./sections";
+import { cuesBySlide, mediaBySlide, thumbVersions, type MediaCue } from "./sections";
 import { changes } from "../../state/events";
 
 export interface LoadedPresentation {
   presentation: Presentation;
   slides: GridSlide[];
   cues: Map<string, MediaCue[]>;
+  /** The media files each slide names (`slideMedia`), for the tile's "not here yet" state. */
+  media: Map<string, string[]>;
   /** Each slide's thumbnail version (`thumbVersions`). */
   versions: Map<string, string>;
 }
 
 export function loaded(p: Presentation): LoadedPresentation {
-  return { presentation: p, slides: flattenSlides(p), cues: cuesBySlide(p), versions: thumbVersions(p) };
+  return { presentation: p, slides: flattenSlides(p), cues: cuesBySlide(p), media: mediaBySlide(p), versions: thumbVersions(p) };
 }
 
 class PresentationCache {

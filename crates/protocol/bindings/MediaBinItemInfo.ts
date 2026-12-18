@@ -35,4 +35,13 @@ enabled: boolean,
 /**
  * Length of a video or audio file, seconds (`null` = still image or unknown).
  */
-duration: number | null, };
+duration: number | null, 
+/**
+ * When the item was put in the bin (RFC 3339 UTC; absent for items from before this was
+ * kept): the bin's "Date added" sort.
+ */
+addedAt?: string, 
+/**
+ * When this server last showed its asset live (media, slide-media or audio layer).
+ */
+lastUsedAt?: string, };

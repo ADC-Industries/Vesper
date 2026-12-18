@@ -23,6 +23,7 @@
   import type { LazyObserver } from "../../lazy";
   import SlideThumb from "./SlideThumb.svelte";
   import { presCache } from "./presCache.svelte";
+  import { mediaAway } from "../../state/mediaAway.svelte";
   import { KIND_DOT, arrangeSlides, inSection, occurrenceMarks, placeholderHeight, playOrder, presentationKind, sectionMeta, slideContextKey, thumbGap, type MediaCue, type Occurrence, type ShowSection } from "./sections";
   import { clickSlide, occurrenceKey, removeMediaCue, setArrangement, slideKey, slideMenu, toggleDisabled } from "./slideActions";
 
@@ -183,6 +184,7 @@
       onMenu={(x, y) => menu(o, x, y)}
       onRemoveCue={(c) => void removeMediaCue(pres.presentationId, s.id, c)}
       build={buildLabel(s.id)}
+      away={mediaAway.first(doc?.media.get(s.id) ?? [])?.badge ?? null}
     />
   {/if}
 {/snippet}

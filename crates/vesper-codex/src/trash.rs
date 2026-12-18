@@ -74,9 +74,63 @@ pub fn entry(
         expires_at: rfc3339(now + RETENTION),
         by: by.clone(),
         document: Some(document),
+        moved: None,
+        moved_count: 0,
         subtree_count: documents.len(),
         subtree: documents,
     })
+}
+
+/// The kinds whose documents carry their own `createdAt` / `modifiedAt` (the lists' "Date
+/// added" and "Date changed").
+const TIMED: &[DocumentKind] = &[
+    DocumentKind::Presentation,
+    DocumentKind::PlaylistNode,
+    DocumentKind::Theme,
+    DocumentKind::Prop,
+];
+
+/// Gives documents about to go into the trash (of `kind`, from the collection folder
+/// `collection_dir`, their files still there) the times their lists showed when they have none
+/// of their own: made at their first kept version or their file's last write, whichever is
+/// earlier, changed at their file's last write. A restore writes their files anew, so without
+/// this they would come back made and changed "now". A restore is no change of content, so
+/// `modifiedAt` stays the one from before the delete too.
+pub fn keep_times(collection_dir: &Path, kind: DocumentKind, documents: &mut [serde_json::Value]) {
+    if !TIMED.contains(&kind) {
+        return;
+    }
+    for d in documents {
+        let Some(id) = d
+            .get("id")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<uuid::Uuid>().ok())
+        else {
+            continue;
+        };
+        let Some(o) = d.as_object_mut() else {
+            continue;
+        };
+        let (has_created, has_modified) =
+            (o.contains_key("createdAt"), o.contains_key("modifiedAt"));
+        if has_created && has_modified {
+            continue;
+        }
+        let file = collection_dir
+            .join("portable")
+            .join(crate::data::kind_dir(kind))
+            .join(format!("{id}.json"));
+        let written = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        if !has_created {
+            let first = crate::history::first_kept(&crate::history::dir(collection_dir, kind, id));
+            if let Some(t) = [first, written].into_iter().flatten().min() {
+                o.insert("createdAt".into(), rfc3339(t).into());
+            }
+        }
+        if !has_modified && let Some(t) = written {
+            o.insert("modifiedAt".into(), rfc3339(t).into());
+        }
+    }
 }
 
 /// The list form of an entry.
@@ -91,6 +145,8 @@ pub fn item(e: &TrashEntry) -> TrashItem {
         expires_at: e.expires_at.clone(),
         by: e.by.clone(),
         subtree: e.subtree.len().max(e.subtree_count) as u32,
+        moved: Some(e.moved.as_ref().map_or(e.moved_count, |m| m.count()) as u32)
+            .filter(|n| *n > 0),
     }
 }
 
@@ -99,6 +155,8 @@ pub fn indexed(e: &TrashEntry) -> TrashEntry {
     TrashEntry {
         document: None,
         subtree: Vec::new(),
+        moved: None,
+        moved_count: e.moved.as_ref().map_or(e.moved_count, |m| m.count()),
         subtree_count: e.subtree.len().max(e.subtree_count),
         ..e.clone()
     }

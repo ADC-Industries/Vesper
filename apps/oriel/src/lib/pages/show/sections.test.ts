@@ -7,6 +7,8 @@ import {
   occurrenceMarks,
   playOrder,
   cuesBySlide,
+  mediaBySlide,
+  slideMedia,
   thumbVersions,
   inSection,
   librarySection,
@@ -152,6 +154,24 @@ describe("documents", () => {
     const m = cuesBySlide(doc);
     expect(m.get("a")).toEqual([{ action: "c1", name: "Sunrise", asset: "m1" }]);
     expect(m.has("b")).toBe(false);
+  });
+
+  it("lists the media files each slide names: cues and media fills, nested ones too", () => {
+    const withFill = {
+      id: "c",
+      actions: [{ id: "c4", kind: { type: "media", asset: "m1" } }],
+      elements: [
+        { id: "e1", fill: { kind: { type: "media", asset: "m3" } } },
+        { id: "g", kind: { type: "group", elements: [{ id: "e2", fill: { kind: { type: "media", asset: "m4" } } }, { id: "e3", fill: { kind: { type: "color", color: { r: 0, g: 0, b: 0 } } } }] } },
+        { id: "e4", fill: { kind: { type: "media", asset: "m3" } } },
+      ],
+    };
+    expect(slideMedia(withFill)).toEqual(["m1", "m3", "m4"]);
+    const m = mediaBySlide({ ...doc, sections: [{ ...doc.sections![0]!, slides: [...doc.sections![0]!.slides!, withFill] }] } as unknown as Presentation);
+    expect(m.get("a")).toEqual(["m1"]);
+    // A disabled cue doesn't play: not listed.
+    expect(m.has("b")).toBe(false);
+    expect(m.get("c")).toEqual(["m1", "m3", "m4"]);
   });
 
   it("versions every thumbnail by the slide, every slide's cues and the presentation", () => {

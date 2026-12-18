@@ -196,9 +196,25 @@ function makeMedia(collection, list) {
       revision: hash.slice(0, 16),
       availability: availability ?? "online",
       ...(availability === "missing" ? { problem: "The file isn't in the media library any more" } : {}),
+      // Made-up list times (the media lists' "Date added", "Date changed" and "Last used").
+      ...mediaTimes(i),
       colours: [c1, c2, i],
     };
   });
+}
+
+/** Synthetic times for the `i`th file: added some days apart, changed later for every third,
+ *  last shown live here for every other. */
+function mediaTimes(i, added) {
+  const day = 86_400_000;
+  const base = Date.parse("2026-12-16T10:00:00Z");
+  const at = (t) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
+  const createdAt = added ?? at(base - (i * 7 + 3) * day);
+  return {
+    createdAt,
+    modifiedAt: i % 3 === 0 ? at(Date.parse(createdAt) + 2 * day) : createdAt,
+    ...(i % 2 === 0 ? { lastUsedAt: at(base - i * day) } : {}),
+  };
 }
 
 /** Booth A's media whose library item isn't simply here: [state, availability]. */
@@ -226,6 +242,8 @@ function boothAMedia(fx) {
         },
         revision: hash.slice(0, 16),
         availability: LIB_STATES[it.name]?.[1] ?? it.availability,
+        ...mediaTimes(out.length, it.addedAt),
+        ...(it.lastUsedAt ? { lastUsedAt: it.lastUsedAt } : {}),
         library: {
           id: uuid(`item:${hash}`),
           state: LIB_STATES[it.name]?.[0] ?? (it.availability === "missing" ? "missing" : "local"),
@@ -962,8 +980,11 @@ export default function libraryRoutes(ctx) {
             const media = codex.content[c.id].media;
             return { collection: c.id, name: c.name, documents: 40, documentBytes: 300_000, mediaBytes: media.length * 48_000_000, uniqueMediaBytes: media.length * 30_000_000, assets: media.length, missing: media.filter((x) => x.availability === "missing").length };
           }),
-          library: { bytes: 1_200_000_000, items: 22, trashItems: 1, trashDays: 30 },
+          // The library holds the media and the collections' content files (presentations,
+          // themes, playlists, bins' settings), counted apart.
+          library: { bytes: 1_204_600_000, items: 64, trashItems: 1, trashDays: 30 },
           media: { files: 22, bytes: 1_200_000_000 },
+          content: { files: 42, bytes: 4_600_000 },
           shared: { files: 3, bytes: 120_000_000 },
           unreferenced: { files: 1, bytes: 40_000_000 },
           managed: { files: 0, bytes: 0 },

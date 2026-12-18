@@ -21,7 +21,7 @@ describe("CampusesClient", () => {
   it("reads and saves the sharing settings, takes a shared collection", async () => {
     const { c, calls } = client();
     await c.sharing();
-    const settings = { enabled: true, place: { kind: "folder" as const, path: "/mnt/share" }, campusName: "North", keepFiles: "all" as const, syncMaxMb: 1024, collections: [] };
+    const settings = { enabled: true, place: { kind: "folder" as const, path: "/mnt/share" }, campusName: "North", keepFiles: "all" as const, syncMaxMb: 1024, collections: [], acceptDeletesEverywhere: true };
     await c.setSharing(settings);
     await c.attach({ set: "s1", mode: "take" });
     expect(calls).toEqual([

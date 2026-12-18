@@ -15,6 +15,8 @@
 //! | `GET  /updates/github` | `GithubReleases`: checking Vesper's releases on GitHub (settings, last check, errors, what it brought in) |
 //! | `PUT  /updates/github` | `GithubSettings` (admins) → `GithubReleases`; checks at once when on |
 //! | `POST /updates/github/check` | (admins) → `202 GithubReleases`: checks now; `409` when off |
+//! | `GET  /updates/settings` | `UpdateSettings {localControl}`: the site's update settings |
+//! | `PUT  /updates/settings` | `UpdateSettings` (admins) → `UpdateSettings`; every Launcher gets it with the answer to its next report (`LauncherActions.localControl`) |
 //! | `GET  /updates/catalogue?machine=ID` | `Catalogue`: the products to add ("Add app"), from GitHub and the channel; with `machine`, only what that machine can run and doesn't have |
 //!
 //! A machine's **Launcher key** ([`crate::site::launchers`]) is taken by the package list and
@@ -71,6 +73,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/updates/launchers/{machine}/app-key/{app}", post(app_key))
         .route("/updates/github", get(github).put(set_github))
         .route("/updates/github/check", post(check_github))
+        .route("/updates/settings", get(settings).put(set_settings))
         .route("/updates/catalogue", get(catalogue))
 }
 
@@ -105,6 +108,43 @@ async fn set_github(
     .await;
     match r {
         Ok(st) => axum::Json(st).into_response(),
+        Err(e) => Error(e).into_response(),
+    }
+}
+
+async fn settings(State(app): State<AppState>) -> ApiResult<protocol::UpdateSettings> {
+    ok(app.shared.updates.settings())
+}
+
+/// "Local control of updates" (admins): whether a person at a PC may start updates from its
+/// Launcher. Updates queued here in Site ▸ Updates run either way.
+async fn set_settings(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> Response {
+    let s: protocol::UpdateSettings = match parse_body(&body) {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
+    };
+    let action = "updates.settings";
+    let detail = json!({"settings": s});
+    let actor = match admin(&app, &access, peer, action, &detail).await {
+        Ok(a) => a,
+        Err(e) => return e.into_response(),
+    };
+    let r = app.shared.updates.set_settings(s);
+    audit(
+        &app,
+        &actor,
+        action,
+        detail,
+        r.as_ref().err().map(|e| e.message.clone()),
+    )
+    .await;
+    match r {
+        Ok(s) => axum::Json(s).into_response(),
         Err(e) => Error(e).into_response(),
     }
 }
@@ -391,6 +431,8 @@ async fn report(
             last_check: gh.last_check,
             interval_hours: gh.settings.interval_hours,
         }),
+        // The site's "Local control of updates", for the Launcher's window and its local API.
+        local_control: Some(app.shared.updates.settings().local_control),
     })
 }
 

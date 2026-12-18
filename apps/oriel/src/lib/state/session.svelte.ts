@@ -52,6 +52,9 @@ import { timersState } from "./timers.svelte";
 import { presence } from "./presence.svelte";
 import { sourcesState } from "./sources.svelte";
 import { audioInputsState } from "./audioInputs.svelte";
+import { contentChoices } from "./contentChoices.svelte";
+import { mediaAway } from "./mediaAway.svelte";
+import { deleteQuery, findTreeNode as findNode, folderTargets, holdsText } from "../contentChoices";
 
 export type View = "connect" | "main";
 
@@ -298,6 +301,7 @@ class Session {
     const conn = new Connection({ baseUrl, clientName: CLIENT_NAME, appName: APP_NAME, token, session: () => windowSessions.get(info.id) });
     this.conn = conn;
     const editor = new Editor(conn.rest);
+    editor.notice = (text) => conn.pushNotice("info", text, "undo:putBack");
     this.editor = editor;
     // The slide or announcement triggered last (live moves on into announcement items too).
     const latest = new LatestLive();
@@ -322,6 +326,8 @@ class Session {
       presence.attach(),
       sourcesState.attach(),
       audioInputsState.attach(),
+      contentChoices.attach(),
+      mediaAway.attach(),
       conn.status.subscribe((s) => {
         // The site removed this computer (its key revoked; the socket closed with 4003).
         if (s.phase === "revoked") queueMicrotask(() => this.conn === conn && void this.link.keyRevoked());
@@ -561,6 +567,8 @@ class Session {
     try {
       const p = await conn.rest.playlist(id);
       if (this.playlistId === id) this.playlist = p;
+      // Another campus's version waits for a choice: ask, the first time it is opened.
+      if (this.playlistId === id && !keepOpen) contentChoices.opened(id);
     } catch (e) {
       if (e instanceof ApiRequestError && e.code === "notFound") {
         this.playlistId = null;
@@ -586,8 +594,11 @@ class Session {
       const p = await conn.rest.presentation(id);
       if (seq !== this.openSeq) return;
       this.open = { presentation: p, slides: flattenSlides(p), playlistItem };
+      if (!quiet) contentChoices.opened(id);
     } catch (e) {
       if (seq !== this.openSeq) return;
+      // A newer Vesper's document can't be read here: say so.
+      if (!quiet && contentChoices.of(id)?.type === "held") return void contentChoices.show(id);
       const f = openFailure(e, quiet);
       if (f.missing) this.forgetPresentation(id);
       if (f.notice) conn.pushNotice(f.notice.level, f.notice.message);
@@ -813,14 +824,20 @@ class Session {
       this.conn?.pushNotice("info", `“${l.name}” still holds ${l.presentationCount} presentation(s). Delete or move them first.`);
       return;
     }
-    if (!(await shell.confirm("Delete Library", `Delete the library “${l.name}”?`))) return;
-    await this.edit("Delete library", (e) => e.deleteLibrary(id));
+    const a = await shell.askDelete({ title: "Delete Library", message: `Delete the library “${l.name}”?`, campuses: contentChoices.syncedTo() });
+    if (!a) return;
+    await this.edit("Delete library", (e) => e.deleteLibrary(id, deleteQuery(a)));
   }
 
   async deletePresentation(id: string, name: string) {
-    if (!(await shell.confirm("Delete Presentation", `Delete “${name}”? Playlist items that use it will show it as missing.`))) return;
+    const a = await shell.askDelete({
+      title: "Delete Presentation",
+      message: `Delete “${name}”? Playlist items that use it will show it as missing.`,
+      campuses: contentChoices.syncedTo(),
+    });
+    if (!a) return;
     this.deleting.add(id);
-    const ok = await this.edit("Delete presentation", (e) => e.deletePresentation(id)).finally(() => setTimeout(() => this.deleting.delete(id), 5000));
+    const ok = await this.edit("Delete presentation", (e) => e.deletePresentation(id, deleteQuery(a))).finally(() => setTimeout(() => this.deleting.delete(id), 5000));
     if (ok !== null && this.open?.presentation.id === id) {
       this.open = null;
       shell.setMode("show");
@@ -835,10 +852,20 @@ class Session {
     await this.edit("Duplicate", (e) => e.duplicatePresentation(id));
   }
 
+  /** Deletes a playlist or folder. A folder holding anything asks what happens to it (up a
+   * level, the trash with it, or into another folder); synced playlists (their own switch, apart
+   * from the collection's songs and media) ask only here or everywhere. */
   async deletePlaylist(id: string, name: string, folder: boolean) {
-    const msg = folder ? `Delete the folder “${name}” and everything in it?` : `Delete the playlist “${name}”?`;
-    if (!(await shell.confirm(folder ? "Delete Folder" : "Delete Playlist", msg))) return;
-    await this.edit("Delete", (e) => e.deletePlaylist(id, folder));
+    const node = folder ? findNode(this.playlistTree, id) : null;
+    const kids = node?.children ?? [];
+    const a = await shell.askDelete({
+      title: folder ? "Delete Folder" : "Delete Playlist",
+      message: folder ? `Delete the folder “${name}”?` : `Delete the playlist “${name}”?`,
+      campuses: contentChoices.playlistsSyncedTo(),
+      ...(kids.length ? { contents: { holder: "playlistFolder" as const, what: `It holds ${holdsText(kids)}.`, targets: folderTargets(this.playlistTree, id) } } : {}),
+    });
+    if (!a) return;
+    await this.edit("Delete", (e) => e.deletePlaylist(id, folder, deleteQuery(a)));
     if (this.playlistId === id) {
       this.playlistId = null;
       this.playlist = null;

@@ -110,6 +110,23 @@ export default function binsRoutes({ fx, json, apiError }) {
       });
       return true;
     }
+    // A bin folder deleted with its bins moved up a level (the stub does `up` only): the answer
+    // says where each went (`moved.bins`), so Undo moves them back with `PUT {folder: from}`.
+    if (path === "/media-bins/folders/delete" && m === "POST") {
+      void body(req).then((b) => {
+        const f = b.folder ?? [];
+        const inside = bins.filter((x) => (x.browser ?? "media") === (b.browser ?? "media") && f.length && f.every((p, i) => x.folder[i] === p));
+        if (!inside.length) return apiError(res, 404, "notFound", "no bin is in that folder");
+        if (b.contents !== "up") return apiError(res, 501, "notImplemented", "the stub moves a folder's bins up only");
+        const moved = inside.map((x) => {
+          const from = [...x.folder];
+          x.folder = [...f.slice(0, -1), ...x.folder.slice(f.length)];
+          return { id: x.id, from, to: [...x.folder] };
+        });
+        json(res, 200, { kind: "mediaBin", documents: [], moved: { playlists: [], items: [], bins: moved } });
+      });
+      return true;
+    }
     if (parts[0] === "media-bins" && parts.length >= 2) {
       const bin = bins.find((b) => b.id === parts[1]);
       if (!bin) return apiError(res, 404, "notFound", "media bin not found"), true;

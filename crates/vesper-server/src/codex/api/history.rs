@@ -1,14 +1,15 @@
 //! Per-document version history (`/api/v1/codex/history/...`, [`crate::codex::history`]):
 //! on the box's active collection (on a show box the list, a version and a restore are
 //! forwarded to the Codex, which keeps the history; the settings answer `409 codexElsewhere`).
-//! Only presentations and playlists have versions: any other kind answers `400`. Themes and
-//! macros keep their last 20 copies for undo only ([`crate::codex::history::COPIES`]), with no
-//! route here.
+//! Presentations and playlists have versions (the history settings), themes and libraries
+//! (shelves) their last 20 copies ([`crate::codex::history::COPIES`]), listed and restored the
+//! same way (the Undo of a choice between campuses); any other kind answers `400` (macros keep
+//! copies for undo only, with no route here).
 //!
 //! | Route | |
 //! |---|---|
 //! | `GET`, `PUT /codex/history/settings` | `HistorySettings` (any paired client); `UpdateHistorySettings` (admins, audited `codex.historySettings`) → `HistorySettings` |
-//! | `GET /codex/history/{kind}/{id}` | `DocumentVersions`, newest first (`presentation`, `playlistNode`) |
+//! | `GET /codex/history/{kind}/{id}` | `DocumentVersions`, newest first (`presentation`, `playlistNode`, `theme`, `library`) |
 //! | `GET /codex/history/{kind}/{id}/{version}` | `DocumentVersionContent` |
 //! | `POST /codex/history/{kind}/{id}/{version}/restore` | `VersionRestored` (a content edit: any paired client) |
 

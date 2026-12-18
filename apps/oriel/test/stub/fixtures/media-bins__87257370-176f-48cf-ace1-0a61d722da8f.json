@@ -12,7 +12,9 @@
       "asset": "106ee9f3-d80a-4fab-b9ad-dc71bfc8be08",
       "availability": "online",
       "enabled": true,
-      "duration": 184.0
+      "duration": 184.0,
+      "addedAt": "2026-10-04T12:00:00Z",
+      "lastUsedAt": "2026-12-14T09:10:00Z"
     },
     {
       "id": "6538e40b-f9c3-4174-8461-95d2361c426b",
@@ -21,7 +23,8 @@
       "asset": "1d638e5e-ee5d-49dc-8dad-dcdf78553bd7",
       "availability": "online",
       "enabled": true,
-      "duration": 212.0
+      "duration": 212.0,
+      "addedAt": "2026-11-29T15:20:00Z"
     },
     {
       "id": "05158232-bcd6-4415-b12e-2e052abb6e73",
@@ -30,7 +33,9 @@
       "asset": "8d93225b-6592-4e9f-b553-add6d7879e97",
       "availability": "online",
       "enabled": true,
-      "duration": 150.0
+      "duration": 150.0,
+      "addedAt": "2026-12-08T11:05:00Z",
+      "lastUsedAt": "2026-12-06T10:00:00Z"
     }
   ]
 }

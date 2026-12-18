@@ -265,6 +265,32 @@ pub struct LauncherActions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub github: Option<ChannelGithub>,
+    /// The site's "Local control of updates" ([`UpdateSettings::local_control`]): `false`, a
+    /// person at the PC can't start updates from its Launcher (its window, its own automatic
+    /// updates, its local API), and updates are started from Oriel only. Absent: on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local_control: Option<bool>,
+}
+
+/// The site's update settings (the server's `GET`/`PUT /api/v1/updates/settings`, Oriel's
+/// Site ▸ Updates).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSettings {
+    /// "Local control of updates" (on by default): a person at a PC may start updates from its
+    /// Vesper Launcher (Update, Update everything, Go back, its "Install updates" setting).
+    /// Off: only updates started in Oriel's Site ▸ Updates run there. A PC in no site is always
+    /// under local control.
+    pub local_control: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        UpdateSettings {
+            local_control: true,
+        }
+    }
 }
 
 /// How the site's server checks GitHub for Vesper's releases, as a Launcher's report answer

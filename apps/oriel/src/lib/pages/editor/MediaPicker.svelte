@@ -44,7 +44,8 @@
   <div class="grid">
     {#each images as it (it.id)}
       <button class="it" onclick={() => onpick(it)} title={it.name} disabled={it.availability !== "online"} data-media-item={it.name}>
-        <img src={conn.rest.mediaThumbnailUrl(it.asset, 160)} alt="" draggable="false" loading="lazy" />
+        <!-- A file not on this box has no picture (the server answers 404): no broken image. -->
+        {#if it.availability === "online"}<img src={conn.rest.mediaThumbnailUrl(it.asset, 160)} alt="" draggable="false" loading="lazy" />{:else}<span class="ph" title="Not on this box">Not on this box</span>{/if}
         <span>{it.name}</span>
       </button>
     {:else}
@@ -111,6 +112,16 @@
     aspect-ratio: 16 / 9;
     object-fit: contain;
     background: #000;
+  }
+  .it .ph {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+    color: var(--text-meta);
+    font-size: 10px;
   }
   .it span {
     overflow: hidden;

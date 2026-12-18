@@ -312,6 +312,9 @@ test("an app the Launcher installs but doesn't run (Oriel) shows Installed: no S
   assert.deepEqual(VL.card(ov, oriel), { crashed: false, start: false, stop: false, logs: false, note: "Open it from the Start menu" });
   const linux = { ...ov, status: { ...ov.status, platform: "linux-x86_64" } };
   assert.equal(VL.card(linux, oriel).note, "Open it from the app menu");
+  // With its own Open button it needs no words; while it is updated it isn't "Not installed".
+  assert.equal(VL.card(ov, oriel, true).note, "");
+  assert.equal(VL.card(ov, { ...oriel, state: "updating" }).note, "");
   // Even a state from an older Launcher (`failed`, restarted) never shows the crash panel or Start.
   const old = VL.card(ov, { ...oriel, state: "failed", restarts: 2 });
   assert.deepEqual([old.crashed, old.start, old.stop], [false, false, false]);
@@ -445,4 +448,31 @@ test("the Leaving card: none outside a site, Leave in one, and on the site's own
   assert.equal(logic.errorWords(new LauncherError("the Launcher's words", 409, "siteRunHere", {})), "the Launcher's words");
   assert.equal(logic.errorWords(new LauncherError("something else", 409, "conflict")), "something else");
   assert.equal(logic.errorWords("plain"), "plain");
+});
+
+test("the site's Local control of updates: on unless the Launcher says off", () => {
+  assert.equal(logic.localUpdates(null), true);
+  assert.equal(logic.localUpdates({}), true);
+  assert.equal(logic.localUpdates({ localUpdates: true }), true);
+  assert.equal(logic.localUpdates({ localUpdates: false }), false);
+  const names = { vesper: "Vesper server" };
+  assert.equal(VL.checkWords({ found: { vesper: "0.4.0" } }, names, true), "Vesper server 0.4.0 is ready. The site starts updates on this PC from Oriel.");
+  const p = { product: "vesper", state: "running", version: "0.3.0" };
+  assert.equal(VL.card({ available: { vesper: "0.4.0" } }, p).note, "Version 0.4.0 is ready.");
+  assert.equal(VL.card({ available: { vesper: "0.4.0" }, localUpdates: false }, p).note, "Version 0.4.0 is ready; the site starts the update.");
+});
+
+test("Open: an installed app with a window, in the tray app's window; not while it is updated; its failure in words", () => {
+  const oriel = { product: "vesper-oriel", name: "Vesper Oriel", state: "installed" };
+  const ov = { programs: { "vesper-oriel": "/usr/bin/vesper-oriel" }, opened: {} };
+  assert.deepEqual(logic.openApp(ov, oriel, true), { show: true, disabled: "", problem: "" });
+  // In a browser there is no tray app to start it.
+  assert.equal(logic.openApp(ov, oriel, false).show, false);
+  // Not installed (no program named): no Open.
+  assert.equal(logic.openApp({ programs: {} }, oriel, true).show, false);
+  assert.equal(logic.openApp(ov, { ...oriel, state: "updating" }, true).disabled, "Vesper Oriel is being updated: open it when the update is done.");
+  assert.match(logic.openApp(ov, oriel, true, true).disabled, /being updated/);
+  const failed = { ...ov, opened: { "vesper-oriel": { at: "2026-12-17T10:00:00Z", problem: "it closed as it started (exit status: 1)" } } };
+  assert.equal(logic.openApp(failed, oriel, true).problem, "Vesper Oriel didn't open: it closed as it started (exit status: 1).");
+  assert.equal(logic.openApp({ ...failed, opened: { "vesper-oriel": { at: "2026-12-17T10:01:00Z" } } }, oriel, true).problem, "");
 });

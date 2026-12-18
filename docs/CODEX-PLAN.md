@@ -79,6 +79,82 @@ playlist packages; see [What's left](#whats-left)).
   files in the library's top-level `Exports/` (IDN Beta68 `local_only`, whatever set holds them;
   checked with two libraries in `campuses::tests`); a pin by hand refuses them too.
 
+## Content on the library's sets (owner, 2026-12-17; as built, stages 1–7)
+
+The richer-sets plan: a collection's presentations, themes, shelves, playlists and playlist
+folders also live on IDN's library sets (Beta71), so the library's sync carries them between
+campuses as it carries bins. Code: `vesper_codex::content_file`, `content_sets`,
+`content_publish`, `content_readback`, `content_choices`, `content_deletes` (bins:
+`bin_sets`). The REST API and the documents are unchanged; the protocol README's "Content on
+the library's sets" says what clients see.
+
+- **What is the truth.** The documents in `collections/<id>/portable/` stay the Codex's working
+  copy: every edit is written there first by the one writer. The sets are what travels.
+- **Shape.** The collection's top-level set (bins hang under it; the unit a campus shares) holds
+  two part sets, Presentations and Themes; its playlists are a top-level set of their own,
+  `<collection> · Playlists`, with their own sharing switch (`CollectionSharing.playlists`,
+  default not shared; stage 2's Playlists part under the top set is moved there at the next
+  pass and retired). A part set carries one marker entry (kind `vesper-part`, data
+  `{"part", "v": 1}`), the only way it is found again anywhere. A presentation, theme or
+  playlist is an entry whose item is its **content file** (compact deterministic JSON
+  `{"assets", "document", "format", "formatVersion"}`, named `<name> (<8 hex of its id>).json`,
+  in `<collection folder>/Vesper/<Part>/`); a shelf a set folder of Presentations with a
+  `library` entry; a playlist folder a set folder of Playlists. No order is sent or read for
+  library content; a playlist's item order is inside its file.
+- **Publish pass.** Woken with the bins' pass after every write (and a full check every
+  minute): a document whose fingerprint differs from the one last published is unpublished;
+  its file is built again, and other bytes change the entry against the recorded revision (the
+  entry and its file in one call; the item keeps its id). A change refused as made elsewhere
+  marks the document "needs a choice", never overwritten. A deleted document's entry goes with
+  its file into the library's trash.
+- **Read-back.** After each pass, the set events since last time (IDN `set_changes`) are read:
+  an entry changed or added elsewhere is decoded and written into the documents through the
+  writer (logged, announced, the version it replaces kept in the history); never over an edit
+  here not yet published, never into a document waiting for a choice; a content file of a newer
+  Vesper is held unread. Media a document names that this collection lacks: the item named when
+  its file is here, else an item here with the same SHA-256 (no second copy), else the item
+  named, not here yet. Order is never read.
+- **Choices** (`/codex/content/choices`, `/codex/documents/{kind}/{id}/choose`): changed here
+  and elsewhere, kept twice by IDN, or at both campuses with other content when two
+  collections were joined. "Theirs" reads the other version in (this one kept in the
+  history; the answer's `replaced {kind, id, version}` is its Undo through the history
+  restore, for presentations, playlists, themes and libraries); "mine" writes this one over
+  (IDN keeps the other as a version of the item).
+- **Deletes and their scopes.** In a synced collection a delete is "only here" (default, IDN
+  `deletes: local`) or "everywhere" (that one delete); playlists follow their own set's
+  sharing. A delete made everywhere at another campus puts the document (or bin) into this
+  campus's trash, not while it is live, unless "Accept deletes made everywhere" is off (then
+  IDN refuses them on every synced set). Any other entry gone from a set doesn't delete a
+  document here: the pass publishes it again. A folder's or bin's delete that moved its
+  contents (`up`, `move`) keeps what moved where with its trash entry; the restore's `putBack`
+  returns what is still there.
+- **Bin settings.** Each bin's items' own settings travel as one `bin` entry (`vesper.bin`,
+  `<collection folder>/Vesper/Bins`), keyed by library item (see `MEDIA-BINS-CODEX-PLAN.md`).
+- **Media of documents.** The library media a published document names are items of the
+  collection's set of documents' media: one child of its top-level set, named "Document
+  media", marker part `media` (never read as a bin or a part), each under the item the set
+  already has for those bytes (a campus that matched another campus's media to its own copy by
+  SHA-256 keeps naming the set's item, never adds a duplicate). Taken out when no published
+  document names them.
+- **Pins and keep-ready.** The content part sets are pinned on the Codex box (holder
+  `vesper-codex-content`): content files are small and are the documents, so an on-demand
+  library keeps them all. The media set is **not** pinned: its files follow the collection's
+  "keep ready" (pins by item of what its playlists and bins use) and the on-demand rules
+  (fetched on request, "Fetch now", the size limit). IDN's pins by kind exist only for a show
+  box's cache (fonts); the Codex's `LibraryServer::pins` pins items or sets by id, so a separate
+  set is the documented way to keep the two rules apart (and no per-item pins: at most 10,000
+  per holder).
+- **Start and a second start.** A collection's first passes are its conversion: `portable/`
+  copied to `collections/<id>/pre-sets/` (kept), every document published, each step recorded in
+  `codex/content-sets.json`, `converted` once all are; an entry made just before a crash is
+  found again by its id, so nothing is published twice. A second start finds every fingerprint
+  published and writes nothing to the sets.
+- **Files under `codex/`.** `content-sets.json` (per collection: part sets, the media set and
+  what it holds, each document's entry, item, revision, fingerprint, choice state;
+  what deletes go everywhere), `bin-sets.json` (bins' sets and settings entries),
+  `library-sharing.json`, `library-pins.json`, `collections/<id>/pre-sets/`.
+- **Two machines.** What one box can't prove is in `docs/CONTENT-SETS-TWO-MACHINE-TEST.md`.
+
 ## Decisions (owner, 2026-12-05): several Codexes in one site
 
 These replace "One Codex per site" below.
@@ -568,6 +644,10 @@ Never work around an IDN gap here: report it to the IDN maintainers.
   thumbs/<sha>-<w>.jpg                 media thumbnails by SHA-256 (cache, 320 px)
   uploads/<uploadId>.part|.json        resumable uploads (uploads/<uploadId>/<name> while imported)
   trash/<entry>.json  trash.jsonl      deleted documents and assets (30 days), the trash's index
+  content-sets.json                    the content publish record (content on the library's sets)
+  bin-sets.json                        the bins' sets and settings entries
+  library-sharing.json library-pins.json   campus sharing; items pinned by hand
+  collections/<colId>/pre-sets/        the documents before their first publish (kept)
   collection-trash/<colId>/            deleted collections, intact (no expiry), with deleted.json
   backups/sets/ backups/snapshots/ backups/blobs/<sha256>
   exports/                             scheduled encrypted exports (default folder; M13)

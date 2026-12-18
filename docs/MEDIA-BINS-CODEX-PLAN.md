@@ -132,6 +132,41 @@ its own library). Oriel offers to upload it:
   root) stay as they are (the Codex resolves them through its own roots); a test that drops the
   link mid-file (the resume path is the same `begin` that answers the open upload).
 
+## Bins on the library's sets (as built, 2026-12)
+
+Since the Codex moved onto IDN's library sets (`docs/CODEX-PLAN.md`, "Content on the library's
+sets"), the bin documents above stay the bins' record for the API, and each manual bin is also
+a set (`vesper_codex::bin_sets`):
+
+- **Shape.** A collection's top-level set holds its bin folders and bins as nested sets (audio
+  bins under a set "Audio"); a bin's set holds its library items in the bin's order. Smart bins
+  stay documents only. The collection's content part sets (Presentations, Themes) and its set
+  of documents' media are marked (`vesper-part`) and never read or adopted as bins.
+- **Both ways.** Bin edits write the sets after every write of the Codex; a set changed
+  elsewhere (another campus, the library's own tools) is read back into its bin. Sets made at
+  another campus are adopted as bins (leaf sets bins, sets with children folders).
+- **The bin's settings entry.** What the items hold beyond their media (display name, enabled,
+  trigger settings, `addedAt`) travels as one entry of kind `bin` in the bin's set, its file
+  `vesper.bin` in `<collection folder>/Vesper/Bins`, keyed by library item (no bin, item or
+  asset ids, so campuses whose bins agree write the same bytes). Written when the settings
+  change here, never over a change made elsewhere not taken in yet; read back when its file's
+  SHA-256 changed elsewhere. Media that aren't library items don't travel.
+- **Deletes.** A bin or bin folder delete is "only here" (default) or "everywhere" in a synced
+  collection (`?everywhere=true`, `everywhere` in `DeleteMediaBinFolder`). A bin's set deleted
+  everywhere at another campus puts the bin into the trash here (not while its media are live)
+  and the set is never made again. Taking an item out of a bin always reaches the other campuses.
+- **Contents and Undo.** A bin with items is deleted with `contents=trash` or
+  `contents=move&to=<bin>` (the items keep their IDs in the bin they go into); a bin folder with
+  `up`, `trash` or `move`. The answer's `moved` says what moved from where (the bins moved up
+  with their folders before and after; the items moved, per deleted bin, with the bin they went
+  into) and `trashEntry` names the trash entry; `POST /codex/trash/{entry}/restore
+  {"putBack": true}` brings the bins back and takes the moved items still in the other bin out
+  of it, in one change. A folder moved `up` trashes nothing: its Undo moves the bins back with
+  `PUT /media-bins/{id} {"folder": from}`. JSON in the protocol README ("Undo of a delete that
+  moved contents").
+- **Times.** `MediaBinItem.addedAt` (when an item was put in a bin), `MediaBinItemInfo.addedAt`
+  and `lastUsedAt` (when this server last showed it live), for sorting.
+
 ## What's left
 
 - **Stage 3, G15**: done in batch 9 (above). The original notes: Found

@@ -35,4 +35,10 @@ syncMaxMb: number,
 /**
  * Per collection.
  */
-collections: Array<CollectionSharing>, };
+collections: Array<CollectionSharing>, 
+/**
+ * "Accept deletes made everywhere at other campuses": on (the default), a delete another
+ * campus makes for every campus puts the document into this campus's trash (not while it
+ * is in use here); off, such deletes are refused and it stays here.
+ */
+acceptDeletesEverywhere: boolean, };

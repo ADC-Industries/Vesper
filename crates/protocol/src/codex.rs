@@ -611,6 +611,11 @@ pub struct TrashItem {
     /// Documents deleted and restored with it (a folder's sub-folders and playlists).
     #[serde(default)]
     pub subtree: u32,
+    /// Playlists and bin items its delete moved out of it (`up` or `move`): a restore with
+    /// `putBack` returns those still where the delete put them (absent: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub moved: Option<u32>,
 }
 
 /// `GET /api/v1/codex/collection-trash` (newest first): a deleted collection, kept intact on
@@ -647,6 +652,23 @@ pub struct TrashRestored {
     pub kind: DocumentKind,
     /// The restored documents' IDs (the entry's document first).
     pub documents: Vec<String>,
+    /// With `putBack`: how many playlists and bin items went back where they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub put_back: Option<u32>,
+}
+
+/// `POST /api/v1/codex/trash/{id}/restore` (body optional): how to restore the entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreTrash {
+    /// Also put back what the delete moved out of the folder or bin (its `moved`): the
+    /// playlists and folders still where the delete put them go back into the folder at
+    /// their places; the items still in the bin they were moved into leave it (the restored
+    /// bin has them again).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub put_back: bool,
 }
 
 /// `DELETE /api/v1/codex/trash` (admins): how many entries were purged.
@@ -871,8 +893,13 @@ pub struct CodexStorage {
     /// The media library (all zero while it isn't open).
     #[serde(default)]
     pub library: LibraryUsage,
-    /// Every item of the media library.
+    /// Every media item of the media library (content files aside).
     pub media: FileUsage,
+    /// The collections' presentations, themes and playlists as content files in the media
+    /// library (the items of their part sets' entries, this campus's and other campuses'):
+    /// in `library`'s figures, never in `media`, `shared` or `unreferenced`.
+    #[serde(default)]
+    pub content: FileUsage,
     /// Library items used by more than one collection.
     pub shared: FileUsage,
     /// Library items no document uses (live or in a trash): not marked in use, so the
@@ -910,6 +937,19 @@ pub struct CollectionMedia {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub library: Option<LibraryItemStatus>,
+    /// When the asset was made (RFC 3339 UTC): its own `createdAt`, else its file's; for the
+    /// media lists' "Date added" sort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub created_at: Option<String>,
+    /// When it last changed: its own `modifiedAt`, else its file's last write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub modified_at: Option<String>,
+    /// When this server last showed it live (media, slide-media or audio layer); never synced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_used_at: Option<String>,
 }
 
 /// `POST /api/v1/codex/collections/{id}/media/{asset}/relink`: a manual relink to a file the
@@ -1494,6 +1534,11 @@ pub struct CollectionSharing {
     /// never removed to make room). On by default.
     #[serde(default = "yes")]
     pub keep_ready: bool,
+    /// How its playlists are shared: their own set (`<collection> · Playlists`), with its
+    /// own switch (owner, 2026-12-17). Not shared by default; left out: not shared.
+    #[serde(default)]
+    #[ts(as = "Option<SharingMode>", optional)]
+    pub playlists: SharingMode,
 }
 
 /// Which media files the Codex box keeps on its own disk (`LibrarySharingSettings.keepFiles`).
@@ -1536,6 +1581,15 @@ pub struct LibrarySharingSettings {
     /// Per collection.
     #[serde(default)]
     pub collections: Vec<CollectionSharing>,
+    /// "Accept deletes made everywhere at other campuses": on (the default), a delete another
+    /// campus makes for every campus puts the document into this campus's trash (not while it
+    /// is in use here); off, such deletes are refused and it stays here.
+    #[serde(default = "accept")]
+    pub accept_deletes_everywhere: bool,
+}
+
+fn accept() -> bool {
+    true
 }
 
 /// The campuses' sync size limit by default (MB).
@@ -1556,6 +1610,7 @@ impl Default for LibrarySharingSettings {
             keep_files: KeepFiles::default(),
             sync_max_mb: SYNC_MAX_MB_DEFAULT,
             collections: Vec::new(),
+            accept_deletes_everywhere: true,
         }
     }
 }
@@ -1591,6 +1646,11 @@ pub struct SharedCollectionStatus {
     pub collection: Option<CollectionId>,
     /// The library's id of the collection's set (the same at every campus).
     pub set: String,
+    /// This is the collection's playlists' own set (`<collection> · Playlists`), not its
+    /// top-level set. Left out: not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub playlists: bool,
     /// How it is shared, as the library has it.
     pub mode: SharingMode,
     /// The other campuses sharing it, by name.
@@ -1637,6 +1697,219 @@ pub struct AttachSharedSet {
 
 fn take() -> SharingMode {
     SharingMode::Take
+}
+
+/// Whether a collection's content is synced with other campuses: a delete in it then takes a
+/// scope ("only here", the default, or `everywhere`). `GET /api/v1/codex/content/synced`
+/// lists every collection; [`CollectionChoices`] carries it too.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionSync {
+    /// The collection.
+    pub collection: CollectionId,
+    /// Its name.
+    pub name: String,
+    /// Synced with at least one other campus: a delete may be made `everywhere`.
+    pub synced: bool,
+    /// The other campuses it is synced with, by name (for "This is synced to …").
+    pub campuses: Vec<String>,
+    /// Its playlists (their own set, their own switch): synced with at least one other
+    /// campus, so a playlist's or playlist folder's delete may be made `everywhere`.
+    /// Left out: not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub playlists_synced: bool,
+    /// The other campuses its playlists are synced with, by name (left out: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub playlists_campuses: Vec<String>,
+}
+
+/// Why a document waits for a person's choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ContentChoiceWhy {
+    /// It was changed at another campus while it had an edit here not yet sent.
+    ChangedElsewhere,
+    /// It was changed at two campuses at once: the media library kept both.
+    Conflict,
+    /// It was at both campuses, with other content, when their collections were joined.
+    BothCampuses,
+}
+
+/// A campus as the media library names it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ChoiceCampus {
+    /// The library's id of the campus.
+    pub campus: String,
+    /// Its name, when the library says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+}
+
+/// One side of a choice, for the dialog.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ChoiceSide {
+    /// The document's name.
+    pub name: String,
+    /// When the document was last changed (its own `modifiedAt`: presentations), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub modified_at: Option<String>,
+    /// Slides (a presentation or theme) or items (a playlist), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub count: Option<u64>,
+    /// The other side only: when its content file last changed on this box (Unix ms), when
+    /// the file is here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub file_changed_at: Option<u64>,
+}
+
+/// A document waiting for a person's choice: this campus's version ("mine") or the other
+/// campus's ("theirs").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentChoice {
+    /// `presentation`, `playlistNode`, `theme` or `library`.
+    pub kind: DocumentKind,
+    /// The document's ID.
+    pub id: String,
+    /// Why.
+    pub why: ContentChoiceWhy,
+    /// The campus whose change the other version holds, when the library says it (a
+    /// `conflict`'s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub by: Option<ChoiceCampus>,
+    /// This campus's version (absent: the document isn't here).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mine: Option<ChoiceSide>,
+    /// The other version (absent: it can't be read now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub theirs: Option<ChoiceSide>,
+}
+
+/// A document from another campus that this server can't read (a newer Vesper's format):
+/// kept unread until this server is updated.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldContent {
+    /// Its kind.
+    pub kind: DocumentKind,
+    /// The document's ID.
+    pub id: String,
+    /// Its name here, else the other campus's.
+    pub name: String,
+    /// Why, in the reader's words (for the log; the dialog says "update this server").
+    pub reason: String,
+}
+
+/// One collection's documents waiting for a choice, and those held.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionChoices {
+    /// The collection, its name, whether it is synced and with whom.
+    #[serde(flatten)]
+    pub sync: CollectionSync,
+    /// Documents waiting for a choice.
+    pub choices: Vec<ContentChoice>,
+    /// Documents held unread (a newer format: "update this server").
+    pub held: Vec<HeldContent>,
+}
+
+/// `GET /api/v1/codex/content/choices`: per collection with any, the documents waiting for a
+/// person's choice and those held. `codexChanged {parts: ["choices"]}` says when it changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentChoices {
+    /// Collections with a choice or a held document (none: nothing waits).
+    pub collections: Vec<CollectionChoices>,
+    /// Only in the answer of a choice of `theirs`: this campus's version it replaced, kept in
+    /// the document's history (its Undo: `POST /codex/history/{kind}/{id}/{version}/restore`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replaced: Option<ChoiceReplaced>,
+}
+
+/// This campus's version of a document that a choice of `theirs` replaced: the history
+/// version it was kept as.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ChoiceReplaced {
+    /// `presentation`, `playlistNode`, `theme` or `library`.
+    pub kind: DocumentKind,
+    /// The document's ID.
+    pub id: String,
+    /// The history version (`GET /codex/history/{kind}/{id}/{version}`).
+    pub version: String,
+}
+
+/// Which version a choice takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ChoiceTake {
+    /// The other campus's version replaces this one (this one is kept in the document's
+    /// history, or the trash for kinds without history).
+    Theirs,
+    /// This campus's version is sent on over the other (the other is kept as a version of
+    /// the library's content item).
+    Mine,
+}
+
+/// `POST /api/v1/codex/documents/{kind}/{id}/choose` (anyone who may edit the collection):
+/// settles a document waiting for a choice. Answers the [`ContentChoices`] left.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ChooseContent {
+    /// Which version.
+    pub take: ChoiceTake,
+    /// The collection (left out: this box's active collection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub collection: Option<CollectionId>,
+}
+
+/// What happens to what a deleted media bin, bin folder or playlist folder holds (required
+/// when it holds anything).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DeleteContents {
+    /// Moved up one level (a folder's bins or playlists into its parent). Not for a bin
+    /// (its items have no level above).
+    Up,
+    /// Deleted with it, into the trash.
+    Trash,
+    /// Moved into another bin (`to`: a media bin of the same browser) or playlist folder
+    /// (`to`: a playlist folder, or absent for the top level).
+    Move,
+}
+
+/// `POST /api/v1/media-bins/folders/delete`: deletes a bin folder (a folder exists while a
+/// bin is in it). Answers `DeletedDocuments` (the bins deleted).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteMediaBinFolder {
+    /// The browser it is in.
+    #[serde(default)]
+    pub browser: model::BinBrowser,
+    /// The folder's path, outermost first.
+    pub folder: Vec<String>,
+    /// What happens to its bins and sub-folders.
+    pub contents: DeleteContents,
+    /// With `move`: the bin their items go into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub to: Option<MediaBinId>,
+    /// At every campus the collection is synced with (refused when it isn't synced).
+    #[serde(default)]
+    pub everywhere: bool,
 }
 
 /// `GET /api/v1/codex/library/ready?playlist=` or `?collection=`: whether the media a playlist
@@ -1775,6 +2048,9 @@ pub enum CodexPart {
     /// ran or failed, the settings or the stored passphrase changed: last run, next run,
     /// problem).
     Exports,
+    /// `GET /api/v1/codex/content/choices` (a document came to wait for a person's choice, or
+    /// was held, or a choice was made).
+    Choices,
 }
 
 /// `GET /api/v1/codex/search?q=&collection=&kinds=&limit=`: the documents matching a query,

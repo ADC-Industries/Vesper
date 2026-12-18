@@ -17,6 +17,7 @@
   let runFailed = $derived((run?.products ?? []).find((p) => p.phase === "failed") ?? (run?.steps ?? []).find((s) => s.state === "failed"));
   let moved = $derived(!L.isServerRole(role));
   let upd = $derived(Object.keys(ov.available ?? {}).length);
+  let local = $derived(L.localUpdates(ov));
   let source = $derived(L.updateSource(ov, st.now));
   let serverInstalled = $derived(!!st.machine?.products.find((x) => x.key === "server")?.installed);
   const run_ = (fn: () => Promise<unknown> | unknown) => void st.act(fn);
@@ -102,7 +103,7 @@
     </div>
   </section>
 {/if}
-{#if upd > 1}
+{#if upd > 1 && local}
   <div class="alert info row" style="flex-direction:row;align-items:center;padding:8px 12px">
     <span class="grow">{upd} updates are ready.</span><button type="button" class="btn pri sm" data-act="update-all" onclick={() => run_(() => st.updateAll())}>Update everything</button>
   </div>
@@ -111,7 +112,10 @@
   <div class="source" role="status" data-testid="update-source">
     {#if source.upToDate}<span class="c-ok" style="font-weight:700">{source.upToDate}</span>{/if}
     <span>{source.from}</span>
+    {#if !local}<span data-testid="updates-managed" style="font-weight:600">{L.MANAGED_WORDS}</span>{/if}
   </div>
+{:else if !local}
+  <div class="source" role="status" data-testid="updates-managed">{L.MANAGED_WORDS}</div>
 {/if}
 {#each ov.status.products as p (p.product)}
   <ProductCard {st} {p} />

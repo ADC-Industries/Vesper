@@ -517,7 +517,7 @@ export class LauncherState {
 
   /** Done: closes the setup (`oriel`: and starts Oriel). */
   async finish(oriel: boolean): Promise<void> {
-    if (oriel) await this.api.call("POST", "/products/vesper-oriel/start", {}).catch(() => {});
+    if (oriel) this.openApp("vesper-oriel");
     await this.api.call("PUT", "/setup", { done: true });
     this.view = "main";
     this.wz = null;
@@ -526,8 +526,22 @@ export class LauncherState {
   }
 
   async openOriel(): Promise<void> {
-    await this.api.call("POST", "/products/vesper-oriel/start", {});
-    this.say("Starting Oriel.");
+    if (!this.inTray) {
+      this.say("Open Oriel from the Start menu or the app menu.");
+      return;
+    }
+    this.openApp("vesper-oriel");
+    this.say("Opening Oriel.");
+  }
+
+  /**
+   * Open on an app's card: the tray app starts it in this person's session (the service can't)
+   * and tells the service how it went (`ov.opened`, shown on the card). Only in the tray app's
+   * window: a browser has no tray app to ask.
+   */
+  openApp(product: string): void {
+    if (!this.inTray || typeof location === "undefined") return;
+    location.href = "/tray/do/launch?p=" + encodeURIComponent(product);
   }
 
   /** "From a file": each installer with its .minisig, checked and stored by the Launcher. */

@@ -20,7 +20,8 @@ import { UploadQueue, type Hasher, type UploadRequest, type UploadTransport, typ
 import { fontAdded } from "../edit/fonts";
 import { hashBlob } from "../pages/library/sha256";
 import { CodexBoxError, CodexBoxLink, boxName } from "../server/codexBox";
-import type { SortState } from "@vesper/ui";
+import { contentChoices } from "./contentChoices.svelte";
+import { deleteQuery } from "../contentChoices";
 import { changes } from "./events";
 import { shell } from "./shell.svelte";
 import { sitePage, siteState } from "./site.svelte";
@@ -157,7 +158,6 @@ class LibraryPageState {
   /** The server's search answer for `query` (null: none yet, or no query). */
   hits = $state.raw<SearchHit[] | null>(null);
   searchError = $state<string | null>(null);
-  sort = $state<SortState | null>({ key: "title", dir: "asc" });
   /** The selected item's ID in the current view. */
   selected = $state<string | null>(null);
   /** The playlist "Add to" uses (the page toolbar's picker). */
@@ -1050,11 +1050,20 @@ class LibraryPageState {
   /** Deletes a theme. One songs follow needs `reassign` (they follow that theme) or `unlink`
    * (they keep their look); the item panel asks which. */
   async deleteTheme(t: ThemeSummary, opts: { reassign?: string; unlink?: boolean } = {}) {
-    if (!t.usedBy) {
-      const ok = await shell.confirm(`Delete “${t.name}”`, `“${t.name}” goes to Recently deleted. No song follows it.`, "Delete", true);
-      if (!ok) return false;
+    // A theme songs follow was asked about in the item panel; a synced collection still asks
+    // only here or everywhere.
+    const campuses = contentChoices.syncedTo(this.loadedCollection);
+    let q = {};
+    if (!t.usedBy || campuses) {
+      const a = await shell.askDelete({
+        title: `Delete “${t.name}”`,
+        message: t.usedBy ? `Delete “${t.name}”?` : `“${t.name}” goes to Recently deleted. No song follows it.`,
+        campuses,
+      });
+      if (!a) return false;
+      q = deleteQuery(a);
     }
-    const done = await this.themeOp(`Deleting “${t.name}”`, (rest) => rest.deleteTheme(t.id, opts));
+    const done = await this.themeOp(`Deleting “${t.name}”`, (rest) => rest.deleteTheme(t.id, opts, q));
     if (!done) return false;
     if (this.selected === t.id) this.selected = opts.reassign ?? null;
     await Promise.all([this.loadThemes(), this.loadSongs(), this.loadTrash()]);

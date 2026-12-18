@@ -20,7 +20,7 @@
 //! ```
 
 use crate::common::{Color, SortKey, is_default};
-use crate::ids::{CodexId, CollectionId};
+use crate::ids::{CodexId, CollectionId, MediaBinId, MediaBinItemId, PlaylistId};
 use crate::{Document, DocumentKind};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -283,9 +283,90 @@ pub struct TrashEntry {
     /// playlists, parents first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subtree: Vec<serde_json::Value>,
+    /// What the delete moved out of it (a playlist folder's or bin's contents moved `up` or
+    /// `move`d): the restore's `putBack` returns those still where the delete put them.
+    /// (Kept in the entry's file; the index keeps how many in `movedCount`.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<MovedContents>,
+    /// How many playlists and bin items `moved` names (kept in the index too).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub moved_count: usize,
     /// How many documents `subtree` holds (kept in the index, which leaves `subtree` out).
     #[serde(default, skip_serializing_if = "is_default")]
     pub subtree_count: usize,
+}
+
+/// What a delete of a playlist folder, a media bin or a bin folder moved out of it (its
+/// contents moved `up` a level or `move`d elsewhere), from where to where: in the delete's
+/// answer and kept with its trash entry, so a restore can put them back
+/// (`POST /codex/trash/{id}/restore {"putBack": true}`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct MovedContents {
+    /// Playlists and folders moved out of a deleted playlist folder.
+    #[serde(default)]
+    pub playlists: Vec<MovedPlaylist>,
+    /// Bins moved up out of a deleted bin folder (nothing goes to the trash: a bin folder is no
+    /// document; they go back with `PUT /media-bins/{id} {"folder": from}`).
+    #[serde(default)]
+    pub bins: Vec<MovedBin>,
+    /// Items of deleted bins moved into another bin.
+    #[serde(default)]
+    pub items: Vec<MovedItems>,
+}
+
+impl MovedContents {
+    /// Nothing moved.
+    pub fn is_empty(&self) -> bool {
+        self.playlists.is_empty() && self.bins.is_empty() && self.items.is_empty()
+    }
+
+    /// The playlists and bin items it names (what a trash restore can put back).
+    pub fn count(&self) -> usize {
+        self.playlists.len() + self.items.iter().map(|i| i.items.len()).sum::<usize>()
+    }
+}
+
+/// A playlist or folder a folder's delete moved out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct MovedPlaylist {
+    /// The playlist or folder.
+    pub id: PlaylistId,
+    /// The deleted folder it was in.
+    pub from: PlaylistId,
+    /// Its place there.
+    pub sort_key: SortKey,
+    /// The folder it went to (`null`: the top level).
+    pub to: Option<PlaylistId>,
+}
+
+/// A bin a bin folder's delete moved up a level.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct MovedBin {
+    /// The bin.
+    pub id: MediaBinId,
+    /// Its folder before, outermost first.
+    pub from: Vec<String>,
+    /// Its folder after.
+    pub to: Vec<String>,
+}
+
+/// The items of a deleted bin moved into another bin (with their IDs).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct MovedItems {
+    /// The deleted bin.
+    pub from: MediaBinId,
+    /// The bin they went into.
+    pub to: MediaBinId,
+    /// The items, in their order.
+    pub items: Vec<MediaBinItemId>,
 }
 
 /// Why a collection is in the collection trash (`codex/collection-trash/<id>/deleted.json`,

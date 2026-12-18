@@ -5,7 +5,18 @@
 //! **sets**, chosen per collection: a collection's top-level set (the one [`super::bin_sets`]
 //! keeps, its bins nested under it) is synced through a **shared place** with the other
 //! campuses, with its items, their files and their data, under the same ids everywhere.
-//! Documents (presentations, playlists, the bins' own settings) stay each campus's own.
+//! **Playlists have their own switch** (owner Q2, stage 6): a collection's playlists are a
+//! top-level set of their own (`<collection's set> · Playlists`,
+//! [`super::content_sets::playlists_set_name`]), synced in
+//! [`protocol::CollectionSharing::playlists`]' mode (not shared by default). A campus taking
+//! them syncs, besides its own, the set of that name another campus offers in the place
+//! (never offered as a collection of its own); the publish pass settles on one (the lowest
+//! id, as for any part).
+//! A collection's presentations and themes (and playlists, as just said) travel with it on its part sets
+//! (published by [`super::content_publish`], read back by [`super::content_readback`]; on an
+//! attach the collection's own documents are copied to `pre-attach/` first and published into
+//! the taken set's parts, the same document with other content at both waiting for a
+//! person's choice); the bins' own settings stay each campus's own.
 //!
 //! - **Campus sync is a switch, off by default** (owner, 2026-12-17:
 //!   [`protocol::LibrarySharingSettings::enabled`]): between Codexes things are sent by hand
@@ -13,8 +24,11 @@
 //!   as saved ([`load_saved`]) and applied as "no place, nothing shared" ([`load`]).
 //!   **Deletes stay local** (IDN Beta70, `sync_set_with(set, mode, Some(true))` on every set
 //!   Vesper syncs, checked at every pass): a media file or bin deleted at another campus stays
-//!   here, and one deleted here stays there. (A delete "for every campus", IDN's
-//!   `"everywhere": true`, is not offered by Vesper yet.)
+//!   here, and one deleted here stays there, unless a person deletes it "everywhere"
+//!   ([`super::content_deletes`], IDN's `"everywhere": true` on that one delete). Such a delete
+//!   from another campus is accepted here (into Vesper's trash, not while in use) unless
+//!   [`protocol::LibrarySharingSettings::accept_deletes_everywhere`] is off (IDN's
+//!   `sync {set, everywhere: "refuse"}` on every set Vesper syncs, checked at every pass).
 //! - **Settings** (`<data>/codex/library-sharing.json`, [`protocol::LibrarySharingSettings`],
 //!   admins): the shared place ([`protocol::SharedPlace`]: none, or a folder both campuses'
 //!   Codex boxes reach: a network share both mount, or a folder a sync tool keeps the same),
@@ -45,7 +59,8 @@
 //! - **Taken sets reach Vesper as bins.** A campus that takes a set gets its items with the
 //!   same ids and its nested sets. A set no collection here has yet is listed as available
 //!   ([`protocol::LibrarySharing::available`], `LibraryServer::sync_in_place`: its name and how
-//!   many campuses share it; the place names no campus), and an admin attaches it to
+//!   many campuses share it; the place names no campus; only once the place has its name:
+//!   never shown or named by its id), and an admin attaches it to
 //!   a new collection (named like it) or an existing one ([`attach_set`]): that collection's
 //!   top-level set becomes the taken one (its own set, if it had one, is deleted; its bins'
 //!   sets are made again under the taken one). From then on [`super::bin_sets`] treats the
@@ -53,8 +68,10 @@
 //!   another campus) become bins (a set with sets under it a bin folder, the set "Audio"
 //!   directly under the top the audio bins' folder), once every item they hold is in the
 //!   library; their items get media assets of the collection, seeded from the items' data.
-//!   The taken top-level set is never renamed here; a bin's set deleted at another campus
-//!   leaves the bin here as it is, without a set (said in the log), and nothing is made again.
+//!   The taken top-level set is never renamed here. A bin's set (or its folder's) deleted at
+//!   another campus "everywhere", accepted here, puts the bin into Vesper's trash (not while
+//!   its media are live: then at a later pass; [`super::bin_sets::deleted_elsewhere`]); one
+//!   deleted there only leaves the bin here as it is, its set kept here (deletes stay local).
 //! - **Needs a choice.** An item changed at two campuses while out of contact waits for a
 //!   person (`needs_choice`, from `LibraryServer::item_state`): Oriel's load-or-overwrite
 //!   prompt (`POST /codex/library/{id}/choose`, `LibraryServer::choose`).
@@ -417,6 +434,7 @@ pub fn apply(
     lib: &MediaLibrary,
     s: &LibrarySharingSettings,
     sets: &BTreeMap<CollectionId, String>,
+    playlists: &BTreeMap<CollectionId, Vec<String>>,
     name: &str,
     kept: &BTreeSet<String>,
     hand: &BTreeSet<String>,
@@ -483,12 +501,22 @@ pub fn apply(
     }
 
     // Each shared collection's set in its mode; every other synced set stopped.
-    let wanted: BTreeMap<String, &'static str> = s
+    let mut wanted: BTreeMap<String, &'static str> = s
         .collections
         .iter()
         .filter(|c| c.mode != SharingMode::NotShared)
         .filter_map(|c| Some((sets.get(&c.collection)?.clone(), idn_mode(c.mode))))
         .collect();
+    // Each collection's playlists' own set in their own mode (owner Q2).
+    for c in s
+        .collections
+        .iter()
+        .filter(|c| c.playlists != SharingMode::NotShared)
+    {
+        for set in playlists.get(&c.collection).into_iter().flatten() {
+            wanted.insert(set.clone(), idn_mode(c.playlists));
+        }
+    }
     for c in s
         .collections
         .iter()
@@ -502,8 +530,9 @@ pub fn apply(
         }
     }
     let st = srv.sync_status();
-    // Each synced set's mode, and whether its deletes stay local.
-    let now: BTreeMap<String, (String, bool)> = st["sets"]
+    // Each synced set's mode, whether its deletes stay local, and whether it accepts deletes
+    // made everywhere at other campuses.
+    let now: BTreeMap<String, (String, bool, bool)> = st["sets"]
         .as_array()
         .into_iter()
         .flatten()
@@ -513,6 +542,7 @@ pub fn apply(
                 (
                     x["mode"].as_str().unwrap_or("both").to_string(),
                     x["deletes"].as_str() == Some("local"),
+                    x["everywhere"].as_str() != Some("refuse"),
                 ),
             ))
         })
@@ -522,12 +552,31 @@ pub fn apply(
         // delete at another campus deletes nothing here, one here nothing elsewhere.
         let as_wanted = now
             .get(set)
-            .is_some_and(|(m, local)| m.as_str() == *mode && *local);
+            .is_some_and(|(m, local, _)| m.as_str() == *mode && *local);
         if !as_wanted && let Err(e) = srv.sync_set_with(set, mode, Some(true)) {
             problems.push(format!("sharing set {set}: {}", refused(e)));
         }
+        // Deletes made everywhere at other campuses: accepted (IDN's default) or refused, as
+        // the settings say (a set newly synced too). (`mode` sent: `sync` takes `both` when
+        // it is left out.)
+        let accepts = now.get(set).is_none_or(|(_, _, a)| *a);
+        if accepts != s.accept_deletes_everywhere {
+            let everywhere = if s.accept_deletes_everywhere {
+                "accept"
+            } else {
+                "refuse"
+            };
+            let r = srv.local(&json!({"op": "sync", "set": set, "mode": mode,
+                                      "everywhere": everywhere}));
+            if let Err(e) = r {
+                problems.push(format!(
+                    "set {set}'s deletes made at other campuses: {}",
+                    refused(e)
+                ));
+            }
+        }
     }
-    for set in now.keys().filter(|s| !wanted.contains_key(*s)) {
+    for set in now.keys().filter(|x| !wanted.contains_key(*x)) {
         if let Err(e) = srv.sync_set(set, "off") {
             problems.push(format!("no longer sharing set {set}: {}", refused(e)));
         }
@@ -572,7 +621,12 @@ pub fn apply(
 
 /// `GET /codex/library/sharing`: the settings `s` and how sharing stands, as the library
 /// reports it (`record`: which set is which collection's). Blocking.
-pub fn status(lib: &MediaLibrary, s: &LibrarySharingSettings, record: &Record) -> LibrarySharing {
+pub fn status(
+    lib: &MediaLibrary,
+    s: &LibrarySharingSettings,
+    record: &Record,
+    playlists: &BTreeMap<CollectionId, String>,
+) -> LibrarySharing {
     let mut out = LibrarySharing {
         settings: s.clone(),
         ..LibrarySharing::default()
@@ -589,6 +643,10 @@ pub fn status(lib: &MediaLibrary, s: &LibrarySharingSettings, record: &Record) -
         .iter()
         .map(|(c, set)| (set.as_str(), *c))
         .collect();
+    let by_playlists: BTreeMap<&str, CollectionId> = playlists
+        .iter()
+        .map(|(c, set)| (set.as_str(), *c))
+        .collect();
     let problems = crate::lock(&lib.sharing).problems.clone();
     if !problems.is_empty() {
         out.problem = Some(problems.join("; "));
@@ -601,8 +659,13 @@ pub fn status(lib: &MediaLibrary, s: &LibrarySharingSettings, record: &Record) -
             continue;
         };
         synced.insert(set.to_string());
+        let of_playlists = by_playlists.get(set).copied();
         out.shared.push(SharedCollectionStatus {
-            collection: by_set.get(set).copied(),
+            collection: by_set.get(set).copied().or(of_playlists),
+            playlists: of_playlists.is_some()
+                || x["name"]
+                    .as_str()
+                    .is_some_and(|n| n.ends_with(super::content_sets::PLAYLISTS_SUFFIX)),
             set: set.to_string(),
             mode: mode_from(x["mode"].as_str().unwrap_or("both")),
             campuses: campus_names(&x["campuses"]),
@@ -621,13 +684,18 @@ pub fn status(lib: &MediaLibrary, s: &LibrarySharingSettings, record: &Record) -
                     .flatten()
                     .filter_map(|x| {
                         let set = x["set"].as_str()?;
-                        (!synced.contains(set) && !by_set.contains_key(set)).then(|| {
-                            AvailableShared {
+                        // (Offered once its name is known: a set is never shown, or a
+                        // collection named, by its id.)
+                        let name = offered_name(x)?;
+                        // (A collection's playlists come with it: never offered alone.)
+                        let playlists = name.ends_with(super::content_sets::PLAYLISTS_SUFFIX);
+                        (!synced.contains(set) && !by_set.contains_key(set) && !playlists).then(
+                            || AvailableShared {
                                 set: set.to_string(),
-                                name: x["name"].as_str().unwrap_or(set).to_string(),
+                                name,
                                 campuses: count(&x["campuses"]),
-                            }
-                        })
+                            },
+                        )
                     })
                     .collect();
             }
@@ -654,11 +722,24 @@ pub fn offered(lib: &MediaLibrary, set: &str) -> Result<Option<AvailableShared>,
         .into_iter()
         .flatten()
         .find(|x| x["set"].as_str() == Some(set))
-        .map(|x| AvailableShared {
-            set: set.to_string(),
-            name: x["name"].as_str().unwrap_or(set).to_string(),
-            campuses: count(&x["campuses"]),
+        .and_then(|x| {
+            Some(AvailableShared {
+                set: set.to_string(),
+                name: offered_name(x)?,
+                campuses: count(&x["campuses"]),
+            })
         }))
+}
+
+/// The name of a set the shared place lists (`None` while it has none yet, or one that is
+/// only its id: such a set is offered once its name is there).
+fn offered_name(x: &Value) -> Option<String> {
+    let set = x["set"].as_str()?;
+    x["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && *n != set)
+        .map(str::to_string)
 }
 
 /// Makes the shared set `set` collection `c`'s top-level set (see the module docs): the
@@ -678,13 +759,10 @@ pub fn attach_set(
             json!({"op": "set_delete", "id": own, "with_children": true, "holder": HOLDER}),
         );
         if let Err(e) = r {
-            // (One already gone is no error.)
-            let sets = lib.local_request(json!({"op": "sets"})).map_err(refused)?;
-            let there = sets["sets"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|s| s["id"].as_str() == Some(own.as_str()));
+            // (One already gone is no error; the sets read in brief.)
+            let there = super::content_sets::sets_brief(lib)
+                .map_err(refused)?
+                .contains_key(own.as_str());
             if there {
                 return Err(format!("the collection's own set can't be replaced: {e}"));
             }
@@ -750,7 +828,16 @@ pub fn apply_here(sh: &Shared) {
         BTreeSet::new()
     };
     let name = sh.auth().identity().name;
-    apply(&lib, &s, &record.collections, &name, &kept, &hand);
+    let playlists = playlists_to_sync(&lib, &s, &record, &playlist_sets(&dir));
+    apply(
+        &lib,
+        &s,
+        &record.collections,
+        &playlists,
+        &name,
+        &kept,
+        &hand,
+    );
 }
 
 /// The collections in the Codex now (not those in the collection trash).
@@ -965,7 +1052,77 @@ pub fn fetch_here(lib: &MediaLibrary, ids: &BTreeSet<String>) -> Result<u32, Str
 pub fn sharing_status(sh: &Shared) -> LibrarySharing {
     let dir = sh.codex().layout.codex();
     let s = known_only(load_saved(&dir), &known_collections(sh));
-    status(sh.library(), &s, &Record::load(&dir))
+    let playlists = playlist_sets(&dir);
+    status(sh.library(), &s, &Record::load(&dir), &playlists)
+}
+
+/// Each collection's playlists' own set, as the publish pass recorded it.
+pub fn playlist_sets(codex: &Path) -> BTreeMap<CollectionId, String> {
+    super::content_publish::Record::load(codex)
+        .collections
+        .into_iter()
+        .filter(|(_, r)| !r.parts.playlists.is_empty())
+        .map(|(c, r)| (c, r.parts.playlists))
+        .collect()
+}
+
+/// The playlists' sets each collection whose playlists are shared syncs: its own, and
+/// (taken or both ways) another campus's in the shared place, found by its name
+/// ([`super::content_sets::playlists_set_name`] of the collection's set, which every campus
+/// shares under one name); the publish pass then settles on one ([`super::content_sets::find_or_make_parts`]).
+fn playlists_to_sync(
+    lib: &MediaLibrary,
+    s: &LibrarySharingSettings,
+    record: &Record,
+    own: &BTreeMap<CollectionId, String>,
+) -> BTreeMap<CollectionId, Vec<String>> {
+    let mut out: BTreeMap<CollectionId, Vec<String>> = BTreeMap::new();
+    let shared: Vec<&CollectionSharing> = s
+        .collections
+        .iter()
+        .filter(|c| c.playlists != SharingMode::NotShared)
+        .collect();
+    for c in &shared {
+        out.insert(
+            c.collection,
+            own.get(&c.collection).cloned().into_iter().collect(),
+        );
+    }
+    let taking = shared
+        .iter()
+        .any(|c| matches!(c.playlists, SharingMode::Take | SharingMode::Both));
+    if !taking || s.place == SharedPlace::None {
+        return out;
+    }
+    let (Some(srv), Ok(brief)) = (lib.server(), super::content_sets::sets_brief(lib)) else {
+        return out;
+    };
+    let Ok(place) = srv.sync_in_place() else {
+        return out;
+    };
+    for c in shared
+        .iter()
+        .filter(|c| matches!(c.playlists, SharingMode::Take | SharingMode::Both))
+    {
+        let Some(top) = record
+            .collections
+            .get(&c.collection)
+            .and_then(|t| brief.get(t))
+        else {
+            continue;
+        };
+        let name = super::content_sets::playlists_set_name(&top.set.name);
+        let v = out.entry(c.collection).or_default();
+        for x in place["sets"].as_array().into_iter().flatten() {
+            if x["name"].as_str() == Some(name.as_str())
+                && let Some(set) = x["set"].as_str()
+                && !v.iter().any(|s| s == set)
+            {
+                v.push(set.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// `PUT /codex/library/sharing`: the settings checked, saved and applied at once (and the
@@ -1163,6 +1320,24 @@ pub async fn attach(
             created.collection.id
         }
     };
+    // This Codex's own documents of the collection kept as they are before it takes the
+    // other campus's set (its content is published into the taken set's parts after, then
+    // the other side read in: the same document with other content at both waits for a
+    // choice, [`super::content_publish`], [`super::content_readback`]).
+    if let Some(c) = sh.collection_content(collection) {
+        let root = c.root.clone();
+        let copied = tokio::task::spawn_blocking(move || {
+            super::content_publish::copy_documents(&root, super::content_publish::PRE_ATTACH, true)
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()));
+        if let Err(e) = copied {
+            return Err(AttachRefusal::Failed(format!(
+                "keeping a copy of the collection's documents: {e}"
+            )));
+        }
+    }
     let attached = {
         // (No pass of the bins' sets, and no other attach, meanwhile.)
         let _w = sh.codex_writer().exclusive().await;
@@ -1188,6 +1363,7 @@ pub async fn attach(
                 collection,
                 mode,
                 keep_ready,
+                playlists: SharingMode::NotShared,
             });
             save(&d, &s).map_err(AttachRefusal::Failed)?;
             if let Err(e) = record.save(&d) {
@@ -1340,6 +1516,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_set_is_offered_once_its_name_is_there() {
+        let named = json!({"set": "0a1b2c3d4e5f6a7b", "name": "Example Collection"});
+        assert_eq!(offered_name(&named).as_deref(), Some("Example Collection"));
+        for x in [
+            json!({"set": "0a1b2c3d4e5f6a7b"}),
+            json!({"set": "0a1b2c3d4e5f6a7b", "name": null}),
+            json!({"set": "0a1b2c3d4e5f6a7b", "name": "  "}),
+            json!({"set": "0a1b2c3d4e5f6a7b", "name": "0a1b2c3d4e5f6a7b"}),
+        ] {
+            assert_eq!(offered_name(&x), None, "{x}");
+        }
+    }
+
+    #[test]
     fn settings_are_checked_and_tidied() {
         let (a, b) = (CollectionId::new(), CollectionId::new());
         let known: BTreeSet<CollectionId> = [a, b].into_iter().collect();
@@ -1358,20 +1548,25 @@ mod tests {
                     collection: a,
                     mode: SharingMode::Take,
                     keep_ready: true,
+                    playlists: SharingMode::NotShared,
                 },
                 CollectionSharing {
                     collection: b,
                     mode: SharingMode::NotShared,
                     keep_ready: true,
+                    playlists: SharingMode::NotShared,
                 },
                 CollectionSharing {
                     collection: a,
                     mode: SharingMode::Both,
                     keep_ready: false,
+                    playlists: SharingMode::NotShared,
                 },
             ],
+            accept_deletes_everywhere: false,
         };
         let s = check(s, &known).unwrap();
+        assert!(!s.accept_deletes_everywhere);
         assert_eq!(s.campus_name, "North");
         assert_eq!(
             s.place,
@@ -1407,11 +1602,13 @@ mod tests {
                     collection: gone,
                     mode: SharingMode::Publish,
                     keep_ready: true,
+                    playlists: SharingMode::NotShared,
                 },
                 CollectionSharing {
                     collection: b,
                     mode: SharingMode::Take,
                     keep_ready: true,
+                    playlists: SharingMode::NotShared,
                 },
             ],
             ..LibrarySharingSettings::default()
@@ -1551,6 +1748,7 @@ mod tests {
                 collection: c,
                 mode,
                 keep_ready: true,
+                playlists: SharingMode::NotShared,
             }],
             ..LibrarySharingSettings::default()
         }
@@ -1595,7 +1793,15 @@ mod tests {
         let sets_a: BTreeMap<CollectionId, String> = [(ca, set.clone())].into_iter().collect();
         let pins: BTreeSet<String> = [one.clone()].into_iter().collect();
         let hand: BTreeSet<String> = [two.clone()].into_iter().collect();
-        apply(&lib_a, &sa, &sets_a, "Box A", &pins, &hand);
+        apply(
+            &lib_a,
+            &sa,
+            &sets_a,
+            &BTreeMap::new(),
+            "Box A",
+            &pins,
+            &hand,
+        );
         assert!(
             crate::lock(&lib_a.sharing).problems.is_empty(),
             "{:?}",
@@ -1613,7 +1819,7 @@ mod tests {
             ..Record::default()
         };
         let status_a = wait("A's status says the set is shared", SYNC, || {
-            let s = status(&lib_a, &sa, &record_a);
+            let s = status(&lib_a, &sa, &record_a, &BTreeMap::new());
             (s.connected
                 && s.shared.iter().any(|x| {
                     x.set == set && x.collection == Some(ca) && x.mode == SharingMode::Publish
@@ -1635,6 +1841,7 @@ mod tests {
             &lib_b,
             &sb0,
             &BTreeMap::new(),
+            &BTreeMap::new(),
             "Box B",
             &BTreeSet::new(),
             &BTreeSet::new(),
@@ -1653,7 +1860,7 @@ mod tests {
             ("Sunday", 1),
             "{offer:?}"
         );
-        let listed = status(&lib_b, &sb0, &Record::default());
+        let listed = status(&lib_b, &sb0, &Record::default(), &BTreeMap::new());
         assert!(listed.available.iter().any(|a| a.set == set), "{listed:?}");
         let sb = LibrarySharingSettings {
             keep_files: KeepFiles::All,
@@ -1664,6 +1871,7 @@ mod tests {
             &lib_b,
             &sb,
             &sets_b,
+            &BTreeMap::new(),
             "Box B",
             &BTreeSet::new(),
             &BTreeSet::new(),
@@ -1694,7 +1902,7 @@ mod tests {
             collections: sets_b.clone(),
             ..Record::default()
         };
-        let sh = status(&lib_b, &sb, &record_b);
+        let sh = status(&lib_b, &sb, &record_b, &BTreeMap::new());
         let x = sh
             .shared
             .iter()
@@ -1748,6 +1956,7 @@ mod tests {
             &lib_b,
             &off,
             &sets_b,
+            &BTreeMap::new(),
             "Box B",
             &BTreeSet::new(),
             &BTreeSet::new(),
@@ -1792,6 +2001,91 @@ mod tests {
         assert_eq!(fps(reports_of(all, &online, None)), vec!["lobby", "chapel"]);
     }
 
+    /// "Accept deletes made everywhere at other campuses" reaches every set Vesper syncs:
+    /// accepted by default, refused when off (IDN's `sync {set, everywhere}`), the set's mode
+    /// and local deletes kept.
+    #[test]
+    fn deletes_made_everywhere_elsewhere_are_refused_when_the_setting_is_off() {
+        let place =
+            std::env::temp_dir().join(format!("vesper-campuses-place-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&place).unwrap();
+        let (dir, lib, _) = open_library("refuse", &["Still.png"]);
+        let srv = lib.server().unwrap();
+        let set = lib
+            .local_request(json!({"op": "set_make", "name": "Sunday", "holder": HOLDER}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let c = CollectionId::new();
+        let sets: BTreeMap<CollectionId, String> = [(c, set.clone())].into_iter().collect();
+        let everywhere = |srv: &idn_library::server::LibraryServer| {
+            srv.sync_status()["sets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|x| x["set"].as_str() == Some(set.as_str()))
+                .map(|x| x["everywhere"].as_str().unwrap_or("accept").to_string())
+        };
+        // On by default: a newly synced set accepts them.
+        let mut s = settings(&place, "North", c, SharingMode::Both);
+        assert!(s.accept_deletes_everywhere);
+        apply(
+            &lib,
+            &s,
+            &sets,
+            &BTreeMap::new(),
+            "Box",
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        assert_eq!(everywhere(&srv).as_deref(), Some("accept"));
+        // Off: every set Vesper syncs refuses them.
+        s.accept_deletes_everywhere = false;
+        apply(
+            &lib,
+            &s,
+            &sets,
+            &BTreeMap::new(),
+            "Box",
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        assert!(
+            crate::lock(&lib.sharing).problems.is_empty(),
+            "{:?}",
+            crate::lock(&lib.sharing).problems
+        );
+        assert_eq!(everywhere(&srv).as_deref(), Some("refuse"));
+        let st = srv.sync_status();
+        let x = st["sets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|x| x["set"].as_str() == Some(set.as_str()))
+            .cloned()
+            .unwrap();
+        assert_eq!(x["mode"], "both", "the mode stays: {x}");
+        assert_eq!(x["deletes"], "local", "deletes stay local: {x}");
+        // On again.
+        s.accept_deletes_everywhere = true;
+        apply(
+            &lib,
+            &s,
+            &sets,
+            &BTreeMap::new(),
+            "Box",
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        assert_eq!(everywhere(&srv).as_deref(), Some("accept"));
+        drop(srv);
+        lib.stop();
+        for d in [dir, place] {
+            std::fs::remove_dir_all(&d).ok();
+        }
+    }
+
     /// A library closed and opened again on this box is given everything again (what was
     /// given is forgotten when it closes and opens, whatever address the new one has); kept-
     /// ready media past what one holder may pin are said, and the items pinned by hand are
@@ -1812,7 +2106,15 @@ mod tests {
         };
         let hand: BTreeSet<String> = ids.iter().cloned().collect();
         let too_many: BTreeSet<String> = (0..=MAX_PINS).map(|i| format!("{i:016x}")).collect();
-        apply(&lib, &s, &BTreeMap::new(), "Box", &too_many, &hand);
+        apply(
+            &lib,
+            &s,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            "Box",
+            &too_many,
+            &hand,
+        );
         let problems = crate::lock(&lib.sharing).problems.clone();
         assert!(
             problems
@@ -1843,7 +2145,15 @@ mod tests {
             !crate::lock(&lib.sharing).has_given(),
             "opened again: given nothing yet"
         );
-        apply(&lib, &s, &BTreeMap::new(), "Box", &BTreeSet::new(), &hand);
+        apply(
+            &lib,
+            &s,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            "Box",
+            &BTreeSet::new(),
+            &hand,
+        );
         assert!(crate::lock(&lib.sharing).has_given());
         wait("the library opened again has the place too", SYNC, || {
             there(&srv.sync_status()["place"]).then_some(())

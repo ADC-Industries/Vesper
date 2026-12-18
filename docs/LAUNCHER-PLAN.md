@@ -345,6 +345,16 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   version's health, and otherwise installs the kept package again. The Launcher that starts
   finds its update under way in the manifest and records the helper's outcome
   (`self-update/result.json`). The package's postinst still never restarts the Launcher itself.
+  The helper writes `self-update/started` first and logs to `self-update/helper.log`. Until it
+  restarts the Launcher, the Launcher shows its own product `updating` (Oriel and the window
+  see the update under way); a helper that never starts within two minutes, or doesn't restart
+  it in time (dpkg's lock wait, twice the health timeout and ten minutes), is recorded as a
+  failed update with why, and the update can be started again. *(Bug, 0.5.6 → 0.5.7 started
+  from Oriel on a Windows laptop: the helper's task was made with `schtasks /Create … /TR`,
+  whose tasks start only on AC power, and run with a plain `/Run`, which "attempts" it and
+  says it succeeded; the Launcher then showed itself `running` on 0.5.6 with no outcome, and
+  the update stayed marked under way. The task is now made from Task Scheduler XML, battery
+  allowed, never stopped for it, no time limit, and run with `/Run /I`.)*
 - **Packaging.** Linux: `vesper` (server, depends on `vesper-launcher`), `vesper-launcher` (alone:
   a display box or a control PC; on a desktop its tray too, autostart at log-in via
   `/etc/xdg/autostart`, its libraries recommended; until 0.2.0 the tray was its own
@@ -438,6 +448,24 @@ dependency) and the previous version is put back. Not covered here: the first re
   - `trayAtLogin` (on by default): the tray icon starts at sign-in. Its autostart entry stays
     installed; started from there (`--autostart`) the tray asks the Launcher and quits when
     this is off.
+- **Local control of updates** (the site's setting, Oriel's Site ▸ Updates ▸ Starting updates,
+  on by default; `crates/vesper-launcher/src/local.rs`): on, a person at the PC starts updates
+  here (each card's Update, Update everything, Go back) and `updates` above applies. Off, the
+  window hides them and says in one sentence that the site manages this PC's updates, This PC's
+  "Install updates" is shown disabled with the same sentence and isn't acted on, and the local
+  API refuses an update or a rollback (`403 managedBySite`); Oriel's queued updates (and an
+  admin's update the site's server passes on to its own machine) still run. The Launcher hears
+  the setting with the answer to each report (`LauncherActions.localControl`) and keeps it in
+  `site-updates.json` with the server that said it. A PC in no site is always under local
+  control.
+- **Open** (each installed app with a window: Oriel, Transept, Cantor | Live): the window's card
+  (in the tray app's window) and the flyout's row ask the tray app (`/tray/do/launch?p=`), which
+  starts the program the overview names (`Overview.programs`, from `system.programs`: Linux
+  `/usr/bin/<program>`, Windows `%ProgramFiles%\<app>\<program>.exe`) in the person's session;
+  the apps are single-instance, so one already open comes to the front. The tray app says how it
+  went (`POST /launcher/v1/products/{product}/opened`); a failure shows as a sentence on the row.
+  Disabled, with why, while the app is being updated. A browser on the Launcher's page has no tray
+  app: no Open there.
 - **Check for updates now** (`POST /launcher/v1/check`): the site's channel and, without a
   church server, GitHub, at once; `429 tooSoon` within a minute; `Overview.lastCheck`.
 - **The next PC's codes** (Done, after a new site: "Setting up another computer?"):

@@ -28,6 +28,22 @@ purpose: PlaylistPurpose | null,
  */
 itemCount: number, 
 /**
+ * When it was made (RFC 3339): the document's own time, else its file's earliest known
+ * time (its first kept version, else the file's last write).
+ */
+createdAt?: string, 
+/**
+ * Last change of its name or items (RFC 3339): the document's own time, else its file's last
+ * write.
+ */
+modifiedAt?: string, 
+/**
+ * When this server last showed one of its items live (RFC 3339; a slide or an audio track
+ * played from it; this server's own record, not synced; omitted when never and for
+ * folders).
+ */
+lastUsedAt?: string, 
+/**
  * Child nodes in order (folders only).
  */
 children: Array<PlaylistTreeNode>, };

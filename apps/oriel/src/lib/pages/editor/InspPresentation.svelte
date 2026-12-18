@@ -15,6 +15,7 @@
   import TransitionGrid from "./TransitionGrid.svelte";
   import ColorIn from "./ColorIn.svelte";
   import Num from "./Num.svelte";
+  import { mediaAway } from "../../state/mediaAway.svelte";
 
   let { st, pres, conn }: { st: EditState; pres: Presentation; conn: Connection } = $props();
   let pickingArt = $state(false);
@@ -241,7 +242,13 @@
   <div class="line art" data-field="song-artwork">
     <span class="lab">Artwork</span>
     {#if info.artwork}
-      <img class="art-thumb" src={conn.rest.mediaThumbnailUrl(info.artwork, 96)} alt="Song artwork" draggable="false" />
+      {@const away = mediaAway.of(info.artwork)}
+      {#if away}
+        <!-- Not on this box (yet): its state, not a broken picture. -->
+        <span class="art-thumb art-away" class:warn={away.warn} title={away.long} data-testid="artwork-state">{away.text}</span>
+      {:else}
+        <img class="art-thumb" src={conn.rest.mediaThumbnailUrl(info.artwork, 96)} alt="Song artwork" draggable="false" />
+      {/if}
     {/if}
     <Button size="sm" onclick={() => (pickingArt = !pickingArt)}>{info.artwork ? "Change…" : "Choose…"}</Button>
     {#if info.artwork}<Button size="sm" variant="ghost" onclick={() => void st.run("Remove Artwork", [songInfoOp(pres, "artwork", null)])}>Remove</Button>{/if}
@@ -300,5 +307,20 @@
     border-radius: 3px;
     border: 1px solid var(--line);
     background: var(--surface-sunk);
+  }
+  .art-away {
+    width: auto;
+    max-width: 120px;
+    display: inline-flex;
+    align-items: center;
+    padding: 0 6px;
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1.1;
+  }
+  .art-away.warn {
+    border-color: transparent;
+    background: var(--live);
+    color: var(--live-ink);
   }
 </style>

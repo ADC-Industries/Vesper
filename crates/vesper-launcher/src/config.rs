@@ -128,6 +128,11 @@ pub struct SystemConfig {
     /// product (run with `/S`).
     #[serde(default = "default_uninstallers")]
     pub uninstallers: std::collections::BTreeMap<String, PathBuf>,
+    /// The programs of the apps with a window, by product (Oriel, Transept, Cantor | Live): the
+    /// tray app starts them for "Open" ([`crate::local`]). Linux: `/usr/bin/<program>`;
+    /// Windows: `%ProgramFiles%\<app>\<program>.exe`, where their installers put them.
+    #[serde(default = "default_programs")]
+    pub programs: std::collections::BTreeMap<String, PathBuf>,
     /// How long a server joining a site waits for the site's answer (an admin's approval).
     #[serde(default = "default_site_join_wait")]
     pub site_join_wait_secs: u64,
@@ -147,6 +152,7 @@ impl Default for SystemConfig {
             mosaic_join_wait_secs: default_mosaic_join_wait(),
             server_data_dir: default_server_data_dir(),
             uninstallers: default_uninstallers(),
+            programs: default_programs(),
             site_join_wait_secs: default_site_join_wait(),
         }
     }
@@ -231,6 +237,30 @@ fn default_uninstallers() -> std::collections::BTreeMap<String, PathBuf> {
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
     .collect()
+}
+
+fn default_programs() -> std::collections::BTreeMap<String, PathBuf> {
+    // (Cantor | Live's installer keeps the product name "Vesper Cantor": see
+    // [`default_uninstallers`].)
+    let apps = [
+        ("vesper-oriel", "Vesper Oriel"),
+        ("vesper-transept", "Vesper Transept"),
+        ("vesper-cantor", "Vesper Cantor"),
+    ];
+    #[cfg(windows)]
+    let pf = std::env::var_os("ProgramW6432")
+        .or_else(|| std::env::var_os("ProgramFiles"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    apps.into_iter()
+        .map(|(product, _folder)| {
+            #[cfg(windows)]
+            let exe = pf.join(_folder).join(format!("{product}.exe"));
+            #[cfg(not(windows))]
+            let exe = PathBuf::from("/usr/bin").join(product);
+            (product.to_string(), exe)
+        })
+        .collect()
 }
 
 fn default_site_join_wait() -> u64 {

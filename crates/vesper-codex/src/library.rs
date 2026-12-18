@@ -223,7 +223,8 @@ pub enum LibraryRefusal {
 }
 
 impl LibraryRefusal {
-    fn of(e: String) -> LibraryRefusal {
+    /// IDN's refusal `e`: a `changed_elsewhere` with the thing as it is now, or any other.
+    pub(crate) fn of(e: String) -> LibraryRefusal {
         if let Some(rest) = e.strip_prefix(idn_library::index::CHANGED_ELSEWHERE)
             && let Ok(now) = serde_json::from_str::<Value>(rest.trim())
         {
@@ -332,6 +333,9 @@ pub struct MediaLibrary {
     followed: tokio::sync::Notify,
     /// The bins' sets are due a pass ([`super::bin_sets`]): a write, a set's change.
     bins_due: tokio::sync::Notify,
+    /// The collections' content is due a publish pass ([`super::content_publish`]): a write,
+    /// a set's change (woken with the bins' pass).
+    content_due: tokio::sync::Notify,
     /// The sets the Codex holds for its bins (at the last pass), for the limits' check.
     sets_in_use: std::sync::atomic::AtomicUsize,
     /// The library's fonts as this box has them ([`MediaLibrary::fonts`]).
@@ -412,6 +416,7 @@ impl MediaLibrary {
             changed: Mutex::new(Followed::default()),
             followed: tokio::sync::Notify::new(),
             bins_due: tokio::sync::Notify::new(),
+            content_due: tokio::sync::Notify::new(),
             sets_in_use: std::sync::atomic::AtomicUsize::new(0),
             fonts: RwLock::new(Vec::new()),
             font_sink: OnceLock::new(),
@@ -796,7 +801,7 @@ impl MediaLibrary {
 
     /// Item `item` as the library answered a change of it: the map takes its revision at
     /// once (the feed tells it too, a moment later).
-    fn note_item(&self, item: &idn_library::Item) {
+    pub(crate) fn note_item(&self, item: &idn_library::Item) {
         if let Some(f) = write(&self.items).get_mut(&item.id) {
             f.rev = item.rev;
             f.local = !item.away;
@@ -816,6 +821,22 @@ impl MediaLibrary {
             .min_by(|a, b| a.0.cmp(&b.0))
     }
 
+    /// The item to use for media another campus's content file names as item `id` with
+    /// SHA-256 `sha`: `id` when its file is on this box; else an item here with the same
+    /// SHA-256 when there is one (no second copy; the first by ID); else `id` (not here yet:
+    /// fetched or pinned as on-demand media).
+    pub fn local_for(&self, id: &str, sha: &str) -> String {
+        if self.item(id).is_some_and(|f| f.local) || sha.is_empty() || !self.is_open() {
+            return id.to_string();
+        }
+        read(&self.items)
+            .iter()
+            .filter(|(_, f)| f.local && f.sha256.as_deref() == Some(sha))
+            .map(|(i, _)| i.clone())
+            .min()
+            .unwrap_or_else(|| id.to_string())
+    }
+
     /// Item `id` as the Codex knows it (an ID merged into another item: that item's).
     pub fn item(&self, id: &str) -> Option<ItemFile> {
         let items = read(&self.items);
@@ -828,8 +849,8 @@ impl MediaLibrary {
 
     /// `GET /codex/library`: the items whose path or title holds every word of `q` (any case),
     /// of `kind` (`video`, `picture`, `sound`; `None`: any of those three, never the library's
-    /// other kinds such as fonts or documents), by path, at most `limit`.
-    /// Blocking (IDN looks at the folder for files copied in by hand). `None` while the
+    /// other kinds such as fonts or documents; never the collections' content files), by
+    /// path, at most `limit`. Blocking (IDN looks at the folder for files copied in by hand). `None` while the
     /// library isn't open.
     pub fn list(
         &self,
@@ -847,6 +868,8 @@ impl MediaLibrary {
                 Some(k) => i.kind == k,
                 None => MEDIA_KINDS.contains(&i.kind.as_str()),
             })
+            // (The collections' content files are no one's media.)
+            .filter(|i| !super::content_sets::is_content_path(&i.path))
             .filter(|i| {
                 let hay = format!("{} {}", i.path, i.title).to_lowercase();
                 words.iter().all(|w| hay.contains(w.as_str()))
@@ -1009,12 +1032,25 @@ impl MediaLibrary {
         self.followed.notify_one();
         if sets {
             self.bins_due.notify_one();
+            self.content_due.notify_one();
         }
     }
 
-    /// The bins' sets are due a pass (after a write; [`super::bin_sets`]).
+    /// The bins' sets are due a pass (after a write; [`super::bin_sets`]), and so is the
+    /// content's publish pass ([`super::content_publish`]).
     pub fn bins_due(&self) {
         self.bins_due.notify_one();
+        self.content_due.notify_one();
+    }
+
+    /// The collections' content is due a publish pass ([`super::content_publish`]).
+    pub fn content_due(&self) {
+        self.content_due.notify_one();
+    }
+
+    /// Waits until the content is due a publish pass.
+    pub async fn wait_content_due(&self) {
+        self.content_due.notified().await;
     }
 
     /// Waits until the bins' sets are due a pass.

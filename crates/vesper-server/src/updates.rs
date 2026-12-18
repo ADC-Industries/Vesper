@@ -13,10 +13,13 @@
 //! report interval after a restart. Queued actions are given out once, with the next report;
 //! an "Add app" install waits while its package is being brought in from GitHub
 //! ([`INSTALL_HOLD`]), and for a Launcher too old to understand it.
+//!
+//! The site's update settings ([`protocol::UpdateSettings`]: "Local control of updates") are in
+//! `<data>/updates/settings.json` and go to every Launcher with the answer to its report.
 
 use protocol::{
     ApiError, AvailableUpdate, ErrorCode, LauncherAction, LauncherEntry, LauncherReport,
-    UpdatePackage,
+    UpdatePackage, UpdateSettings,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -37,6 +40,8 @@ pub const MAX_PRODUCTS: usize = 32;
 const SIGNATURE: &str = "package.minisig";
 /// The description of a stored package.
 const META: &str = "package.json";
+/// The site's update settings, in `<data>/updates/`.
+const SETTINGS: &str = "settings.json";
 
 struct Known {
     report: LauncherReport,
@@ -67,6 +72,7 @@ pub struct Updates {
     keys: Vec<PublicKey>,
     packages: Mutex<Vec<UpdatePackage>>,
     launchers: Mutex<BTreeMap<String, Known>>,
+    settings: Mutex<UpdateSettings>,
 }
 
 fn api(code: ErrorCode, m: impl Into<String>) -> ApiError {
@@ -99,12 +105,50 @@ impl Updates {
                 }
             }
         }
+        // A missing or unreadable file: the defaults (local control on).
+        let settings = std::fs::read(data_dir.join("updates").join(SETTINGS))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<UpdateSettings>(&b).ok())
+            .unwrap_or_default();
         Ok(Updates {
             dir,
             keys,
             packages: Mutex::new(packages),
             launchers: Mutex::new(BTreeMap::new()),
+            settings: Mutex::new(settings),
         })
+    }
+
+    /// The site's update settings.
+    pub fn settings(&self) -> UpdateSettings {
+        lock(&self.settings).clone()
+    }
+
+    /// Changes the site's update settings (saved in `<data>/updates/settings.json`); every
+    /// Launcher gets them with the answer to its next report.
+    pub fn set_settings(&self, s: UpdateSettings) -> Result<UpdateSettings, ApiError> {
+        let mut cur = lock(&self.settings);
+        let path = self
+            .dir
+            .parent()
+            .map(|d| d.join(SETTINGS))
+            .ok_or_else(|| api(ErrorCode::Internal, "no folder for the update settings"))?;
+        let write = || -> std::io::Result<()> {
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            let tmp = path.with_extension("json.tmp");
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&s)?)?;
+            std::fs::rename(&tmp, &path)
+        };
+        write().map_err(|e| {
+            api(
+                ErrorCode::Internal,
+                format!("can't save the update settings: {e}"),
+            )
+        })?;
+        *cur = s.clone();
+        Ok(s)
     }
 
     /// The update keys packages are checked with.

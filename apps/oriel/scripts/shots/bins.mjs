@@ -2,8 +2,10 @@
 // stub's bins routes are turned on (bins from the captured fixtures, a media playlist, four
 // made-up groups), then a bin with its items, a file dragged from Images onto a bin, the bin
 // after the drop, the "New media bin" prompt, a media playlist and Design ▸ Groups; and the
-// collection card's "Synced to 2 of 3 Vespers" (G14, the library stub's show boxes). The routes
-// are reset and turned off at the end, so the other pages keep the captured lists.
+// collection card's "Synced to 2 of 3 Vespers" (G14, the library stub's show boxes); on the Show
+// page's Media bins, the folder "Visuals" deleted with its bins moved up a level, then Edit ▸
+// Undo putting them back into it. The routes are reset and turned off at the end, so the other
+// pages keep the captured lists.
 import { binsStub } from "../../test/stub/routes/bins.mjs";
 
 export default async function ({ page, stub, openPage, shot, settle, step, esc }) {
@@ -83,6 +85,28 @@ export default async function ({ page, stub, openPage, shot, settle, step, esc }
   await step("back to All songs", async () => {
     await node("All songs").click();
     await settle(300);
+  });
+
+  await step("a bin folder's bins moved up, and Undo", async () => {
+    await page.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Show" }).click();
+    await settle(800);
+    await page.getByTestId("bottom-bin").getByRole("tab", { name: "Media", exact: true }).click();
+    await settle(400);
+    const tree = page.getByRole("list", { name: "Media bins" });
+    await tree.getByRole("button", { name: "Visuals" }).click({ button: "right" });
+    await settle(250);
+    await page.locator('[data-menu-item="delete-folder"]').click();
+    await settle(400);
+    await page.getByRole("dialog").getByText("Move them up one level").click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+    await settle(800);
+    await tree.getByRole("button", { name: "Visuals" }).waitFor({ state: "detached", timeout: 3000 });
+    await page.mouse.move(5, 300);
+    await shot("undo-bin-folder-up");
+    await page.keyboard.press("Control+z");
+    await settle(900);
+    await tree.getByRole("button", { name: "Visuals" }).waitFor({ timeout: 3000 });
+    await shot("undo-bin-folder-back");
   });
   await esc();
   binsStub.reset();

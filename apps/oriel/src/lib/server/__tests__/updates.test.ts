@@ -28,12 +28,17 @@ describe("UpdatesClient", () => {
     await c.checkGithub();
     await c.catalogue("m 1");
     await c.catalogue();
+    await c.settings();
+    await c.setSettings({ localControl: false });
     expect(calls.map((x) => `${x.method} ${x.url}`)).toEqual([
       "PUT http://booth:5555/api/v1/updates/github",
       "POST http://booth:5555/api/v1/updates/github/check",
       "GET http://booth:5555/api/v1/updates/catalogue?machine=m+1",
       "GET http://booth:5555/api/v1/updates/catalogue",
+      "GET http://booth:5555/api/v1/updates/settings",
+      "PUT http://booth:5555/api/v1/updates/settings",
     ]);
+    expect(calls[5]!.body).toEqual({ localControl: false });
     expect(calls[0]!.body).toEqual(settings);
   });
 

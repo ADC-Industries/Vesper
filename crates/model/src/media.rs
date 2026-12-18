@@ -86,6 +86,15 @@ pub struct MediaAsset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub prep: Option<MediaPrep>,
+    /// When it was added to the collection (RFC 3339 UTC), for the lists' "Date added" sort;
+    /// `None` for one from before times were kept (the lists then use its file's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub created_at: Option<Timestamp>,
+    /// Its last change (its settings, its file relinked), for "Date changed".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub modified_at: Option<Timestamp>,
 }
 
 impl MediaAsset {
@@ -230,6 +239,8 @@ impl Default for MediaAsset {
             scope: AssetScope::default(),
             import: None,
             prep: None,
+            created_at: None,
+            modified_at: None,
         }
     }
 }
@@ -1135,6 +1146,11 @@ pub struct MediaBinItem {
     pub enabled: bool,
     /// What triggering the item does.
     pub trigger: MediaTrigger,
+    /// When it was put into the bin (RFC 3339 UTC), for the bin's "Date added" sort; `None`
+    /// for one from before times were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub added_at: Option<Timestamp>,
 }
 
 #[cfg(test)]

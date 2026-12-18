@@ -3,18 +3,25 @@
   // (rename, move up / down, delete) and its items as tiles, each with "Remove". Images and
   // videos are added by dragging their tiles onto the bin in the tree, or with "Add to" in the
   // Images / Videos views. A watched folder's bin is read only (its items follow the folder).
+  // A bin's files are filtered and sorted by the operator (the sort button, listSort.ts: the
+  // bin's stored order isn't used); a media playlist keeps its saved order (filter only).
   import Pencil from "lucide-svelte/icons/pencil";
   import ArrowUp from "lucide-svelte/icons/arrow-up";
   import ArrowDown from "lucide-svelte/icons/arrow-down";
   import Trash2 from "lucide-svelte/icons/trash-2";
   import X from "lucide-svelte/icons/x";
+  import Search from "lucide-svelte/icons/search";
+  import SortControl from "../../components/SortControl.svelte";
+  import { binTimes, sortBinItems, timeNote } from "../../listSort";
+  import { listSorts } from "../../state/listSorts.svelte";
+  import { liveUses } from "../../state/liveUses.svelte";
   import type { Connection } from "@vesper/client";
   import { Button } from "@vesper/ui";
   import { binsPage } from "../../state/bins.svelte";
   import { libraryPage } from "../../state/library.svelte";
   import { session } from "../../state/session.svelte";
   import { binMove, mediaPlaylists } from "./bins";
-  import { formatDuration } from "./logic";
+  import { formatDuration, matchesFilter } from "./logic";
   import { itemBadge, type ItemBadge } from "./libraryItems";
 
   let { conn, readOnly }: { conn: Connection; readOnly: boolean } = $props();
@@ -33,6 +40,13 @@
     missing: boolean;
     enabled: boolean;
     duration: number | null;
+    addedAt?: string;
+    lastUsedAt?: string;
+  }
+  const used = (asset: string, server: string | null | undefined) => liveUses.at(asset, server);
+  /** "Added 2 Dec" / "Last used 13 Dec" under a bin's file while sorted by a time. */
+  function when(t: Tile): string | null {
+    return view.kind === "bin" ? timeNote(listSorts.get("binItems"), binTimes(t, used)) : null;
   }
   // The collection's media by asset: a bin item's file state as the media browser shows it.
   let byAsset = $derived(new Map(libraryPage.media.map((m) => [m.asset.id, m])));
@@ -40,11 +54,33 @@
     const m = t.asset ? byAsset.get(t.asset) : undefined;
     return itemBadge(m ?? { availability: t.missing ? "missing" : "online" });
   }
+  let filter = $state("");
+  // Another bin or playlist starts unfiltered.
+  $effect(() => {
+    void (view.kind === "bin" || view.kind === "mediaPlaylist" ? view.id : null);
+    filter = "";
+  });
   let tiles = $derived.by((): Tile[] => {
     if (view.kind === "bin" && binsPage.bin?.id === view.id)
-      return binsPage.bin.items.map((i) => ({ id: i.id, asset: i.asset, name: i.name, kind: i.kind, missing: i.availability === "missing", enabled: i.enabled, duration: i.duration ?? null }));
+      return sortBinItems(
+        binsPage.bin.items
+          .filter((i) => matchesFilter(i.name, filter))
+          .map((i) => ({
+            id: i.id,
+            asset: i.asset,
+            name: i.name,
+            kind: i.kind,
+            missing: i.availability === "missing",
+            enabled: i.enabled,
+            duration: i.duration ?? null,
+            addedAt: i.addedAt,
+            lastUsedAt: i.lastUsedAt,
+          })),
+        listSorts.get("binItems"),
+        used,
+      );
     if (view.kind === "mediaPlaylist" && binsPage.playlist?.id === view.id)
-      return binsPage.playlist.items.map((i) => ({
+      return binsPage.playlist.items.filter((i) => matchesFilter(i.displayName, filter)).map((i) => ({
         id: i.id,
         asset: i.kind.type === "media" ? i.kind.asset : null,
         name: i.displayName,
@@ -71,6 +107,13 @@
     <Button size="sm" variant="ghost" icon={Trash2} disabled={locked} onclick={() => binsPage.deleteMediaPlaylist(pl)}>Delete playlist</Button>
   {/if}
 </div>
+<div class="search">
+  <label class="field">
+    <Search size={15} strokeWidth={1.8} aria-hidden="true" />
+    <input type="search" placeholder={pl ? "Filter the playlist" : "Filter the bin"} bind:value={filter} spellcheck="false" aria-label={pl ? "Filter the playlist" : "Filter the bin"} />
+  </label>
+  {#if row}<SortControl kind="binItems" />{/if}
+</div>
 {#if watched}
   <p class="note">A watched folder: its items follow the folder on disk, so they aren't edited here.</p>
 {:else}
@@ -88,6 +131,7 @@
           {:else if t.duration}<span class="badge">{formatDuration(t.duration)}</span>{/if}
         </span>
         <span class="tname" title={t.name}>{t.name}</span>
+        {#if when(t)}<span class="tsub" data-testid="row-time">{when(t)}</span>{/if}
         <span class="tsub">{t.kind === "video" ? "Video" : t.kind === "audio" ? "Audio" : t.kind === "media" ? "Media" : t.kind === "image" ? "Image" : t.kind}{t.enabled ? "" : " · disabled"}</span>
         {#if !watched}
           <button type="button" class="remove" disabled={locked} aria-label={`Remove ${t.name}`} title="Remove (the file stays in the collection)" onclick={() => binsPage.removeItem(t.id)}>
@@ -96,7 +140,7 @@
         {/if}
       </div>
     {:else}
-      <p class="empty">{loaded ? (watched ? "Nothing in this folder yet." : "Nothing here yet. Drag images or videos here from Images or Videos.") : "Loading…"}</p>
+      <p class="empty">{loaded && filter.trim() ? `Nothing here matches “${filter.trim()}”.` : loaded ? (watched ? "Nothing in this folder yet." : "Nothing here yet. Drag images or videos here from Images or Videos.") : "Loading…"}</p>
     {/each}
   </div>
 </div>
@@ -111,6 +155,38 @@
   }
   .flex {
     flex: 1;
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 12px 6px;
+  }
+  .field {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px;
+    border-radius: var(--r);
+    background: var(--surface-raised);
+    border: 1px solid var(--line);
+    color: var(--text-label);
+  }
+  .field:focus-within {
+    border-color: var(--accent);
+  }
+  .field input {
+    flex: 1;
+    min-width: 0;
+    min-height: 28px;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    outline: none;
+    box-shadow: none;
+    font-size: 12.5px;
   }
   .note {
     margin: 0;

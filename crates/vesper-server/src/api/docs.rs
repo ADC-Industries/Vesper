@@ -420,14 +420,27 @@ async fn messages_list(State(app): State<AppState>) -> ApiResult<Vec<protocol::M
         .collect())
 }
 
+/// `GET /props`: the props with their revisions; a prop with no times of its own gets its
+/// file's (the lists' date sorts, see [`crate::doc_times`]; the revision stays the stored
+/// document's).
 async fn props_list(State(app): State<AppState>) -> ApiResult<Vec<protocol::PropEntry>> {
-    ok(app
-        .shared
-        .data()
-        .content
+    let d = app.shared.data();
+    ok(d.content
         .props
         .iter()
-        .map(crate::showdocs::prop_entry)
+        .map(|p| {
+            let mut e = crate::showdocs::prop_entry(p);
+            let times = crate::doc_times::times(
+                &d.content.root,
+                model::DocumentKind::Prop,
+                p.id.0,
+                p.created_at.as_deref(),
+                p.modified_at.as_deref(),
+            );
+            e.prop.created_at = times.created;
+            e.prop.modified_at = times.modified;
+            e
+        })
         .collect())
 }
 

@@ -1,6 +1,8 @@
 //! Media assets, media bins and media thumbnails.
 
-use super::edit::{create_media_bin, delete_media_bin, edit_media_bin, update_media_bin};
+use super::edit::{
+    create_media_bin, delete_media_bin, delete_media_bin_folder, edit_media_bin, update_media_bin,
+};
 use super::*;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -16,6 +18,7 @@ pub(super) fn routes() -> Router<AppState> {
                 .delete(delete_media_bin),
         )
         .route("/media-bins/{id}/edits", post(edit_media_bin))
+        .route("/media-bins/folders/delete", post(delete_media_bin_folder))
 }
 
 async fn media(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult<MediaAssetInfo> {
@@ -146,6 +149,7 @@ async fn media_bin(
     }
     // One `stat` per item: off the async threads.
     let sh = app.shared.clone();
+    let used = app.shared.last_used.times();
     let detail = tokio::task::spawn_blocking(move || {
         let b = d.content.media_bins.iter().find(|b| b.id == id)?;
         let items = bin_items(b)
@@ -165,6 +169,8 @@ async fn media_bin(
                         .0,
                     enabled: it.enabled,
                     duration: asset.and_then(|a| media_duration(&sh, &d, a)),
+                    added_at: it.added_at.clone(),
+                    last_used_at: used.get(&it.trigger.asset.0).cloned(),
                 }
             })
             .collect();

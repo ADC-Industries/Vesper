@@ -288,6 +288,8 @@ fn edit_ops_round_trip_and_match_typescript() {
         "DeletedDocuments",
         &DeletedDocuments {
             kind: model::DocumentKind::Library,
+            moved: None,
+            trash_entry: None,
             documents: vec![],
         },
     );
@@ -1243,12 +1245,18 @@ fn json_field_names_match_typescript() {
         kind: PlaylistNodeType::Folder,
         purpose: None,
         item_count: 0,
+        created_at: Some("2026-09-01T08:00:00Z".into()),
+        modified_at: None,
+        last_used_at: None,
         children: vec![PlaylistTreeNode {
             id: PlaylistId::new(),
             name: "Sunday".into(),
             kind: PlaylistNodeType::Playlist,
             purpose: Some(model::PlaylistPurpose::Service),
             item_count: 2,
+            created_at: Some("2026-09-01T08:00:00Z".into()),
+            modified_at: Some("2026-12-10T19:30:00Z".into()),
+            last_used_at: Some("2026-12-13T10:05:00Z".into()),
             children: vec![],
         }],
     };
@@ -1409,6 +1417,8 @@ fn json_field_names_match_typescript() {
                 availability: MediaAvailability::Missing,
                 enabled: true,
                 duration: Some(12.5),
+                added_at: Some("2026-01-04T10:00:00Z".into()),
+                last_used_at: None,
             }],
         },
     );

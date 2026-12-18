@@ -17,8 +17,8 @@
 
 use crate::action::SlideAction;
 use crate::common::{
-    Color, FrameRate, ImportInfo, Link, Size, SortKey, default_fns, is_default, is_false, is_true,
-    yes,
+    Color, FrameRate, ImportInfo, Link, Size, SortKey, Timestamp, default_fns, is_default,
+    is_false, is_true, yes,
 };
 use crate::effects::Transition;
 use crate::element::{ClockFormat, TimerFormat};
@@ -1434,6 +1434,15 @@ pub struct Prop {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub transition: Option<Transition>,
+    /// Creation time (unset on documents from before it was kept: the lists then use the
+    /// file's earliest known time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub created_at: Option<Timestamp>,
+    /// Last change of its content (moves and order changes don't count; unset as `createdAt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub modified_at: Option<Timestamp>,
 }
 
 impl Default for Prop {
@@ -1446,6 +1455,8 @@ impl Default for Prop {
             size: Size::HD,
             slide: Slide::new(),
             transition: None,
+            created_at: None,
+            modified_at: None,
         }
     }
 }

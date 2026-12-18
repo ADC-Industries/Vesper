@@ -1,4 +1,6 @@
 <script lang="ts">
+  // The bottom bin's Media tab: the chosen bin's files as a grid or a list, in the operator's
+  // order (the sort button, listSort.ts; the bin's stored order isn't used) and filtered.
   import Plus from "lucide-svelte/icons/plus";
   import ArrowDown from "lucide-svelte/icons/arrow-down";
   import LayoutGrid from "lucide-svelte/icons/layout-grid";
@@ -21,6 +23,10 @@
   import { mediaDrops } from "./slideActions";
   import { shell } from "../../state/shell.svelte";
   import { libraryPage } from "../../state/library.svelte";
+  import SortControl from "../../components/SortControl.svelte";
+  import { binTimes, sortBinItems, timeNote } from "../../listSort";
+  import { listSorts } from "../../state/listSorts.svelte";
+  import { liveUses } from "../../state/liveUses.svelte";
 
   let { conn }: { conn: Connection } = $props();
 
@@ -34,11 +40,16 @@
   const PAD = 12;
 
   let bin = $derived(mediaState.mediaBin);
+  const used = (asset: string, server: string | null | undefined) => liveUses.at(asset, server);
   let items = $derived.by(() => {
     const q = showView.mediaFilter.trim().toLowerCase();
     const all = bin?.items ?? [];
-    return q ? all.filter((i) => i.name.toLowerCase().includes(q)) : all;
+    return sortBinItems(q ? all.filter((i) => i.name.toLowerCase().includes(q)) : all, listSorts.get("binItems"), used);
   });
+  /** "Added 2 Dec" / "Last used 13 Dec" under the name while sorted by a time. */
+  function when(it: MediaBinItemInfo): string | null {
+    return timeNote(listSorts.get("binItems"), binTimes(it, used));
+  }
   let cell = $derived(width > 0 ? (width - PAD * 2 - GAP * (showView.mediaColumns - 1)) / showView.mediaColumns : 200);
   let thumbW = $derived(thumbWidthFor(cell, dpr));
   let liveAssets = $derived([$layers?.media?.asset, $layers?.foreground?.asset].filter((a): a is string => !!a));
@@ -138,6 +149,7 @@
                 {#if it.duration != null}<span class="dur" data-testid="duration">{formatTime(it.duration)}</span>{/if}
               </span>
               <span class="name">{it.name}</span>
+              {#if when(it)}<span class="when" data-testid="row-time">{when(it)}</span>{/if}
             </button>
           {/each}
         </div>
@@ -154,6 +166,7 @@
             >
               <Icon size={14} />
               <span class="name">{it.name}</span>
+              {#if when(it)}<span class="k" data-testid="row-time">{when(it)}</span>{/if}
               <span class="k">{it.kind}</span>
               {#if it.duration != null}<span class="k">{formatTime(it.duration)}</span>{/if}
               {#if it.availability === "missing"}<span class="warn"><Alert size={14} /></span>{/if}
@@ -173,6 +186,7 @@
       <ListFilter size={14} />
       <input type="search" placeholder="Filter" bind:value={showView.mediaFilter} spellcheck="false" aria-label="Filter media" />
     </label>
+    <SortControl kind="binItems" compact />
     <span class="grow"></span>
     <button class="ibtn" class:on={showView.mediaView === "grid"} onclick={() => showView.setMediaView("grid")} aria-label="Grid" title="Grid"><LayoutGrid size={16} /></button>
     <button class="ibtn" class:on={showView.mediaView === "list"} onclick={() => showView.setMediaView("list")} aria-label="List" title="List"><List size={16} /></button>
@@ -285,6 +299,14 @@
   }
   .name {
     font-size: 12.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .when {
+    margin-top: -2px;
+    color: var(--text-meta);
+    font-size: 11px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

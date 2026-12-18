@@ -2,7 +2,7 @@
 // the name filter, what is live (for the switch confirmation), the connection card's words and
 // small formatters.
 
-import type { CodexStatus, MediaAsset, MediaKind, MediaMatchReport, Presentation, RelinkReport, ShowState, Slide } from "$protocol";
+import type { CodexStatus, CodexStorage, MediaAsset, MediaKind, MediaMatchReport, Presentation, RelinkReport, ShowState, Slide } from "$protocol";
 import type { Status } from "@vesper/ui";
 
 /** A media asset's kind: the server leaves `kind` out for images (the default). */
@@ -151,6 +151,14 @@ export function formatDuration(seconds: number): string {
 /** "1 song", "3 songs". */
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
+}
+
+/** The media library's two kinds of files as the storage figures name them, so they add up:
+ *  the media (`CodexStorage.media`) and the collections' presentations, themes, playlists and bins' settings
+ *  kept in the library as content files (`content`; never counted as media). */
+export function storageParts(st: Pick<CodexStorage, "media" | "content">): { label: string; text: string }[] {
+  const part = (label: string, u: { files: number; bytes: number }) => ({ label, text: `${formatBytes(u.bytes)} in ${plural(u.files, "file")}` });
+  return [part("Media", st.media), part("Presentations, themes, playlists and bin settings", st.content)];
 }
 
 /** "Find missing files" in words. */

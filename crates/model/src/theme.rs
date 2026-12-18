@@ -12,7 +12,7 @@
 //! so a theme exports and deletes as a unit. Byte-identical duplicate themes are de-duplicated
 //! by the importer.
 
-use crate::common::{ImportInfo, Link, Size, SortKey, is_default};
+use crate::common::{ImportInfo, Link, Size, SortKey, Timestamp, is_default};
 use crate::ids::{GuideId, TemplateSlideId, ThemeId};
 use crate::slide::{Slide, TemplateRef};
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,15 @@ pub struct Theme {
     #[serde(default, skip_serializing_if = "crate::common::is_default")]
     #[cfg_attr(feature = "ts", ts(as = "Option<_>", optional))]
     pub second_language: crate::language::SecondLanguageStyle,
+    /// Creation time (unset on documents from before it was kept: the lists then use the
+    /// file's earliest known time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub created_at: Option<Timestamp>,
+    /// Last change of its content (moves and order changes don't count; unset as `createdAt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub modified_at: Option<Timestamp>,
     /// Import provenance (legacy internal name of macOS-authored themes in `originalName`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -64,6 +73,8 @@ impl Default for Theme {
             canvas_size: Size::HD,
             slides: Vec::new(),
             second_language: Default::default(),
+            created_at: None,
+            modified_at: None,
             import: None,
         }
     }

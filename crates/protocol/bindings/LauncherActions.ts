@@ -15,4 +15,10 @@ actions: Array<LauncherAction>,
 /**
  * The site's server checking GitHub (absent: the server doesn't say).
  */
-github?: ChannelGithub, };
+github?: ChannelGithub, 
+/**
+ * The site's "Local control of updates" ([`UpdateSettings::local_control`]): `false`, a
+ * person at the PC can't start updates from its Launcher (its window, its own automatic
+ * updates, its local API), and updates are started from Oriel only. Absent: on.
+ */
+localControl?: boolean, };

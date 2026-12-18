@@ -230,11 +230,44 @@ async fn an_old_layout_migrates_and_serves_the_same_content() {
     std::fs::remove_dir_all(&fx.dir).ok();
 }
 
+/// Waits (up to a minute) until the first start's one-time conversions are done: every
+/// collection's bins and content on their sets, its content read back once.
+async fn converted(data: &Path) {
+    use vesper_server::codex::{bin_sets, content_publish};
+    let codex = data.join("codex");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let bins = bin_sets::Record::load(&codex);
+        let content = content_publish::Record::load(&codex);
+        let done = bins.converted
+            && !bins.collections.is_empty()
+            && content.seq.is_some()
+            && bins.collections.keys().all(|c| {
+                content
+                    .collections
+                    .get(c)
+                    .is_some_and(|r| r.pre_sets && r.converted && !r.reread)
+            });
+        if done {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the conversions never finished: {bins:?} {content:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_start_is_idempotent() {
     let fx = fixture("codex-twice");
     let server = start_server(&fx, true, false).await;
     let first = served(server.addr, &fx).await;
+    // The one-time conversions at the first start (the bins' and the content's sets, a copy
+    // of the documents in `pre-sets/`) done and read back once: a stop before then leaves
+    // them to go on at the next start, which is no second start's work.
+    converted(&fx.dir).await;
     server.shutdown().await.unwrap();
     // (The library's own state aside: IDN keeps probing and hashing in the background.)
     let codex_tree = || -> Vec<(String, Vec<u8>)> {
@@ -530,6 +563,8 @@ async fn the_old_media_store_moves_into_the_library_resumably() {
         by: model::ChangeBy::default(),
         document: Some(serde_json::to_value(&doc).unwrap()),
         subtree: Vec::new(),
+        moved: None,
+        moved_count: 0,
         subtree_count: 0,
     };
     let entry_path = d.join(format!("codex/trash/{}.json", entry.id));

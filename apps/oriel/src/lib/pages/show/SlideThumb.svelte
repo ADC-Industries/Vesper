@@ -9,6 +9,7 @@
   import Ellipsis from "lucide-svelte/icons/ellipsis";
   import Chip from "@vesper/ui/Chip.svelte";
   import type { GridSlide } from "../../model";
+  import type { ItemBadge } from "../library/libraryItems";
   import type { LazyObserver } from "../../lazy";
   import { slideContextKey, type MediaCue } from "./sections";
 
@@ -32,6 +33,7 @@
     onMenu,
     onRemoveCue,
     build = null,
+    away = null,
   }: {
     slide: GridSlide;
     /** The number on the tile: its place in the play order (`null`: left out of it). */
@@ -58,6 +60,9 @@
     onRemoveCue: (c: MediaCue) => void;
     /** The live slide's object build progress ("1/3"; plan G18), or null. */
     build?: string | null;
+    /** A media file the slide names that isn't on this box (not here yet, copying, missing):
+     *  its state, shown on the tile; the picture is drawn without it. */
+    away?: ItemBadge | null;
   } = $props();
 
   let visible = $state(false);
@@ -84,6 +89,7 @@
       number !== null ? `${sectionName}, slide ${number}` : `${sectionName}, not in arrangement`,
       label,
       cue ? `media cue ${cue.name}` : "",
+      away ? `media ${away.text.toLowerCase()}` : "",
       live ? "live" : "",
       next ? "next" : "",
       slide.enabled ? "" : "disabled",
@@ -146,6 +152,7 @@
         </span>
       {/if}
       {#if !slide.enabled}<span class="dis"><Chip kind="disabled" /></span>{/if}
+      {#if away}<span class="away" class:warn={away.warn} title={away.long} data-testid="slide-media-state">{away.text}</span>{/if}
     </span>
     <span class="bar">
       <span class="num">{number ?? "–"}</span>
@@ -275,6 +282,25 @@
   .cue span {
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .away {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    max-width: calc(100% - 84px);
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.65);
+    color: #fff;
+    font-size: 9.5px;
+    font-weight: 800;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .away.warn {
+    background: var(--live);
+    color: var(--live-ink);
   }
   .dis {
     position: absolute;

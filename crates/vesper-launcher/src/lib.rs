@@ -28,6 +28,7 @@
 //! - [`selfupdate`]: the Launcher's own update, through a helper that outlives its restart.
 //! - [`settings`]: restart products that stop, when updates are installed, the tray at sign-in;
 //!   the name for this PC and its short code.
+//! - [`local`]: the site's "Local control of updates" on this PC, and opening its apps.
 //! - [`http`]: a minimal HTTP/1.0 client for the LAN (`vesper-client`'s, which also pairs,
 //!   talks to the site's server and stores the site's keys).
 //! - [`link`]: the PC's link to its site over IDN's link (joined at pairing with the site's
@@ -48,6 +49,7 @@ pub mod health;
 pub mod install;
 pub mod launcher;
 pub mod link;
+pub mod local;
 pub mod machine;
 pub mod mosaic_display;
 pub mod offsite;

@@ -128,6 +128,7 @@ pub(crate) fn video(
                     playback,
                     ..MediaTrigger::new(a.id, MediaLayer::Background)
                 },
+                added_at: None,
             }],
         },
         ..MediaBin::default()
@@ -458,6 +459,7 @@ async fn audio_layer_bins_playlists_levels_and_devices() {
             name: None,
             enabled: true,
             trigger: MediaTrigger::new(a.id, MediaLayer::Audio),
+            added_at: None,
         });
         assets.push(a);
     }

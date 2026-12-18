@@ -14,7 +14,9 @@
       "asset": "fb858646-3e6e-4a8a-8ccd-4542e8ad348f",
       "availability": "online",
       "enabled": true,
-      "duration": 20.0
+      "duration": 20.0,
+      "addedAt": "2026-11-20T18:00:00Z",
+      "lastUsedAt": "2026-12-13T16:40:00Z"
     },
     {
       "id": "9ceea4cf-968b-4767-9ac5-2addeaad2f32",
@@ -23,7 +25,8 @@
       "asset": "05e38823-5b73-4cc9-b044-6045eba5f1a0",
       "availability": "online",
       "enabled": true,
-      "duration": 18.0
+      "duration": 18.0,
+      "addedAt": "2026-12-02T09:30:00Z"
     }
   ]
 }

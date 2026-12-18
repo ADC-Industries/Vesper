@@ -5,6 +5,7 @@ mod backups;
 mod box_status;
 mod campuses;
 mod collections;
+mod content_sets;
 mod dormant_upload;
 mod duplicates;
 mod export;

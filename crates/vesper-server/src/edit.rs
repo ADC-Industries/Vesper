@@ -1962,8 +1962,14 @@ fn apply_media_bin_op(items: &mut Vec<MediaBinItem>, op: &MediaBinOp) -> R<Media
                 Some(a) => bin_item_index(items, *a)? + 1,
                 None => 0,
             };
-            items.insert(at, item.clone());
-            MediaBinOp::RemoveItem { item: item.id }
+            // (When it was put in, for the bin's "Date added"; an undone removal keeps its own.)
+            let mut item = item.clone();
+            if item.added_at.is_none() {
+                item.added_at = Some(crate::auth::rfc3339(std::time::SystemTime::now(), true));
+            }
+            let id = item.id;
+            items.insert(at, item);
+            MediaBinOp::RemoveItem { item: id }
         }
         MediaBinOp::RemoveItem { item } => {
             let i = bin_item_index(items, *item)?;

@@ -101,6 +101,7 @@ pub mod communication;
 pub mod config;
 pub mod content;
 pub mod displays;
+pub mod doc_times;
 pub mod edit;
 pub mod element_video;
 pub mod engine;
@@ -110,6 +111,7 @@ pub mod gateways;
 pub mod heap;
 pub mod idn_doctor;
 pub mod inputs;
+pub mod last_used;
 pub mod link_api;
 pub mod live;
 pub mod live_sound;
@@ -651,6 +653,8 @@ pub struct Shared {
     pub gateways: gateways::Gateways,
     /// CCLI song usage (see [`ccli`]).
     pub ccli: ccli::CcliLog,
+    /// When this server last showed each presentation and playlist live (see [`last_used`]).
+    pub last_used: last_used::LastUsed,
     /// The site's update channel and its Launchers (see [`updates`]).
     pub updates: updates::Updates,
     /// Vesper's releases on GitHub, brought into the update channel (see [`releases`]).
@@ -1571,6 +1575,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         captions: captions::Hub::with_options(&data.root, config.captions.clone()),
         gateways: gateways::Gateways::load(&config.data_dir),
         ccli: ccli::CcliLog::new(&config.data_dir),
+        last_used: last_used::LastUsed::new(&config.data_dir),
         translate: translate::Translation::new(&data.root, &config.translation),
         launcher_api: config.launcher_api.clone(),
         idn_doctor: idn_doctor::IdnDoctor::new(
@@ -2022,6 +2027,15 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     // Manual media bins on the media library's sets (on the box that hosts the Codex): the
     // one-time conversion at the first pass, then after writes and the library's set changes.
     tokio::spawn(codex::bin_sets::run(
+        shared.codex_server(),
+        Arc::new(bins_show.clone()),
+        stx.subscribe(),
+    ));
+    // The collections' presentations, themes and playlists published to their part sets (on
+    // the box that hosts the Codex): the conversion at the first passes (a copy of the
+    // documents kept in `pre-sets/`), then within a second of every write; what reaches the
+    // sets from elsewhere is read back after each pass.
+    tokio::spawn(codex::content_publish::run(
         shared.codex_server(),
         Arc::new(bins_show.clone()),
         stx.subscribe(),

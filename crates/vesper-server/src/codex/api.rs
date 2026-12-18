@@ -14,7 +14,7 @@
 //! | `PUT /codex/assignment` | `{collection, confirm?}`: the collection this box shows (admins; `409 liveShow` while something is live, unless confirmed) → `CodexStatus` |
 //! | `GET /codex/collections/{id}/changes?since=&limit=` | `CollectionChanges`: the change log after `since` |
 //! | `GET /codex/trash`, `DELETE /codex/trash` | `TrashItem[]`, newest first; purge (admins) → `TrashPurged` |
-//! | `POST /codex/trash/{id}/restore` | `TrashRestored`: back with their IDs (a content edit: any paired client) |
+//! | `POST /codex/trash/{id}/restore` | `RestoreTrash {putBack?}` (body optional) → `TrashRestored`: back with their IDs; `putBack`: what the delete moved out goes back too, of it what is still where the delete put it (`putBack`: how many) (a content edit: any paired client) |
 //! | `GET`, `PUT /codex/history/settings`, `GET /codex/history/{kind}/{id}[/{version}]`, `POST …/{version}/restore` | per-document version history ([`history`]) |
 //! | `GET`, `PUT /codex/package-settings`, `POST /codex/packages`, `GET …/packages/{id}/file`, `POST /codex/package-imports`, `GET`, `DELETE …/package-imports/{id}`, `POST …/{id}/apply`, `GET /codex/import-sources` | Vesper packages: a collection or a playlist with its media in one file ([`package`]) |
 //! | `GET/POST /codex/uploads` | `UploadInfo[]`; start one (`CreateUpload`) → `201 UploadInfo` |
@@ -36,6 +36,7 @@
 //! | `POST /codex/library/{id}/choose` | `ChooseLibraryCopy {theirs}` → `LibraryItem`: an item changed at two places of a synced library settled (a content edit: any paired client) |
 //! | `GET`, `PUT /codex/previews`, `GET`, `HEAD /codex/library/{id}/preview` | preview copies of the library's videos: the setting (admins), the maker's state, a copy with byte ranges ([`previews`]) |
 //! | `GET`, `PUT /codex/library/sharing`, `POST …/sharing/attach`, `GET /codex/library/ready?playlist=&collection=`, `POST /codex/library/fetch`, `POST /codex/library/pin` | sharing media between campuses, media ready per box, Fetch now, pins by hand ([`campuses`]) |
+//! | `GET /codex/content/choices`, `GET /codex/content/synced`, `POST /codex/documents/{kind}/{id}/choose` | documents waiting for a person's choice, settled; whether each collection is synced with another campus (a delete's scope) ([`choices`]) |
 //! | `GET /codex/library/duplicates` | `LibraryDuplicates`: copies of the same file (media kinds), the suggested keeper and why, where the Codex uses each, files not hashed yet |
 //! | `POST /codex/library/merge` | `MergeDuplicates {keep, drop}` → `MergeReport`: each dropped copy merged into the kept one or refused with why (admins, audited) |
 //! | `GET /codex/search?q=&collection=&kinds=&limit=` | `SearchResults`: this box's active collection, one collection or `all` ([`super::search`]; on a show box beyond its collection: asked of the Codex) |
@@ -55,6 +56,7 @@
 mod adopt;
 mod backups;
 mod campuses;
+mod choices;
 mod export;
 mod history;
 mod media_prep;
@@ -159,6 +161,7 @@ pub fn routes() -> Router<AppState> {
             post(restore_library_version),
         )
         .merge(campuses::routes())
+        .merge(choices::routes())
         .merge(backups::routes())
         .merge(export::routes())
         .merge(history::routes())
@@ -795,6 +798,7 @@ async fn restore(
     State(app): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     let Ok(id) = id.parse::<uuid::Uuid>() else {
         return err(
@@ -802,6 +806,14 @@ async fn restore(
             format!("trash entry id {id:?} is not a UUID"),
         )
         .into_response();
+    };
+    let body: protocol::RestoreTrash = if body.is_empty() {
+        protocol::RestoreTrash::default()
+    } else {
+        match parse_body(&body) {
+            Ok(b) => b,
+            Err(e) => return e.into_response(),
+        }
     };
     let client = headers
         .get("x-client-id")
@@ -812,7 +824,7 @@ async fn restore(
     match app
         .shared
         .codex_writer
-        .restore(&app.codex, &app.show, id, client, by)
+        .restore(&app.codex, &app.show, id, body.put_back, client, by)
         .await
     {
         Ok(r) => axum::Json(r).into_response(),
@@ -1135,10 +1147,27 @@ async fn collection_media(
         // Percent-decoded: `missing,unsupported` arrives as `missing%2Cunsupported` from a
         // client that encodes its query.
         let status = query.remove("status");
-        tokio::task::spawn_blocking(move || super::relink::list(&content, status.as_deref()))
-            .await
-            .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
-            .map_err(Error)
+        let used = app.shared.last_used.times();
+        tokio::task::spawn_blocking(move || {
+            let mut list = super::relink::list(&content, status.as_deref())?;
+            // Times the asset lacks come from its file (see `doc_times`); its last use here.
+            for m in &mut list {
+                let t = crate::doc_times::times(
+                    &content.root,
+                    model::DocumentKind::MediaAsset,
+                    m.asset.id.0,
+                    m.created_at.as_deref(),
+                    m.modified_at.as_deref(),
+                );
+                m.created_at = t.created;
+                m.modified_at = t.modified;
+                m.last_used_at = used.get(&m.asset.id.0).cloned();
+            }
+            Ok(list)
+        })
+        .await
+        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+        .map_err(Error)
     }
     .await;
     match r {

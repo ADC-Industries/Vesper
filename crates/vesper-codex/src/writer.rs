@@ -85,6 +85,10 @@ pub struct Planned {
     pub events: Vec<ChangeEvent>,
     /// Documents it deletes, for the trash (the main one first, then a folder's subtree).
     pub trashed: Option<(DocumentKind, Vec<Value>)>,
+    /// The trash entry's ID for `trashed` (`None`: a new one), told in the delete's answer.
+    pub trash_id: Option<uuid::Uuid>,
+    /// What the delete moved out of the folder or bin, kept with its trash entry.
+    pub moved: Option<model::MovedContents>,
     /// A document it creates with a given ID (a restore or an undo): out of the trash.
     pub recreated: Option<uuid::Uuid>,
     /// Keep the replaced versions in the history even within its interval (a restore).
@@ -99,6 +103,8 @@ impl Planned {
             update,
             events,
             trashed: None,
+            trash_id: None,
+            moved: None,
             recreated: None,
             force_history: false,
         }
@@ -428,9 +434,22 @@ impl Writer {
             if let Ok(v) = serde_json::to_value(&a) {
                 a.schema_version = model::version_for(&v);
             }
+            // Its times, for the media lists' sorting: kept from the stored asset (a plan may
+            // leave them out); made when first written, changed when written.
+            if let Some(o) = old {
+                if a.created_at.is_none() {
+                    a.created_at.clone_from(&o.created_at);
+                }
+                a.modified_at.clone_from(&o.modified_at);
+            }
             if old == Some(&a) {
                 continue;
             }
+            let now = crate::auth::rfc3339(std::time::SystemTime::now(), true);
+            if a.created_at.is_none() {
+                a.created_at = Some(now.clone());
+            }
+            a.modified_at = Some(now);
             if matches!(a.location, model::AssetLocation::Library { .. }) {
                 library_assets.push(a.clone());
             }
@@ -520,9 +539,17 @@ impl Writer {
             return Ok(());
         }
         // Into the trash first: a document is never deleted without its copy there.
-        let entry = planned
-            .trashed
-            .and_then(|(kind, docs)| trash::entry(collection, kind, docs, by, SystemTime::now()));
+        let (trash_id, moved) = (planned.trash_id, planned.moved);
+        let entry = planned.trashed.and_then(|(kind, mut docs)| {
+            trash::keep_times(&content.root, kind, &mut docs);
+            let mut e = trash::entry(collection, kind, docs, by, SystemTime::now())?;
+            if let Some(id) = trash_id {
+                e.id = id;
+            }
+            e.moved_count = moved.as_ref().map_or(0, |m| m.count());
+            e.moved = moved.filter(|m| m.count() > 0);
+            Some(e)
+        });
         if let Some(e) = &entry {
             let (t, put) = (self.trash_dir(sh), e.clone());
             tokio::task::spawn_blocking(move || t.put(&put))
@@ -563,7 +590,7 @@ impl Writer {
         let (note, nb) = (changes.clone(), by.clone());
         let (hist, force) = (self.history_settings(sh), planned.force_history);
         let (stored, noted) = tokio::task::spawn_blocking(move || {
-            // The versions (and theme and macro copies) these writes replace, into the history
+            // The versions (and theme, macro and library copies) these writes replace, into the history
             // (a failure doesn't stop the write).
             let now = SystemTime::now();
             for w in writes.iter().filter(|w| w.doc.is_some()) {
@@ -847,12 +874,16 @@ impl Writer {
 
     /// `POST /codex/trash/{id}/restore`: recreates the entry's documents (a folder with its
     /// subtree, parents first) with their IDs in the collection they were deleted from, through
-    /// the usual path (validation, log, events), then takes the entry out of the trash.
+    /// the usual path (validation, log, events), then takes the entry out of the trash. With
+    /// `put_back`, what the delete moved out of the folder or bin ([`model::MovedContents`])
+    /// goes back in the same change, of it what is still where the delete put it
+    /// ([`put_back`]).
     pub async fn restore(
         &self,
         sh: &Arc<Shared>,
         show: &dyn Show,
         id: uuid::Uuid,
+        put_back_moved: bool,
         client_id: Option<String>,
         by: ChangeBy,
     ) -> Result<TrashRestored, ConfigError> {
@@ -916,6 +947,11 @@ impl Writer {
             e
         })?;
         planned.recreated = Some(entry.doc_id);
+        let put = match (&entry.moved, put_back_moved) {
+            (Some(moved), true) => Some(put_back(&content, moved, &mut planned)?),
+            (None, true) => Some(0),
+            (_, false) => None,
+        };
         self.commit(sh, show, collection, &content, planned, client_id, &by)
             .await?;
         // (`recreated` took the entry out of the trash.)
@@ -926,6 +962,7 @@ impl Writer {
             collection,
             kind: entry.kind,
             documents: ids,
+            put_back: put,
         })
     }
 
@@ -1012,6 +1049,8 @@ impl Writer {
             DocumentKind::Presentation => content
                 .presentation(model::PresentationId(id))
                 .map(revision),
+            DocumentKind::Theme => content.themes.get(&model::ThemeId(id)).map(revision),
+            DocumentKind::Library => content.libraries.get(&model::LibraryId(id)).map(revision),
             _ => content.playlists.get(&model::PlaylistId(id)).map(revision),
         };
         Ok((collection, content, current))
@@ -1066,7 +1105,8 @@ impl Writer {
     /// `POST /codex/history/{kind}/{id}/{version}/restore`: the version becomes the document
     /// again as a new change (validated, logged, `documentChanged`), keeping the version it
     /// replaces first. A presentation keeps its current library and place in it, a playlist
-    /// its current folder and place.
+    /// its current folder and place, a theme its current folder and place, a library (shelf)
+    /// its place.
     #[allow(clippy::too_many_arguments)]
     pub async fn restore_version(
         &self,
@@ -1114,6 +1154,41 @@ impl Writer {
                     DocWrite::put(&p).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
                 let change = ContentChange {
                     presentations: vec![(p.id, Some(Arc::new(p)))],
+                    ..Default::default()
+                };
+                (write, change, rev)
+            }
+            DocumentKind::Theme => {
+                let cur = content
+                    .themes
+                    .get(&model::ThemeId(id))
+                    .ok_or_else(|| err(ErrorCode::NotFound, "no such theme"))?;
+                let mut t: model::Theme = decode(document)?;
+                t.id = cur.id;
+                t.folder = cur.folder.clone();
+                t.sort_key = cur.sort_key.clone();
+                let rev = revision(&t);
+                let write =
+                    DocWrite::put(&t).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
+                let change = ContentChange {
+                    themes: vec![(t.id, Some(t))],
+                    ..Default::default()
+                };
+                (write, change, rev)
+            }
+            DocumentKind::Library => {
+                let cur = content
+                    .libraries
+                    .get(&model::LibraryId(id))
+                    .ok_or_else(|| err(ErrorCode::NotFound, "no such library"))?;
+                let mut l: model::Library = decode(document)?;
+                l.id = cur.id;
+                l.sort_key = cur.sort_key.clone();
+                let rev = revision(&l);
+                let write =
+                    DocWrite::put(&l).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
+                let change = ContentChange {
+                    libraries: vec![(l.id, Some(l))],
                     ..Default::default()
                 };
                 (write, change, rev)
@@ -1193,6 +1268,34 @@ impl Writer {
         collection: CollectionId,
         docs: Vec<(DocumentKind, Value)>,
         by: ChangeBy,
+    ) -> Result<protocol::PackageImported, ConfigError> {
+        self.merge_with(sh, show, collection, docs, by, false).await
+    }
+
+    /// Writes content documents read back from the collection's part sets in the media
+    /// library ([`super::content_readback`]): as [`merge`](Self::merge), except that each
+    /// document's library (shelf), folder and place are taken as given (the read-back sets
+    /// them from the entry's set folder and keeps the local place), and the versions they
+    /// replace always go into the history first.
+    pub async fn merge_from_sets(
+        &self,
+        sh: &Arc<Shared>,
+        show: &dyn Show,
+        collection: CollectionId,
+        docs: Vec<(DocumentKind, Value)>,
+        by: ChangeBy,
+    ) -> Result<protocol::PackageImported, ConfigError> {
+        self.merge_with(sh, show, collection, docs, by, true).await
+    }
+
+    async fn merge_with(
+        &self,
+        sh: &Arc<Shared>,
+        show: &dyn Show,
+        collection: CollectionId,
+        docs: Vec<(DocumentKind, Value)>,
+        by: ChangeBy,
+        from_sets: bool,
     ) -> Result<protocol::PackageImported, ConfigError> {
         let _w = self.hold().await?;
         writable(sh)?;
@@ -1317,7 +1420,11 @@ impl Writer {
                 continue;
             }
             let name = name_of(&v);
-            let v = as_replacement(&cur, kind, &v);
+            let v = if from_sets {
+                v.clone()
+            } else {
+                as_replacement(&cur, kind, &v)
+            };
             let replaced = match replacement(kind, v.clone()) {
                 Ok(r) => r,
                 Err(e) => {
@@ -1344,7 +1451,8 @@ impl Writer {
             tidied(&mut out, kind, id, &name, notes);
         }
         if !writes.is_empty() {
-            let planned = Planned::new(writes, CollectionUpdate::Content(change), events);
+            let mut planned = Planned::new(writes, CollectionUpdate::Content(change), events);
+            planned.force_history = from_sets;
             self.commit(sh, show, collection, &content, planned, None, &by)
                 .await?;
         }
@@ -1504,6 +1612,36 @@ impl Writer {
             }
         }
         Ok(out)
+    }
+
+    /// Deletes content document `id` of `kind` (a presentation, playlist or theme) of
+    /// `collection` into the trash, as a delete made at another campus for every campus
+    /// arrives ([`super::content_readback`]): planned by the server as any delete
+    /// ([`super::Server::plan_delete`]), logged and announced. `false`: it isn't there.
+    pub async fn delete_from_elsewhere(
+        &self,
+        sh: &Arc<Shared>,
+        show: &dyn Show,
+        collection: CollectionId,
+        kind: DocumentKind,
+        id: uuid::Uuid,
+        by: ChangeBy,
+    ) -> Result<bool, ConfigError> {
+        let _w = self.hold().await?;
+        writable(sh)?;
+        let content = self.content_of(sh, collection)?;
+        let Some((plan, trashed)) = sh.plan_delete(&content, kind, id)? else {
+            return Ok(false);
+        };
+        let mut planned = Planned::new(
+            plan.writes,
+            CollectionUpdate::Content(plan.change),
+            plan.events,
+        );
+        planned.trashed = Some((kind, trashed));
+        self.commit(sh, show, collection, &content, planned, None, &by)
+            .await?;
+        Ok(true)
     }
 
     /// `DELETE /codex/trash`: empties the trash for good. Returns how many entries went.
@@ -1866,6 +2004,10 @@ impl Writer {
         next.deleted.retain(|d| d.collection.id != id);
         sh.set_codex(Arc::new(next));
         sh.library().marks_due();
+        // Restored: its sets (kept while it was in the trash) are its own again; purged: they
+        // go, here only (`bin_sets`), with the content files its parts held
+        // (`content_publish`).
+        sh.library().bins_due();
         tracing::info!(collection = %id, "Codex: collection restored");
         codex_changed(
             sh,
@@ -1931,6 +2073,10 @@ impl Writer {
         next.deleted.retain(|d| d.collection.id != id);
         sh.set_codex(Arc::new(next));
         sh.library().marks_due();
+        // Restored: its sets (kept while it was in the trash) are its own again; purged: they
+        // go, here only (`bin_sets`), with the content files its parts held
+        // (`content_publish`).
+        sh.library().bins_due();
         tracing::info!(collection = %id, items = items.len(), "Codex: collection deleted for good");
         codex_changed(
             sh,
@@ -2774,6 +2920,82 @@ fn tidied(
 
 /// The plan of a restore: the documents recreated in order (parents first), each validated
 /// against the content as the ones before it left it.
+/// A trash restore's put-back ([`Writer::restore`]): what the delete moved out of the folder or
+/// bin goes back, into `planned` (the restore's change), of it only what is still where the
+/// delete put it. A playlist or folder still in the folder it was moved to goes back into the
+/// restored folder at its place; items still in the bin they were moved into leave it (the
+/// restored bin holds them again). (Bins a bin folder's delete moved up are not in the trash:
+/// the delete's answer names them.) Answers how many went back.
+fn put_back(
+    content: &CollectionContent,
+    moved: &model::MovedContents,
+    planned: &mut Planned,
+) -> Result<u32, ConfigError> {
+    let CollectionUpdate::Content(change) = &mut planned.update else {
+        return Ok(0);
+    };
+    let mut n = 0u32;
+    for m in &moved.playlists {
+        let Some(cur) = content.playlists.get(&m.id) else {
+            continue;
+        };
+        if cur.parent != m.to {
+            continue;
+        }
+        let mut p = cur.clone();
+        p.parent = Some(m.from);
+        p.sort_key = m.sort_key.clone();
+        planned
+            .writes
+            .push(DocWrite::put(&p).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?);
+        planned.events.push(ChangeEvent {
+            kind: DocumentKind::PlaylistNode,
+            id: p.id.0,
+            change: DocumentChange::Changed,
+            revision: Some(revision(&p)),
+            ops: None,
+        });
+        change.playlists.push((p.id, Some(p)));
+        n += 1;
+    }
+    // The items out of each bin they went into (one write per bin).
+    let mut bins: Vec<model::MediaBin> = Vec::new();
+    for m in &moved.items {
+        let at = match bins.iter().position(|b| b.id == m.to) {
+            Some(i) => i,
+            None => match content.media_bins.iter().find(|b| b.id == m.to) {
+                Some(b) => {
+                    bins.push(b.clone());
+                    bins.len() - 1
+                }
+                None => continue,
+            },
+        };
+        if let model::MediaBinKind::Manual { items } = &mut bins[at].kind {
+            let before = items.len();
+            items.retain(|i| !m.items.contains(&i.id));
+            n += (before - items.len()) as u32;
+        }
+    }
+    for b in bins {
+        if content.media_bins.contains(&b) {
+            continue;
+        }
+        planned
+            .writes
+            .push(DocWrite::put(&b).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?);
+        planned.events.push(ChangeEvent {
+            kind: DocumentKind::MediaBin,
+            id: b.id.0,
+            change: DocumentChange::Changed,
+            revision: Some(revision(&b)),
+            ops: None,
+        });
+        change.media_bins.push((b.id, Some(b)));
+    }
+    Ok(n)
+}
+
 fn restore_plan(
     sh: &Shared,
     content: &CollectionContent,
@@ -2921,6 +3143,8 @@ mod tests {
             by: ChangeBy::default(),
             document: None,
             subtree: Vec::new(),
+            moved: None,
+            moved_count: 0,
             subtree_count: 0,
         };
         let index = [

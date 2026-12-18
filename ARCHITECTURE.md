@@ -188,7 +188,17 @@ data/
                                             clear groups, stage layouts, Transept scenes
                                             and titles
     collections/<id>/history/<kind>/<id>/   earlier versions of presentations and playlists;
-                                            a theme's or macro's last 20 copies (undo only)
+                                            a theme's, macro's or library's last 20 copies
+                                            (themes' and libraries' restorable as versions)
+    collections/<id>/pre-sets/              its documents as they were before their first
+                                            publish to the library's sets (kept)
+    content-sets.json         the content publish record: per collection its part sets, each
+                              document's entry, item, revision and fingerprint, what waits for
+                              a choice, the documents' media set (see below)
+    bin-sets.json             the bins' record: each bin's set and settings entry
+    library-sharing.json      campus sharing (place, per collection modes, keep ready, limits)
+    library-pins.json         items pinned by hand on the Codex box
+    trash/ trash.jsonl        deleted documents (30 days), with what a delete moved out
     library/                  the Codex's media library: IDN's site media library (items with
                               lasting IDs and SHA-256s, a folder per collection), served to the
                               site's machines; media assets refer to items as {id, sha256}
@@ -230,6 +240,44 @@ deck's own file is kept there too (folder `Originals`, IDN kind `document`, atta
 first new picture with the role `original`), named by the presentation's `originalFile`, marked in
 use like media, never listed as media; Oriel's Library shows it with Download (anyone) and Remove
 (admins).
+
+**Content on the library's sets** (`vesper_codex::content_sets`, `content_publish`,
+`content_readback`, `content_choices`, `content_deletes`; owner, 2026-12-17). A collection's
+content also lives on IDN's library sets, so the library's own sync carries it between campuses;
+the documents in `collections/<id>/portable/` stay the working copy. A collection's top-level set
+(the one its bins hang under, the unit campuses share) has two part sets, Presentations and
+Themes; its playlists are a top-level set of their own (`<collection> · Playlists`, shared by its
+own switch). A part set is told by its marker entry (`vesper-part`), never by its name. Each
+presentation, theme and playlist is an entry whose item is its content file (compact,
+deterministic JSON with the document and the media it names by library item and SHA-256, under
+`<collection folder>/Vesper/<Part>/`); a shelf is a set folder with a `library` entry, a playlist
+folder a set folder. No order is ever sent for library content.
+
+- **Publish pass**: woken after every write of the writer (and a full check each minute), it
+  compares each document's fingerprint with the one last published and changes only those
+  entries (the entry and its file in one call, the item keeping its id); a change refused as
+  made elsewhere waits for a person's choice, never overwritten.
+- **Read-back**: after each pass, the library's set events since last time are read; an entry
+  changed or added elsewhere is written into the documents through the writer (logged,
+  announced, the replaced version kept in the history), never over an edit here not yet
+  published. Media a document names come as an asset on the item here with the same SHA-256
+  when there is one, else on the item named (fetched by the campuses' rules).
+- **Choices**: a document changed at both places waits (`/codex/content/choices`); "theirs"
+  reads the other in (the answer names the history version kept, for Undo), "mine" writes this
+  one over (the library keeps the other as a version of its item).
+- **Deletes** are "only here" (default) or "everywhere" per delete in a synced collection;
+  one made everywhere elsewhere puts the document into this campus's trash unless the Codex
+  refuses such deletes. A folder's or bin's delete that moved its contents records what moved
+  where with its trash entry; the restore can put those back.
+- **Bins** keep their own sets (`bin_sets`); a bin's items' own settings travel as one `bin`
+  entry (`vesper.bin`).
+- **Documents' media** are items of one child set of the collection's top set ("Document
+  media", marker part `media`), each under the item that set already has for those bytes. The
+  part sets are pinned on the Codex box (content files are small and are the documents); the
+  media set is not: other campuses copy those files by "keep ready", on demand, or "Fetch now".
+- **Start**: a collection's first passes convert it (a copy in `pre-sets/`, every document
+  published, each step recorded in `content-sets.json`); a second start finds it all published
+  and writes nothing.
 
 **Show boxes** (`codex::mirror`, `codex::link`): a server that joins a site whose server hosts the
 Codex puts its own Codex to sleep (kept intact; leaving the site wakes it) and shows a copy of one

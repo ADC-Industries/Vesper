@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BoxReadiness, LibrarySharingSettings, MediaReadiness } from "$protocol";
-import { boxLine, entryOf, limitText, offeredBy, parseLimit, readyMark, sameSharing, sharedLine, spaceLine, withEntry, worstBox } from "./campuses";
+import { boxLine, entryOf, limitText, offeredBy, parseLimit, playlistsMode, readyMark, sameSharing, sharedLine, spaceLine, statusOf, withEntry, worstBox } from "./campuses";
 
 const box = (name: string, local: number, more: Partial<BoxReadiness> = {}): BoxReadiness => ({
   name,
@@ -43,7 +43,7 @@ describe("campuses", () => {
   });
 
   it("edits one collection's entry, defaults left out, and compares settings", () => {
-    const s: LibrarySharingSettings = { enabled: true, place: { kind: "folder", path: "/mnt/share" }, campusName: "North", keepFiles: "all", syncMaxMb: 1024, collections: [] };
+    const s: LibrarySharingSettings = { enabled: true, place: { kind: "folder", path: "/mnt/share" }, campusName: "North", keepFiles: "all", syncMaxMb: 1024, collections: [], acceptDeletesEverywhere: true };
     expect(entryOf(s, "c1")).toEqual({ collection: "c1", mode: "notShared", keepReady: true });
     const shared = withEntry(s, { collection: "c1", mode: "publish", keepReady: true });
     expect(shared.collections).toEqual([{ collection: "c1", mode: "publish", keepReady: true }]);
@@ -56,6 +56,27 @@ describe("campuses", () => {
       "2 files on the way · 1 needs a choice · with South",
     );
     expect(sharedLine({ set: "s", mode: "publish", campuses: [], waiting: 0, needsChoice: 0, failed: 0, errors: [] })).toBe("up to date");
+  });
+
+  it("keeps a collection's playlists' own switch, left out while not shared", () => {
+    const s: LibrarySharingSettings = { enabled: true, place: { kind: "none" }, campusName: "North", keepFiles: "all", syncMaxMb: 1024, collections: [], acceptDeletesEverywhere: true };
+    expect(playlistsMode(entryOf(s, "c1"))).toBe("notShared");
+    // Only the playlists shared: the entry is kept, the collection's own mode untouched.
+    const pl = withEntry(s, { ...entryOf(s, "c1"), playlists: "both" });
+    expect(pl.collections).toEqual([{ collection: "c1", mode: "notShared", keepReady: true, playlists: "both" }]);
+    expect(playlistsMode(entryOf(pl, "c1"))).toBe("both");
+    expect(sameSharing(s, pl)).toBe(false);
+    // Back to not shared: the default entry goes, and "notShared" isn't written out.
+    expect(withEntry(pl, { ...entryOf(pl, "c1"), playlists: "notShared" }).collections).toEqual([]);
+    expect(withEntry(s, { collection: "c1", mode: "publish", keepReady: true, playlists: "notShared" }).collections).toEqual([{ collection: "c1", mode: "publish", keepReady: true }]);
+    expect(sameSharing({ ...s, collections: [{ collection: "c1", mode: "publish", keepReady: true, playlists: "notShared" }] }, { ...s, collections: [{ collection: "c1", mode: "publish", keepReady: true }] })).toBe(true);
+  });
+
+  it("puts a playlists set's status on its collection's row", () => {
+    const row = (collection: string, playlists?: boolean) => ({ collection, set: `${collection}${playlists ? "-pl" : ""}`, ...(playlists ? { playlists } : {}), mode: "both" as const, campuses: ["South"], waiting: 0, needsChoice: 0, failed: 0, errors: [] });
+    const shared = [row("c1"), row("c1", true), row("c2", true)];
+    expect(statusOf(shared, "c1")).toEqual({ own: shared[0], playlists: shared[1] });
+    expect(statusOf(shared, "c2")).toEqual({ own: null, playlists: shared[2] });
   });
 
   it("says and reads the size limit", () => {

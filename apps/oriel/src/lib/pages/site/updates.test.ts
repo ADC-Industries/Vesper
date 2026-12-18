@@ -38,9 +38,9 @@ describe("Site ▸ Updates words", () => {
     expect(updateFor(e, "oriel")).toBeNull();
     expect(canAct(e, e.report.products[0]!)).toBe(true);
     const queued = entry({ pending: [{ type: "update", product: "vesper", version: "0.2.0" }] });
-    expect(pendingFor(queued, "vesper")).toBe("Update to 0.2.0 queued");
+    expect(pendingFor(queued, "vesper")).toBe("Update to 0.2.0 queued: its Launcher takes it within 30 seconds");
     expect(canAct(queued, queued.report.products[0]!)).toBe(false);
-    expect(pendingFor(entry({ pending: [{ type: "rollback", product: "vesper" }] }), "vesper")).toBe("Roll back queued");
+    expect(pendingFor(entry({ pending: [{ type: "rollback", product: "vesper" }] }), "vesper")).toBe("Roll back queued: its Launcher takes it within 30 seconds");
     const offline = entry({ online: false });
     expect(canAct(offline, offline.report.products[0]!)).toBe(false);
     const busy = entry({}, { state: "updating" });
@@ -104,7 +104,7 @@ describe("Site ▸ Updates words", () => {
   it("words Add app and the GitHub check", () => {
     const e = entry({ pending: [{ type: "install", product: "vesper-oriel", version: "0.2.0" }] });
     expect(queuedAdds(e)).toEqual(["Adding Vesper Oriel 0.2.0 (queued)"]);
-    expect(pendingFor(e, "vesper-oriel")).toBe("Adding 0.2.0 queued");
+    expect(pendingFor(e, "vesper-oriel")).toBe("Adding 0.2.0 queued: its Launcher takes it within 30 seconds");
     expect(productName("vesper-idn-node")).toBe("IDN Node (retired)");
     expect(productName("vesper-launcher-tray")).toBe("Vesper Launcher tray (retired)");
     const c = { product: "vesper", name: "Vesper", beta: "0.3.0-beta1", platforms: ["linux-x86_64"], sources: ["channel", "github"] };

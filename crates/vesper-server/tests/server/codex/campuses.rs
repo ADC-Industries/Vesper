@@ -17,6 +17,8 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use vesper_server::codex::Server as _;
+use vesper_server::codex::content_publish;
+use vesper_server::codex::content_sets as cs;
 use vesper_server::{RunningServer, ServerConfig, start};
 
 /// One wait for the library's sync: a change is sent within 5 s, the place looked at every
@@ -205,6 +207,8 @@ async fn publish_and_take(
     });
     // (The place says how many campuses share it, not which.)
     assert_eq!(offered["campuses"], 1, "{offered}");
+    // Offered by its name, never by its id.
+    assert_ne!(offered["name"], set.as_str(), "{offered}");
     // An unknown set, a bad mode: refused plainly.
     let r = http(
         b.addr,
@@ -273,7 +277,11 @@ async fn publish_and_take(
             .map(|x| x["collection"]["name"].as_str().unwrap().to_string())
             .unwrap_or_default()
     };
-    assert_eq!(name_of(&summaries, &c_b), name_of(&name_a, &main_a));
+    assert_eq!(
+        name_of(&summaries, &c_b),
+        name_of(&name_a, &main_a),
+        "offered as {offered}"
+    );
     // Attached once only.
     let r = http(
         b.addr,
@@ -528,6 +536,56 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
     let (a, b) = (start_plain(&fx_a).await, start_plain(&fx_b).await);
     let main_a = main_collection(a.addr).await;
     let items = bin_with_pictures(a.addr, &main_a, 2, 31).await;
+    // A presentation of A's naming a picture in no bin, bytes B doesn't have: it travels in
+    // the presentations' set. (Both campuses' starter background has the same bytes: read
+    // back at B it is matched to B's own copy.)
+    let (doc_asset, only_a) = {
+        let png = noise_png(64, 48, 77);
+        let r = create_upload(
+            a.addr,
+            json!({"collection": main_a, "name": "Only North.png", "size": png.len(),
+                   "sha256": sha_hex(&png)}),
+        )
+        .await;
+        let id = ok(&r, 201, "create")["id"].as_str().unwrap().to_string();
+        ok(
+            &put_chunk(a.addr, &id, &png, 0, png.len() as u64).await,
+            200,
+            "chunk",
+        );
+        let f = ok(&finish(a.addr, &id, None).await, 201, "finish");
+        let asset: model::MediaAssetId = serde_json::from_value(f["asset"]["id"].clone()).unwrap();
+        (
+            asset,
+            f["asset"]["location"]["id"].as_str().unwrap().to_string(),
+        )
+    };
+    let mut doc = model::Presentation {
+        name: "Only North".into(),
+        sections: vec![model::Section::new("Verse 1")],
+        ..model::Presentation::default()
+    };
+    let mut slide = model::Slide::new();
+    slide
+        .actions
+        .push(model::SlideAction::media(model::MediaTrigger::new(
+            doc_asset,
+            model::MediaLayer::Background,
+        )));
+    doc.sections[0].slides.push(slide);
+    let r = http(
+        a.addr,
+        "POST",
+        "/api/v1/presentations",
+        &[],
+        Some(json!({"document": doc})),
+    )
+    .await;
+    assert!(
+        r.status == 200 || r.status == 201,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
     put_sharing(
         a.addr,
         json!({"place": place(&place_dir), "campusName": "North",
@@ -582,18 +640,145 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
         let f = b.shared.library.item(id).expect("listed at B");
         assert!(!f.local, "{id} is here though nothing pins it: {f:?}");
     }
+    // A's presentation is read back at B, its picture arrived through the presentations' set
+    // (listed at B, in no bin), and it opens.
+    let location = |id: model::MediaAssetId| {
+        b.shared
+            .data()
+            .content
+            .assets
+            .get(&id)
+            .map(|a| a.location.clone())
+    };
+    until!("A's presentation and its picture arrive at B", {
+        let named = matches!(location(doc_asset),
+            Some(model::AssetLocation::Library { id, .. }) if id == only_a);
+        let listed = b.shared.library.item(&only_a).is_some();
+        (
+            (named && listed).then_some(()),
+            format!(
+                "{:?} / {:?}",
+                location(doc_asset),
+                b.shared.library.item(&only_a)
+            ),
+        )
+    });
+    assert!(
+        bins_of(&b, &c_b)
+            .iter()
+            .all(|(_, _, ids)| !ids.contains(&only_a)),
+        "a document's picture is no bin's"
+    );
+    let r = http(
+        b.addr,
+        "GET",
+        &format!("/api/v1/presentations/{}", doc.id.0),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    // A's starter background, named by A's song: B's own copy (the same bytes), here.
+    let theirs_bg = until!("A's song's background is read back at B", {
+        let l = location(fx_a.asset.id);
+        (l.clone(), format!("{l:?}"))
+    });
+    let model::AssetLocation::Library { id: bg, .. } = &theirs_bg else {
+        panic!("{theirs_bg:?}")
+    };
+    assert!(
+        b.shared.library.item(bg).is_some_and(|f| f.local),
+        "{bg}: {:?}",
+        b.shared.library.item(bg)
+    );
     let ready = get_json(
         b.addr,
         &format!("/api/v1/codex/library/ready?collection={c_b}"),
     )
     .await;
-    // B's collection has media of its own too (its starter background), which is here: only
-    // A's two are not.
+    // B's collection has media of its own too (its starter background, which A's song's
+    // background is matched to), which is here; A's two bin pictures are not. (Readiness
+    // counts what playlists and bins use: A's presentation's picture is in neither.)
     let all = ready["items"].as_u64().unwrap();
-    assert!(all >= 2, "{ready}");
-    assert_eq!(ready["boxes"][0]["local"], all - 2, "{ready}");
+    assert!(all >= 3, "{ready}");
     assert_eq!(ready["boxes"][0]["notLocal"], 2, "{ready}");
-    assert_eq!(ready["boxes"][0]["notReady"].as_array().unwrap().len(), 2);
+    assert_eq!(ready["boxes"][0]["local"], all - 2, "{ready}");
+    let mut away: Vec<&str> = ready["boxes"][0]["notReady"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    away.sort();
+    let mut expected: Vec<&str> = items.iter().map(String::as_str).collect();
+    expected.sort();
+    assert_eq!(away, expected, "{ready}");
+    // A's presentation's picture came in the documents' media set, not pinned with the
+    // content: listed here, its file not copied.
+    let doc_pic = until!("A's presentation's picture is listed at B", {
+        let f = b.shared.library.item(&only_a);
+        (f.clone(), format!("{f:?}"))
+    });
+    assert!(
+        !doc_pic.local,
+        "a document's picture fetched with the content: {doc_pic:?}"
+    );
+
+    // B edits A's song (its background matched to B's own copy) and publishes it: the
+    // documents' media set keeps naming A's item for those bytes, never B's copy.
+    let a_bg = match a
+        .shared
+        .data()
+        .content
+        .assets
+        .get(&fx_a.asset.id)
+        .map(|x| x.location.clone())
+    {
+        Some(model::AssetLocation::Library { id, .. }) => id,
+        other => panic!("{other:?}"),
+    };
+    assert_ne!(&a_bg, bg, "the two campuses' copies are two items");
+    let codex_b = fx_b.dir.join("codex");
+    let col_b: model::CollectionId = c_b.parse().unwrap();
+    let key = content_publish::doc_key(cs::EntryKind::Presentation, fx_a.song.id.0);
+    let before = until!("A's song is in B's record", {
+        let rec = content_publish::Record::load(&codex_b);
+        let d = rec
+            .collections
+            .get(&col_b)
+            .and_then(|c| c.docs.get(&key))
+            .map(|d| d.sha256.clone());
+        (d.clone(), format!("{d:?}"))
+    });
+    let r = http(
+        b.addr,
+        "POST",
+        &format!("/api/v1/presentations/{}/edits", fx_a.song.id.0),
+        &[],
+        Some(json!({"ops": [{"type": "setPresentation", "name": "Renamed at South"}]})),
+    )
+    .await;
+    ok(&r, 200, "edit A's song at B");
+    let media_set = until!("B publishes A's song and looks at the documents' media", {
+        let rec = content_publish::Record::load(&codex_b);
+        let c = rec.collections.get(&col_b);
+        let done = c.filter(|c| {
+            c.docs
+                .get(&key)
+                .is_some_and(|d| d.media.is_some() && d.sha256 != before)
+                && c.media_wanted.contains(bg.as_str())
+                && !c.media_set.is_empty()
+        });
+        (done.map(|c| c.media_set.clone()), format!("{c:?}"))
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let in_set = cs::read_set(&b.shared.library, &media_set, &[cs::PART_KIND])
+        .unwrap()
+        .items;
+    assert!(in_set.contains(&a_bg), "{in_set:?}");
+    assert!(!in_set.contains(bg), "B's copy added: {in_set:?}");
+    let rec = content_publish::Record::load(&codex_b);
+    assert!(!rec.collections[&col_b].media_ours.contains(bg.as_str()));
 
     // "Fetch now" for one item: it comes, the other stays away.
     let r = http(
@@ -632,12 +817,55 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
             format!("{:?}", b.shared.library.item(&items[1])),
         )
     });
+    // A's presentation's picture is in no playlist or bin: "keep ready" doesn't pin it; asked
+    // for, it comes.
+    assert!(
+        !b.shared.library.item(&only_a).unwrap().local,
+        "a document's picture fetched though nothing keeps it ready"
+    );
+    let r = http(
+        b.addr,
+        "POST",
+        "/api/v1/codex/library/fetch",
+        &[],
+        Some(json!({"items": [only_a]})),
+    )
+    .await;
+    ok(&r, 200, "fetch the document's picture");
+    until!("the document's picture is fetched", {
+        let got = b.shared.library.item(&only_a).filter(|f| f.local);
+        (
+            got.map(|_| ()),
+            format!("{:?}", b.shared.library.item(&only_a)),
+        )
+    });
     let ready = get_json(
         b.addr,
         &format!("/api/v1/codex/library/ready?collection={c_b}"),
     )
     .await;
-    assert_eq!(ready["boxes"][0]["local"], ready["items"], "{ready}");
+    let away: Vec<_> = ready["boxes"][0]["notReady"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| {
+            let id = id.as_str().unwrap();
+            let assets: Vec<String> = b
+                .shared
+                .data()
+                .content
+                .assets
+                .values()
+                .filter(|a| matches!(&a.location, model::AssetLocation::Library { id: i, .. } if i == id))
+                .map(|a| a.name.clone())
+                .collect();
+            (b.shared.library.item(id), assets)
+        })
+        .collect();
+    assert_eq!(
+        ready["boxes"][0]["local"], ready["items"],
+        "{ready} {away:?}"
+    );
     assert_eq!(ready["boxes"][0]["notLocal"], 0, "{ready}");
     // Not pinned any more: still listed (let go of only when the disk needs room).
     put_sharing(b.addr, not_ready).await;

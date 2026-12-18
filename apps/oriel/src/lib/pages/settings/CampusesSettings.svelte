@@ -11,7 +11,7 @@
   import { Button, Select, Switch } from "@vesper/ui";
   import { campuses } from "../../state/campuses.svelte";
   import { libraryPage } from "../../state/library.svelte";
-  import { KEEP_CHOICES, MODE_CHOICES, SYNC_MAX_MB_MOST, entryOf, limitText, offeredBy, parseLimit, sameSharing, sharedLine, withEntry } from "./campuses";
+  import { KEEP_CHOICES, MODE_CHOICES, SYNC_MAX_MB_MOST, entryOf, limitText, offeredBy, parseLimit, playlistsMode, sameSharing, sharedLine, statusOf, withEntry } from "./campuses";
 
   onMount(() => campuses.watch());
 
@@ -44,11 +44,11 @@
   }
   let collections = $derived(libraryPage.collections);
   let shared = $derived(st?.shared ?? []);
-  function statusOf(collection: string) {
-    return shared.find((s) => s.collection === collection) ?? null;
-  }
   function setMode(collection: string, mode: SharingMode) {
     if (edit) edit = withEntry(edit, { ...entryOf(edit, collection), mode });
+  }
+  function setPlaylists(collection: string, playlists: SharingMode) {
+    if (edit) edit = withEntry(edit, { ...entryOf(edit, collection), playlists });
   }
   function setReady(collection: string, keepReady: boolean) {
     if (edit) edit = withEntry(edit, { ...entryOf(edit, collection), keepReady });
@@ -77,9 +77,12 @@
       <Switch label="Campus sync" checked={edit.enabled} onchange={(v: boolean) => edit && (edit.enabled = v)} />
       <span class="meta">{edit.enabled ? "On" : "Off"}</span>
     </div>
-    <p class="meta">Off: nothing is synced with other campuses by itself; things are sent by hand (Send to, Open from). On: the collections you choose below sync their bins and media files with other campuses through a shared place.</p>
+    <p class="meta">Off: nothing is synced with other campuses by itself; things are sent by hand (Send to, Open from). On: the collections you choose below sync their songs, themes, bins and media files with other campuses through a shared place, and their playlists too where you choose.</p>
     {#if on}
-      <p class="meta">Deletes stay at the campus that made them: a file or bin deleted at another campus stays here, and one deleted here stays there.</p>
+      <div class="head" data-testid="campuses-accept-deletes">
+        <Switch label="Accept deletes made everywhere at other campuses" showLabel checked={edit.acceptDeletesEverywhere} onchange={(v: boolean) => edit && (edit.acceptDeletesEverywhere = v)} />
+      </div>
+      <p class="meta">When another campus deletes something at all synced locations, it goes to this campus's Recently deleted; anything in use here is kept.</p>
     {/if}
   </section>
 
@@ -88,7 +91,7 @@
       <h2>{on ? "Shared place" : "Files on this box"}</h2>
       {#if on}{#if st.connected}<span class="pill ok">Connected</span>{:else if st.settings.place.kind === "folder"}<span class="pill">Not connected</span>{/if}{/if}
     </div>
-    {#if on}<p class="meta">Campuses share a collection's bins and their media files through a place both reach: a network share both Codex boxes mount, or a folder a sync tool keeps the same at both. Presentations and playlists stay each campus's own.</p>{/if}
+    {#if on}<p class="meta">Campuses share a collection's songs, themes, bins and media files through a place both reach: a network share both Codex boxes mount, or a folder a sync tool keeps the same at both.</p>{/if}
     <div class="grid">
       {#if on}
       <label for="campus-place">Shared place</label>
@@ -124,11 +127,12 @@
   <section class="card" data-testid="campuses-collections">
     <div class="head"><h2>Collections</h2></div>
     <p class="meta">"Keep ready" copies the media a collection's playlists and bins use to every box ahead of time; nothing is copied while it plays.</p>
+    {#if on}<p class="meta">Playlists are shared separately from songs and media: each collection's playlists have a setting of their own, so a campus can share its songs and keep its own service order.</p>{/if}
     <div class="rows">
       {#each collections as c (c.collection.id)}
         {@const e = entryOf(edit, c.collection.id)}
-        {@const s = statusOf(c.collection.id)}
-        <div class="crow">
+        {@const s = statusOf(shared, c.collection.id)}
+        <div class="crow" data-testid="campuses-collection">
           <span class="cname" title={c.collection.name}>{c.collection.name}</span>
           {#if on}
             <Select options={MODE_CHOICES} value={e.mode} onchange={(v) => setMode(c.collection.id, v as SharingMode)} label={`How ${c.collection.name} is shared`} />
@@ -136,9 +140,18 @@
             <span></span>
           {/if}
           <Switch label="Keep ready" showLabel checked={e.keepReady} onchange={(v: boolean) => setReady(c.collection.id, v)} />
-          {#if on && s}
-            <span class="meta state">{sharedLine(s)}</span>
-            {#each s.errors as err (err)}<span class="err state">{err}</span>{/each}
+          {#if on && s.own}
+            <span class="meta state">{sharedLine(s.own)}</span>
+            {#each s.own.errors as err (err)}<span class="err state">{err}</span>{/each}
+          {/if}
+          {#if on}
+            <span class="cname sub" title={`${c.collection.name} · Playlists`}>{c.collection.name} · Playlists</span>
+            <Select options={MODE_CHOICES} value={playlistsMode(e)} onchange={(v) => setPlaylists(c.collection.id, v as SharingMode)} label={`How ${c.collection.name}'s playlists are shared`} />
+            <span></span>
+            {#if s.playlists}
+              <span class="meta state">{sharedLine(s.playlists)}</span>
+              {#each s.playlists.errors as err (err)}<span class="err state">{err}</span>{/each}
+            {/if}
           {/if}
         </div>
       {/each}
@@ -224,6 +237,15 @@
   }
   .crow .state {
     grid-column: 2 / -1;
+  }
+  .crow + .crow {
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+  }
+  .cname.sub {
+    padding-left: 14px;
+    font-weight: 400;
+    color: var(--text-2);
   }
   .arow {
     display: flex;

@@ -1,6 +1,6 @@
 // The macro panel's stub routes (the bottom bin's Macros tab): while `macrosStub.on`, made-up
 // macros that can be created, changed and deleted in memory (`/macros`, If-Match not checked).
-// Off by default (the captured fixture has none), so nothing else changes;
+// Off by default (the captured fixture has none: the list is empty), so nothing else changes;
 // `scripts/shots/macros.mjs` turns it on.
 
 const instances = new Set();
@@ -78,7 +78,13 @@ export default function macrosRoutes({ json, apiError, push }) {
   };
 
   return (req, res, { parts }) => {
-    if (!macrosStub.on || parts[0] !== "macros") return false;
+    if (parts[0] !== "macros") return false;
+    // Off: none, as a server with no macros answers (Oriel loads the list at every connect).
+    if (!macrosStub.on) {
+      if (req.method !== "GET" || parts.length !== 1) return false;
+      json(res, 200, []);
+      return true;
+    }
     if (req.method === "GET" && parts.length === 1) {
       json(res, 200, sorted());
       return true;

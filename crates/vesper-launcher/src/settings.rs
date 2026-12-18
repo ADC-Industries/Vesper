@@ -9,6 +9,8 @@
 //!   are installed: `ask` (the default, as before: someone presses Update, or Oriel sends it),
 //!   `nightly` (by itself between 2:00 and 3:00 at night, this PC's time) or `asSoon` (as soon
 //!   as found). Each version is tried by itself once; one that fails is left for a person.
+//!   When the site turned "Local control of updates" off ([`crate::local`]), this setting does
+//!   nothing: updates are started from Oriel.
 //! - **`trayAtLogin`** (on by default): the tray icon starts when someone signs in. Its
 //!   autostart entry stays installed (Windows: the installer's `Run` value; Linux: the
 //!   package's XDG autostart file); started from there (`--autostart`) the tray asks the
@@ -335,6 +337,10 @@ impl Launcher {
             return Vec::new();
         };
         let when = lock(&self.settings).updates;
+        // The site manages this PC's updates: its own setting does nothing.
+        if when != UpdateWhen::Ask && !self.local_updates() {
+            return Vec::new();
+        }
         let day = now.date();
         if !auto_update_due(when, now.hour(), day, *lock(&self.auto_night)) {
             return Vec::new();

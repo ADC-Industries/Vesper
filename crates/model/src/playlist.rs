@@ -7,7 +7,7 @@
 //! playlists share the [`PlaylistId`] key space because `parent` may point at either kind
 //! (only folders have children).
 
-use crate::common::{Color, ImportInfo, Link, SortKey, is_default, is_true, yes};
+use crate::common::{Color, ImportInfo, Link, SortKey, Timestamp, is_default, is_true, yes};
 use crate::ids::{ArrangementId, PlaylistId, PlaylistItemId, PresentationId};
 use crate::media::{MediaOrigin, MediaTrigger, VideoInputTrigger};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,15 @@ pub struct PlaylistNode {
     /// Folder or playlist.
     #[serde(default, skip_serializing_if = "is_default")]
     pub kind: PlaylistNodeKind,
+    /// Creation time (unset on documents from before it was kept: the lists then use the
+    /// file's earliest known time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub created_at: Option<Timestamp>,
+    /// Last change of its content (moves and order changes don't count; unset as `createdAt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub modified_at: Option<Timestamp>,
     /// Import provenance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -50,6 +59,8 @@ impl Default for PlaylistNode {
             name: String::new(),
             sort_key: SortKey::new(),
             kind: PlaylistNodeKind::default(),
+            created_at: None,
+            modified_at: None,
             import: None,
         }
     }

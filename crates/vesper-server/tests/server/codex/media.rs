@@ -805,7 +805,10 @@ async fn storage_usage_marks_and_missing_library_media() {
     assert_eq!(s["shared"], json!({"files": 1, "bytes": la}));
     assert_eq!(s["unreferenced"], json!({"files": 1, "bytes": lc}));
     assert_eq!(s["managed"], json!({"files": 0, "bytes": 0}));
-    assert_eq!(s["library"]["items"], 4, "{s}");
+    // The library's own figures hold the collections' content files too (their documents on
+    // their sets, published meanwhile): said apart, never counted as media.
+    assert!(s["content"]["files"].is_u64(), "{s}");
+    assert!(s["library"]["items"].as_u64().unwrap() >= 4, "{s}");
     assert_eq!(s["library"]["trashItems"], 0);
     assert_eq!(s["library"]["trashDays"], 30);
     assert!(s["library"]["bytes"].as_u64().unwrap() >= bg + la + lb + lc);
@@ -1404,7 +1407,7 @@ async fn a_manual_bin_lives_on_a_media_library_set_both_ways() {
     let r = http(
         addr,
         "DELETE",
-        &format!("/api/v1/media-bins/{bin}"),
+        &format!("/api/v1/media-bins/{bin}?contents=trash"),
         &[],
         None,
     )
@@ -1415,6 +1418,21 @@ async fn a_manual_bin_lives_on_a_media_library_set_both_ways() {
         assert!(Instant::now() < deadline, "{:?}", codex_sets(&server));
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(codex_sets(&server).len(), 1, "{:?}", codex_sets(&server));
+    // Left: the collection's set and its content parts (each with its `vesper-part`
+    // marker), never a bin's.
+    let left = codex_sets(&server);
+    let is_part = |s: &Value| {
+        s["entries"]
+            .as_array()
+            .is_some_and(|e| e.iter().any(|e| e["kind"] == "vesper-part"))
+    };
+    assert_eq!(left.iter().filter(|s| !is_part(s)).count(), 1, "{left:?}");
+    let bins = get_json(addr, "/api/v1/media-bins").await.to_string();
+    for part in ["Presentations", "Themes", "Playlists"] {
+        assert!(
+            !bins.contains(&format!("\"name\":\"{part}\"")),
+            "a content part listed as a bin: {bins}"
+        );
+    }
     server.shutdown().await.unwrap();
 }

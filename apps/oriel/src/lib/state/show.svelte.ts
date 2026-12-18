@@ -41,7 +41,10 @@ class ShowView {
   /** The selected slide (`<section key>|<slide id>`): disabled slides can be selected too. */
   selectedSlide = $state<string | null>(null);
   slideView = $state<SlideView>("grid");
-  listSource = $state<ListSource>("library");
+  private source = $state<ListSource>("library");
+  /** The playlist folder whose playlists the left column's list shows (sorted and filtered
+   * there); null: the library or playlist of `listSource`. Picking a list source closes it. */
+  openFolder = $state<string | null>(null);
   expandedFolders = $state<Record<string, boolean>>({});
 
   mediaVisible = $state(true);
@@ -141,6 +144,21 @@ class ShowView {
   showPanel(t: RightTab) {
     this.setRightTab(t);
     this.focusRequest++;
+  }
+
+  /** Which list the "N ITEMS" section shows; setting it closes a folder's playlist list. */
+  get listSource(): ListSource {
+    return this.source;
+  }
+  set listSource(v: ListSource) {
+    this.source = v;
+    this.openFolder = null;
+  }
+
+  /** Shows a playlist folder's playlists in the left column's list (and opens it in the tree). */
+  showFolder(id: string) {
+    this.openFolder = id;
+    this.expandedFolders[id] = true;
   }
 
   toggleFolder(id: string) {

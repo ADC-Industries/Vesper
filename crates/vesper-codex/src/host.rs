@@ -69,6 +69,10 @@ pub trait Server: Send + Sync + 'static {
 
     /// What is live on this box, named (for the `liveShow` refusal of a switch).
     fn live_items(&self) -> Vec<String>;
+    /// The content documents of this box's active collection that are live now: the
+    /// presentation of a live slide or announcement, the playlist it was triggered from, and
+    /// the media assets on the media, slide-media and audio layers.
+    fn live_documents(&self) -> Vec<(DocumentKind, uuid::Uuid)>;
     /// The collection a show box's forwarded request being handled acts on, if any.
     fn forwarded_collection(&self) -> Option<CollectionId>;
     /// Plans adding one content document (a library, presentation, playlist node, theme,
@@ -82,6 +86,15 @@ pub trait Server: Send + Sync + 'static {
         kind: DocumentKind,
         doc: Value,
     ) -> Result<ContentPlanned, ConfigError>;
+    /// Plans deleting content document `id` of `kind` (a presentation, playlist node or
+    /// theme) of `content` as its `DELETE` does, without a revision check: the change and the
+    /// documents it puts into the trash. `None`: it isn't there.
+    fn plan_delete(
+        &self,
+        content: &CollectionContent,
+        kind: DocumentKind,
+        id: uuid::Uuid,
+    ) -> Result<Option<(ContentPlanned, Vec<Value>)>, ConfigError>;
     /// Checks a timer, message, prop, stage layout, clear group, macro or presentation (its
     /// slides' actions) from elsewhere (a package's import) as its create or update would
     /// (names, sizes, durations, tokens). A macro's or presentation's actions that are new or
@@ -217,6 +230,17 @@ impl<T: Server + ?Sized> Server for Arc<T> {
     }
     fn live_items(&self) -> Vec<String> {
         (**self).live_items()
+    }
+    fn live_documents(&self) -> Vec<(DocumentKind, uuid::Uuid)> {
+        (**self).live_documents()
+    }
+    fn plan_delete(
+        &self,
+        content: &CollectionContent,
+        kind: DocumentKind,
+        id: uuid::Uuid,
+    ) -> Result<Option<(ContentPlanned, Vec<Value>)>, ConfigError> {
+        (**self).plan_delete(content, kind, id)
     }
     fn forwarded_collection(&self) -> Option<CollectionId> {
         (**self).forwarded_collection()
