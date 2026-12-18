@@ -249,10 +249,23 @@ fn placement(platform: Platform, fullscreen: bool, monitor: Rect) -> Placement {
 }
 
 /// Whether a window at `win` stays on its monitor `mon` (a pixel of slack for rounding).
+#[cfg(test)]
 fn on_monitor(win: Rect, mon: Rect) -> bool {
     let (wx, wy, ww, wh) = (win.0 as i64, win.1 as i64, win.2 as i64, win.3 as i64);
     let (mx, my, mw, mh) = (mon.0 as i64, mon.1 as i64, mon.2 as i64, mon.3 as i64);
     wx >= mx - 1 && wy >= my - 1 && wx + ww <= mx + mw + 1 && wy + wh <= my + mh + 1
+}
+
+/// Whether a full screen window at `win` covers its monitor `mon`, all of it and no more (a
+/// pixel of slack for rounding). On the monitor but smaller counts as not covering: Windows
+/// shrinks or grows a window that lands on a monitor with another scale (a 1920×1080 window
+/// from a 150 % desktop arrives 1280×720 on a 100 % projector).
+fn covers(win: Rect, mon: Rect) -> bool {
+    let near = |a: i64, b: i64| (a - b).abs() <= 1;
+    near(win.0 as i64, mon.0 as i64)
+        && near(win.1 as i64, mon.1 as i64)
+        && near(win.2 as i64, mon.2 as i64)
+        && near(win.3 as i64, mon.3 as i64)
 }
 
 fn platform(el: &ActiveEventLoop) -> Platform {
@@ -376,6 +389,10 @@ impl App {
                 monitor: req.fullscreen.then_some(req.monitor),
             },
         );
+        // The OS may already have resized it for its monitor's scale while it was made.
+        self.keep_on_monitor(el, window.id());
+        let s = window.inner_size();
+        size.store(pack((s.width, s.height)), Ordering::Release);
         Ok(Opened {
             window,
             size,
@@ -384,7 +401,8 @@ impl App {
     }
 
     /// A full screen window that left its monitor (the OS moves windows off a monitor that
-    /// is unplugged, or rearranges them on a resolution change) goes back over it, or hides
+    /// is unplugged, or rearranges them on a resolution change) or no longer covers it (the
+    /// OS resized it for the monitor's scale) goes back over it, or hides
     /// when the monitor is gone: it never shows on another monitor. Its output is rebuilt
     /// by the next hot-plug poll.
     fn keep_on_monitor(&mut self, el: &ActiveEventLoop, id: WindowId) {
@@ -400,10 +418,10 @@ impl App {
         };
         let at = (pos.x, pos.y, size.width, size.height);
         match find_monitor(el, name) {
-            Some(m) if on_monitor(at, rect_of(&m)) => {}
+            Some(m) if covers(at, rect_of(&m)) => {}
             Some(m) if platform(el) != Platform::Wayland => {
                 let (x, y, mw, mh) = rect_of(&m);
-                tracing::info!(display = %name, "the output window moved off its monitor: putting it back");
+                tracing::info!(display = %name, "the output window doesn't cover its monitor: putting it back over it");
                 w.set_outer_position(PhysicalPosition::new(x, y));
                 let _ = w.request_inner_size(PhysicalSize::new(mw, mh));
             }
@@ -481,9 +499,25 @@ impl ApplicationHandler<Cmd> for App {
                 }
                 self.keep_on_monitor(el, id);
             }
-            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            WindowEvent::ScaleFactorChanged {
+                mut inner_size_writer,
+                ..
+            } => {
+                // A full screen window is as many pixels as its monitor, whatever the scale:
+                // without this the OS's new size (the old one times the change of scale) is
+                // taken.
+                if let Some(m) = self
+                    .windows
+                    .get(&id)
+                    .and_then(|o| o.monitor.as_deref())
+                    .and_then(|name| find_monitor(el, name))
+                {
+                    let (_, _, w, h) = rect_of(&m);
+                    let _ = inner_size_writer.request_inner_size(PhysicalSize::new(w, h));
+                }
                 self.keep_on_monitor(el, id)
             }
+            WindowEvent::Moved(_) => self.keep_on_monitor(el, id),
             // The window belongs to its output: it closes when the output is removed or
             // changed in Oriel, not from the desktop (no accidental Alt+F4 during a service).
             WindowEvent::CloseRequested => {}
@@ -708,7 +742,7 @@ impl Drop for WindowSink {
 
 #[cfg(test)]
 mod tests {
-    use super::{HEAL_FIRST, Healing, Platform, on_monitor, placement};
+    use super::{HEAL_FIRST, Healing, Platform, covers, on_monitor, placement};
     use std::time::{Duration, Instant};
 
     /// D02-2: a presenter lost in a GPU reset whose first re-make fails is made again later
@@ -775,6 +809,18 @@ mod tests {
         // Moved to the operator's monitor (unplugged projector) or spanning both.
         assert!(!on_monitor((0, 0, 1920, 1080), mon));
         assert!(!on_monitor((1000, 0, 1920, 1080), mon));
+    }
+
+    #[test]
+    fn a_full_screen_window_covers_its_monitor_exactly() {
+        let mon = (4720, 522, 1920, 1080);
+        assert!(covers(mon, mon));
+        assert!(covers((4721, 522, 1919, 1081), mon));
+        // On the monitor but resized by the OS for another scale (150 % → 100 %).
+        assert!(!covers((4720, 522, 1280, 720), mon));
+        // Bigger than the monitor (100 % → 150 %), or moved off it.
+        assert!(!covers((4720, 522, 2880, 1620), mon));
+        assert!(!covers((0, 0, 1920, 1080), mon));
     }
 
     #[test]
