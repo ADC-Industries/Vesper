@@ -17,9 +17,12 @@
 //! - **Playlists** have their own set and their own switch (stage 6): a playlist's or
 //!   playlist folder's delete takes "everywhere" while the playlists' set is synced
 //!   ([`CollectionSync::playlists_synced`]), whatever the collection's set is.
-//! - **Not here.** Taking a media item out of a bin (a bin edit, not a delete) always reaches
-//!   the other campuses: IDN's sets carry an item taken out of a set and moves whatever the
-//!   deletes setting says.
+//! - **A media item taken out of a bin** (a bin edit's `removeItem`) takes the same scope
+//!   (IDN Beta72): "only here" by default (out of the bin's set at this campus only; the
+//!   other campuses keep it in theirs), or "everywhere" with the keys
+//!   [`bin_sets::item_key`] of the library items it takes out (the bins' pass then sends
+//!   `set_items {"how": "remove", "everywhere": true}`); refused when the collection isn't
+//!   synced, as a delete is.
 
 use crate::content_publish::{self as cp, RECORD_LOCK};
 use crate::{Shared, bin_sets};
@@ -32,8 +35,9 @@ use std::sync::Arc;
 use vesper_core::change::ConfigError;
 
 /// The keys of what a delete takes away: content documents and set folders
-/// ([`cp::doc_key`], [`cp::library_folder_key`], [`cp::playlist_folder_key`]) and bins and
-/// bin folders ([`bin_sets::bin_key`], [`bin_sets::folder_key`]).
+/// ([`cp::doc_key`], [`cp::library_folder_key`], [`cp::playlist_folder_key`]) and bins, bin
+/// folders and items taken out of a bin ([`bin_sets::bin_key`], [`bin_sets::folder_key`],
+/// [`bin_sets::item_key`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeleteKeys {
     pub content: Vec<String>,

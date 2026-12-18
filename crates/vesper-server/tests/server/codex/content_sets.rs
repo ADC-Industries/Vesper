@@ -315,6 +315,10 @@ async fn a_document_changed_here_and_elsewhere_waits_for_a_choice_settled_both_w
     assert_eq!(none["collections"], json!([]), "nothing waits: {none}");
 
     // Theirs: their version read in, this one kept in the history.
+    let t0 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
     changed_both_ways(&server, &fx, c, "Their Version", "My Version").await;
     let list = choices(addr).await;
     let col = &list["collections"][0];
@@ -328,6 +332,9 @@ async fn a_document_changed_here_and_elsewhere_waits_for_a_choice_settled_both_w
     assert_eq!(ch["mine"]["name"], "My Version");
     assert_eq!(ch["theirs"]["name"], "Their Version");
     assert_eq!(ch["mine"]["count"], ch["theirs"]["count"], "slides: {ch}");
+    // The other side's time: when its entry was changed (IDN's `changed`).
+    let at = ch["theirs"]["changedAt"].as_u64().expect("a time");
+    assert!(at >= t0, "{t0} <= {at}: {ch}");
     assert_eq!(col["held"], json!([]));
     let r = http(
         addr,
@@ -562,6 +569,32 @@ async fn deletes_take_a_scope_and_say_what_happens_to_contents() {
     )
     .await;
     assert_eq!(r.status, 200, "still there");
+    // A media item taken out of a bin "everywhere" while not synced: refused too, the bin
+    // as it was.
+    let bin = bin_doc(addr, &fx, "Scope Example", &[], 2).await;
+    let item = bin_of(addr, &bin).await.1["items"][0]["id"].clone();
+    let r = http(
+        addr,
+        "POST",
+        &format!("/api/v1/media-bins/{bin}/edits?everywhere=true"),
+        &[],
+        Some(json!({"ops": [{"type": "removeItem", "item": item}]})),
+    )
+    .await;
+    status_of(&r, 400, "a bin item out everywhere while not synced");
+    assert!(String::from_utf8_lossy(&r.body).contains("isn't synced"));
+    assert_eq!(items_of(&bin_of(addr, &bin).await.1), 2);
+    // Here only: taken out.
+    let r = http(
+        addr,
+        "POST",
+        &format!("/api/v1/media-bins/{bin}/edits"),
+        &[],
+        Some(json!({"ops": [{"type": "removeItem", "item": item}]})),
+    )
+    .await;
+    status_of(&r, 200, "a bin item out here");
+    assert_eq!(items_of(&bin_of(addr, &bin).await.1), 1);
 
     // A playlist folder with a playlist in it: its contents must be said.
     let folder = fx.folder.id.0.to_string();

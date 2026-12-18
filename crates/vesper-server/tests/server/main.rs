@@ -49,6 +49,7 @@ mod displays;
 mod editing;
 mod exports;
 mod idn_e2e;
+mod idn_helpers;
 mod images;
 mod language;
 mod lifecycle;

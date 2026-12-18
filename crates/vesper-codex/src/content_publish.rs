@@ -32,7 +32,8 @@
 //!   here only.
 //! - A content file superseded by another item (an entry given a new file) goes into the
 //!   library's trash (owner Q3); one put into the trash by hand is published again and logged
-//!   (Q8; checked at the full passes).
+//!   (Q8; checked at the full passes, while its entry is there: an entry gone with its file,
+//!   as a delete made at another campus for every campus takes them, is the read-back's).
 //! - A collection in the collection trash keeps its sets and its record; purged, its content
 //!   files go into the library's trash once its top-level set is gone (a set synced with other
 //!   campuses stays, and so do its files: then the record is only forgotten).
@@ -50,8 +51,9 @@
 //! `collections/<id>/`[`PRE_SETS`] (kept), every document published, `converted` recorded once
 //! a pass has published all of them. Progress is in `<data>/codex/`[`RECORD_FILE`] after every
 //! step; a document whose entry was made just before a crash (not recorded) is found again in
-//! its part by its id ([`super::content_file::EntryData::id`]) and taken, and a big file's item
-//! left without its entry is found by its name and reused, so nothing is published twice.
+//! its part by its id ([`super::content_file::EntryData::id`]) and taken (an entry and its
+//! content file are one journal record in IDN, a big file's too), so nothing is published
+//! twice.
 //!
 //! **The documents' media travel with them** (stage 6): the library media a published
 //! document names (its content file's `assets`) are items of the collection's set of
@@ -1404,11 +1406,16 @@ fn docs(
             }
             continue;
         }
+        // (Its entry gone too: a removal, the read-back's to tell, e.g. a delete made at
+        // another campus for every campus, which takes the content file along.)
         let trashed_by_hand = cx.full
-            && known
-                .as_ref()
-                .and_then(|r| r.item.as_ref())
-                .is_some_and(|i| server.as_ref().is_some_and(|s| s.item(i).is_none()));
+            && known.as_ref().is_some_and(|r| {
+                r.item
+                    .as_ref()
+                    .is_some_and(|i| server.as_ref().is_some_and(|s| s.item(i).is_none()))
+                    && cs::entries_by_id(lib, std::slice::from_ref(&r.entry))
+                        .is_ok_and(|b| b.entries.iter().any(|e| e.id == r.entry))
+            });
         if let Some(r) = &known
             && r.hash == d.hash
             && !trashed_by_hand
@@ -1938,7 +1945,7 @@ fn pin(sh: &Arc<Shared>, sets: &[String]) {
     let Some(srv) = sh.library().server() else {
         return;
     };
-    if let Err(e) = srv.pins(PIN_HOLDER, "set", &[], sets) {
+    if let Err(e) = srv.pins(PIN_HOLDER, "set", &[], sets, &BTreeMap::new()) {
         tracing::debug!("Codex: pinning the content's sets: {e}");
     }
 }

@@ -15,7 +15,7 @@ import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";
 import { sitePage } from "./site.svelte";
 import { contentChoices } from "./contentChoices.svelte";
-import { deleteQuery } from "../contentChoices";
+import { deleteQuery, removeFromBinAsk } from "../contentChoices";
 
 /** What a drop or "Add to" puts media into. */
 export type BinTarget = { kind: "bin"; id: string } | { kind: "playlist"; id: string };
@@ -217,15 +217,26 @@ class BinsPage {
     await this.refresh();
   }
 
-  /** Removes an item from the bin or media playlist shown (its file stays). */
-  async removeItem(itemId: string) {
+/** Removes items from the bin or media playlist shown (their files stay). A bin in a
+   * collection synced with other campuses first asks: only here (the default) or at all synced
+   * locations; not synced, no question. */
+  async removeItems(items: { id: string; name: string }[]) {
     const conn = session.conn;
     const v = libraryPage.view;
-    if (!conn) return;
+    if (!conn || !items.length) return;
+    const ops = items.map((it) => ({ type: "removeItem" as const, item: it.id }));
     if (v.kind === "bin") {
-      await this.op("Removing from the bin", (rest) => rest.editMediaBin(v.id, { ops: [{ type: "removeItem", item: itemId }] }));
+      const campuses = contentChoices.syncedTo();
+      let q: Record<string, string> = {};
+      if (campuses) {
+        const row = this.rows.find((r) => r.id === v.id);
+        const a = await shell.askDelete(removeFromBinAsk(row ? binLabel(row) : "the bin", items.map((it) => it.name), campuses));
+        if (!a) return;
+        q = deleteQuery(a);
+      }
+      await this.op("Removing from the bin", (rest) => rest.editMediaBin(v.id, { ops }, q));
     } else if (v.kind === "mediaPlaylist") {
-      await this.op("Removing from the playlist", (rest) => rest.editPlaylist(v.id, { ops: [{ type: "removeItem", item: itemId }] }));
+      await this.op("Removing from the playlist", (rest) => rest.editPlaylist(v.id, { ops }));
     }
     await this.refresh();
   }

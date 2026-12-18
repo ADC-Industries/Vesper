@@ -559,22 +559,55 @@ pub(super) async fn delete_media_bin_folder(
     .await
 }
 
+/// `POST /media-bins/{id}/edits?everywhere=` ([`protocol::MediaBinEdit`]): a `removeItem`
+/// in a collection synced with other campuses takes its item out of the bin's set here only,
+/// or with `everywhere=true` at every campus ([`crate::codex::content_deletes::scoped`]: the
+/// keys of the library items it takes out; refused when the collection isn't synced).
 pub(super) async fn edit_media_bin(
     State(app): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    axum::extract::RawQuery(q): axum::extract::RawQuery,
     body: Bytes,
 ) -> Response {
-    content_with(
+    let parsed = parse_id::<MediaBinId>(&id, "media bin id")
+        .and_then(|id| Ok((id, parse_body::<protocol::MediaBinEdit>(&body)?)));
+    let (id, b) = match parsed {
+        Ok(x) => x,
+        Err(e) => return e.into_response(),
+    };
+    let everywhere = matches!(query_param(q.as_deref(), "everywhere"), Some("true" | "1"));
+    let client = b.client_id.clone().or(client_header(&headers));
+    let removes = b
+        .ops
+        .iter()
+        .any(|o| matches!(o, protocol::MediaBinOp::RemoveItem { .. }));
+    if !removes && !everywhere {
+        return content(&app, ContentOp::EditMediaBin(id, b), client).await;
+    }
+    let bins = app
+        .shared
+        .collection_content(target_collection(&app))
+        .and_then(|c| {
+            let bin = c.media_bins.iter().find(|x| x.id == id)?;
+            Some(crate::codex::bin_sets::removed_item_keys(
+                bin,
+                &b.ops,
+                &c.assets,
+                |i| c.library.canonical(i),
+            ))
+        })
+        .unwrap_or_default();
+    let keys = crate::codex::content_deletes::DeleteKeys {
+        content: Vec::new(),
+        bins,
+    };
+    content_scoped(
         &app,
-        &id,
-        "media bin id",
-        &body,
-        client_header(&headers),
-        |id, b: protocol::MediaBinEdit| {
-            let c = b.client_id.clone();
-            (ContentOp::EditMediaBin(id, b), c)
-        },
+        ContentOp::EditMediaBin(id, b),
+        client,
+        keys,
+        everywhere,
     )
     .await
 }

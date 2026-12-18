@@ -73,8 +73,14 @@ fn side_of_doc(kind: EntryKind, doc: &Value) -> ChoiceSide {
         name: text(&doc["name"]).unwrap_or_default(),
         modified_at: text(&doc["modifiedAt"]),
         count: kind.format().and_then(|f| Listing::of(f, doc).count),
-        file_changed_at: None,
+        ..ChoiceSide::default()
     }
+}
+
+/// When the other campus made the change entry `e` holds: the time its `conflict_by` gives
+/// (the second of a pair kept twice), else the entry's last change.
+fn changed_at(e: &ContentEntry) -> Option<u64> {
+    e.conflict_by.as_ref().and_then(|c| c.at).or(e.changed)
 }
 
 /// The other side: entry `e`, its content file read when it is on this box.
@@ -82,6 +88,7 @@ fn side_of_entry(lib: &MediaLibrary, kind: EntryKind, e: &ContentEntry) -> Choic
     let mut side = ChoiceSide {
         name: e.name.clone(),
         count: e.content_data().and_then(|d| d.listing.count),
+        changed_at: changed_at(e),
         ..ChoiceSide::default()
     };
     let (Some(item), Some(srv)) = (e.item.as_ref().filter(|_| !e.missing), lib.server()) else {
@@ -536,6 +543,7 @@ mod tests {
             conflict_by: by.map(|c| CampusRef {
                 campus: c.into(),
                 name: Some("North".into()),
+                ..CampusRef::default()
             }),
             ..ContentEntry::default()
         }
@@ -580,6 +588,34 @@ mod tests {
             mine_is_second(None, &other, Some("cc"), k, &first, &second),
             None
         );
+    }
+
+    /// The other side's time: the one `conflict_by` gives (Beta72's `{campus, name, at}`),
+    /// else the entry's `changed`; both read loosely from the library's answer.
+    #[test]
+    fn the_other_sides_time_is_when_that_campus_changed_it() {
+        let second = ContentEntry::from_json(&json!({
+            "id": "e2", "kind": "presentation", "rev": 3, "changed": 1_700_000_000_500u64,
+            "conflict_of": "e1",
+            "conflict_by": {"campus": "c2", "name": "North", "at": 1_700_000_000_000u64, "more": 1},
+        }))
+        .unwrap();
+        assert_eq!(
+            second.conflict_by.as_ref().unwrap().at,
+            Some(1_700_000_000_000)
+        );
+        assert_eq!(changed_at(&second), Some(1_700_000_000_000));
+        let one = ContentEntry::from_json(
+            &json!({"id": "e1", "kind": "presentation", "changed": 1_700_000_000_900u64}),
+        )
+        .unwrap();
+        assert_eq!(changed_at(&one), Some(1_700_000_000_900));
+        // An entry not changed since the library said: no time.
+        let old = ContentEntry::from_json(&json!({"id": "e3", "changed": null})).unwrap();
+        assert_eq!(changed_at(&old), None);
+        // A bare campus id in `conflict_by`: no time from it.
+        let bare = ContentEntry::from_json(&json!({"id": "e4", "conflict_by": "c2"})).unwrap();
+        assert_eq!(bare.conflict_by.unwrap().at, None);
     }
 
     /// The other campus's entry is the one a choice keeps; this campus's second entry for

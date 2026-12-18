@@ -29,12 +29,12 @@
         <section class="side" aria-label="This campus's version">
           <h3>Here</h3>
           <strong class="name">{c.mine?.name ?? "—"}</strong>
-          {#each sideLines(c.kind, c.mine, when) as line (line)}<span class="meta">{line}</span>{/each}
+          {#each sideLines(c.kind, "mine", c.mine, when) as line (line)}<span class="meta">{line}</span>{/each}
         </section>
         <section class="side" aria-label="The other campus's version">
           <h3>{campusOf(c, d.entry.campuses)}</h3>
           <strong class="name">{c.theirs?.name ?? "—"}</strong>
-          {#each sideLines(c.kind, c.theirs, when) as line (line)}<span class="meta">{line}</span>{/each}
+          {#each sideLines(c.kind, "theirs", c.theirs, when) as line (line)}<span class="meta">{line}</span>{/each}
         </section>
       </div>
     {/if}

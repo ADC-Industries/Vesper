@@ -43,10 +43,11 @@
 //!   ([`super::writer::Writer::delete_from_elsewhere`]); one live on this box (or a
 //!   presentation of the live playlist) is kept until it isn't
 //!   ([`super::content_publish::DocRecord::gone_elsewhere`]: never published again), said in
-//!   the log; a shelf stays. After a catch-up `reset` (events lost) an entry gone that IDN's
-//!   `sync_left` lists (deleted at this campus while deletes stay local; IDN doesn't say by
-//!   whom) is taken the same way. Any other removal (by hand here) only drops the record:
-//!   the pass publishes the document again.
+//!   the log; a shelf stays. After a catch-up `reset` (events lost) an entry that IDN's
+//!   `sync_deleted` lists (what sync deleted here, a delete made elsewhere for every campus;
+//!   IDN Beta72) is taken the same way; one IDN's `sync_left` lists (taken out at this
+//!   campus only: by hand, or Vesper's own delete "only here") is not. Any other removal
+//!   (by hand here) only drops the record: the pass publishes the document again.
 
 use crate::content_file::{ContentFile, ContentFileError, canonical_bytes, sha256_hex};
 use crate::content_publish::{
@@ -62,6 +63,12 @@ use model::{
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+
+/// The entries IDN's `sync_deleted` rows `rows` say sync deleted here by a delete made at
+/// another campus for every campus (`"what": "entry"`, `everywhere` not `false`).
+pub fn deleted_entries(rows: &[Value]) -> Vec<String> {
+    crate::bin_sets::deleted_for_every_campus(rows, "entry")
+}
 
 /// The namespace of the ids of playlist folders made elsewhere (a set folder without
 /// Vesper's data).
@@ -326,25 +333,26 @@ pub fn plan(
         }
         pending.take(e);
     }
-    // After a reset (the events were lost, or the first time): what this campus deleted in a
-    // synced collection while deletes stay local (IDN's `sync_left`, which says nothing of
-    // who deleted it) isn't published again; a document of such an entry, unchanged here,
-    // goes into the trash as one deleted at another campus for every campus would.
+    // After a reset (the events were lost, or the first time): what sync deleted here, a
+    // delete made at another campus for every campus (IDN's `sync_deleted`), is taken as its
+    // event would have been. What was taken out here (IDN's `sync_left`: by hand, or Vesper's
+    // own delete "only here") is not: a document still here is published again, as after a
+    // removal by hand seen in the events.
     if reset && let Some(srv) = server.as_deref() {
         for input in inputs {
             let Some(rec) = record.collections.get(&input.id) else {
                 continue;
             };
-            if !rec.converted || rec.top.is_empty() {
+            if !rec.converted {
                 continue;
             }
-            // (Not synced: nothing to say.)
-            if let Ok(left) = srv.sync_left(&rec.top) {
-                gone_elsewhere.extend(
-                    left.iter()
-                        .filter(|l| l["what"].as_str() == Some("entry"))
-                        .filter_map(|l| l["id"].as_str().map(str::to_string)),
-                );
+            for set in [&rec.top, &rec.parts.playlists] {
+                // (Not synced: nothing to say.)
+                if !set.is_empty()
+                    && let Ok(rows) = srv.sync_deleted(set)
+                {
+                    gone_elsewhere.extend(deleted_entries(&rows));
+                }
             }
         }
     }

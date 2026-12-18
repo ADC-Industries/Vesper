@@ -12,7 +12,8 @@
 //! ([`MachineNode::Failed`]).
 //!
 //! IDN's helper programs (`vesper_idn_host::programs`: `idn-codec`, `ffmpeg`, `ffprobe`,
-//! rclone, the desk's plugin host) are Vesper's own group of checks, [`HELPERS_GROUP`]: each
+//! rclone; the desk's plugin host is the server itself, `vesper_idn_host::helpers`) are
+//! Vesper's own group of checks, [`HELPERS_GROUP`]: each
 //! one missing is a warning saying plainly what stops working without it ([`add_helpers`]).
 //! The server's log says the same at start ([`log_helpers`]).
 

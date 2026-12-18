@@ -134,7 +134,7 @@
         {#if when(t)}<span class="tsub" data-testid="row-time">{when(t)}</span>{/if}
         <span class="tsub">{t.kind === "video" ? "Video" : t.kind === "audio" ? "Audio" : t.kind === "media" ? "Media" : t.kind === "image" ? "Image" : t.kind}{t.enabled ? "" : " · disabled"}</span>
         {#if !watched}
-          <button type="button" class="remove" disabled={locked} aria-label={`Remove ${t.name}`} title="Remove (the file stays in the collection)" onclick={() => binsPage.removeItem(t.id)}>
+          <button type="button" class="remove" disabled={locked} aria-label={`Remove ${t.name}`} title="Remove (the file stays in the collection)" onclick={() => binsPage.removeItems([{ id: t.id, name: t.name }])}>
             <X size={13} strokeWidth={2} aria-hidden="true" />
           </button>
         {/if}

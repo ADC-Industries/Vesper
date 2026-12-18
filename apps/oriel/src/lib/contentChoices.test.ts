@@ -11,6 +11,7 @@ import {
   folderTargets,
   holdsText,
   joinNames,
+  removeFromBinAsk,
   scopeQuestion,
   sideLines,
   movedCount,
@@ -60,10 +61,24 @@ describe("choiceIndex", () => {
 describe("sides", () => {
   it("lists a side's change time and count", () => {
     const when = (t: string | number) => `@${t}`;
-    expect(sideLines("presentation", { name: "A", modifiedAt: "x", count: 1 }, when)).toEqual(["Changed @x", "1 slide"]);
-    expect(sideLines("playlistNode", { name: "A", fileChangedAt: 5, count: 7 }, when)).toEqual(["Changed @5", "7 items"]);
-    expect(sideLines("theme", undefined, when)).toEqual(["Not on this server"]);
+    expect(sideLines("presentation", "mine", { name: "A", modifiedAt: "x", count: 1 }, when)).toEqual(["Changed @x", "1 slide"]);
+    expect(sideLines("playlistNode", "theirs", { name: "A", fileChangedAt: 5, count: 7 }, when)).toEqual(["Changed @5", "7 items"]);
+    expect(sideLines("theme", "theirs", undefined, when)).toEqual(["Not on this server"]);
     expect(countText("library", undefined)).toBeNull();
+  });
+
+  it("shows when the other campus made its change, else its modifiedAt, else when its file came", () => {
+    const when = (t: string | number) => `@${t}`;
+    const theirs = { name: "A", changedAt: 1, modifiedAt: "m", fileChangedAt: 3 };
+    expect(sideLines("presentation", "theirs", theirs, when)).toEqual(["Changed @1"]);
+    expect(sideLines("presentation", "theirs", { ...theirs, changedAt: undefined }, when)).toEqual(["Changed @m"]);
+    expect(sideLines("presentation", "theirs", { name: "A", fileChangedAt: 3 }, when)).toEqual(["Changed @3"]);
+  });
+
+  it("shows only this server's modifiedAt for mine", () => {
+    const when = (t: string | number) => `@${t}`;
+    expect(sideLines("presentation", "mine", { name: "A", modifiedAt: "m", changedAt: 1, fileChangedAt: 3 }, when)).toEqual(["Changed @m"]);
+    expect(sideLines("playlistNode", "mine", { name: "A", fileChangedAt: 3, count: 2 }, when)).toEqual(["2 items"]);
   });
 });
 
@@ -85,6 +100,24 @@ describe("a delete's scope", () => {
     expect(syncedCampuses(list, null)).toBeNull();
     expect(scopeQuestion(["South Campus", "East Campus"])).toBe(
       "This is synced to South Campus and East Campus. Would you like to delete it only here, or at all synced locations?",
+    );
+  });
+
+  it("asks the same question, worded for a bin, before taking items out of one", () => {
+    expect(removeFromBinAsk("Backgrounds", ["Blue Waves.mp4"], ["South Campus"])).toEqual({
+      title: "Remove “Blue Waves.mp4” from “Backgrounds”",
+      message: "Its file stays in the collection.",
+      campuses: ["South Campus"],
+      act: "take it out of the bin",
+    });
+    const two = removeFromBinAsk("Backgrounds", ["Blue Waves.mp4", "Sunrise.jpg"], ["South Campus", "East Campus"]);
+    expect(two.title).toBe("Remove 2 files from “Backgrounds”");
+    expect(two.message).toBe("Their files stay in the collection.");
+    expect(scopeQuestion(two.campuses, two.act)).toBe(
+      "This is synced to South Campus and East Campus. Would you like to take them out of the bin only here, or at all synced locations?",
+    );
+    expect(scopeQuestion(["South Campus"], removeFromBinAsk("B", ["x"], ["South Campus"]).act)).toBe(
+      "This is synced to South Campus. Would you like to take it out of the bin only here, or at all synced locations?",
     );
   });
 

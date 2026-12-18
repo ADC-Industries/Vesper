@@ -81,7 +81,10 @@ Page custom ScreensPage ScreensLeave
 ; (%ProgramData%\Vesper\logs\install.log): upgrade-steps.nsh.
 !define PRODUCT_NAME "Vesper Server"
 !define PROGRAM "vesper.exe"
-; Vesper Cantor's plugin host, installed beside it (moved aside and back with it on an upgrade).
+; The plugin host earlier versions installed beside vesper.exe (Vesper Cantor's plugins now run
+; in vesper.exe itself, `vesper.exe --idn-helper idn-plugin-host`): an upgrade moves it aside
+; with the old vesper.exe, so it is deleted with the previous version's files once the upgrade
+; is done (and put back if it fails).
 !define HELPER_PROGRAM "idn-plugin-host.exe"
 !define TASK_SCRIPT "vesper-task.ps1"
 !define DATA_DIR "$APPDATA\Vesper"
@@ -350,7 +353,6 @@ Section "Uninstall"
   Pop $0
 
   Delete "$INSTDIR\vesper.exe"
-  Delete "$INSTDIR\idn-plugin-host.exe"
   Delete "$INSTDIR\rclone.exe"
   Delete "$INSTDIR\idn-codec.exe"
   Delete "$INSTDIR\*.dll"

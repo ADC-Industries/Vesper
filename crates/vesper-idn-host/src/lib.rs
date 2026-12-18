@@ -54,6 +54,10 @@
 //! (`idn-codec`, `ffmpeg`, `ffprobe`, rclone); a program sets it with [`programs::init`] before
 //! anything of IDN starts, and a Node hosted here is given the same folder.
 //!
+//! **IDN's helpers as calls** ([`helpers`]): the helpers IDN starts by name (the desk's plugin
+//! host) are the Vesper program itself, `PROGRAM --idn-helper NAME …`, served first thing in
+//! its `main` ([`helpers::run_if_asked`]); `idn-codec` stays a program of its own.
+//!
 //! The decision runs over [`Backend`], so tests stand in for IDN ([`decide`]).
 //!
 //! Blocking: call from `spawn_blocking` or a thread of its own.
@@ -81,6 +85,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+pub mod helpers;
 pub mod programs;
 
 /// The Node's state folder inside a program's data folder.

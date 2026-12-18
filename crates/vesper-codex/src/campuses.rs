@@ -343,7 +343,7 @@ fn set_pins(
     let had = given.as_ref().is_some_and(|p| !p.is_empty());
     if want.is_some() || had {
         let ids: Vec<String> = want.iter().flatten().cloned().collect();
-        if let Err(e) = srv.pins(holder, "set", &ids, &[]) {
+        if let Err(e) = srv.pins(holder, "set", &ids, &[], &BTreeMap::new()) {
             problems.push(format!("{what}: {}", refused(e)));
             return;
         }
@@ -1812,8 +1812,18 @@ mod tests {
         assert!(sets_synced(&lib_a).contains(&set), "{st}");
         // Pins set while a place is named: the holder's count; the items pinned by hand
         // under their own holder.
-        assert_eq!(srv_a.pins(HOLDER, "add", &[], &[]).unwrap(), 1);
-        assert_eq!(srv_a.pins(HAND_HOLDER, "add", &[], &[]).unwrap(), 1);
+        assert_eq!(
+            srv_a
+                .pins(HOLDER, "add", &[], &[], &BTreeMap::new())
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            srv_a
+                .pins(HAND_HOLDER, "add", &[], &[], &BTreeMap::new())
+                .unwrap(),
+            1
+        );
         let record_a = Record {
             collections: sets_a.clone(),
             ..Record::default()
@@ -2124,7 +2134,8 @@ mod tests {
         );
         let srv = lib.server().unwrap();
         assert_eq!(
-            srv.pins(HAND_HOLDER, "add", &[], &[]).unwrap(),
+            srv.pins(HAND_HOLDER, "add", &[], &[], &BTreeMap::new())
+                .unwrap(),
             1,
             "pinned by hand however much is kept ready"
         );

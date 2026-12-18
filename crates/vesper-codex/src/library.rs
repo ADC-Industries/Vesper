@@ -695,6 +695,34 @@ impl MediaLibrary {
         server.local(&v).map_err(LibraryRefusal::of)
     }
 
+    /// A set entry made (`change` false: `set_entry_make`'s request) or changed
+    /// (`set_entry_change`'s) by `v` with the file at `path` on this box as its content, of
+    /// any size (IDN: `LibraryServer::set_entry_make_from` / `set_entry_change_from`, item and
+    /// entry one journal record), made as the Codex. The entry. Blocking.
+    pub fn local_entry_from(
+        &self,
+        mut v: Value,
+        path: &std::path::Path,
+        change: bool,
+    ) -> Result<Value, LibraryRefusal> {
+        let server = self.server().ok_or_else(|| {
+            LibraryRefusal::Refused(
+                self.problem()
+                    .unwrap_or_else(|| "this box has no media library".into()),
+            )
+        })?;
+        v["as"] = json!({"role": "operator", "user": HOLDER});
+        if let Some(o) = v.as_object_mut() {
+            o.remove("op");
+        }
+        let r = if change {
+            server.set_entry_change_from(&v, path)
+        } else {
+            server.set_entry_make_from(&v, path)
+        };
+        r.map_err(LibraryRefusal::of)
+    }
+
     /// The campuses' sharing is due to be applied again ([`super::campuses::run`]).
     pub fn sharing_due(&self) {
         self.sharing_due.notify_one();

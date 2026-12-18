@@ -226,15 +226,23 @@ fn ignored_discovery_port(port: &str) -> String {
     )
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> std::process::ExitCode {
     // glibc's malloc for the C libraries (FFmpeg, whisper, drivers): see `heap`. Settings only,
-    // no thread: first, so the child processes below (whisper's worker above all) have it too.
+    // no thread: first, so the child processes below (whisper's worker, IDN's helpers) have it
+    // too.
     vesper_server::heap::tune_glibc();
     // `vesper --idn-captions-worker …` (hidden): IDN's captions worker, whisper in a process of
     // its own below normal priority, started by this server's captions engine (see
     // `vesper_server::captions`). Before any thread exists: the priority it sets is
     // inherited only by threads started after it. Returns at once in every other case.
     idn_captions::worker::serve_if_asked();
+    // `vesper --idn-helper NAME …` (hidden): one of IDN's helpers, which this program carries
+    // (the desk's plugin host), in the process IDN started for it; and every helper IDN starts
+    // from here on is `vesper` too (`vesper_idn_host::helpers`). Before anything else of the
+    // server: no log, no settings, no GPU in a helper's process.
+    if let Some(code) = vesper_idn_host::helpers::run_if_asked("vesper") {
+        return code;
+    }
     // `vesper media-convert --config FILE` (hidden): one conversion of media preparation, in a
     // child process the server starts (see `vesper_codex::prep::child`).
     let mut args = std::env::args_os().skip(1);
@@ -247,7 +255,14 @@ fn main() -> anyhow::Result<()> {
     }
     // Before any thread exists (setting the environment is unsafe once threads run).
     vesper_server::vulkan_encode_off();
-    run()
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        // As `main` returning the error would say it.
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 #[tokio::main]

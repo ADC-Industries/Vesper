@@ -471,7 +471,9 @@ export class RestClient {
   deleteMediaBin = (id: string, q: DeleteParams = {}) => this.request<DeletedDocuments>("DELETE", `/media-bins/${id}`, undefined, q);
   /** Deletes a bin folder (it exists while a bin is in it): its bins up a level, into the trash, or their items moved. */
   deleteMediaBinFolder = (body: DeleteMediaBinFolder) => this.request<DeletedDocuments>("POST", "/media-bins/folders/delete", body);
-  editMediaBin = (id: string, body: MediaBinEdit) => this.request<MediaBinEditResult>("POST", `/media-bins/${id}/edits`, body);
+  /** `q`: `{everywhere: "true"}` takes the edit's `removeItem`s out at every synced campus. */
+  editMediaBin = (id: string, body: MediaBinEdit, q: DeleteParams = {}) =>
+    this.request<MediaBinEditResult>("POST", `/media-bins/${id}/edits`, body, q);
   createGlobalGroup = (body: CreateGlobalGroup) => this.request<DocumentRevision>("POST", "/groups", body);
   updateGlobalGroup = (id: string, body: UpdateGlobalGroup) => this.request<DocumentRevision>("PUT", `/groups/${id}`, body);
   deleteGlobalGroup = (id: string) => this.request<DeletedDocuments>("DELETE", `/groups/${id}`);

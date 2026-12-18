@@ -24,7 +24,8 @@
 //!    development build's `target/<profile>/`.
 //!
 //! [`check`] says which helpers are there and what stops working without each, for the IDN
-//! doctor and the server's log.
+//! doctor and the server's log. The desk's plugin host is no program here: the server carries
+//! it as a call ([`crate::helpers`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -41,8 +42,6 @@ pub const PACKAGE_DIR: &str = "lib/vesper/idn/bin";
 pub enum Place {
     /// IDN's programs folder.
     Programs,
-    /// Beside the server's own program (the desk's plugin host: IDN's desk looks there).
-    BesideServer,
     /// rclone: `IDN_RCLONE` when set, else IDN's programs folder.
     Rclone,
 }
@@ -82,11 +81,6 @@ pub const HELPERS: &[Helper] = &[
         name: "rclone",
         place: Place::Rclone,
         without: "cloud backup can't copy anything",
-    },
-    Helper {
-        name: "idn-plugin-host",
-        place: Place::BesideServer,
-        without: "the sound desk's plugins (CLAP, VST3) don't load; channels play without them",
     },
 ];
 
@@ -144,16 +138,15 @@ pub fn exe_name(name: &str) -> String {
     idn_common::paths::exe_name(name)
 }
 
-/// Which helpers are there: in `programs` (IDN's programs folder), beside the server's own
-/// program in `own`, and rclone at `rclone_env` (`IDN_RCLONE`) when given, else in `programs`.
-pub fn check(programs: Option<&Path>, own: Option<&Path>, rclone_env: Option<&Path>) -> Vec<Found> {
+/// Which helpers are there: in `programs` (IDN's programs folder), and rclone at `rclone_env`
+/// (`IDN_RCLONE`) when given, else in `programs`.
+pub fn check(programs: Option<&Path>, rclone_env: Option<&Path>) -> Vec<Found> {
     HELPERS
         .iter()
         .map(|h| {
             let file = exe_name(h.name);
             let path = match h.place {
                 Place::Programs => programs.map(|d| d.join(&file)),
-                Place::BesideServer => own.map(|d| d.join(&file)),
                 Place::Rclone => rclone_env
                     .map(Path::to_path_buf)
                     .or_else(|| programs.map(|d| d.join(&file))),
@@ -166,16 +159,12 @@ pub fn check(programs: Option<&Path>, own: Option<&Path>, rclone_env: Option<&Pa
         .collect()
 }
 
-/// [`check`] for this process: IDN's programs folder ([`dir`]), the running program's folder
-/// and `IDN_RCLONE`.
+/// [`check`] for this process: IDN's programs folder ([`dir`]) and `IDN_RCLONE`.
 pub fn check_here() -> Vec<Found> {
-    let own = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(Path::to_path_buf));
     let rclone = std::env::var_os("IDN_RCLONE")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    check(dir().as_deref(), own.as_deref(), rclone.as_deref())
+    check(dir().as_deref(), rclone.as_deref())
 }
 
 #[cfg(test)]
@@ -227,16 +216,14 @@ mod tests {
     fn helpers_are_found_where_idn_looks() {
         let root = tmp("check");
         let programs = root.join("idn");
-        let own = root.join("bin");
         std::fs::create_dir_all(&programs).unwrap();
-        std::fs::create_dir_all(&own).unwrap();
         std::fs::write(programs.join(exe_name("idn-codec")), b"").unwrap();
         std::fs::write(programs.join(exe_name("rclone")), b"").unwrap();
-        std::fs::write(own.join(exe_name("idn-plugin-host")), b"").unwrap();
-        // The plugin host in IDN's programs folder doesn't count: the desk looks beside us.
         std::fs::write(programs.join(exe_name("ffprobe")), b"").unwrap();
+        // The plugin host is no program to look for any more: the server carries it.
+        std::fs::write(programs.join(exe_name("idn-plugin-host")), b"").unwrap();
 
-        let got = check(Some(&programs), Some(&own), None);
+        let got = check(Some(&programs), None);
         let by = |n: &str| got.iter().find(|f| f.helper.name == n).unwrap().clone();
         assert_eq!(got.len(), HELPERS.len());
         assert_eq!(
@@ -247,12 +234,12 @@ mod tests {
         assert!(by("ffmpeg").helper.without.contains("thumbnails"));
         assert!(by("ffprobe").path.is_some());
         assert_eq!(by("rclone").path, Some(programs.join(exe_name("rclone"))));
-        assert!(by("idn-plugin-host").path.is_some());
+        assert!(got.iter().all(|f| f.helper.name != "idn-plugin-host"));
 
         // IDN_RCLONE names rclone elsewhere: only that file counts.
         let elsewhere = root.join("rclone-elsewhere");
         assert_eq!(
-            check(Some(&programs), Some(&own), Some(&elsewhere))
+            check(Some(&programs), Some(&elsewhere))
                 .into_iter()
                 .find(|f| f.helper.name == "rclone")
                 .unwrap()
@@ -260,7 +247,7 @@ mod tests {
             None
         );
         // No folder at all: nothing found, nothing panics.
-        assert!(check(None, None, None).iter().all(|f| f.path.is_none()));
+        assert!(check(None, None).iter().all(|f| f.path.is_none()));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

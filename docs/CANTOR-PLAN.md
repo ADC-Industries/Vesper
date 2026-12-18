@@ -53,8 +53,8 @@ The protocol is in `crates/protocol/README.md`, "Cantor".
 - `cantorChanged` events from the engine's change notifications, coalesced (at most 10 a second).
 - The meters socket `/api/v1/cantor/meters`: binary frames about 20 a second (channels' and
   buses' peak, RMS and gain reduction, loudness), with a channel's spectrum (RTA) on request.
-- Capability `cantor`. The engine's plugin helper (`idn-plugin-host`) ships beside the server
-  in the Linux package and the Windows installer.
+- Capability `cantor`. The engine's plugin helper (`idn-plugin-host`) is the server's own
+  program, `vesper --idn-helper idn-plugin-host` (IDN Beta72's helpers as calls).
 
 ## Transept on Cantor (done in lane C4)
 

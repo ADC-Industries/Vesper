@@ -79,8 +79,9 @@ if [[ $build == 1 && -z $only ]]; then
   "$root/scripts/fetch-propresenter-proto.sh"
   # YouVersion Platform's app key from this machine's private file, if any (never printed).
   source "$root/packaging/youversion-key.sh"
-  # (idn-plugin-host: Vesper Cantor's plugin helper, IDN's own program, installed beside vesper.)
-  (cd "$root" && cargo build --release --locked -p vesper-server --bin vesper -p vesper-launcher --bin vesper-launcher -p idn-plugin-host --bin idn-plugin-host)
+  # (IDN's plugin host for Vesper Cantor's desk is vesper itself: `vesper --idn-helper
+  # idn-plugin-host`, crates/vesper-idn-host/src/helpers.rs.)
+  (cd "$root" && cargo build --release --locked -p vesper-server --bin vesper -p vesper-launcher --bin vesper-launcher)
   # (The tray is its own workspace: built into the same target folder, where it is looked for.)
   (cd "$root/apps/launcher-tray/src-tauri" && cargo build --release --locked --target-dir "$target_dir")
   { [[ -d "$root/node_modules" ]] || (cd "$root" && npm ci --prefer-offline); } && (cd "$root/apps/oriel" && npm run build)
@@ -95,7 +96,6 @@ if [[ -z $only ]]; then
 fi
 bin="$target_dir/release/vesper"
 launcher="$target_dir/release/vesper-launcher"
-plugin_host="$target_dir/release/idn-plugin-host"
 tray="$target_dir/release/vesper-launcher-tray"
 ui="$root/apps/oriel/dist"
 scripture="${VESPER_SCRIPTURE_DIR:-$target_dir/scripture}"
@@ -110,7 +110,7 @@ if [[ -z $only ]]; then
 fi
 [[ -x "$mosaic" ]] || { echo "missing $mosaic (build first)" >&2; exit 1; }
 if [[ -z $only ]]; then
-  for f in "$bin" "$plugin_host" "$launcher" "$tray"; do
+  for f in "$bin" "$launcher" "$tray"; do
     [[ -x "$f" ]] || { echo "missing $f (build first)" >&2; exit 1; }
   done
   [[ -f "$ui/index.html" && -f "$ui/launcher.html" ]] || { echo "missing $ui (npm run build in apps/oriel)" >&2; exit 1; }
@@ -205,10 +205,8 @@ pkg="$work/vesper"
 mkdir -p "$pkg/DEBIAN"
 install -D -m 0755 "$bin" "$pkg/usr/bin/vesper"
 strip --strip-unneeded "$pkg/usr/bin/vesper"
-# Vesper Cantor's plugin host (CLAP/VST3 plugins run in it, beside vesper, where the desk
-# looks for it).
-install -D -m 0755 "$plugin_host" "$pkg/usr/bin/idn-plugin-host"
-strip --strip-unneeded "$pkg/usr/bin/idn-plugin-host"
+# (No /usr/bin/idn-plugin-host any more: Vesper Cantor's plugin host is vesper itself, and dpkg
+# removes the file an earlier package installed.)
 # rclone for cloud backup, unchanged (IDN checks its SHA-256 before each start): in Vesper's own
 # folder, not /usr/bin (Ubuntu's rclone package has that name); the units name it to IDN
 # (IDN_RCLONE).
@@ -249,7 +247,7 @@ install -m 0644 "$helpers/FFMPEG-LICENSE.txt" "$pkg/usr/share/doc/vesper/FFMPEG-
 install -m 0644 "$here/FFMPEG-NOTICE.txt" "$pkg/usr/share/doc/vesper/FFMPEG-NOTICE.txt"
 for s in postinst prerm postrm; do install -m 0755 "$here/debian/$s" "$pkg/DEBIAN/$s"; done
 printf '%s\n' /etc/default/vesper /etc/vesper/launcher.d/vesper.json > "$pkg/DEBIAN/conffiles"
-deps="$(shlibs "$pkg/usr/bin/vesper" "$pkg/usr/bin/idn-plugin-host")"
+deps="$(shlibs "$pkg/usr/bin/vesper")"
 # IDN's helpers' libraries beyond their own FFmpeg: dpkg-shlibdeps maps their FFmpeg sonames to
 # Ubuntu's packages (it doesn't follow their run path), so the packages named by the bundled
 # libraries' sonames (libavcodec.so.62 → libavcodec62) are left out; so are exact libc pins

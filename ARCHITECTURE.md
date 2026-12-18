@@ -142,7 +142,7 @@ engine's, in `machine/cantor/`; Vesper keeps the setting and each snapshot's rec
 engine's commands pass through a typed allow-list with the role each needs (operators mix,
 admins set up); `cantorChanged` events follow the engine's changes; meters go out on a binary
 socket. Vesper's program sound is fed into the desk in process (the pair "Vesper", channels
-31–32). Plugins run in IDN's `idn-plugin-host`, shipped beside `vesper`. The plan:
+31–32). Plugins run in IDN's plugin host, a process of its own that is `vesper` itself (`vesper --idn-helper idn-plugin-host`, `docs/PACKAGING.md`). The plan:
 `docs/CANTOR-PLAN.md`.
 
 ### Storage

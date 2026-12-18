@@ -231,7 +231,8 @@ async fn an_old_layout_migrates_and_serves_the_same_content() {
 }
 
 /// Waits (up to a minute) until the first start's one-time conversions are done: every
-/// collection's bins and content on their sets, its content read back once.
+/// collection's bins and content on their sets, its content read back once, and the bins'
+/// pass past the conversion's set events.
 async fn converted(data: &Path) {
     use vesper_server::codex::{bin_sets, content_publish};
     let codex = data.join("codex");
@@ -239,9 +240,12 @@ async fn converted(data: &Path) {
     loop {
         let bins = bin_sets::Record::load(&codex);
         let content = content_publish::Record::load(&codex);
+        // (The bins' pass read the set events up to where the content's read-back did: the
+        // conversion's own events are behind both.)
         let done = bins.converted
             && !bins.collections.is_empty()
             && content.seq.is_some()
+            && bins.seq >= content.seq
             && bins.collections.keys().all(|c| {
                 content
                     .collections

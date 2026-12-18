@@ -2,7 +2,8 @@
   // A delete's questions in one dialog (shell.askDelete): what happens to a folder's or bin's
   // contents (only the choices the server allows for it), then, in a collection synced with
   // other campuses, the owner's question "only here, or at all synced locations?" with
-  // "Only here" the default button. Not synced: one Delete button.
+  // "Only here" the default button. Not synced: one Delete button. Also asks the scope of taking
+  // items out of a bin (`act`), only when synced.
   import Button from "@vesper/ui/Button.svelte";
   import Dialog from "@vesper/ui/Dialog.svelte";
   import Select from "@vesper/ui/Select.svelte";
@@ -59,7 +60,7 @@
       </div>
     {/if}
     {#if ask.campuses}
-      <p class="scope" data-testid="delete-scope">{scopeQuestion(ask.campuses)}</p>
+      <p class="scope" data-testid="delete-scope">{scopeQuestion(ask.campuses, ask.act)}</p>
     {/if}
   </div>
   {#snippet footer()}

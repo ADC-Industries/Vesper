@@ -154,7 +154,12 @@ a set (`vesper_codex::bin_sets`):
 - **Deletes.** A bin or bin folder delete is "only here" (default) or "everywhere" in a synced
   collection (`?everywhere=true`, `everywhere` in `DeleteMediaBinFolder`). A bin's set deleted
   everywhere at another campus puts the bin into the trash here (not while its media are live)
-  and the set is never made again. Taking an item out of a bin always reaches the other campuses.
+  and the set is never made again. Taking a media item out of a bin takes the same scope (IDN
+  Beta72): only here by default (out of the bin's set at this campus; IDN's `sync_left` lists
+  it as a `set_item`, and the read-back never puts it back into the bin; adding it again ends
+  that), or everywhere (`POST /media-bins/{id}/edits?everywhere=true`: the pass sends
+  `set_items {"how": "remove", "everywhere": true}` before writing the bin's items). After a
+  catch-up reset, the bins deleted everywhere elsewhere are read from IDN's `sync_deleted`.
 - **Contents and Undo.** A bin with items is deleted with `contents=trash` or
   `contents=move&to=<bin>` (the items keep their IDs in the bin they go into); a bin folder with
   `up`, `trash` or `move`. The answer's `moved` says what moved from where (the bins moved up

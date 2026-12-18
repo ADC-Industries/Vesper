@@ -26,11 +26,12 @@
 //! order or a place (`at`, `set_layout`) and readers ignore one that arrives. A playlist's
 //! item order lives inside its content file.
 //!
-//! **Calls** (IDN Beta71, through `LibraryServer::local` as holder [`HOLDER`]):
+//! **Calls** (IDN Beta72, through `LibraryServer::local` as holder [`HOLDER`]):
 //! [`find_or_make_parts`], [`list_entries`] (`set_entries {set, kinds}`), [`entries_by_id`]
 //! (`set_entries {ids}`, in pages of IDN's [`MAX_SET_ENTRIES_ASKED`]), [`make_entry`] and
 //! [`change_entry`] (the entry and its file in one call: `set_entry_make` / `set_entry_change`
-//! with `content`), [`replace_content`] (an item's new bytes, its id kept: `replace`, or the
+//! with `content`, or the host's `set_entry_make_from` / `set_entry_change_from` past IDN's
+//! inline limit), [`replace_content`] (an item's new bytes, its id kept: `replace`, or the
 //! host's `replace_from` past IDN's inline limit), [`delete_entries`] (`everywhere` per
 //! delete), and for reading back [`SetEvent`] (a tolerant reader of `set_changed`: `added`
 //! and `conflicts` may be bare ids or objects), [`Pending`] (what the events ask to read) and
@@ -55,9 +56,10 @@ pub const PART_DATA_VERSION: u64 = 1;
 pub const VESPER_FOLDER: &str = "Vesper";
 /// At most this many entries asked for by id in one request (IDN's).
 pub const MAX_SET_ENTRIES_ASKED: usize = idn_library::index::MAX_SET_ENTRIES_ASKED;
-/// A content file sent inline at most this big (IDN's); a bigger one goes in two steps, its
-/// item from a file on the host (`LibraryServer::import` / `replace_from`) and the entry
-/// naming it ([`make_entry`], [`change_entry`], [`replace_content`]).
+/// A content file sent inline at most this big (IDN's); a bigger one goes from a file on the
+/// host (`LibraryServer::set_entry_make_from` / `set_entry_change_from` for an entry and its
+/// file in one call, `replace_from` for an item's bytes: [`make_entry`], [`change_entry`],
+/// [`replace_content`]).
 pub const MAX_INLINE_BYTES: usize = idn_library::index::MAX_INLINE_BYTES;
 
 /// A part of a collection's content: one child set of its top-level set.
@@ -599,26 +601,29 @@ pub fn find_or_make_media_set(
     Ok((set, made + 1))
 }
 
-/// Who (which campus) a thing is from, as IDN answers it: `{"campus", "name"}` (`name`
-/// `null` until that campus has said it).
+/// Who (which campus) a thing is from, as IDN answers it: `{"campus", "name", "at"}` (`name`
+/// `null` until that campus has said it; `at`, when that campus made the change, Unix ms,
+/// when the answer says).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CampusRef {
     pub campus: String,
     pub name: Option<String>,
+    pub at: Option<u64>,
 }
 
 impl CampusRef {
-    /// From `{"campus", "name"?}`, or a bare campus id.
+    /// From `{"campus", "name"?, "at"?}` (more fields ignored), or a bare campus id.
     pub fn from_json(v: &Value) -> Option<CampusRef> {
         if let Some(c) = v.as_str() {
             return Some(CampusRef {
                 campus: c.to_string(),
-                name: None,
+                ..CampusRef::default()
             });
         }
         Some(CampusRef {
             campus: v.get("campus")?.as_str()?.to_string(),
             name: v.get("name").and_then(Value::as_str).map(str::to_string),
+            at: v.get("at").and_then(Value::as_u64),
         })
     }
 }
@@ -645,6 +650,8 @@ pub struct ContentEntry {
     /// whose change this second holds.
     pub conflict_of: Option<String>,
     pub conflict_by: Option<CampusRef>,
+    /// When it was last changed, at whichever campus (Unix ms; `None`: not since IDN said).
+    pub changed: Option<u64>,
 }
 
 impl ContentEntry {
@@ -663,6 +670,7 @@ impl ContentEntry {
             missing: v.get("missing") == Some(&Value::Bool(true)),
             conflict_of: s("conflict_of"),
             conflict_by: v.get("conflict_by").and_then(CampusRef::from_json),
+            changed: v.get("changed").and_then(Value::as_u64),
         })
     }
 
@@ -832,8 +840,8 @@ impl ContentWrite {
         })
     }
 
-    /// Its file is past what goes inline: made and changed in two steps ([`make_entry`],
-    /// [`change_entry`]).
+    /// Its file is past what goes inline: made and changed from a file on the host
+    /// ([`make_entry`], [`change_entry`]).
     pub fn is_big(&self) -> bool {
         self.bytes.len() > MAX_INLINE_BYTES
     }
@@ -878,21 +886,18 @@ impl ContentWrite {
         }
         v
     }
+
+    /// Request `v` ([`make_request`](Self::make_request) or
+    /// [`change_request`](Self::change_request)) for the host's call with the file at a
+    /// path: its `content` names the item's file and library folder, never its bytes.
+    fn by_path(&self, mut v: Value) -> Value {
+        v["content"] = json!({"name": self.file_name, "folder": self.library_folder});
+        v
+    }
 }
 
 fn entry_answer(v: &Value) -> Result<ContentEntry, ContentSetError> {
     ContentEntry::from_json(v).ok_or_else(unreadable)
-}
-
-fn server_of(
-    lib: &MediaLibrary,
-) -> Result<std::sync::Arc<idn_library::server::LibraryServer>, ContentSetError> {
-    lib.server().ok_or_else(|| {
-        ContentSetError::Refused(
-            lib.problem()
-                .unwrap_or_else(|| "this box has no media library".into()),
-        )
-    })
 }
 
 /// `bytes` as a file named `name` in a folder of its own, for the library to copy in; the
@@ -920,51 +925,26 @@ impl Drop for TempFile {
     }
 }
 
-/// The item for a big content file (IDN, on the host: `LibraryServer::import` from a path,
-/// which gives back the item already there with the same SHA-256; one of its name in its
-/// folder, left by a stop before its entry was made, gets these bytes instead).
-fn big_item(lib: &MediaLibrary, w: &ContentWrite) -> Result<String, ContentSetError> {
-    let server = server_of(lib)?;
-    let tmp = TempFile::new(&w.file_name, &w.bytes)?;
-    let path = tmp.path(&w.file_name);
-    let left = server.id_of(&format!("{}/{}", w.library_folder, w.file_name));
-    let item = match left {
-        Some(id) => {
-            let i = server
-                .replace_from(&id, &path, idn_library::Rev::default(), HOLDER)
-                .map_err(LibraryRefusal::of)?;
-            lib.note_item(&i);
-            i.id
-        }
-        None => {
-            server
-                .import(&path, &w.library_folder, true)
-                .map_err(|e| ContentSetError::Refused(format!("taking the content file in: {e}")))?
-                .id
-        }
-    };
-    Ok(item)
-}
-
-/// Makes an entry with its content file in set `set`: inline, the item (in the write's
-/// library folder) and the entry written together (IDN: one journal record); a big file in
-/// two steps, its item first ([`big_item`]: a stop between the two leaves an item that the
-/// next try takes again). The entry. Blocking.
+/// Makes an entry with its content file in set `set`, the item (in the write's library
+/// folder) and the entry written together (IDN: one journal record): inline, or past IDN's
+/// inline limit from a file on the host (`LibraryServer::set_entry_make_from`). The entry.
+/// Blocking.
 pub fn make_entry(
     lib: &MediaLibrary,
     set: &str,
     w: &ContentWrite,
 ) -> Result<ContentEntry, ContentSetError> {
+    let v = w.make_request(set);
     if !w.is_big() {
-        return entry_answer(&lib.local_request(w.make_request(set))?);
+        return entry_answer(&lib.local_request(v)?);
     }
-    let item = big_item(lib, w)?;
-    make_entry_naming(lib, set, w, &item)
+    let tmp = TempFile::new(&w.file_name, &w.bytes)?;
+    entry_answer(&lib.local_entry_from(w.by_path(v), &tmp.path(&w.file_name), false)?)
 }
 
-/// Makes an entry in set `set` whose content is item `item`, there already (a big file's,
-/// or one an entry of another set holds): the write's name, data and folder, never its
-/// bytes. The entry. Blocking.
+/// Makes an entry in set `set` whose content is item `item`, there already (one an entry of
+/// another set holds): the write's name, data and folder, never its bytes. The entry.
+/// Blocking.
 pub fn make_entry_naming(
     lib: &MediaLibrary,
     set: &str,
@@ -983,9 +963,10 @@ pub fn make_entry_naming(
 
 /// Changes entry `id` of set `set` with its content file, against its `rev` as last seen: a
 /// change made elsewhere since is [`ContentSetError::ChangedElsewhere`] with the entry as it
-/// is now ([`ContentSetError::entry_now`]), unless `overwrite`. A big file: the entry's name
-/// and data first (the revision's check), then its item's bytes (`replace_from`; an entry
-/// without an item gets one). The entry now. Blocking.
+/// is now ([`ContentSetError::entry_now`]), unless `overwrite`. The entry's item gets the
+/// new bytes, its id kept (an entry without an item gets one); inline, or past IDN's inline
+/// limit from a file on the host (`LibraryServer::set_entry_change_from`), one call either
+/// way. The entry now. Blocking.
 pub fn change_entry(
     lib: &MediaLibrary,
     set: &str,
@@ -994,34 +975,12 @@ pub fn change_entry(
     overwrite: bool,
     w: &ContentWrite,
 ) -> Result<ContentEntry, ContentSetError> {
+    let v = w.change_request(set, id, rev, overwrite);
     if !w.is_big() {
-        return entry_answer(&lib.local_request(w.change_request(set, id, rev, overwrite))?);
+        return entry_answer(&lib.local_request(v)?);
     }
-    let mut fields = json!({"name": w.name, "data": w.data});
-    if overwrite {
-        fields["overwrite"] = json!(true);
-    }
-    let e = change_fields(lib, set, id, Some(rev), fields)?;
-    match e.item.as_deref().filter(|_| !e.missing) {
-        Some(item) => {
-            let server = server_of(lib)?;
-            let tmp = TempFile::new(&w.file_name, &w.bytes)?;
-            let i = server
-                .replace_from(
-                    item,
-                    &tmp.path(&w.file_name),
-                    idn_library::Rev::default(),
-                    HOLDER,
-                )
-                .map_err(LibraryRefusal::of)?;
-            lib.note_item(&i);
-            Ok(e)
-        }
-        None => {
-            let item = big_item(lib, w)?;
-            change_fields(lib, set, id, Some(e.rev), json!({"item": item}))
-        }
-    }
+    let tmp = TempFile::new(&w.file_name, &w.bytes)?;
+    entry_answer(&lib.local_entry_from(w.by_path(v), &tmp.path(&w.file_name), true)?)
 }
 
 /// Changes entry `id` of set `set` by `fields` (`name`, `kind`, `item`, `data`, `folder`;
@@ -1911,7 +1870,7 @@ mod tests {
     }
 
     #[test]
-    fn big_content_goes_in_two_steps_and_documents_without_names_are_refused() {
+    fn big_content_goes_from_a_file_and_documents_without_names_are_refused() {
         let big = ContentFile::of(
             ContentFormat::Theme,
             &json!({"id": P1, "name": "Huge Example", "pad": "x".repeat(MAX_INLINE_BYTES)}),
@@ -1919,7 +1878,7 @@ mod tests {
         )
         .unwrap();
         let w = ContentWrite::of(&big, "0", "C", None).unwrap();
-        assert!(w.is_big(), "past what goes inline: two steps");
+        assert!(w.is_big(), "past what goes inline: from a file on the host");
         let unnamed = ContentFile::of(
             ContentFormat::Playlist,
             &json!({"id": P1, "name": ""}),
@@ -1939,9 +1898,8 @@ mod tests {
         assert!(ContentWrite::of(&no_id, "0", "C", None).is_err());
     }
 
-    /// A big content file: its item first (the host's import), then the entry naming it; a
-    /// change keeps the item's id (its bytes replaced), and the same bytes taken in again
-    /// give the same item (nothing twice after a stop between the two steps).
+    /// A big content file: the entry and its item in one call from a file on the host; a
+    /// change keeps the item's id (its bytes replaced).
     #[test]
     fn a_big_content_file_is_made_and_changed_through_its_item() {
         let (dir, lib) = library();
@@ -1958,8 +1916,9 @@ mod tests {
         assert!(w.is_big());
         let e = make_entry(&lib, &set, &w).unwrap();
         let item = e.item.clone().unwrap();
-        // The same bytes again: the same item.
-        assert_eq!(big_item(&lib, &w).unwrap(), item);
+        let srv = lib.server().unwrap();
+        let bytes = std::fs::read(srv.path_of(&item).unwrap()).unwrap();
+        assert_eq!(sha256_hex(&bytes), w.sha256());
         let w2 = ContentWrite::of(&file("y"), "2", "C", None).unwrap();
         let e2 = change_entry(&lib, &set, &e.id, e.rev, false, &w2).unwrap();
         assert_eq!(
@@ -1967,7 +1926,6 @@ mod tests {
             Some(item.as_str()),
             "the item keeps its id"
         );
-        let srv = lib.server().unwrap();
         let bytes = std::fs::read(srv.path_of(&item).unwrap()).unwrap();
         assert_eq!(sha256_hex(&bytes), w2.sha256());
         // Against a revision it no longer has: changed elsewhere.
@@ -2029,7 +1987,8 @@ mod tests {
             conflicts[0].conflict_by,
             Some(CampusRef {
                 campus: "c2".into(),
-                name: Some("North".into())
+                name: Some("North".into()),
+                at: None,
             })
         );
         // Beta70's miss: bare ids in added and conflicts; split over several events.

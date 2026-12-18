@@ -228,7 +228,7 @@ pub fn about(group: &str) -> &'static str {
         "media" => "A test connection to a source: pictures, rate and errors.",
         "gpu" => "Which video encoders and decoders this machine's graphics card offers.",
         HELPERS_GROUP => {
-            "Whether the helper programs Vesper installs for IDN are there: IDN Voice's talkback and in-ear feeds, site media, the library's thumbnails, cloud backup and the sound desk's plugins run them."
+            "Whether the helper programs Vesper installs for IDN are there: IDN Voice's talkback and in-ear feeds, site media, the library's thumbnails and cloud backup run them."
         }
         _ => "Other checks.",
     }

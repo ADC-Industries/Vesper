@@ -54,7 +54,8 @@ change to cross (the publish pass runs within seconds, the library's sync on its
 7. **Do:** Unplug B's network (or stop its server). Edit the same presentation on A ("A's
    version") and on B ("B's version"). Reconnect B.
    **See:** On both, Oriel offers a choice for that presentation ("Changed at two campuses"),
-   both sides named with when they changed and their slide counts.
+   both sides named with when they changed (the other side's time is when the other campus
+   made its edit, not when it arrived) and their slide counts.
 8. **Do:** On A, choose "Load their copy".
    **See:** A shows "B's version"; the choice is gone on both. Oriel offers Undo.
 9. **Do:** On A, Undo.
@@ -97,6 +98,11 @@ change to cross (the publish pass runs within seconds, the library's sync on its
     **See:** B's bin shows the same name, switch and trigger setting, on the right items.
 20. **Do:** On both, put the same picture twice in a bin while B is away; reconnect.
     **See:** Both bins agree on their items; no item is lost.
+20a. **Do:** On A, take a picture out of a synced bin "only here".
+    **See:** A's bin no longer has it, B's still does, and A's bin doesn't get it back after
+    a few minutes. Add it on A again: both bins agree.
+20b. **Do:** On A, take another picture out of the bin "everywhere".
+    **See:** Within a minute it is gone from B's bin too (the picture stays in both libraries).
 
 ## Documents' media
 
@@ -136,6 +142,12 @@ change to cross (the publish pass runs within seconds, the library's sync on its
 30. **Do:** Stop A's server for a long while (a day or more of B's edits), delete a
     presentation on B "only here" meanwhile, start A.
     **See:** A keeps the presentation (a delete only at B), and nothing else changes.
+31. **Do:** Stop A's server long enough for its set events to be lost (or the first start
+    after a restore of A's data), and meanwhile delete a presentation on B "everywhere".
+    Start A.
+    **See:** The presentation is in A's trash ("deleted at Campus B"). A presentation whose
+    entry was removed by hand at A in the library's own tools is published again, never
+    put into the trash.
 
 ## Done
 

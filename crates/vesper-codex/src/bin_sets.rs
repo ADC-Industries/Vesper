@@ -27,10 +27,17 @@
 //! more often there than here, don't travel. Both ways:
 //!
 //! - **Bin → set** ([`reconcile`], after every write of the Codex and at its load): the sets
-//!   are made, renamed, moved, filled, reordered and deleted to match the bins.
+//!   are made, renamed, moved, filled, reordered and deleted to match the bins. A media item
+//!   taken out of a bin in a synced collection leaves the set at this campus only (IDN
+//!   Beta72: the sets' deletes stay local, so a `set_items` that leaves an item out is
+//!   "only here"; IDN's `sync_left` lists it, as `set_item`), unless the person chose
+//!   "everywhere" ([`item_key`] in [`Record::everywhere`], [`super::content_deletes`]): then
+//!   the pass takes it out first with `set_items {"how": "remove", "everywhere": true}`.
 //! - **Set → bin** (read back on `set_changed`): a bin's set changed by someone else (an
 //!   administrator in the library's own tools, a synced campus) since the Codex last wrote or
-//!   read it: its items added and removed and its order are taken into the bin (an item the
+//!   read it: its items added (never one `sync_left` says was taken out of it here only: a
+//!   change from elsewhere doesn't put it back; adding it here again ends that) and removed
+//!   and its order are taken into the bin (an item the
 //!   collection has no asset for gets one, its settings seeded from the item's data,
 //!   [`super::item_data`]; a new bin item gets default trigger settings), and its name. Where
 //!   the bin changed too, both changes are kept (the set's additions and removals applied to
@@ -159,8 +166,9 @@ pub struct Record {
     /// Bin → its set as the Codex last wrote or read it.
     pub bins: BTreeMap<MediaBinId, BinSet>,
     /// Bins ([`bin_key`]) and folders ([`folder_key`]) whose set's delete goes to every
-    /// campus the collection is synced with (a person's choice,
-    /// [`super::content_deletes`]): taken by the pass that deletes the set.
+    /// campus the collection is synced with, and library items taken out of a bin for every
+    /// campus ([`item_key`]) (a person's choice, [`super::content_deletes`]): taken by the
+    /// pass that deletes the set or writes the bin's items.
     pub everywhere: BTreeSet<String>,
     /// The place (`seq`) in the library's set events read up to, for deletes made at another
     /// campus ([`deleted_elsewhere`]); `None`: never read.
@@ -174,6 +182,63 @@ pub struct Record {
 /// A bin's key in [`Record::everywhere`]: `bin/<id>`.
 pub fn bin_key(id: MediaBinId) -> String {
     format!("bin/{}", id.0)
+}
+
+/// The key in [`Record::everywhere`] of library item `item` taken out of bin `bin` for every
+/// campus: `bin-item/<bin>/<item>`.
+pub fn item_key(bin: MediaBinId, item: &str) -> String {
+    format!("{}{item}", item_prefix(bin))
+}
+
+fn item_prefix(bin: MediaBinId) -> String {
+    format!("bin-item/{}/", bin.0)
+}
+
+/// The keys ([`item_key`]) of the library items that bin edit `ops` takes out of `bin` (its
+/// `removeItem`s whose media is a library item; `assets`: the collection's, `canonical`: the
+/// library's id for an item id). Whether one is out of the bin's set is the pass's to say:
+/// the same media still in the bin keeps it there.
+pub fn removed_item_keys(
+    bin: &MediaBin,
+    ops: &[protocol::MediaBinOp],
+    assets: &HashMap<MediaAssetId, MediaAsset>,
+    canonical: impl Fn(&str) -> String,
+) -> Vec<String> {
+    let MediaBinKind::Manual { items } = &bin.kind else {
+        return Vec::new();
+    };
+    let mut keys: Vec<String> = ops
+        .iter()
+        .filter_map(|o| match o {
+            protocol::MediaBinOp::RemoveItem { item } => items.iter().find(|i| i.id == *item),
+            _ => None,
+        })
+        .filter_map(|i| assets.get(&i.trigger.asset).and_then(library_id))
+        .map(|id| item_key(bin.id, &canonical(&id)))
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// The library items IDN's `sync_left` rows `rows` say were taken out of a set at this
+/// campus only (`"what": "set_item"`, its `item`; read loosely: else the id's part after
+/// `SET/`).
+pub fn items_left_here(rows: &[Value]) -> BTreeSet<String> {
+    rows.iter()
+        .filter(|r| r["what"].as_str() == Some("set_item"))
+        .filter_map(|r| {
+            r["item"]
+                .as_str()
+                .or_else(|| {
+                    r["id"]
+                        .as_str()
+                        .and_then(|i| i.split_once('/'))
+                        .map(|(_, i)| i)
+                })
+                .map(str::to_string)
+        })
+        .collect()
 }
 
 /// A bin's set as the Codex last wrote or read it.
@@ -259,8 +324,10 @@ pub fn folder_key(collection: CollectionId, audio: bool, path: &[String]) -> Str
 /// campus deleted here since the record's place (IDN's `deleted_elsewhere` for a set, in the
 /// set events since [`Record::seq`]; accepted here, as the campuses' setting says): put in
 /// [`Record::gone_elsewhere`], their records and the deleted folders' forgotten. The first
-/// time, or after events were lost (a catch-up `reset`), only the place is taken: nothing
-/// is known gone. Blocking.
+/// time, or after events were lost (a catch-up `reset`), what sync deleted here in each
+/// collection's synced set is read instead (IDN's `sync_deleted`: the sets deleted for every
+/// campus), so a delete is never missed; a set taken out here by hand is not among them.
+/// Blocking.
 pub fn deleted_elsewhere(
     lib: &MediaLibrary,
     wanted: &[WantedCollection],
@@ -269,12 +336,48 @@ pub fn deleted_elsewhere(
     use content_sets::CatchUp;
     let c =
         content_sets::catch_up(lib, record.seq.unwrap_or(0), None).map_err(|e| e.to_string())?;
-    let (events, seq) = match (record.seq, c) {
-        (Some(_), CatchUp::Events { events, seq }) => (events, seq),
-        (_, CatchUp::Events { seq, .. }) | (_, CatchUp::Reset { seq }) => (Vec::new(), seq),
+    let (gone, seq) = match (record.seq, c) {
+        (Some(_), CatchUp::Events { events, seq }) => (sets_deleted_elsewhere(events), seq),
+        (_, CatchUp::Events { seq, .. }) | (_, CatchUp::Reset { seq }) => {
+            let mut gone = BTreeSet::new();
+            if let Some(srv) = lib.server() {
+                for set in record.collections.values() {
+                    // (Not synced: nothing to say.)
+                    if let Ok(rows) = srv.sync_deleted(set) {
+                        gone.extend(deleted_for_every_campus(&rows, "set"));
+                    }
+                }
+            }
+            (gone, seq)
+        }
     };
     record.seq = Some(seq);
-    Ok(take_deleted_elsewhere(events, wanted, record))
+    Ok(take_gone_elsewhere(&gone, wanted, record))
+}
+
+/// The ids of IDN's `sync_deleted` rows `rows` of kind `what` (`set`, `entry`, …) deleted
+/// for every campus (`everywhere` not `false`; read loosely: an entry's id may come as
+/// `SET/ENTRY`, its last part taken).
+pub fn deleted_for_every_campus(rows: &[Value], what: &str) -> Vec<String> {
+    rows.iter()
+        .filter(|r| r["what"].as_str() == Some(what))
+        .filter(|r| r["everywhere"].as_bool() != Some(false))
+        .filter_map(|r| r["id"].as_str())
+        .map(|id| id.rsplit('/').next().unwrap_or(id).to_string())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// The sets a delete from another campus deleted, as set events `events` say.
+fn sets_deleted_elsewhere(events: Vec<content_sets::SetEvent>) -> BTreeSet<String> {
+    use content_sets::SetChange;
+    events
+        .into_iter()
+        .filter_map(|e| match e.change {
+            SetChange::DeletedElsewhere { ids, .. } if ids.is_empty() => Some(e.set),
+            _ => None,
+        })
+        .collect()
 }
 
 /// [`deleted_elsewhere`] with the events read: the bins found gone, how many.
@@ -283,14 +386,16 @@ pub fn take_deleted_elsewhere(
     wanted: &[WantedCollection],
     record: &mut Record,
 ) -> usize {
-    use content_sets::SetChange;
-    let gone: BTreeSet<String> = events
-        .into_iter()
-        .filter_map(|e| match e.change {
-            SetChange::DeletedElsewhere { ids, .. } if ids.is_empty() => Some(e.set),
-            _ => None,
-        })
-        .collect();
+    take_gone_elsewhere(&sets_deleted_elsewhere(events), wanted, record)
+}
+
+/// The bins whose set, or a folder's set above them, is among `gone`, as
+/// [`deleted_elsewhere`] takes them: how many.
+fn take_gone_elsewhere(
+    gone: &BTreeSet<String>,
+    wanted: &[WantedCollection],
+    record: &mut Record,
+) -> usize {
     if gone.is_empty() {
         return 0;
     }
@@ -790,11 +895,19 @@ pub fn reconcile(
                 (e.map(|e| e.id.clone()), sha_now)
             };
             let theirs: Vec<String> = s.items.clone();
-            let added: Vec<String> = theirs
+            let mut added: Vec<String> = theirs
                 .iter()
                 .filter(|i| !r.items.contains(i))
                 .cloned()
                 .collect();
+            // An item taken out of this bin here only (IDN's `sync_left`) is never put back
+            // by a change from elsewhere; adding it here again ends that.
+            if !added.is_empty()
+                && let Some(left) = lib.server().and_then(|srv| srv.sync_left(&r.set).ok())
+            {
+                let left = items_left_here(&left);
+                added.retain(|i| !left.contains(i));
+            }
             let removed: Vec<String> = r
                 .items
                 .iter()
@@ -1014,6 +1127,38 @@ pub fn reconcile(
                     continue;
                 }
             }
+            // Items taken out of the bin for every campus (a person's choice): out of the set
+            // at every campus first; the `set` below takes the others out here only (the
+            // set's deletes stay local).
+            let out_everywhere: Vec<String> = s
+                .items
+                .iter()
+                .filter(|i| !b.items.contains(i) && record.everywhere.contains(&item_key(b.id, i)))
+                .cloned()
+                .collect();
+            if !out_everywhere.is_empty() {
+                if ops.spend().is_err() {
+                    pass.cut = true;
+                    break 'collections;
+                }
+                let v = json!({"op": "set_items", "id": s.id, "how": "remove",
+                               "ids": out_everywhere, "everywhere": true, "holder": HOLDER,
+                               "rev": s.rev});
+                match lib.local_request(v) {
+                    Ok(v) => {
+                        s = set_of(&v)?;
+                        ops.sets.insert(s.id.clone(), s.clone());
+                        pass.changed += 1;
+                    }
+                    // Changed elsewhere just now: read back at the next pass.
+                    Err(LibraryRefusal::ChangedElsewhere(_)) => continue,
+                    // (Refused for every campus: taken out here at least, below.)
+                    Err(LibraryRefusal::Refused(e)) => pass.problems.push(format!(
+                        "bin {:?}: taking items out everywhere: {e}",
+                        b.name
+                    )),
+                }
+            }
             if s.items != b.items {
                 if ops.spend().is_err() {
                     pass.cut = true;
@@ -1080,7 +1225,15 @@ pub fn reconcile(
                 entry,
                 entry_sha: entry_now,
             };
-            if record.bins.get(&b.id) != Some(&now) {
+            // A choice is done with once its item is out of the set (one still in it: the
+            // bin edit not written yet when this pass read the bin, kept for the next pass).
+            let prefix = item_prefix(b.id);
+            let before = record.everywhere.len();
+            record.everywhere.retain(|k| {
+                k.strip_prefix(&prefix)
+                    .is_none_or(|item| s.items.iter().any(|i| i == item))
+            });
+            if record.bins.get(&b.id) != Some(&now) || record.everywhere.len() != before {
                 record.bins.insert(b.id, now);
                 save(record);
             }
@@ -1116,6 +1269,8 @@ pub fn reconcile(
                 pass.deleted += 1;
                 record.bins.remove(&b);
                 record.everywhere.remove(&bin_key(b));
+                let prefix = item_prefix(b);
+                record.everywhere.retain(|k| !k.starts_with(&prefix));
                 save(record);
             }
             Err(e) => pass.problems.push(format!("deleting a bin's set: {e}")),
@@ -1943,6 +2098,53 @@ mod tests {
             },
             ..MediaBin::default()
         }
+    }
+
+    /// A bin edit's `removeItem`s give the keys of the library items they take out (the same
+    /// item twice: one key; a file that is no library item: none); IDN's `sync_left` and
+    /// `sync_deleted` rows are read loosely.
+    #[test]
+    fn items_taken_out_and_deletes_after_a_reset_are_read_from_idns_rows() {
+        let (x, y) = (asset("item-x"), asset("item-y"));
+        let mut file = asset("unused");
+        file.location = AssetLocation::Unknown;
+        let bin = bin_of(&[&x, &x, &y, &file]);
+        let MediaBinKind::Manual { items } = &bin.kind else {
+            panic!()
+        };
+        let assets: HashMap<MediaAssetId, MediaAsset> = [&x, &y, &file]
+            .into_iter()
+            .map(|a| (a.id, a.clone()))
+            .collect();
+        let remove = |n: usize| protocol::MediaBinOp::RemoveItem { item: items[n].id };
+        let keys = removed_item_keys(&bin, &[remove(0), remove(1), remove(3)], &assets, |i| {
+            i.to_uppercase()
+        });
+        assert_eq!(keys, vec![item_key(bin.id, "ITEM-X")]);
+        assert!(keys[0].starts_with(&format!("bin-item/{}/", bin.id.0)));
+        assert!(removed_item_keys(&bin, &[], &assets, str::to_string).is_empty());
+
+        let left = vec![
+            json!({"id": "s1/item-x", "what": "set_item", "set": "s1", "item": "item-x",
+                   "name": "x", "at": 1, "by": "North (alice)", "everywhere": false}),
+            json!({"id": "s1/item-y", "what": "set_item"}),
+            json!({"id": "e1", "what": "entry", "name": "Song"}),
+        ];
+        assert_eq!(
+            items_left_here(&left),
+            ["item-x", "item-y"].map(String::from).into_iter().collect()
+        );
+        let deleted = vec![
+            json!({"id": "set-1", "what": "set", "everywhere": true, "campus": "c2", "by": null}),
+            json!({"id": "set-2", "what": "set", "everywhere": false}),
+            json!({"id": "parts/e1", "what": "entry", "everywhere": true}),
+            json!({"id": "e2", "what": "entry"}),
+        ];
+        assert_eq!(deleted_for_every_campus(&deleted, "set"), ids(&["set-1"]));
+        assert_eq!(
+            deleted_for_every_campus(&deleted, "entry"),
+            ids(&["e1", "e2"])
+        );
     }
 
     fn lib_ids(

@@ -116,8 +116,20 @@ async fn bin_with_pictures(addr: SocketAddr, collection: &str, n: u32, seed: u32
 }
 
 /// Waits (up to [`SYNC_WAIT`]) for `check` to give something; says `what` and the last state
-/// otherwise.
+/// otherwise. With campuses first (`until!(&[&a, &b]; what, check)`): between two looks, one
+/// round of their sync ([`sync_round`]) instead of a fixed wait.
 macro_rules! until {
+    ($campuses:expr; $what:expr, $check:expr) => {{
+        let deadline = Instant::now() + SYNC_WAIT;
+        loop {
+            let (got, state) = $check;
+            if let Some(v) = got {
+                break v;
+            }
+            assert!(Instant::now() < deadline, "{}: {}", $what, state);
+            sync_round($campuses).await;
+        }
+    }};
     ($what:expr, $check:expr) => {{
         let deadline = Instant::now() + SYNC_WAIT;
         loop {
@@ -129,6 +141,63 @@ macro_rules! until {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }};
+}
+
+/// Whether IDN's sync state `v` (`sync_now`'s answer) has nothing on its way: no synced set
+/// with `to_send` or anything `fetching` (a count, or a list).
+fn quiet(v: &Value) -> bool {
+    v["sets"].as_array().into_iter().flatten().all(|s| {
+        s["to_send"].as_bool() != Some(true)
+            && match &s["fetching"] {
+                Value::Number(n) => n.as_u64() == Some(0),
+                Value::Array(a) => a.is_empty(),
+                _ => true,
+            }
+    })
+}
+
+/// One round of the campuses' sync: IDN's `sync_now` at each in turn (an index pass and a
+/// files pass at once, waited for). Whether every one answered with nothing on its way.
+async fn sync_round(campuses: &[&RunningServer]) -> (bool, Vec<String>) {
+    let mut all = true;
+    let mut states = Vec::new();
+    for c in campuses {
+        let Some(srv) = c.shared.library.server() else {
+            all = false;
+            continue;
+        };
+        let r = tokio::task::spawn_blocking(move || srv.sync_now(Duration::from_secs(30)))
+            .await
+            .unwrap();
+        match r {
+            Ok(v) => {
+                all &= quiet(&v);
+                states.push(v.to_string());
+            }
+            Err(e) => {
+                // (No place yet, a pass failed or not done in time: asked again.)
+                all = false;
+                states.push(e);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    }
+    (all, states)
+}
+
+/// Settles the campuses' sync as IDN says: each asked in turn ([`sync_round`]) until two
+/// rounds running find nothing to send and nothing fetching at all of them.
+async fn settle(campuses: &[&RunningServer]) {
+    let deadline = Instant::now() + SYNC_WAIT;
+    let mut rounds = 0;
+    while rounds < 2 {
+        let (all, states) = sync_round(campuses).await;
+        rounds = if all { rounds + 1 } else { 0 };
+        assert!(
+            Instant::now() < deadline,
+            "the campuses' sync never settled: {states:?}"
+        );
+    }
 }
 
 /// The set the media library syncs for collection `c`, as `GET …/sharing` lists it.
@@ -195,7 +264,7 @@ async fn publish_and_take(
         json!({"place": place(place_dir), "campusName": "South", "keepFiles": b_keep_files}),
     )
     .await;
-    let offered = until!("B sees A's collection as available", {
+    let offered = until!(&[a, b]; "B sees A's collection as available", {
         let s = sharing(b.addr).await;
         let got = s["available"]
             .as_array()
@@ -298,7 +367,7 @@ async fn publish_and_take(
         String::from_utf8_lossy(&r.body)
     );
     // The bin arrives with A's items, same ids, same order, in its folder.
-    until!("A's bin arrives at B as a bin of the taken collection", {
+    until!(&[a, b]; "A's bin arrives at B as a bin of the taken collection", {
         let bins = bins_of(b, &c_b);
         let got = bins
             .iter()
@@ -394,7 +463,7 @@ async fn a_published_collection_is_taken_with_the_same_ids_as_a_bin() {
 
     let (_, c_b, items) = publish_and_take(&a, &b, &place_dir, "publish", "take", "all").await;
     // Every file kept: the files come too.
-    until!("the taken items' files reach B", {
+    until!(&[&a, &b]; "the taken items' files reach B", {
         let all = items
             .iter()
             .all(|id| b.shared.library.item(id).is_some_and(|f| f.local));
@@ -435,6 +504,46 @@ async fn a_published_collection_is_taken_with_the_same_ids_as_a_bin() {
     b.shutdown().await.unwrap();
 }
 
+/// Now, in Unix ms.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// Renames A's song at campus `server` (data in `dir`; the song in its collection `c`) and
+/// waits until that Codex has published the edit to the song's entry.
+async fn rename_song(server: &RunningServer, dir: &Path, fx_a: &Fixture, c: &str, name: &str) {
+    let codex = dir.join("codex");
+    let col: model::CollectionId = c.parse().unwrap();
+    let key = content_publish::doc_key(cs::EntryKind::Presentation, fx_a.song.id.0);
+    let sha = |codex: &Path| {
+        content_publish::Record::load(codex)
+            .collections
+            .get(&col)
+            .and_then(|c| c.docs.get(&key))
+            .map(|d| d.sha256.clone())
+    };
+    let before = until!("the song is published", {
+        let s = sha(&codex);
+        (s.clone(), format!("{s:?}"))
+    });
+    let r = http(
+        server.addr,
+        "POST",
+        &format!("/api/v1/presentations/{}/edits", fx_a.song.id.0),
+        &[],
+        Some(json!({"ops": [{"type": "setPresentation", "name": name}]})),
+    )
+    .await;
+    ok(&r, 200, "rename the song");
+    until!("the rename is published", {
+        let s = sha(&codex);
+        (s.clone().filter(|s| *s != before), format!("{s:?}"))
+    });
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn changes_travel_both_ways_and_one_made_at_both_campuses_needs_a_choice() {
     let (fx_a, fx_b) = (fixture("campus2-a"), fixture("campus2-b"));
@@ -448,10 +557,30 @@ async fn changes_travel_both_ways_and_one_made_at_both_campuses_needs_a_choice()
 
     // Two-way: a title given at B reaches A.
     srv_b.set_info(&y, "Given at South", &[]).unwrap();
-    until!("B's change reaches A", {
+    until!(&[&a, &b]; "B's change reaches A", {
         let t = srv_a.item(&y).map(|i| i.title).unwrap_or_default();
         ((t == "Given at South").then_some(()), t)
     });
+
+    // A's song read back at B first.
+    let key = content_publish::doc_key(cs::EntryKind::Presentation, fx_a.song.id.0);
+    let col_b: model::CollectionId = c_b.parse().unwrap();
+    until!(&[&a, &b]; "A's song is in B's record", {
+        let rec = content_publish::Record::load(&fx_b.dir.join("codex"));
+        let d = rec.collections.get(&col_b).and_then(|c| c.docs.get(&key)).cloned();
+        (d.clone().map(|_| ()), format!("{d:?}"))
+    });
+
+    // B shows the taken collection (its edits go there).
+    let r = http(
+        b.addr,
+        "PUT",
+        "/api/v1/codex/assignment",
+        &[],
+        Some(json!({"collection": c_b})),
+    )
+    .await;
+    ok(&r, 200, "show the taken collection at B");
 
     // B away (no place): both change item x meanwhile.
     put_sharing(
@@ -462,7 +591,12 @@ async fn changes_travel_both_ways_and_one_made_at_both_campuses_needs_a_choice()
     .await;
     srv_a.set_info(&x, "Changed at North", &[]).unwrap();
     srv_b.set_info(&x, "Changed at South", &[]).unwrap();
-    tokio::time::sleep(Duration::from_secs(20)).await;
+    // …and A's song, renamed at both (each Codex publishes its edit to the song's entry).
+    let t0 = now_ms();
+    rename_song(&a, &fx_a.dir, &fx_a, &main_a, "Named at North").await;
+    rename_song(&b, &fx_b.dir, &fx_a, &c_b, "Named at South").await;
+    // A's changes sent (B has no place meanwhile).
+    settle(&[&a]).await;
     put_sharing(
         b.addr,
         json!({"place": place(&place_dir), "campusName": "South",
@@ -477,6 +611,7 @@ async fn changes_travel_both_ways_and_one_made_at_both_campuses_needs_a_choice()
             .unwrap_or(false)
     };
     until!(
+        &[&a, &b];
         "the item changed at both campuses needs a choice at both",
         {
             let both = needs(&a) && needs(&b);
@@ -517,13 +652,33 @@ async fn changes_travel_both_ways_and_one_made_at_both_campuses_needs_a_choice()
     .await;
     let now = ok(&r, 200, "choose");
     assert_eq!(now["title"], "Changed at North", "{now}");
-    until!("the choice settles it at both campuses", {
+    until!(&[&a, &b]; "the choice settles it at both campuses", {
         let ta = srv_a.item(&x).map(|i| i.title).unwrap_or_default();
         let tb = srv_b.item(&x).map(|i| i.title).unwrap_or_default();
         let settled = !needs(&a) && !needs(&b) && ta == "Changed at North" && tb == ta;
         (settled.then_some(()), format!("A {ta:?} / B {tb:?}"))
     });
-    let _ = main_a;
+    // The song changed at both: kept twice by IDN, it waits for a choice at A, the other
+    // side with the time South made its change.
+    let song = fx_a.song.id.0.to_string();
+    let ch = until!(&[&a, &b]; "A's song waits for a choice at A", {
+        let list = get_json(a.addr, "/api/v1/codex/content/choices").await;
+        let got = list["collections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|c| c["choices"].as_array().into_iter().flatten())
+            .find(|c| c["id"] == song.as_str())
+            .cloned();
+        (got, list.to_string())
+    });
+    assert_eq!(ch["why"], "conflict", "{ch}");
+    assert_eq!(ch["mine"]["name"], "Named at North", "{ch}");
+    assert_eq!(ch["theirs"]["name"], "Named at South", "{ch}");
+    let at = ch["theirs"]["changedAt"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("the other side's time: {ch}"));
+    assert!(t0 <= at && at <= now_ms(), "{t0} <= {at}: {ch}");
     a.shutdown().await.unwrap();
     b.shutdown().await.unwrap();
 }
@@ -601,7 +756,7 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
                "collections": [{"collection": main_b, "mode": "notShared", "keepReady": false}]}),
     )
     .await;
-    let set = until!("B sees A's collection as available", {
+    let set = until!(&[&a, &b]; "B sees A's collection as available", {
         let s = sharing(b.addr).await;
         let got = s["available"]
             .as_array()
@@ -628,7 +783,7 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
                            "collections": [{"collection": c_b, "mode": "take", "keepReady": false}]});
     let s = put_sharing(b.addr, not_ready.clone()).await;
     assert_eq!(s["settings"]["keepFiles"], "pinnedOrUsed");
-    until!("A's bin arrives at B", {
+    until!(&[&a, &b]; "A's bin arrives at B", {
         let bins = bins_of(&b, &c_b);
         (
             bins.iter().any(|(_, _, ids)| *ids == items).then_some(()),
@@ -650,7 +805,7 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
             .get(&id)
             .map(|a| a.location.clone())
     };
-    until!("A's presentation and its picture arrive at B", {
+    until!(&[&a, &b]; "A's presentation and its picture arrive at B", {
         let named = matches!(location(doc_asset),
             Some(model::AssetLocation::Library { id, .. }) if id == only_a);
         let listed = b.shared.library.item(&only_a).is_some();
@@ -679,7 +834,7 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
     .await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     // A's starter background, named by A's song: B's own copy (the same bytes), here.
-    let theirs_bg = until!("A's song's background is read back at B", {
+    let theirs_bg = until!(&[&a, &b]; "A's song's background is read back at B", {
         let l = location(fx_a.asset.id);
         (l.clone(), format!("{l:?}"))
     });
@@ -715,7 +870,7 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
     assert_eq!(away, expected, "{ready}");
     // A's presentation's picture came in the documents' media set, not pinned with the
     // content: listed here, its file not copied.
-    let doc_pic = until!("A's presentation's picture is listed at B", {
+    let doc_pic = until!(&[&a, &b]; "A's presentation's picture is listed at B", {
         let f = b.shared.library.item(&only_a);
         (f.clone(), format!("{f:?}"))
     });
@@ -771,11 +926,18 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
         });
         (done.map(|c| c.media_set.clone()), format!("{c:?}"))
     });
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let in_set = cs::read_set(&b.shared.library, &media_set, &[cs::PART_KIND])
-        .unwrap()
-        .items;
-    assert!(in_set.contains(&a_bg), "{in_set:?}");
+    let in_set = until!(
+        "A's item for the background is in B's documents' media set",
+        {
+            let items = cs::read_set(&b.shared.library, &media_set, &[cs::PART_KIND])
+                .unwrap()
+                .items;
+            (
+                items.contains(&a_bg).then(|| items.clone()),
+                format!("{items:?}"),
+            )
+        }
+    );
     assert!(!in_set.contains(bg), "B's copy added: {in_set:?}");
     let rec = content_publish::Record::load(&codex_b);
     assert!(!rec.collections[&col_b].media_ours.contains(bg.as_str()));
@@ -791,7 +953,7 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
     .await;
     let f = ok(&r, 200, "fetch now");
     assert_eq!(f["fetching"], 1, "{f}");
-    until!("the item asked for is fetched", {
+    until!(&[&a, &b]; "the item asked for is fetched", {
         let got = b.shared.library.item(&items[0]).filter(|f| f.local);
         (
             got.map(|_| ()),
@@ -810,7 +972,7 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
                "collections": [{"collection": c_b, "mode": "take", "keepReady": true}]}),
     )
     .await;
-    until!("the pinned item is fetched", {
+    until!(&[&a, &b]; "the pinned item is fetched", {
         let got = b.shared.library.item(&items[1]).filter(|f| f.local);
         (
             got.map(|_| ()),
@@ -832,7 +994,7 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
     )
     .await;
     ok(&r, 200, "fetch the document's picture");
-    until!("the document's picture is fetched", {
+    until!(&[&a, &b]; "the document's picture is fetched", {
         let got = b.shared.library.item(&only_a).filter(|f| f.local);
         (
             got.map(|_| ()),
@@ -869,7 +1031,7 @@ async fn on_demand_lists_the_other_campus_items_and_fetches_what_is_pinned_or_as
     assert_eq!(ready["boxes"][0]["notLocal"], 0, "{ready}");
     // Not pinned any more: still listed (let go of only when the disk needs room).
     put_sharing(b.addr, not_ready).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    settle(&[&a, &b]).await;
     for id in &items {
         assert!(b.shared.library.item(id).is_some(), "{id} no longer listed");
     }
@@ -958,7 +1120,7 @@ async fn a_file_over_the_size_limit_is_fetched_on_request_or_when_pinned() {
     assert_eq!(s["settings"]["syncMaxMb"], 1, "{s}");
     let srv_b = b.shared.library.server().unwrap();
     assert_eq!(srv_b.space()["sync_max_mb"], 1, "{}", srv_b.space());
-    let set = until!("B sees A's collection as available", {
+    let set = until!(&[&a, &b]; "B sees A's collection as available", {
         let s = sharing(b.addr).await;
         let got = s["available"]
             .as_array()
@@ -978,31 +1140,38 @@ async fn a_file_over_the_size_limit_is_fetched_on_request_or_when_pinned() {
     ok(&r, 200, "attach");
 
     // The small file comes by itself; the big one is listed, too big, with its size.
-    until!("the small file reaches B", {
+    until!(&[&a, &b]; "the small file reaches B", {
         let got = b.shared.library.item(&small).filter(|f| f.local);
         (
             got.map(|_| ()),
             format!("{:?}", b.shared.library.item(&small)),
         )
     });
-    let st = until!("the big file is listed at B as too big", {
+    let st = until!(&[&a, &b]; "the big file is listed at B as too big", {
         let st = b.shared.library.item_status(&big);
         (st.clone().filter(|s| s.too_big), format!("{st:?}"))
     });
     assert_eq!(st.state, protocol::LibraryItemState::NotLocal);
     assert_eq!(st.size, Some(big_png.len() as u64));
     assert!(!st.pinned);
-    // Not fetched by itself meanwhile.
-    tokio::time::sleep(Duration::from_secs(20)).await;
+    // Not fetched by itself meanwhile (the sync settled: its files pass done).
+    settle(&[&a, &b]).await;
     assert!(
         !b.shared.library.item(&big).unwrap().local,
         "fetched by itself"
     );
-    let ready = get_json(
-        b.addr,
-        &format!("/api/v1/codex/library/ready?collection={main_b}"),
-    )
-    .await;
+    // (B's Codex counts the big file once it took A's bin into its collection.)
+    let ready = until!(&[&a, &b]; "B's readiness counts the big file", {
+        let ready = get_json(
+            b.addr,
+            &format!("/api/v1/codex/library/ready?collection={main_b}"),
+        )
+        .await;
+        (
+            (ready["boxes"][0]["tooBig"] == 1).then(|| ready.clone()),
+            ready.to_string(),
+        )
+    });
     // (B's own media, its starter background, is here as well.)
     let all = ready["items"].as_u64().unwrap();
     assert_eq!(ready["boxes"][0]["local"], all - 1, "{ready}");
@@ -1019,7 +1188,7 @@ async fn a_file_over_the_size_limit_is_fetched_on_request_or_when_pinned() {
     )
     .await;
     assert_eq!(ok(&r, 200, "pin")["pinned"], 1);
-    until!("the pinned big file is fetched", {
+    until!(&[&a, &b]; "the pinned big file is fetched", {
         let got = b.shared.library.item(&big).filter(|f| f.local);
         (
             got.map(|_| ()),
@@ -1231,4 +1400,238 @@ async fn pinning_and_fetching_are_for_operators_and_any_client_reads_the_setting
         "no audit line per read: {audit}"
     );
     server.shutdown().await.unwrap();
+}
+
+/// Bin "Stills" of collection `c` on `server`: its id and its items (bin item id, library
+/// item id), in order.
+fn stills(server: &RunningServer, c: &str) -> (model::MediaBinId, Vec<(String, String)>) {
+    let sh = server.shared.codex_server();
+    let content = sh
+        .collection_content(c.parse().unwrap())
+        .expect("the collection");
+    let bin = content
+        .media_bins
+        .iter()
+        .find(|b| b.name == "Stills")
+        .expect("the bin");
+    let model::MediaBinKind::Manual { items } = &bin.kind else {
+        panic!("{bin:?}")
+    };
+    let items = items
+        .iter()
+        .filter_map(|i| match &content.assets.get(&i.trigger.asset)?.location {
+            model::AssetLocation::Library { id, .. } => Some((i.id.0.to_string(), id.clone())),
+            _ => None,
+        })
+        .collect();
+    (bin.id, items)
+}
+
+/// Takes bin item `item` out of bin `bin` at `server` (`everywhere`: for every campus).
+async fn take_out(server: &RunningServer, bin: model::MediaBinId, item: &str, everywhere: bool) {
+    let q = if everywhere { "?everywhere=true" } else { "" };
+    let r = http(
+        server.addr,
+        "POST",
+        &format!("/api/v1/media-bins/{}/edits{q}", bin.0),
+        &[],
+        Some(json!({"ops": [{"type": "removeItem", "item": item}]})),
+    )
+    .await;
+    ok(&r, 200, "take the item out of the bin");
+}
+
+/// A media item taken out of a bin in a synced collection (IDN Beta72): at this campus only
+/// by default (the other campus keeps it in its bin, and nothing puts it back here; IDN's
+/// `sync_left` lists it), or at every campus with "everywhere".
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bin_item_taken_out_goes_here_only_or_everywhere() {
+    let (fx_a, fx_b) = (fixture("campus5-a"), fixture("campus5-b"));
+    let place_dir = fx_a.dir.join("campus-place");
+    std::fs::create_dir_all(&place_dir).unwrap();
+    let (a, b) = (start_plain(&fx_a).await, start_plain(&fx_b).await);
+    let (main_a, c_b, items) = publish_and_take(&a, &b, &place_dir, "both", "both", "all").await;
+    let (x, y) = (items[0].clone(), items[1].clone());
+    let (bin, in_bin) = stills(&a, &main_a);
+    let item_of = |lib: &str| in_bin.iter().find(|(_, l)| l == lib).unwrap().0.clone();
+    let bins = vesper_server::codex::bin_sets::Record::load(&fx_a.dir.join("codex"));
+    let set = bins.bins[&bin].set.clone();
+    let col_a: model::CollectionId = main_a.parse().unwrap();
+    let top = bins.collections[&col_a].clone();
+    let in_set = |s: &RunningServer| {
+        cs::read_set(&s.shared.library, &set, &[cs::PART_KIND])
+            .map(|x| x.items)
+            .unwrap_or_default()
+    };
+    let at_b = || {
+        bins_of(&b, &c_b)
+            .into_iter()
+            .find(|(n, ..)| n == "Stills")
+            .map(|(_, _, ids)| ids)
+            .unwrap_or_default()
+    };
+
+    // Here only (the default).
+    take_out(&a, bin, &item_of(&x), false).await;
+    until!(&[&a, &b]; "x is out of A's set", {
+        let now = in_set(&a);
+        ((now == vec![y.clone()]).then_some(()), format!("{now:?}"))
+    });
+    settle(&[&a, &b]).await;
+    let left = a.shared.library.server().unwrap().sync_left(&top).unwrap();
+    assert!(
+        left.iter()
+            .any(|l| l["what"] == "set_item" && l["item"] == x.as_str()),
+        "IDN lists it as taken out here: {left:?}"
+    );
+    assert!(
+        in_set(&b).contains(&x),
+        "B's set keeps it: {:?}",
+        in_set(&b)
+    );
+    assert_eq!(at_b(), items, "B's bin keeps it");
+    settle(&[&a, &b]).await;
+    let (_, now) = stills(&a, &main_a);
+    assert_eq!(
+        now.iter().map(|(_, l)| l.clone()).collect::<Vec<_>>(),
+        vec![y.clone()],
+        "not put back into A's bin"
+    );
+
+    // Everywhere: out of B's bin too.
+    take_out(&a, bin, &item_of(&y), true).await;
+    until!(&[&a, &b]; "y is out of B's bin", {
+        let now = at_b();
+        ((now == vec![x.clone()]).then_some(()), format!("{now:?} / B's set {:?}", in_set(&b)))
+    });
+    assert!(stills(&a, &main_a).1.is_empty());
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+/// After a catch-up reset (the set events lost: A's record of its place in them cleared while
+/// A is down), a delete made at B for every campus is told from a removal by hand at A (IDN
+/// Beta72's `sync_deleted` and `sync_left`): the document of the first goes into A's trash,
+/// the second's is published again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_a_reset_a_delete_for_every_campus_is_told_from_a_removal_by_hand() {
+    let (fx_a, fx_b) = (fixture("campus6-a"), fixture("campus6-b"));
+    let place_dir = fx_a.dir.join("campus-place");
+    std::fs::create_dir_all(&place_dir).unwrap();
+    let (a, b) = (start_plain(&fx_a).await, start_plain(&fx_b).await);
+    let (main_a, c_b, _) = publish_and_take(&a, &b, &place_dir, "both", "both", "all").await;
+    let (codex_a, codex_b) = (fx_a.dir.join("codex"), fx_b.dir.join("codex"));
+    let col_a: model::CollectionId = main_a.parse().unwrap();
+    let col_b: model::CollectionId = c_b.parse().unwrap();
+    let song = content_publish::doc_key(cs::EntryKind::Presentation, fx_a.song.id.0);
+    let second = content_publish::doc_key(cs::EntryKind::Presentation, fx_a.second.id.0);
+    until!(&[&a, &b]; "A's presentations are in B's record", {
+        let rec = content_publish::Record::load(&codex_b);
+        let c = rec.collections.get(&col_b);
+        let both = c.is_some_and(|c| c.docs.contains_key(&song) && c.docs.contains_key(&second));
+        (both.then_some(()), format!("{c:?}"))
+    });
+    let rec = content_publish::Record::load(&codex_a);
+    let top = rec.collections[&col_a].top.clone();
+    let (d_song, d_second) = (
+        rec.collections[&col_a].docs[&song].clone(),
+        rec.collections[&col_a].docs[&second].clone(),
+    );
+
+    // A down; B deletes the song for every campus (B's collection shown there).
+    a.shutdown().await.unwrap();
+    let r = http(
+        b.addr,
+        "PUT",
+        "/api/v1/codex/assignment",
+        &[],
+        Some(json!({"collection": c_b})),
+    )
+    .await;
+    ok(&r, 200, "show the taken collection at B");
+    let r = http(
+        b.addr,
+        "DELETE",
+        &format!("/api/v1/presentations/{}?everywhere=true", fx_a.song.id.0),
+        &[],
+        None,
+    )
+    .await;
+    ok(&r, 200, "delete the song everywhere at B");
+    until!(&[&b]; "B's pass deletes the song's entry", {
+        let rec = content_publish::Record::load(&codex_b);
+        let gone = !rec.collections[&col_b].docs.contains_key(&song);
+        (gone.then_some(()), String::new())
+    });
+    settle(&[&b]).await;
+
+    // A again, its place in the events forgotten (a reset), its Codex held off (shortly:
+    // the lock is every test's) until its library has taken B's delete in and the second's
+    // entry was removed by hand at A.
+    let held = content_publish::RECORD_LOCK.lock().await;
+    let mut rec = content_publish::Record::load(&codex_a);
+    rec.seq = None;
+    rec.save(&codex_a).unwrap();
+    let a = start_plain(&fx_a).await;
+    let srv_a = until!(&[&a]; "A's library is open", {
+        let s = a.shared.library.server();
+        (s.clone(), String::new())
+    });
+    until!(&[&a]; "IDN says sync deleted the song's entry at A, for every campus", {
+        let deleted = srv_a.sync_deleted(&top).unwrap_or_default();
+        let got = deleted.iter().any(|r| {
+            r["what"] == "entry"
+                && r["everywhere"] == true
+                && r["id"].as_str().is_some_and(|i| i.ends_with(&d_song.entry))
+        });
+        (got.then_some(()), format!("{deleted:?}"))
+    });
+    cs::delete_entries(
+        &a.shared.library,
+        &d_second.set,
+        std::slice::from_ref(&d_second.entry),
+        false,
+        false,
+    )
+    .unwrap();
+    // (IDN lists it once a pass of the sync has run.)
+    until!(&[&a]; "IDN lists the second's entry as taken out at A", {
+        let left = srv_a.sync_left(&top).unwrap_or_default();
+        let got = left.iter().any(|r| {
+            r["what"] == "entry" && r["id"].as_str().is_some_and(|i| i.ends_with(&d_second.entry))
+        });
+        (got.then_some(()), format!("{left:?}"))
+    });
+    drop(held);
+
+    until!("A's song goes into the trash", {
+        let r = http(
+            a.addr,
+            "GET",
+            &format!("/api/v1/presentations/{}", fx_a.song.id.0),
+            &[],
+            None,
+        )
+        .await;
+        ((r.status == 404).then_some(()), r.status.to_string())
+    });
+    until!("A's second presentation is published again", {
+        let rec = content_publish::Record::load(&codex_a);
+        let d = rec.collections[&col_a].docs.get(&second).cloned();
+        (
+            d.as_ref().filter(|d| d.entry != d_second.entry).map(|_| ()),
+            format!("{d:?}"),
+        )
+    });
+    let r = http(
+        a.addr,
+        "GET",
+        &format!("/api/v1/presentations/{}", fx_a.second.id.0),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, 200, "the second stays at A");
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
 }

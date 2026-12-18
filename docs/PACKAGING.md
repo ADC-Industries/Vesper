@@ -22,7 +22,7 @@ Vesper's installs an IDN Node. The `vesper-idn-node` package and the Launcher's 
 more (no display box was ever set up with them, so there is no migration), and old
 `vesper-idn-node` packages in a site's update channel are listed as "IDN Node (retired)".
 
-**No IDN components either** (IDN v0.4.36-Beta71). Since 0.4 IDN ships no installers, packages or
+**No IDN components either** (IDN v0.4.37-Beta72). Since 0.4 IDN ships no installers, packages or
 UI of its own: a release's assets are components for the installers of the applications that
 carry IDN (`idn-{linux,windows}-x64-VER-TAG.zip`, laid out as IDN's `docs/LINUX-COMPONENTS.md`
 and `docs/WINDOWS-COMPONENTS.md` say). Vesper ships none of them: the server and Vesper Mosaic
@@ -37,7 +37,9 @@ Site Manager delivers; Vesper delivers its own). Nothing new in `Depends:`: the 
 needs `libodbc2` for its SQL module, but Vesper builds the Node without IDN's `odbc` feature on
 Linux (Windows' `odbc32.dll` is part of the system). The exceptions are a few of IDN's helper
 programs, built or fetched by Vesper's own scripts ([IDN's helper programs](#idns-helper-programs-idn-codec-ffmpeg-ffprobe)):
-`idn-codec`, FFmpeg's `ffmpeg` and `ffprobe`, the desk's `idn-plugin-host` and rclone. A Node hosted by Vesper is carried by it
+`idn-codec`, FFmpeg's `ffmpeg` and `ffprobe`, and rclone. The helpers IDN starts by name (the
+desk's plugin host) are no programs of their own: `vesper` carries them
+([IDN's helpers in vesper](#idns-helpers-in-vesper-itself)). A Node hosted by Vesper is carried by it
 (`host::Config::product`: `vesper`, `vesper-mosaic-display`, with the program's version and the
 automation key's public half): the Site Manager shows the carrier, and a release it offers is
 refused (logged; Vesper's own updater installs updates). Nothing registers a carrier with
@@ -77,7 +79,6 @@ What it installs:
 | Path | What |
 |---|---|
 | `/usr/bin/vesper` | the server |
-| `/usr/bin/idn-plugin-host` | Vesper Cantor's plugin helper (IDN's program, built from the pinned IDN release): the desk's CLAP/VST3 plugins run in it, so a crashing plugin takes only itself down; the desk looks for it beside `vesper` |
 | `/usr/lib/vesper/rclone` | rclone v1.76.1, unchanged, for cloud backup ([below](#cloud-backup-rclone)); the service finds it by `IDN_RCLONE`; licence in `/usr/share/doc/vesper/RCLONE-NOTICE.txt` |
 | `/usr/lib/vesper/idn/bin/` | IDN's programs folder ([below](#idns-helper-programs-idn-codec-ffmpeg-ffprobe)): `idn-codec` (built from the pinned IDN release), FFmpeg's `ffmpeg` and `ffprobe` (unchanged) |
 | `/usr/lib/vesper/idn/lib/` | their FFmpeg: BtbN's LGPL-only shared FFmpeg 8.1, unchanged, under its sonames (only IDN's helpers use it; the server uses Ubuntu's); `FFMPEG-NOTICE.txt` and `FFMPEG-LICENSE.txt` in `/usr/share/doc/vesper/` |
@@ -276,7 +277,7 @@ can make), else the program's own folder (the Windows install folder, a developm
 `target/<profile>/`).
 The log says the folder and each helper missing at start, and the IDN doctor (Site ▸ IDN
 checks, `GET /api/v1/diagnostics/idn`) has a group "Helper programs": one check per helper
-(`idn-codec`, `ffmpeg`, `ffprobe`, rclone, the desk's `idn-plugin-host`), a warning naming what
+(`idn-codec`, `ffmpeg`, `ffprobe`, rclone), a warning naming what
 stops working when one is missing.
 
 **FFmpeg for the helpers: bundled, on Linux too** (owner, 2026-12-15). An exception to Vesper's
@@ -329,9 +330,32 @@ server's tests: without `idn-codec` site media says so; with the helpers built
 runs (skipped, saying so, when they aren't built; needs nextest's process per test).
 `packaging/linux/smoke-test.sh` checks the installed helpers and their libraries.
 
-**Not shipped yet:** IDN's `idn` program (the offline desk on a machine: next release) and
-`idn-plugin-host` in the programs folder (the offline desk looks there; the live desk looks
-beside `vesper`, where it is).
+**Not carried yet:** IDN's `idn` program (the offline desk on a machine: next release). The
+offline desk's plugin host is `vesper` already, like the live desk's.
+
+## IDN's helpers in vesper itself
+
+Since IDN v0.4.37-Beta72 a host program can carry IDN's helpers in its own executable (IDN's
+`docs/HOSTING.md` §6, "Helpers in your own executable"): every helper `NAME` IDN starts is then
+the host program again, `vesper --idn-helper NAME ARGS…`, always in a process of its own. The
+server does this first thing in `main` (`vesper_idn_host::helpers::run_if_asked`, right after the
+captions worker), so a helper's process sets up nothing of the server (no log, no settings, no
+GPU), and every helper it starts in turn is `vesper` too.
+
+| Helper | Started by | In |
+|---|---|---|
+| `idn-plugin-host` | Vesper Cantor's desk (its CLAP/VST3 plugins: a crashing plugin takes only that process down; the desk plays that sound dry and starts it again) | `vesper` (`vesper-idn-host`'s feature `plugin-host`) |
+
+Nothing else is carried: Vesper Mosaic Display and the Launcher start no helper, and the Nodes
+Vesper hosts run no IDN module and are no machine service, so IDN's `idn`, `idn-node`,
+`idn-session`, `idn-switcher`, `idn-display` and `idn-aoip` are never started (`vesper
+--idn-helper` with one of those names, or any other, says so and exits 2). `idn-codec` stays a
+program of its own in IDN's programs folder ([above](#idns-helper-programs-idn-codec-ffmpeg-ffprobe)).
+The packages no longer install `idn-plugin-host`: dpkg removes `/usr/bin/idn-plugin-host` on the
+upgrade, and the Windows installer moves an earlier `idn-plugin-host.exe` aside with the old
+`vesper.exe` and deletes it with the previous version's files. Tests: the server's
+`idn_helpers::` (a name not carried, the plugin host starting as `vesper`), and
+`packaging/linux/smoke-test.sh`.
 
 ## Bible translations
 
@@ -504,7 +528,7 @@ and the CPU encoders are unaffected.
 
 **What the installer does** (`vesper-server-<version>-setup.exe`, NSIS, needs administrator):
 
-- installs `vesper.exe`, `idn-plugin-host.exe` (Vesper Cantor's plugin helper, beside it; moved aside and back with it on an upgrade), `rclone.exe` (cloud backup, [below](#cloud-backup-rclone); moved aside and back on an upgrade too), IDN's helper programs `idn-codec.exe`, `ffmpeg.exe` and `ffprobe.exe` ([above](#idns-helper-programs-idn-codec-ffmpeg-ffprobe); moved aside and back on an upgrade too), FFmpeg's DLLs, the browser UI (`ui\`), the Bible translations
+- installs `vesper.exe` (also IDN's helpers: [IDN's helpers in vesper](#idns-helpers-in-vesper-itself); an earlier version's `idn-plugin-host.exe` is moved aside with the old `vesper.exe` on an upgrade and deleted with it), `rclone.exe` (cloud backup, [below](#cloud-backup-rclone); moved aside and back on an upgrade too), IDN's helper programs `idn-codec.exe`, `ffmpeg.exe` and `ffprobe.exe` ([above](#idns-helper-programs-idn-codec-ffmpeg-ffprobe); moved aside and back on an upgrade too), FFmpeg's DLLs, the browser UI (`ui\`), the Bible translations
   (`scripture\`), `vesper-task.ps1` and the
   licence texts (`licenses\`: Vesper's, FFmpeg's LGPL and a notice naming the build, its source
   and the offer to provide it, rclone's MIT notice) into `C:\Program Files\Vesper`;
@@ -536,8 +560,9 @@ Mosaic Display's installer). Over an installed `vesper.exe` the installer:
 
 1. stops the server with **its own** `vesper-task.ps1` (extracted to its temporary folder, `-Stop
    -Dir <install folder>`), never the installed one: it disables and ends the task, ends every
-   program run from the install folder (`vesper.exe` first, then helpers such as Vesper Cantor's
-   `idn-plugin-host.exe`, which can outlive a killed `vesper.exe`) and **waits** up to 30 s for
+   program run from the install folder (the server's `vesper.exe` first, then helpers such as
+   Vesper Cantor's plugin host, `vesper.exe --idn-helper idn-plugin-host`, which can outlive a
+   killed server) and **waits** up to 30 s for
    them to exit (`-Stop` exits 1 when one still runs; uninstalling does the same). Up to 0.5.2 the script didn't wait, and a silent NSIS `File` that can't
    overwrite a file in use skips it (its Abort/Retry/Ignore box defaults to Ignore) and carries
    on: the installer exited 0 with the old `vesper.exe`, and the Launcher found the old version
@@ -762,6 +787,12 @@ PowerPoint import (any real deck with a chart or a table in it):
     chart / table now show as pictures in their places (the report: "drawn from the slide's
     picture", pictures by LibreOffice), and the slides' text is still editable. Also with the
     server running as SYSTEM (the default install) and with nobody logged in.
+20. IDN's helpers in `vesper.exe` (an upgrade from a version that had `idn-plugin-host.exe`):
+    the install folder has no `idn-plugin-host.exe` afterwards. Vesper Cantor | Live ▸ a
+    channel's plugins ▸ Rescan, with a CLAP or VST3 plugin installed: it is listed, and Task
+    Manager (Details, the "Command line" column) shows a second `vesper.exe` with
+    `--idn-helper idn-plugin-host`; no console window opens, headless or with screens on this
+    PC's monitors. Ending that process: the channel plays on dry and the plugin is back shortly.
 
 Oriel (`Vesper Oriel_<version>_x64-setup.exe`):
 

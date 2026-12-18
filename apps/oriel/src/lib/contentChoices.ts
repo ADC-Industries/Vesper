@@ -67,10 +67,12 @@ export function countText(kind: DocumentKind, n: number | undefined): string | n
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
-/** A side's details for the dialog ("Changed Dec 17, 9:05 AM · 12 slides"). */
-export function sideLines(kind: DocumentKind, s: ChoiceSide | undefined, when: (t: string | number) => string): string[] {
+/** A side's details for the dialog ("Changed Dec 17, 9:05 AM · 12 slides"). The time: this
+ * server's own `modifiedAt` for "mine"; for theirs, when the other campus made its change
+ * (`changedAt`), else its `modifiedAt`, else when its file arrived here. */
+export function sideLines(kind: DocumentKind, side: "mine" | "theirs", s: ChoiceSide | undefined, when: (t: string | number) => string): string[] {
   if (!s) return ["Not on this server"];
-  const changed = s.modifiedAt ?? s.fileChangedAt;
+  const changed = side === "mine" ? s.modifiedAt : (s.changedAt ?? s.modifiedAt ?? s.fileChangedAt);
   return [changed !== undefined ? `Changed ${when(changed)}` : null, countText(kind, s.count)].filter((x): x is string => !!x);
 }
 
@@ -103,10 +105,22 @@ export function syncedCampuses(list: readonly CollectionSync[], collection: stri
   return c?.synced ? c.campuses : null;
 }
 
-/** The owner's scope question. */
-export function scopeQuestion(campuses: readonly string[]): string {
+/** The owner's scope question (`act`: what is done, "delete it" by default). */
+export function scopeQuestion(campuses: readonly string[], act = "delete it"): string {
   const to = joinNames(campuses) || "other campuses";
-  return `This is synced to ${to}. Would you like to delete it only here, or at all synced locations?`;
+  return `This is synced to ${to}. Would you like to ${act} only here, or at all synced locations?`;
+}
+
+/** The scope prompt for taking items (`names`) out of bin `bin` in a collection synced to
+ * `campuses`: the delete dialog's, worded for a bin; "Only here" is its default. */
+export function removeFromBinAsk(bin: string, names: readonly string[], campuses: string[]) {
+  const one = names.length === 1;
+  return {
+    title: one ? `Remove “${names[0]}” from “${bin}”` : `Remove ${names.length} files from “${bin}”`,
+    message: one ? "Its file stays in the collection." : "Their files stay in the collection.",
+    campuses,
+    act: one ? "take it out of the bin" : "take them out of the bin",
+  };
 }
 
 /** What can hold contents: a playlist folder, a media bin, a bin folder. */

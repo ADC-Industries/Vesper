@@ -52,8 +52,9 @@ if [[ $build == 1 ]]; then
   "$root/scripts/fetch-propresenter-proto.sh"
   # YouVersion Platform's app key from this machine's private file, if any (never printed).
   source "$root/packaging/youversion-key.sh"
-  # (idn-plugin-host.exe: Vesper Cantor's plugin helper, IDN's own program, beside vesper.exe.)
-  (cd "$root" && cargo build --release --locked --target "$target" -p vesper-server --bin vesper -p idn-plugin-host --bin idn-plugin-host)
+  # (IDN's plugin host for Vesper Cantor's desk is vesper.exe itself: `vesper.exe --idn-helper
+  # idn-plugin-host`, crates/vesper-idn-host/src/helpers.rs.)
+  (cd "$root" && cargo build --release --locked --target "$target" -p vesper-server --bin vesper)
   # IDN's helper programs (idn-codec.exe built from the pinned IDN release against the same
   # FFmpeg; ffmpeg.exe and ffprobe.exe from that FFmpeg build), in this environment.
   helpers="$("$root/packaging/idn-helpers.sh" windows-x64)"
@@ -62,12 +63,10 @@ if [[ $build == 1 ]]; then
 fi
 [[ $build == 1 ]] || helpers="$("$root/packaging/idn-helpers.sh" windows-x64 --no-build)"
 exe="$target_dir/$target/release/vesper.exe"
-plugin_host="$target_dir/$target/release/idn-plugin-host.exe"
 ui="$root/apps/oriel/dist"
 # The bundled Bible translations (scripts/fetch-scripture.sh).
 scripture="${VESPER_SCRIPTURE_DIR:-$target_dir/scripture}"
 [[ -f "$exe" ]] || { echo "missing $exe (build first)" >&2; exit 1; }
-[[ -f "$plugin_host" ]] || { echo "missing $plugin_host (build first)" >&2; exit 1; }
 [[ -f "$ui/index.html" ]] || { echo "missing $ui (npm run build in apps/oriel)" >&2; exit 1; }
 compgen -G "$scripture/*.vbible" > /dev/null \
   || { echo "no Bible translations in $scripture (scripts/fetch-scripture.sh)" >&2; exit 1; }
@@ -78,9 +77,6 @@ rm -rf -- "$stage"
 mkdir -p "$stage/licenses"
 cp "$exe" "$stage/vesper.exe"
 x86_64-w64-mingw32-strip "$stage/vesper.exe"
-# Vesper Cantor's plugin host (CLAP/VST3 plugins run in it), where the desk looks for it.
-cp "$plugin_host" "$stage/idn-plugin-host.exe"
-x86_64-w64-mingw32-strip "$stage/idn-plugin-host.exe"
 # FFmpeg's libraries. Not its ffmpeg and ffprobe tools: media preparation probes and converts
 # in the server through IDN's FFmpeg adapter on these DLLs (IDN Beta14, docs/MEDIA-PREP-PLAN.md).
 cp "$ffmpeg"/bin/av*.dll "$ffmpeg"/bin/sw*.dll "$stage/"
@@ -135,13 +131,13 @@ while read -r dll; do
       ;;
     *) echo "a program imports $dll, which is neither shipped nor part of Windows" >&2; missing=1 ;;
   esac
-done < <(x86_64-w64-mingw32-objdump -p "$stage/vesper.exe" "$stage/idn-plugin-host.exe" \
+done < <(x86_64-w64-mingw32-objdump -p "$stage/vesper.exe" \
   "$stage/idn-codec.exe" "$stage/ffmpeg.exe" "$stage/ffprobe.exe" | sed -n 's/^\s*DLL Name: //p' | sort -u)
 [[ $missing == 0 ]] || exit 1
 
 # One checked File per program file (upgrade-steps.nsh's InstallFile): an installation that
 # can't write one of them fails, naming it, instead of keeping the old one.
-for f in "$stage/vesper.exe" "$stage/idn-plugin-host.exe" "$stage/rclone.exe" \
+for f in "$stage/vesper.exe" "$stage/rclone.exe" \
   "$stage/idn-codec.exe" "$stage/ffmpeg.exe" "$stage/ffprobe.exe" "$stage"/*.dll; do
   printf '!insertmacro InstallFile "%s"\n' "$(basename "$f")"
 done > "$stage/program-files.nsh"

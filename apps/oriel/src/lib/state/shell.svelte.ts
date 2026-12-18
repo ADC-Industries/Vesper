@@ -37,6 +37,8 @@ export interface DeleteAsk {
   message: string;
   /** The campuses the collection is synced to (null: not synced). */
   campuses: string[] | null;
+  /** The scope question's act when it isn't a delete ("take it out of the bin"). */
+  act?: string;
   /** The contents question, when it holds anything. */
   contents?: {
     holder: ContentsHolder;

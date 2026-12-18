@@ -82,7 +82,7 @@ playlist packages; see [What's left](#whats-left)).
 ## Content on the library's sets (owner, 2026-12-17; as built, stages 1–7)
 
 The richer-sets plan: a collection's presentations, themes, shelves, playlists and playlist
-folders also live on IDN's library sets (Beta71), so the library's sync carries them between
+folders also live on IDN's library sets (Beta71; Beta72 since 2026-12-18), so the library's sync carries them between
 campuses as it carries bins. Code: `vesper_codex::content_file`, `content_sets`,
 `content_publish`, `content_readback`, `content_choices`, `content_deletes` (bins:
 `bin_sets`). The REST API and the documents are unchanged; the protocol README's "Content on
@@ -104,7 +104,8 @@ the library's sets" says what clients see.
 - **Publish pass.** Woken with the bins' pass after every write (and a full check every
   minute): a document whose fingerprint differs from the one last published is unpublished;
   its file is built again, and other bytes change the entry against the recorded revision (the
-  entry and its file in one call; the item keeps its id). A change refused as made elsewhere
+  entry and its file in one call, a file past IDN's inline limit through the host's
+  `set_entry_make_from` / `set_entry_change_from`; the item keeps its id). A change refused as made elsewhere
   marks the document "needs a choice", never overwritten. A deleted document's entry goes with
   its file into the library's trash.
 - **Read-back.** After each pass, the set events since last time (IDN `set_changes`) are read:
@@ -119,13 +120,19 @@ the library's sets" says what clients see.
   collections were joined. "Theirs" reads the other version in (this one kept in the
   history; the answer's `replaced {kind, id, version}` is its Undo through the history
   restore, for presentations, playlists, themes and libraries); "mine" writes this one over
-  (IDN keeps the other as a version of the item).
+  (IDN keeps the other as a version of the item). The other side carries when that campus
+  made its change (`changedAt`: IDN's `conflict_by.at` for a pair kept twice, else the
+  entry's `changed`). The same change made at two campuses is no pair (IDN Beta72).
 - **Deletes and their scopes.** In a synced collection a delete is "only here" (default, IDN
   `deletes: local`) or "everywhere" (that one delete); playlists follow their own set's
   sharing. A delete made everywhere at another campus puts the document (or bin) into this
   campus's trash, not while it is live, unless "Accept deletes made everywhere" is off (then
   IDN refuses them on every synced set). Any other entry gone from a set doesn't delete a
-  document here: the pass publishes it again. A folder's or bin's delete that moved its
+  document here: the pass publishes it again. After a catch-up reset (the set events lost),
+  IDN's `sync_deleted` (what sync deleted here, a delete made everywhere elsewhere) is taken as
+  those events would have been; what `sync_left` lists (taken out here only, by hand or by
+  Vesper's own "only here") is not. Taking a media item out of a bin takes the same scope
+  (see `MEDIA-BINS-CODEX-PLAN.md`). A folder's or bin's delete that moved its
   contents (`up`, `move`) keeps what moved where with its trash entry; the restore's `putBack`
   returns what is still there.
 - **Bin settings.** Each bin's items' own settings travel as one `bin` entry (`vesper.bin`,

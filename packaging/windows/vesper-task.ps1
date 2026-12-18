@@ -10,7 +10,8 @@
 # back about a minute after a crash. The data folder is readable and writable only by SYSTEM,
 # Administrators and (with -Desktop) that user.
 # -Stop stops the server and disables the task (it stays stopped), stops every program run
-# from the install folder (vesper.exe, idn-plugin-host.exe), waits up to 30 s for them to exit
+# from the install folder (vesper.exe and IDN's helpers, which are vesper.exe too), waits up to
+# 30 s for them to exit
 # and exits 1 when one doesn't; -Resume enables and starts
 # the existing task again (by hand; the installer, when an upgrade fails after -Stop, runs the
 # same two commands inline, since the installed script may predate -Resume). A failed
@@ -43,12 +44,13 @@ function Stop-Vesper {
         Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
     }
     # Stop-ScheduledTask ends the task's process; make sure nothing run from this folder still
-    # holds its files: vesper.exe (say one started by hand) and every helper beside it, such as
-    # idn-plugin-host.exe (Vesper Cantor's plugins), which can outlive a vesper.exe that was
-    # killed (the installer then could not replace it: bug run 3). vesper.exe is stopped first,
-    # so it can't start a helper again meanwhile. Matched by Win32_Process.ExecutablePath under
-    # this folder (case-insensitive), which a 32-bit PowerShell can read for a 64-bit process
-    # too (Get-Process's Path can't).
+    # holds its files: vesper.exe (say one started by hand) and every helper, such as the
+    # plugin host of Vesper Cantor's desk (vesper.exe --idn-helper idn-plugin-host; an older
+    # version's idn-plugin-host.exe), which can outlive a vesper.exe that was killed (the
+    # installer then could not replace it: bug run 3). The server is stopped first (the
+    # vesper.exe without --idn-helper), so it can't start a helper again meanwhile. Matched by
+    # Win32_Process.ExecutablePath under this folder (case-insensitive), which a 32-bit
+    # PowerShell can read for a 64-bit process too (Get-Process's Path can't).
     # Stop-Process returns before the process has exited and Windows has let go of its files:
     # waited for, up to 30 s, or the files can't be replaced (0.4.3's upgrades).
     $prefix = ($dir.TrimEnd('\') + '\').ToLowerInvariant()
@@ -56,7 +58,7 @@ function Stop-Vesper {
     while ($true) {
         $left = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
             Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().StartsWith($prefix) } |
-            Sort-Object @{ Expression = { if ($_.Name -ieq 'vesper.exe') { 0 } else { 1 } } })
+            Sort-Object @{ Expression = { if ($_.Name -ieq 'vesper.exe' -and "$($_.CommandLine)" -notmatch '--idn-helper') { 0 } else { 1 } } })
         $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
         $running = [bool]($task -and $task.State -eq 'Running')

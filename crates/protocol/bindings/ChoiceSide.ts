@@ -17,7 +17,13 @@ modifiedAt?: string,
  */
 count?: number, 
 /**
- * The other side only: when its content file last changed on this box (Unix ms), when
- * the file is here.
+ * The other side only: when the other campus made its change (Unix ms; for a pair
+ * kept twice, the time its `conflict_by` gives, else the entry's last change), when
+ * the library says. The time a dialog shows for that side.
+ */
+changedAt?: number, 
+/**
+ * The other side only: when its content file last changed on this box (Unix ms: when
+ * the change arrived here, not when it was made), when the file is here.
  */
 fileChangedAt?: number, };
