@@ -135,6 +135,63 @@ change to cross (the publish pass runs within seconds, the library's sync on its
     every campus); the file stays in the libraries (Vesper never deletes media). A picture a
     presentation on B still names is put back into the set by B within a minute.
 
+## Playlists' media (playlists shared alone)
+
+26a. **Do:** On both campuses set the joined collection to "not shared" and its playlists to
+    "both" (B keeps the library on demand, the collection kept ready). Wait a minute.
+    **See:** Both campuses list one "<collection> · Playlists" set (the earliest linked: the one made first, else the lower id) with a
+    "Playlist media" set under it; the collection's own set is no longer synced. After a
+    minute or two each campus's library holds only that one playlists' set for the collection
+    (the other campus's own is gone where it was made; the other campus may have taken it
+    for a moment, read-only, until then), and
+    the sync status shows nothing left to send.
+26a2. **Do:** On B, give its other (own, never joined) collection the same name as the joined
+    one and set its playlists to "both" as well.
+    **See:** A takes B's other collection's playlists' set for a moment at most (read-only,
+    to read its marker) and then lets it go for good; it never lists it as the joined
+    collection's, and that collection's playlists don't mix with the joined one's on either
+    campus.
+26a3. **Do:** Join a new collection from A on B, and at once (within a few seconds, before
+    any pass) set it to "not shared" with its playlists "both" on both campuses. Add a
+    playlist on A.
+    **See:** Within a few minutes both campuses sync the same one playlists' set for it, and
+    A's playlist shows on B.
+26b. **Do:** On A, upload a new picture and a new sound, and put both in a playlist (and a
+    third picture in a media playlist).
+    **See:** Both playlists arrive on B; the picture and sound show "not on this box yet" until
+    they are copied, then play on B. In the library's own tools, A's "Playlist media" set holds
+    the three items, and B's lists the same items under the same ids.
+26c. **Do:** Before A uses it, put a file into B's library by hand; then on A upload the same
+    file (same bytes) and add it to a playlist.
+    **See:** B's playlist plays B's own copy. B's "Playlist media" set names A's item for
+    those bytes, not B's; B's library lists A's item as not local, and it stays not local.
+26d. **Do:** On A, add a presentation made after step 26a (with a picture background and a
+    theme of its own) to the playlist.
+    **See:** The playlist reaches B naming B's own copy of it: a new presentation in a shelf
+    "From <A's campus name>" in the joined collection, with the picture and the theme (a copy
+    of A's theme, once). B can run the service.
+26d2. **Do:** On A, make a second playlist with the same presentation; then edit the
+    presentation on A.
+    **See:** B's second playlist uses the same copy (no second one). The edit stays on A: B's
+    copy keeps its words, and A's playlists still name A's presentation.
+26d3. **Do:** On B, delete the copy.
+    **See:** It isn't made again; B's playlist shows that item as missing. Restoring it from
+    B's trash brings it back into the playlist.
+26e. **Do:** On A, take the picture out of the playlist.
+    **See:** Within a minute the picture leaves the "Playlist media" set on both campuses; the
+    file stays in both libraries.
+26f. **Do:** On A, set the playlists back to "not shared".
+    **See:** Nothing is deleted on either campus; new playlists and media made on A no longer
+    reach B.
+26g0. **Do:** With the whole collection and its playlists shared, add a presentation to a
+    playlist on A.
+    **See:** B's playlist names the same presentation (the same document at both): no copy,
+    no "From …" shelf.
+26g. **Do:** With the whole collection and its playlists shared, use one picture in a
+    presentation and in a playlist on A.
+    **See:** B has one item for it (the same id as A's), in both "Document media" and
+    "Playlist media", copied once.
+
 ## Bigger and odd cases
 
 27. **Do:** On A, make a presentation with many slides and pictures so its content file is

@@ -1351,7 +1351,19 @@ above is unchanged; what clients see of it:
   Themes; its playlists are a top-level set of their own, `<collection> · Playlists`, with a
   sharing switch of their own (`CollectionSharing.playlists`). Each part set has a marker
   entry (kind `vesper-part`), which is how it is found again at any campus; bins never take
-  one. No order is sent or read for library content (each operator sorts and searches); a
+  one. The Presentations part and the playlists' set each hold a **playlists link** per
+  campus (kind `vesper-link`, data `{"playlists": <set>, "top": <collection's set>, "seen":
+  [<sets linked before it>], "v": 1}`, no item, made by the campus that made that playlists'
+  set): they travel with the collection's set and with the playlists, and tell the other
+  campuses which playlists' sets are this collection's (never told by name: two collections
+  may have one name). The campuses settle on the earliest linked (a set whose link has seen
+  another gives way to it; then the lowest id), and each keeps that one even when another
+  set of its own has a lower id; a part set that changes is read back whole. A campus taking
+  playlists that has no link to another campus's set yet (the collection switched to
+  playlists only before its link went through) takes, read-only, the sets in the place that
+  carry its playlists' set's name and that another campus wrote, and reads their marker
+  (`{"part": "playlists", "top"}`): one naming its collection's set counts as linked, one
+  naming another collection is let go. No order is sent or read for library content (each operator sorts and searches); a
   playlist's item order is inside its file.
 - **Read back.** What reaches the sets from elsewhere (another campus, the library's own
   tools) is written into the documents as an ordinary change (`documentChanged`, the version it
@@ -1372,7 +1384,7 @@ above is unchanged; what clients see of it:
   `theirs` puts it into the trash.
 - **Deletes** take a [scope](#a-deletes-scope): only here (default) or everywhere. One made
   everywhere at another campus puts the document into this campus's trash (not while it is
-  live) unless "Accept deletes made everywhere" is off (`acceptDeletesEverywhere`); any other
+  in use: see below) unless "Accept deletes made everywhere" is off (`acceptDeletesEverywhere`); any other
   entry gone from a set does not delete a document here (the pass publishes it again, in the
   same entry taken again). A document deleted only here and put back (Undo, a restore from
   the trash) goes on in its old entry, as the other campuses have it (changed there
@@ -1381,17 +1393,53 @@ above is unchanged; what clients see of it:
   (name, enabled, trigger, `addedAt`) travel as one `bin` entry whose file `vesper.bin` is in
   `<collection folder>/Vesper/Bins`, keyed by library item. A bin's set deleted everywhere at
   another campus puts the bin into the trash here.
+- **Not while in use.** A document or bin deleted everywhere at another campus stays until
+  nothing of it is live on any box of this campus that shows its collection: the box holding
+  the Codex, and every show box online. It goes into the trash at the first pass after that. In
+  use means live on a layer (the presentation of a live slide or announcement, the playlist it
+  came from, media on the media, slide-media and audio layers), a presentation of a live
+  playlist, or, for a bin, one of its items' media live. Each show box tells the Codex what
+  is live on it over the box-to-Codex link (`live: {collection, documents: [{kind, id}]}` in
+  `vesper.codex.hello`, at most 64 documents). It sends this with every poll (30 s) and within
+  a few seconds of a change (once the change has held for 2 s). The Codex counts a box's last
+  report for 10 minutes. A box that is offline for longer, or an older box that sends no
+  report, counts as using nothing. The report is used for nothing else.
 - **Documents' media** are items of the collection's set of documents' media (a child of its
-  top-level set named "Document media", marker part `media`), each under the item that set
-  already has for those bytes (never a second item for the same SHA-256); one no published
-  document names any more leaves that set at every campus (the item stays; a campus whose
-  documents still name it puts it back). Unlike the content
-  parts it is **not pinned**: another campus lists its items and copies them by its own rules
-  (a collection kept ready pins what its playlists and bins use; others are fetched on
-  request, `POST /codex/library/fetch`, or by size limit). Content files are never media: the
-  media lists, duplicates and bins leave them out.
-- **Pins.** The part sets are pinned on the Codex box (holder `vesper-codex-content`), so an
-  on-demand library keeps every content file here.
+  top-level set named "Document media", marker part `media`): what its presentations and
+  themes name. **Playlists' media** (the media and audio items of its playlists, media and
+  audio playlists included) are items of the playlists' media set (a child of the playlists'
+  own set named "Playlist media", the same marker), so a collection whose playlists alone are
+  shared (`CollectionSharing.playlists`) sends the media they use with them; turning that off
+  stops both and deletes nothing. **Presentations a playlist names** (and the themes they
+  use) travel with the playlists too, in a third child of the playlists' set, "Playlist
+  presentations" (marker part `copies`, pinned by entry kind): an entry each, naming the same
+  content item as its part's entry, data `{"v": 1, "id", "sha256", "from": <campus>}`; it
+  leaves (at every campus) once no playlist names it. A campus the playlists reach that has no
+  live document of that id makes its **own copy**: a new id, in a shelf "From <campus>", its
+  media named by their items (an item here with the same SHA-256 used), its themes the local
+  theme of that id or this campus's copy of it (made once); the copy's `import` says
+  `{"source": "vesperCampus", "originalId", "originalName", "unmapped": {"campus"}}`. Each
+  original is copied once (the record keeps original → copy): a later playlist naming it uses
+  the copy, a changed original never updates it, and a copy deleted here is not made again
+  (the playlist then names the original, missing here; restoring the copy from the trash
+  brings it back). The playlist at that campus names the copy; what it sends names the
+  original, so the other campuses' playlist never changes. A copy is an ordinary document
+  (edited, deleted, published in that campus's own sets), never sent back as a change of the
+  original. With the whole collection shared as well, the original is there and no copy is
+  made. Each item is under the item that set already has for those
+  bytes (never a second item for the same SHA-256); one no published document names any more
+  leaves its set at every campus (the item stays; a campus whose documents still name it puts
+  it back). An item a presentation and a playlist both name is in both sets: one item. Unlike
+  the content parts these sets are **not pinned**: another campus lists their items and copies
+  them by its own rules (a collection kept ready pins what its playlists and bins use; others
+  are fetched on request, `POST /codex/library/fetch`, or by size limit). A file that campus
+  already has (the same SHA-256) is used there in place of the item named and never fetched for
+  it. The presentations a playlist names travel only with the collection's own set, not with
+  the playlists'. Content files are never media: the media lists, duplicates and bins leave
+  them out.
+- **Pins.** The Presentations and Themes part sets are pinned on the Codex box (holder
+  `vesper-codex-content`), the playlists' own set by its playlist entries (not its media
+  set), so an on-demand library keeps every content file here.
 - **Start.** A collection's first passes are its conversion (its documents copied to
   `collections/<id>/pre-sets/`, every document published, recorded in `codex/content-sets.json`
   step by step); a second start finds everything published and writes nothing.
@@ -1501,7 +1549,7 @@ box): per collection with any, the documents (presentations, playlists, themes, 
 | `GET /api/v1/codex/content/synced` | `CollectionSync[] {collection, name, synced, campuses, playlistsSynced?, playlistsCampuses?}`: whether each collection's content is synced with another campus, and with which (by name), for a delete's scope prompt; its playlists have a set and a switch of their own (`playlistsSynced`, `playlistsCampuses`: used for a delete of playlists and playlist folders only) |
 | `POST /api/v1/codex/library/{id}/choose` | `ChooseLibraryCopy {theirs}` → `LibraryItem`: an item changed at two places of a synced library (`needsChoice`) settled: `theirs` takes the other place's version, else this one's stays. `409` with the library's reason |
 | `GET /api/v1/codex/library/sharing` | `LibrarySharing {settings: LibrarySharingSettings, connected, problem?, shared: SharedCollectionStatus[] {collection?, set, mode, campuses, waiting, needsChoice, failed, errors}, available: AvailableShared[] {set, name, campuses: how many campuses share it}}` (a set is listed once the place has its name, never by its id; an attach of one not listed yet answers `404`): sharing the media library between campuses (per collection; the collection's top-level library set syncs through the shared place). Collections no longer in the Codex (deleted, in the collection trash) are left out of `settings.collections`. Any paired client (changing it is the admins'); on a show box `409 codexElsewhere` |
-| `PUT /api/v1/codex/library/sharing` | `LibrarySharingSettings {enabled, place: {kind: "none"} \| {kind: "folder", path}, campusName, keepFiles: "all" \| "pinnedOrUsed", syncMaxMb, collections: CollectionSharing[] {collection, mode: "notShared" \| "publish" \| "take" \| "both", keepReady, playlists?: "notShared" \| "publish" \| "take" \| "both"}, acceptDeletesEverywhere}` → `LibrarySharing`: (`playlists`, default `notShared`: the collection's playlists are a top-level set of their own, `<collection> · Playlists`, with this switch of their own (another campus's found in the place by that name); a status row for that set says `playlists: true`, and such sets are never listed in `available`) applied at once and at every start (`acceptDeletesEverywhere`, on by default: a delete another campus makes "everywhere" puts the document into this campus's trash, not while it is in use; off: such deletes are refused on every synced set; `enabled`: campus sync, off by default; while off the place and modes are kept as saved, nothing is synced and an attach answers `409`; the folder: an absolute path to an existing folder on the Codex box; `syncMaxMb`: the biggest file copied between campuses by itself, MB, default 1024, `0` no limit, at most 1048576: a bigger one is listed `notLocal` with `tooBig` and fetched on request or when pinned; entries of collections not in the Codex are left out; `400` with `field`). Admins, audited `codex.setLibrarySharing` |
+| `PUT /api/v1/codex/library/sharing` | `LibrarySharingSettings {enabled, place: {kind: "none"} \| {kind: "folder", path}, campusName, keepFiles: "all" \| "pinnedOrUsed", syncMaxMb, collections: CollectionSharing[] {collection, mode: "notShared" \| "publish" \| "take" \| "both", keepReady, playlists?: "notShared" \| "publish" \| "take" \| "both"}, acceptDeletesEverywhere}` → `LibrarySharing`: (`playlists`, default `notShared`: the collection's playlists are a top-level set of their own, `<collection> · Playlists`, with this switch of their own; one playlists' set is synced per collection, the lowest id of its own and the sets the place holds that a playlists link in the collection's Presentations part names (taken: the linked one only; never another set by its name; a collection never joined with another campus's has no links and takes none); a status row for that set says `playlists: true`, and such sets are never listed in `available`) applied at once and at every start (`acceptDeletesEverywhere`, on by default: a delete another campus makes "everywhere" puts the document into this campus's trash, not while it is in use; off: such deletes are refused on every synced set; `enabled`: campus sync, off by default; while off the place and modes are kept as saved, nothing is synced and an attach answers `409`; the folder: an absolute path to an existing folder on the Codex box; `syncMaxMb`: the biggest file copied between campuses by itself, MB, default 1024, `0` no limit, at most 1048576: a bigger one is listed `notLocal` with `tooBig` and fetched on request or when pinned; entries of collections not in the Codex are left out; `400` with `field`). Admins, audited `codex.setLibrarySharing` |
 | `POST /api/v1/codex/library/sharing/attach` | `AttachSharedSet {set, collection?, mode: "take" \| "both"}` → `LibrarySharing`: a collection another campus shares (in `available`) taken into a new collection named like it, or into an existing collection not shared yet (its own bins' sets give way to the taken ones; its bin documents stay). `404` when no campus shares it now, `409` when it is taken already or the collection is shared. Admins, audited `codex.attachSharedCollection` |
 | `GET /api/v1/codex/library/ready?playlist=&collection=` | `MediaReadiness {items, boxes: BoxReadiness[] {name, fingerprint, codex, asOf, local, fetching, fetchingDone, fetchingTotal, notLocal, tooBig, failed: [{id, why}], needsChoice, notReady, pinned, bytesUsed, capBytes, freeBytes}}`: whether the library media a playlist (its items and their presentations) or a collection uses are on the Codex box and on each show box following it and online (heard from in the last 10 minutes; as of their last mirror report). `400` without either; on a show box `409 codexElsewhere` |
 | `POST /api/v1/codex/library/pin` | `PinMedia {items, pin}` → `PinnedMedia {pinned}`: library items pinned by hand on the Codex box (fetched now and kept, a file over the sync size limit too), or no longer (`pin: false`). A recording or a file in the library's `Exports/` (never synced between campuses) or an item the library doesn't have: `400` with `field`. Operators (a refusal audited `codex.pinMedia`); on a show box `409 codexElsewhere` |

@@ -256,6 +256,7 @@ pub fn list(sh: &Shared) -> ContentChoices {
                             top: String::new(),
                             library_folder: String::new(),
                             content: c.clone(),
+                            playlists: None,
                         });
                         let local = input.as_ref().and_then(|i| cp::local_sha(i, kind, id));
                         match mine_is_second(our, d, local.as_deref(), kind, f, s) {
@@ -325,6 +326,7 @@ fn settle(
             top: String::new(),
             library_folder: super::library::folder_for(&name, collection),
             content,
+            playlists: None,
         });
     let mut record = Record::load(&dir);
     let read = settle_in(

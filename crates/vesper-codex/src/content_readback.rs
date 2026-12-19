@@ -23,9 +23,11 @@
 //!   folder from the entry's set folder (IDN merges where an entry is per entry). Library
 //!   media a document names that this collection has no asset for get one (from the content
 //!   file's assets): the item named when its file is here, else an item here with the same
-//!   SHA-256 (no second copy), else the item named, not here yet (it came in the collection's set
-//!   of documents' media, [`super::content_publish`]: fetched by the campuses' rules;
-//!   the document opens, its media missing until then). Order is never read (nor sent): a document keeps its place
+//!   SHA-256 (no second copy: that file is never fetched for it), else the item named, not
+//!   here yet (it came in the collection's set of documents' media, or a playlist's in the
+//!   playlists' media set, [`super::content_publish`]: fetched by the campuses' rules; the
+//!   document opens, its media missing until then). The document's record keeps the items its
+//!   file names, so this campus's pass never adds its own copy of those bytes to the set. Order is never read (nor sent): a document keeps its place
 //!   here. The record takes the entry's revision and the document's new fingerprint, so the
 //!   pass doesn't publish it straight back.
 //! - **Held.** Never over an edit here not yet published ([`Record::unpublished`]: the pass
@@ -700,6 +702,9 @@ fn entry(
         plan.docs.push(read(doc));
         return;
     }
+    // The library items its content file names (its record's media: the items the
+    // publishing campus put in the media set, never a copy here beside them).
+    let mut file_media: Option<Vec<String>> = None;
     let mut doc = if kind == EntryKind::Library {
         let mut doc = local_doc(c, dk, id).unwrap_or_else(|| {
             serde_json::to_value(Library {
@@ -766,6 +771,10 @@ fn entry(
                 .push(format!("{key}: its content file holds another document"));
             return;
         }
+        let mut items: Vec<String> = file.assets.values().map(|a| a.item.clone()).collect();
+        items.sort();
+        items.dedup();
+        file_media = Some(items);
         // Library media it names that this collection has no asset for.
         for (aid, a) in &file.assets {
             let Ok(aid) = aid.parse::<uuid::Uuid>() else {
@@ -782,8 +791,8 @@ fn entry(
             }
             // Its item: the one named when its file is here, else one here with the same
             // SHA-256 (no second copy), else the one named, not here yet (it travels in the
-            // collection's set of documents' media: listed, fetched by the campuses' rules;
-            // the asset missing meanwhile).
+            // collection's set of documents' media, a playlist's in the playlists' media set:
+            // listed, fetched by the campuses' rules; the asset missing meanwhile).
             let asset = MediaAsset {
                 id: aid,
                 name: a.name.clone(),
@@ -821,6 +830,11 @@ fn entry(
         }
         doc
     };
+    // A playlist names the copies made here of presentations that aren't here themselves
+    // ([`super::content_copies`]).
+    if kind == EntryKind::Playlist {
+        super::content_copies::as_received(c, &mut doc);
+    }
     if edited_while_held {
         // Readable now, edited here meanwhile: a person chooses.
         tracing::info!(collection = %input.id, doc = %key, "Codex: a document held unread is readable now and was edited here meanwhile: waits for a choice");
@@ -842,7 +856,11 @@ fn entry(
     {
         o.insert("sortKey".into(), k.clone());
     }
-    plan.docs.push(read(doc));
+    let mut d = read(doc);
+    if let (Some(m), Some((_, r))) = (file_media, d.record.as_mut()) {
+        r.media = Some(m);
+    }
+    plan.docs.push(d);
 }
 
 /// Kept unread (see the module docs): told (and counted) once, read again each pass.
@@ -1211,13 +1229,11 @@ pub struct ReadPass {
     pub waiting: BTreeSet<(CollectionId, String)>,
 }
 
-/// Whether document `id` of `kind` of `collection` is in use on this box: live, or a
-/// presentation of the live playlist.
-fn in_use(sh: &Shared, collection: CollectionId, kind: DocumentKind, id: uuid::Uuid) -> bool {
-    if sh.codex().active != collection {
-        return false;
-    }
-    let live = sh.live_documents();
+/// Whether document `id` of `kind` of `collection` is in use on this box or on a show box of
+/// the site that shows the collection and is online ([`super::box_live`]): live, or a
+/// presentation of a live playlist.
+pub fn in_use(sh: &Shared, collection: CollectionId, kind: DocumentKind, id: uuid::Uuid) -> bool {
+    let live = live_anywhere(sh, collection);
     if live.contains(&(kind, id)) {
         return true;
     }
@@ -1236,6 +1252,40 @@ fn in_use(sh: &Shared, collection: CollectionId, kind: DocumentKind, id: uuid::U
                 .map(|s| s.contains(&needle))
                 .unwrap_or(false)
         })
+}
+
+/// The documents of `collection` live on this box (when it shows the collection) and on the
+/// show boxes online that show it, as each last told ([`super::link::Link::live_on_boxes`]).
+pub fn live_anywhere(sh: &Shared, collection: CollectionId) -> Vec<(DocumentKind, uuid::Uuid)> {
+    let mut live = if sh.codex().active == collection {
+        sh.live_documents()
+    } else {
+        Vec::new()
+    };
+    live.extend(sh.codex_link().live_on_boxes(collection));
+    live
+}
+
+/// Puts document `id` of `kind` of `collection`, deleted at another campus for every campus,
+/// into the trash (by `by`) unless it is in use here or on a show box ([`in_use`]).
+/// `Ok(true)`: put into the trash; `Ok(false)`: in use, kept (the next pass tries again); `Err`: why the delete
+/// failed.
+pub async fn trash_gone(
+    sh: &Arc<Shared>,
+    show: &dyn Show,
+    collection: CollectionId,
+    kind: DocumentKind,
+    id: uuid::Uuid,
+    by: ChangeBy,
+) -> Result<bool, String> {
+    if in_use(sh, collection, kind, id) {
+        return Ok(false);
+    }
+    sh.codex_writer()
+        .delete_from_elsewhere(sh, show, collection, kind, id, by)
+        .await
+        .map(|_| true)
+        .map_err(|e| e.error.message)
 }
 
 /// The read-back (see the module docs): planned against the library, written through the
@@ -1259,6 +1309,7 @@ pub async fn read_back(sh: &Arc<Shared>, show: &dyn Show) -> ReadPass {
                 top: String::new(),
                 library_folder: super::library::folder_for(&c.collection.name, id),
                 content,
+                playlists: None,
             });
         }
         drop(codex);
@@ -1345,31 +1396,110 @@ pub async fn read_back(sh: &Arc<Shared>, show: &dyn Show) -> ReadPass {
     }
     for t in plan.trash {
         // (Marked gone elsewhere by the plan: tried again at every pass.)
-        if in_use(sh, t.collection, t.kind, t.id) {
-            tracing::debug!(collection = %t.collection, doc = %t.key, "Codex: a document deleted at another campus is in use here: kept until it isn't");
-            continue;
-        }
-        match sh
-            .codex_writer()
-            .delete_from_elsewhere(sh, show, t.collection, t.kind, t.id, by.clone())
-            .await
-        {
-            Ok(_) => {
+        match trash_gone(sh, show, t.collection, t.kind, t.id, by.clone()).await {
+            Ok(false) => {
+                tracing::debug!(collection = %t.collection, doc = %t.key, "Codex: a document deleted at another campus is in use: kept until it isn't");
+            }
+            Ok(true) => {
                 out.trashed += 1;
                 tracing::info!(collection = %t.collection, doc = %t.key, "Codex: a document deleted at another campus put into the trash");
                 if let Some(r) = record.collections.get_mut(&t.collection) {
                     r.docs.remove(&t.key);
                 }
             }
-            Err(e) => out
-                .problems
-                .push(format!("{}: deleting it: {}", t.key, e.error.message)),
+            Err(e) => out.problems.push(format!("{}: deleting it: {e}", t.key)),
         }
     }
+    copies(sh, show, &mut record, &by, &mut out).await;
     // (The record as read, with what was written: a pass meanwhile doesn't touch it.)
     if let Err(e) = record.save(&dir) {
         tracing::warn!("Codex: {e}");
     }
     out.waiting = record.waiting();
     out
+}
+
+/// The copies of other campuses' presentations the collections' playlists name, made and
+/// written, and the playlists naming them ([`super::content_copies`]), after the rest was
+/// read back.
+async fn copies(
+    sh: &Arc<Shared>,
+    show: &dyn Show,
+    record: &mut Record,
+    by: &ChangeBy,
+    out: &mut ReadPass,
+) {
+    let s = sh.clone();
+    let rec = record.clone();
+    let planned = tokio::task::spawn_blocking(move || {
+        let lib = s.library().clone();
+        let codex = s.codex();
+        let inputs: Vec<PublishInput> = codex
+            .collections
+            .iter()
+            .filter_map(|c| {
+                let id = c.collection.id;
+                Some(PublishInput {
+                    id,
+                    top: String::new(),
+                    library_folder: super::library::folder_for(&c.collection.name, id),
+                    content: s.collection_content(id)?,
+                    playlists: None,
+                })
+            })
+            .collect();
+        drop(codex);
+        super::content_copies::plan(&lib, &inputs, &rec)
+    })
+    .await;
+    let plan = match planned {
+        Ok(p) => p,
+        Err(e) => {
+            out.problems.push(e.to_string());
+            return;
+        }
+    };
+    out.problems.extend(plan.problems.iter().cloned());
+    let mut per: BTreeMap<CollectionId, Vec<ReadDoc>> = BTreeMap::new();
+    for d in plan.docs {
+        per.entry(d.collection).or_default().push(d);
+    }
+    for (collection, docs) in per {
+        let list: Vec<(DocumentKind, Value)> =
+            docs.iter().map(|d| (d.kind, d.doc.clone())).collect();
+        match sh
+            .codex_writer()
+            .merge_from_sets(sh, show, collection, list, by.clone())
+            .await
+        {
+            Ok(imported) => {
+                let skipped: Vec<(DocumentKind, String)> = imported
+                    .skipped
+                    .iter()
+                    .map(|s| {
+                        out.problems.push(format!(
+                            "{:?} {} (a copy from another campus) not written: {}",
+                            s.kind, s.id, s.reason
+                        ));
+                        (s.kind, s.id.clone())
+                    })
+                    .collect();
+                out.written += docs.len() - skipped.len().min(docs.len());
+                let rec = record.collections.entry(collection).or_default();
+                for (c, original, r) in &plan.made {
+                    if *c == collection
+                        && !skipped.iter().any(|(k, id)| {
+                            *k == DocumentKind::Presentation && *id == r.copy.to_string()
+                        })
+                    {
+                        tracing::info!(collection = %c, original = %original, copy = %r.copy, campus = %r.campus, "Codex: a presentation a playlist from another campus names copied here");
+                        rec.copies.insert(*original, r.clone());
+                    }
+                }
+            }
+            Err(e) => out
+                .problems
+                .push(format!("writing the copies: {}", e.error.message)),
+        }
+    }
 }

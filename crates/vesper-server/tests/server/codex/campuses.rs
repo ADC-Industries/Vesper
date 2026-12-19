@@ -7,8 +7,9 @@
 //! campus's items as not here, "Fetch now" and a pin fetch them, an unpinned item stays
 //! listed; readiness counts; a file over the size limit is fetched on request or when pinned
 //! (Beta67), a recording or an export can't be pinned; two attaches at once attach once;
-//! pinning and fetching are operators', reading the settings any client's. On the library
-//! host's own sync calls (Beta68). Synthetic pictures only.
+//! pinning and fetching are operators', reading the settings any client's; a collection whose
+//! playlists alone are shared sends the media they use with them. On the library host's own
+//! sync calls (Beta68). Synthetic pictures and tones only.
 
 use super::media::{create_upload, finish, noise_png, put_chunk, sha_hex};
 use crate::common::*;
@@ -2009,6 +2010,902 @@ async fn documents_media_no_document_names_leave_the_set_at_every_campus() {
         b.shared.library.server().unwrap().item(&x).is_some(),
         "the item itself stays"
     );
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+/// A synthetic tone as a WAV file (mono, 16-bit, 8 kHz, half a second; `seed` sets the pitch,
+/// so other seeds are other bytes).
+fn tone_wav(seed: u32) -> Vec<u8> {
+    let rate = 8000u32;
+    let n = rate / 2;
+    let freq = 220.0 + f64::from(seed % 400);
+    let data: Vec<u8> = (0..n)
+        .flat_map(|i| {
+            let t = f64::from(i) / f64::from(rate);
+            let v =
+                (0.4 * (2.0 * std::f64::consts::PI * freq * t).sin() * f64::from(i16::MAX)) as i16;
+            v.to_le_bytes()
+        })
+        .collect();
+    let mut out = Vec::with_capacity(44 + data.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&data);
+    out
+}
+
+/// Uploads `bytes` as `name` into collection `collection` (in no bin): its media asset and
+/// library item.
+async fn upload_media(
+    addr: SocketAddr,
+    collection: &str,
+    name: &str,
+    bytes: &[u8],
+) -> (model::MediaAssetId, String) {
+    let r = create_upload(
+        addr,
+        json!({"collection": collection, "name": name, "size": bytes.len(),
+               "sha256": sha_hex(bytes)}),
+    )
+    .await;
+    let id = ok(&r, 201, "create")["id"].as_str().unwrap().to_string();
+    ok(
+        &put_chunk(addr, &id, bytes, 0, bytes.len() as u64).await,
+        200,
+        "chunk",
+    );
+    let f = ok(&finish(addr, &id, None).await, 201, "finish");
+    (
+        serde_json::from_value(f["asset"]["id"].clone()).unwrap(),
+        f["asset"]["location"]["id"].as_str().unwrap().to_string(),
+    )
+}
+
+/// Collection `c`'s playlists' set at a campus whose Codex keeps its record in `codex`, and
+/// the playlists' sets the links in its Presentations part name.
+fn links_at(s: &RunningServer, codex: &Path, c: model::CollectionId) -> (String, Vec<String>) {
+    let r = content_publish::Record::load(codex)
+        .collections
+        .get(&c)
+        .cloned()
+        .unwrap_or_default();
+    let linked = if r.parts.presentations.is_empty() {
+        Vec::new()
+    } else {
+        cs::playlists_links(&s.shared.library, &r.parts.presentations, &r.top)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|l| l.playlists)
+            .collect()
+    };
+    (r.parts.playlists, linked)
+}
+
+/// The playlists' set two campuses settle on for a joined collection whose campuses' own sets
+/// are `own` (the earliest linked, by the links in its Presentations part at campus `s`).
+fn settled_on(s: &RunningServer, codex: &Path, c: model::CollectionId, own: [&str; 2]) -> String {
+    let r = content_publish::Record::load(codex).collections[&c].clone();
+    let links = cs::playlists_links(&s.shared.library, &r.parts.presentations, &r.top).unwrap();
+    let candidates: std::collections::BTreeSet<String> =
+        own.iter().map(|x| x.to_string()).collect();
+    cs::PlaylistsLink::earliest(&candidates, &links).unwrap()
+}
+
+/// Waits until each campus's playlists' set for the joined collection is linked at both (the
+/// links travel with the collection's set while it is shared): (A's, B's).
+async fn linked_both_ways(
+    a: &RunningServer,
+    b: &RunningServer,
+    (codex_a, col_a): (&Path, model::CollectionId),
+    (codex_b, col_b): (&Path, model::CollectionId),
+) -> (String, String) {
+    until!(&[a, b]; "each campus's playlists' set is linked at both", {
+        let ((pa, la), (pb, lb)) = (links_at(a, codex_a, col_a), links_at(b, codex_b, col_b));
+        let all = !pa.is_empty()
+            && !pb.is_empty()
+            && [&pa, &pb].iter().all(|p| la.contains(p) && lb.contains(p));
+        (all.then(|| (pa.clone(), pb.clone())), format!("A {pa} {la:?} / B {pb} {lb:?}"))
+    })
+}
+
+/// The top-level playlists' sets at a campus whose marker says they are the playlists of the
+/// collection whose set is `top` (by the marker, never by the name).
+fn playlists_sets_of(s: &RunningServer, top: &str) -> Vec<String> {
+    let lib = &s.shared.library;
+    cs::sets_brief(lib)
+        .unwrap()
+        .into_iter()
+        .filter(|(id, b)| {
+            b.set.parent.is_none()
+                && b.is_part()
+                && cs::list_raw(lib, id, &[cs::PART_KIND], None)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|e| {
+                        e.data
+                            .as_ref()
+                            .is_some_and(|d| d["part"] == "playlists" && d["top"] == top)
+                    })
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// The sets a campus syncs now.
+fn synced_at(s: &RunningServer) -> Vec<String> {
+    s.shared.library.server().unwrap().sync_status()["sets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x["set"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Collection `c`'s playlists' set as the publish pass recorded it ("" before it has one).
+fn lists_of(codex: &Path, c: model::CollectionId) -> String {
+    content_publish::Record::load(codex)
+        .collections
+        .get(&c)
+        .map(|r| r.parts.playlists.clone())
+        .unwrap_or_default()
+}
+
+/// A set's name at a campus.
+fn set_name(s: &RunningServer, set: &str) -> String {
+    cs::sets_brief(&s.shared.library).unwrap()[set]
+        .set
+        .name
+        .clone()
+}
+
+/// Owner, 2026-12-19: a collection whose playlists alone are shared sends the media its
+/// playlists use with them, in the "Playlist media" set under the playlists' own set. At the
+/// other campus (on demand, kept ready) a playlist's picture and sound arrive under their own
+/// items and are fetched; a file it already has (the same SHA-256) is named there by its own
+/// item and never fetched; an item a playlist no longer names leaves the set at both campuses
+/// (the item stays). The presentations a playlist names do not travel with the playlists.
+/// Both campuses' own collections have the SAME name here (and so do their playlists' sets),
+/// and B shares its own collection's playlists too: each pairs with its own counterpart only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_playlists_only_share_carries_the_media_its_playlists_use() {
+    let (fx_a, fx_b) = (fixture("campus10-a"), fixture("campus10-b"));
+    let place_dir = fx_a.dir.join("campus-place");
+    std::fs::create_dir_all(&place_dir).unwrap();
+    let (a, b) = (start_plain(&fx_a).await, start_plain(&fx_b).await);
+    let main_b = main_collection(b.addr).await;
+    // The two campuses' collection joined once (B took A's set), B's library on demand.
+    let (main_a, c_b, _) =
+        publish_and_take(&a, &b, &place_dir, "both", "both", "pinnedOrUsed").await;
+    let (codex_a, codex_b) = (fx_a.dir.join("codex"), fx_b.dir.join("codex"));
+    let col_a: model::CollectionId = main_a.parse().unwrap();
+    let col_b: model::CollectionId = c_b.parse().unwrap();
+    let col_main_b: model::CollectionId = main_b.parse().unwrap();
+    let (own_a, own_b) = linked_both_ways(&a, &b, (&codex_a, col_a), (&codex_b, col_b)).await;
+
+    // From now on only the playlists are shared, both ways (B's own collection's too).
+    let s = put_sharing(
+        a.addr,
+        json!({"place": place(&place_dir), "campusName": "North",
+               "collections": [{"collection": main_a, "mode": "notShared", "playlists": "both"}]}),
+    )
+    .await;
+    assert_eq!(s["settings"]["collections"][0]["playlists"], "both", "{s}");
+    put_sharing(
+        b.addr,
+        json!({"place": place(&place_dir), "campusName": "South", "keepFiles": "pinnedOrUsed",
+               "collections": [{"collection": c_b, "mode": "notShared", "playlists": "both"},
+                               {"collection": main_b, "mode": "notShared", "playlists": "both"}]}),
+    )
+    .await;
+    let synced = synced_at;
+    // Both campuses settle on one playlists' set (the earliest linked of the two campuses' own),
+    // synced at both; the collection's own set no longer is.
+    let lists = until!(&[&a, &b]; "both campuses settle on one playlists' set", {
+        let (pa, pb) = (lists_of(&codex_a, col_a), lists_of(&codex_b, col_b));
+        let both = !pa.is_empty()
+            && pa == pb
+            && synced(&a).contains(&pa)
+            && synced(&b).contains(&pa);
+        (both.then(|| pa.clone()), format!("A {pa:?} / B {pb:?}"))
+    });
+    assert_eq!(lists, settled_on(&a, &codex_a, col_a, [&own_a, &own_b]));
+    // B's own collection keeps its own playlists' set, of the same name, synced by B alone.
+    let lists_main_b = until!(&[&a, &b]; "B shares its own collection's playlists", {
+        let l = lists_of(&codex_b, col_main_b);
+        let ok = !l.is_empty() && synced(&b).contains(&l);
+        (ok.then(|| l.clone()), format!("{l:?} {:?}", synced(&b)))
+    });
+    assert_ne!(lists_main_b, lists);
+    assert_eq!(
+        set_name(&b, &lists_main_b),
+        set_name(&b, &lists),
+        "the two collections' playlists' sets have one name here"
+    );
+    let top = content_publish::Record::load(&codex_a).collections[&col_a]
+        .top
+        .clone();
+    assert!(
+        !synced(&a).contains(&top),
+        "the collection's set is still synced"
+    );
+
+    // B has a copy of one file already (its own item); A uses the same bytes.
+    let same = noise_png(64, 48, 1003);
+    let (_, b_copy) = upload_media(b.addr, &c_b, "Already Here.png", &same).await;
+    let pic = noise_png(64, 48, 1001);
+    let tone = tone_wav(7);
+    let (pic_asset, pic_a) = upload_media(a.addr, &main_a, "Example Still.png", &pic).await;
+    let (tone_asset, tone_a) = upload_media(a.addr, &main_a, "Example Tone.wav", &tone).await;
+    let (same_asset, same_a) = upload_media(a.addr, &main_a, "Same Bytes.png", &same).await;
+    assert_ne!(same_a, b_copy, "two campuses' items for the same bytes");
+    // A presentation made at A now, named by A's playlist.
+    let song = model::Presentation {
+        name: "Example New Song".into(),
+        sections: vec![model::Section::new("Verse 1")],
+        ..model::Presentation::default()
+    };
+    let r = http(
+        a.addr,
+        "POST",
+        "/api/v1/presentations",
+        &[],
+        Some(json!({"document": song})),
+    )
+    .await;
+    assert!(
+        r.status == 200 || r.status == 201,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let media = |asset, layer| {
+        model::PlaylistItem::new(model::PlaylistItemKind::Media(model::MediaTrigger::new(
+            asset, layer,
+        )))
+    };
+    let pic_item = media(pic_asset, model::MediaLayer::Background);
+    let service = model::PlaylistNode {
+        name: "Example Sunday".into(),
+        kind: model::PlaylistNodeKind::Playlist {
+            purpose: model::PlaylistPurpose::Service,
+            items: vec![
+                pic_item.clone(),
+                media(tone_asset, model::MediaLayer::Audio),
+                model::PlaylistItem::new(model::PlaylistItemKind::Presentation {
+                    presentation: model::Link::to(song.id),
+                    arrangement: None,
+                    unresolved: None,
+                }),
+            ],
+        },
+        ..model::PlaylistNode::default()
+    };
+    let stills = model::PlaylistNode {
+        name: "Example Stills".into(),
+        kind: model::PlaylistNodeKind::Playlist {
+            purpose: model::PlaylistPurpose::Media,
+            items: vec![media(same_asset, model::MediaLayer::Background)],
+        },
+        ..model::PlaylistNode::default()
+    };
+    for l in [&service, &stills] {
+        let r = http(
+            a.addr,
+            "POST",
+            "/api/v1/playlists",
+            &[],
+            Some(json!({"document": l})),
+        )
+        .await;
+        ok(&r, 201, "a playlist at A");
+    }
+
+    // A's playlists' media set, under the playlists' set, holds the three items.
+    let media_set = until!("A puts the playlists' media in their set", {
+        let rec = content_publish::Record::load(&codex_a);
+        let set = rec
+            .collections
+            .get(&col_a)
+            .map(|c| c.playlist_media_set.clone())
+            .unwrap_or_default();
+        let items = if set.is_empty() {
+            Vec::new()
+        } else {
+            cs::read_set(&a.shared.library, &set, &[cs::PART_KIND])
+                .map(|s| s.items)
+                .unwrap_or_default()
+        };
+        let all = [&pic_a, &tone_a, &same_a].iter().all(|i| items.contains(i));
+        (all.then(|| set.clone()), format!("{set}: {items:?}"))
+    });
+    let brief = cs::sets_brief(&a.shared.library).unwrap();
+    assert_eq!(
+        brief[&media_set].set.parent.as_deref(),
+        Some(lists.as_str())
+    );
+
+    // At B: both playlists arrive; the picture and the sound are named by A's items and
+    // come (kept ready), here, with A's bytes.
+    let content_b = || b.shared.codex_server().collection_content(col_b).unwrap();
+    let at = |asset: model::MediaAssetId| match content_b()
+        .assets
+        .get(&asset)
+        .map(|x| x.location.clone())
+    {
+        Some(model::AssetLocation::Library { id, .. }) => Some(id),
+        _ => None,
+    };
+    let here = |item: &str, bytes: &[u8]| {
+        b.shared
+            .library
+            .item(item)
+            .is_some_and(|f| f.local && f.sha256.as_deref() == Some(sha_hex(bytes).as_str()))
+    };
+    until!(&[&a, &b]; "the playlists arrive at B and their picture and sound are here", {
+        let c = content_b();
+        let lists_here = c.playlists.contains_key(&service.id) && c.playlists.contains_key(&stills.id);
+        let pic_ok = at(pic_asset).as_deref() == Some(pic_a.as_str()) && here(&pic_a, &pic);
+        let tone_ok = at(tone_asset).as_deref() == Some(tone_a.as_str()) && here(&tone_a, &tone);
+        (
+            (lists_here && pic_ok && tone_ok).then_some(()),
+            format!(
+                "lists {lists_here}; picture {:?} {:?}; sound {:?} {:?}",
+                at(pic_asset),
+                b.shared.library.item(&pic_a),
+                at(tone_asset),
+                b.shared.library.item(&tone_a)
+            ),
+        )
+    });
+    // The set at B is A's set, with A's items.
+    let in_set = |s: &RunningServer| {
+        cs::read_set(&s.shared.library, &media_set, &[cs::PART_KIND])
+            .map(|x| x.items)
+            .unwrap_or_default()
+    };
+    assert!(
+        in_set(&b).contains(&pic_a) && in_set(&b).contains(&tone_a),
+        "{:?}",
+        in_set(&b)
+    );
+
+    // The file B had already: the playlist names B's own item there; A's item for those
+    // bytes is only listed (the set names it), never B's copy beside it, and nothing keeps
+    // A's item ready at B, so the on-demand library never copies it.
+    until!(&[&a, &b]; "B's copy is used for the bytes it had", {
+        let l = at(same_asset);
+        ((l.as_deref() == Some(b_copy.as_str())).then_some(()), format!("{l:?}"))
+    });
+    settle(&[&a, &b]).await;
+    let set_b = in_set(&b);
+    assert!(set_b.contains(&same_a), "{set_b:?}");
+    assert!(
+        !set_b.contains(&b_copy),
+        "B's copy added to the set: {set_b:?}"
+    );
+    assert!(!in_set(&a).contains(&b_copy), "B's copy reached A's set");
+    let srv_b = b.shared.library.server().unwrap();
+    let pinned = srv_b.pinned(vesper_server::codex::library::HOLDER);
+    assert!(
+        !pinned["ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|i| i == same_a.as_str()),
+        "A's item for bytes B has is kept ready at B: {pinned}"
+    );
+    assert!(here(&b_copy, &same));
+    let theirs = b.shared.library.item(&same_a);
+    assert!(
+        theirs.as_ref().is_some_and(|f| !f.local),
+        "A's item for bytes B had was copied to B: {theirs:?}"
+    );
+    // One file for those bytes at B: every asset of the collection for them is on B's item.
+    let sha = sha_hex(&same);
+    for x in content_b().assets.values() {
+        if let model::AssetLocation::Library { id, sha256 } = &x.location
+            && *sha256 == sha
+        {
+            assert_eq!(id, &b_copy, "{x:?}");
+        }
+    }
+
+    // The presentation A's playlist names did not travel (only the collection's own set
+    // carries presentations).
+    assert!(
+        content_b().presentation(song.id).is_none(),
+        "the playlist's presentation reached B without the collection"
+    );
+
+    // The picture taken out of A's playlist: out of the set at both campuses; the item stays.
+    let r = http(
+        a.addr,
+        "POST",
+        &format!("/api/v1/playlists/{}/edits", service.id.0),
+        &[],
+        Some(json!({"ops": [{"type": "removeItem", "item": pic_item.id}]})),
+    )
+    .await;
+    ok(&r, 200, "take the picture out of A's playlist");
+    until!(&[&a, &b]; "the picture leaves the playlists' media set at both campuses", {
+        let (at_a, at_b) = (in_set(&a), in_set(&b));
+        let out = !at_a.contains(&pic_a) && !at_b.contains(&pic_a);
+        let kept = at_a.contains(&tone_a) && at_b.contains(&tone_a);
+        ((out && kept).then_some(()), format!("A {at_a:?} / B {at_b:?}"))
+    });
+    assert!(
+        b.shared.library.item(&pic_a).is_some(),
+        "the item stays at B"
+    );
+    assert!(
+        a.shared.library.item(&pic_a).is_some(),
+        "the item stays at A"
+    );
+    // Settled: one playlists' set for the collection at each campus (the lost one gone where
+    // it was made, never sent), and B's own collection's set never synced at A.
+    settle(&[&a, &b]).await;
+    until!(&[&a, &b]; "one playlists' set for the collection at each campus", {
+        let (at_a, at_b) = (playlists_sets_of(&a, &top), playlists_sets_of(&b, &top));
+        let one = at_a == [lists.clone()] && at_b == [lists.clone()];
+        (one.then_some(()), format!("A {at_a:?} / B {at_b:?}"))
+    });
+    assert!(!synced(&a).contains(&lists_main_b), "{:?}", synced(&a));
+    assert_eq!(lists_of(&codex_b, col_main_b), lists_main_b);
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+/// Renames collection `c` (an admin's change, against its revision).
+async fn rename_collection(addr: SocketAddr, c: &str, name: &str) {
+    let path = format!("/api/v1/codex/collections/{c}");
+    let r = http(addr, "GET", &path, &[], None).await;
+    let rev = format!(
+        "\"{}\"",
+        ok(&r, 200, "the collection")["revision"].as_str().unwrap()
+    );
+    let r = http(
+        addr,
+        "PUT",
+        &path,
+        &[("If-Match", rev.as_str())],
+        Some(json!({"name": name})),
+    )
+    .await;
+    ok(&r, 200, "rename the collection");
+}
+
+/// A collection's playlists pair with the playlists' set of the collection it is joined with,
+/// never another's: here the campuses' own collections have DISTINCT names (B's renamed) and
+/// both share their playlists both ways. A playlist made at A reaches B's joined collection
+/// only; the sync settles (nothing left to send); one playlists' set for the collection
+/// remains at each campus (the lost one gone where it was made, never sent), and B's own
+/// collection's set is never synced at A.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn playlists_pair_with_their_joined_collection_only() {
+    let (fx_a, fx_b) = (fixture("campus11-a"), fixture("campus11-b"));
+    let place_dir = fx_a.dir.join("campus-place");
+    std::fs::create_dir_all(&place_dir).unwrap();
+    let (a, b) = (start_plain(&fx_a).await, start_plain(&fx_b).await);
+    let main_b = main_collection(b.addr).await;
+    rename_collection(b.addr, &main_b, "Example South Collection").await;
+    let (main_a, c_b, _) =
+        publish_and_take(&a, &b, &place_dir, "both", "both", "pinnedOrUsed").await;
+    let (codex_a, codex_b) = (fx_a.dir.join("codex"), fx_b.dir.join("codex"));
+    let col_a: model::CollectionId = main_a.parse().unwrap();
+    let col_b: model::CollectionId = c_b.parse().unwrap();
+    let col_main_b: model::CollectionId = main_b.parse().unwrap();
+    let (own_a, own_b) = linked_both_ways(&a, &b, (&codex_a, col_a), (&codex_b, col_b)).await;
+    let winner = settled_on(&a, &codex_a, col_a, [&own_a, &own_b]);
+    let top = content_publish::Record::load(&codex_a).collections[&col_a]
+        .top
+        .clone();
+
+    put_sharing(
+        a.addr,
+        json!({"place": place(&place_dir), "campusName": "North",
+               "collections": [{"collection": main_a, "mode": "notShared", "playlists": "both"}]}),
+    )
+    .await;
+    put_sharing(
+        b.addr,
+        json!({"place": place(&place_dir), "campusName": "South",
+               "collections": [{"collection": c_b, "mode": "notShared", "playlists": "both"},
+                               {"collection": main_b, "mode": "notShared", "playlists": "both"}]}),
+    )
+    .await;
+    let list = model::PlaylistNode {
+        name: "Example Sunday".into(),
+        ..model::PlaylistNode::default()
+    };
+    let r = http(
+        a.addr,
+        "POST",
+        "/api/v1/playlists",
+        &[],
+        Some(json!({"document": list})),
+    )
+    .await;
+    ok(&r, 201, "a playlist at A");
+    let content_of = |c: model::CollectionId| b.shared.codex_server().collection_content(c);
+    until!(&[&a, &b]; "A's playlist reaches B's joined collection", {
+        let there = content_of(col_b).is_some_and(|x| x.playlists.contains_key(&list.id));
+        (there.then_some(()), format!("A {:?} / B {:?}", lists_of(&codex_a, col_a), lists_of(&codex_b, col_b)))
+    });
+    settle(&[&a, &b]).await;
+    until!(&[&a, &b]; "one playlists' set for the collection at each campus", {
+        let (at_a, at_b) = (playlists_sets_of(&a, &top), playlists_sets_of(&b, &top));
+        let one = at_a == [winner.clone()] && at_b == [winner.clone()];
+        (one.then_some(()), format!("A {at_a:?} / B {at_b:?}"))
+    });
+    assert_eq!(lists_of(&codex_a, col_a), winner);
+    assert_eq!(lists_of(&codex_b, col_b), winner);
+    let lists_main_b = lists_of(&codex_b, col_main_b);
+    assert!(!lists_main_b.is_empty() && lists_main_b != winner);
+    assert_ne!(
+        set_name(&b, &lists_main_b),
+        set_name(&b, &winner),
+        "the two collections' playlists' sets are named apart here"
+    );
+    assert!(synced_at(&b).contains(&lists_main_b));
+    assert!(
+        !synced_at(&a).contains(&lists_main_b),
+        "{:?}",
+        synced_at(&a)
+    );
+    assert!(
+        content_of(col_main_b).is_some_and(|x| !x.playlists.contains_key(&list.id)),
+        "A's playlist reached B's own collection"
+    );
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+/// The presentations of collection `c` at `s` that are copies of presentation `original`
+/// from another campus.
+fn copies_of(
+    s: &RunningServer,
+    c: model::CollectionId,
+    original: model::PresentationId,
+) -> Vec<model::Presentation> {
+    let Some(content) = s.shared.codex_server().collection_content(c) else {
+        return Vec::new();
+    };
+    content
+        .presentations
+        .iter()
+        .filter(|p| {
+            p.import.as_ref().is_some_and(|i| {
+                i.source == model::ImportSource::VesperCampus
+                    && i.original_id.as_deref() == Some(original.0.to_string().as_str())
+            })
+        })
+        .map(|p| (**p).clone())
+        .collect()
+}
+
+/// The presentations playlist `l` of collection `c` at `s` names.
+fn named_at(
+    s: &RunningServer,
+    c: model::CollectionId,
+    l: model::PlaylistId,
+) -> Option<Vec<uuid::Uuid>> {
+    let content = s.shared.codex_server().collection_content(c)?;
+    let n = content.playlists.get(&l)?;
+    match &n.kind {
+        model::PlaylistNodeKind::Playlist { items, .. } => Some(
+            items
+                .iter()
+                .filter_map(|i| match &i.kind {
+                    model::PlaylistItemKind::Presentation { presentation, .. } => {
+                        Some(presentation.id.0)
+                    }
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// A playlist at `addr` naming `songs`.
+async fn post_playlist(
+    addr: SocketAddr,
+    name: &str,
+    songs: &[model::PresentationId],
+) -> model::PlaylistId {
+    let n = model::PlaylistNode {
+        name: name.into(),
+        kind: model::PlaylistNodeKind::Playlist {
+            purpose: model::PlaylistPurpose::Service,
+            items: songs
+                .iter()
+                .map(|s| {
+                    model::PlaylistItem::new(model::PlaylistItemKind::Presentation {
+                        presentation: model::Link::to(*s),
+                        arrangement: None,
+                        unresolved: None,
+                    })
+                })
+                .collect(),
+        },
+        ..model::PlaylistNode::default()
+    };
+    let r = http(
+        addr,
+        "POST",
+        "/api/v1/playlists",
+        &[],
+        Some(json!({"document": n})),
+    )
+    .await;
+    ok(&r, 201, "a playlist");
+    n.id
+}
+
+/// Owner, 2026-12-19: in a playlists-only share, the presentations a playlist names reach the
+/// other campus as COPIES. At B: a copy with a new id, in a shelf "From North", the playlist
+/// naming it; its picture named by A's item (here, the same SHA-256); its theme copied once. A
+/// second playlist naming the same song uses that copy. An edit of the song at A never
+/// reaches B's copy, and A's playlist still names A's song.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shared_playlist_brings_copies_of_its_presentations() {
+    let (fx_a, fx_b) = (fixture("campus12-a"), fixture("campus12-b"));
+    let place_dir = fx_a.dir.join("campus-place");
+    std::fs::create_dir_all(&place_dir).unwrap();
+    let (a, b) = (start_plain(&fx_a).await, start_plain(&fx_b).await);
+    let (main_a, c_b, _) = publish_and_take(&a, &b, &place_dir, "both", "both", "all").await;
+    let (codex_a, codex_b) = (fx_a.dir.join("codex"), fx_b.dir.join("codex"));
+    let col_a: model::CollectionId = main_a.parse().unwrap();
+    let col_b: model::CollectionId = c_b.parse().unwrap();
+    linked_both_ways(&a, &b, (&codex_a, col_a), (&codex_b, col_b)).await;
+    for (s, campus, c) in [(&a, "North", &main_a), (&b, "South", &c_b)] {
+        put_sharing(
+            s.addr,
+            json!({"place": place(&place_dir), "campusName": campus,
+                   "collections": [{"collection": c, "mode": "notShared", "playlists": "both"}]}),
+        )
+        .await;
+    }
+    until!(&[&a, &b]; "both campuses settle on one playlists' set", {
+        let (pa, pb) = (lists_of(&codex_a, col_a), lists_of(&codex_b, col_b));
+        let both = !pa.is_empty() && pa == pb && synced_at(&a).contains(&pa) && synced_at(&b).contains(&pa);
+        (both.then_some(()), format!("A {pa:?} / B {pb:?}"))
+    });
+
+    // At A: a theme, a picture, and a song styled with the theme, the picture its background.
+    let r = http(
+        a.addr,
+        "POST",
+        "/api/v1/themes",
+        &[],
+        Some(json!({"name": "Example Theme"})),
+    )
+    .await;
+    let theme_id: model::ThemeId =
+        serde_json::from_value(ok(&r, 201, "a theme")["id"].clone()).unwrap();
+    let pic = noise_png(64, 48, 1201);
+    let (pic_asset, _) = upload_media(a.addr, &main_a, "Example Backdrop.png", &pic).await;
+    let mut song = model::Presentation {
+        name: "Example Song".into(),
+        sections: vec![model::Section::new("Verse 1")],
+        template_origin: Some(model::TemplateRef {
+            theme: model::Link::to(theme_id),
+            slide: model::TemplateSlideId::new(),
+        }),
+        ..model::Presentation::default()
+    };
+    song.sections[0].slides.push(model::Slide::default());
+    song.sections[0].slides[0]
+        .actions
+        .push(model::SlideAction::media(model::MediaTrigger::new(
+            pic_asset,
+            model::MediaLayer::Background,
+        )));
+    let r = http(
+        a.addr,
+        "POST",
+        "/api/v1/presentations",
+        &[],
+        Some(json!({"document": song})),
+    )
+    .await;
+    assert!(
+        r.status == 200 || r.status == 201,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let sunday = post_playlist(a.addr, "Example Sunday", &[song.id]).await;
+
+    // At B: the playlist names B's own copy.
+    let copy = until!(&[&a, &b]; "B copies the song the playlist names", {
+        let copies = copies_of(&b, col_b, song.id);
+        let named = named_at(&b, col_b, sunday);
+        let got = (copies.len() == 1 && named == Some(vec![copies[0].id.0])).then(|| copies[0].clone());
+        (got, format!("copies {:?}, the playlist names {named:?}", copies.iter().map(|p| p.id).collect::<Vec<_>>()))
+    });
+    assert_ne!(copy.id, song.id, "a new id");
+    assert_eq!(copy.name, "Example Song");
+    let content_b = || b.shared.codex_server().collection_content(col_b).unwrap();
+    let cb = content_b();
+    assert!(
+        cb.presentation(song.id).is_none(),
+        "the original isn't at B"
+    );
+    let shelf = copy.library.expect("in a shelf");
+    assert_eq!(cb.libraries[&shelf].name, "From North");
+    // Its picture: A's asset, named by an item with the picture's bytes.
+    let asset = &cb.assets[&pic_asset];
+    match &asset.location {
+        model::AssetLocation::Library { sha256, .. } => assert_eq!(*sha256, sha_hex(&pic)),
+        other => panic!("{other:?}"),
+    }
+    // Its theme: B's copy of A's theme (a new id), once.
+    let theme_copies: Vec<&model::Theme> = cb
+        .themes
+        .values()
+        .filter(|t| {
+            t.import.as_ref().and_then(|i| i.original_id.as_deref())
+                == Some(theme_id.0.to_string().as_str())
+        })
+        .collect();
+    assert_eq!(theme_copies.len(), 1);
+    assert_ne!(theme_copies[0].id, theme_id);
+    assert_eq!(
+        copy.template_origin.as_ref().unwrap().theme.id,
+        theme_copies[0].id
+    );
+
+    // A second playlist naming the song: the same copy.
+    let evening = post_playlist(a.addr, "Example Evening", &[song.id]).await;
+    until!(&[&a, &b]; "B's second playlist names the copy", {
+        let named = named_at(&b, col_b, evening);
+        ((named == Some(vec![copy.id.0])).then_some(()), format!("{named:?}"))
+    });
+    assert_eq!(copies_of(&b, col_b, song.id).len(), 1, "copied once");
+
+    // The song edited at A: B's copy stays as it was; A's playlists name A's song.
+    let r = http(
+        a.addr,
+        "POST",
+        &format!("/api/v1/presentations/{}/edits", song.id.0),
+        &[],
+        Some(json!({"ops": [{"type": "setPresentation", "name": "Example Song (Edited)"}]})),
+    )
+    .await;
+    ok(&r, 200, "edit the song at A");
+    let sha_now = |codex: &Path| {
+        content_publish::Record::load(codex).collections[&col_a]
+            .docs
+            .get(&format!("presentation/{}", song.id.0))
+            .map(|d| d.sha256.clone())
+    };
+    let before = sha_now(&codex_a);
+    until!(&[&a, &b]; "the edit is published at A", {
+        let now = sha_now(&codex_a);
+        let rec = content_publish::Record::load(&codex_a);
+        let carried = rec.collections[&col_a].copies_out.get(&format!("presentation/{}", song.id.0)).map(|o| o.sha256.clone());
+        ((now != before && carried == now).then_some(()), format!("{before:?} → {now:?}, carried {carried:?}"))
+    });
+    settle(&[&a, &b]).await;
+    let copies = copies_of(&b, col_b, song.id);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(
+        copies[0].name, "Example Song",
+        "the copy never follows the original"
+    );
+    for l in [sunday, evening] {
+        assert_eq!(
+            named_at(&a, col_a, l),
+            Some(vec![song.id.0]),
+            "A's playlist changed"
+        );
+    }
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+/// With the whole collection shared as well, the song a playlist names is the same document at
+/// both campuses: no copy is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_copy_while_the_whole_collection_is_shared() {
+    let (fx_a, fx_b) = (fixture("campus13-a"), fixture("campus13-b"));
+    let place_dir = fx_a.dir.join("campus-place");
+    std::fs::create_dir_all(&place_dir).unwrap();
+    let (a, b) = (start_plain(&fx_a).await, start_plain(&fx_b).await);
+    let (main_a, c_b, _) = publish_and_take(&a, &b, &place_dir, "both", "both", "all").await;
+    let (codex_a, codex_b) = (fx_a.dir.join("codex"), fx_b.dir.join("codex"));
+    let col_a: model::CollectionId = main_a.parse().unwrap();
+    let col_b: model::CollectionId = c_b.parse().unwrap();
+    linked_both_ways(&a, &b, (&codex_a, col_a), (&codex_b, col_b)).await;
+    for (s, campus, c) in [(&a, "North", &main_a), (&b, "South", &c_b)] {
+        put_sharing(
+            s.addr,
+            json!({"place": place(&place_dir), "campusName": campus,
+                   "collections": [{"collection": c, "mode": "both", "playlists": "both"}]}),
+        )
+        .await;
+    }
+    let song = model::Presentation {
+        name: "Example Song".into(),
+        sections: vec![model::Section::new("Verse 1")],
+        ..model::Presentation::default()
+    };
+    let r = http(
+        a.addr,
+        "POST",
+        "/api/v1/presentations",
+        &[],
+        Some(json!({"document": song})),
+    )
+    .await;
+    assert!(
+        r.status == 200 || r.status == 201,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let sunday = post_playlist(a.addr, "Example Sunday", &[song.id]).await;
+    until!(&[&a, &b]; "the song and the playlist reach B", {
+        let song_there = b.shared.codex_server().collection_content(col_b).is_some_and(|c| c.presentation(song.id).is_some());
+        let named = named_at(&b, col_b, sunday);
+        ((song_there && named == Some(vec![song.id.0])).then_some(()), format!("song {song_there}, the playlist names {named:?}"))
+    });
+    settle(&[&a, &b]).await;
+    assert!(copies_of(&b, col_b, song.id).is_empty(), "a copy made");
+    assert_eq!(named_at(&b, col_b, sunday), Some(vec![song.id.0]));
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+/// Switched to playlists only right after joining (B's playlists link hasn't gone through the
+/// collection's set to A yet): the two campuses still settle on one playlists' set (B's own,
+/// linked after A's, gives way even if its id is lower, and B keeps A's), a playlist made at
+/// A reaches B, and one playlists' set for the collection remains at each campus.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn playlists_only_right_after_joining_still_pairs() {
+    let (fx_a, fx_b) = (fixture("campus14-a"), fixture("campus14-b"));
+    let place_dir = fx_a.dir.join("campus-place");
+    std::fs::create_dir_all(&place_dir).unwrap();
+    let (a, b) = (start_plain(&fx_a).await, start_plain(&fx_b).await);
+    let (main_a, c_b, _) = publish_and_take(&a, &b, &place_dir, "both", "both", "all").await;
+    let (codex_a, codex_b) = (fx_a.dir.join("codex"), fx_b.dir.join("codex"));
+    let col_a: model::CollectionId = main_a.parse().unwrap();
+    let col_b: model::CollectionId = c_b.parse().unwrap();
+    // At once: no wait for the links.
+    for (s, campus, c) in [(&a, "North", &main_a), (&b, "South", &c_b)] {
+        put_sharing(
+            s.addr,
+            json!({"place": place(&place_dir), "campusName": campus,
+                   "collections": [{"collection": c, "mode": "notShared", "playlists": "both"}]}),
+        )
+        .await;
+    }
+    let from_a = post_playlist(a.addr, "Example Sunday", &[]).await;
+    until!(&[&a, &b]; "one playlists' set, and A's playlist at B", {
+        let (pa, pb) = (lists_of(&codex_a, col_a), lists_of(&codex_b, col_b));
+        let at_b = named_at(&b, col_b, from_a).is_some();
+        let ok = !pa.is_empty() && pa == pb && synced_at(&a).contains(&pa) && synced_at(&b).contains(&pa) && at_b;
+        (ok.then_some(()), format!("A {pa:?} / B {pb:?}, A's playlist at B: {at_b}, synced A {:?} B {:?}", synced_at(&a), synced_at(&b)))
+    });
+    settle(&[&a, &b]).await;
+    let top = content_publish::Record::load(&codex_a).collections[&col_a]
+        .top
+        .clone();
+    let lists = lists_of(&codex_a, col_a);
+    until!(&[&a, &b]; "one playlists' set for the collection at each campus", {
+        let (at_a, at_b) = (playlists_sets_of(&a, &top), playlists_sets_of(&b, &top));
+        let one = at_a == [lists.clone()] && at_b == [lists.clone()];
+        (one.then_some(()), format!("A {at_a:?} / B {at_b:?}"))
+    });
     a.shutdown().await.unwrap();
     b.shutdown().await.unwrap();
 }

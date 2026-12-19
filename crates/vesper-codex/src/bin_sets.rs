@@ -2169,13 +2169,11 @@ fn pass_blocking(sh: &Arc<Shared>) -> Result<Pass, String> {
     pass
 }
 
-/// Whether bin `bin` of `collection` is in use on this box: something of it live (its media
+/// Whether bin `bin` of `collection` is in use on this box or on a show box of the site that
+/// shows the collection and is online ([`super::box_live`]): something of it live (its media
 /// on a layer now).
-fn bin_in_use(sh: &Shared, collection: CollectionId, bin: MediaBinId) -> bool {
-    if sh.codex().active != collection {
-        return false;
-    }
-    let live = sh.live_documents();
+pub fn bin_in_use(sh: &Shared, collection: CollectionId, bin: MediaBinId) -> bool {
+    let live = super::content_readback::live_anywhere(sh, collection);
     if live.contains(&(model::DocumentKind::MediaBin, bin.0)) {
         return true;
     }
@@ -2195,7 +2193,7 @@ fn bin_in_use(sh: &Shared, collection: CollectionId, bin: MediaBinId) -> bool {
 
 /// The bins deleted at another campus for every campus put into the trash here, those in
 /// use left for a later pass (said in the log).
-async fn trash_gone(sh: &Arc<Shared>, show: &dyn Show, gone: Vec<(CollectionId, MediaBinId)>) {
+pub async fn trash_gone(sh: &Arc<Shared>, show: &dyn Show, gone: Vec<(CollectionId, MediaBinId)>) {
     let by = ChangeBy {
         client: "another campus".into(),
         client_id: None,

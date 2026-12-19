@@ -3,4 +3,4 @@
 /**
  * The product / format an entity was imported from.
  */
-export type ImportSource = "proPresenter7" | "proPresenter6" | "plainText" | "powerPoint" | "unknown";
+export type ImportSource = "proPresenter7" | "proPresenter6" | "plainText" | "powerPoint" | "vesperCampus" | "unknown";

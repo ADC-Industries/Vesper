@@ -13,7 +13,10 @@
 //! the top (where stage 2 put it) gives way to the top-level one: [`find_or_make_parts`]
 //! answers it as a duplicate, which the publish pass empties into the new one.
 //! Each part has IDN's own limits (50 000 entries and items, 2 000 folders) and its own
-//! layout. Bin sets stay where they are.
+//! layout. Bin sets stay where they are. The media content travels with are two more
+//! marked sets ([`MEDIA_MARKER_KEY`], not parts): "Document media" under the collection's
+//! top-level set and "Playlist media" under the playlists' own set
+//! ([`find_or_make_media_set`], [`find_or_make_playlist_media_set`]).
 //!
 //! **Entries** ([`EntryKind`]): a `presentation`, `playlist` or `theme` is an entry whose
 //! item is its content file ([`super::content_file`]) and whose data is
@@ -408,8 +411,12 @@ impl PartSets {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PartsFound {
     pub parts: PartSets,
-    /// Sets made (part sets and markers).
+    /// Writes made (part sets and markers).
     pub made: usize,
+    /// The part sets this call made (the library's answer to its own `set_make`): only these
+    /// are this Codex's. A set found, or one named as a part and given its marker (made just
+    /// before a stop, or not: it can't be told), is not.
+    pub made_sets: Vec<String>,
     /// Other sets under the top marked as a part already found (two campuses made one each
     /// before they synced): the part's set is the one with the lowest id, the same at every
     /// campus; these are left as they are, for the publish pass to empty into it.
@@ -479,6 +486,7 @@ pub fn find_or_make_parts(
         }
     }
     let mut made = 0usize;
+    let mut made_sets = Vec::new();
     let mut ids: BTreeMap<Part, String> = BTreeMap::new();
     for p in Part::ALL {
         if let Some(mut sets) = found.remove(&p) {
@@ -513,7 +521,9 @@ pub fn find_or_make_parts(
                 }
                 let v = lib.local_request(make)?;
                 made += 1;
-                v["id"].as_str().ok_or_else(unreadable)?.to_string()
+                let id = v["id"].as_str().ok_or_else(unreadable)?.to_string();
+                made_sets.push(id.clone());
+                id
             }
         };
         lib.local_request(json!({
@@ -532,73 +542,283 @@ pub fn find_or_make_parts(
             playlists: get(Part::Playlists),
         },
         made,
+        made_sets,
         duplicates,
     })
 }
 
-/// The marker key (`{"part": "media", "v": 1}`) of a collection's set of its documents'
-/// media: a child of its top-level set, never a bin's and never pinned for the content
-/// (its items follow the collection's "keep ready" and the on-demand rules).
+/// The kind of a **playlists link**: an entry naming the playlists' own set a campus uses
+/// for a collection (data `{"playlists", "top", "seen", "v": 1}`, no item), made both in the
+/// collection's Presentations part (it travels with the collection's own set while that is
+/// shared) and in the playlists' set itself (it travels with the playlists). Each campus
+/// learns from them which playlists' sets belong to the collection; a campus whose playlists
+/// alone are shared takes only such a set ([`super::campuses`]), never another collection's
+/// set that has the same name (the name is for display only: the place lists sets by id,
+/// name and campuses, and a set's marker can't be read before it is synced). `seen`: the
+/// other playlists' sets linked for the collection when the link was made (never changed
+/// after): a set linked later than another gives way to it, so two campuses settle on one
+/// even when only one of them has learnt the other's link ([`PlaylistsLink::earliest`]).
+pub const LINK_KIND: &str = "vesper-link";
+
+/// A playlists link ([`LINK_KIND`]) as read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlaylistsLink {
+    pub playlists: String,
+    /// The other playlists' sets linked for the collection when it was made.
+    pub seen: Vec<String>,
+}
+
+impl PlaylistsLink {
+    /// Of `candidates`, the one every campus settles on: one whose link doesn't say it came
+    /// after another candidate's (`links`; a candidate without a link came after nothing), the
+    /// lowest id of those (none such, a loop: the lowest id of all).
+    pub fn earliest(candidates: &BTreeSet<String>, links: &[PlaylistsLink]) -> Option<String> {
+        let later = |c: &String| {
+            links
+                .iter()
+                .filter(|l| l.playlists == *c)
+                .any(|l| l.seen.iter().any(|s| s != c && candidates.contains(s)))
+        };
+        candidates
+            .iter()
+            .find(|c| !later(c))
+            .or_else(|| candidates.iter().next())
+            .cloned()
+    }
+}
+
+/// The playlists links in set `set` (the Presentations part, or a playlists' set) for the
+/// collection whose top-level set is `top` (links naming another top-level set, from before
+/// the collection took another campus's set, are left out), sorted by the set they name.
+/// Blocking.
+pub fn playlists_links(
+    lib: &MediaLibrary,
+    set: &str,
+    top: &str,
+) -> Result<Vec<PlaylistsLink>, ContentSetError> {
+    let mut out: Vec<PlaylistsLink> = list_raw(lib, set, &[LINK_KIND], None)?
+        .into_iter()
+        .filter_map(|e| {
+            let d = e.data?;
+            if d.get("top")?.as_str()? != top {
+                return None;
+            }
+            Some(PlaylistsLink {
+                playlists: d.get("playlists")?.as_str()?.to_string(),
+                seen: d
+                    .get("seen")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.playlists.cmp(&b.playlists).then(a.seen.cmp(&b.seen)));
+    out.dedup();
+    Ok(out)
+}
+
+/// A link naming playlists' set `playlists` for the collection whose top-level set is `top`,
+/// having `seen` the other sets linked then, made in set `set` ([`LINK_KIND`]). Blocking.
+pub fn make_playlists_link(
+    lib: &MediaLibrary,
+    set: &str,
+    top: &str,
+    playlists: &str,
+    seen: &[String],
+) -> Result<(), ContentSetError> {
+    lib.local_request(json!({
+        "op": "set_entry_make", "set": set, "holder": HOLDER, "kind": LINK_KIND,
+        "name": Part::Playlists.set_name(),
+        "data": {"playlists": playlists, "top": top, "seen": seen, "v": PART_DATA_VERSION},
+    }))?;
+    Ok(())
+}
+
+/// The marker key (`{"part": "media", "v": 1}`) of a set of media that content travels
+/// with: the collection's set of its documents' media (a child of its top-level set,
+/// [`MEDIA_SET_NAME`]) and its set of its playlists' media (a child of the playlists' own
+/// top-level set, [`PLAYLIST_MEDIA_SET_NAME`]). Never a bin's and never pinned for the
+/// content (their items follow the collection's "keep ready" and the on-demand rules).
 pub const MEDIA_MARKER_KEY: &str = "media";
-/// That set's name.
+/// The documents' media set's name.
 pub const MEDIA_SET_NAME: &str = "Document media";
+/// The playlists' media set's name (owner, 2026-12-19: the media a collection's playlists
+/// use travel with the playlists when only they are shared).
+pub const PLAYLIST_MEDIA_SET_NAME: &str = "Playlist media";
 
 /// The set of the documents' media of the collection whose top-level set is `top`
-/// ([`MEDIA_MARKER_KEY`]), found by its marker (two: the lowest id), else one named so, owned
-/// by the Codex, empty and not one of `exclude` (made just before a stop: given its marker),
-/// else made under `top`. The set, and how many writes it took. Blocking.
+/// ([`find_or_make_media_set_in`] with [`MEDIA_SET_NAME`]). Blocking.
 pub fn find_or_make_media_set(
     lib: &MediaLibrary,
     top: &str,
     exclude: &BTreeSet<String>,
-) -> Result<(String, usize), ContentSetError> {
+) -> Result<MediaSetFound, ContentSetError> {
+    find_or_make_media_set_in(lib, top, MEDIA_SET_NAME, exclude)
+}
+
+/// The set of the playlists' media of the collection whose playlists' own set is `playlists`
+/// ([`find_or_make_media_set_in`] with [`PLAYLIST_MEDIA_SET_NAME`]): under that set, so it is
+/// synced (and stops being synced) with the playlists. Blocking.
+pub fn find_or_make_playlist_media_set(
+    lib: &MediaLibrary,
+    playlists: &str,
+    exclude: &BTreeSet<String>,
+) -> Result<MediaSetFound, ContentSetError> {
+    find_or_make_media_set_in(lib, playlists, PLAYLIST_MEDIA_SET_NAME, exclude)
+}
+
+/// The marker key (`{"part": "copies", "v": 1}`) of the set of the presentations (and the
+/// themes they use) that a collection's published playlists name, a child of the playlists'
+/// own set ([`PLAYLIST_COPIES_SET_NAME`]): they travel with the playlists, so a campus whose
+/// playlists alone are shared makes its own copy of each (owner, 2026-12-19;
+/// [`super::content_copies`]). Pinned by entry kind, never whole.
+pub const COPIES_MARKER_KEY: &str = "copies";
+/// The playlists' presentations set's name.
+pub const PLAYLIST_COPIES_SET_NAME: &str = "Playlist presentations";
+
+/// The set of the presentations the playlists name, under the playlists' own set `playlists`
+/// ([`COPIES_MARKER_KEY`]; found or made as a media set is). Blocking.
+pub fn find_or_make_copies_set(
+    lib: &MediaLibrary,
+    playlists: &str,
+    exclude: &BTreeSet<String>,
+) -> Result<MediaSetFound, ContentSetError> {
+    find_or_make_child_set(
+        lib,
+        playlists,
+        PLAYLIST_COPIES_SET_NAME,
+        COPIES_MARKER_KEY,
+        exclude,
+    )
+}
+
+/// The sets under `parent` whose marker is `key`, sorted (the first is the one every campus
+/// keeps). Blocking.
+pub fn marked_children(
+    lib: &MediaLibrary,
+    brief: &BTreeMap<String, BriefSet>,
+    parent: &str,
+    key: &str,
+) -> Result<Vec<String>, ContentSetError> {
+    let Some(t) = brief.get(parent) else {
+        return Ok(Vec::new());
+    };
+    let mut found: Vec<String> = Vec::new();
+    for c in t
+        .set
+        .children
+        .iter()
+        .filter_map(|c| brief.get(c))
+        .filter(|c| c.is_part())
+    {
+        for e in list_raw(lib, &c.set.id, &[PART_KIND], None)? {
+            let k = e
+                .data
+                .as_ref()
+                .and_then(|d| d.get("part"))
+                .and_then(Value::as_str);
+            if k == Some(key) && !found.contains(&c.set.id) {
+                found.push(c.set.id.clone());
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// A media set found or made ([`find_or_make_media_set_in`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaSetFound {
+    pub set: String,
+    /// Writes it took.
+    pub writes: usize,
+    /// This call made it (the library's answer to its `set_make`): this Codex's own.
+    pub made: bool,
+}
+
+/// A media set ([`MEDIA_MARKER_KEY`]) under `parent`, found by its marker (two: the lowest
+/// id), else one named `name`, owned by the Codex, empty and not one of `exclude` (made just
+/// before a stop: given its marker, not counted as made here), else made under `parent`.
+/// Blocking.
+pub fn find_or_make_media_set_in(
+    lib: &MediaLibrary,
+    parent: &str,
+    name: &str,
+    exclude: &BTreeSet<String>,
+) -> Result<MediaSetFound, ContentSetError> {
+    find_or_make_child_set(lib, parent, name, MEDIA_MARKER_KEY, exclude)
+}
+
+/// A set under `parent` marked `key` (`{"part": key, "v": 1}`), found by its marker (two: the
+/// lowest id), else one named `name`, owned by the Codex, empty and not one of `exclude` (made
+/// just before a stop: given its marker, not counted as made here), else made under `parent`.
+/// Blocking.
+pub fn find_or_make_child_set(
+    lib: &MediaLibrary,
+    parent: &str,
+    name: &str,
+    key: &str,
+    exclude: &BTreeSet<String>,
+) -> Result<MediaSetFound, ContentSetError> {
+    let top = parent;
     let brief = sets_brief(lib)?;
     let Some(t) = brief.get(top) else {
         return Err(ContentSetError::Refused(format!(
-            "the collection's set {top} is not in the media library"
+            "the set {top} is not in the media library"
         )));
     };
     let children: Vec<&BriefSet> = t.set.children.iter().filter_map(|c| brief.get(c)).collect();
     let mut found: Vec<String> = Vec::new();
     for c in children.iter().filter(|c| c.is_part()) {
         for e in list_raw(lib, &c.set.id, &[PART_KIND], None)? {
-            let key = e
+            let marker = e
                 .data
                 .as_ref()
                 .and_then(|d| d.get("part"))
                 .and_then(Value::as_str);
-            if key == Some(MEDIA_MARKER_KEY) {
+            if marker == Some(key) {
                 found.push(c.set.id.clone());
             }
         }
     }
     if let Some(first) = found.into_iter().min() {
-        return Ok((first, 0));
+        return Ok(MediaSetFound {
+            set: first,
+            writes: 0,
+            made: false,
+        });
     }
     let half_made = children.iter().find(|c| {
-        c.set.name == MEDIA_SET_NAME
+        c.set.name == name
             && c.set.holder.as_deref() == Some(HOLDER)
             && c.set.children.is_empty()
             && c.items == Some(0)
             && c.entries == Some(0)
             && !exclude.contains(&c.set.id)
     });
-    let mut made = 0;
+    let mut made = false;
     let set = match half_made {
         Some(c) => c.set.id.clone(),
         None => {
             let v = lib.local_request(
-                json!({"op": "set_make", "name": MEDIA_SET_NAME, "holder": HOLDER, "parent": top}),
+                json!({"op": "set_make", "name": name, "holder": HOLDER, "parent": top}),
             )?;
-            made += 1;
+            made = true;
             v["id"].as_str().ok_or_else(unreadable)?.to_string()
         }
     };
     lib.local_request(json!({
         "op": "set_entry_make", "set": set, "holder": HOLDER, "kind": PART_KIND,
-        "name": MEDIA_SET_NAME, "data": {"part": MEDIA_MARKER_KEY, "v": PART_DATA_VERSION},
+        "name": name, "data": {"part": key, "v": PART_DATA_VERSION},
     }))?;
-    Ok((set, made + 1))
+    Ok(MediaSetFound {
+        set,
+        writes: usize::from(made) + 1,
+        made,
+    })
 }
 
 /// Who (which campus) a thing is from, as IDN answers it: `{"campus", "name", "at"}` (`name`
@@ -959,6 +1179,22 @@ pub fn make_entry_naming(
         v["folder"] = json!(f);
     }
     entry_answer(&lib.local_request(v)?)
+}
+
+/// Makes an entry of kind `kind` in set `set` naming item `item`, there already, with
+/// `name` and `data` (no bytes written). The entry. Blocking.
+pub fn make_entry_of_item(
+    lib: &MediaLibrary,
+    set: &str,
+    kind: &str,
+    name: &str,
+    data: Value,
+    item: &str,
+) -> Result<ContentEntry, ContentSetError> {
+    entry_answer(&lib.local_request(json!({
+        "op": "set_entry_make", "set": set, "holder": HOLDER, "kind": kind,
+        "name": name, "data": data, "item": item,
+    }))?)
 }
 
 /// Changes entry `id` of set `set` with its content file, against its `rev` as last seen: a

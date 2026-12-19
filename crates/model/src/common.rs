@@ -583,6 +583,9 @@ pub enum ImportSource {
     PlainText,
     /// A PowerPoint `.pptx` (also Keynote and Google Slides, exported as `.pptx`).
     PowerPoint,
+    /// Another campus's document, copied here when a playlist naming it arrived
+    /// (`originalId`: its id there; `unmapped.campus`: that campus's name).
+    VesperCampus,
     /// A source this build does not know.
     #[serde(other)]
     Unknown,

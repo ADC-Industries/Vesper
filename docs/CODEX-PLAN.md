@@ -95,7 +95,18 @@ the library's sets" says what clients see.
   `<collection> · Playlists`, with their own sharing switch (`CollectionSharing.playlists`,
   default not shared; stage 2's Playlists part under the top set is moved there at the next
   pass and retired). A part set carries one marker entry (kind `vesper-part`, data
-  `{"part", "v": 1}`), the only way it is found again anywhere. A presentation, theme or
+  `{"part", "v": 1}`), the only way it is found again anywhere. Which playlists' sets belong
+  to a collection is told by **playlists links** in its Presentations part and in the
+  playlists' set (kind `vesper-link`, `{"playlists", "top", "seen", "v": 1}`, one per campus,
+  travelling with the collection's set and with the playlists), never by the name; a campus
+  syncs one playlists' set per collection, the earliest linked of its own and the linked ones
+  in the place (a link that has seen another gives way; then the lowest id), and the publish
+  pass keeps that one even when its own has a lower id, so a set that would lose is never
+  sent. A campus switched to playlists only before any link went through still pairs: it
+  takes (read-only) the place's sets of its playlists' set's name that another campus wrote
+  and reads their marker, which names the collection's top-level set. A
+  part set that changes is read back whole. A set is a Codex's own (`made`, the only sets it ever deletes by
+  its record) only when its own `set_make` made it. A presentation, theme or
   playlist is an entry whose item is its **content file** (compact deterministic JSON
   `{"assets", "document", "format", "formatVersion"}`, named `<name> (<8 hex of its id>).json`,
   in `<collection folder>/Vesper/<Part>/`); a shelf a set folder of Presentations with a
@@ -157,29 +168,59 @@ the library's sets" says what clients see.
   returns what is still there.
 - **Bin settings.** Each bin's items' own settings travel as one `bin` entry (`vesper.bin`,
   `<collection folder>/Vesper/Bins`), keyed by library item (see `MEDIA-BINS-CODEX-PLAN.md`).
-- **Media of documents.** The library media a published document names are items of the
-  collection's set of documents' media: one child of its top-level set, named "Document
-  media", marker part `media` (never read as a bin or a part), each under the item the set
-  already has for those bytes (a campus that matched another campus's media to its own copy by
-  SHA-256 keeps naming the set's item, never adds a duplicate). Taken out when no published
-  document names them, at every campus once the collection is synced (`set_items` with
-  `everywhere`; the item stays): a campus whose documents still name one puts it back at its
-  next full look, so the set never only grows at the others.
-- **Pins and keep-ready.** The content part sets are pinned on the Codex box (holder
-  `vesper-codex-content`): content files are small and are the documents, so an on-demand
-  library keeps them all. The media set is **not** pinned: its files follow the collection's
-  "keep ready" (pins by item of what its playlists and bins use) and the on-demand rules
-  (fetched on request, "Fetch now", the size limit). IDN's pins by kind exist only for a show
-  box's cache (fonts); the Codex's `LibraryServer::pins` pins items or sets by id, so a separate
-  set is the documented way to keep the two rules apart (and no per-item pins: at most 10,000
-  per holder).
+- **Media of documents.** The library media a published presentation or theme names are
+  items of the collection's set of documents' media: one child of its top-level set, named
+  "Document media", marker part `media` (never read as a bin or a part), each under the item
+  the set already has for those bytes (a campus that matched another campus's media to its own
+  copy by SHA-256 keeps naming the set's item, never adds a duplicate). Taken out when no
+  published document names them, at every campus once the collection is synced (`set_items`
+  with `everywhere`; the item stays): a campus whose documents still name one puts it back at
+  its next full look, so the set never only grows at the others.
+- **Copies of the presentations a playlist names** (owner, 2026-12-19: "The other campus
+  gets its own copy of each presentation when the playlist arrives. It can run the service,
+  but later edits at one campus do not reach the other."). The presentations a synced
+  playlists' set's playlists name, and their themes, are entries of its "Playlist
+  presentations" child set (marker `copies`, pinned by kind; naming the same content items;
+  `from` the campus). A campus without a live document of that id makes its own copy (new id,
+  shelf "From <campus>", `import.source` `vesperCampus` with `originalId`; themes copied once,
+  media by hash) and its playlist names the copy, while what it sends names the original.
+  Each original copied once (record: original → copy, campus, SHA-256); never updated; a
+  deleted copy not made again (the item names the original again, missing). Module
+  `content_copies`.
+- **Media of playlists** (owner, 2026-12-19). The library media a published playlist names
+  (its media and audio items, a media or audio playlist's included) are items of the
+  playlists' media set: one child of the playlists' own set, named "Playlist media", the same
+  marker, kept by the same rules as the documents' (under the set's item for those bytes; out
+  when no published playlist names them, at every campus once the playlists are synced). It
+  is synced with the playlists' set, so a collection whose playlists alone are shared sends
+  their media too; turning the playlists' sharing off stops both, nothing is deleted. An item a
+  presentation and a playlist both name is in both sets: one item (IDN: an item may be in any
+  number of sets and no file is copied; it has the same id at every campus, so a campus that
+  has it fetches nothing more; IDN's place keeps a file's bytes per synced set, `SET/f/SHA256`,
+  so with both sets synced those bytes may be written to the place once for each). At the
+  other campus a playlist's media item resolves as a document's does: A's item when its file is
+  there, else an item there with the same SHA-256, which is then used and never fetched for it
+  (nothing keeps A's item ready there: an on-demand library leaves it listed, not copied; a
+  library that keeps every file copies every synced item, as IDN does for any set), else A's
+  item, not here yet until it comes. A read-back document's record keeps the items its file
+  names, so that campus never adds its own copy of the same bytes to the set. The presentations
+  a playlist names do **not** travel with the playlists: they are on the collection's own set,
+  which a playlists-only share doesn't sync.
+- **Pins and keep-ready.** The Presentations and Themes part sets are pinned whole on the Codex
+  box (holder `vesper-codex-content`) and the playlists' own set by its `playlist` entries
+  (IDN's pins by kind: a set pinned whole pins the sets under it, which would pin the
+  playlists' media set): content files are small and are the documents, so an on-demand
+  library keeps them all. The media sets are **not** pinned: their files follow the
+  collection's "keep ready" (pins by item of what its playlists and bins use) and the
+  on-demand rules (fetched on request, "Fetch now", the size limit). A separate set is the
+  way to keep the two rules apart (and no per-item pins: at most 10,000 per holder).
 - **Start and a second start.** A collection's first passes are its conversion: `portable/`
   copied to `collections/<id>/pre-sets/` (kept), every document published, each step recorded in
   `codex/content-sets.json`, `converted` once all are; an entry made just before a crash is
   found again by its id, so nothing is published twice. A second start finds every fingerprint
   published and writes nothing to the sets.
-- **Files under `codex/`.** `content-sets.json` (per collection: part sets, the media set and
-  what it holds, each document's entry, item, revision, fingerprint, choice state;
+- **Files under `codex/`.** `content-sets.json` (per collection: part sets, the two media sets
+  and what they hold, each document's entry, item, revision, fingerprint, choice state;
   what deletes go everywhere), `bin-sets.json` (bins' sets and settings entries),
   `library-sharing.json`, `library-pins.json`, `collections/<id>/pre-sets/`.
 - **Two machines.** What one box can't prove is in `docs/CONTENT-SETS-TWO-MACHINE-TEST.md`.

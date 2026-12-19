@@ -3,6 +3,7 @@
 
 mod backups;
 mod bins_campuses;
+mod box_live;
 mod box_status;
 mod campuses;
 mod collections;

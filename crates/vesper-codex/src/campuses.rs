@@ -8,10 +8,17 @@
 //! **Playlists have their own switch** (owner Q2, stage 6): a collection's playlists are a
 //! top-level set of their own (`<collection's set> · Playlists`,
 //! [`super::content_sets::playlists_set_name`]), synced in
-//! [`protocol::CollectionSharing::playlists`]' mode (not shared by default). A campus taking
-//! them syncs, besides its own, the set of that name another campus offers in the place
-//! (never offered as a collection of its own); the publish pass settles on one (the lowest
-//! id, as for any part).
+//! [`protocol::CollectionSharing::playlists`]' mode (not shared by default). Which other
+//! campus's playlists' set belongs to a collection is told by **playlists links** in its
+//! Presentations part ([`super::content_sets::LINK_KIND`], written by each campus while the
+//! collection is shared, travelling with its set), never by the set's name (another
+//! collection may have the same one): a campus syncs one playlists' set per collection, the
+//! lowest id of its own and the linked ones the place holds ([`playlists_choice`]), the one
+//! the publish pass settles on too (the lowest id, as for any part), so a set that would lose
+//! is never sent. Two collections never joined have no links: their playlists pair with
+//! nothing. The media the playlists use travel with them, in the "Playlist
+//! media" set under theirs ([`super::content_publish`]); the presentations they name travel
+//! only with the collection's own set.
 //! A collection's presentations and themes (and playlists, as just said) travel with it on its part sets
 //! (published by [`super::content_publish`], read back by [`super::content_readback`]; on an
 //! attach the collection's own documents are copied to `pre-attach/` first and published into
@@ -282,9 +289,14 @@ pub fn check(
     {
         by.insert(c.collection, c);
     }
+    // (A collection whose playlists alone are shared keeps its entry.)
     s.collections = by
         .into_values()
-        .filter(|c| c.mode != SharingMode::NotShared || !c.keep_ready)
+        .filter(|c| {
+            c.mode != SharingMode::NotShared
+                || !c.keep_ready
+                || c.playlists != SharingMode::NotShared
+        })
         .collect();
     Ok(s)
 }
@@ -434,7 +446,7 @@ pub fn apply(
     lib: &MediaLibrary,
     s: &LibrarySharingSettings,
     sets: &BTreeMap<CollectionId, String>,
-    playlists: &BTreeMap<CollectionId, Vec<String>>,
+    playlists: &BTreeMap<CollectionId, PlaylistsSync>,
     name: &str,
     kept: &BTreeSet<String>,
     hand: &BTreeSet<String>,
@@ -513,7 +525,14 @@ pub fn apply(
         .iter()
         .filter(|c| c.playlists != SharingMode::NotShared)
     {
-        for set in playlists.get(&c.collection).into_iter().flatten() {
+        let Some(p) = playlists.get(&c.collection) else {
+            continue;
+        };
+        // A probe is only read: taken, never sent to.
+        for set in &p.probes {
+            wanted.entry(set.clone()).or_insert("take");
+        }
+        if let Some(set) = &p.chosen {
             wanted.insert(set.clone(), idn_mode(c.playlists));
         }
     }
@@ -828,7 +847,7 @@ pub fn apply_here(sh: &Shared) {
         BTreeSet::new()
     };
     let name = sh.auth().identity().name;
-    let playlists = playlists_to_sync(&lib, &s, &record, &playlist_sets(&dir));
+    let playlists = playlists_to_sync(&lib, &s, &content_parts(&dir));
     apply(
         &lib,
         &s,
@@ -1066,63 +1085,267 @@ pub fn playlist_sets(codex: &Path) -> BTreeMap<CollectionId, String> {
         .collect()
 }
 
-/// The playlists' sets each collection whose playlists are shared syncs: its own, and
-/// (taken or both ways) another campus's in the shared place, found by its name
-/// ([`super::content_sets::playlists_set_name`] of the collection's set, which every campus
-/// shares under one name); the publish pass then settles on one ([`super::content_sets::find_or_make_parts`]).
-fn playlists_to_sync(
+/// A collection's part sets as the publish pass recorded them ([`content_parts`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContentParts {
+    pub parts: super::content_sets::PartSets,
+    /// This Codex made its playlists' set.
+    pub ours: bool,
+}
+
+/// Each collection's part sets, as the publish pass recorded them.
+pub fn content_parts(codex: &Path) -> BTreeMap<CollectionId, ContentParts> {
+    super::content_publish::Record::load(codex)
+        .collections
+        .into_iter()
+        .filter(|(_, r)| !r.parts.playlists.is_empty())
+        .map(|(c, r)| {
+            let ours = r.made.contains(&r.parts.playlists);
+            (
+                c,
+                ContentParts {
+                    parts: r.parts,
+                    ours,
+                },
+            )
+        })
+        .collect()
+}
+
+/// The playlists' set a collection whose playlists are shared syncs, by its mode: published,
+/// its own; taken, the other campuses' set that belongs to it; both ways, the one of those
+/// and its own that every campus settles on. A set belongs to the collection when a
+/// playlists link names it ([`super::content_sets::LINK_KIND`], in its Presentations part or
+/// its playlists' set) and the shared place holds it; never by its name, which another
+/// collection may have too. The one settled on is the earliest linked
+/// ([`super::content_sets::PlaylistsLink::earliest`]: a set linked after another gives way,
+/// so a campus that hasn't learnt the other's link yet still meets it; then the lowest id),
+/// the one the publish pass keeps too ([`super::content_publish::PublishInput::playlists`]),
+/// so a set that would lose is never sent. None found: its own only (published or both), or
+/// nothing (taken).
+///
+/// `own`: the playlists' set the publish pass keeps for the collection now, `ours` when this
+/// Codex made it (taken, a set of its own is never the one synced; one of another campus's
+/// it keeps already is).
+pub fn playlists_choice(
+    mode: SharingMode,
+    own: Option<&str>,
+    ours: bool,
+    links: &[super::content_sets::PlaylistsLink],
+    in_place: &BTreeSet<String>,
+) -> Option<String> {
+    let theirs: BTreeSet<String> = links
+        .iter()
+        .map(|l| l.playlists.clone())
+        .filter(|l| in_place.contains(l.as_str()) && !(ours && Some(l.as_str()) == own))
+        .collect();
+    let earliest = |c: &BTreeSet<String>| super::content_sets::PlaylistsLink::earliest(c, links);
+    match mode {
+        SharingMode::NotShared => None,
+        SharingMode::Publish => own.map(str::to_string),
+        SharingMode::Take => earliest(&theirs),
+        SharingMode::Both => {
+            let all: BTreeSet<String> = theirs.into_iter().chain(own.map(str::to_string)).collect();
+            earliest(&all)
+        }
+    }
+}
+
+/// What a collection whose playlists are shared syncs of the playlists' sets
+/// ([`playlists_to_sync`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlaylistsSync {
+    /// The one settled on ([`playlists_choice`]), synced in the playlists' mode.
+    pub chosen: Option<String>,
+    /// Sets in the place another campus wrote that carry the collection's playlists' set's
+    /// name and haven't been read yet: taken (never sent to) only to read their marker, which
+    /// names the collection they belong to, and their maker's link. This is how a campus
+    /// meets the other's playlists' set when no link reached it (the collection switched to
+    /// playlists only before its set carried the link over). Once read a set is let go (the
+    /// publish pass deletes the copy here unless it is the one chosen) and counts as linked
+    /// while the place holds it.
+    pub probes: Vec<String>,
+}
+
+/// A probed set, once read: the collection's top-level set its marker names, and the
+/// playlists links it holds (its maker's own among them: a set is read once that has arrived).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Probed {
+    top: String,
+    links: Vec<super::content_sets::PlaylistsLink>,
+}
+
+/// The probed sets read so far, by set (a set's marker and its maker's link never change, so
+/// this holds for every library in the process, and a set read is never taken again to read
+/// it).
+fn probed() -> &'static std::sync::Mutex<BTreeMap<String, Probed>> {
+    static P: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, Probed>>> =
+        std::sync::OnceLock::new();
+    P.get_or_init(Default::default)
+}
+
+/// Local set `set` read as a probe: `None` while it (its marker, or for a set of collection
+/// `top` its maker's link) hasn't arrived.
+fn probe_read(lib: &MediaLibrary, set: &str, top: &str) -> Option<Probed> {
+    let marker = playlists_marker_top(lib, set)?;
+    if marker != top {
+        return Some(Probed {
+            top: marker,
+            links: Vec::new(),
+        });
+    }
+    let links = super::content_sets::playlists_links(lib, set, top).ok()?;
+    links
+        .iter()
+        .any(|l| l.playlists == set)
+        .then_some(Probed { top: marker, links })
+}
+
+/// The top-level set the playlists' marker of local set `set` names: `None` while the set
+/// (or its marker) hasn't arrived.
+fn playlists_marker_top(lib: &MediaLibrary, set: &str) -> Option<String> {
+    let cs =
+        super::content_sets::list_raw(lib, set, &[super::content_sets::PART_KIND], None).ok()?;
+    cs.iter()
+        .filter(|e| {
+            super::content_sets::part_of_marker(e) == Some(super::content_sets::Part::Playlists)
+        })
+        .find_map(|e| Some(e.data.as_ref()?.get("top")?.as_str()?.to_string()))
+}
+
+/// The playlists' sets to sync, per collection whose playlists are shared
+/// ([`playlists_choice`], with the links read from each collection's Presentations part and
+/// playlists' set, and the sets the shared place holds), and the sets probed
+/// ([`PlaylistsSync::probes`]): a probed set whose marker names the collection counts as
+/// linked (seen nothing), with the links it holds read too.
+pub fn playlists_to_sync(
     lib: &MediaLibrary,
     s: &LibrarySharingSettings,
-    record: &Record,
-    own: &BTreeMap<CollectionId, String>,
-) -> BTreeMap<CollectionId, Vec<String>> {
-    let mut out: BTreeMap<CollectionId, Vec<String>> = BTreeMap::new();
+    parts: &BTreeMap<CollectionId, ContentParts>,
+) -> BTreeMap<CollectionId, PlaylistsSync> {
     let shared: Vec<&CollectionSharing> = s
         .collections
         .iter()
         .filter(|c| c.playlists != SharingMode::NotShared)
         .collect();
-    for c in &shared {
-        out.insert(
-            c.collection,
-            own.get(&c.collection).cloned().into_iter().collect(),
-        );
-    }
     let taking = shared
         .iter()
         .any(|c| matches!(c.playlists, SharingMode::Take | SharingMode::Both));
-    if !taking || s.place == SharedPlace::None {
-        return out;
-    }
-    let (Some(srv), Ok(brief)) = (lib.server(), super::content_sets::sets_brief(lib)) else {
-        return out;
+    // The place's sets: id → (name, written by another campus).
+    let place: BTreeMap<String, (String, bool)> = match lib.server() {
+        Some(srv) if taking && s.place != SharedPlace::None => srv
+            .sync_in_place()
+            .ok()
+            .map(|v| {
+                v["sets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| {
+                        let others = x["campuses"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|c| c["here"] != Value::Bool(true));
+                        Some((
+                            x["set"].as_str()?.to_owned(),
+                            (x["name"].as_str().unwrap_or_default().to_owned(), others),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => BTreeMap::new(),
     };
-    let Ok(place) = srv.sync_in_place() else {
-        return out;
+    let in_place: BTreeSet<String> = place.keys().cloned().collect();
+    let briefs = if in_place.is_empty() {
+        BTreeMap::new()
+    } else {
+        super::content_sets::sets_brief(lib).unwrap_or_default()
     };
-    for c in shared
+    shared
         .iter()
-        .filter(|c| matches!(c.playlists, SharingMode::Take | SharingMode::Both))
-    {
-        let Some(top) = record
-            .collections
-            .get(&c.collection)
-            .and_then(|t| brief.get(t))
-        else {
-            continue;
-        };
-        let name = super::content_sets::playlists_set_name(&top.set.name);
-        let v = out.entry(c.collection).or_default();
-        for x in place["sets"].as_array().into_iter().flatten() {
-            if x["name"].as_str() == Some(name.as_str())
-                && let Some(set) = x["set"].as_str()
-                && !v.iter().any(|s| s == set)
+        .map(|c| {
+            let p = parts.get(&c.collection);
+            let own = p
+                .map(|p| p.parts.playlists.as_str())
+                .filter(|s| !s.is_empty());
+            let mut links = match p {
+                Some(p) if !in_place.is_empty() => collection_links(lib, &p.parts),
+                _ => Vec::new(),
+            };
+            let mut probes = Vec::new();
+            let top = p.map(|p| p.parts.top.as_str()).unwrap_or_default();
+            let taken = matches!(c.playlists, SharingMode::Take | SharingMode::Both);
+            if taken
+                && !top.is_empty()
+                && let Some(b) = briefs.get(top)
             {
-                v.push(set.to_string());
+                let name = super::content_sets::playlists_set_name(&b.set.name);
+                for (set, (n, others)) in &place {
+                    if *n != name
+                        || !*others
+                        || Some(set.as_str()) == own
+                        || links.iter().any(|l| l.playlists == *set)
+                    {
+                        continue;
+                    }
+                    let known = crate::lock(probed()).get(set).cloned();
+                    let read = known.or_else(|| {
+                        let r = probe_read(lib, set, top)?;
+                        crate::lock(probed()).insert(set.clone(), r.clone());
+                        Some(r)
+                    });
+                    match read {
+                        Some(r) if r.top == top => links.extend(r.links),
+                        Some(_) => {}
+                        None => probes.push(set.clone()),
+                    }
+                }
+                links.sort_by(|a, b| a.playlists.cmp(&b.playlists).then(a.seen.cmp(&b.seen)));
+                links.dedup();
             }
-        }
+            let ours = p.is_some_and(|p| p.ours);
+            let chosen = playlists_choice(c.playlists, own, ours, &links, &in_place);
+            probes.sort();
+            probes.dedup();
+            (c.collection, PlaylistsSync { chosen, probes })
+        })
+        .collect()
+}
+
+/// The playlists links of a collection whose part sets are `p`: those in its Presentations
+/// part and in its playlists' set, each once.
+pub fn collection_links(
+    lib: &MediaLibrary,
+    p: &super::content_sets::PartSets,
+) -> Vec<super::content_sets::PlaylistsLink> {
+    let mut links: Vec<super::content_sets::PlaylistsLink> = [&p.presentations, &p.playlists]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .flat_map(|s| super::content_sets::playlists_links(lib, s, &p.top).unwrap_or_default())
+        .collect();
+    links.sort_by(|a, b| a.playlists.cmp(&b.playlists).then(a.seen.cmp(&b.seen)));
+    links.dedup();
+    links
+}
+
+/// The playlists' set each collection whose playlists are shared settles on
+/// ([`playlists_to_sync`]), as the sharing settings in `codex` (`<data>/codex/`) say: for the
+/// publish pass, which keeps that one when two are there
+/// ([`super::content_publish::PublishInput::playlists`]). Blocking.
+pub fn playlists_chosen(lib: &MediaLibrary, codex: &Path) -> BTreeMap<CollectionId, String> {
+    let s = load(codex);
+    if s.collections
+        .iter()
+        .all(|c| c.playlists == SharingMode::NotShared)
+    {
+        return BTreeMap::new();
     }
-    out
+    playlists_to_sync(lib, &s, &content_parts(codex))
+        .into_iter()
+        .filter_map(|(c, v)| Some((c, v.chosen?)))
+        .collect()
 }
 
 /// `PUT /codex/library/sharing`: the settings checked, saved and applied at once (and the
@@ -1515,6 +1738,103 @@ pub fn fetch(
 mod tests {
     use super::*;
 
+    /// A collection's playlists pair only with a set its links name and the place holds,
+    /// never one found by its name: two collections with the same name in one place each
+    /// take their own counterpart's set, or none. Both ways, the earliest linked of its own
+    /// and the other campuses' (then the lowest id): the set every campus settles on, even
+    /// one that hasn't learnt the other's link, so a set that would lose is never sent.
+    #[test]
+    fn the_playlists_set_synced_is_the_collections_own_counterpart() {
+        use crate::content_sets::PlaylistsLink;
+        use SharingMode::*;
+        let (own, low, high, stranger) = ("5555", "1111", "9999", "0000");
+        let place: BTreeSet<String> = [low, high, stranger, own]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let link = |p: &str, seen: &[&str]| PlaylistsLink {
+            playlists: p.into(),
+            seen: seen.iter().map(|x| x.to_string()).collect(),
+        };
+        let first = |v: &[&str]| -> Vec<PlaylistsLink> { v.iter().map(|x| link(x, &[])).collect() };
+        // Published: its own only, whatever is linked.
+        assert_eq!(
+            playlists_choice(Publish, Some(own), true, &first(&[low]), &place),
+            Some(own.into())
+        );
+        // Taken: the linked set in the place (the lowest of several made apart), never its own,
+        // never a stranger's set with the same name (unlinked).
+        assert_eq!(
+            playlists_choice(Take, Some(own), true, &first(&[own, high, low]), &place),
+            Some(low.into())
+        );
+        assert_eq!(
+            playlists_choice(Take, Some(own), true, &first(&[own]), &place),
+            None
+        );
+        assert_eq!(playlists_choice(Take, None, false, &[], &place), None);
+        // Taken, the other campus's set kept already (not this Codex's): still that one.
+        assert_eq!(
+            playlists_choice(Take, Some(high), false, &first(&[high]), &place),
+            Some(high.into())
+        );
+        // A link to a set the place doesn't hold (never published, or retired) is passed by.
+        assert_eq!(
+            playlists_choice(Take, Some(own), true, &first(&["2222", high]), &place),
+            Some(high.into())
+        );
+        // Both ways, links made apart: the lower of its own and the linked one.
+        assert_eq!(
+            playlists_choice(Both, Some(own), true, &first(&[own, low]), &place),
+            Some(low.into())
+        );
+        assert_eq!(
+            playlists_choice(Both, Some(own), true, &first(&[own, high]), &place),
+            Some(own.into())
+        );
+        assert_eq!(
+            playlists_choice(Both, Some(own), true, &[], &place),
+            Some(own.into())
+        );
+        assert_eq!(
+            playlists_choice(Both, None, false, &first(&[high]), &place),
+            Some(high.into())
+        );
+        assert_eq!(
+            playlists_choice(NotShared, Some(own), true, &first(&[low]), &place),
+            None
+        );
+        // Both ways, its own linked after the other campus's (it had seen that one): the other
+        // campus's, though its id is higher; and the same at the other campus, which only
+        // knows its own link (it never learnt this one's).
+        let here = [link(high, &[]), link(low, &[high])];
+        assert_eq!(
+            playlists_choice(Both, Some(low), true, &here, &place),
+            Some(high.into())
+        );
+        assert_eq!(
+            playlists_choice(Both, Some(high), true, &[link(high, &[])], &place),
+            Some(high.into())
+        );
+        // Each linked having seen the other (can't be, but a loop): the lowest id.
+        let looped = [link(high, &[own]), link(own, &[high])];
+        assert_eq!(
+            playlists_choice(Both, Some(own), true, &looped, &place),
+            Some(own.into())
+        );
+        // Two collections with one name, each with its own links: each pairs with its own.
+        let (a_links, b_links) = (first(&[own, high]), first(&["7777", low]));
+        let place2: BTreeSet<String> = place.iter().cloned().chain(["7777".into()]).collect();
+        assert_eq!(
+            playlists_choice(Take, Some(own), true, &a_links, &place2),
+            Some(high.into())
+        );
+        assert_eq!(
+            playlists_choice(Take, Some("7777"), true, &b_links, &place2),
+            Some(low.into())
+        );
+    }
+
     #[test]
     fn a_set_is_offered_once_its_name_is_there() {
         let named = json!({"set": "0a1b2c3d4e5f6a7b", "name": "Example Collection"});
@@ -1621,6 +1941,20 @@ mod tests {
         let read = known_only(with_gone, &known);
         assert_eq!(read.collections.len(), 1);
         assert!(!shared(&read, gone) && shared(&read, b));
+        // Only the playlists shared: the entry is kept (the collection itself not shared).
+        let lists_only = LibrarySharingSettings {
+            collections: vec![CollectionSharing {
+                collection: a,
+                mode: SharingMode::NotShared,
+                keep_ready: true,
+                playlists: SharingMode::Both,
+            }],
+            ..LibrarySharingSettings::default()
+        };
+        let kept = check(lists_only, &known).unwrap();
+        assert_eq!(kept.collections.len(), 1, "{:?}", kept.collections);
+        assert_eq!(kept.collections[0].playlists, SharingMode::Both);
+        assert!(!shared(&kept, a));
         // The size limit: 1 GB by default (also when an older file lacks it), 0 none, at most
         // IDN's most.
         assert_eq!(LibrarySharingSettings::default().sync_max_mb, 1024);

@@ -41,7 +41,14 @@
 //!   is the part's. One this Codex made and lost to another campus's is emptied by publishing
 //!   its content into the winner (entries naming the same items), then deleted with its
 //!   entries (not their items) at every campus (it is this Codex's own); a duplicate another
-//!   campus made is never touched.
+//!   campus made is never touched. **A set is this Codex's own only when its own call made
+//!   it** (the library's answer to its `set_make`), never because it was missing from the
+//!   list taken at the pass's start (another campus's set may arrive meanwhile); only such
+//!   sets are ever deleted by what is recorded ([`CollectionRecord::made`]), and a lost set
+//!   that has another campus's set under it waits until that campus has moved its own away.
+//! - The collection's playlists' set is named by a **playlists link** in its Presentations
+//!   part ([`cs::LINK_KIND`], [`link_playlists`]): the other campuses learn from it which
+//!   playlists' sets are this collection's ([`super::campuses::playlists_choice`]).
 //! - A document found in a part's set by its id without a record (another campus's entry,
 //!   or one made here just before a stop) is taken only when its content is the very same;
 //!   other content waits for a person's choice ([`ChoiceWhy::BothCampuses`]), never
@@ -56,19 +63,27 @@
 //! twice.
 //!
 //! **The documents' media travel with them** (stage 6): the library media a published
-//! document names (its content file's `assets`) are items of the collection's set of
-//! documents' media (a child of its top-level set, marker part `media`,
-//! [`cs::find_or_make_media_set`]), put there when it is published, under the item the set
-//! already has for those bytes ([`as_in_set`]), and taken out when no published document
-//! names them any more ([`media`]). That set is not pinned with the content parts: another
-//! campus lists its items and fetches them by its own rules ("keep ready", on demand, "Fetch
-//! now"); its read-back matches one to an item of its own with the same SHA-256 when it has
-//! one ([`super::content_readback`]). They are never a bin's and count as the collection's
-//! media.
+//! presentation or theme names (its content file's `assets`) are items of the collection's
+//! set of documents' media (a child of its top-level set, marker part `media`,
+//! [`cs::find_or_make_media_set`]); those a published playlist names (its media and audio
+//! items, a media or audio playlist's included) are items of its set of playlists' media (a
+//! child of the playlists' own set, the same marker, [`cs::find_or_make_playlist_media_set`];
+//! owner 2026-12-19), so they travel with the playlists when only those are shared, and stop
+//! travelling when the playlists' sharing is turned off (nothing is deleted then). Each is put
+//! there when its document is published, under the item the set already has for those bytes
+//! ([`as_in_set`]), and taken out when no published document names it any more ([`media`]).
+//! Neither set is pinned with the content parts: another campus lists their items and fetches
+//! them by its own rules ("keep ready", on demand, "Fetch now"); its read-back matches one to
+//! an item of its own with the same SHA-256 when it has one ([`super::content_readback`]), so a
+//! file it has already is used there and never fetched for that document. They are never a
+//! bin's and count as the collection's media. The presentations a playlist names are not
+//! carried by the playlists' set: they travel with the collection's own set only.
 //!
-//! **Pins**: the part sets are pinned on the Codex box under holder [`PIN_HOLDER`] (IDN's pins:
-//! an on-demand library keeps their items here). Content files are not media: the media
-//! lists and duplicates list only video, picture and sound items, and bins never take them.
+//! **Pins** ([`Record::pins`]): the Presentations and Themes parts are pinned on the Codex box
+//! under holder [`PIN_HOLDER`] and the playlists' own set by its `playlist` entries (IDN's
+//! pins: an on-demand library keeps their content files here; pinned whole, the playlists'
+//! set would pin its media set too). Content files are not media: the media lists and
+//! duplicates list only video, picture and sound items, and bins never take them.
 
 use crate::Shared;
 use crate::content_file::{AssetRef, ContentFile, ContentFormat, MAX_NAME, canonical_bytes};
@@ -159,12 +174,33 @@ pub struct CollectionRecord {
     /// whose delete goes to every campus the collection is synced with (a person's choice,
     /// [`super::content_deletes`]): taken by the pass that deletes their entry or folder.
     pub everywhere: BTreeSet<String>,
-    /// The set of its documents' media ([`cs::find_or_make_media_set`]; [`media`]).
+    /// The set of its documents' media ([`cs::find_or_make_media_set`]; [`media`]): the
+    /// media its published presentations and themes name.
     pub media_set: String,
-    /// The library items its published documents named at the last look ([`media`]).
+    /// The library items its published presentations and themes named at the last look
+    /// ([`media`]).
     pub media_wanted: BTreeSet<String>,
     /// The items of the media set this Codex put there (only these are ever taken out).
     pub media_ours: BTreeSet<String>,
+    /// The set of its playlists' media, under the playlists' own set
+    /// ([`cs::find_or_make_playlist_media_set`]; [`media`]): the media its published
+    /// playlists name, which travel with the playlists.
+    pub playlist_media_set: String,
+    /// The library items its published playlists named at the last look ([`media`]).
+    pub playlist_media_wanted: BTreeSet<String>,
+    /// The items of the playlists' media set this Codex put there (only these are ever
+    /// taken out).
+    pub playlist_media_ours: BTreeSet<String>,
+    /// The playlists' set last seen linked in its Presentations part ([`link_playlists`]).
+    pub linked: String,
+    /// The set of the presentations (and themes) its playlists name, under the playlists'
+    /// own set ([`cs::find_or_make_copies_set`]; [`copies`]).
+    pub copies_set: String,
+    /// The entries this Codex put there, by record key ([`doc_key`]).
+    pub copies_out: BTreeMap<String, super::content_copies::CopyOut>,
+    /// The copies made here of other campuses' presentations its playlists name, by the
+    /// original's id ([`super::content_copies`]): each original copied once.
+    pub copies: BTreeMap<uuid::Uuid, super::content_copies::CopyRecord>,
     /// Documents ([`doc_key`]) whose entry this campus took out of a synced set while the
     /// other campuses keep it (deleted "only here", or removed from its set by hand): the
     /// document published again (an Undo, a restore from the trash) takes that entry again
@@ -241,9 +277,11 @@ pub struct DocRecord {
     /// told. It waits for a person ([`ChoiceWhy::ChangedElsewhere`]; nothing published or
     /// trashed meanwhile): "mine" publishes it again, "theirs" puts it into the trash.
     pub gone_unknown: bool,
-    /// The library items its content file names (its `assets`) as this collection has it,
-    /// for its part's set ([`media`]). `None`: not known yet (read back, or published before
-    /// they were kept): worked out from the document at the next pass.
+    /// The library items its content file names (its `assets`), for its media set
+    /// ([`media`]): as this collection has it when published here, as the file names them
+    /// when read back from elsewhere (the campus that published it put those items in the
+    /// set; a copy of the same bytes here is never added beside them). `None`: not known
+    /// (published before they were kept): worked out from the document at the next pass.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<Vec<String>>,
 }
@@ -343,6 +381,48 @@ impl Record {
             .filter(|s| !s.is_empty())
             .collect()
     }
+
+    /// What is pinned under [`PIN_HOLDER`]: the Presentations and Themes parts whole, and of
+    /// the playlists' own set its `playlist` entries only (by kind: a set pinned whole would
+    /// pin the sets under it too, and the playlists' media set under it follows "keep ready"
+    /// instead). Sorted.
+    pub fn pins(&self) -> ContentPins {
+        let mut p = ContentPins::default();
+        for c in self.collections.values() {
+            for part in [Part::Presentations, Part::Themes] {
+                let s = c.parts.of(part);
+                if !s.is_empty() {
+                    p.sets.push(s.to_string());
+                }
+            }
+            if !c.parts.playlists.is_empty() {
+                p.kinds.insert(
+                    c.parts.playlists.clone(),
+                    vec![EntryKind::Playlist.as_str().to_string()],
+                );
+            }
+            // The presentations its playlists name: by kind too (each one's content file).
+            if !c.copies_set.is_empty() {
+                p.kinds.insert(
+                    c.copies_set.clone(),
+                    vec![
+                        EntryKind::Presentation.as_str().to_string(),
+                        EntryKind::Theme.as_str().to_string(),
+                    ],
+                );
+            }
+        }
+        p.sets.sort();
+        p.sets.dedup();
+        p
+    }
+}
+
+/// The content's pins ([`Record::pins`]): sets pinned whole, and kinds of entry per set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContentPins {
+    pub sets: Vec<String>,
+    pub kinds: BTreeMap<String, Vec<String>>,
 }
 
 /// A document's key in the record: `presentation/<id>`.
@@ -589,10 +669,11 @@ pub fn file_of(
             .themes
             .get(&ThemeId(id))
             .and_then(|t| of(ContentFormat::Theme, t, &t.name, &c.assets)),
-        EntryKind::Playlist => c
-            .playlists
-            .get(&PlaylistId(id))
-            .and_then(|n| of(ContentFormat::Playlist, n, &n.name, &c.assets)),
+        EntryKind::Playlist => c.playlists.get(&PlaylistId(id)).and_then(|n| {
+            // (Naming the originals of the copies made here: [`super::content_copies`].)
+            let n = super::content_copies::as_sent(c, n);
+            of(ContentFormat::Playlist, &n, &n.name, &c.assets)
+        }),
         EntryKind::Library => None,
     }
 }
@@ -627,6 +708,11 @@ pub struct PublishInput {
     /// Its folder in the media library ([`super::library::folder_for`]).
     pub library_folder: String,
     pub content: Arc<CollectionContent>,
+    /// The playlists' set its playlists are shared on, as the campuses settled
+    /// ([`super::campuses::playlists_chosen`]): kept when two sets carry its playlists, whatever
+    /// their ids (a campus that takes another's playlists keeps that one, its own retired into
+    /// it). `None`: the lowest id.
+    pub playlists: Option<String>,
 }
 
 /// What one pass did.
@@ -665,6 +751,9 @@ pub struct Context<'a> {
     pub exclude: &'a BTreeSet<String>,
     /// A full pass: content items checked for the trash, duplicate parts looked for.
     pub full: bool,
+    /// What this campus calls itself (the sharing settings' campus name, else this server's):
+    /// told with the presentations its playlists carry ([`copies`]).
+    pub campus: &'a str,
 }
 
 struct Budget(usize);
@@ -821,6 +910,10 @@ fn collection(
         save(record);
     }
     parts(cx, brief, input, record, save, pass)?;
+    link_playlists(cx, input, record, save, budget, pass);
+    if pass.cut {
+        return Ok(());
+    }
     let w = wanted(c);
     // A delete "everywhere" whose document or folder is here again (an Undo before the pass
     // took it, or a delete that failed): the choice goes with it.
@@ -843,9 +936,15 @@ fn collection(
     if pass.cut {
         return Ok(());
     }
-    media(cx, brief, input, record, save, budget, pass);
+    copies(cx, brief, input, record, save, budget, pass);
     if pass.cut {
         return Ok(());
+    }
+    for of in [MediaOf::Documents, MediaOf::Playlists] {
+        media(cx, brief, input, of, record, save, budget, pass);
+        if pass.cut {
+            return Ok(());
+        }
     }
     // Shelves and playlist folders no longer there.
     let wanted_folders: BTreeSet<&str> = w.folders.iter().map(|f| f.key.as_str()).collect();
@@ -936,30 +1035,121 @@ pub fn as_in_set(
         .collect()
 }
 
-/// The library media the collection's published documents name, as items of its set of
-/// documents' media ([`cs::find_or_make_media_set`]: a child of its top-level set, so they
-/// travel with the collection; never pinned with the content, so another campus fetches them
-/// by its "keep ready" and on-demand rules; never a bin's). Put there when a document naming
-/// them is published, under the id the set already has for those bytes ([`as_in_set`]);
-/// taken out when no published document names them any more (only those this Codex put
-/// there: another campus's stay), at every campus once the collection is synced (a campus
-/// whose documents still name one puts it back at its next full look; taken out here only,
-/// the set would only grow at the others).
+/// Whether `set` is recorded as made by this Codex for `collection`.
+fn rec_made(record: &Record, collection: CollectionId, set: &str) -> bool {
+    record
+        .collections
+        .get(&collection)
+        .is_some_and(|r| r.made.iter().any(|m| m == set))
+}
+
+/// Which media set [`media`] keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaOf {
+    /// The documents' media set, under the collection's top-level set: what its published
+    /// presentations and themes name.
+    Documents,
+    /// The playlists' media set, under the playlists' own set: what its published playlists
+    /// name (their media and audio items; owner, 2026-12-19), so they travel with the
+    /// playlists when only those are shared.
+    Playlists,
+}
+
+impl MediaOf {
+    /// Whether the document recorded under `key` ([`doc_key`]) is one whose media this set
+    /// holds.
+    pub fn holds(self, key: &str) -> bool {
+        let playlist = key
+            .split_once('/')
+            .is_some_and(|(k, _)| k == EntryKind::Playlist.as_str());
+        match self {
+            MediaOf::Documents => !playlist,
+            MediaOf::Playlists => playlist,
+        }
+    }
+
+    fn what(self) -> &'static str {
+        match self {
+            MediaOf::Documents => "the documents' media",
+            MediaOf::Playlists => "the playlists' media",
+        }
+    }
+
+    /// The set it is kept under: the collection's top-level set, or the playlists' own set
+    /// (`""`: none yet).
+    fn parent(self, input: &PublishInput, rec: &CollectionRecord) -> String {
+        match self {
+            MediaOf::Documents => input.top.clone(),
+            MediaOf::Playlists => rec.parts.playlists.clone(),
+        }
+    }
+
+    fn find_or_make(
+        self,
+        lib: &MediaLibrary,
+        parent: &str,
+        exclude: &BTreeSet<String>,
+    ) -> Result<cs::MediaSetFound, ContentSetError> {
+        match self {
+            MediaOf::Documents => cs::find_or_make_media_set(lib, parent, exclude),
+            MediaOf::Playlists => cs::find_or_make_playlist_media_set(lib, parent, exclude),
+        }
+    }
+}
+
+impl CollectionRecord {
+    /// Media set `of`'s record: its set, what was wanted at the last look, what this Codex
+    /// put there.
+    pub fn media_of(
+        &mut self,
+        of: MediaOf,
+    ) -> (&mut String, &mut BTreeSet<String>, &mut BTreeSet<String>) {
+        match of {
+            MediaOf::Documents => (
+                &mut self.media_set,
+                &mut self.media_wanted,
+                &mut self.media_ours,
+            ),
+            MediaOf::Playlists => (
+                &mut self.playlist_media_set,
+                &mut self.playlist_media_wanted,
+                &mut self.playlist_media_ours,
+            ),
+        }
+    }
+}
+
+/// The library media the collection's published documents name, as items of one of its
+/// media sets (`of`): the documents' (presentations and themes; a child of its top-level set,
+/// so they travel with the collection) or the playlists' (a child of the playlists' own set,
+/// so they travel with the playlists, shared or not on their own switch). Neither is pinned
+/// with the content, so another campus fetches their items by its "keep ready" and on-demand
+/// rules; never a bin's. An item is put there when a document naming it is published, under
+/// the id the set already has for those bytes ([`as_in_set`]: a file another campus has
+/// already is named, not copied again); taken out when no published document names it any
+/// more (only those this Codex put there: another campus's stay), at every campus once the
+/// set is synced (a campus whose documents still name one puts it back at its next full look;
+/// taken out here only, the set would only grow at the others). An item a presentation and a
+/// playlist both name is in both sets: one item (IDN: an item may be in any number of sets,
+/// no file is copied). At a full pass the set is looked for again: two campuses that each made
+/// one before they synced settle on the lowest id, and this Codex's own other one goes.
+#[allow(clippy::too_many_arguments)]
 fn media(
     cx: &Context,
     brief: &BTreeMap<String, cs::BriefSet>,
     input: &PublishInput,
+    of: MediaOf,
     record: &mut Record,
     save: &dyn Fn(&Record),
     budget: &mut Budget,
     pass: &mut PublishPass,
 ) {
     let c = &input.content;
-    // Documents whose media aren't known yet (read back, or published before they were kept).
+    // Documents whose media aren't known yet (published before they were kept).
     let rec = record.collections.get_mut(&input.id).unwrap();
     let mut filled = false;
     for (key, d) in rec.docs.iter_mut() {
-        if d.media.is_some() || d.entry.is_empty() {
+        if !of.holds(key) || d.media.is_some() || d.entry.is_empty() {
             continue;
         }
         let Some((kind, id)) = key
@@ -974,42 +1164,126 @@ fn media(
     if filled {
         save(record);
     }
-    let rec = &record.collections[&input.id];
+    let rec = record.collections.get_mut(&input.id).unwrap();
+    // (The parts were found or made earlier in this pass: a playlists' set made just now is
+    // not in `brief` yet.)
+    let parent = of.parent(input, rec);
+    if parent.is_empty() {
+        return;
+    }
+    // (The set synced with other campuses that carries it: the collection's or the
+    // playlists' own, each a top-level set.)
+    let synced = cx.synced.contains(&parent);
+    // (The playlists' media: also those of the presentations and themes they carry.)
+    let carried: Vec<&DocRecord> = match of {
+        MediaOf::Playlists => rec
+            .copies_out
+            .keys()
+            .filter_map(|k| rec.docs.get(k))
+            .collect(),
+        MediaOf::Documents => Vec::new(),
+    };
     let wanted: BTreeSet<String> = rec
         .docs
-        .values()
-        .filter(|d| !d.gone_elsewhere)
+        .iter()
+        .filter(|(k, d)| of.holds(k) && !d.gone_elsewhere)
+        .map(|(_, d)| d)
+        .chain(carried)
         .flat_map(|d| d.media.iter().flatten())
         .filter_map(|i| cx.lib.listed_as(i))
         .collect();
-    let known = !rec.media_set.is_empty() && brief.contains_key(&rec.media_set);
+    let set_now = rec.media_of(of).0.clone();
+    let known = !set_now.is_empty()
+        && brief
+            .get(set_now.as_str())
+            .is_some_and(|b| b.set.parent.as_deref() == Some(parent.as_str()));
+    // The set recorded is under another set now (the playlists' set that lost to another
+    // campus's): this Codex's own goes (only its own: another campus's media set under a
+    // lost set is that campus's to delete), so the lost set can be retired.
+    let stale = (!known && !set_now.is_empty())
+        .then(|| set_now.clone())
+        .filter(|old| brief.contains_key(old) && rec_made(record, input.id, old));
+    if let Some(old) = stale {
+        let everywhere = brief
+            .get(&old)
+            .and_then(|b| b.set.parent.clone())
+            .is_some_and(|p| cx.synced.contains(&p));
+        match cs::delete_set(cx.lib, &old, false, everywhere) {
+            Ok(_) => {
+                pass.deleted += 1;
+                let rec = record.collections.get_mut(&input.id).unwrap();
+                rec.made.retain(|m| *m != old);
+                let (s, w, o) = rec.media_of(of);
+                s.clear();
+                w.clear();
+                o.clear();
+                save(record);
+            }
+            Err(e) => pass
+                .problems
+                .push(format!("{}: the set {old} isn't deleted: {e}", of.what())),
+        }
+    }
+    let rec = record.collections.get_mut(&input.id).unwrap();
+    let (set_now, wanted_before, ours_now) = rec.media_of(of);
     // (Nothing changed: the set is looked at by the full passes only.)
-    if known && wanted == rec.media_wanted && !cx.full {
+    if known && wanted == *wanted_before && !cx.full {
         return;
     }
-    // Nothing named and no set yet: none made.
-    if !known && wanted.is_empty() && rec.media_ours.is_empty() {
+    if !known && wanted.is_empty() {
+        // Nothing named and no set (or the one recorded is gone, or under a set that lost to
+        // another campus's): none made, nothing of ours left to take out.
+        if !ours_now.is_empty() || !wanted_before.is_empty() || !set_now.is_empty() {
+            set_now.clear();
+            wanted_before.clear();
+            ours_now.clear();
+            save(record);
+        }
         return;
     }
-    let set = if known {
-        rec.media_set.clone()
+    let set = if known && !cx.full {
+        set_now.clone()
     } else {
-        if !budget.spend() {
+        if !known && !budget.spend() {
             pass.cut = true;
             return;
         }
-        match cs::find_or_make_media_set(cx.lib, &input.top, cx.exclude) {
-            Ok((set, made)) => {
-                pass.made += made;
+        match of.find_or_make(cx.lib, &parent, cx.exclude) {
+            Ok(found) => {
+                pass.made += found.writes;
+                let set = found.set;
                 let rec = record.collections.get_mut(&input.id).unwrap();
-                rec.media_set = set.clone();
-                // (Another set: what this Codex put in the old one is not its own here.)
-                rec.media_ours.clear();
-                save(record);
+                // (Only a set this call made is this Codex's own.)
+                if found.made && !rec.made.contains(&set) {
+                    rec.made.push(set.clone());
+                }
+                let old = rec.media_of(of).0.clone();
+                if old != set {
+                    // This Codex's own set that lost to another campus's (the lowest id is
+                    // the set at every campus): deleted, its items kept (named in the
+                    // winner below).
+                    if known && rec.made.contains(&old) {
+                        match cs::delete_set(cx.lib, &old, false, synced) {
+                            Ok(_) => {
+                                pass.deleted += 1;
+                                rec.made.retain(|m| *m != old);
+                            }
+                            Err(e) => pass
+                                .problems
+                                .push(format!("{}: the set {old} isn't deleted: {e}", of.what())),
+                        }
+                    }
+                    let (s, w, o) = rec.media_of(of);
+                    *s = set.clone();
+                    // (Another set: what this Codex put in the old one is not its own here.)
+                    w.clear();
+                    o.clear();
+                    save(record);
+                }
                 set
             }
             Err(e) => {
-                pass.problems.push(format!("the documents' media set: {e}"));
+                pass.problems.push(format!("{} set: {e}", of.what()));
                 return;
             }
         }
@@ -1017,14 +1291,20 @@ fn media(
     let s = match cs::read_set(cx.lib, &set, &[PART_KIND]) {
         Ok(s) => s,
         Err(e) => {
-            pass.problems.push(format!("the documents' media: {e}"));
+            pass.problems.push(format!("{}: {e}", of.what()));
             return;
         }
     };
     let sha_of = |i: &str| cx.lib.item(i).and_then(|f| f.sha256);
     let named = as_in_set(&wanted, &s.items, sha_of);
     let have: BTreeSet<&String> = s.items.iter().collect();
-    let ours = record.collections[&input.id].media_ours.clone();
+    let ours = record
+        .collections
+        .get_mut(&input.id)
+        .unwrap()
+        .media_of(of)
+        .2
+        .clone();
     let add: Vec<String> = named
         .iter()
         .filter(|i| !have.contains(i))
@@ -1047,28 +1327,29 @@ fn media(
             // Out of the set at every campus (the items stay): a campus whose documents
             // still name one puts it back at its next look; here only, the set would only
             // grow at the others.
-            if how == "remove" && cx.synced.contains(&input.top) {
+            if how == "remove" && synced {
                 v["everywhere"] = json!(true);
             }
             match cx.lib.local_request(v) {
                 Ok(_) => pass.changed += 1,
                 Err(e) => {
-                    pass.problems.push(format!("the documents' media: {e}"));
+                    pass.problems.push(format!("{}: {e}", of.what()));
                     done = false;
                 }
             }
         }
     }
     if done {
-        let rec = record.collections.get_mut(&input.id).unwrap();
         let ours: BTreeSet<String> = ours
             .into_iter()
             .filter(|i| named.contains(i))
             .chain(add)
             .collect();
-        if rec.media_wanted != wanted || rec.media_ours != ours {
-            rec.media_wanted = wanted;
-            rec.media_ours = ours;
+        let rec = record.collections.get_mut(&input.id).unwrap();
+        let (_, w, o) = rec.media_of(of);
+        if *w != wanted || *o != ours {
+            *w = wanted;
+            *o = ours;
             save(record);
         }
     }
@@ -1162,19 +1443,73 @@ fn parts(
     // (Another campus's duplicate stays until that campus empties it: looked for again at
     // the full passes only. Presentations and Themes are under the top.)
     let under_top = Part::ALL.len() - 1;
+    // The playlists' set the campuses settled on, here but not the one recorded: found again.
+    let other_chosen = input
+        .playlists
+        .as_ref()
+        .is_some_and(|p| *p != rec.parts.playlists && brief.contains_key(p));
     if recorded_ok
+        && !other_chosen
         && (!cx.full || (marked_under_top <= under_top + rec.retiring.len() && !unknown_top_parts))
     {
         rename_playlists(cx.lib, brief, input, rec, pass);
         return Ok(());
     }
-    let found = cs::find_or_make_parts(cx.lib, &input.top, cx.exclude)?;
+    let mut found = cs::find_or_make_parts(cx.lib, &input.top, cx.exclude)?;
     pass.made += found.made;
+    // The playlists' set the campuses settled on, when it is one of two here: that one (a
+    // campus taking another's playlists keeps theirs, whatever the ids).
+    if let Some(chosen) = &input.playlists
+        && *chosen != found.parts.playlists
+        && found
+            .duplicates
+            .iter()
+            .any(|(p, s)| *p == Part::Playlists && s == chosen)
+    {
+        let lowest = std::mem::replace(&mut found.parts.playlists, chosen.clone());
+        found
+            .duplicates
+            .retain(|(p, s)| !(*p == Part::Playlists && s == chosen));
+        found.duplicates.push((Part::Playlists, lowest));
+    }
+    // Another campus's playlists' set here only because it was read once (taken to read its
+    // marker, [`super::campuses::PlaylistsSync::probes`]) or kept before: not the one
+    // chosen, not synced, nothing of this Codex's in it: the copy here goes (here only).
+    {
+        let rec = &record.collections[&input.id];
+        let stale: Vec<String> = found
+            .duplicates
+            .iter()
+            .filter(|(p, s)| {
+                *p == Part::Playlists
+                    && !rec.made.contains(s)
+                    && !cx.synced.contains(s)
+                    && Some(s) != input.playlists.as_ref()
+                    && !rec.docs.values().any(|d| d.set == *s)
+                    && !brief
+                        .get(s)
+                        .is_some_and(|b| b.set.children.iter().any(|c| rec.made.contains(c)))
+            })
+            .map(|(_, s)| s.clone())
+            .collect();
+        for s in stale {
+            match cs::delete_set(cx.lib, &s, true, false) {
+                Ok(_) => {
+                    tracing::info!(collection = %input.id, set = %s, "Codex: another campus's playlists' set read here and not chosen; the copy here goes");
+                    found.duplicates.retain(|(_, d)| *d != s);
+                }
+                Err(e) => pass
+                    .problems
+                    .push(format!("another campus's playlists' set {s} here: {e}")),
+            }
+        }
+    }
     let rec = record.collections.get_mut(&input.id).unwrap();
-    for p in Part::ALL {
-        let s = found.parts.of(p);
-        if !brief.contains_key(s) && !rec.made.iter().any(|m| m == s) {
-            rec.made.push(s.to_string());
+    // Only what this call made is this Codex's own (never a set that arrived from another
+    // campus meanwhile and so wasn't in the list taken at the pass's start).
+    for s in &found.made_sets {
+        if !rec.made.contains(s) {
+            rec.made.push(s.clone());
         }
     }
     for p in Part::ALL {
@@ -1196,9 +1531,282 @@ fn parts(
         // record moved over as it is; the folders made again.
         rec.folders.retain(|_, f| f.set != ours);
     }
+    // Another set for a part (the playlists' set of another campus kept): its entries are
+    // read back whole, their events having gone by while it was no part of this collection.
+    if rec.parts != found.parts {
+        rec.reread = true;
+    }
     rec.parts = found.parts;
     save(record);
     Ok(())
+}
+
+/// The presentations (and the themes they use) the collection's playlists name, carried in
+/// the "Playlist presentations" set under the playlists' own set while that is synced
+/// ([`super::content_copies`]): an entry each, naming the content item its part's entry names
+/// (no second file), data `{"v": 1, "id", "sha256", "from": <campus>}`; changed with it, and
+/// out of the set (at every campus) once no playlist names it. Only this Codex's own
+/// documents, never a copy of another campus's; only the entries this Codex put there are
+/// ever changed or taken out.
+fn copies(
+    cx: &Context,
+    brief: &BTreeMap<String, cs::BriefSet>,
+    input: &PublishInput,
+    record: &mut Record,
+    save: &dyn Fn(&Record),
+    budget: &mut Budget,
+    pass: &mut PublishPass,
+) {
+    let rec = &record.collections[&input.id];
+    let lists = rec.parts.playlists.clone();
+    if lists.is_empty() || !cx.synced.contains(&lists) {
+        return;
+    }
+    // Under another set now (the playlists' set that lost): this Codex's own goes, the record
+    // starts again under the one kept.
+    let set_now = rec.copies_set.clone();
+    let known = !set_now.is_empty()
+        && brief
+            .get(&set_now)
+            .is_some_and(|b| b.set.parent.as_deref() == Some(lists.as_str()));
+    if !set_now.is_empty() && !known {
+        if brief.contains_key(&set_now) && rec.made.contains(&set_now) {
+            match cs::delete_set(cx.lib, &set_now, false, false) {
+                Ok(_) => pass.deleted += 1,
+                Err(e) => {
+                    pass.problems
+                        .push(format!("the playlists' presentations: {e}"));
+                    return;
+                }
+            }
+        }
+        let rec = record.collections.get_mut(&input.id).unwrap();
+        rec.made.retain(|m| *m != set_now);
+        rec.copies_set.clear();
+        rec.copies_out.clear();
+        save(record);
+    }
+    let rec = &record.collections[&input.id];
+    let c = &input.content;
+    // What to carry: published, with their items.
+    let wanted: BTreeMap<String, (String, String, String)> = super::content_copies::to_send(c)
+        .into_iter()
+        .filter_map(|k| {
+            let d = rec.docs.get(&k)?;
+            let item = d.item.clone()?;
+            if d.needs_choice || d.gone_elsewhere || d.sha256.is_empty() {
+                return None;
+            }
+            let (kind, id) = super::content_readback::key_parts(&k)?;
+            let name = match kind {
+                EntryKind::Presentation => c.presentation(PresentationId(id))?.name.clone(),
+                EntryKind::Theme => c.themes.get(&ThemeId(id))?.name.clone(),
+                _ => return None,
+            };
+            Some((k, (item, d.sha256.clone(), name)))
+        })
+        .collect();
+    let have = rec.copies_out.clone();
+    let unchanged = wanted.len() == have.len()
+        && wanted.iter().all(|(k, (item, sha, _))| {
+            have.get(k)
+                .is_some_and(|o| o.item == *item && o.sha256 == *sha)
+        });
+    if known && unchanged && !cx.full {
+        return;
+    }
+    if !known && wanted.is_empty() {
+        return;
+    }
+    let set = if known {
+        set_now
+    } else {
+        if !budget.spend() {
+            pass.cut = true;
+            return;
+        }
+        match cs::find_or_make_copies_set(cx.lib, &lists, cx.exclude) {
+            Ok(found) => {
+                pass.made += found.writes;
+                let rec = record.collections.get_mut(&input.id).unwrap();
+                if found.made && !rec.made.contains(&found.set) {
+                    rec.made.push(found.set.clone());
+                }
+                rec.copies_set = found.set.clone();
+                save(record);
+                found.set
+            }
+            Err(e) => {
+                pass.problems
+                    .push(format!("the playlists' presentations set: {e}"));
+                return;
+            }
+        }
+    };
+    // Entries there already by document id from this campus (one made just before a stop is
+    // taken, never made twice).
+    let listed: HashMap<String, ContentEntry> = if have.len() < wanted.len() {
+        let kinds = [EntryKind::Presentation.as_str(), EntryKind::Theme.as_str()];
+        cs::list_raw(cx.lib, &set, &kinds, None)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| {
+                e.data
+                    .as_ref()
+                    .and_then(|d| d.get("from"))
+                    .and_then(Value::as_str)
+                    == Some(cx.campus)
+            })
+            .filter_map(|e| {
+                let (k, id) = (e.entry_kind()?, e.data.as_ref()?.get("id")?.as_str()?);
+                Some((format!("{}/{id}", k.as_str()), e.clone()))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let synced = cx.synced.contains(&lists);
+    for (k, (item, sha, name)) in &wanted {
+        if have
+            .get(k)
+            .is_some_and(|o| o.item == *item && o.sha256 == *sha)
+        {
+            continue;
+        }
+        let Some((kind, id)) = super::content_readback::key_parts(k) else {
+            continue;
+        };
+        if !budget.spend() {
+            pass.cut = true;
+            return;
+        }
+        let data = json!({"v": 1, "id": id.to_string(), "sha256": sha, "from": cx.campus});
+        let name = entry_name(name, "Untitled");
+        let prior = have
+            .get(k)
+            .map(|o| o.entry.clone())
+            .or_else(|| listed.get(k).map(|e| e.id.clone()));
+        let done = match prior {
+            Some(entry) => cs::change_fields(
+                cx.lib,
+                &set,
+                &entry,
+                None,
+                json!({"name": name, "item": item, "data": data}),
+            ),
+            None => cs::make_entry_of_item(cx.lib, &set, kind.as_str(), &name, data, item),
+        };
+        match done {
+            Ok(e) => {
+                pass.made += 1;
+                let rec = record.collections.get_mut(&input.id).unwrap();
+                rec.copies_out.insert(
+                    k.clone(),
+                    super::content_copies::CopyOut {
+                        entry: e.id,
+                        item: item.clone(),
+                        sha256: sha.clone(),
+                    },
+                );
+                save(record);
+            }
+            Err(e) => pass
+                .problems
+                .push(format!("{k}: the playlists' presentations: {e}")),
+        }
+    }
+    // No playlist names it any more: out of the set (at every campus), the item kept.
+    let gone: Vec<(String, String)> = have
+        .iter()
+        .filter(|(k, _)| !wanted.contains_key(*k))
+        .map(|(k, o)| (k.clone(), o.entry.clone()))
+        .collect();
+    for (k, entry) in gone {
+        if !budget.spend() {
+            pass.cut = true;
+            return;
+        }
+        match cs::delete_entries(cx.lib, &set, std::slice::from_ref(&entry), false, synced) {
+            Ok(_) => {}
+            Err(e) if entry_exists(cx.lib, &entry) => {
+                pass.problems
+                    .push(format!("{k}: the playlists' presentations: {e}"));
+                continue;
+            }
+            Err(_) => {}
+        }
+        pass.deleted += 1;
+        let rec = record.collections.get_mut(&input.id).unwrap();
+        rec.copies_out.remove(&k);
+        save(record);
+    }
+}
+
+/// The collection's playlists' set named by a link ([`cs::LINK_KIND`]) in its Presentations
+/// part and in the playlists' set itself, made where there is none yet when this Codex made
+/// that set (another campus's set is linked by that campus), with the other sets linked then
+/// as its `seen` (the same in both places). Looked at when the playlists' set is new here and
+/// at the full passes (a duplicate Presentations part emptied elsewhere takes its links with
+/// it). The links travel with the collection's own set and with the playlists, so the other
+/// campuses learn which playlists' sets are this collection's ([`super::campuses`]).
+fn link_playlists(
+    cx: &Context,
+    input: &PublishInput,
+    record: &mut Record,
+    save: &dyn Fn(&Record),
+    budget: &mut Budget,
+    pass: &mut PublishPass,
+) {
+    let rec = &record.collections[&input.id];
+    let (lists, presentations) = (rec.parts.playlists.clone(), rec.parts.presentations.clone());
+    if lists.is_empty() || presentations.is_empty() || (rec.linked == lists && !cx.full) {
+        return;
+    }
+    if rec.made.contains(&lists) {
+        let mut found: Vec<(String, Vec<cs::PlaylistsLink>)> = Vec::new();
+        for set in [&presentations, &lists] {
+            match cs::playlists_links(cx.lib, set, &input.top) {
+                Ok(l) => found.push((set.clone(), l)),
+                Err(e) => {
+                    pass.problems.push(format!("the playlists' link: {e}"));
+                    return;
+                }
+            }
+        }
+        let all: Vec<&cs::PlaylistsLink> = found.iter().flat_map(|(_, l)| l).collect();
+        let seen: Vec<String> = match all.iter().find(|l| l.playlists == lists) {
+            Some(l) => l.seen.clone(),
+            None => {
+                let mut v: Vec<String> = all
+                    .iter()
+                    .map(|l| l.playlists.clone())
+                    .filter(|p| *p != lists)
+                    .collect();
+                v.sort();
+                v.dedup();
+                v
+            }
+        };
+        for (set, links) in &found {
+            if links.iter().any(|l| l.playlists == lists) {
+                continue;
+            }
+            if !budget.spend() {
+                pass.cut = true;
+                return;
+            }
+            if let Err(e) = cs::make_playlists_link(cx.lib, set, &input.top, &lists, &seen) {
+                pass.problems.push(format!("the playlists' link: {e}"));
+                return;
+            }
+            pass.made += 1;
+        }
+    }
+    let rec = record.collections.get_mut(&input.id).unwrap();
+    if rec.linked != lists {
+        rec.linked = lists;
+        save(record);
+    }
 }
 
 /// The playlists' own set renamed after its collection's set ([`cs::playlists_set_name`]),
@@ -1249,9 +1857,21 @@ fn retire(
     let all: Vec<&str> = EntryKind::ALL
         .iter()
         .map(|k| k.as_str())
-        .chain([PART_KIND])
+        .chain([PART_KIND, cs::LINK_KIND])
         .collect();
+    // (Sets under one, another campus's media set under a lost playlists' set: that campus
+    // deletes its own when it moves to the winner; this one waits for that.)
+    let brief = cs::sets_brief(lib).unwrap_or_default();
     for set in ready {
+        let foreign = brief.get(&set).is_some_and(|b| {
+            b.set
+                .children
+                .iter()
+                .any(|c| !record.collections[&collection].made.contains(c))
+        });
+        if foreign {
+            continue;
+        }
         let emptied = cs::list_raw(lib, &set, &all, None).and_then(|entries| {
             let ids: Vec<String> = entries.into_iter().map(|e| e.id).collect();
             if ids.is_empty() {
@@ -1261,7 +1881,9 @@ fn retire(
             // campus, its entries may arrive after this delete).
             cs::delete_entries(lib, &set, &ids, false, true).map(|_| ())
         });
-        match emptied.and_then(|_| cs::delete_set(lib, &set, false, true)) {
+        // (With the sets under it, this Codex's own only by now: a playlists' set's media set
+        // goes with it; the media are named again in the winner's.)
+        match emptied.and_then(|_| cs::delete_set(lib, &set, true, true)) {
             Ok(_) => {
                 pass.deleted += 1;
                 let rec = record.collections.get_mut(&collection).unwrap();
@@ -1982,13 +2604,21 @@ fn settle(
 }
 
 /// [`publish`] over this box's collections (blocking): those whose top-level set the bins'
-/// record holds (every collection, once the bins' pass has made its set). The part sets to
-/// pin, and the pass.
-fn pass_blocking(sh: &Arc<Shared>, full: bool) -> Result<(PublishPass, Vec<String>), String> {
+/// record holds (every collection, once the bins' pass has made its set). The pass, and what
+/// to pin ([`Record::pins`]).
+fn pass_blocking(sh: &Arc<Shared>, full: bool) -> Result<(PublishPass, ContentPins), String> {
     let lib = sh.library().clone();
     let codex = sh.codex();
     let dir = codex.layout.codex();
     let bins = super::bin_sets::Record::load(&dir);
+    // The playlists' set each collection's playlists are shared on, as the campuses settled.
+    let chosen = super::campuses::playlists_chosen(&lib, &dir);
+    let sharing = super::campuses::load(&dir);
+    let campus = if sharing.campus_name.is_empty() {
+        sh.auth().identity().name
+    } else {
+        sharing.campus_name
+    };
     let mut live = BTreeSet::new();
     let mut inputs = Vec::new();
     let mut waiting = false;
@@ -2008,6 +2638,7 @@ fn pass_blocking(sh: &Arc<Shared>, full: bool) -> Result<(PublishPass, Vec<Strin
             top: top.clone(),
             library_folder: super::library::folder_for(&c.collection.name, id),
             content,
+            playlists: chosen.get(&id).cloned(),
         });
     }
     let trashed: BTreeSet<CollectionId> = codex.deleted.iter().map(|d| d.collection.id).collect();
@@ -2022,6 +2653,7 @@ fn pass_blocking(sh: &Arc<Shared>, full: bool) -> Result<(PublishPass, Vec<Strin
         synced: &synced,
         exclude: &exclude,
         full,
+        campus: &campus,
     };
     let mut record = Record::load(&dir);
     let save = |r: &Record| {
@@ -2031,7 +2663,7 @@ fn pass_blocking(sh: &Arc<Shared>, full: bool) -> Result<(PublishPass, Vec<Strin
     };
     let mut pass = publish(&cx, &inputs, &mut record, &save, None)?;
     pass.waiting |= waiting;
-    Ok((pass, record.part_sets()))
+    Ok((pass, record.pins()))
 }
 
 /// The collections' content published to their part sets on the box that hosts the Codex
@@ -2045,7 +2677,7 @@ pub async fn run(
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut last_full: Option<Instant> = None;
-    let mut pinned: Option<Vec<String>> = None;
+    let mut pinned: Option<ContentPins> = None;
     let mut waiting_before: Option<BTreeSet<(CollectionId, String)>> = None;
     loop {
         let mut more = false;
@@ -2056,7 +2688,7 @@ pub async fn run(
             let full = last_full.is_none_or(|t| t.elapsed() >= FULL_EVERY);
             let s = sh.clone();
             match tokio::task::spawn_blocking(move || pass_blocking(&s, full)).await {
-                Ok(Ok((p, mut sets))) => {
+                Ok(Ok((p, pins))) => {
                     if full {
                         last_full = Some(Instant::now());
                     }
@@ -2073,10 +2705,9 @@ pub async fn run(
                     for problem in &p.problems {
                         tracing::warn!("Codex: publishing the content: {problem}");
                     }
-                    sets.sort();
-                    if pinned.as_ref() != Some(&sets) {
-                        pin(&sh, &sets);
-                        pinned = Some(sets);
+                    if pinned.as_ref() != Some(&pins) {
+                        pin(&sh, &pins);
+                        pinned = Some(pins);
                     }
                     more = p.cut;
                     waiting = p.waiting;
@@ -2142,13 +2773,13 @@ pub async fn run(
     }
 }
 
-/// The part sets pinned under [`PIN_HOLDER`] (IDN's pins: kept on this machine when the
-/// library syncs on demand; otherwise they change nothing).
-fn pin(sh: &Arc<Shared>, sets: &[String]) {
+/// The content pinned under [`PIN_HOLDER`] ([`Record::pins`]; IDN's pins: kept on this
+/// machine when the library syncs on demand; otherwise they change nothing).
+fn pin(sh: &Arc<Shared>, pins: &ContentPins) {
     let Some(srv) = sh.library().server() else {
         return;
     };
-    if let Err(e) = srv.pins(PIN_HOLDER, "set", &[], sets, &BTreeMap::new()) {
+    if let Err(e) = srv.pins(PIN_HOLDER, "set", &[], &pins.sets, &pins.kinds) {
         tracing::debug!("Codex: pinning the content's sets: {e}");
     }
 }
@@ -2246,6 +2877,7 @@ mod tests {
             synced: &none,
             exclude: &none,
             full,
+            campus: "North",
         };
         publish(&cx, &[input(f)], record, &|_| {}, budget).unwrap()
     }
@@ -2256,6 +2888,7 @@ mod tests {
             top: f.top.clone(),
             library_folder: "Example Collection".into(),
             content: content(f),
+            playlists: None,
         }
     }
 
@@ -2350,7 +2983,8 @@ mod tests {
             put(&f.root, "presentation", p.id.0, &p);
         }
         let mut record = Record::default();
-        let p = run_pass(&f, &mut record, true, Some(2));
+        // Budget 3: the playlists' links (one in each place) and one song.
+        let p = run_pass(&f, &mut record, true, Some(3));
         assert!(p.cut);
         assert!(!record.collections[&f.id].converted);
         // A crash: the record lost one entry it had made.
@@ -2510,6 +3144,7 @@ mod tests {
                 synced: &none,
                 exclude: &none,
                 full: false,
+                campus: "North",
             };
             publish(&cx, &[], record, &|_| {}, None).unwrap();
         }
@@ -2612,7 +3247,11 @@ mod tests {
         // Found again by its marker.
         assert_eq!(
             cs::find_or_make_media_set(&f.lib, &f.top, &BTreeSet::new()).unwrap(),
-            (set.clone(), 0)
+            cs::MediaSetFound {
+                set: set.clone(),
+                writes: 0,
+                made: false
+            }
         );
         let key = doc_key(EntryKind::Presentation, p.id.0);
         assert_eq!(
@@ -2664,6 +3303,294 @@ mod tests {
         // An item in the set is named as itself.
         let wanted: BTreeSet<String> = ["theirs".to_string()].into();
         assert_eq!(as_in_set(&wanted, &have, sha), wanted);
+    }
+
+    /// A library asset `name` of `kind` on item `item` (bytes `sha`), put in the collection.
+    fn library_asset(f: &Fx, name: &str, kind: MediaKind, item: &str, sha: &str) -> MediaAsset {
+        let a = MediaAsset {
+            name: name.into(),
+            kind,
+            location: AssetLocation::Library {
+                id: item.into(),
+                sha256: sha.into(),
+            },
+            ..MediaAsset::default()
+        };
+        put(&f.root, "mediaAsset", a.id.0, &a);
+        a
+    }
+
+    fn media_item(asset: MediaAssetId, layer: model::MediaLayer) -> model::PlaylistItem {
+        model::PlaylistItem::new(model::PlaylistItemKind::Media(model::MediaTrigger::new(
+            asset, layer,
+        )))
+    }
+
+    fn playlist(
+        name: &str,
+        purpose: model::PlaylistPurpose,
+        items: Vec<model::PlaylistItem>,
+    ) -> PlaylistNode {
+        PlaylistNode {
+            name: name.into(),
+            kind: PlaylistNodeKind::Playlist { purpose, items },
+            ..PlaylistNode::default()
+        }
+    }
+
+    /// The media a playlist names: the library items of its media and audio items (a media
+    /// or audio playlist's too), each once; never the media of the presentations it names,
+    /// nor media that aren't library items.
+    #[test]
+    fn a_playlist_names_the_library_media_of_its_media_and_audio_items() {
+        let f = fx();
+        let pic = library_asset(
+            &f,
+            "Example still",
+            MediaKind::Image,
+            "00aa",
+            &"a1".repeat(32),
+        );
+        let tone = library_asset(
+            &f,
+            "Example tone",
+            MediaKind::Audio,
+            "00bb",
+            &"b2".repeat(32),
+        );
+        let slide_pic = library_asset(
+            &f,
+            "Slide still",
+            MediaKind::Image,
+            "00cc",
+            &"c3".repeat(32),
+        );
+        let loose = MediaAsset {
+            name: "Not in the library".into(),
+            ..MediaAsset::default()
+        };
+        put(&f.root, "mediaAsset", loose.id.0, &loose);
+        let mut p = song("Example Hymn", None);
+        p.sections[0].slides[0]
+            .actions
+            .push(model::SlideAction::media(model::MediaTrigger::new(
+                slide_pic.id,
+                model::MediaLayer::Background,
+            )));
+        put(&f.root, "presentation", p.id.0, &p);
+        let service = playlist(
+            "Example Sunday",
+            model::PlaylistPurpose::Service,
+            vec![
+                media_item(pic.id, model::MediaLayer::Background),
+                media_item(tone.id, model::MediaLayer::Audio),
+                media_item(pic.id, model::MediaLayer::Foreground),
+                media_item(loose.id, model::MediaLayer::Background),
+                model::PlaylistItem::new(model::PlaylistItemKind::Presentation {
+                    presentation: model::Link::to(p.id),
+                    arrangement: None,
+                    unresolved: None,
+                }),
+            ],
+        );
+        let stills = playlist(
+            "Example Stills",
+            model::PlaylistPurpose::Media,
+            vec![media_item(slide_pic.id, model::MediaLayer::Background)],
+        );
+        let audio = playlist(
+            "Example Walk-in",
+            model::PlaylistPurpose::Audio,
+            vec![media_item(tone.id, model::MediaLayer::Audio)],
+        );
+        for l in [&service, &stills, &audio] {
+            put(&f.root, "playlistNode", l.id.0, l);
+        }
+        let c = content(&f);
+        assert_eq!(
+            doc_media(&c, EntryKind::Playlist, service.id.0),
+            ["00aa", "00bb"]
+        );
+        assert_eq!(doc_media(&c, EntryKind::Playlist, stills.id.0), ["00cc"]);
+        assert_eq!(doc_media(&c, EntryKind::Playlist, audio.id.0), ["00bb"]);
+        assert_eq!(doc_media(&c, EntryKind::Presentation, p.id.0), ["00cc"]);
+        // Which set holds whose media.
+        let key = doc_key(EntryKind::Playlist, service.id.0);
+        assert!(MediaOf::Playlists.holds(&key) && !MediaOf::Documents.holds(&key));
+        for k in [
+            EntryKind::Presentation,
+            EntryKind::Theme,
+            EntryKind::Library,
+        ] {
+            let key = doc_key(k, p.id.0);
+            assert!(MediaOf::Documents.holds(&key) && !MediaOf::Playlists.holds(&key));
+        }
+    }
+
+    /// A published playlist's library media are items of the playlists' media set (a child of
+    /// the playlists' own set, marked, so it travels with the playlists and is never a bin's;
+    /// not pinned: the playlists' set is pinned by its playlist entries only); the documents'
+    /// media set holds the presentations' and themes' only (an item both name is in both: one
+    /// item). An item no playlist names any more leaves it; another campus's stays.
+    #[test]
+    fn a_playlists_library_media_travel_in_the_playlists_media_set() {
+        let f = fx();
+        let import = |name: &str, bytes: &[u8]| {
+            let path = f.dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let (item, sha, _) = f.lib.import(&path, "Example Collection").unwrap();
+            (item, sha)
+        };
+        let (pic_item, pic_sha) = import("Example still.png", b"synthetic still for a playlist");
+        let (tone_item, tone_sha) = import("Example tone.wav", b"synthetic tone for a playlist");
+        let (both_item, both_sha) = import("Shared still.png", b"synthetic still for both kinds");
+        let pic = library_asset(&f, "Example still", MediaKind::Image, &pic_item, &pic_sha);
+        let tone = library_asset(&f, "Example tone", MediaKind::Audio, &tone_item, &tone_sha);
+        let both = library_asset(&f, "Shared still", MediaKind::Image, &both_item, &both_sha);
+        let mut p = song("Example Hymn", None);
+        p.sections[0].slides[0]
+            .actions
+            .push(model::SlideAction::media(model::MediaTrigger::new(
+                both.id,
+                model::MediaLayer::Background,
+            )));
+        put(&f.root, "presentation", p.id.0, &p);
+        let mut list = playlist(
+            "Example Sunday",
+            model::PlaylistPurpose::Service,
+            vec![
+                media_item(pic.id, model::MediaLayer::Background),
+                media_item(tone.id, model::MediaLayer::Audio),
+                media_item(both.id, model::MediaLayer::Background),
+            ],
+        );
+        put(&f.root, "playlistNode", list.id.0, &list);
+        let mut record = Record::default();
+        let pass = run_pass(&f, &mut record, false, None);
+        assert!(pass.problems.is_empty(), "{:?}", pass.problems);
+        let rec = record.collections[&f.id].clone();
+        let (lists_set, docs_set) = (rec.playlist_media_set.clone(), rec.media_set.clone());
+        assert!(!lists_set.is_empty() && !docs_set.is_empty());
+        let items = |set: &str| {
+            let mut v = cs::read_set(&f.lib, set, &[PART_KIND]).unwrap().items;
+            v.sort();
+            v
+        };
+        let mut want = vec![pic_item.clone(), tone_item.clone(), both_item.clone()];
+        want.sort();
+        assert_eq!(items(&lists_set), want);
+        assert_eq!(items(&docs_set), std::slice::from_ref(&both_item));
+        // Under the playlists' own set, marked (so never a bin's), found again by its marker.
+        let brief = cs::sets_brief(&f.lib).unwrap();
+        assert_eq!(
+            brief[&lists_set].set.parent.as_deref(),
+            Some(rec.parts.playlists.as_str())
+        );
+        assert_eq!(brief[&lists_set].set.name, cs::PLAYLIST_MEDIA_SET_NAME);
+        assert!(cs::part_sets(&brief).contains(&lists_set));
+        assert_eq!(
+            cs::find_or_make_playlist_media_set(&f.lib, &rec.parts.playlists, &BTreeSet::new())
+                .unwrap(),
+            cs::MediaSetFound {
+                set: lists_set.clone(),
+                writes: 0,
+                made: false
+            }
+        );
+        // Pins: the playlists' set by its playlist entries, never whole (that would pin its
+        // media set); the other parts whole.
+        let pins = record.pins();
+        assert!(!pins.sets.contains(&rec.parts.playlists));
+        assert!(!pins.sets.contains(&lists_set));
+        assert!(pins.sets.contains(&rec.parts.presentations));
+        assert_eq!(
+            pins.kinds.get(&rec.parts.playlists),
+            Some(&vec!["playlist".to_string()])
+        );
+        // Again, and a full pass: nothing written.
+        let again = run_pass(&f, &mut record, true, None);
+        assert_eq!(
+            (again.made, again.changed, again.deleted),
+            (0, 0, 0),
+            "{again:?}"
+        );
+
+        // Another campus's item in the set stays; the tone goes once no playlist names it.
+        let (other, _) = import("Elsewhere.png", b"another campus's synthetic still");
+        f.lib
+            .local_request(json!({"op": "set_items", "id": lists_set, "how": "add",
+                                  "ids": [other.clone()], "holder": HOLDER}))
+            .unwrap();
+        if let PlaylistNodeKind::Playlist { items, .. } = &mut list.kind {
+            items.remove(1);
+        }
+        put(&f.root, "playlistNode", list.id.0, &list);
+        let gone = run_pass(&f, &mut record, false, None);
+        assert!(gone.problems.is_empty(), "{:?}", gone.problems);
+        let mut want = vec![pic_item.clone(), both_item.clone(), other.clone()];
+        want.sort();
+        assert_eq!(items(&lists_set), want);
+        assert!(
+            f.lib.server().unwrap().item(&tone_item).is_some(),
+            "the item stays"
+        );
+        assert_eq!(items(&docs_set), std::slice::from_ref(&both_item));
+
+        // The playlist deleted: its media leave the set, the presentation's stay in theirs.
+        remove(&f.root, "playlistNode", list.id.0);
+        let gone = run_pass(&f, &mut record, false, None);
+        assert!(gone.problems.is_empty(), "{:?}", gone.problems);
+        assert_eq!(items(&lists_set), [other]);
+        assert_eq!(items(&docs_set), [both_item]);
+    }
+
+    /// Media a playlist named that were in the documents' media set (before the playlists had
+    /// their own) move: out of the documents' set (this Codex's own), into the playlists'.
+    #[test]
+    fn a_playlists_media_leave_the_documents_media_set() {
+        let f = fx();
+        let path = f.dir.join("Example still.png");
+        std::fs::write(&path, b"synthetic still moving sets").unwrap();
+        let (item, sha, _) = f.lib.import(&path, "Example Collection").unwrap();
+        let pic = library_asset(&f, "Example still", MediaKind::Image, &item, &sha);
+        let list = playlist(
+            "Example Sunday",
+            model::PlaylistPurpose::Service,
+            vec![media_item(pic.id, model::MediaLayer::Background)],
+        );
+        put(&f.root, "playlistNode", list.id.0, &list);
+        let mut record = Record::default();
+        run_pass(&f, &mut record, false, None);
+        // As a Codex before the playlists' media set left it: the item in the documents' set,
+        // this Codex's own.
+        let docs_set = cs::find_or_make_media_set(&f.lib, &f.top, &BTreeSet::new())
+            .unwrap()
+            .set;
+        f.lib
+            .local_request(json!({"op": "set_items", "id": docs_set, "how": "add",
+                                  "ids": [item.clone()], "holder": HOLDER}))
+            .unwrap();
+        {
+            let rec = record.collections.get_mut(&f.id).unwrap();
+            rec.media_set = docs_set.clone();
+            rec.media_wanted = [item.clone()].into();
+            rec.media_ours = [item.clone()].into();
+        }
+        let pass = run_pass(&f, &mut record, true, None);
+        assert!(pass.problems.is_empty(), "{:?}", pass.problems);
+        assert!(
+            cs::read_set(&f.lib, &docs_set, &[PART_KIND])
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        let lists_set = record.collections[&f.id].playlist_media_set.clone();
+        assert_eq!(
+            cs::read_set(&f.lib, &lists_set, &[PART_KIND])
+                .unwrap()
+                .items,
+            [item]
+        );
     }
 
     #[test]
@@ -2845,6 +3772,429 @@ mod tests {
             "the item stays out of the trash"
         );
         assert!(!cs::sets_brief(&f.lib).unwrap().contains_key(&hi));
+    }
+
+    /// A set counts as this Codex's own only when its own call made it: another campus's
+    /// playlists' set that arrives during a pass (after the list taken at its start) is taken
+    /// as the playlists' set but never recorded as made, so neither a new top-level set nor a
+    /// purge deletes it; the part sets the call made are recorded.
+    #[test]
+    fn a_set_from_another_campus_arriving_during_a_pass_is_never_ours() {
+        let f = fx();
+        let make_top = |name: &str| -> String {
+            f.lib
+                .local_request(json!({"op": "set_make", "name": name, "holder": HOLDER}))
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        // The list taken at the pass's start; then another campus's playlists' set arrives.
+        let brief = cs::sets_brief(&f.lib).unwrap();
+        let theirs = make_top("Example Collection · Playlists");
+        mark(&f, &theirs, Part::Playlists);
+        let mut record = Record::default();
+        record.collections.insert(
+            f.id,
+            CollectionRecord {
+                top: f.top.clone(),
+                ..CollectionRecord::default()
+            },
+        );
+        let (none, no_sets) = (BTreeSet::new(), BTreeSet::new());
+        let live: BTreeSet<CollectionId> = [f.id].into_iter().collect();
+        let cx = Context {
+            lib: &f.lib,
+            live: &live,
+            trashed: &none,
+            synced: &no_sets,
+            exclude: &no_sets,
+            full: true,
+            campus: "North",
+        };
+        let mut pass = PublishPass::default();
+        parts(&cx, &brief, &input(&f), &mut record, &|_| {}, &mut pass).unwrap();
+        let rec = record.collections[&f.id].clone();
+        assert_eq!(rec.parts.playlists, theirs, "another campus's set is taken");
+        assert!(!rec.made.contains(&theirs), "{:?}", rec.made);
+        assert!(
+            rec.made.contains(&rec.parts.presentations),
+            "{:?}",
+            rec.made
+        );
+        assert!(rec.made.contains(&rec.parts.themes), "{:?}", rec.made);
+
+        // The collection takes another top-level set: the old playlists' set is another
+        // campus's and stays.
+        let mut moved = record.clone();
+        let other_top = make_top("Example Collection (Taken)");
+        let taken = PublishInput {
+            top: other_top.clone(),
+            ..input(&f)
+        };
+        let p = publish(&cx, &[taken], &mut moved, &|_| {}, None).unwrap();
+        assert!(p.problems.is_empty(), "{p:?}");
+        assert_eq!(moved.collections[&f.id].top, other_top);
+        assert!(cs::sets_brief(&f.lib).unwrap().contains_key(&theirs));
+
+        // The collection purged (its set gone first, as the bins' pass does): the playlists'
+        // set stays too.
+        cs::delete_set(&f.lib, &f.top, true, false).unwrap();
+        let gone = BTreeSet::new();
+        let cx = Context { live: &gone, ..cx };
+        forget_gone(
+            &cx,
+            &cs::sets_brief(&f.lib).unwrap(),
+            &mut record,
+            &|_| {},
+            &mut pass,
+        );
+        assert!(!record.collections.contains_key(&f.id), "the record goes");
+        assert!(
+            cs::sets_brief(&f.lib).unwrap().contains_key(&theirs),
+            "another campus's set is never deleted"
+        );
+    }
+
+    /// The collection's playlists' set is named by a link in its Presentations part and in the
+    /// playlists' set itself (made once: a full pass again writes nothing); another campus's
+    /// link is listed beside it, and a link naming another top-level set is not. A link made
+    /// while another campus's is there says it has seen that one.
+    #[test]
+    fn the_playlists_set_is_linked_in_both_places() {
+        let f = fx();
+        let list = PlaylistNode {
+            name: "Example Sunday".into(),
+            ..PlaylistNode::default()
+        };
+        put(&f.root, "playlistNode", list.id.0, &list);
+        let mut record = Record::default();
+        let p = run_pass(&f, &mut record, true, None);
+        assert!(p.problems.is_empty() && !p.cut, "{p:?}");
+        let rec = record.collections[&f.id].clone();
+        let (lists, pres) = (rec.parts.playlists.clone(), rec.parts.presentations.clone());
+        assert_eq!(rec.linked, lists);
+        let ours = |seen: &[String]| cs::PlaylistsLink {
+            playlists: lists.clone(),
+            seen: seen.to_vec(),
+        };
+        for set in [&pres, &lists] {
+            assert_eq!(
+                cs::playlists_links(&f.lib, set, &f.top).unwrap(),
+                vec![ours(&[])]
+            );
+        }
+        let again = run_pass(&f, &mut record, true, None);
+        assert_eq!((again.made, again.changed), (0, 0), "{again:?}");
+        // Another campus's link for this collection, and one for another top-level set.
+        let elsewhere = "0".repeat(64);
+        cs::make_playlists_link(&f.lib, &pres, &f.top, &elsewhere, &[]).unwrap();
+        cs::make_playlists_link(&f.lib, &pres, "another-top", &"f".repeat(64), &[]).unwrap();
+        let theirs = cs::PlaylistsLink {
+            playlists: elsewhere.clone(),
+            seen: Vec::new(),
+        };
+        let mut want = vec![ours(&[]), theirs.clone()];
+        want.sort_by(|a, b| a.playlists.cmp(&b.playlists));
+        assert_eq!(cs::playlists_links(&f.lib, &pres, &f.top).unwrap(), want);
+        // Our links gone (as if made just now): made again, having seen the other campus's.
+        for set in [&pres, &lists] {
+            let ids: Vec<String> = cs::list_raw(&f.lib, set, &[cs::LINK_KIND], None)
+                .unwrap()
+                .into_iter()
+                .filter(|e| {
+                    e.data
+                        .as_ref()
+                        .is_some_and(|d| d["playlists"] == lists.as_str())
+                })
+                .map(|e| e.id)
+                .collect();
+            cs::delete_entries(&f.lib, set, &ids, false, false).unwrap();
+        }
+        record.collections.get_mut(&f.id).unwrap().linked.clear();
+        let p = run_pass(&f, &mut record, false, None);
+        assert_eq!(p.made, 2, "{p:?}");
+        assert_eq!(
+            cs::playlists_links(&f.lib, &lists, &f.top).unwrap(),
+            vec![ours(std::slice::from_ref(&elsewhere))]
+        );
+        // The links are no documents: the presentations listed are the documents only.
+        assert!(entries(&f, &record, Part::Presentations).is_empty());
+    }
+
+    /// A copy's template reference to theme `t`.
+    fn styled(name: &str, t: model::ThemeId) -> Presentation {
+        Presentation {
+            template_origin: Some(model::TemplateRef {
+                theme: model::Link::to(t),
+                slide: model::TemplateSlideId::new(),
+            }),
+            ..song(name, None)
+        }
+    }
+
+    fn naming(name: &str, songs: &[uuid::Uuid]) -> PlaylistNode {
+        PlaylistNode {
+            name: name.into(),
+            kind: PlaylistNodeKind::Playlist {
+                purpose: model::PlaylistPurpose::Service,
+                items: songs
+                    .iter()
+                    .map(|s| {
+                        model::PlaylistItem::new(model::PlaylistItemKind::Presentation {
+                            presentation: model::Link::to(PresentationId(*s)),
+                            arrangement: None,
+                            unresolved: None,
+                        })
+                    })
+                    .collect(),
+            },
+            ..PlaylistNode::default()
+        }
+    }
+
+    /// Owner, 2026-12-19 (copies): the presentations a synced playlists' set's playlists name,
+    /// and their themes, are carried in its "Playlist presentations" set (naming the same
+    /// items, from this campus). A campus the playlists reach makes its own copy of each
+    /// presentation it doesn't have (a new id, in a shelf "From North", its theme copied
+    /// once), and its playlist names the copy; a presentation copied before is never copied
+    /// again (its copy deleted: the playlist names the original again); a second presentation
+    /// with that theme uses the theme's copy.
+    #[test]
+    fn playlist_presentations_are_carried_and_copied_once() {
+        let f = fx();
+        let theme = Theme {
+            name: "Example Theme".into(),
+            ..Theme::default()
+        };
+        put(&f.root, "theme", theme.id.0, &theme);
+        let first = styled("Example Song", theme.id);
+        put(&f.root, "presentation", first.id.0, &first);
+        let list = naming("Example Sunday", &[first.id.0]);
+        put(&f.root, "playlistNode", list.id.0, &list);
+        let mut record = Record::default();
+        run_pass(&f, &mut record, true, None);
+        let lists = record.collections[&f.id].parts.playlists.clone();
+        // The playlists' set synced: the presentations its playlists name are carried.
+        let synced: BTreeSet<String> = [lists.clone()].into_iter().collect();
+        let none = BTreeSet::new();
+        let live: BTreeSet<CollectionId> = [f.id].into_iter().collect();
+        let pass = |record: &mut Record| {
+            let cx = Context {
+                lib: &f.lib,
+                live: &live,
+                trashed: &BTreeSet::new(),
+                synced: &synced,
+                exclude: &none,
+                full: true,
+                campus: "North",
+            };
+            publish(&cx, &[input(&f)], record, &|_| {}, None).unwrap()
+        };
+        let p = pass(&mut record);
+        assert!(p.problems.is_empty(), "{p:?}");
+        let rec = record.collections[&f.id].clone();
+        let keys: Vec<&String> = rec.copies_out.keys().collect();
+        assert_eq!(
+            keys,
+            [
+                &doc_key(EntryKind::Presentation, first.id.0),
+                &doc_key(EntryKind::Theme, theme.id.0)
+            ]
+        );
+        let brief = cs::sets_brief(&f.lib).unwrap();
+        assert_eq!(
+            brief[&rec.copies_set].set.parent.as_deref(),
+            Some(lists.as_str())
+        );
+        let carried =
+            cs::list_raw(&f.lib, &rec.copies_set, &["presentation", "theme"], None).unwrap();
+        assert_eq!(carried.len(), 2);
+        for e in &carried {
+            let d = e.data.as_ref().unwrap();
+            assert_eq!(d["from"], "North");
+            let key = format!("{}/{}", e.kind, d["id"].as_str().unwrap());
+            assert_eq!(e.item, rec.docs[&key].item, "the same item named");
+        }
+        assert!(
+            record.pins().kinds[&rec.copies_set].contains(&"presentation".to_string()),
+            "pinned by kind"
+        );
+        // Again: nothing written.
+        let again = pass(&mut record);
+        assert_eq!(
+            (again.made, again.changed, again.deleted),
+            (0, 0, 0),
+            "{again:?}"
+        );
+
+        // Another collection whose playlists are on that set (as at the campus they reach):
+        // a playlist naming the song, none of A's documents here.
+        let root_b = f.dir.join("collection-b");
+        std::fs::create_dir_all(root_b.join("portable")).unwrap();
+        let there = naming("Example Sunday", &[first.id.0]);
+        put(&root_b, "playlistNode", there.id.0, &there);
+        let content_b = |root: &Path| {
+            Arc::new(CollectionContent::load(
+                root,
+                f.dir.join("media-b"),
+                f.lib.clone(),
+                Arc::new(HashMap::new()),
+            ))
+        };
+        let b = CollectionId::new();
+        let mut rb = Record::default();
+        rb.collections.insert(
+            b,
+            CollectionRecord {
+                converted: true,
+                parts: cs::PartSets {
+                    playlists: lists.clone(),
+                    ..cs::PartSets::default()
+                },
+                ..CollectionRecord::default()
+            },
+        );
+        let input_b = |root: &Path| PublishInput {
+            id: b,
+            top: String::new(),
+            library_folder: String::new(),
+            content: content_b(root),
+            playlists: None,
+        };
+        let plan = crate::content_copies::plan(&f.lib, &[input_b(&root_b)], &rb);
+        assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+        let of = |k: DocumentKind| -> Vec<&Value> {
+            plan.docs
+                .iter()
+                .filter(|d| d.kind == k)
+                .map(|d| &d.doc)
+                .collect()
+        };
+        let shelf = of(DocumentKind::Library);
+        assert_eq!(shelf.len(), 1);
+        assert_eq!(shelf[0]["name"], "From North");
+        let themes = of(DocumentKind::Theme);
+        assert_eq!(themes.len(), 1, "the theme copied once");
+        let theme_copy = themes[0]["id"].as_str().unwrap().to_string();
+        assert_ne!(theme_copy, theme.id.0.to_string());
+        assert_eq!(themes[0]["import"]["originalId"], theme.id.0.to_string());
+        let copies = of(DocumentKind::Presentation);
+        assert_eq!(copies.len(), 1);
+        let copy = copies[0];
+        let copy_id: uuid::Uuid = copy["id"].as_str().unwrap().parse().unwrap();
+        assert_ne!(copy_id, first.id.0, "a new id");
+        assert_eq!(copy["name"], "Example Song");
+        assert_eq!(copy["library"], shelf[0]["id"]);
+        assert_eq!(copy["import"]["source"], "vesperCampus");
+        assert_eq!(copy["import"]["originalId"], first.id.0.to_string());
+        assert_eq!(copy["import"]["unmapped"]["campus"], "North");
+        assert_eq!(copy["templateOrigin"]["theme"]["id"], theme_copy.as_str());
+        // The playlist here names the copy.
+        let lists_b = of(DocumentKind::PlaylistNode);
+        assert_eq!(lists_b.len(), 1);
+        let n: PlaylistNode = serde_json::from_value(lists_b[0].clone()).unwrap();
+        assert_eq!(crate::content_copies::named(&n), [copy_id]);
+        assert_eq!(plan.made.len(), 1);
+        assert_eq!(plan.made[0].1, first.id.0);
+        assert_eq!(plan.made[0].2.copy, copy_id);
+        assert_eq!(plan.made[0].2.campus, "North");
+
+        // Written (as the read-back does), and recorded.
+        for d in &plan.docs {
+            let kind = match d.kind {
+                DocumentKind::Library => "library",
+                DocumentKind::Theme => "theme",
+                DocumentKind::Presentation => "presentation",
+                DocumentKind::PlaylistNode => "playlistNode",
+                _ => continue,
+            };
+            put(&root_b, kind, d.id, &d.doc);
+        }
+        rb.collections
+            .get_mut(&b)
+            .unwrap()
+            .copies
+            .insert(first.id.0, plan.made[0].2.clone());
+        // The playlist as sent still names the original.
+        let cb = content_b(&root_b);
+        let sent = crate::content_copies::as_sent(&cb, &cb.playlists[&there.id]);
+        assert_eq!(crate::content_copies::named(&sent), [first.id.0]);
+        // Nothing more to do.
+        let plan = crate::content_copies::plan(&f.lib, &[input_b(&root_b)], &rb);
+        assert!(plan.docs.is_empty(), "{:?}", plan.docs);
+
+        // A second song with that theme, named by a playlist at A, carried; at B its copy uses
+        // the theme's copy, and the first song isn't copied again.
+        let second = styled("Example Hymn", theme.id);
+        put(&f.root, "presentation", second.id.0, &second);
+        let both = naming("Example Evening", &[first.id.0, second.id.0]);
+        put(&f.root, "playlistNode", both.id.0, &both);
+        let p = pass(&mut record);
+        assert!(p.problems.is_empty(), "{p:?}");
+        assert_eq!(record.collections[&f.id].copies_out.len(), 3);
+        let evening = naming("Example Evening", &[first.id.0, second.id.0]);
+        put(&root_b, "playlistNode", evening.id.0, &evening);
+        let plan = crate::content_copies::plan(&f.lib, &[input_b(&root_b)], &rb);
+        assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+        let copies: Vec<&crate::content_readback::ReadDoc> = plan
+            .docs
+            .iter()
+            .filter(|d| d.kind == DocumentKind::Presentation)
+            .collect();
+        assert_eq!(copies.len(), 1, "only the second song copied");
+        assert_eq!(
+            copies[0].doc["import"]["originalId"],
+            second.id.0.to_string()
+        );
+        assert_eq!(
+            copies[0].doc["templateOrigin"]["theme"]["id"],
+            theme_copy.as_str()
+        );
+        assert!(
+            !plan
+                .docs
+                .iter()
+                .any(|d| d.kind == DocumentKind::Theme || d.kind == DocumentKind::Library)
+        );
+        let n: PlaylistNode = serde_json::from_value(
+            plan.docs
+                .iter()
+                .find(|d| d.id == evening.id.0)
+                .unwrap()
+                .doc
+                .clone(),
+        )
+        .unwrap();
+        assert_eq!(crate::content_copies::named(&n), [copy_id, copies[0].id]);
+
+        // The first song's copy deleted here: not made again; the playlist names the original.
+        remove(&root_b, "presentation", copy_id);
+        let plan = crate::content_copies::plan(&f.lib, &[input_b(&root_b)], &rb);
+        assert!(
+            !plan
+                .docs
+                .iter()
+                .any(|d| d.kind == DocumentKind::Presentation
+                    && d.doc["import"]["originalId"] == first.id.0.to_string()),
+            "copied again"
+        );
+        let n: PlaylistNode = serde_json::from_value(
+            plan.docs
+                .iter()
+                .find(|d| d.id == there.id.0)
+                .unwrap()
+                .doc
+                .clone(),
+        )
+        .unwrap();
+        assert_eq!(crate::content_copies::named(&n), [first.id.0]);
+
+        // No playlist at A names the second song any more: its entry leaves the set.
+        remove(&f.root, "playlistNode", both.id.0);
+        let p = pass(&mut record);
+        assert!(p.problems.is_empty(), "{p:?}");
+        assert_eq!(record.collections[&f.id].copies_out.len(), 2);
     }
 
     /// Correction B: an entry already in the part for a document with other content (another

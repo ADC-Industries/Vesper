@@ -114,10 +114,12 @@ pub mod adopt;
 pub mod backups;
 pub mod bin_sets;
 pub mod blobs;
+pub mod box_live;
 pub mod campuses;
 pub mod collection_trash;
 pub mod collision;
 pub mod content_choices;
+pub mod content_copies;
 pub mod content_deletes;
 pub mod content_file;
 pub mod content_publish;
@@ -215,6 +217,9 @@ pub struct CodexOptions {
     /// the site's network before the site's link; default on; off only in tests of the link
     /// path, which may also break it later: `Mirror::set_lan_path`).
     pub lan_library: bool,
+    /// How long a show box's report of what is in use on it counts after it was told
+    /// ([`box_live`]; default [`link::MIRROR_TTL`], 10 minutes: the box is online).
+    pub box_live_ttl: std::time::Duration,
     /// Settings backups: when and how many ([`backups`]).
     pub backups: backups::BackupOptions,
     /// Scheduled exports and uploaded imports ([`export`]).
@@ -238,6 +243,7 @@ impl Default for CodexOptions {
             mirror_poll: std::time::Duration::from_secs(30),
             push_changes: true,
             lan_library: true,
+            box_live_ttl: link::MIRROR_TTL,
             backups: backups::BackupOptions::default(),
             export: export::ExportOptions::default(),
         }

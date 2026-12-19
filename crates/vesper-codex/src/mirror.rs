@@ -296,6 +296,12 @@ struct Linked {
     /// The media report last sent with a hello ([`super::campuses::BoxMedia`]): its hash and
     /// when.
     media_sent: Option<(u64, Instant)>,
+    /// What is in use on this box as the Codex last got it ([`super::box_live`]).
+    live_sent: Option<super::box_live::BoxLive>,
+    /// What is in use on this box as last looked at, and since when it is so.
+    live_seen: Option<(super::box_live::BoxLive, Instant)>,
+    /// When a change of it last made the box poll at once.
+    live_polled: Option<Instant>,
     /// The pins were set on the cache open now.
     pins_set: bool,
 }
@@ -1387,6 +1393,12 @@ fn ask_within<T: serde::de::DeserializeOwned>(
     }
 }
 
+/// What is in use on this box now, for the Codex it shows ([`super::box_live`]): the same
+/// documents the Codex box counts as live on itself.
+fn live_report(sh: &Shared) -> super::box_live::BoxLive {
+    super::box_live::BoxLive::new(sh.codex().active, &sh.live_documents())
+}
+
 /// Whether a media report of digest `hash` is to go with the next hello: none got through yet
 /// (`sent`: the last the Codex got, and when), it changed, or the last is
 /// [`super::campuses::MEDIA_REPORT_EVERY`] old.
@@ -1534,7 +1546,7 @@ fn run(me: Weak<Mirror>, sh: Weak<Shared>) {
 
 impl Mirror {
     /// The show actor and the server's runtime (once started).
-    pub(crate) fn show(&self) -> Option<(Arc<dyn Show>, tokio::runtime::Handle)> {
+    pub fn show(&self) -> Option<(Arc<dyn Show>, tokio::runtime::Handle)> {
         crate::lock(&self.show).clone()
     }
 
@@ -1592,11 +1604,13 @@ impl Mirror {
             self.announce(sh);
             return;
         }
+        let live_changed = self.live_changed(sh);
         let due = {
             let l = crate::lock(&self.linked);
             l.polled
                 .is_none_or(|t| t.elapsed() >= self.options.mirror_poll)
                 || role == CodexRole::Dormant
+                || live_changed
         };
         if due {
             self.poll(sh, &channel, true);
@@ -1928,6 +1942,9 @@ impl Mirror {
         let media = (config.role == CodexRole::Client && config.follow == model::CodexFollow::Site)
             .then(|| self.media_report(config.collection))
             .flatten();
+        let live = (config.role == CodexRole::Client && config.follow == model::CodexFollow::Site)
+            .then(|| live_report(&**sh));
+        self.live_told(live.clone());
         let (way, hello) = match self.hello_either(
             lan,
             &codex_fp,
@@ -1947,6 +1964,7 @@ impl Mirror {
                 shows,
                 own: Some(own),
                 media: media.clone(),
+                live: live.clone(),
             },
             restores,
         ) {
@@ -2058,6 +2076,8 @@ impl Mirror {
                         let media = (config.role == CodexRole::Client)
                             .then(|| self.media_report(config.collection))
                             .flatten();
+                        let live = (config.role == CodexRole::Client).then(|| live_report(&**sh));
+                        self.live_told(live.clone());
                         match ask::<Hello>(
                             channel,
                             &c.fingerprint,
@@ -2066,6 +2086,7 @@ impl Mirror {
                                 v: link::VERSION,
                                 collection: following.filter(|_| !switched),
                                 media: media.clone(),
+                                live: live.clone(),
                                 ..HelloRequest::default()
                             },
                         ) {
@@ -2678,6 +2699,47 @@ impl Mirror {
         } else if let Some(m) = sent {
             l.media_sent = Some((m.digest(), Instant::now()));
         }
+    }
+
+    /// What is in use on this box (`sent`) goes with a hello now. Noted whether or not the
+    /// Codex answers: every poll sends it again, so one the Codex missed (away, restarted) heals
+    /// at the next, and a box whose Codex is away doesn't poll at every change.
+    fn live_told(&self, sent: Option<super::box_live::BoxLive>) {
+        if sent.is_some() {
+            crate::lock(&self.linked).live_sent = sent;
+        }
+    }
+
+    /// Whether what is in use on this show box changed from what the Codex last got, has held
+    /// for [`super::box_live::SETTLE`] and no change made the box poll in that time: then the
+    /// box polls now, which tells it (a missed one heals at the next regular poll).
+    fn live_changed(&self, sh: &Shared) -> bool {
+        if sh.codex().config.role != CodexRole::Client {
+            return false;
+        }
+        let now = live_report(sh);
+        let mut l = crate::lock(&self.linked);
+        if l.live_sent.as_ref() == Some(&now) {
+            l.live_seen = None;
+            return false;
+        }
+        let since = match &l.live_seen {
+            Some((seen, at)) if *seen == now => *at,
+            _ => {
+                l.live_seen = Some((now, Instant::now()));
+                return false;
+            }
+        };
+        let settle = super::box_live::SETTLE;
+        if since.elapsed() < settle || l.live_polled.is_some_and(|t| t.elapsed() < settle) {
+            return false;
+        }
+        // (Taken as told: a Codex that is away doesn't make the box poll again until the next
+        // change; its regular poll sends it again.)
+        l.live_polled = Some(Instant::now());
+        l.live_seen = None;
+        l.live_sent = Some(now);
+        true
     }
 
     /// `codexChanged` (status) when the status changed meaningfully (not on every byte).

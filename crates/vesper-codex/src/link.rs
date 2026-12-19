@@ -13,7 +13,7 @@
 //!
 //! | Kind | Request | Answer |
 //! |---|---|---|
-//! | [`HELLO`] | [`HelloRequest`] `{v, collection?}` | [`Hello`]: the Codex's ID, its server's ID and name, the schema versions it reads and writes, every collection with its change-log position |
+//! | [`HELLO`] | [`HelloRequest`] `{v, collection?, shows?, own?, fonts?, media?, live?}` (a show box's reports: its fonts, its media cache, what is in use on it, [`super::box_live`]) | [`Hello`]: the Codex's ID, its server's ID and name, the schema versions it reads and writes, every collection with its change-log position |
 //! | [`CHANGES`] | [`ChangesRequest`] `{v, collection, since, limit?}` | `CollectionChanges` (the change log after `since`; `resync` below its floor) |
 //! | [`INDEX`] | [`IndexRequest`] `{v, collection}` | [`Index`]: the change-log position, then every document's kind, ID and SHA-256 (the bulk snapshot's list) |
 //! | [`DOCS`] | [`DocsRequest`] `{v, collection, kind, ids}` | [`Docs`]: the documents' files with their SHA-256; `missing` ones aren't there; ids in neither list didn't fit in this answer (ask again) |
@@ -125,6 +125,11 @@ pub struct HelloRequest {
     /// changed, and at least every few minutes; the Codex keeps the last for "media ready".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<super::campuses::BoxMedia>,
+    /// What is in use on a show box now ([`super::box_live::BoxLive`]): sent with every poll
+    /// and soon after it changes; the Codex keeps the last while the box is online and keeps a
+    /// document deleted at another campus out of the trash while a box uses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<super::box_live::BoxLive>,
 }
 
 /// A show box's fonts as it tells the site's Codex at each poll ([`HelloRequest::fonts`]).
@@ -443,6 +448,10 @@ pub struct Link {
     /// The show boxes' media caches as they last told ([`HelloRequest::media`]), by
     /// fingerprint, with when.
     box_media: Mutex<HashMap<String, (super::campuses::BoxMedia, SystemTime, String)>>,
+    /// What is in use on the show boxes, as each last told ([`HelloRequest::live`]).
+    box_live: Mutex<super::box_live::BoxLiveStore>,
+    /// How long a box's report of it counts ([`super::CodexOptions::box_live_ttl`]).
+    box_live_ttl: Duration,
 }
 
 impl Link {
@@ -470,7 +479,15 @@ impl Link {
             site: Mutex::new(None),
             applied: write_through::Applied::default(),
             box_media: Mutex::new(HashMap::new()),
+            box_live: Mutex::new(super::box_live::BoxLiveStore::default()),
+            box_live_ttl: options.box_live_ttl,
         })
+    }
+
+    /// The documents of `collection` in use on the show boxes online now, as each last told
+    /// ([`super::box_live`]).
+    pub fn live_on_boxes(&self, collection: CollectionId) -> Vec<(DocumentKind, uuid::Uuid)> {
+        crate::lock(&self.box_live).in_use(collection, Instant::now(), self.box_live_ttl)
     }
 
     /// The show boxes' media caches as they last told: fingerprint → (report, when, name),
@@ -1100,6 +1117,17 @@ impl CodexHandler {
                 from.fingerprint.clone(),
                 (m.clone(), SystemTime::now(), from.name.clone()),
             );
+        }
+        if let Some(live) = req.live.clone() {
+            let taken = crate::lock(&link.box_live).note(
+                &from.fingerprint,
+                live,
+                Instant::now(),
+                link.box_live_ttl,
+            );
+            if !taken {
+                tracing::debug!(box_name = %from.name, "Codex: a box's report of what is in use on it names too many documents: not taken");
+            }
         }
         let sharing = super::campuses::load(&codex.layout.codex());
         // (Only the site's server keeps the boxes' choices; another box serving its own Codex
