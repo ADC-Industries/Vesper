@@ -82,7 +82,7 @@ playlist packages; see [What's left](#whats-left)).
 ## Content on the library's sets (owner, 2026-12-17; as built, stages 1–7)
 
 The richer-sets plan: a collection's presentations, themes, shelves, playlists and playlist
-folders also live on IDN's library sets (Beta71; Beta72 since 2026-12-18), so the library's sync carries them between
+folders also live on IDN's library sets (Beta71; Beta72 and Beta73 since 2026-12-18), so the library's sync carries them between
 campuses as it carries bins. Code: `vesper_codex::content_file`, `content_sets`,
 `content_publish`, `content_readback`, `content_choices`, `content_deletes` (bins:
 `bin_sets`). The REST API and the documents are unchanged; the protocol README's "Content on
@@ -112,7 +112,11 @@ the library's sets" says what clients see.
   an entry changed or added elsewhere is decoded and written into the documents through the
   writer (logged, announced, the version it replaces kept in the history); never over an edit
   here not yet published, never into a document waiting for a choice; a content file of a newer
-  Vesper is held unread. Media a document names that this collection lacks: the item named when
+  Vesper is held unread, read again at every pass and taken once this server reads it (updated,
+  or its entry changed since; edited here meanwhile, it waits for a choice); a content file
+  over 32 MiB is never read (a problem says so). A document the writer doesn't take stays to be
+  read again. A set that can't be listed is listed again at the next pass (after a reset, the
+  place in the events doesn't move on). Media a document names that this collection lacks: the item named when
   its file is here, else an item here with the same SHA-256 (no second copy), else the item
   named, not here yet. Order is never read.
 - **Choices** (`/codex/content/choices`, `/codex/documents/{kind}/{id}/choose`): changed here
@@ -122,16 +126,32 @@ the library's sets" says what clients see.
   restore, for presentations, playlists, themes and libraries); "mine" writes this one over
   (IDN keeps the other as a version of the item). The other side carries when that campus
   made its change (`changedAt`: IDN's `conflict_by.at` for a pair kept twice, else the
-  entry's `changed`). The same change made at two campuses is no pair (IDN Beta72).
+  entry's `changed`). The same change made at two campuses is no pair (IDN Beta72). Two
+  entries for one document (collections joined): the one with the lower entry id stays, the
+  same at both campuses whichever chooses first (both at once never lose it); the choice says
+  what it holds, the other entry goes everywhere, and a campus whose record named that one goes
+  over to the one that stays, still waiting for its own choice.
 - **Deletes and their scopes.** In a synced collection a delete is "only here" (default, IDN
   `deletes: local`) or "everywhere" (that one delete); playlists follow their own set's
   sharing. A delete made everywhere at another campus puts the document (or bin) into this
   campus's trash, not while it is live, unless "Accept deletes made everywhere" is off (then
-  IDN refuses them on every synced set). Any other entry gone from a set doesn't delete a
-  document here: the pass publishes it again. After a catch-up reset (the set events lost),
+  IDN refuses them on every synced set); the document is marked before its trash, so a trash
+  that fails (or a stop before it) is tried again at every pass. An entry gone while another
+  entry for the document is still there (the other of two entries; the part's winning set when
+  another campus empties a duplicate part set) moves the document over to it: nothing goes.
+  Any other entry gone from a set doesn't delete a document here: the pass publishes it again,
+  in that entry taken again (IDN's `rejoin`). After a catch-up reset (the set events lost),
   IDN's `sync_deleted` (what sync deleted here, a delete made everywhere elsewhere) is taken as
   those events would have been; what `sync_left` lists (taken out here only, by hand or by
-  Vesper's own "only here") is not. Taking a media item out of a bin takes the same scope
+  Vesper's own "only here") is not. IDN keeps the last 500 `sync_deleted` rows per set: when
+  the list is that full, a removal not in it can't be told from one made by hand and waits for
+  a person (a "changed elsewhere" choice: "mine" publishes it again, "theirs" puts it into the
+  trash). A document deleted "only here" and put back (Undo, a restore from the trash) takes
+  its old entry again with IDN's `rejoin` (as the others have it now; changed there meanwhile,
+  a choice), never a second entry; IDN lists the entry as taken out from its next sync pass,
+  so a quick Undo waits up to 30 s for that. A delete "everywhere" whose document is back
+  before the pass took it loses that choice. A shelf's or playlist folder's set folder whose
+  delete fails keeps its record (a problem, tried again). Taking a media item out of a bin takes the same scope
   (see `MEDIA-BINS-CODEX-PLAN.md`). A folder's or bin's delete that moved its
   contents (`up`, `move`) keeps what moved where with its trash entry; the restore's `putBack`
   returns what is still there.
@@ -142,7 +162,9 @@ the library's sets" says what clients see.
   media", marker part `media` (never read as a bin or a part), each under the item the set
   already has for those bytes (a campus that matched another campus's media to its own copy by
   SHA-256 keeps naming the set's item, never adds a duplicate). Taken out when no published
-  document names them.
+  document names them, at every campus once the collection is synced (`set_items` with
+  `everywhere`; the item stays): a campus whose documents still name one puts it back at its
+  next full look, so the set never only grows at the others.
 - **Pins and keep-ready.** The content part sets are pinned on the Codex box (holder
   `vesper-codex-content`): content files are small and are the documents, so an on-demand
   library keeps them all. The media set is **not** pinned: its files follow the collection's

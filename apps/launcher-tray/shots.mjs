@@ -154,6 +154,7 @@ async function api(route) {
   if (path.startsWith("/tray/do/")) {
     // (The tray app acts on these; Open is noted as the tray app would say it went.)
     if (path === "/tray/do/launch") S.launched = u.searchParams.get("p");
+    if (path === "/tray/do/close-app") S.closeApp = u.searchParams.get("p");
     return route.fulfill({ status: 204 });
   }
   if (S.dead) return route.abort();
@@ -198,6 +199,15 @@ async function api(route) {
   if (p === "/catalogue") return json({ products: [] });
   if (/\/logs$/.test(p)) return route.fulfill({ contentType: "text/plain", body: ["Vesper 0.2.0 starting", "listening on 0.0.0.0:5555", "output 1 on display 2"].map((l, i) => `2026-11-29T09:0${i}:00Z  INFO ${l}`).join("\n") });
   if (/\/start$|\/stop$/.test(p)) return route.fulfill({ status: 204 });
+  if (/^\/products\/[^/]+\/waiting$/.test(p) && m === "POST") {
+    // An app's update waiting until it is closed: Later or Close and update.
+    const w = S.product[p.split("/")[2]]?.waiting;
+    if (!w) return json({ error: { code: "conflict", message: "no update waits for it to close" } }, 409);
+    const a = req.postDataJSON().answer;
+    if (a === "later") w.later = true;
+    if (a === "closeAndUpdate") Object.assign(w, { closing: true, later: false });
+    return json(w);
+  }
   return json({ error: { code: "notFound", message: "no such route" } }, 404);
 }
 
@@ -486,6 +496,31 @@ try {
   await page.evaluate(() => document.querySelector('[data-testid="updates-managed"]')?.scrollIntoView({ block: "center" }));
   await shot("65-window-this-pc-updates-managed");
   S.local = true;
+  // An app's update waits until it is closed (Windows): the window asks (the tray app brings
+  // it to the front); Later leaves a line on the card; Close and update asks the tray app to
+  // close the app.
+  S.available = { "vesper-oriel": "0.2.1" };
+  S.product["vesper-oriel"] = { state: "needsClose", waiting: { to: "0.2.1", since: before(0.2), later: false, closing: false, asking: false } };
+  await click('[data-act="tab"][data-v="products"]');
+  await tick();
+  await page.waitForSelector('[data-testid="waiting-dialog"]');
+  await shot("66-window-update-waiting-ask");
+  await click('[data-act="waiting-later"]');
+  await sleep(300);
+  await tick();
+  if (await page.$('[data-testid="waiting-dialog"]')) console.error("the waiting question stayed after Later");
+  await page.evaluate(() => document.querySelector('[data-product="vesper-oriel"]')?.scrollIntoView({ block: "center" }));
+  await shot("67-window-update-waiting-later");
+  S.product["vesper-oriel"].waiting.later = false;
+  await tick();
+  await page.waitForSelector('[data-testid="waiting-dialog"]');
+  await click('[data-act="waiting-close"]');
+  await sleep(300);
+  if (S.closeApp !== "vesper-oriel") console.error("Close and update didn't ask the tray app to close Oriel:", S.closeApp);
+  await tick();
+  await page.evaluate(() => document.querySelector('[data-product="vesper-oriel"]')?.scrollIntoView({ block: "center" }));
+  await shot("68-window-update-waiting-closing");
+  S.product = {};
   S.available = keepAvailable;
   S.settings.updates = keepWhen;
   delete S.installed.transept;

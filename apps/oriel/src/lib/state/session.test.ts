@@ -11,6 +11,8 @@ import { showDocsState } from "./showDocs.svelte";
 import { stageState } from "./stage.svelte";
 import { timersState } from "./timers.svelte";
 import { type Connection, ApiRequestError } from "@vesper/client";
+import { contentChoices } from "./contentChoices.svelte";
+import { clickSlide } from "../pages/show/slideActions";
 
 const BASE = "http://192.0.2.5:5555";
 const SERVER: ServerInfo = { id: "srv", name: "Booth", version: "0.1.0", protocolVersion: 1, capabilities: [], auth: "unpaired" };
@@ -265,6 +267,47 @@ describe("batch 7: the open presentation, live following and the preview screen"
     shell.reset();
     follow("B");
     await vi.waitFor(() => expect(session.open?.presentation.id).toBe("B"));
+  });
+
+  it("another campus's version waiting doesn't open its dialog from live following or a slide click (bug run 8 R1)", async () => {
+    const waiting = new Set(["R1-B", "R1-C", "R1-D"]);
+    const entry = (id: string) => ({ type: "choice", collection: "c", campuses: ["South Campus"], choice: { kind: "presentation", id } });
+    vi.spyOn(contentChoices, "of").mockImplementation((id) => (waiting.has(id) ? (entry(id) as never) : null));
+    const sent: unknown[] = [];
+    session.conn = { ...fakeConn(), command: async (c: unknown) => void sent.push(c) } as unknown as Connection;
+    try {
+      // Live moves on to the next song of the playlist: the grid follows, no dialog.
+      const follow = (presentation: string) =>
+        (session as unknown as { followLive(s: unknown): void }).followLive({ presentation, playlist: { ...ref, item: presentation } });
+      session.open = { presentation: { id: "R1-A" }, slides: [], playlistItem: ref } as unknown as OpenPresentation;
+      follow("R1-A");
+      follow("R1-B");
+      await vi.waitFor(() => expect(session.open?.presentation.id).toBe("R1-B"));
+      expect(contentChoices.dialog).toBeNull();
+
+      // A slide of another song clicked: it goes live and opens in the grid, no dialog.
+      const sec = { type: "presentation", key: "k-c", presentationId: "R1-C", itemId: null } as never;
+      clickSlide(sec, { id: "s1", enabled: true } as never);
+      await vi.waitFor(() => expect(session.open?.presentation.id).toBe("R1-C"));
+      expect(sent).toHaveLength(1);
+      expect(contentChoices.dialog).toBeNull();
+      // The badge stays: it still waits.
+      expect(contentChoices.of("R1-B")).not.toBeNull();
+      expect(contentChoices.of("R1-C")).not.toBeNull();
+
+      // Opened by hand (the library, Edit, Reflow): it asks, the open one too, once each.
+      await session.openPresentation("R1-C", null, { ask: true });
+      expect(contentChoices.dialog?.id).toBe("R1-C");
+      contentChoices.close();
+      await session.openPresentation("R1-D", null, { ask: true });
+      expect(contentChoices.dialog?.id).toBe("R1-D");
+      contentChoices.close();
+      await session.openPresentation("R1-C", null, { ask: true });
+      expect(contentChoices.dialog).toBeNull();
+    } finally {
+      contentChoices.close();
+      vi.restoreAllMocks();
+    }
   });
 
   it("overlapping refetches of the open presentation: the last one asked for wins (A14-5)", async () => {

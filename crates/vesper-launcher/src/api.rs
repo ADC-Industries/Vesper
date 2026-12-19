@@ -118,6 +118,10 @@ pub fn router(l: Arc<Launcher>) -> Router {
         .route("/launcher/v1/products/{product}/uninstall", post(uninstall))
         .route("/launcher/v1/products/{product}/opened", post(opened))
         .route(
+            "/launcher/v1/products/{product}/waiting",
+            get(waiting).post(answer_waiting),
+        )
+        .route(
             "/launcher/v1/admin-password/reset",
             post(reset_admin_password),
         )
@@ -829,6 +833,46 @@ async fn opened(
         .filter(|p| !p.trim().is_empty());
     match l.note_opened(&product, problem) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => launcher_error(e),
+    }
+}
+
+/// `GET /launcher/v1/products/{product}/waiting`: its update waiting until it is closed
+/// (`protocol::WaitingUpdate`), else `404 notWaiting`.
+async fn waiting(State(l): State<Arc<Launcher>>, Path(product): Path<String>) -> Response {
+    match l.waiting(&product) {
+        Ok(Some(w)) => axum::Json(w).into_response(),
+        Ok(None) => error(
+            StatusCode::NOT_FOUND,
+            "notWaiting",
+            "no update waits for it to close",
+        ),
+        Err(e) => launcher_error(e),
+    }
+}
+
+/// `POST /launcher/v1/products/{product}/waiting` (`protocol::WaitingAnswerBody`): "Close and
+/// update", "Later", or the app saying it asks itself; the waiting update after it. From a
+/// program on this PC (the tray app, the app itself) or the Launcher's own window only.
+async fn answer_waiting(
+    State(l): State<Arc<Launcher>>,
+    Path(product): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if from_a_browser(&headers) && !from_own_page(&headers) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "a waiting update is answered on this PC only",
+        );
+    }
+    let b: protocol::WaitingAnswerBody = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
+    };
+    match l.answer_waiting(&product, b.answer) {
+        Ok(w) => axum::Json(w).into_response(),
         Err(e) => launcher_error(e),
     }
 }

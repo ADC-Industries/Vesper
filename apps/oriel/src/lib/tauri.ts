@@ -228,3 +228,9 @@ export {
   streamdeckSetKeys,
   type ControllersSnapshot,
 } from "@vesper/client/controllers";
+
+/** The desktop shell's commands, for Oriel's update waiting until Oriel is closed
+ *  (`launcher_waiting`, `launcher_waiting_answer`: lib/updateWaiting.ts). Desktop app only. */
+export function shellCommand<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  return invokeShell<T>(cmd, args);
+}

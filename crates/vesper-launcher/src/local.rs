@@ -144,6 +144,8 @@ impl Launcher {
             Some(why) => tracing::warn!("{}: didn't open: {why}", p.name),
             None => tracing::info!("{}: opened from the Launcher", p.name),
         }
+        // Opened again after its update: done.
+        lock(&self.reopen).remove(product);
         lock(&self.opened).insert(
             product.to_string(),
             Opened {

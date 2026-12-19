@@ -104,6 +104,8 @@ pub const PASS_WRITES: usize = 200;
 pub const FULL_EVERY: Duration = Duration::from_secs(60);
 /// A `library` entry's data version.
 pub const LIBRARY_DATA_VERSION: u64 = 1;
+/// How many rows IDN's `sync_deleted` keeps per synced set (its last ones).
+pub const SYNC_DELETED_KEPT: usize = 500;
 /// How deep set folders nest (IDN's).
 pub const MAX_FOLDER_DEPTH: usize = idn_library::index::MAX_SET_FOLDER_DEPTH;
 
@@ -163,6 +165,39 @@ pub struct CollectionRecord {
     pub media_wanted: BTreeSet<String>,
     /// The items of the media set this Codex put there (only these are ever taken out).
     pub media_ours: BTreeSet<String>,
+    /// Documents ([`doc_key`]) whose entry this campus took out of a synced set while the
+    /// other campuses keep it (deleted "only here", or removed from its set by hand): the
+    /// document published again (an Undo, a restore from the trash) takes that entry again
+    /// with IDN's `rejoin` and goes on in it, never a second entry for one document.
+    pub left: BTreeMap<String, LeftEntry>,
+}
+
+/// An entry this campus took out of a synced set ([`CollectionRecord::left`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LeftEntry {
+    pub entry: String,
+    pub set: String,
+    /// Its content item (taken out here with it: taken again with it).
+    pub item: Option<String>,
+    /// The content file's SHA-256 when it left: the entry taken again with other content was
+    /// changed elsewhere meanwhile (a person chooses).
+    pub sha256: String,
+    /// When it left (Unix ms): IDN lists what a campus took out from the sync pass after it,
+    /// so for [`LEFT_WAIT`] a document published again waits for that list.
+    pub at: u64,
+}
+
+/// How long a document published again waits for IDN to list its entry as taken out here
+/// ([`LeftEntry::at`]); after that it gets a new entry.
+pub const LEFT_WAIT: Duration = Duration::from_secs(30);
+
+/// Now, in Unix ms.
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
 }
 
 /// A document's entry as last published or read.
@@ -200,6 +235,12 @@ pub struct DocRecord {
     /// use here: never published again; it goes into the trash once it isn't in use (unless
     /// it is edited here first: then it is published again).
     pub gone_elsewhere: bool,
+    /// Its entry went from its set while this server wasn't reading the set's events, and
+    /// IDN's list of what sync deleted here was full ([`SYNC_DELETED_KEPT`] rows): whether
+    /// it was deleted at another campus for every campus or taken out here by hand can't be
+    /// told. It waits for a person ([`ChoiceWhy::ChangedElsewhere`]; nothing published or
+    /// trashed meanwhile): "mine" publishes it again, "theirs" puts it into the trash.
+    pub gone_unknown: bool,
     /// The library items its content file names (its `assets`) as this collection has it,
     /// for its part's set ([`media`]). `None`: not known yet (read back, or published before
     /// they were kept): worked out from the document at the next pass.
@@ -605,8 +646,9 @@ pub struct PublishPass {
     pub problems: Vec<String>,
     /// Cut off at its budget: more to do at once.
     pub cut: bool,
-    /// A collection's top-level set isn't there yet (the bins' pass makes it): another pass
-    /// soon.
+    /// A collection's top-level set isn't there yet (the bins' pass makes it), or a document
+    /// published again waits for IDN to list its entry as taken out here
+    /// ([`CollectionRecord::left`]): another pass soon.
     pub waiting: bool,
 }
 
@@ -780,6 +822,19 @@ fn collection(
     }
     parts(cx, brief, input, record, save, pass)?;
     let w = wanted(c);
+    // A delete "everywhere" whose document or folder is here again (an Undo before the pass
+    // took it, or a delete that failed): the choice goes with it.
+    {
+        let rec = record.collections.get_mut(&input.id).unwrap();
+        let before = rec.everywhere.len();
+        rec.everywhere.retain(|k| {
+            !w.docs.iter().any(|d| doc_key(d.kind, d.id) == *k)
+                && !w.folders.iter().any(|f| f.key == *k)
+        });
+        if rec.everywhere.len() != before {
+            save(record);
+        }
+    }
     folders(cx.lib, input.id, &w, record, save, budget, pass);
     if pass.cut {
         return Ok(());
@@ -806,18 +861,43 @@ fn collection(
             pass.cut = true;
             return Ok(());
         }
-        let rec = record.collections.get_mut(&input.id).unwrap();
-        let everywhere = rec.everywhere.remove(&k);
-        // (One gone already: nothing to do. Refused for every campus: here at least.)
-        if cs::delete_folder(cx.lib, &f.set, &f.id, everywhere).is_err() && everywhere {
-            cs::delete_folder(cx.lib, &f.set, &f.id, false).ok();
+        let everywhere = record.collections[&input.id].everywhere.contains(&k);
+        if let Err(e) = delete_set_folder(cx.lib, &f, everywhere) {
+            // Still there: kept, tried again at the next pass.
+            pass.problems.push(format!("{k}: {e}"));
+            continue;
         }
         pass.deleted += 1;
+        let rec = record.collections.get_mut(&input.id).unwrap();
+        rec.everywhere.remove(&k);
         rec.folders.remove(&k);
         save(record);
     }
     retire(cx.lib, input.id, record, save, pass);
     Ok(())
+}
+
+/// Deletes a shelf's or playlist folder's set folder `f` (`everywhere`: for every campus;
+/// refused so, here at least). An error only while the folder is still there (or can't be
+/// looked at): one gone already is done. Blocking.
+fn delete_set_folder(lib: &MediaLibrary, f: &FolderRecord, everywhere: bool) -> Result<(), String> {
+    let done = cs::delete_folder(lib, &f.set, &f.id, everywhere).or_else(|e| {
+        if !everywhere {
+            return Err(e);
+        }
+        tracing::warn!(folder = %f.id, "Codex: a folder's delete for every campus refused ({e}): deleted here only");
+        cs::delete_folder(lib, &f.set, &f.id, false)
+    });
+    let Err(e) = done else { return Ok(()) };
+    match cs::sets_brief(lib) {
+        Ok(b) if !b.contains_key(&f.set) => return Ok(()),
+        Ok(_) => {}
+        Err(_) => return Err(e.to_string()),
+    }
+    match cs::read_set(lib, &f.set, &[PART_KIND]) {
+        Ok(s) if !s.folders.contains_key(&f.id) => Ok(()),
+        _ => Err(e.to_string()),
+    }
 }
 
 /// Library items `wanted` as the media set names them: an item whose bytes (SHA-256,
@@ -862,7 +942,9 @@ pub fn as_in_set(
 /// by its "keep ready" and on-demand rules; never a bin's). Put there when a document naming
 /// them is published, under the id the set already has for those bytes ([`as_in_set`]);
 /// taken out when no published document names them any more (only those this Codex put
-/// there: another campus's stay).
+/// there: another campus's stay), at every campus once the collection is synced (a campus
+/// whose documents still name one puts it back at its next full look; taken out here only,
+/// the set would only grow at the others).
 fn media(
     cx: &Context,
     brief: &BTreeMap<String, cs::BriefSet>,
@@ -960,8 +1042,14 @@ fn media(
                 pass.cut = true;
                 return;
             }
-            let v = json!({"op": "set_items", "id": set, "how": how, "ids": chunk,
-                           "holder": HOLDER});
+            let mut v = json!({"op": "set_items", "id": set, "how": how, "ids": chunk,
+                               "holder": HOLDER});
+            // Out of the set at every campus (the items stay): a campus whose documents
+            // still name one puts it back at its next look; here only, the set would only
+            // grow at the others.
+            if how == "remove" && cx.synced.contains(&input.top) {
+                v["everywhere"] = json!(true);
+            }
             match cx.lib.local_request(v) {
                 Ok(_) => pass.changed += 1,
                 Err(e) => {
@@ -1406,6 +1494,71 @@ fn docs(
             }
             continue;
         }
+        // Published again after this campus took its entry out of a synced set (an Undo, a
+        // restore): that entry taken again (IDN's `rejoin`, as the others have it now) and
+        // gone on in, never a second entry; changed elsewhere meanwhile, a person chooses.
+        if known.is_none()
+            && let Some(l) = record.collections[&input.id].left.get(&key).cloned()
+        {
+            let rec = record.collections.get_mut(&input.id).unwrap();
+            let synced = if d.kind.part() == Part::Playlists {
+                rec.parts.playlists.clone()
+            } else {
+                rec.top.clone()
+            };
+            let taken = server
+                .as_ref()
+                .map(|s| rejoin(s, &synced, &l.entry, l.item.as_deref()));
+            let find = || {
+                cs::entries_by_id(lib, std::slice::from_ref(&l.entry))
+                    .ok()
+                    .and_then(|b| b.entries.into_iter().find(|e| e.id == l.entry))
+            };
+            if matches!(taken, Some(Ok(false)))
+                && now_ms() < l.at.saturating_add(LEFT_WAIT.as_millis() as u64)
+                && find().is_none()
+            {
+                // (Not listed as taken out here yet: looked at again in a moment.)
+                pass.waiting = true;
+                continue;
+            }
+            let rec = record.collections.get_mut(&input.id).unwrap();
+            rec.left.remove(&key);
+            save(record);
+            let back = matches!(taken, Some(Ok(_)))
+                .then(find)
+                .flatten()
+                .filter(|e| e.set.as_deref() == Some(set.as_str()));
+            if let Some(e) = back {
+                let sha = crate::content_readback::entry_sha(d.kind, &e);
+                let r = DocRecord {
+                    entry: e.id.clone(),
+                    set: set.clone(),
+                    item: e.item.clone(),
+                    entry_rev: e.rev,
+                    sha256: sha.clone(),
+                    folder: e.folder.clone(),
+                    ..DocRecord::default()
+                };
+                if sha != l.sha256 {
+                    tracing::info!(collection = %input.id, doc = %key, "Codex: a document taken again into its set was changed elsewhere meanwhile: waits for a choice");
+                    let rec = record.collections.get_mut(&input.id).unwrap();
+                    rec.docs.insert(
+                        key.clone(),
+                        DocRecord {
+                            needs_choice: true,
+                            why: Some(ChoiceWhy::ChangedElsewhere),
+                            ..r
+                        },
+                    );
+                    save(record);
+                    pass.needs_choice.push((input.id, key));
+                    continue;
+                }
+                tracing::info!(collection = %input.id, doc = %key, "Codex: a document published again takes its entry again (rejoin)");
+                known = Some(r);
+            }
+        }
         // (Its entry gone too: a removal, the read-back's to tell, e.g. a delete made at
         // another campus for every campus, which takes the content file along.)
         let trashed_by_hand = cx.full
@@ -1650,6 +1803,24 @@ fn docs(
         }
         let rec = record.collections.get_mut(&input.id).unwrap();
         rec.docs.remove(&k);
+        // Deleted here only in a synced set: the others keep the entry; an Undo takes it
+        // again.
+        let synced_set = match k.split_once('/').and_then(|(x, _)| EntryKind::parse(x)) {
+            Some(EntryKind::Playlist) => &rec.parts.playlists,
+            _ => &rec.top,
+        };
+        if !everywhere && cx.synced.contains(synced_set) {
+            rec.left.insert(
+                k.clone(),
+                LeftEntry {
+                    entry: r.entry.clone(),
+                    set: r.set.clone(),
+                    item: r.item.clone(),
+                    sha256: r.sha256.clone(),
+                    at: now_ms(),
+                },
+            );
+        }
         // (A shelf's key is its folder's too: taken when its folder goes.)
         if !rec.folders.contains_key(&k) {
             rec.everywhere.remove(&k);
@@ -1689,6 +1860,38 @@ fn move_to(
         }
         Err(e) => pass.problems.push(format!("{key}: moving it: {e}")),
     }
+}
+
+/// Takes entry `entry` (and its content `item`, when taken out here too) again into synced
+/// set `synced`: IDN's `rejoin` of the ids `sync_left` lists them under (what this campus
+/// took out, taken as the other campuses have it now). Whether the entry was listed (and
+/// asked again). Blocking.
+pub(crate) fn rejoin(
+    srv: &idn_library::server::LibraryServer,
+    synced: &str,
+    entry: &str,
+    item: Option<&str>,
+) -> Result<bool, String> {
+    let left = srv.sync_left(synced)?;
+    let is = |i: &str, id: &str| i == id || i.rsplit('/').next() == Some(id);
+    let ids: Vec<String> = left
+        .iter()
+        .filter_map(|l| Some((l["what"].as_str()?, l["id"].as_str()?)))
+        .filter(|(what, i)| match *what {
+            "entry" => is(i, entry),
+            "item" => item.is_some_and(|x| is(i, x)),
+            _ => false,
+        })
+        .map(|(_, i)| i.to_string())
+        .collect();
+    let listed = left
+        .iter()
+        .any(|l| l["what"] == "entry" && l["id"].as_str().is_some_and(|i| is(i, entry)));
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    srv.sync_rejoin(synced, &ids)?;
+    Ok(listed)
 }
 
 fn entry_exists(lib: &MediaLibrary, id: &str) -> bool {
@@ -3029,6 +3232,332 @@ mod tests {
         assert!(
             r.trash.iter().any(|t| t.key == key),
             "into the trash once not in use: {r:?}"
+        );
+    }
+
+    /// The events of one set: entries `ids` deleted at another campus for every campus.
+    fn deleted_elsewhere(
+        record: &Record,
+        set: &str,
+        ids: &[String],
+    ) -> crate::content_sets::CatchUp {
+        use crate::content_sets::{CatchUp, SetChange, SetEvent};
+        CatchUp::Events {
+            events: vec![SetEvent {
+                set: set.to_string(),
+                rev: None,
+                seq: Some(1),
+                more: false,
+                change: SetChange::DeletedElsewhere {
+                    ids: ids.to_vec(),
+                    by: None,
+                },
+            }],
+            // (The library's own place kept, as in the test above.)
+            seq: record.seq.unwrap(),
+        }
+    }
+
+    /// A song published and read back once: (its key, its record).
+    fn one_song(f: &Fx, record: &mut Record, name: &str) -> (Presentation, String, DocRecord) {
+        let p = song(name, None);
+        put(&f.root, "presentation", p.id.0, &p);
+        run_pass(f, record, true, None);
+        read(f, record);
+        let key = doc_key(EntryKind::Presentation, p.id.0);
+        let d = record.collections[&f.id].docs[&key].clone();
+        (p, key, d)
+    }
+
+    /// Bug run 8 (I1): two entries for one document (the campuses' sets met), the other
+    /// campus chose and deleted this campus's entry for every campus (the lower id stays): the
+    /// document goes over to the entry that stays, still waiting for its own choice; nothing
+    /// goes into the trash.
+    #[test]
+    fn the_other_of_two_entries_takes_a_document_over_when_its_entry_goes() {
+        use crate::content_readback::plan;
+        let f = fx();
+        let mut record = Record::default();
+        let (p, key, d) = one_song(&f, &mut record, "Example Song");
+        let mut theirs = p.clone();
+        theirs.name = "Their Name".into();
+        let e2 = cs::make_entry(
+            &f.lib,
+            &d.set,
+            &file_of_doc(ContentFormat::Presentation, &theirs),
+        )
+        .unwrap();
+        let r = read(&f, &mut record);
+        assert_eq!(r.needs_choice, vec![(f.id, key.clone())], "{r:?}");
+        assert_eq!(
+            record.collections[&f.id].docs[&key].other.as_deref(),
+            Some(e2.id.as_str())
+        );
+        cs::delete_entries(&f.lib, &d.set, std::slice::from_ref(&d.entry), true, false).unwrap();
+        let catch = deleted_elsewhere(&record, &d.set, std::slice::from_ref(&d.entry));
+        let r = plan(&f.lib, &[input(&f)], &mut record, catch);
+        assert!(r.trash.is_empty() && r.dropped.is_empty(), "{r:?}");
+        let now = &record.collections[&f.id].docs[&key];
+        assert_eq!(now.entry, e2.id, "{now:?}");
+        assert!(now.needs_choice && now.other.is_none() && !now.gone_elsewhere);
+    }
+
+    /// Bug run 8 (O5): a campus whose record is still in a duplicate part set (another
+    /// campus's, which lost) when that campus empties it for every campus: the document goes
+    /// over to its entry in the part's winning set, never into the trash.
+    #[test]
+    fn a_part_set_emptied_elsewhere_leaves_the_document_in_the_winner() {
+        use crate::content_readback::plan;
+        let f = fx();
+        let mut record = Record::default();
+        let (_, key, d) = one_song(&f, &mut record, "Example Song");
+        let lost = child_set(&f, "Presentations Elsewhere");
+        mark(&f, &lost, Part::Presentations);
+        let data = cs::entries_by_id(&f.lib, std::slice::from_ref(&d.entry))
+            .unwrap()
+            .entries[0]
+            .data
+            .clone();
+        let e = f
+            .lib
+            .local_request(
+                json!({"op": "set_entry_make", "set": lost, "holder": HOLDER,
+                                  "kind": "presentation", "name": "Example Song",
+                                  "item": d.item, "data": data}),
+            )
+            .unwrap();
+        let in_lost = e["id"].as_str().unwrap().to_string();
+        let rec = record.collections.get_mut(&f.id).unwrap();
+        rec.parts.presentations = lost.clone();
+        let r = rec.docs.get_mut(&key).unwrap();
+        r.set = lost.clone();
+        r.entry = in_lost.clone();
+        cs::delete_entries(&f.lib, &lost, std::slice::from_ref(&in_lost), false, false).unwrap();
+        let catch = deleted_elsewhere(&record, &lost, std::slice::from_ref(&in_lost));
+        let r = plan(&f.lib, &[input(&f)], &mut record, catch);
+        assert!(r.trash.is_empty() && r.dropped.is_empty(), "{r:?}");
+        let now = &record.collections[&f.id].docs[&key];
+        assert_eq!((&now.entry, &now.set), (&d.entry, &d.set), "{now:?}");
+        assert!(!now.needs_choice && !now.gone_elsewhere);
+    }
+
+    /// Bug run 8 (I3): a delete made at another campus for every campus is marked in the
+    /// record before the trash (saved with the place in the events): a trash that fails, or a
+    /// stop before it, is tried again at the next pass.
+    #[test]
+    fn a_delete_from_elsewhere_is_marked_before_its_trash() {
+        use crate::content_readback::plan;
+        let f = fx();
+        let mut record = Record::default();
+        let (_, key, d) = one_song(&f, &mut record, "Example Song");
+        cs::delete_entries(&f.lib, &d.set, std::slice::from_ref(&d.entry), true, false).unwrap();
+        let catch = deleted_elsewhere(&record, &d.set, std::slice::from_ref(&d.entry));
+        let r = plan(&f.lib, &[input(&f)], &mut record, catch);
+        assert!(r.trash.iter().any(|t| t.key == key), "{r:?}");
+        assert!(record.collections[&f.id].docs[&key].gone_elsewhere);
+        // (Not trashed: asked again.)
+        let r = read(&f, &mut record);
+        assert!(r.trash.iter().any(|t| t.key == key), "{r:?}");
+        let pass = run_pass(&f, &mut record, true, None);
+        assert_eq!((pass.made, pass.changed), (0, 0), "{pass:?}");
+    }
+
+    /// Bug run 8 (I2): a document held unread (a newer format) is read again at each pass:
+    /// once its entry holds what this server reads it is taken and no longer held; a record
+    /// held by a server since updated is read again though its entry didn't change.
+    #[test]
+    fn a_held_document_is_read_once_readable() {
+        let f = fx();
+        let mut record = Record::default();
+        let (p, pk, _) = one_song(&f, &mut record, "Example Song");
+        let set = record.collections[&f.id].parts.presentations.clone();
+        let mut newer = serde_json::to_value(song("Future Example", None)).unwrap();
+        newer["schemaVersion"] = json!(9999);
+        let id: uuid::Uuid = newer["id"].as_str().unwrap().parse().unwrap();
+        let file = ContentFile::of(ContentFormat::Presentation, &newer, BTreeMap::new()).unwrap();
+        let w = ContentWrite::of(&file, "future", "Example Collection", None).unwrap();
+        let e = cs::make_entry(&f.lib, &set, &w).unwrap();
+        let kf = doc_key(EntryKind::Presentation, id);
+        let r = read(&f, &mut record);
+        assert_eq!(r.held, vec![(f.id, kf.clone())], "{r:?}");
+        // Read again: still held, told once.
+        let r = read(&f, &mut record);
+        assert!(
+            r.held.is_empty() && !r.docs.iter().any(|d| d.id == id),
+            "{r:?}"
+        );
+        assert!(record.collections[&f.id].docs[&kf].held.is_some());
+        // Changed elsewhere to what this server reads: taken.
+        let mut readable = song("Readable Example", None);
+        readable.id = model::PresentationId(id);
+        let rev = cs::entries_by_id(&f.lib, std::slice::from_ref(&e.id))
+            .unwrap()
+            .entries[0]
+            .rev;
+        cs::change_entry(
+            &f.lib,
+            &set,
+            &e.id,
+            rev,
+            false,
+            &file_of_doc(ContentFormat::Presentation, &readable),
+        )
+        .unwrap();
+        let r = read(&f, &mut record);
+        let got = r
+            .docs
+            .iter()
+            .find(|d| d.id == id)
+            .unwrap_or_else(|| panic!("read once readable: {r:?}"));
+        assert_eq!(got.doc["name"], "Readable Example");
+        assert!(got.record.as_ref().unwrap().1.held.is_none());
+        // A record held by this server before an update (its entry unchanged since).
+        let rec = record.collections.get_mut(&f.id).unwrap();
+        rec.docs.get_mut(&pk).unwrap().held = Some("a newer schema".into());
+        record.retry.clear();
+        let r = read(&f, &mut record);
+        assert!(
+            r.docs.iter().any(|d| d.id == p.id.0),
+            "read again once this server reads it: {r:?}"
+        );
+    }
+
+    /// Bug run 8 (I5): a set a reset (or a reread) couldn't list is listed again at the next
+    /// pass: the reread kept, the place in the events not moved on.
+    #[test]
+    fn a_listing_that_fails_is_listed_again() {
+        let f = fx();
+        let mut record = Record::default();
+        one_song(&f, &mut record, "Example Song");
+        let rec = record.collections.get_mut(&f.id).unwrap();
+        rec.parts.themes = "0000000000000000".into();
+        record.seq = None;
+        let r = read(&f, &mut record);
+        assert!(
+            r.problems.iter().any(|p| p.contains("listing set")),
+            "{r:?}"
+        );
+        assert!(record.collections[&f.id].reread, "listed again");
+        assert_eq!(record.seq, None, "the reset is done again");
+    }
+
+    /// Bug run 8 (I7): an entry's content file over [`MAX_CONTENT_FILE`] is never read: a
+    /// problem says so.
+    #[test]
+    fn a_content_file_over_the_limit_is_not_read() {
+        use crate::content_readback::MAX_CONTENT_FILE;
+        let f = fx();
+        let mut record = Record::default();
+        one_song(&f, &mut record, "Example Song");
+        let set = record.collections[&f.id].parts.presentations.clone();
+        let mut big = serde_json::to_value(song("Big Example", None)).unwrap();
+        big["padding"] = json!("x".repeat(MAX_CONTENT_FILE as usize + 1));
+        let id: uuid::Uuid = big["id"].as_str().unwrap().parse().unwrap();
+        let file = ContentFile::of(ContentFormat::Presentation, &big, BTreeMap::new()).unwrap();
+        let w = ContentWrite::of(&file, "elsewhere", "Example Collection", None).unwrap();
+        cs::make_entry(&f.lib, &set, &w).unwrap();
+        let r = read(&f, &mut record);
+        assert!(!r.docs.iter().any(|d| d.id == id), "not read");
+        assert!(
+            r.problems.iter().any(|p| p.contains("over the")),
+            "{:?}",
+            r.problems
+        );
+    }
+
+    /// Bug run 8 (I8): after a reset whose list of deletes from elsewhere was full, a removal
+    /// not in it can't be told from one made here by hand: it waits for a person, never
+    /// published again nor trashed meanwhile; "theirs" puts it into the trash.
+    #[test]
+    fn after_a_full_list_of_deletes_a_removal_waits_for_a_person() {
+        use crate::content_readback::{ReadPlan, removals};
+        use crate::content_sets::Pending;
+        use protocol::ChoiceTake;
+        let f = fx();
+        let mut record = Record::default();
+        let (p, key, d) = one_song(&f, &mut record, "Example Song");
+        cs::delete_entries(&f.lib, &d.set, std::slice::from_ref(&d.entry), true, false).unwrap();
+        let mut pending = Pending::default();
+        pending.removed.insert(d.entry.clone(), d.set.clone());
+        let part_of: BTreeMap<String, (usize, Part)> = [(d.set.clone(), (0, Part::Presentations))]
+            .into_iter()
+            .collect();
+        let cut: BTreeSet<CollectionId> = [f.id].into_iter().collect();
+        let mut plan = ReadPlan::default();
+        removals(
+            &f.lib,
+            &[input(&f)],
+            &mut record,
+            &pending,
+            &BTreeSet::new(),
+            &part_of,
+            &cut,
+            &mut plan,
+        );
+        assert!(plan.dropped.is_empty() && plan.trash.is_empty(), "{plan:?}");
+        assert_eq!(plan.needs_choice, vec![(f.id, key.clone())]);
+        let now = &record.collections[&f.id].docs[&key];
+        assert!(now.needs_choice && now.gone_unknown, "{now:?}");
+        let pass = run_pass(&f, &mut record, true, None);
+        assert_eq!((pass.made, pass.changed), (0, 0), "{pass:?}");
+        let again = crate::content_choices::settle_in(
+            &f.lib,
+            &mut record,
+            f.id,
+            Some(&input(&f)),
+            EntryKind::Presentation,
+            p.id.0,
+            ChoiceTake::Theirs,
+            || None,
+        )
+        .unwrap();
+        assert!(again, "read back: the trash");
+        let r = read(&f, &mut record);
+        assert!(r.trash.iter().any(|t| t.key == key), "{r:?}");
+    }
+
+    /// Bug run 8 (O7): a shelf's set folder that can't be deleted (nor looked at) keeps its
+    /// record (tried again, a problem said); one gone already is done.
+    #[test]
+    fn a_folder_delete_that_fails_keeps_its_record() {
+        let f = fx();
+        let shelf = Library {
+            name: "Invented Songs".into(),
+            ..Library::default()
+        };
+        put(&f.root, "library", shelf.id.0, &shelf);
+        let mut record = Record::default();
+        run_pass(&f, &mut record, true, None);
+        let fr = record.collections[&f.id].folders[&library_folder_key(shelf.id.0)].clone();
+        // Gone already: done.
+        let gone = FolderRecord {
+            id: "no-such-folder".into(),
+            ..fr.clone()
+        };
+        assert_eq!(delete_set_folder(&f.lib, &gone, false), Ok(()));
+        f.lib.stop();
+        assert!(delete_set_folder(&f.lib, &fr, false).is_err(), "kept");
+    }
+
+    /// Bug run 8 (O8): a delete "everywhere" chosen for a document that is here again (undone
+    /// before the pass took it): the choice goes, a later delete is here only unless chosen
+    /// again.
+    #[test]
+    fn an_everywhere_choice_goes_when_its_document_is_back() {
+        let f = fx();
+        let mut record = Record::default();
+        let (_, key, _) = one_song(&f, &mut record, "Example Song");
+        record
+            .collections
+            .get_mut(&f.id)
+            .unwrap()
+            .everywhere
+            .insert(key.clone());
+        run_pass(&f, &mut record, false, None);
+        assert!(
+            record.collections[&f.id].everywhere.is_empty(),
+            "{:?}",
+            record.collections[&f.id].everywhere
         );
     }
 }

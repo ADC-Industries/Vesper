@@ -22,8 +22,17 @@
 //!   (the content this campus last published or read); when neither tells, the choice is
 //!   refused with a sentence. The version not taken stays a version of the entry (IDN's
 //!   `replaced`).
-//! - **Two entries for one document** (collections joined): the one that stays is the other
-//!   campus's; this campus's goes, at every campus (with what it held as its content file).
+//! - **Two entries for one document** (collections joined): the one that stays is the one
+//!   with the lower entry id, the same at both campuses whichever chooses first (both at once
+//!   included: the document is never lost); "mine" writes this campus's version into it,
+//!   "theirs" keeps the other campus's content in it (moved into it when it is this campus's
+//!   own entry). The other entry goes, at every campus (with its content file, unless the
+//!   one that stays names it now); a campus whose record named the entry that went goes
+//!   over to the one that stays, still waiting for its own choice
+//!   ([`super::content_readback`]).
+//! - **An entry gone while this server was away** that can't be told a delete for every
+//!   campus from a removal by hand ([`DocRecord::gone_unknown`]): "mine" publishes the
+//!   document again, "theirs" puts it into the trash.
 //!
 //! Every choice is announced (`codexChanged {parts: ["choices"]}`), as is any change of what
 //! waits (the publish runner).
@@ -39,7 +48,7 @@ use protocol::{
     ApiError, ChoiceCampus, ChoiceSide, ChoiceTake, CodexPart, CollectionChoices, CollectionSync,
     ContentChoice, ContentChoiceWhy, ContentChoices, ErrorCode, HeldContent,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use vesper_core::change::ConfigError;
@@ -99,6 +108,7 @@ fn side_of_entry(lib: &MediaLibrary, kind: EntryKind, e: &ContentEntry) -> Choic
     }
     let file = srv
         .path_of(item)
+        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= cr::MAX_CONTENT_FILE))
         .and_then(|p| std::fs::read(p).ok())
         .zip(kind.format())
         .and_then(|(b, f)| ContentFile::decode_as(&b, f).ok());
@@ -370,10 +380,14 @@ pub fn settle_in(
         ));
     }
     let entries = read_entries(lib, &[&rec]);
-    // The entry that stays, and this campus's own second entry for the document (to go).
-    let (stays, dup): (Option<ContentEntry>, Option<ContentEntry>) = if rec.why
-        == Some(ChoiceWhy::Conflict)
-    {
+    // The entry that stays, the other entry for the document (to go), and the other campus's
+    // content to copy into the one that stays (theirs taken, and the one that stays this
+    // campus's own).
+    let (stays, dup, copy): (
+        Option<ContentEntry>,
+        Option<ContentEntry>,
+        Option<ContentEntry>,
+    ) = if rec.why == Some(ChoiceWhy::Conflict) {
         let first = entries.get(&rec.entry);
         let second = rec.other.as_ref().and_then(|o| entries.get(o));
         match (first, second) {
@@ -414,22 +428,63 @@ pub fn settle_in(
                     rk.docs.insert(key, r);
                     return Ok(false);
                 }
-                (Some(now), None)
+                (Some(now), None, None)
             }
             // Settled elsewhere meanwhile: the one left holds what was taken.
-            (f, s) => (f.or(s).cloned(), None),
+            (f, s) => (f.or(s).cloned(), None, None),
         }
     } else {
-        let (t, d) = sides(&rec, &entries);
-        (t.cloned(), d.cloned())
+        // Two entries for one document: the one with the lower id stays, the same at both
+        // campuses whichever chooses first (or both at once: never both gone); the choice
+        // says only what it holds.
+        match sides(&rec, &entries) {
+            (Some(t), Some(o)) if t.id != o.id => {
+                let (stays, goes) = if t.id < o.id { (t, o) } else { (o, t) };
+                let copy = (take == ChoiceTake::Theirs && stays.id == o.id).then(|| t.clone());
+                (Some(stays.clone()), Some(goes.clone()), copy)
+            }
+            (t, _) => (t.cloned(), None, None),
+        }
     };
     let Some(stays) = stays else {
+        let rk = record.collections.get_mut(&collection).unwrap();
+        if rec.gone_unknown && local_hash.is_some() {
+            // Its entry went while this server was away, how can't be told.
+            if take == ChoiceTake::Theirs {
+                // Deleted for every campus: into the trash (the read-back's).
+                rk.docs.insert(
+                    key,
+                    DocRecord {
+                        hash: local_hash.unwrap_or_default(),
+                        needs_choice: false,
+                        why: None,
+                        gone_unknown: false,
+                        gone_elsewhere: true,
+                        ..rec.clone()
+                    },
+                );
+                return Ok(true);
+            }
+            // Kept: published again, in its entry again where the others have it.
+            rk.left.insert(
+                key.clone(),
+                cp::LeftEntry {
+                    entry: rec.entry.clone(),
+                    set: rec.set.clone(),
+                    item: rec.item.clone(),
+                    sha256: rec.sha256.clone(),
+                    at: cp::now_ms(),
+                },
+            );
+        }
         // Neither entry is there any more: the document as it is here is published again
         // (or, not here, nothing is left to choose).
-        let rk = record.collections.get_mut(&collection).unwrap();
         rk.docs.remove(&key);
         return Ok(false);
     };
+    let stays_set = stays.set.clone().unwrap_or_else(|| rec.set.clone());
+    // (The other entry's content file goes with it unless the one that stays names it now.)
+    let mut with_items = true;
     if take == ChoiceTake::Mine {
         let input = input.expect("checked: the document is here");
         let r = cp::overwrite(
@@ -438,38 +493,67 @@ pub fn settle_in(
             kind,
             id,
             local_hash.unwrap_or_default(),
-            &rec.set,
+            &stays_set,
             &stays.id,
         )
         .map_err(refused)?;
         let rk = record.collections.get_mut(&collection).unwrap();
         rk.docs.insert(key.clone(), r);
-    } else if local_hash.is_some() {
-        // Read back as a change from elsewhere (its revision and content not seen yet).
-        let rk = record.collections.get_mut(&collection).unwrap();
-        rk.docs.insert(
-            key.clone(),
-            DocRecord {
-                entry: stays.id.clone(),
-                set: rec.set.clone(),
-                hash: local_hash.unwrap_or_default(),
-                rev: rec.rev.clone(),
-                ..DocRecord::default()
-            },
-        );
-        record.retry.insert(stays.id.clone(), rec.set.clone());
     } else {
-        // Not here: read back as a new document.
+        if let Some(t) = &copy {
+            // Theirs kept in this campus's own entry: their content moved into it, their file's
+            // bytes into its own content item when their file is here, else their content
+            // item named by it (then kept when their entry goes).
+            let bytes = t
+                .item
+                .as_ref()
+                .filter(|_| !t.missing)
+                .and_then(|i| lib.server()?.path_of(i))
+                .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= cr::MAX_CONTENT_FILE))
+                .and_then(|p| std::fs::read(p).ok());
+            let mut fields = json!({
+                "name": t.name, "kind": t.kind, "data": t.data,
+                "folder": t.folder.clone().unwrap_or_default(), "overwrite": true,
+            });
+            match (&stays.item, bytes) {
+                (Some(own), Some(b)) => {
+                    cs::replace_content(lib, own, &b, None, true).map_err(refused)?;
+                }
+                _ => {
+                    fields["item"] = json!(t.item);
+                    with_items = t.item.is_none();
+                }
+            }
+            cs::change_fields(lib, &stays_set, &stays.id, None, fields).map_err(refused)?;
+        }
         let rk = record.collections.get_mut(&collection).unwrap();
-        rk.docs.remove(&key);
-        record.retry.insert(stays.id.clone(), rec.set.clone());
+        if local_hash.is_some() {
+            // Read back as a change from elsewhere (its revision and content not seen yet).
+            rk.docs.insert(
+                key.clone(),
+                DocRecord {
+                    entry: stays.id.clone(),
+                    set: stays_set.clone(),
+                    hash: local_hash.unwrap_or_default(),
+                    rev: rec.rev.clone(),
+                    ..DocRecord::default()
+                },
+            );
+        } else {
+            // Not here: read back as a new document.
+            rk.docs.remove(&key);
+        }
+        record.retry.insert(stays.id.clone(), stays_set.clone());
     }
     if let Some(d) = dup
         && d.id != stays.id
     {
-        // This campus's second entry for the document goes, at every campus.
-        if let Err(e) = cs::delete_entries(lib, &rec.set, std::slice::from_ref(&d.id), true, true) {
-            tracing::warn!(collection = %collection, doc = %key, "Codex: this campus's second entry for a document chosen between: {e}");
+        // The other entry for the document goes, at every campus (its content file too,
+        // unless the one that stays names it now).
+        let set = d.set.clone().unwrap_or_else(|| rec.set.clone());
+        if let Err(e) = cs::delete_entries(lib, &set, std::slice::from_ref(&d.id), with_items, true)
+        {
+            tracing::warn!(collection = %collection, doc = %key, "Codex: the second entry for a document chosen between: {e}");
         }
     }
     Ok(take == ChoiceTake::Theirs)

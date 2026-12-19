@@ -9,6 +9,7 @@
   import LogsTab from "./LogsTab.svelte";
   import PcTab from "./PcTab.svelte";
   import LeaveDialog from "./LeaveDialog.svelte";
+  import WaitingDialog from "./WaitingDialog.svelte";
 
   let { st }: { st: LauncherState } = $props();
   let ov = $derived(st.ov);
@@ -23,6 +24,7 @@
         : ["Not in a site", "off", ""],
   );
   let role = $derived(st.machine?.role ? st.roleName(st.machine.role) : "Not set up yet");
+  let ask = $derived(L.waitingAsk(ov));
   let crashed = $derived((ov?.status.products ?? []).filter((p) => p.state === "failed").length);
   let updates = $derived(Object.keys(ov?.available ?? {}).length);
   let tabs = $derived<[Tab, string, number, string][]>([
@@ -75,6 +77,6 @@
       {:else if st.tab === "logs"}<LogsTab {st} />
       {:else}<PcTab {st} />{/if}
     </div>
-    {#if st.dialog}<LeaveDialog {st} />{/if}
+    {#if st.dialog}<LeaveDialog {st} />{:else if ask}{#key ask.product}<WaitingDialog {st} {ask} />{/key}{/if}
   </div>
 {/if}

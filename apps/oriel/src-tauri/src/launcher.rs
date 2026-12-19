@@ -11,6 +11,14 @@
 //! `launcher_link`): the apps reach the site's server through the Launcher's local proxy on
 //! loopback (all app traffic goes through IDN's link, the LAN included).
 //!
+//! Oriel's update waiting until Oriel is closed (Windows: its installer can't replace the
+//! program of an open app): `GET /launcher/v1/products/vesper-oriel/waiting`
+//! (`protocol::WaitingUpdate`, the command `launcher_waiting`) and the answer to it
+//! (`POST …/waiting`, `protocol::WaitingAnswerBody`, the command `launcher_waiting_answer`):
+//! Oriel asks "Vesper Oriel is open. Close it and update now?" itself (and says so, `asking`, so
+//! the tray doesn't ask too); "Close and update" closes Oriel, the Launcher updates it and the
+//! tray opens it again.
+//!
 //! `Ok(None)`: the Launcher answered `404` (this PC isn't in a site, or has no key for the app).
 //! `Err`: no Launcher answered, or it answered something else (the frontend treats it as "no
 //! key from the Launcher" and pairs as before).
@@ -19,7 +27,12 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-use protocol::{AppKeyHandoff, LauncherLink, PcApp};
+use protocol::{
+    AppKeyHandoff, LauncherLink, PcApp, WaitingAnswer, WaitingAnswerBody, WaitingUpdate,
+};
+
+/// Oriel's product on the Launcher.
+const PRODUCT: &str = "vesper-oriel";
 
 /// The Launcher's local API.
 pub const LAUNCHER_API: &str = "127.0.0.1:5556";
@@ -196,6 +209,33 @@ pub fn link(addr: SocketAddr) -> Result<LauncherLink, String> {
     }
 }
 
+/// `product`'s update waiting until it is closed, from the Launcher at `addr` (`None`: none
+/// waits), or after `answer` (`None`: none waits any more, its update is under way).
+pub fn waiting(
+    addr: SocketAddr,
+    product: &str,
+    answer: Option<WaitingAnswer>,
+) -> Result<Option<WaitingUpdate>, String> {
+    let path = format!("/launcher/v1/products/{product}/waiting");
+    let a = match answer {
+        Some(answer) => {
+            let body =
+                serde_json::to_string(&WaitingAnswerBody { answer }).map_err(|e| e.to_string())?;
+            request(addr, "POST", &path, Some(&body), Duration::from_secs(5))?
+        }
+        None => request(addr, "GET", &path, None, Duration::from_secs(5))?,
+    };
+    match a.status {
+        200 => serde_json::from_slice(&a.body)
+            .map(Some)
+            .map_err(|e| format!("the Vesper Launcher's waiting update isn't readable: {e}")),
+        404 | 409 => Ok(None),
+        s => Err(format!(
+            "the Vesper Launcher answered {s} for the waiting update"
+        )),
+    }
+}
+
 /// The Launcher's address on this machine.
 fn launcher_addr() -> SocketAddr {
     LAUNCHER_API.parse().expect("a socket address")
@@ -226,6 +266,38 @@ pub async fn launcher_link() -> Result<LauncherLink, String> {
     tauri::async_runtime::spawn_blocking(move || link(launcher_addr()))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Oriel's update waiting until Oriel is closed (`None`: none waits). From the frontend:
+/// `invoke("launcher_waiting")`.
+#[tauri::command]
+pub async fn launcher_waiting() -> Result<Option<WaitingUpdate>, String> {
+    tauri::async_runtime::spawn_blocking(move || waiting(launcher_addr(), PRODUCT, None))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The answer to Oriel's waiting update (`asking`: Oriel shows the question; `closeAndUpdate`:
+/// Oriel then closes itself, the Launcher updates it and the tray opens it again; `later`).
+/// From the frontend: `invoke("launcher_waiting_answer", { answer: "closeAndUpdate" })`.
+#[tauri::command]
+pub async fn launcher_waiting_answer(
+    app: tauri::AppHandle,
+    answer: WaitingAnswer,
+) -> Result<Option<WaitingUpdate>, String> {
+    let w = tauri::async_runtime::spawn_blocking(move || {
+        waiting(launcher_addr(), PRODUCT, Some(answer))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if answer == WaitingAnswer::CloseAndUpdate && w.is_some() {
+        // Closed as a person would close it (its windows' own close), after the answer is back.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            app.exit(0);
+        });
+    }
+    Ok(w)
 }
 
 #[cfg(test)]
@@ -289,6 +361,31 @@ mod tests {
         let lower = req.to_ascii_lowercase();
         assert!(!lower.contains("\r\norigin:") && !lower.contains("\r\nreferer:"));
         assert!(!lower.contains("sec-fetch"));
+    }
+
+    #[test]
+    fn the_waiting_update_is_read_and_answered() {
+        let body = r#"{"to":"0.5.8","since":"2026-12-18T10:00:00Z","later":false,"closing":false,"asking":true}"#;
+        let (addr, h) = fake(http("200 OK", body));
+        let w = waiting(addr, PRODUCT, Some(WaitingAnswer::Asking))
+            .unwrap()
+            .unwrap();
+        assert_eq!((w.to.as_str(), w.asking), ("0.5.8", true));
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /launcher/v1/products/vesper-oriel/waiting HTTP/1.1\r\n"));
+        assert!(req.ends_with(r#"{"answer":"asking"}"#), "{req}");
+        let (addr, h) = fake(http("404 Not Found", r#"{"error":{"code":"notWaiting"}}"#));
+        assert_eq!(waiting(addr, PRODUCT, None).unwrap(), None);
+        assert!(h
+            .join()
+            .unwrap()
+            .starts_with("GET /launcher/v1/products/vesper-oriel/waiting "));
+        let (addr, _h) = fake(http("409 Conflict", "{}"));
+        assert_eq!(
+            waiting(addr, PRODUCT, Some(WaitingAnswer::CloseAndUpdate)).unwrap(),
+            None,
+            "its update is under way already"
+        );
     }
 
     #[test]

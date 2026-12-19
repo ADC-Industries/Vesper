@@ -60,6 +60,7 @@ pub mod selfupdate;
 pub mod settings;
 pub mod setup;
 pub mod uninstall;
+pub mod waiting;
 
 /// Package signatures and what a package is (from `vesper-releases`, shared with the server).
 pub use vesper_releases::{package, sign};

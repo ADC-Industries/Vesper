@@ -143,7 +143,7 @@
     showView.listSource = "playlist";
     showView.selectedItemId = it.id;
     showView.selectedPresentationId = null;
-    if (it.kind.type === "presentation" && it.presentation) void session.openPresentation(it.presentation.id, { playlist: pl.id, item: it.id });
+    if (it.kind.type === "presentation" && it.presentation) void session.openPresentation(it.presentation.id, { playlist: pl.id, item: it.id }, { ask: true });
     else if (it.kind.type !== "header") session.open = null;
     scrollToSection(it.id);
   }
@@ -224,7 +224,7 @@
   function pickPresentation(p: PresentationSummary) {
     if (drag.consumeClick()) return;
     showView.listSource = "library";
-    void session.openPresentation(p.id);
+    void session.openPresentation(p.id, null, { ask: true });
   }
 
   /** Double-click a library item: add it to the open playlist (as drawn). */
@@ -244,7 +244,7 @@
     } else if (e.key === "Enter" && shownFolder && folderRows[0]) {
       clickFolderRow(folderRows[0]);
     } else if (e.key === "Enter" && fromLibrary && presentations[0]) {
-      void session.openPresentation(presentations[0].id);
+      void session.openPresentation(presentations[0].id, null, { ask: true });
     }
   }
 
@@ -297,7 +297,7 @@
     const libs = libraryState.libraries.filter((l) => l.id !== p.library);
     openMenu(e, [
       item("open-reflow", "Open in Reflow", () => {
-        void session.openPresentation(p.id).then(() => shell.setMode("reflow"));
+        void session.openPresentation(p.id, null, { ask: true }).then(() => shell.setMode("reflow"));
       }),
       sep,
       item("rename", "Rename", () => rename("presentation", p.id)),
@@ -344,7 +344,7 @@
         addToPlaylistMenu(pres),
         item("reveal", "Reveal in Library", () => void session.revealInLibrary(pres.id)),
         item("open-reflow", "Open in Reflow", () => {
-          void session.openPresentation(pres.id, { playlist: pl.id, item: it.id }).then(() => shell.setMode("reflow"));
+          void session.openPresentation(pres.id, { playlist: pl.id, item: it.id }, { ask: true }).then(() => shell.setMode("reflow"));
         }),
       );
     }

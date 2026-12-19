@@ -544,6 +544,17 @@ export class LauncherState {
     location.href = "/tray/do/launch?p=" + encodeURIComponent(product);
   }
 
+  /**
+   * The answer to an app's update waiting until the app is closed (the window's question): "Close
+   * and update" (in the tray app's window the tray app then asks the app to close, as a person
+   * would; the Launcher ends what is left after a short while, updates it and has it opened again)
+   * or "Later" (not asked again until the update is started again).
+   */
+  async answerWaiting(product: string, answer: "closeAndUpdate" | "later"): Promise<void> {
+    await this.api.call("POST", `/products/${encodeURIComponent(product)}/waiting`, { answer });
+    if (answer === "closeAndUpdate" && this.inTray && typeof location !== "undefined") location.href = "/tray/do/close-app?p=" + encodeURIComponent(product);
+  }
+
   /** "From a file": each installer with its .minisig, checked and stored by the Launcher. */
   async uploadFiles(list: File[]): Promise<void> {
     const wz = this.wz!;

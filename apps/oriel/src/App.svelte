@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import ConnectScreen from "@vesper/ui/ConnectScreen.svelte";
   import Logo from "./lib/components/Logo.svelte";
+  import UpdateWaitingPrompt from "./lib/components/UpdateWaitingPrompt.svelte";
   import { APP_FULL_NAME } from "./lib/config";
   import { creds } from "./lib/state/prefs";
   import MainView from "./lib/shell/MainView.svelte";
@@ -48,3 +49,5 @@
     {#snippet logo()}<Logo size={40} />{/snippet}
   </ConnectScreen>
 {/if}
+<!-- Oriel's update waiting until Oriel is closed: asked here, on top of everything. -->
+{#if isTauri()}<UpdateWaitingPrompt />{/if}

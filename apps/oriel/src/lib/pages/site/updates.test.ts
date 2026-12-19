@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LauncherEntry, LauncherProduct } from "$protocol";
-import { addVersion, attentionCount, broughtIn, byProduct, failedAdds, bytes, githubLine, packageSource, productName, queuedAdds, roleLabel, canAct, healthLine, outcomeText, pendingFor, platformLabel, seenAgo, sourcesText, stateLabel, stateTone, updateFor } from "./updates";
+import { addVersion, attentionCount, broughtIn, byProduct, failedAdds, bytes, githubLine, packageSource, productName, queuedAdds, roleLabel, canAct, healthLine, outcomeText, pendingFor, platformLabel, seenAgo, sourcesText, stateLabel, stateTone, updateFor, waitingText } from "./updates";
 
 const product = (p: Partial<LauncherProduct> = {}): LauncherProduct => ({ product: "vesper", name: "Vesper", version: "0.1.0", state: "running", restarts: 0, ...p });
 const entry = (e: Partial<LauncherEntry> = {}, p: Partial<LauncherProduct> = {}): LauncherEntry => ({
@@ -30,6 +30,20 @@ describe("Site ▸ Updates words", () => {
     expect(stateTone("unknown")).toBe("off");
     expect(outcomeText({ to: "0.2.0", result: "unknown", message: "", at: "" })).toBe("0.2.0: unknown outcome");
     expect(pendingFor(entry({ pending: [{ type: "unknown" }] }), "vesper")).toBeNull();
+  });
+
+  it("says an app's update waits until the app is closed on its PC, and lets it be started again", () => {
+    const waiting = { to: "0.5.8", since: "2026-12-18T10:00:00Z", later: false, closing: false, asking: false };
+    const e = entry({ updates: [{ product: "vesper-oriel", version: "0.5.8", package: "p1" }] }, { product: "vesper-oriel", name: "Vesper Oriel", state: "needsClose", waiting });
+    const p = e.report.products[0]!;
+    expect(stateLabel("needsClose")).toBe("Waiting to update");
+    expect(stateTone("needsClose")).toBe("warn");
+    expect(waitingText(e, p)).toBe("0.5.8: Vesper Oriel is open on Booth A. Close it to update.");
+    expect(waitingText(e, { ...p, waiting: { ...waiting, later: true } })).toBe("0.5.8: Vesper Oriel is open on Booth A. Close it to update. (Later was chosen there.)");
+    expect(waitingText(e, { ...p, waiting: { ...waiting, closing: true } })).toBe("0.5.8: closing Vesper Oriel on Booth A to update");
+    expect(waitingText(e, product())).toBeNull();
+    // Update again asks on the PC again.
+    expect(canAct(e, p)).toBe(true);
   });
 
   it("finds updates and queued actions; acts only when it can", () => {

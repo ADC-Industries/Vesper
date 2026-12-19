@@ -2,6 +2,7 @@
 //! area. All on synthetic fixtures (`crate::common`).
 
 mod backups;
+mod bins_campuses;
 mod box_status;
 mod campuses;
 mod collections;

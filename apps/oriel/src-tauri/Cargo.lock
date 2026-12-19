@@ -2851,7 +2851,7 @@ dependencies = [
 
 [[package]]
 name = "oriel"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "model",
  "pro-import",

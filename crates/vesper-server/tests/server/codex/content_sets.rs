@@ -102,6 +102,41 @@ async fn edit(addr: SocketAddr, id: &str, body: Value) {
     assert_eq!(r.status, 200, "edit: {}", String::from_utf8_lossy(&r.body));
 }
 
+/// Waits for a publish pass (and its read-back) run after now: the fixture's second
+/// presentation renamed `marker` now, and that published. A pass is never cut short of
+/// either, so what it would have done by now is done.
+async fn a_pass_after_now(
+    server: &RunningServer,
+    fx: &Fixture,
+    c: model::CollectionId,
+    marker: &str,
+) {
+    let key = content_publish::doc_key(EntryKind::Presentation, fx.second.id.0);
+    edit(
+        server.addr,
+        &fx.second.id.0.to_string(),
+        json!({"ops": [{"type": "setPresentation", "name": marker}]}),
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        // (Under the lock: no pass half done.)
+        let done = {
+            let _no_pass = RECORD_LOCK.lock().await;
+            let r = record(&fx.dir);
+            r.collections[&c].docs.get(&key).is_some_and(|d| {
+                cs::entries_by_id(&server.shared.library, std::slice::from_ref(&d.entry))
+                    .is_ok_and(|e| e.entries.iter().any(|e| e.name == marker))
+            })
+        };
+        if done {
+            return;
+        }
+        assert!(Instant::now() < deadline, "a pass publishes {marker:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_collections_content_is_published_to_its_part_sets() {
     let fx = fixture("content-sets");
@@ -210,8 +245,9 @@ async fn the_collections_content_is_published_to_its_part_sets() {
         fx.library.id.0.to_string(),
         "still on its shelf"
     );
-    // …and not published straight back: the entry keeps the revision it was read at.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // …and not published straight back: the entry keeps the revision it was read at (looked
+    // at once a pass after the read has run).
+    a_pass_after_now(&server, &fx, c, "Pass Marker One").await;
     let r = record(&fx.dir);
     let read = &r.collections[&c].docs[&song_key];
     let e = cs::entries_by_id(&server.shared.library, std::slice::from_ref(&read.entry)).unwrap();
@@ -406,8 +442,10 @@ async fn a_document_changed_here_and_elsewhere_waits_for_a_choice_settled_both_w
     assert!(!d.needs_choice);
     let e = cs::entries_by_id(&server.shared.library, std::slice::from_ref(&d.entry)).unwrap();
     assert_eq!(e.entries[0].name, "My Second");
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    wait_name(addr, &pid, "My Second").await;
+    // (Nothing read back over it: looked at once a pass after the choice has run.)
+    a_pass_after_now(&server, &fx, c, "Pass Marker Two").await;
+    let now = get_json(addr, &format!("/api/v1/presentations/{pid}")).await;
+    assert_eq!(now["name"], "My Second", "{now}");
 
     // Nothing waits any more: a choice is refused; an unknown kind too.
     let again = http(
@@ -889,5 +927,68 @@ async fn a_synced_collection_deletes_everywhere_and_the_opt_out_reaches_its_set(
         assert!(Instant::now() < deadline, "accepted: {:?}", everywhere());
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    server.shutdown().await.unwrap();
+}
+
+/// Bug run 8 (I6): a document read from the sets that the writer doesn't take (here a
+/// playlist made a folder elsewhere: a kind a document never changes to) stays to be read
+/// again at the next pass, not forgotten until its entry changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_the_writer_skips_is_read_again() {
+    let fx = fixture("content-skipped");
+    let server = start_server(&fx, true, false).await;
+    let c = main_collection(server.addr).await;
+    wait_record(&fx.dir, "the conversion", |r| {
+        r.collections.get(&c).is_some_and(|x| x.converted)
+    })
+    .await;
+    let key = content_publish::doc_key(EntryKind::Playlist, fx.playlist.id.0);
+    let d = {
+        let _no_pass = RECORD_LOCK.lock().await;
+        let d = record(&fx.dir).collections[&c].docs[&key].clone();
+        let now =
+            cs::entries_by_id(&server.shared.library, std::slice::from_ref(&d.entry)).unwrap();
+        let mut folder = fx.playlist.clone();
+        folder.kind = model::PlaylistNodeKind::Folder;
+        let file = ContentFile::of(ContentFormat::Playlist, &folder, Default::default()).unwrap();
+        let w = ContentWrite::of(&file, "elsewhere", "Elsewhere", None).unwrap();
+        cs::change_entry(
+            &server.shared.library,
+            &d.set,
+            &d.entry,
+            now.entries[0].rev,
+            false,
+            &w,
+        )
+        .unwrap();
+        d
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        // (Under the lock: as a pass left it.)
+        let kept = {
+            let _no_pass = RECORD_LOCK.lock().await;
+            record(&fx.dir).retry.contains_key(&d.entry)
+        };
+        if kept {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "kept to read again: {:?}",
+            record(&fx.dir)
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let p = get_json(
+        server.addr,
+        &format!("/api/v1/playlists/{}", fx.playlist.id.0),
+    )
+    .await;
+    assert_eq!(
+        p["items"].as_array().map(Vec::len),
+        Some(fx.items().len()),
+        "still the playlist it was, not made a folder: {p}"
+    );
     server.shutdown().await.unwrap();
 }

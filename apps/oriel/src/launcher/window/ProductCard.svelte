@@ -22,7 +22,9 @@
   let what = $derived(st.machine?.products?.find((x) => x.product === p.product)?.what ?? (p.product === "vesper-launcher" ? "Installs, updates and watches Vesper on this PC" : ""));
   let lu = $derived(p.lastUpdate);
   let undone = $derived(!!lu && lu.result !== "installed" && !ui.dismissed);
-  let state = $derived(avail && !busy && !c.crashed ? label + " · update available" : (ui.busy ?? label));
+  // (An update waiting for the app to close is the one available: "Waiting to update" says it.)
+  let fresh = $derived(!!avail && !busy && !c.crashed && !p.waiting);
+  let state = $derived(fresh ? label + " · update available" : (ui.busy ?? label));
   let local = $derived(L.localUpdates(ov));
   const set = (v: { asking?: boolean; dismissed?: boolean }) => (st.cardUi[p.product] = { ...st.cardUi[p.product], ...v });
   const run = (fn: () => Promise<unknown>) => void st.act(fn);
@@ -34,7 +36,7 @@
     <div class="col grow" style="gap:2px">
       <span class="row" style="gap:8px"><span class="nm">{p.name}</span><span class="ver">{p.version ? "v" + p.version : ""}</span></span><span class="what">{what}</span>
     </div>
-    <span class="state {avail && !busy && !c.crashed ? 'c-upd' : 'c-' + (ui.busy ? 'work' : cls)}"><span class="dot {ui.busy ? 'work' : cls}" aria-hidden="true"></span>{state}</span>
+    <span class="state {fresh ? 'c-upd' : 'c-' + (ui.busy ? 'work' : cls)}"><span class="dot {ui.busy ? 'work' : cls}" aria-hidden="true"></span>{state}</span>
   </div>
   {#if busy}<div class="pbar" role="progressbar" aria-label={state}><div></div></div>{/if}
   {#if c.crashed}
@@ -94,7 +96,7 @@
       >{/if}
     {#if c.start}<button type="button" class="btn pri sm" data-act="start" disabled={busy} onclick={() => run(() => st.startStop(p.product, "start"))}>Start</button>{/if}
     {#if c.stop}<button type="button" class="btn sm" data-act="stop" disabled={busy} onclick={() => run(() => st.startStop(p.product, "stop"))}>Stop</button>{/if}
-    {#if avail && local && !ui.asking && !c.crashed}<button type="button" class="btn sm" data-act="update-ask" disabled={busy} onclick={() => set({ asking: true })}>Update to {avail}</button>{/if}
+    {#if avail && local && !ui.asking && !c.crashed && !p.waiting?.closing}<button type="button" class="btn sm" data-act="update-ask" disabled={busy} onclick={() => set({ asking: true })}>Update to {avail}</button>{/if}
     {#if lu?.result === "installed" && p.previous && !busy && local}<button type="button" class="btn sm" data-act="rollback" onclick={() => run(() => st.updateOrRollback(p.product, "rollback"))}
         >Go back to {p.previous}</button
       >{/if}

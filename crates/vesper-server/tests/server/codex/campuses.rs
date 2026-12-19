@@ -17,15 +17,16 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use vesper_server::codex::Server as _;
+use vesper_server::codex::content_file::{ContentFile, ContentFormat};
 use vesper_server::codex::content_publish;
 use vesper_server::codex::content_sets as cs;
 use vesper_server::{RunningServer, ServerConfig, start};
 
 /// One wait for the library's sync: a change is sent within 5 s, the place looked at every
 /// 15 s, files after the index.
-const SYNC_WAIT: Duration = Duration::from_secs(150);
+pub(super) const SYNC_WAIT: Duration = Duration::from_secs(150);
 
-async fn start_plain(fx: &Fixture) -> RunningServer {
+pub(super) async fn start_plain(fx: &Fixture) -> RunningServer {
     start(ServerConfig {
         listen: "127.0.0.1:0".parse().unwrap(),
         trust_localhost: true,
@@ -37,7 +38,7 @@ async fn start_plain(fx: &Fixture) -> RunningServer {
     .expect("server starts")
 }
 
-fn ok(r: &Resp, status: u16, what: &str) -> Value {
+pub(super) fn ok(r: &Resp, status: u16, what: &str) -> Value {
     assert_eq!(
         r.status,
         status,
@@ -158,7 +159,7 @@ fn quiet(v: &Value) -> bool {
 
 /// One round of the campuses' sync: IDN's `sync_now` at each in turn (an index pass and a
 /// files pass at once, waited for). Whether every one answered with nothing on its way.
-async fn sync_round(campuses: &[&RunningServer]) -> (bool, Vec<String>) {
+pub(super) async fn sync_round(campuses: &[&RunningServer]) -> (bool, Vec<String>) {
     let mut all = true;
     let mut states = Vec::new();
     for c in campuses {
@@ -187,7 +188,7 @@ async fn sync_round(campuses: &[&RunningServer]) -> (bool, Vec<String>) {
 
 /// Settles the campuses' sync as IDN says: each asked in turn ([`sync_round`]) until two
 /// rounds running find nothing to send and nothing fetching at all of them.
-async fn settle(campuses: &[&RunningServer]) {
+pub(super) async fn settle(campuses: &[&RunningServer]) {
     let deadline = Instant::now() + SYNC_WAIT;
     let mut rounds = 0;
     while rounds < 2 {
@@ -209,7 +210,7 @@ fn shared_of<'a>(s: &'a Value, c: &str) -> Option<&'a Value> {
 }
 
 /// The manual bins of collection `c` on `server`: (name, folder, library item ids in order).
-fn bins_of(server: &RunningServer, c: &str) -> Vec<(String, Vec<String>, Vec<String>)> {
+pub(super) fn bins_of(server: &RunningServer, c: &str) -> Vec<(String, Vec<String>, Vec<String>)> {
     let sh = server.shared.codex_server();
     let Some(content) = sh.collection_content(c.parse().unwrap()) else {
         return Vec::new();
@@ -235,7 +236,7 @@ fn bins_of(server: &RunningServer, c: &str) -> Vec<(String, Vec<String>, Vec<Str
 
 /// Campus A publishes its collection with a bin; campus B takes it: its collection and bin
 /// arrive under a new collection, `items` with their ids. B's id of that collection.
-async fn publish_and_take(
+pub(super) async fn publish_and_take(
     a: &RunningServer,
     b: &RunningServer,
     place_dir: &Path,
@@ -1404,7 +1405,10 @@ async fn pinning_and_fetching_are_for_operators_and_any_client_reads_the_setting
 
 /// Bin "Stills" of collection `c` on `server`: its id and its items (bin item id, library
 /// item id), in order.
-fn stills(server: &RunningServer, c: &str) -> (model::MediaBinId, Vec<(String, String)>) {
+pub(super) fn stills(
+    server: &RunningServer,
+    c: &str,
+) -> (model::MediaBinId, Vec<(String, String)>) {
     let sh = server.shared.codex_server();
     let content = sh
         .collection_content(c.parse().unwrap())
@@ -1472,17 +1476,23 @@ async fn a_bin_item_taken_out_goes_here_only_or_everywhere() {
     };
 
     // Here only (the default).
+    let asked_at = now_ms();
     take_out(&a, bin, &item_of(&x), false).await;
     until!(&[&a, &b]; "x is out of A's set", {
         let now = in_set(&a);
         ((now == vec![y.clone()]).then_some(()), format!("{now:?}"))
     });
+    let taken_at = now_ms();
     settle(&[&a, &b]).await;
     let left = a.shared.library.server().unwrap().sync_left(&top).unwrap();
     assert!(
-        left.iter()
-            .any(|l| l["what"] == "set_item" && l["item"] == x.as_str()),
-        "IDN lists it as taken out here: {left:?}"
+        left.iter().any(|l| l["what"] == "set_item"
+            && l["item"] == x.as_str()
+            && l["by"] == "vesper-codex"
+            && l["at"]
+                .as_u64()
+                .is_some_and(|at| asked_at <= at && at <= taken_at)),
+        "IDN lists it as taken out here, by the Codex, when it was: {left:?}"
     );
     assert!(
         in_set(&b).contains(&x),
@@ -1512,7 +1522,7 @@ async fn a_bin_item_taken_out_goes_here_only_or_everywhere() {
 /// After a catch-up reset (the set events lost: A's record of its place in them cleared while
 /// A is down), a delete made at B for every campus is told from a removal by hand at A (IDN
 /// Beta72's `sync_deleted` and `sync_left`): the document of the first goes into A's trash,
-/// the second's is published again.
+/// the second's is published again, in its entry taken again (IDN's `rejoin`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn after_a_reset_a_delete_for_every_campus_is_told_from_a_removal_by_hand() {
     let (fx_a, fx_b) = (fixture("campus6-a"), fixture("campus6-b"));
@@ -1615,14 +1625,25 @@ async fn after_a_reset_a_delete_for_every_campus_is_told_from_a_removal_by_hand(
         .await;
         ((r.status == 404).then_some(()), r.status.to_string())
     });
-    until!("A's second presentation is published again", {
-        let rec = content_publish::Record::load(&codex_a);
-        let d = rec.collections[&col_a].docs.get(&second).cloned();
-        (
-            d.as_ref().filter(|d| d.entry != d_second.entry).map(|_| ()),
-            format!("{d:?}"),
-        )
-    });
+    until!(
+        "A's second presentation is published again, in its entry taken again",
+        {
+            let rec = content_publish::Record::load(&codex_a);
+            let d = rec.collections[&col_a].docs.get(&second).cloned();
+            (
+                d.as_ref().filter(|d| d.entry == d_second.entry).map(|_| ()),
+                format!("{d:?}"),
+            )
+        }
+    );
+    // (IDN's `rejoin`: no longer listed as taken out at A.)
+    let left = srv_a.sync_left(&top).unwrap_or_default();
+    assert!(
+        !left.iter().any(|r| r["id"]
+            .as_str()
+            .is_some_and(|i| i.ends_with(&d_second.entry))),
+        "{left:?}"
+    );
     let r = http(
         a.addr,
         "GET",
@@ -1632,6 +1653,362 @@ async fn after_a_reset_a_delete_for_every_campus_is_told_from_a_removal_by_hand(
     )
     .await;
     assert_eq!(r.status, 200, "the second stays at A");
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+/// Waits until `server`'s Codex (data in `codex`) has read its sets' events back past now: a
+/// read-back pass, and what it did (a trash, a write), done after this call.
+async fn read_past_now(server: &RunningServer, codex: &Path) {
+    let since = content_publish::Record::load(codex).seq.unwrap_or(0);
+    let now = match cs::catch_up(&server.shared.library, since, None).unwrap() {
+        cs::CatchUp::Events { seq, .. } | cs::CatchUp::Reset { seq } => seq,
+    };
+    until!("the read-back passes now", {
+        let seq = {
+            let _no_pass = content_publish::RECORD_LOCK.lock().await;
+            content_publish::Record::load(codex).seq
+        };
+        (
+            seq.filter(|s| *s >= now).map(|_| ()),
+            format!("{seq:?} < {now}"),
+        )
+    });
+}
+
+/// Presentation `id` at `server` (its shown collection): its name, `None` when not there.
+async fn name_at(server: &RunningServer, id: uuid::Uuid) -> Option<String> {
+    let r = http(
+        server.addr,
+        "GET",
+        &format!("/api/v1/presentations/{id}"),
+        &[],
+        None,
+    )
+    .await;
+    (r.status == 200).then(|| r.json()["name"].as_str().unwrap_or_default().to_string())
+}
+
+/// A choice of `take` for presentation `id` of collection `c` at `server`.
+async fn choose_at(server: &RunningServer, id: uuid::Uuid, take: &str, c: &str) -> Resp {
+    http(
+        server.addr,
+        "POST",
+        &format!("/api/v1/codex/documents/presentation/{id}/choose"),
+        &[],
+        Some(json!({"take": take, "collection": c})),
+    )
+    .await
+}
+
+/// Bug run 8 (I1): a document both campuses had, with other content, when their sets met
+/// has two entries, each campus's record on its own. Both choosing at once ("mine" at both;
+/// "mine" at one and "theirs" at the other) never lose it: the entry with the lower id stays
+/// at both campuses, the other goes; nothing goes into a trash.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_entries_chosen_at_both_campuses_at_once_keep_the_document() {
+    let (fx_a, fx_b) = (fixture("campus7-a"), fixture("campus7-b"));
+    let place_dir = fx_a.dir.join("campus-place");
+    std::fs::create_dir_all(&place_dir).unwrap();
+    let (a, b) = (start_plain(&fx_a).await, start_plain(&fx_b).await);
+    let (main_a, c_b, _) = publish_and_take(&a, &b, &place_dir, "both", "both", "all").await;
+    let (codex_a, codex_b) = (fx_a.dir.join("codex"), fx_b.dir.join("codex"));
+    let col_a: model::CollectionId = main_a.parse().unwrap();
+    let col_b: model::CollectionId = c_b.parse().unwrap();
+    let songs = [fx_a.song.clone(), fx_a.second.clone()];
+    let keys: Vec<String> = songs
+        .iter()
+        .map(|p| content_publish::doc_key(cs::EntryKind::Presentation, p.id.0))
+        .collect();
+    until!(&[&a, &b]; "A's presentations are in B's record", {
+        let rec = content_publish::Record::load(&codex_b);
+        let c = rec.collections.get(&col_b);
+        let both = c.is_some_and(|c| keys.iter().all(|k| c.docs.contains_key(k)));
+        (both.then_some(()), format!("{c:?}"))
+    });
+    let r = http(
+        b.addr,
+        "PUT",
+        "/api/v1/codex/assignment",
+        &[],
+        Some(json!({"collection": c_b})),
+    )
+    .await;
+    ok(&r, 200, "show the taken collection at B");
+
+    // B's own entry for each, with B's content (as B's Codex publishes it), B's record on it
+    // and naming A's: as when both campuses had them when their sets met.
+    let mut pairs = Vec::new();
+    {
+        let _no_pass = content_publish::RECORD_LOCK.lock().await;
+        let mut rec = content_publish::Record::load(&codex_b);
+        for (p, key) in songs.iter().zip(&keys) {
+            let d = rec.collections[&col_b].docs[key].clone();
+            let mut theirs = p.clone();
+            theirs.name = format!("{} (South)", p.name);
+            let file =
+                ContentFile::of(ContentFormat::Presentation, &theirs, Default::default()).unwrap();
+            let w = cs::ContentWrite::of(&file, "south", "Example Collection", None).unwrap();
+            let e = cs::make_entry(&b.shared.library, &d.set, &w).unwrap();
+            let r = rec
+                .collections
+                .get_mut(&col_b)
+                .unwrap()
+                .docs
+                .get_mut(key)
+                .unwrap();
+            r.other = Some(d.entry.clone());
+            r.entry = e.id.clone();
+            r.item = e.item.clone();
+            r.entry_rev = e.rev;
+            r.needs_choice = true;
+            r.why = Some(content_publish::ChoiceWhy::BothCampuses);
+            pairs.push((d.entry.clone(), e.id.clone()));
+        }
+        rec.save(&codex_b).unwrap();
+    }
+    // A sees B's entries: each waits for a choice there too.
+    until!(&[&a, &b]; "both wait for a choice at A", {
+        let rec = content_publish::Record::load(&codex_a);
+        let c = rec.collections.get(&col_a);
+        let waiting = c.is_some_and(|c| {
+            keys.iter().zip(&pairs).all(|(k, (_, eb))| {
+                c.docs
+                    .get(k)
+                    .is_some_and(|d| d.needs_choice && d.other.as_deref() == Some(eb.as_str()))
+            })
+        });
+        (waiting.then_some(()), format!("{c:?}"))
+    });
+
+    // Both campuses choose at once.
+    let (s, t) = (songs[0].id.0, songs[1].id.0);
+    let (r1, r2, r3, r4) = tokio::join!(
+        choose_at(&a, s, "mine", &main_a),
+        choose_at(&b, s, "mine", &c_b),
+        choose_at(&a, t, "mine", &main_a),
+        choose_at(&b, t, "theirs", &c_b),
+    );
+    for (r, what) in [
+        (r1, "A mine"),
+        (r2, "B mine"),
+        (r3, "A mine"),
+        (r4, "B theirs"),
+    ] {
+        ok(&r, 200, what);
+    }
+    settle(&[&a, &b]).await;
+
+    // Kept at both, in the entry with the lower id; the other gone.
+    for ((p, key), (ea, eb)) in songs.iter().zip(&keys).zip(&pairs) {
+        let (stays, goes) = if ea < eb { (ea, eb) } else { (eb, ea) };
+        until!(&[&a, &b]; "the other entry is gone at both campuses", {
+            let gone = [&a, &b].iter().all(|s| {
+                cs::entries_by_id(&s.shared.library, std::slice::from_ref(goes))
+                    .is_ok_and(|x| x.entries.is_empty())
+            });
+            (gone.then_some(()), String::new())
+        });
+        read_past_now(&a, &codex_a).await;
+        read_past_now(&b, &codex_b).await;
+        for (srv, codex, col) in [(&a, &codex_a, col_a), (&b, &codex_b, col_b)] {
+            let d = content_publish::Record::load(codex).collections[&col]
+                .docs
+                .get(key)
+                .cloned();
+            assert!(
+                d.as_ref()
+                    .is_some_and(|d| d.entry == *stays && !d.gone_elsewhere),
+                "{}: on the entry that stays ({stays}): {d:?}",
+                p.name
+            );
+            assert!(
+                cs::entries_by_id(&srv.shared.library, std::slice::from_ref(stays))
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .any(|e| e.id == *stays),
+                "{}: the entry that stays",
+                p.name
+            );
+            assert!(
+                name_at(srv, p.id.0).await.is_some(),
+                "{}: still there, not in the trash",
+                p.name
+            );
+        }
+    }
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+/// Bug run 8 (O3): a document deleted "only here" (the other campus keeps it) and put back
+/// from the trash takes its entry again (IDN's `rejoin`), never a second one: its edits keep
+/// reaching the other campus, and nothing waits for a choice there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_document_deleted_here_only_and_restored_takes_its_entry_again() {
+    let (fx_a, fx_b) = (fixture("campus8-a"), fixture("campus8-b"));
+    let place_dir = fx_a.dir.join("campus-place");
+    std::fs::create_dir_all(&place_dir).unwrap();
+    let (a, b) = (start_plain(&fx_a).await, start_plain(&fx_b).await);
+    let (main_a, c_b, _) = publish_and_take(&a, &b, &place_dir, "both", "both", "all").await;
+    let (codex_a, codex_b) = (fx_a.dir.join("codex"), fx_b.dir.join("codex"));
+    let col_a: model::CollectionId = main_a.parse().unwrap();
+    let col_b: model::CollectionId = c_b.parse().unwrap();
+    let second = fx_a.second.id.0;
+    let key = content_publish::doc_key(cs::EntryKind::Presentation, second);
+    until!(&[&a, &b]; "A's second presentation is in B's record", {
+        let rec = content_publish::Record::load(&codex_b);
+        let got = rec.collections.get(&col_b).is_some_and(|c| c.docs.contains_key(&key));
+        (got.then_some(()), String::new())
+    });
+    let r = http(
+        b.addr,
+        "PUT",
+        "/api/v1/codex/assignment",
+        &[],
+        Some(json!({"collection": c_b})),
+    )
+    .await;
+    ok(&r, 200, "show the taken collection at B");
+    let d = content_publish::Record::load(&codex_a).collections[&col_a].docs[&key].clone();
+
+    // Deleted at A only here (the default): its entry taken out at A, B keeps it.
+    let r = http(
+        a.addr,
+        "DELETE",
+        &format!("/api/v1/presentations/{second}"),
+        &[],
+        None,
+    )
+    .await;
+    let deleted = ok(&r, 200, "delete here only");
+    until!("A's pass takes the entry out", {
+        let rec = content_publish::Record::load(&codex_a);
+        let gone = !rec.collections[&col_a].docs.contains_key(&key);
+        (gone.then_some(()), String::new())
+    });
+    // Put back at once (IDN lists the entry as taken out only from its next sync pass).
+    let trash = deleted["trashEntry"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a trash entry: {deleted}"));
+    let r = http(
+        a.addr,
+        "POST",
+        &format!("/api/v1/codex/trash/{trash}/restore"),
+        &[],
+        Some(json!({"putBack": false})),
+    )
+    .await;
+    ok(&r, 200, "the restore");
+    let now = until!(&[&a, &b]; "A publishes it again", {
+        let rec = content_publish::Record::load(&codex_a);
+        let got = rec.collections[&col_a].docs.get(&key).cloned();
+        (got.clone(), format!("{got:?}"))
+    });
+    assert_eq!(now.entry, d.entry, "its entry taken again: {now:?}");
+    assert!(!now.needs_choice, "{now:?}");
+
+    // An edit at A reaches B; nothing waits there.
+    let r = http(
+        a.addr,
+        "POST",
+        &format!("/api/v1/presentations/{second}/edits"),
+        &[],
+        Some(json!({"ops": [{"type": "setPresentation", "name": "Renamed After The Undo"}]})),
+    )
+    .await;
+    ok(&r, 200, "rename at A");
+    until!(&[&a, &b]; "the edit reaches B", {
+        let n = name_at(&b, second).await;
+        ((n.as_deref() == Some("Renamed After The Undo")).then_some(()), format!("{n:?}"))
+    });
+    let at_b = content_publish::Record::load(&codex_b).collections[&col_b].docs[&key].clone();
+    assert_eq!(at_b.entry, d.entry);
+    assert!(!at_b.needs_choice, "{at_b:?}");
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+/// Bug run 8 (O4): an item of the collection's set of documents' media that no document names
+/// any more leaves that set at every campus (the item itself stays): the set no longer only
+/// grows at the other campuses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn documents_media_no_document_names_leave_the_set_at_every_campus() {
+    let (fx_a, fx_b) = (fixture("campus9-a"), fixture("campus9-b"));
+    let place_dir = fx_a.dir.join("campus-place");
+    std::fs::create_dir_all(&place_dir).unwrap();
+    let (a, b) = (start_plain(&fx_a).await, start_plain(&fx_b).await);
+    let (main_a, _c_b, items) = publish_and_take(&a, &b, &place_dir, "both", "both", "all").await;
+    let codex_a = fx_a.dir.join("codex");
+    let col_a: model::CollectionId = main_a.parse().unwrap();
+    let x = items[0].clone();
+    let asset = {
+        let sh = a.shared.codex_server();
+        let c = sh.collection_content(col_a).unwrap();
+        c.assets
+            .values()
+            .find(|m| matches!(&m.location, model::AssetLocation::Library { id, .. } if *id == x))
+            .expect("the picture's asset")
+            .id
+    };
+    // A presentation naming the picture: the picture goes into the documents' media set.
+    let mut p = model::Presentation {
+        name: "Media Example".into(),
+        sections: vec![model::Section {
+            slides: vec![model::Slide::default()],
+            ..model::Section::default()
+        }],
+        ..model::Presentation::default()
+    };
+    p.sections[0].slides[0]
+        .actions
+        .push(model::SlideAction::media(model::MediaTrigger::new(
+            asset,
+            model::MediaLayer::Background,
+        )));
+    let r = http(
+        a.addr,
+        "POST",
+        "/api/v1/presentations",
+        &[],
+        Some(json!({"document": p, "library": fx_a.library.id})),
+    )
+    .await;
+    ok(&r, 201, "a presentation naming the picture");
+    let in_set = |s: &RunningServer, set: &str| {
+        cs::read_set(&s.shared.library, set, &[cs::PART_KIND])
+            .map(|x| x.items)
+            .unwrap_or_default()
+    };
+    let set = until!(&[&a, &b]; "the picture is in the documents' media set at both", {
+        let set = content_publish::Record::load(&codex_a)
+            .collections
+            .get(&col_a)
+            .map(|c| c.media_set.clone())
+            .unwrap_or_default();
+        let both = !set.is_empty() && in_set(&a, &set).contains(&x) && in_set(&b, &set).contains(&x);
+        (both.then_some(set.clone()), set)
+    });
+    // No document names it any more (deleted at every campus): out of the set at both.
+    let r = http(
+        a.addr,
+        "DELETE",
+        &format!("/api/v1/presentations/{}?everywhere=true", p.id.0),
+        &[],
+        None,
+    )
+    .await;
+    ok(&r, 200, "delete everywhere");
+    until!(&[&a, &b]; "the picture leaves the documents' media set at both", {
+        let (at_a, at_b) = (in_set(&a, &set), in_set(&b, &set));
+        let out = !at_a.contains(&x) && !at_b.contains(&x);
+        (out.then_some(()), format!("A {at_a:?} / B {at_b:?}"))
+    });
+    assert!(
+        b.shared.library.server().unwrap().item(&x).is_some(),
+        "the item itself stays"
+    );
     a.shutdown().await.unwrap();
     b.shutdown().await.unwrap();
 }

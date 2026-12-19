@@ -12,6 +12,7 @@ const STATE: Record<ProductState, string> = {
   rollingBack: "Rolling back",
   failed: "Not running",
   installed: "Installed",
+  needsClose: "Waiting to update",
   unknown: "Unknown state",
 };
 
@@ -23,7 +24,7 @@ export function stateLabel(s: ProductState): string {
 /** The state's status dot: green running, amber busy, red not running, grey stopped or installed (an app people open). */
 export function stateTone(s: ProductState): Status {
   if (s === "running") return "ok";
-  if (s === "starting" || s === "updating" || s === "rollingBack") return "warn";
+  if (s === "starting" || s === "updating" || s === "rollingBack" || s === "needsClose") return "warn";
   if (s === "failed") return "error";
   return "off";
 }
@@ -35,6 +36,18 @@ export function outcomeText(o: UpdateOutcome): string {
   if (o.result === "rolledBack") return `${o.to} didn't come up healthy: back on ${o.from ?? "the previous version"}`;
   if (o.result === "unknown") return `${o.to}: unknown outcome${o.message ? `: ${o.message}` : ""}`;
   return `${o.to} failed${o.message ? `: ${o.message}` : ""}`;
+}
+
+/**
+ * An app's update waiting until the app is closed on its PC, in words ("Vesper Oriel is open on
+ * FRONT-PC. Close it to update."; null: none waits). Update again asks on the PC again.
+ */
+export function waitingText(e: LauncherEntry, p: LauncherProduct): string | null {
+  const w = p.waiting;
+  if (!w) return null;
+  const name = p.name.startsWith("Vesper") ? p.name : `Vesper ${p.name}`;
+  if (w.closing) return `${w.to}: closing ${name} on ${e.report.machineName} to update`;
+  return `${w.to}: ${name} is open on ${e.report.machineName}. Close it to update.${w.later ? " (Later was chosen there.)" : ""}`;
 }
 
 /** The newer version in the channel for a machine's product, if any. */

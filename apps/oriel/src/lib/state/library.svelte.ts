@@ -1127,7 +1127,7 @@ class LibraryPageState {
     this.mode = "edit";
     shell.pageEditing = true;
     this.railOpen = false;
-    await session.openPresentation(songId);
+    await session.openPresentation(songId, null, { ask: true });
   }
 
   async endEdit() {
@@ -1143,7 +1143,7 @@ class LibraryPageState {
     if (!before) return;
     // (The same song too: Edit opened it without its playlist item, which comes back here, so
     // triggers carry the playlist again.)
-    if (before.id) await session.openPresentation(before.id, before.playlistItem, true);
+    if (before.id) await session.openPresentation(before.id, before.playlistItem, { quiet: true });
     else session.open = null;
     showView.selectedPresentationId = before.selP;
     showView.selectedItemId = before.selI;

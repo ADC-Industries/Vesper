@@ -6015,3 +6015,362 @@ async fn an_added_app_is_ticked_so_the_chosen_role_keeps_it() {
         "no removal planned: {run}"
     );
 }
+
+/// An app open on its PC (Windows: its installer can't replace an open app's program): its
+/// update waits (`needsClose`) instead of failing, and is asked about. "Later" keeps it
+/// waiting without asking again; starting it again asks again; "Close and update" installs it
+/// once the app is closed and has the tray app open it again; closed by hand, it goes on
+/// without opening it; with nobody to ask, it installs at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_apps_update_waits_until_it_is_closed() {
+    use vesper_launcher::waiting::Open;
+    let fx = deb_fixture("");
+    let mut cfg = fx.cfg.clone();
+    cfg.products.clear();
+    cfg.platform = Some(this_platform());
+    cfg.roles = vec!["display".into()];
+    let l = Launcher::open(cfg).unwrap();
+    let product = "vesper-oriel";
+    l.add_product(vesper_launcher::github::template(product, &this_platform()).unwrap())
+        .unwrap();
+    let store = |v: &str| {
+        let name = format!("vesper-oriel_{v}_amd64.deb");
+        let path = fx.root.join("build").join(&name);
+        std::fs::write(&path, format!("version={v}\n")).unwrap();
+        let meta = PackageMeta {
+            product: product.into(),
+            version: v.into(),
+            platform: this_platform(),
+        };
+        let sig = fx
+            .signer
+            .sign(&Hasher::file(&path).unwrap(), &meta.comment());
+        l.add_package(&path, &name, &sig).unwrap();
+    };
+    let open = Arc::new(std::sync::Mutex::new(Open::No));
+    let o2 = open.clone();
+    l.set_open_probe(move |_| *o2.lock().unwrap());
+    let set_open = |o: Open| *open.lock().unwrap() = o;
+    let me = || {
+        l.report()
+            .products
+            .into_iter()
+            .find(|p| p.product == product)
+            .unwrap()
+    };
+    let installs = |v: &str| fx.calls().matches(&format!("vesper-oriel_{v}_")).count();
+
+    store("0.5.6");
+    let o = l.update(product, "0.5.6").await.unwrap();
+    assert_eq!(o.result, UpdateResult::Installed, "{o:?}");
+
+    // Open: waits, asks, installs nothing.
+    store("0.5.7");
+    set_open(Open::InSession);
+    let o = l.update(product, "0.5.7").await.unwrap();
+    assert_eq!(o.result, UpdateResult::Waiting, "{o:?}");
+    let pc = l.machine_name();
+    assert_eq!(
+        o.message,
+        format!("Vesper Oriel is open on {pc}. Close it to update.")
+    );
+    assert_eq!(installs("0.5.7"), 0, "{}", fx.calls());
+    let p = me();
+    assert_eq!(p.state, ProductState::NeedsClose);
+    assert_eq!(p.version.as_deref(), Some("0.5.6"));
+    let w = p.waiting.expect("waiting");
+    assert_eq!((w.to.as_str(), w.later, w.closing), ("0.5.7", false, false));
+    assert_eq!(
+        p.last_update.map(|u| (u.result, u.to)),
+        Some((UpdateResult::Installed, "0.5.6".into())),
+        "a waiting update is no outcome"
+    );
+    assert_eq!(l.overview().light, "updating");
+    l.check().await;
+    assert_eq!(me().state, ProductState::NeedsClose);
+
+    // Oriel asks itself: the tray doesn't.
+    let w = l
+        .answer_waiting(product, protocol::WaitingAnswer::Asking)
+        .unwrap();
+    assert!(w.asking);
+    // "Later": still waiting, not asked again.
+    let w = l
+        .answer_waiting(product, protocol::WaitingAnswer::Later)
+        .unwrap();
+    assert!(w.later && !w.asking, "{w:?}");
+    for _ in 0..2 {
+        l.check().await;
+    }
+    let p = me();
+    assert_eq!(p.state, ProductState::NeedsClose);
+    assert!(p.waiting.unwrap().later);
+    assert_eq!(installs("0.5.7"), 0);
+    // Started again: asked again.
+    let o = l.update(product, "0.5.7").await.unwrap();
+    assert_eq!(o.result, UpdateResult::Waiting);
+    assert!(!l.waiting(product).unwrap().unwrap().later);
+
+    // "Close and update": closing; once it is closed, installed and opened again.
+    let w = l
+        .answer_waiting(product, protocol::WaitingAnswer::CloseAndUpdate)
+        .unwrap();
+    assert!(w.closing, "{w:?}");
+    l.check().await;
+    assert_eq!(installs("0.5.7"), 0, "still open (within the grace)");
+    set_open(Open::No);
+    l.check().await;
+    assert_eq!(installs("0.5.7"), 1, "{}", fx.calls());
+    let p = me();
+    assert_eq!(p.version.as_deref(), Some("0.5.7"));
+    assert_eq!(p.state, ProductState::Installed);
+    assert!(p.waiting.is_none());
+    assert_eq!(
+        p.last_update.map(|u| u.result),
+        Some(UpdateResult::Installed)
+    );
+    assert_eq!(l.overview().reopen, [product]);
+    l.note_opened(product, None).unwrap();
+    assert!(l.overview().reopen.is_empty());
+    assert!(l.waiting(product).unwrap().is_none());
+    assert!(
+        l.answer_waiting(product, protocol::WaitingAnswer::Later)
+            .is_err()
+    );
+
+    // "Later", then closed by hand: goes on, not opened again (looked for once a minute after
+    // Later: at once here).
+    l.set_later_look(std::time::Duration::ZERO);
+    store("0.5.8");
+    set_open(Open::InSession);
+    assert_eq!(
+        l.update(product, "0.5.8").await.unwrap().result,
+        UpdateResult::Waiting
+    );
+    l.answer_waiting(product, protocol::WaitingAnswer::Later)
+        .unwrap();
+    set_open(Open::No);
+    l.check().await;
+    assert_eq!(me().version.as_deref(), Some("0.5.8"));
+    assert!(l.overview().reopen.is_empty());
+
+    // Nobody to ask (no tray app in its session): installed at once.
+    store("0.5.9");
+    set_open(Open::NobodyToAsk);
+    let o = l.update(product, "0.5.9").await.unwrap();
+    assert_eq!(o.result, UpdateResult::Installed, "{o:?}");
+    assert_eq!(me().version.as_deref(), Some("0.5.9"));
+
+    // The waiting update survives a restart of the Launcher.
+    store("0.6.0");
+    set_open(Open::InSession);
+    assert_eq!(
+        l.update(product, "0.6.0").await.unwrap().result,
+        UpdateResult::Waiting
+    );
+    l.shutdown().await;
+    let again = Launcher::open(l.config().clone()).unwrap();
+    let p = again
+        .report()
+        .products
+        .into_iter()
+        .find(|p| p.product == product)
+        .unwrap();
+    assert_eq!(p.state, ProductState::NeedsClose);
+    assert_eq!(p.waiting.map(|w| w.to), Some("0.6.0".into()));
+}
+
+/// Vesper Oriel managed on a PC (its `.deb` through the fake apt), 0.5.6 installed and 0.5.7
+/// stored; whether it is open comes from the returned switch (not open).
+async fn oriel_waiting_fixture() -> (
+    DebFixture,
+    Arc<Launcher>,
+    Arc<std::sync::Mutex<vesper_launcher::waiting::Open>>,
+) {
+    use vesper_launcher::waiting::Open;
+    let fx = deb_fixture("");
+    let mut cfg = fx.cfg.clone();
+    cfg.products.clear();
+    cfg.platform = Some(this_platform());
+    cfg.roles = vec!["display".into()];
+    let l = Launcher::open(cfg).unwrap();
+    l.add_product(vesper_launcher::github::template("vesper-oriel", &this_platform()).unwrap())
+        .unwrap();
+    let open = Arc::new(std::sync::Mutex::new(Open::No));
+    let o2 = open.clone();
+    l.set_open_probe(move |_| *o2.lock().unwrap());
+    store_oriel(&fx, &l, "0.5.6");
+    let o = l.update("vesper-oriel", "0.5.6").await.unwrap();
+    assert_eq!(o.result, UpdateResult::Installed, "{o:?}");
+    // (Stored after the install: an install keeps only its own and the one before.)
+    store_oriel(&fx, &l, "0.5.7");
+    (fx, l, open)
+}
+
+fn oriel_state(l: &Launcher) -> ProductState {
+    l.report()
+        .products
+        .into_iter()
+        .find(|p| p.product == "vesper-oriel")
+        .unwrap()
+        .state
+}
+
+fn store_oriel(fx: &DebFixture, l: &Launcher, v: &str) {
+    let name = format!("vesper-oriel_{v}_amd64.deb");
+    let path = fx.root.join("build").join(&name);
+    std::fs::write(&path, format!("version={v}\n")).unwrap();
+    let meta = PackageMeta {
+        product: "vesper-oriel".into(),
+        version: v.into(),
+        platform: this_platform(),
+    };
+    let sig = fx
+        .signer
+        .sign(&Hasher::file(&path).unwrap(), &meta.comment());
+    l.add_package(&path, &name, &sig).unwrap();
+}
+
+/// Bug run 8 L1: an app removed while its update waits for it to close isn't installed again:
+/// Remove drops the waiting update, and one removed by hand (dpkg no longer has it) is dropped
+/// at the next check, with nothing installed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_removed_while_its_update_waits_isnt_installed_again() {
+    use vesper_launcher::waiting::Open;
+    let (fx, l, open) = oriel_waiting_fixture().await;
+    let product = "vesper-oriel";
+    *open.lock().unwrap() = Open::InSession;
+    assert_eq!(
+        l.update(product, "0.5.7").await.unwrap().result,
+        UpdateResult::Waiting
+    );
+    // Removed by hand (dpkg doesn't have it any more), then closed.
+    std::fs::write(fx.root.join("dpkg/installed"), "").unwrap();
+    *open.lock().unwrap() = Open::No;
+    l.check().await;
+    assert!(l.installed(product).waiting.is_none());
+    assert!(
+        !fx.calls().contains("vesper-oriel_0.5.7_"),
+        "installed again: {}",
+        fx.calls()
+    );
+    assert_eq!(oriel_state(&l), ProductState::Stopped);
+
+    // Remove (the window's or the site's) while it waits: the waiting update goes with it.
+    let (fx, l, open) = oriel_waiting_fixture().await;
+    *open.lock().unwrap() = Open::InSession;
+    assert_eq!(
+        l.update(product, "0.5.7").await.unwrap().result,
+        UpdateResult::Waiting
+    );
+    l.uninstall_product(product).await.unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while l.installed(product).version.is_some() && std::time::Instant::now() < until {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let i = l.installed(product);
+    assert_eq!((i.version, i.waiting), (None, None));
+    *open.lock().unwrap() = Open::No;
+    l.check().await;
+    assert!(
+        !fx.calls().contains("vesper-oriel_0.5.7_"),
+        "{}",
+        fx.calls()
+    );
+}
+
+/// Bug run 8 L2: after "Close and update" the app opens again even when the update didn't
+/// work: the version before is still there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_closed_for_an_update_that_failed_opens_again() {
+    use vesper_launcher::waiting::Open;
+    let (fx, l, open) = oriel_waiting_fixture().await;
+    let product = "vesper-oriel";
+    *open.lock().unwrap() = Open::InSession;
+    assert_eq!(
+        l.update(product, "0.5.7").await.unwrap().result,
+        UpdateResult::Waiting
+    );
+    l.answer_waiting(product, protocol::WaitingAnswer::CloseAndUpdate)
+        .unwrap();
+    // Its package went missing meanwhile: the update fails.
+    std::fs::remove_dir_all(fx.root.join("state/packages/vesper-oriel/0.5.7")).unwrap();
+    *open.lock().unwrap() = Open::No;
+    l.check().await;
+    let i = l.installed(product);
+    assert_ne!(
+        i.last_update.map(|u| u.result),
+        Some(UpdateResult::Installed)
+    );
+    assert_eq!(i.version.as_deref(), Some("0.5.6"));
+    assert_eq!(l.overview().reopen, [product], "opened again on 0.5.6");
+}
+
+/// Bug run 8 L3: the apps whose update waits are looked for in one listing per check, and an
+/// app put off with "Later" only once a minute.
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_apps_are_looked_for_in_one_listing_and_rarely_after_later() {
+    use vesper_launcher::waiting::Open;
+    let (_fx, l, _open) = oriel_waiting_fixture().await;
+    let product = "vesper-oriel";
+    let looks = Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+    let looks2 = looks.clone();
+    l.set_open_lister(move |ps| {
+        looks2.lock().unwrap().push(ps.to_vec());
+        ps.iter().map(|p| (p.clone(), Open::InSession)).collect()
+    });
+    assert_eq!(
+        l.update(product, "0.5.7").await.unwrap().result,
+        UpdateResult::Waiting
+    );
+    looks.lock().unwrap().clear();
+    l.check().await;
+    l.check().await;
+    assert_eq!(
+        *looks.lock().unwrap(),
+        [vec![product.to_string()], vec![product.to_string()]],
+        "one listing per check"
+    );
+    l.answer_waiting(product, protocol::WaitingAnswer::Later)
+        .unwrap();
+    looks.lock().unwrap().clear();
+    for _ in 0..3 {
+        l.check().await;
+    }
+    assert!(
+        looks.lock().unwrap().is_empty(),
+        "looked for within a minute of Later: {:?}",
+        looks.lock().unwrap()
+    );
+    assert_eq!(oriel_state(&l), ProductState::NeedsClose);
+    // Started again: looked for at every check again.
+    l.update(product, "0.5.7").await.unwrap();
+    looks.lock().unwrap().clear();
+    l.check().await;
+    assert_eq!(looks.lock().unwrap().len(), 1);
+}
+
+/// Bug run 8 L4: a product stopped by hand still shows Stopped (not Failed) after the
+/// Launcher restarts (on Windows Stop disables its task, so it stays down after a reboot);
+/// Start clears it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_product_stopped_by_hand_shows_stopped_after_a_restart() {
+    let fx = fixture();
+    fx.add("1.0.0", true);
+    fx.launcher.update("fake", "1.0.0").await.unwrap();
+    fx.launcher.stop_product("fake").await.unwrap();
+    assert_eq!(fx.report().products[0].state, ProductState::Stopped);
+    fx.launcher.shutdown().await;
+    // (Nothing starts it: as after a reboot with its task disabled.)
+    let l = Launcher::open(fx.launcher.config().clone()).unwrap();
+    for _ in 0..2 {
+        l.check().await;
+        assert_eq!(l.report().products[0].state, ProductState::Stopped);
+    }
+    assert!(l.installed("fake").held);
+    l.start_product("fake").await.unwrap();
+    assert!(!l.installed("fake").held);
+    l.shutdown().await;
+    let l = Launcher::open(fx.launcher.config().clone()).unwrap();
+    assert!(!l.installed("fake").held);
+}

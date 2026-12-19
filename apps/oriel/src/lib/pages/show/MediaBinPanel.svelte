@@ -26,7 +26,7 @@
   import SortControl from "../../components/SortControl.svelte";
   import { binTimes, sortBinItems, timeNote } from "../../listSort";
   import { listSorts } from "../../state/listSorts.svelte";
-  import { liveUses } from "../../state/liveUses.svelte";
+  import { binOrder, liveUses } from "../../state/liveUses.svelte";
 
   let { conn }: { conn: Connection } = $props();
 
@@ -44,7 +44,9 @@
   let items = $derived.by(() => {
     const q = showView.mediaFilter.trim().toLowerCase();
     const all = bin?.items ?? [];
-    return sortBinItems(q ? all.filter((i) => i.name.toLowerCase().includes(q)) : all, listSorts.get("binItems"), used);
+    // Sorted by "Last used": the order as the bin was opened (binOrder), so a clicked tile stays put.
+    const s = listSorts.get("binItems");
+    return sortBinItems(q ? all.filter((i) => i.name.toLowerCase().includes(q)) : all, s, binOrder.of("binItems", bin, s));
   });
   /** "Added 2 Dec" / "Last used 13 Dec" under the name while sorted by a time. */
   function when(it: MediaBinItemInfo): string | null {

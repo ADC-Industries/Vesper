@@ -34,20 +34,31 @@
 //!   document [`ChoiceWhy::Conflict`]; a document at both campuses with other content when
 //!   their sets met (an attach) [`ChoiceWhy::BothCampuses`]: a person chooses (stage 4). A
 //!   content file of a newer format or schema is kept unread ([`DocRecord::held`], said once
-//!   in the log), never overwritten or published over. A file not on this box yet is read at
-//!   a later pass ([`Record::retry`]).
+//!   in the log), never overwritten or published over; read again at every pass, it is taken
+//!   once this server reads it (updated, or its entry changed since; edited here meanwhile:
+//!   [`ChoiceWhy::ChangedElsewhere`]). A content file over [`MAX_CONTENT_FILE`] is never read
+//!   (a problem). A file not on this box yet, or a document the writer didn't take, is read
+//!   at a later pass ([`Record::retry`]); a part that couldn't be listed is listed whole
+//!   again (after a reset, the place in the events isn't moved on).
 //! - **Removals.** An entry gone from a part does not delete the document here, unless it
 //!   went by a delete made at another campus for every campus that this campus accepted
 //!   (IDN's `deleted_elsewhere`; accepted unless "Accept deletes made everywhere at other
 //!   campuses" is off, [`super::campuses`]): then the document goes into Vesper's trash
-//!   ([`super::writer::Writer::delete_from_elsewhere`]); one live on this box (or a
-//!   presentation of the live playlist) is kept until it isn't
-//!   ([`super::content_publish::DocRecord::gone_elsewhere`]: never published again), said in
-//!   the log; a shelf stays. After a catch-up `reset` (events lost) an entry that IDN's
-//!   `sync_deleted` lists (what sync deleted here, a delete made elsewhere for every campus;
-//!   IDN Beta72) is taken the same way; one IDN's `sync_left` lists (taken out at this
-//!   campus only: by hand, or Vesper's own delete "only here") is not. Any other removal
-//!   (by hand here) only drops the record: the pass publishes the document again.
+//!   ([`super::writer::Writer::delete_from_elsewhere`]), marked first
+//!   ([`super::content_publish::DocRecord::gone_elsewhere`]: never published again; the trash
+//!   tried again at every pass until done); one live on this box (or a presentation of the
+//!   live playlist) is kept until it isn't; a shelf stays. Another entry for the document
+//!   still there (the other of two entries, one chosen at another campus; the part's winning
+//!   set, a duplicate emptied at another campus) takes the record over instead: nothing goes.
+//!   After a catch-up `reset` (events lost) an entry that IDN's `sync_deleted` lists (what
+//!   sync deleted here, a delete made elsewhere for every campus; IDN Beta72) is taken the
+//!   same way; one IDN's `sync_left` lists (taken out at this campus only: by hand, or
+//!   Vesper's own delete "only here") is not; with `sync_deleted` full
+//!   ([`cp::SYNC_DELETED_KEPT`] rows), a removal not in it waits for a person
+//!   ([`super::content_publish::DocRecord::gone_unknown`]). Any other removal (by hand here)
+//!   only drops the record, its entry kept as left
+//!   ([`super::content_publish::CollectionRecord::left`]): the pass publishes the document
+//!   again in that entry, taken again (IDN's `rejoin`).
 
 use crate::content_file::{ContentFile, ContentFileError, canonical_bytes, sha256_hex};
 use crate::content_publish::{
@@ -63,6 +74,9 @@ use model::{
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+
+/// The most a content entry's file may have to be read (bigger: a problem, never read).
+pub const MAX_CONTENT_FILE: u64 = 32 * 1024 * 1024;
 
 /// The entries IDN's `sync_deleted` rows `rows` say sync deleted here by a delete made at
 /// another campus for every campus (`"what": "entry"`, `everywhere` not `false`).
@@ -337,7 +351,10 @@ pub fn plan(
     // delete made at another campus for every campus (IDN's `sync_deleted`), is taken as its
     // event would have been. What was taken out here (IDN's `sync_left`: by hand, or Vesper's
     // own delete "only here") is not: a document still here is published again, as after a
-    // removal by hand seen in the events.
+    // removal by hand seen in the events. IDN keeps the last [`cp::SYNC_DELETED_KEPT`] rows
+    // per synced set: a list that full may have lost older ones, so a collection's removals
+    // not in it can't be told from removals by hand (`cut`: they wait for a person).
+    let mut cut: BTreeSet<CollectionId> = BTreeSet::new();
     if reset && let Some(srv) = server.as_deref() {
         for input in inputs {
             let Some(rec) = record.collections.get(&input.id) else {
@@ -351,6 +368,9 @@ pub fn plan(
                 if !set.is_empty()
                     && let Ok(rows) = srv.sync_deleted(set)
                 {
+                    if rows.len() >= cp::SYNC_DELETED_KEPT {
+                        cut.insert(input.id);
+                    }
                     gone_elsewhere.extend(deleted_entries(&rows));
                 }
             }
@@ -401,14 +421,20 @@ pub fn plan(
         .collect();
     let mut seen: Vec<(String, ContentEntry)> = Vec::new();
     let mut listed: BTreeSet<String> = BTreeSet::new();
+    // Collections a listing failed for: listed whole again at the next pass (and after a
+    // reset, the place in the events not moved on).
+    let mut unlisted: BTreeSet<CollectionId> = BTreeSet::new();
     for s in &whole {
-        let (_, p) = part_of[s];
+        let (i, p) = part_of[s];
         match cs::list_entries(lib, s, p.kinds(), None) {
             Ok(es) => {
                 listed.insert(s.clone());
                 seen.extend(es.into_iter().map(|e| (s.clone(), e)));
             }
-            Err(e) => plan.problems.push(format!("listing set {s}: {e}")),
+            Err(e) => {
+                plan.problems.push(format!("listing set {s}: {e}"));
+                unlisted.insert(inputs[i].id);
+            }
         }
     }
     // Entries by id: those told and those to read again, not the echoes of what this Codex
@@ -427,6 +453,14 @@ pub fn plan(
         })
         .map(|(id, _)| id.clone())
         .chain(record.retry.keys().cloned())
+        // Held documents, read again each pass: readable once this server reads their format
+        // (updated), or changed since.
+        .chain(record.collections.values().flat_map(|c| {
+            c.docs
+                .values()
+                .filter(|d| d.held.is_some() && !d.entry.is_empty())
+                .map(|d| d.entry.clone())
+        }))
         .collect();
     ids.sort();
     ids.dedup();
@@ -489,21 +523,25 @@ pub fn plan(
         }
     }
     removals(
+        lib,
         inputs,
         record,
         &pending,
         &gone_elsewhere,
         &part_of,
+        &cut,
         &mut plan,
     );
     for input in inputs {
         if let Some(r) = record.collections.get_mut(&input.id)
             && r.converted
         {
-            r.reread = false;
+            r.reread = unlisted.contains(&input.id);
         }
     }
-    record.seq = Some(seq);
+    if !(reset && !unlisted.is_empty()) {
+        record.seq = Some(seq);
+    }
     for d in &plan.docs {
         if let Some((id, set)) = &d.entry {
             record.retry.insert(id.clone(), set.clone());
@@ -555,8 +593,16 @@ fn entry(
         return;
     }
     let prev = rec.docs.get(&key).cloned();
+    // Held (unread: a newer format): read again each pass, and taken once readable (this
+    // server updated, or changed since); an edit here meanwhile then waits for a choice.
+    let held = prev.as_ref().is_some_and(|r| r.held.is_some());
+    let edited_while_held = prev
+        .as_ref()
+        .is_some_and(|r| held && local_hash.is_some() && local_hash != Some(r.hash));
     match &prev {
-        Some(r) if r.needs_choice || r.held.is_some() => return,
+        Some(r) if r.needs_choice => return,
+        Some(r) if r.held.is_some() && r.entry != e.id => return,
+        Some(r) if r.held.is_some() => {}
         Some(r) if r.entry == e.id && e.rev <= r.entry_rev && e.folder == r.folder => return,
         Some(r) if r.entry != e.id => {
             // Another entry for this document (sets that met): a person chooses.
@@ -622,7 +668,7 @@ fn entry(
         }
         _ => Target::Unknown,
     };
-    let same_content = prev.as_ref().is_some_and(|r| r.sha256 == sha);
+    let same_content = !held && prev.as_ref().is_some_and(|r| r.sha256 == sha);
     let moved = prev.as_ref().is_some_and(|r| r.folder != e.folder);
     let read = |doc: Value| ReadDoc {
         collection: input.id,
@@ -679,6 +725,17 @@ fn entry(
             .as_ref()
             .filter(|_| !e.missing)
             .and_then(|i| server.and_then(|s| s.path_of(i)));
+        if let Some(n) = path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .filter(|n| *n > MAX_CONTENT_FILE)
+        {
+            plan.problems.push(format!(
+                "{key}: its content file is {n} bytes, over the {MAX_CONTENT_FILE} a content file may have: not read"
+            ));
+            return;
+        }
         let Some(bytes) = path.and_then(|p| std::fs::read(p).ok()) else {
             // Its file isn't on this box yet: read at a later pass.
             record.retry.insert(e.id.clone(), set.to_string());
@@ -764,6 +821,20 @@ fn entry(
         }
         doc
     };
+    if edited_while_held {
+        // Readable now, edited here meanwhile: a person chooses.
+        tracing::info!(collection = %input.id, doc = %key, "Codex: a document held unread is readable now and was edited here meanwhile: waits for a choice");
+        let r = rec.docs.get_mut(&key).unwrap();
+        *r = DocRecord {
+            hash: r.hash,
+            rev: r.rev.clone(),
+            needs_choice: true,
+            why: Some(ChoiceWhy::ChangedElsewhere),
+            ..new_record
+        };
+        plan.needs_choice.push((input.id, key));
+        return;
+    }
     // Its place here (order is never read).
     if let Some(l) = local_doc(c, dk, id)
         && let Some(k) = l.get("sortKey")
@@ -774,6 +845,7 @@ fn entry(
     plan.docs.push(read(doc));
 }
 
+/// Kept unread (see the module docs): told (and counted) once, read again each pass.
 fn hold(
     rec: &mut CollectionRecord,
     key: &str,
@@ -793,7 +865,10 @@ fn hold(
     r.held = Some(why);
     r.entry = new_record.entry.clone();
     r.entry_rev = new_record.entry_rev;
-    plan.held.push((collection, key.to_string()));
+    r.sha256 = new_record.sha256.clone();
+    if had.is_none() {
+        plan.held.push((collection, key.to_string()));
+    }
 }
 
 /// A part's set folders read back: playlist folders made or changed elsewhere become (or
@@ -897,16 +972,125 @@ fn set_folders(
     }
 }
 
-/// Entries removed from the parts: a delete made at another campus for every campus puts
-/// the document into the trash; any other removal only drops the record.
-fn removals(
+/// Other entries for a document than one removed ([`removals`]), the sets read once.
+struct OtherEntries<'a> {
+    lib: &'a MediaLibrary,
+    brief: Option<BTreeMap<String, cs::BriefSet>>,
+    listed: HashMap<String, Vec<ContentEntry>>,
+    parts: HashMap<(CollectionId, Part), Vec<String>>,
+}
+
+impl OtherEntries<'_> {
+    /// Another entry for document `id` of `kind` (record `d`) than its own, not `skip`ped:
+    /// the record's other (two entries for one document, one chosen at another campus), else
+    /// one in a set of its part (the one recorded, or another of the collection's sets
+    /// marked as that part: the winner of two). With its set.
+    fn find(
+        &mut self,
+        collection: CollectionId,
+        rec: &CollectionRecord,
+        d: &DocRecord,
+        kind: EntryKind,
+        id: uuid::Uuid,
+        skip: &dyn Fn(&str) -> bool,
+    ) -> Option<(String, ContentEntry)> {
+        if let Some(o) = d.other.as_ref().filter(|o| **o != d.entry && !skip(o))
+            && let Ok(b) = cs::entries_by_id(self.lib, std::slice::from_ref(o))
+            && let Some(e) = b.entries.into_iter().find(|e| e.id == *o)
+            && let Some(set) = e.set.clone()
+        {
+            return Some((set, e));
+        }
+        let part = kind.part();
+        let mut sets = vec![rec.parts.of(part).to_string()];
+        if !self.parts.contains_key(&(collection, part)) {
+            let found = self.part_sets(rec, part);
+            self.parts.insert((collection, part), found);
+        }
+        sets.extend(self.parts[&(collection, part)].iter().cloned());
+        sets.retain(|s| !s.is_empty());
+        sets.dedup();
+        for s in sets {
+            if !self.listed.contains_key(&s) {
+                let list = cs::list_entries(self.lib, &s, part.kinds(), None).unwrap_or_default();
+                self.listed.insert(s.clone(), list);
+            }
+            let found = self.listed[&s].iter().find(|e| {
+                e.id != d.entry
+                    && !skip(&e.id)
+                    && e.entry_kind() == Some(kind)
+                    && entry_doc_id(e) == Some(id)
+            });
+            if let Some(e) = found {
+                return Some((s.clone(), e.clone()));
+            }
+        }
+        None
+    }
+
+    /// The collection's other sets marked as part `part`: under its top-level set, and (the
+    /// playlists) at the top level with a marker naming it.
+    fn part_sets(&mut self, rec: &CollectionRecord, part: Part) -> Vec<String> {
+        if self.brief.is_none() {
+            self.brief = Some(cs::sets_brief(self.lib).unwrap_or_default());
+        }
+        let brief = self.brief.as_ref().unwrap();
+        let mut out: Vec<String> = brief
+            .values()
+            .filter(|b| b.is_part() && b.set.id != rec.parts.of(part))
+            .filter(|b| match b.set.parent.as_deref() {
+                Some(p) => p == rec.top,
+                None => part == Part::Playlists,
+            })
+            .filter(|b| {
+                cs::list_raw(self.lib, &b.set.id, &[PART_KIND], None)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|m| {
+                        cs::part_of_marker(m) == Some(part)
+                            && (b.set.parent.is_some()
+                                || m.data
+                                    .as_ref()
+                                    .and_then(|x| x.get("top"))
+                                    .and_then(Value::as_str)
+                                    == Some(rec.top.as_str()))
+                    })
+            })
+            .map(|b| b.set.id.clone())
+            .collect();
+        // (The lowest id first: the part's set at every campus.)
+        out.sort();
+        out
+    }
+}
+
+/// Entries removed from the parts (see the module docs). Another entry for the document
+/// still there (the other of two entries, one chosen at another campus; the winner of two
+/// sets for one part, the loser emptied at another campus) takes the record over: nothing
+/// goes. Else a delete made at another campus for every campus puts the document into the
+/// trash (marked first, [`DocRecord::gone_elsewhere`]: a trash that fails, or a stop before
+/// it, is tried again at every pass); after a reset whose list of deletes from elsewhere was
+/// full (`cut`), a removal not in it waits for a person ([`DocRecord::gone_unknown`]); any
+/// other removal (here, by hand) drops the record, the entry kept as left
+/// ([`cp::CollectionRecord::left`]): the pass publishes the document again in it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn removals(
+    lib: &MediaLibrary,
     inputs: &[PublishInput],
     record: &mut Record,
     pending: &Pending,
     gone_elsewhere: &BTreeSet<String>,
     part_of: &BTreeMap<String, (usize, Part)>,
+    cut: &BTreeSet<CollectionId>,
     plan: &mut ReadPlan,
 ) {
+    let mut others = OtherEntries {
+        lib,
+        brief: None,
+        listed: HashMap::new(),
+        parts: HashMap::new(),
+    };
+    let skip = |e: &str| pending.removed.contains_key(e) || gone_elsewhere.contains(e);
     for (entry, set) in &pending.removed {
         let found = inputs.iter().find_map(|input| {
             let rec = record.collections.get(&input.id)?;
@@ -924,10 +1108,41 @@ fn removals(
         let Some((kind, id)) = key_parts(&key) else {
             continue;
         };
+        if let Some((alt_set, alt)) = others.find(
+            input.id,
+            &record.collections[&input.id],
+            &d,
+            kind,
+            id,
+            &skip,
+        ) {
+            let r = record
+                .collections
+                .get_mut(&input.id)
+                .unwrap()
+                .docs
+                .get_mut(&key)
+                .unwrap();
+            let other_content = entry_sha(kind, &alt) != r.sha256;
+            r.entry = alt.id.clone();
+            r.set = alt_set;
+            r.item = alt.item.clone();
+            r.entry_rev = alt.rev;
+            r.folder = alt.folder.clone();
+            r.other = None;
+            if !r.needs_choice && other_content {
+                r.needs_choice = true;
+                r.why = Some(ChoiceWhy::BothCampuses);
+                plan.needs_choice.push((input.id, key.clone()));
+            }
+            tracing::info!(collection = %input.id, doc = %key, entry = %alt.id, "Codex: a document's entry went; its other entry takes it over");
+            continue;
+        }
         let dk = doc_kind(kind);
         let local_hash = input.content.hashes.get(&(dk, id)).copied();
         let rec = record.collections.get_mut(&input.id).unwrap();
-        if gone_elsewhere.contains(entry) && local_hash.is_some() {
+        let elsewhere = gone_elsewhere.contains(entry);
+        if elsewhere && local_hash.is_some() {
             if kind == EntryKind::Library {
                 tracing::info!(collection = %input.id, doc = %key, "Codex: a shelf deleted at another campus stays here");
                 continue;
@@ -938,6 +1153,8 @@ fn removals(
                 plan.dropped.push((input.id, key));
                 continue;
             }
+            tracing::info!(collection = %input.id, doc = %key, "Codex: a document deleted at another campus for every campus goes into the trash (kept while it is in use here)");
+            rec.docs.get_mut(&key).unwrap().gone_elsewhere = true;
             plan.trash.push(ToTrash {
                 collection: input.id,
                 kind: dk,
@@ -946,7 +1163,31 @@ fn removals(
             });
             continue;
         }
+        if !elsewhere && local_hash.is_some() && cut.contains(&input.id) {
+            let r = rec.docs.get_mut(&key).unwrap();
+            if !r.gone_unknown {
+                tracing::warn!(collection = %input.id, doc = %key, "Codex: a document's entry went while this server was away, and whether it was deleted at another campus for every campus can't be told (IDN's list of those is full): it waits for a choice");
+                plan.needs_choice.push((input.id, key.clone()));
+            }
+            r.gone_unknown = true;
+            r.needs_choice = true;
+            r.why = Some(ChoiceWhy::ChangedElsewhere);
+            r.other = None;
+            continue;
+        }
         tracing::info!(collection = %input.id, doc = %key, "Codex: a document's entry was removed from its set here: published again");
+        if local_hash.is_some() {
+            rec.left.insert(
+                key.clone(),
+                cp::LeftEntry {
+                    entry: d.entry.clone(),
+                    set: d.set.clone(),
+                    item: d.item.clone(),
+                    sha256: d.sha256.clone(),
+                    at: cp::now_ms(),
+                },
+            );
+        }
         rec.docs.remove(&key);
         plan.dropped.push((input.id, key));
     }
@@ -1077,11 +1318,12 @@ pub async fn read_back(sh: &Arc<Shared>, show: &dyn Show) -> ReadPass {
                 let content = sh.collection_content(collection);
                 let rec = record.collections.entry(collection).or_default();
                 for d in docs {
-                    if let Some((id, _)) = &d.entry {
-                        record.retry.remove(id);
-                    }
+                    // (One not written stays to be read again.)
                     if skipped.contains(&(d.kind, d.id.to_string())) {
                         continue;
+                    }
+                    if let Some((id, _)) = &d.entry {
+                        record.retry.remove(id);
                     }
                     out.written += 1;
                     if let Some((key, mut r)) = d.record {
@@ -1102,17 +1344,9 @@ pub async fn read_back(sh: &Arc<Shared>, show: &dyn Show) -> ReadPass {
         }
     }
     for t in plan.trash {
+        // (Marked gone elsewhere by the plan: tried again at every pass.)
         if in_use(sh, t.collection, t.kind, t.id) {
-            let r = record
-                .collections
-                .get_mut(&t.collection)
-                .and_then(|r| r.docs.get_mut(&t.key));
-            if let Some(r) = r
-                && !r.gone_elsewhere
-            {
-                tracing::info!(collection = %t.collection, doc = %t.key, "Codex: a document deleted at another campus is in use here: kept until it isn't");
-                r.gone_elsewhere = true;
-            }
+            tracing::debug!(collection = %t.collection, doc = %t.key, "Codex: a document deleted at another campus is in use here: kept until it isn't");
             continue;
         }
         match sh

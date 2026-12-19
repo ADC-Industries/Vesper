@@ -19,7 +19,7 @@
   import SortControl from "../../components/SortControl.svelte";
   import { binTimes, sortBinItems, timeNote } from "../../listSort";
   import { listSorts } from "../../state/listSorts.svelte";
-  import { liveUses } from "../../state/liveUses.svelte";
+  import { binOrder, liveUses } from "../../state/liveUses.svelte";
   import { audioPlaylists, binRows, durationLabel, isPlayingRow, playlistRows, type AudioRow } from "./audio";
 
   const live = useLive();
@@ -38,7 +38,11 @@
   }
   /** The list that belongs to the selection (a stale one is not shown while the next loads). */
   let rows = $derived.by((): AudioRow[] => {
-    if (src?.kind === "bin" && mediaState.audioBin?.id === src.id) return sortBinItems(binRows(mediaState.audioBin), listSorts.get("audioBin"), used);
+    // Sorted by "Last used": the order as the bin was opened (binOrder), so a clicked row stays put.
+    if (src?.kind === "bin" && mediaState.audioBin?.id === src.id) {
+      const s = listSorts.get("audioBin");
+      return sortBinItems(binRows(mediaState.audioBin), s, binOrder.of("audioBin", mediaState.audioBin, s));
+    }
     if (src?.kind === "playlist" && mediaState.audioPlaylist?.id === src.id) return playlistRows(mediaState.audioPlaylist, mediaState.audioDurations);
     return [];
   });

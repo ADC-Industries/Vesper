@@ -973,6 +973,8 @@ impl Launcher {
             i.version = None;
             i.previous = None;
             i.in_progress = None;
+            // Removed: an update waiting for it to close has nothing to update any more.
+            i.waiting = None;
         });
         self.forget_added(product);
         if mosaic {

@@ -2,7 +2,8 @@
 // waiting for a person's choice between this campus's version and another campus's, and those
 // held (a newer Vesper's), loaded per connection and again on `codexChanged {parts: ["choices"]}`;
 // which collections are synced, for a delete's scope question. The lists badge what waits; a
-// click on the badge, or opening one the first time, shows the choice dialog.
+// click on the badge, or opening one by hand the first time, shows the choice dialog (never live
+// following or a slide click: the dialog would take the show keys mid-service).
 
 import type { ChoiceReplaced, ChoiceTake, CollectionSync, ContentChoices } from "$protocol";
 import { errorText } from "@vesper/client";

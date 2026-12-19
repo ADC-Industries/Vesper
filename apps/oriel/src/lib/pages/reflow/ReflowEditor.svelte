@@ -197,6 +197,8 @@
 
   // Undo waits for typing that has not been sent yet.
   session.reflowFlush = () => queue?.flush() ?? Promise.resolve();
+  // Close and update waits for it too, and stays open when it can't be saved.
+  session.reflowStatus = () => queue?.status ?? "saved";
 
   // The connection is back: retry queued edits now. (Not in `unsubs`: those are the current
   // queue's, dropped whenever another presentation opens.)
@@ -211,6 +213,7 @@
     // now) are reported with their text, never dropped (D10-1).
     queue?.retire();
     session.reflowFlush = null;
+    session.reflowStatus = null;
   });
 
   // ---- editing --------------------------------------------------------------------------------

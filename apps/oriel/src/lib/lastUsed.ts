@@ -66,3 +66,50 @@ export class LiveUses {
     return Date.parse(mine) >= Date.parse(server) ? mine : server;
   }
 }
+
+/** A bin's list sorted by "Last used". */
+export type BinList = "binItems" | "audioBin";
+
+/** What a frozen order needs of a bin: its ID and its files' assets and server times. */
+export interface FrozenBin {
+  id: string;
+  items: readonly { asset?: string | null; lastUsedAt?: string | null }[];
+}
+
+/**
+ * A bin shown sorted by "Last used" keeps the order it had when it was opened or the sort was
+ * chosen: a file going live is stamped "now", and sorting by that at once moved the tile the
+ * operator just clicked and made Next ping-pong between two files. `of` gives the times to sort
+ * by: the ones taken the first time it is asked for that bin and sort (later stamps, and later
+ * server times, are left out) until `thaw` (the bin opened again) or another bin or sort. Lists
+ * that read the same bin (the grid, Previous / Next) share the one order. Any other sort reads
+ * `live`.
+ */
+export class FrozenUses {
+  private frozen = new Map<BinList, { bin: string; sort: string; times: ReadonlyMap<string, string | undefined> }>();
+
+  constructor(private live: (asset: string, server: string | null | undefined) => string | undefined) {}
+
+  /** The bin is opened again: its order is taken afresh. */
+  thaw(list: BinList): void {
+    this.frozen.delete(list);
+  }
+
+  of(list: BinList, bin: FrozenBin | null | undefined, sort: { field: string; dir: string }): (asset: string, server: string | null | undefined) => string | undefined {
+    if (!bin || sort.field !== "lastUsed") {
+      this.frozen.delete(list);
+      return this.live;
+    }
+    const key = `${sort.field}:${sort.dir}`;
+    let f = this.frozen.get(list);
+    if (!f || f.bin !== bin.id || f.sort !== key) {
+      const times = new Map<string, string | undefined>();
+      for (const i of bin.items) if (i.asset) times.set(i.asset, this.live(i.asset, i.lastUsedAt));
+      f = { bin: bin.id, sort: key, times };
+      this.frozen.set(list, f);
+    }
+    const times = f.times;
+    // A file added since: its server time, without this client's stamps.
+    return (asset, server) => (times.has(asset) ? times.get(asset) : (server ?? undefined));
+  }
+}

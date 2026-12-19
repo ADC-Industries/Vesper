@@ -36,6 +36,7 @@ import { Editor } from "../edit/editor";
 import { uuid } from "../edit/ids";
 import { openFailure } from "../edit/open";
 import type { UndoState } from "../edit/undo";
+import type { SaveStatus } from "../edit/queue";
 import { APP_NAME, CLIENT_NAME } from "../config";
 import { changes } from "./events";
 import { creds } from "./prefs";
@@ -173,6 +174,8 @@ class Session {
   renaming = $state<Renaming | null>(null);
   /** Set by the Reflow editor: sends waiting typing (undo waits for it). */
   reflowFlush: (() => Promise<void>) | null = null;
+  /** Set by the Reflow editor: whether its typing is saved. */
+  reflowStatus: (() => SaveStatus) | null = null;
 
   private unsubs: (() => void)[] = [];
   private openSeq = 0;
@@ -577,16 +580,24 @@ class Session {
     }
   }
 
-  /** Opens a presentation in the grid (does not trigger anything). */
-  async openPresentation(id: string, playlistItem: PlaylistItemRef | null = null, quiet = false) {
+/**
+   * Opens a presentation in the grid (does not trigger anything). `quiet`: no notices (and no
+   * dialog). `ask`: the operator opened it by hand (the library, Edit or Reflow), so another
+   * campus's version that waits for a choice asks, the first time. Live following and a slide
+   * click don't ask: the dialog would take the show keys mid-service; the badge stays.
+   */
+  async openPresentation(id: string, playlistItem: PlaylistItemRef | null = null, opts: { quiet?: boolean; ask?: boolean } = {}) {
     const conn = this.conn;
     if (!conn) return;
+    const quiet = !!opts.quiet;
+    const ask = !quiet && !!opts.ask;
     const seq = ++this.openSeq;
     if (this.open?.prop) this.propBefore = null;
     showView.selectedPresentationId = playlistItem ? null : id;
     showView.selectedItemId = playlistItem?.item ?? null;
     if (this.open?.presentation.id === id) {
       this.open = { ...this.open, playlistItem };
+      if (ask) contentChoices.opened(id);
       return;
     }
     this.openLoading = true;
@@ -594,11 +605,11 @@ class Session {
       const p = await conn.rest.presentation(id);
       if (seq !== this.openSeq) return;
       this.open = { presentation: p, slides: flattenSlides(p), playlistItem };
-      if (!quiet) contentChoices.opened(id);
+      if (ask) contentChoices.opened(id);
     } catch (e) {
       if (seq !== this.openSeq) return;
-      // A newer Vesper's document can't be read here: say so.
-      if (!quiet && contentChoices.of(id)?.type === "held") return void contentChoices.show(id);
+      // A newer Vesper's document can't be read here: say so (opened by hand).
+      if (ask && contentChoices.of(id)?.type === "held") return void contentChoices.show(id);
       const f = openFailure(e, quiet);
       if (f.missing) this.forgetPresentation(id);
       if (f.notice) conn.pushNotice(f.notice.level, f.notice.message);
@@ -655,7 +666,7 @@ class Session {
       }
     }
     // Quiet: the live slide may belong to a presentation deleted while it was on screen.
-    await this.openPresentation(slide.presentation, slide.playlist, true);
+    await this.openPresentation(slide.presentation, slide.playlist, { quiet: true });
   }
 
   private lastLivePresentation: string | null = null;
@@ -728,6 +739,20 @@ class Session {
       conn.pushNotice("error", `${what} failed: ${errorText(err)}`);
       return null;
     }
+  }
+
+  /**
+   * Sends the Reflow editor's waiting typing (waiting up to `ms`) and says whether all of it is
+   * saved: "offline", "locked" or "conflict" keep it waiting, "saving" took longer than `ms`.
+   * Before Oriel closes itself (Close and update).
+   */
+  async saveEdits(ms = 5_000): Promise<SaveStatus> {
+    const flush = this.reflowFlush;
+    if (!flush) return "saved";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([flush().catch(() => {}), new Promise<void>((r) => (timer = setTimeout(r, ms)))]);
+    clearTimeout(timer);
+    return this.reflowStatus?.() ?? "saved";
   }
 
   async undo() {

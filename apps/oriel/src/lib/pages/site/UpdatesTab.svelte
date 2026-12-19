@@ -14,7 +14,7 @@
   import { Button, Select, StatusDot, Switch } from "@vesper/ui";
   import { useSite } from "../../site/host";
   import { formatWhen } from "./logic";
-  import { addVersion, broughtIn, byProduct, bytes, failedAdds, githubLine, packageSource, productName, queuedAdds, roleLabel, canAct, healthLine, outcomeText, pendingFor, platformLabel, seenAgo, sourcesText, stateLabel, stateTone, updateFor } from "./updates";
+  import { addVersion, broughtIn, byProduct, bytes, failedAdds, githubLine, packageSource, productName, queuedAdds, roleLabel, canAct, healthLine, outcomeText, pendingFor, platformLabel, seenAgo, sourcesText, stateLabel, stateTone, updateFor, waitingText } from "./updates";
 
   const { updates: updatesPage } = useSite();
 
@@ -154,6 +154,7 @@
                   {#if p.lastUpdate}
                     <span class="st-meta" class:bad={p.lastUpdate.result !== "installed"} title={p.lastUpdate.message}>{outcomeText(p.lastUpdate)} · {formatWhen(p.lastUpdate.at)}</span>
                   {/if}
+                  {#if waitingText(e, p)}<span class="st-meta" data-testid="updates-waiting">{waitingText(e, p)}</span>{/if}
                   {#if p.restarts > 0}<span class="st-meta">Restarted {p.restarts}× after a crash</span>{/if}
                 </span>
               </td>

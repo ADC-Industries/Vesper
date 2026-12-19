@@ -1362,19 +1362,30 @@ above is unchanged; what clients see of it:
 - **Choices** (`GET /codex/content/choices`, `POST /codex/documents/{kind}/{id}/choose`): a
   document changed here and elsewhere, kept twice by the library, or at both campuses with
   other content when two collections were joined waits for a person; `theirs` answers
-  `replaced` (its Undo), `mine` writes this version over the other. A content file of a newer
-  Vesper is held unread (`held`).
+  `replaced` (its Undo), `mine` writes this version over the other. Two entries for one
+  document (collections joined): the one with the lower entry id stays at both campuses
+  whichever chooses first (both choosing at once never loses the document); the other goes. A
+  content file of a newer Vesper is held unread (`held`) and read once this server reads it
+  (updated, or changed since). A document whose entry went while this server was away, when
+  the library's list of deletes from elsewhere was too full to tell a delete everywhere from a
+  removal by hand, waits as `changedElsewhere` with no `theirs`: `mine` publishes it again,
+  `theirs` puts it into the trash.
 - **Deletes** take a [scope](#a-deletes-scope): only here (default) or everywhere. One made
   everywhere at another campus puts the document into this campus's trash (not while it is
   live) unless "Accept deletes made everywhere" is off (`acceptDeletesEverywhere`); any other
-  entry gone from a set does not delete a document here (the pass publishes it again).
+  entry gone from a set does not delete a document here (the pass publishes it again, in the
+  same entry taken again). A document deleted only here and put back (Undo, a restore from
+  the trash) goes on in its old entry, as the other campuses have it (changed there
+  meanwhile: a choice), never in a second one.
 - **Bins** stay on their own sets (`vesper_codex::bin_sets`); each bin's items' own settings
   (name, enabled, trigger, `addedAt`) travel as one `bin` entry whose file `vesper.bin` is in
   `<collection folder>/Vesper/Bins`, keyed by library item. A bin's set deleted everywhere at
   another campus puts the bin into the trash here.
 - **Documents' media** are items of the collection's set of documents' media (a child of its
   top-level set named "Document media", marker part `media`), each under the item that set
-  already has for those bytes (never a second item for the same SHA-256). Unlike the content
+  already has for those bytes (never a second item for the same SHA-256); one no published
+  document names any more leaves that set at every campus (the item stays; a campus whose
+  documents still name it puts it back). Unlike the content
   parts it is **not pinned**: another campus lists its items and copies them by its own rules
   (a collection kept ready pins what its playlists and bins use; others are fetched on
   request, `POST /codex/library/fetch`, or by size limit). Content files are never media: the
@@ -1605,9 +1616,15 @@ own keys before installing.
 | `POST /api/v1/updates/launchers/{machineId}/join-code` | (that machine's own Launcher key only; body `{}`) → `LauncherJoinCode {code, expiresInSeconds}`: a join code the site's server makes as the site's administrator (in the Site Manager's audit as `Vesper Launcher – <machine name>`), for the machine's IDN Node to join the site (`vesper-mosaic-display join CODE`, the Node embedded in Vesper Mosaic Display) when the Launcher makes it a display box. Single use, 10 minutes; the machine's waiting code from before is taken back. `403` another machine's Launcher key or any other key; `503` the Site Manager isn't running |
 | `DELETE /api/v1/updates/launchers/{machineId}` | (that machine's own Launcher key only) → `204`: the machine leaves the site (`vesper-launcher leave`): its PC row goes as an admin's Remove in Site ▸ PCs would take it, every key of the row revoked (the Launcher key itself and the PC's Oriel key), its sessions ended; audited as `pc/leave`. `403` another machine's Launcher key or any other key; `404` the machine has no PC row; `409` this server isn't the site's server (one in another server's site: the message names the machine to leave through) |
 
-A `LauncherProduct` is `{product, name, version?, previous?, state, restarts, lastUpdate?}`:
+A `LauncherProduct` is `{product, name, version?, previous?, state, restarts, lastUpdate?,
+waiting?}`:
 `state` `running` / `stopped` / `starting` / `updating` / `rollingBack` / `failed` / `installed`
-(an app the Launcher installs but doesn't run, Vesper Oriel: never `starting` or `failed`);
+(an app the Launcher installs but doesn't run, Vesper Oriel: never `starting` or `failed`) /
+`needsClose` (an app's update waits until the app is closed on its PC: Windows can't replace the
+program of an app open in someone's session; `waiting` is `WaitingUpdate {to, since, later,
+closing, asking}`: "Later" chosen there, "Close and update" under way, the app asking itself;
+the update's action answers `result: waiting` with "Vesper Oriel is open on <PC>. Close it to
+update." and records no outcome until it ran; updating it again asks on the PC again);
 `previous` is
 the kept version "Roll back" returns to; `lastUpdate` is an `UpdateOutcome {from?, to, result
 (installed / rolledBack / failed), message, at}`. An update that doesn't come up healthy (its
@@ -1681,7 +1698,8 @@ person here may start updates (above); `programs`: the installed apps with a win
 Transept, Cantor | Live) and their programs, which the tray app starts for the window's and the
 flyout's **Open** (`/tray/do/launch?p=<product>`; the service, root or SYSTEM, can't open a window
 in the person's session) and reports with `POST /launcher/v1/products/{product}/opened`
-(`{problem?}`, programs only); `opened`: how each one's last Open went;
+(`{problem?}`, programs only); `opened`: how each one's last Open went; `reopen`: apps closed for
+their update ("Close and update") and updated, which the tray app opens again;
 `siteHere`: the site this PC is in when the Vesper server on this PC runs it;
 `github.direct`: no church server, the Launcher checks GitHub itself), `GET /launcher/v1/setup` (`{firstRun, roles,
 availableRoles: [{id, name, available}], join: {state: notJoined (problem?) | waiting (server,
@@ -1691,7 +1709,13 @@ machineId}`), `PUT /launcher/v1/setup` (`{roles?, done?}`), `POST /launcher/v1/s
 join back, or leaves the site; `POST /launcher/v1/leave` leaves it too, answering what it did:
 both `409 siteRunHere` with `site {siteName, serverName}` beside `error` on the PC whose own
 server runs the site, which would join it again by itself), `POST /launcher/v1/products/{product}/start` and `…/stop` (body
-`{}` → `204`). What the PC does (`docs/LAUNCHER-PLAN.md`, "Roles and products"):
+`{}` → `204`). An app's update waiting until the app is closed: `GET
+/launcher/v1/products/{product}/waiting` (`WaitingUpdate`; `404 notWaiting`) and `POST …/waiting`
+(`WaitingAnswerBody {answer: asking | closeAndUpdate | later}` → `WaitingUpdate`; programs on the
+PC and the Launcher's own page only; `409` none waits, or its update is under way): `asking`, said
+every few seconds by Vesper Oriel while it shows the question itself, keeps the tray from asking
+too; `closeAndUpdate` ends the app's programs if it is still open 20 s later, installs it and
+lists it in `reopen`; `later` keeps it waiting without asking again. What the PC does (`docs/LAUNCHER-PLAN.md`, "Roles and products"):
 `GET /launcher/v1/machine` (role, the roles offered, the products with their state, the site
 choice, the change under way), `POST /launcher/v1/machine/review` (kept / installed / removed
 before anything happens), `PUT /launcher/v1/machine` (`{role, products?, site?, source?, code?,

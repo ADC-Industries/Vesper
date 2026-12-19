@@ -143,10 +143,22 @@ a set (`vesper_codex::bin_sets`):
   stay documents only. The collection's content part sets (Presentations, Themes) and its set
   of documents' media are marked (`vesper-part`) and never read or adopted as bins.
 - **Both ways.** Bin edits write the sets after every write of the Codex; a set changed
-  elsewhere (another campus, the library's own tools) is read back into its bin. Sets made at
-  another campus are adopted as bins (leaf sets bins, sets with children folders).
+  elsewhere (another campus, the library's own tools) is read back into its bin: its items,
+  order, name, settings, and its place. A bin's set moved elsewhere (or a folder's set above
+  it moved or renamed, or deleted with its bins kept, which leaves their sets a level up)
+  moves the bin to the folder its set is in now, unless the bin was moved here meanwhile
+  (then this campus's place wins and travels) or a bin can't be there (put back). The record
+  keeps each bin's folder as last written or read (`folder` in `bin-sets.json`), so a move
+  here is told from one made elsewhere.
+- **Sets made at another campus** under a shared collection's set are taken in: a set with
+  sets under it (or "Audio" at the top) is a folder; a set carrying a bin's settings entry
+  (below) is a bin, made here once its items are; a set with neither is left alone. That is
+  the folder's set made for a new folder before its bin is moved in, or a bin's set whose
+  entry hasn't arrived yet. So a new folder never becomes an empty bin at the other campus.
+  A set made by hand in the library's own tools, without the entry, isn't taken as a bin.
 - **The bin's settings entry.** What the items hold beyond their media (display name, enabled,
-  trigger settings, `addedAt`) travels as one entry of kind `bin` in the bin's set, its file
+  trigger settings, `addedAt`) travels as one entry of kind `bin` in the bin's set (every
+  bin's set has it, an empty bin's too: it marks the set as a bin's), its file
   `vesper.bin` in `<collection folder>/Vesper/Bins`, keyed by library item (no bin, item or
   asset ids, so campuses whose bins agree write the same bytes). Written when the settings
   change here, never over a change made elsewhere not taken in yet; read back when its file's
@@ -154,7 +166,9 @@ a set (`vesper_codex::bin_sets`):
 - **Deletes.** A bin or bin folder delete is "only here" (default) or "everywhere" in a synced
   collection (`?everywhere=true`, `everywhere` in `DeleteMediaBinFolder`). A bin's set deleted
   everywhere at another campus puts the bin into the trash here (not while its media are live)
-  and the set is never made again. Taking a media item out of a bin takes the same scope (IDN
+  and the set is never made again; so does a folder's set above it, but only when the bin's
+  own set is gone here too (a folder deleted with `contents=up` keeps its bins, a level up, at
+  every campus). Taking a media item out of a bin takes the same scope (IDN
   Beta72): only here by default (out of the bin's set at this campus; IDN's `sync_left` lists
   it as a `set_item`, and the read-back never puts it back into the bin; adding it again ends
   that), or everywhere (`POST /media-bins/{id}/edits?everywhere=true`: the pass sends

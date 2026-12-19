@@ -22,7 +22,7 @@ Vesper's installs an IDN Node. The `vesper-idn-node` package and the Launcher's 
 more (no display box was ever set up with them, so there is no migration), and old
 `vesper-idn-node` packages in a site's update channel are listed as "IDN Node (retired)".
 
-**No IDN components either** (IDN v0.4.37-Beta72). Since 0.4 IDN ships no installers, packages or
+**No IDN components either** (IDN v0.4.38-Beta73). Since 0.4 IDN ships no installers, packages or
 UI of its own: a release's assets are components for the installers of the applications that
 carry IDN (`idn-{linux,windows}-x64-VER-TAG.zip`, laid out as IDN's `docs/LINUX-COMPONENTS.md`
 and `docs/WINDOWS-COMPONENTS.md` say). Vesper ships none of them: the server and Vesper Mosaic

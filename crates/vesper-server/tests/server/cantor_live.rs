@@ -261,8 +261,8 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
     );
     let secs = r["seconds"].as_f64().unwrap();
     // About 2.5 s recorded; a box busy with other builds runs the desk's blocks late (seen:
-    // 1.3 s), so only "about that" is checked.
-    assert!((1.0..4.0).contains(&secs), "{r}");
+    // 1.3 s, and 0.8 s in the whole suite's run), so only "about that" is checked.
+    assert!((0.5..4.0).contains(&secs), "{r}");
     assert!(r["bytes"].as_u64().unwrap() > 300_000, "{r}");
     assert!(r["started"].is_string(), "{r}");
     assert_eq!(r["peaks"], true, "{r}");

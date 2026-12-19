@@ -3,7 +3,7 @@
 
 import type { Connection } from "@vesper/client";
 import { jsonEqual, select } from "@vesper/client";
-import { LiveUses, liveUseIds, stampOf } from "../lastUsed";
+import { FrozenUses, LiveUses, liveUseIds, stampOf } from "../lastUsed";
 
 class LiveUsesState {
   private uses = new LiveUses();
@@ -28,3 +28,7 @@ class LiveUsesState {
 }
 
 export const liveUses = new LiveUsesState();
+
+/** The order of the bins shown sorted by "Last used" (the Show page's Media and Audio tabs and
+ * Previous / Next), frozen while the bin stays open: see `FrozenUses`. */
+export const binOrder = new FrozenUses((asset, server) => liveUses.at(asset, server));

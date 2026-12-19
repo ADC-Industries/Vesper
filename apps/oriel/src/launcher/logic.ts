@@ -214,16 +214,20 @@ export const localUpdates = (ov: { localUpdates?: boolean } | null | undefined):
  */
 export const openApp = (
   ov: { programs?: Record<string, string>; opened?: Record<string, { at: string; problem?: string | null }> } | null | undefined,
-  p: { product: string; name: string; state: string },
+  p: { product: string; name: string; state: string; waiting?: { closing?: boolean } | null },
   inTray: boolean,
   busy = false,
 ): { show: boolean; disabled: string; problem: string } => {
   const show = inTray && !!ov?.programs?.[p.product];
-  const updating = busy || p.state === "updating" || p.state === "rollingBack";
+  const updating = busy || p.state === "updating" || p.state === "rollingBack" || !!p.waiting?.closing;
   const why = ov?.opened?.[p.product]?.problem;
   return {
     show,
-    disabled: updating ? `${p.name} is being updated: open it when the update is done.` : "",
+    disabled: p.waiting?.closing
+      ? `Closing ${fullName(p.name)} to update: it opens again by itself.`
+      : updating
+        ? `${p.name} is being updated: open it when the update is done.`
+        : "",
     problem: show && why ? `${p.name} didn't open: ${why}.` : "",
   };
 };
@@ -407,6 +411,7 @@ const STATES: Record<string, [string, Tone]> = {
   rollingBack: ["Going back…", "work"],
   failed: ["Stopped by itself", "bad"],
   installed: ["Installed", "off"],
+  needsClose: ["Waiting to update", "work"],
   unknown: ["Unknown state", "off"],
 };
 /** A product's state for its card and the flyout: words and colour (`ok`, `off`, `work`, `bad`). */
@@ -423,6 +428,38 @@ export const installedOnly = (ov: OvKinds, product: string): boolean => ov?.kind
 /** Whether the Launcher has a log to show for a product (not for an app it doesn't run). */
 export const hasLog = (ov: OvKinds, product: string): boolean => ov?.hasLog?.[product] ?? !installedOnly(ov, product);
 
+/** A product's name as the update prompts say it ("Vesper Oriel"). */
+export const fullName = (name: string): string => (name.startsWith("Vesper") ? name : `Vesper ${name}`);
+
+/** A waiting update in words: "Vesper Oriel is open on FRONT-PC. Close it to update." (closing: "Closing Vesper Oriel to update…"). */
+export const waitingLine = (p: Pick<LauncherProduct, "name" | "waiting">, pc: string): string => {
+  if (!p.waiting) return "";
+  if (p.waiting.closing) return `Closing ${fullName(p.name)} to update…`;
+  return `${fullName(p.name)} is open on ${pc}. Close it to update.`;
+};
+
+export interface WaitingAsk {
+  product: string;
+  title: string;
+  text: string;
+}
+
+/**
+ * The question the window asks for an app whose update waits until it is closed (the tray app
+ * brings the window to the front): the first one not put off ("Later"), not closing already and
+ * not asked by the app itself (Oriel asks in its own window). `null`: nothing to ask.
+ */
+export const waitingAsk = (ov: { status?: { products?: Pick<LauncherProduct, "product" | "name" | "waiting">[] } } | null | undefined): WaitingAsk | null => {
+  const p = (ov?.status?.products ?? []).find((x) => x.waiting && !x.waiting.later && !x.waiting.closing && !x.waiting.asking);
+  if (!p?.waiting) return null;
+  const name = fullName(p.name);
+  return {
+    product: p.product,
+    title: `${name} is open. Close it and update now?`,
+    text: `Version ${p.waiting.to} is ready. ${name} closes, updates and opens again by itself.`,
+  };
+};
+
 export interface CardView {
   crashed: boolean;
   start: boolean;
@@ -431,7 +468,7 @@ export interface CardView {
   note: string;
 }
 
-type CardOv = { kinds?: Record<string, string>; hasLog?: Record<string, boolean>; available?: Record<string, string>; status?: { platform?: string }; localUpdates?: boolean } | null | undefined;
+type CardOv = { kinds?: Record<string, string>; hasLog?: Record<string, boolean>; available?: Record<string, string>; status?: { platform?: string; machineName?: string }; localUpdates?: boolean } | null | undefined;
 
 /**
  * What a product's card shows besides its state: whether it shows the "stopped by itself"
@@ -439,7 +476,7 @@ type CardOv = { kinds?: Record<string, string>; hasLog?: Record<string, boolean>
  * doesn't run (Oriel) shows `Installed` and how to open it (nothing when it has an Open button,
  * `openable`): no Start or Stop, no crash panel, no restarts, and no Logs when it has none.
  */
-export const card = (ov: CardOv, p: Pick<LauncherProduct, "product" | "state" | "version" | "previous" | "lastUpdate">, openable = false): CardView => {
+export const card = (ov: CardOv, p: Pick<LauncherProduct, "product" | "state" | "version" | "previous" | "lastUpdate" | "name" | "waiting">, openable = false): CardView => {
   const avail = ov?.available?.[p.product];
   const runnable = isApp(ov, p.product);
   const running = p.state === "running";
@@ -447,6 +484,7 @@ export const card = (ov: CardOv, p: Pick<LauncherProduct, "product" | "state" | 
   const where = osName(ov?.status?.platform) === "Windows" ? "the Start menu" : "the app menu";
   let note: string;
   if (crashed) note = "Not running";
+  else if (p.waiting) note = waitingLine(p, ov?.status?.machineName ?? "this PC");
   else if (avail) note = localUpdates(ov) ? `Version ${avail} is ready.` : `Version ${avail} is ready; the site starts the update.`;
   else if (p.lastUpdate?.result === "installed" && p.previous) note = `Updated from ${p.previous}`;
   else if (installedOnly(ov, p.product))
@@ -633,6 +671,8 @@ export const status = (ov: Overview | null | undefined): StatusView => {
     return { level: "work", text: p ? `${progress(p).text.replace(/ \d+%$/, "")} ${p.name}… ${p.percent ?? 0}%` : "Setting up this PC…", pct: p?.percent ?? null };
   }
   if (busy) return { level: "work", text: `${productState(busy)[0].replace("…", "")} ${busy.name}…` };
+  const waits = products.find((p) => p.waiting && !p.waiting.later);
+  if (waits) return { level: "work", text: `${fullName(waits.name)} is open: close it to update` };
   if (j.state === "waiting") return { level: "work", text: "Waiting for approval to join " + site };
   const updates = Object.keys(ov.available ?? {}).length;
   const joined = j.state === "joined" ? " · joined " + site : "";

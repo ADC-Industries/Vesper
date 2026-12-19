@@ -69,12 +69,19 @@ change to cross (the publish pass runs within seconds, the library's sync on its
     `publish` and attach it on B to B's collection from that package.
     **See:** The presentation waits for a choice "at both campuses"; choosing settles it on
     both, and no second copy of the presentation remains.
+11a. **Do:** Repeat step 11 with another presentation, and choose on A and on B within the
+    same few seconds (A "Keep mine", B "Load their copy").
+    **See:** The presentation is on both campuses (in neither trash), in one entry (the same
+    on both: the lower entry id); if both choices crossed, it may wait for one more choice.
 
 ## Deletes and their scopes
 
 12. **Do:** On A, delete a presentation "only here".
     **See:** It is in A's trash; B still has it. A's next pass doesn't bring it back from the
     set.
+12a. **Do:** On A, Undo that delete (or restore it from the trash), then edit it on A.
+    **See:** The edit reaches B, and nothing waits for a choice on B (A took its old entry
+    again, IDN's `rejoin`; no second entry for the presentation in the set).
 13. **Do:** On A, delete another presentation "everywhere".
     **See:** It is in A's trash and, within a minute, in B's trash ("deleted at Campus A").
 14. **Do:** On B, put a presentation live. On A, delete it "everywhere".
@@ -124,8 +131,9 @@ change to cross (the publish pass runs within seconds, the library's sync on its
     presentation on B: A's "Document media" set still names A's item for those bytes (B adds
     no item of its own; check A's library has one item with that SHA-256 in that set).
 26. **Do:** On A, remove the picture from every presentation that used it.
-    **See:** The item leaves the collection's "Document media" set on both; the file stays in
-    the libraries (Vesper never deletes media).
+    **See:** The item leaves the collection's "Document media" set on both (taken out for
+    every campus); the file stays in the libraries (Vesper never deletes media). A picture a
+    presentation on B still names is put back into the set by B within a minute.
 
 ## Bigger and odd cases
 
@@ -138,7 +146,8 @@ change to cross (the publish pass runs within seconds, the library's sync on its
     **See:** One Presentations and one Themes part set remain (the lower id each); the other
     campus's content is in them; neither campus lost a presentation.
 29. **Do:** With B on a newer Vesper than A (if one is at hand), edit a presentation on B.
-    **See:** A holds it unread ("update this server") and doesn't overwrite it.
+    **See:** A holds it unread ("update this server") and doesn't overwrite it. Update A to the
+    newer Vesper: A reads it at its next pass, and later edits from B arrive.
 30. **Do:** Stop A's server for a long while (a day or more of B's edits), delete a
     presentation on B "only here" meanwhile, start A.
     **See:** A keeps the presentation (a delete only at B), and nothing else changes.
@@ -146,8 +155,8 @@ change to cross (the publish pass runs within seconds, the library's sync on its
     after a restore of A's data), and meanwhile delete a presentation on B "everywhere".
     Start A.
     **See:** The presentation is in A's trash ("deleted at Campus B"). A presentation whose
-    entry was removed by hand at A in the library's own tools is published again, never
-    put into the trash.
+    entry was removed by hand at A in the library's own tools is published again (in the same
+    entry, taken again), never put into the trash.
 
 ## Done
 

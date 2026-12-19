@@ -476,3 +476,35 @@ test("Open: an installed app with a window, in the tray app's window; not while 
   assert.equal(logic.openApp(failed, oriel, true).problem, "Vesper Oriel didn't open: it closed as it started (exit status: 1).");
   assert.equal(logic.openApp({ ...failed, opened: { "vesper-oriel": { at: "2026-12-17T10:01:00Z" } } }, oriel, true).problem, "");
 });
+
+test("an app's update waiting until it is closed: the window's question, the card's line and the flyout's status", () => {
+  const waiting = { to: "0.5.8", since: "2026-12-18T10:00:00Z", later: false, closing: false, asking: false };
+  const oriel = { product: "vesper-oriel", name: "Vesper Oriel", state: "needsClose", version: "0.5.7", restarts: 0, waiting };
+  const ov = overview({ status: { machineName: "Booth PC", platform: "windows-x86_64", products: [oriel], health: {} }, kinds: { "vesper-oriel": "package" }, available: { "vesper-oriel": "0.5.8" } });
+  assert.deepEqual(logic.productState(oriel), ["Waiting to update", "work"]);
+  assert.deepEqual(logic.waitingAsk(ov), {
+    product: "vesper-oriel",
+    title: "Vesper Oriel is open. Close it and update now?",
+    text: "Version 0.5.8 is ready. Vesper Oriel closes, updates and opens again by itself.",
+  });
+  assert.equal(VL.card(ov, oriel).note, "Vesper Oriel is open on Booth PC. Close it to update.");
+  assert.equal(logic.waitingLine({ name: "Cantor | Live", waiting: { ...waiting, closing: true } }, "Booth PC"), "Closing Vesper Cantor | Live to update…");
+  assert.equal(logic.status(ov).text, "Vesper Oriel is open: close it to update");
+  // Not asked again after "Later", while it closes, or while Oriel asks itself.
+  for (const w of [{ later: true }, { closing: true }, { asking: true }]) {
+    const o = overview({ ...ov, status: { ...ov.status, products: [{ ...oriel, waiting: { ...waiting, ...w } }] } });
+    assert.equal(logic.waitingAsk(o), null, JSON.stringify(w));
+  }
+  // "Later": the card still says why it waits; the flyout doesn't.
+  const later = overview({ ...ov, status: { ...ov.status, products: [{ ...oriel, waiting: { ...waiting, later: true } }] } });
+  assert.equal(VL.card(later, later.status.products[0]).note, "Vesper Oriel is open on Booth PC. Close it to update.");
+  assert.notEqual(logic.status(later).text, "Vesper Oriel is open: close it to update");
+  assert.equal(logic.waitingAsk(overview({})), null);
+});
+
+test("Open waits while an app closes for its update", () => {
+  const ov = { programs: { "vesper-oriel": "C:\\Program Files\\Vesper Oriel\\vesper-oriel.exe" } };
+  const p = { product: "vesper-oriel", name: "Vesper Oriel", state: "needsClose", waiting: { closing: false } };
+  assert.equal(logic.openApp(ov, p, true).disabled, "");
+  assert.equal(logic.openApp(ov, { ...p, waiting: { closing: true } }, true).disabled, "Closing Vesper Oriel to update: it opens again by itself.");
+});
