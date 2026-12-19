@@ -259,3 +259,13 @@ const OVERRIDE_LABELS: Record<string, string> = {
 export function overrideLabel(key: string): string {
   return OVERRIDE_LABELS[key] ?? key;
 }
+
+/** The Library views whose head has the Import button (the Oriel menu's Import items): the
+ * songs (presentations), the media and the collections (a Codex export file or a ProPresenter
+ * library brings a collection). Bins, media playlists, groups, themes, props and the trash
+ * have nothing of their own to import. */
+export const IMPORT_VIEWS = ["songs", "media", "collections"] as const;
+
+export function importsHere(kind: string): boolean {
+  return (IMPORT_VIEWS as readonly string[]).includes(kind);
+}

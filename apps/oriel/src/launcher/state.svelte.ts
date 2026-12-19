@@ -144,6 +144,8 @@ export class LauncherState {
   reset = $state({ password: "", again: "", busy: false, error: "", done: false });
   /** Ticks every second while a code counts down (its minutes). */
   now = $state(Date.now());
+  /** The apps open in this session, as the tray app last said (`null`: it said nothing). */
+  openApps = $state.raw<string[] | null>(null);
 
   /** This PC's products, through the shared machine state. */
   readonly products: MachineState;
@@ -535,9 +537,9 @@ export class LauncherState {
   }
 
   /**
-   * Open on an app's card: the tray app starts it in this person's session (the service can't)
-   * and tells the service how it went (`ov.opened`, shown on the card). Only in the tray app's
-   * window: a browser has no tray app to ask.
+   * Launch / Open on an app's card: the tray app starts it in this person's session (the service
+   * can't; one already open comes to the front) and tells the service how it went (`ov.opened`,
+   * shown on the card). Only in the tray app's window: a browser has no tray app to ask.
    */
   openApp(product: string): void {
     if (!this.inTray || typeof location === "undefined") return;

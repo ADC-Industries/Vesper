@@ -462,10 +462,10 @@ test("the site's Local control of updates: on unless the Launcher says off", () 
   assert.equal(VL.card({ available: { vesper: "0.4.0" }, localUpdates: false }, p).note, "Version 0.4.0 is ready; the site starts the update.");
 });
 
-test("Open: an installed app with a window, in the tray app's window; not while it is updated; its failure in words", () => {
+test("Launch: an installed app with a window, in the tray app's window; not while it is updated; its failure in words", () => {
   const oriel = { product: "vesper-oriel", name: "Vesper Oriel", state: "installed" };
   const ov = { programs: { "vesper-oriel": "/usr/bin/vesper-oriel" }, opened: {} };
-  assert.deepEqual(logic.openApp(ov, oriel, true), { show: true, disabled: "", problem: "" });
+  assert.deepEqual(logic.openApp(ov, oriel, true), { show: true, label: "Launch", disabled: "", problem: "" });
   // In a browser there is no tray app to start it.
   assert.equal(logic.openApp(ov, oriel, false).show, false);
   // Not installed (no program named): no Open.
@@ -475,6 +475,41 @@ test("Open: an installed app with a window, in the tray app's window; not while 
   const failed = { ...ov, opened: { "vesper-oriel": { at: "2026-12-17T10:00:00Z", problem: "it closed as it started (exit status: 1)" } } };
   assert.equal(logic.openApp(failed, oriel, true).problem, "Vesper Oriel didn't open: it closed as it started (exit status: 1).");
   assert.equal(logic.openApp({ ...failed, opened: { "vesper-oriel": { at: "2026-12-17T10:01:00Z" } } }, oriel, true).problem, "");
+});
+
+test("an app open in this session: Installed / Launch when closed, Open / Open when open; updating and waiting keep their words", () => {
+  const oriel = { product: "vesper-oriel", name: "Vesper Oriel", state: "installed" };
+  const ov = { programs: { "vesper-oriel": "/usr/bin/vesper-oriel" }, opened: {} };
+  const tray = ["vesper-oriel"];
+  // Installed, not open in this session.
+  assert.equal(logic.isOpen(tray, "vesper-transept"), false);
+  assert.equal(logic.isOpen(null, "vesper-oriel"), false);
+  assert.deepEqual(logic.appState(oriel, false), ["Installed", "off"]);
+  assert.equal(logic.openApp(ov, oriel, true, false, false).label, "Launch");
+  // Open: in the colour of running things; the button brings its window to the front.
+  assert.equal(logic.isOpen(tray, "vesper-oriel"), true);
+  assert.deepEqual(logic.appState(oriel, true), ["Open", "ok"]);
+  assert.deepEqual(logic.openApp(ov, oriel, true, false, true), { show: true, label: "Open", disabled: "", problem: "" });
+  // Updating while open: its own words, and the button waits.
+  const updating = { ...oriel, state: "updating" };
+  assert.deepEqual(logic.appState(updating, true), ["Updating…", "work"]);
+  const u = logic.openApp(ov, updating, true, false, true);
+  assert.equal(u.label, "Open");
+  assert.match(u.disabled, /being updated/);
+  // Waiting to update while open (it is open: that is why it waits).
+  const waiting = { ...oriel, state: "needsClose", waiting: { closing: false } };
+  assert.deepEqual(logic.appState(waiting, true), ["Waiting to update", "work"]);
+  assert.deepEqual(logic.openApp(ov, waiting, true, false, true), { show: true, label: "Open", disabled: "", problem: "" });
+  assert.deepEqual(logic.appState(waiting, false), ["Waiting to update", "work"]);
+  // Closing to update: still its own words, and no button to press.
+  const closing = { ...waiting, waiting: { closing: true } };
+  assert.match(logic.openApp(ov, closing, true, false, true).disabled, /Closing Vesper Oriel to update/);
+  // The card's own work in progress while open: its button waits.
+  assert.match(logic.openApp(ov, oriel, true, true, true).disabled, /being updated/);
+  // A product that is no app with a window keeps its own states, open or not.
+  assert.deepEqual(logic.appState({ state: "running" }, true), ["Running", "ok"]);
+  assert.deepEqual(logic.appState({ state: "stopped" }, true), ["Stopped", "off"]);
+  assert.deepEqual(logic.appState({ state: "failed" }, true), ["Stopped by itself", "bad"]);
 });
 
 test("an app's update waiting until it is closed: the window's question, the card's line and the flyout's status", () => {

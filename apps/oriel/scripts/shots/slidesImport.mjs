@@ -32,7 +32,7 @@ export default async function ({ page, stub, settle, shot, step, esc }) {
       await shot("import-pptx-chosen");
     });
     await step("import pptx: in progress", async () => {
-      await page.getByRole("button", { name: "Import", exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Import", exact: true }).click();
       // One step on, then held there.
       await settle(500);
       await ctl(stub.url, { hold: true });

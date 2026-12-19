@@ -463,9 +463,24 @@ try {
   await page.waitForSelector('[data-act="open-app"]');
   await tick();
   await shot("60-window-open-apps");
+  if ((await page.textContent('[data-product="vesper-oriel"] [data-act="open-app"]'))?.trim() !== "Launch") console.error("a closed app's button doesn't say Launch");
   await click('[data-product="vesper-oriel"] [data-act="open-app"]');
   await sleep(300);
-  if (S.launched !== "vesper-oriel") console.error("Open didn't ask the tray app to start Oriel:", S.launched);
+  if (S.launched !== "vesper-oriel") console.error("Launch didn't ask the tray app to start Oriel:", S.launched);
+  // The tray app says Oriel is open in this session: "Open" (state and button); Transept closed.
+  await page.evaluate(() => dispatchEvent(new CustomEvent("vesper-open-apps", { detail: ["vesper-oriel"] })));
+  await sleep(300);
+  await shot("60b-window-app-open");
+  for (const [product, state, button] of [["vesper-oriel", "Open", "Open"], ["vesper-transept", "Installed", "Launch"]]) {
+    const card = `[data-product="${product}"]`;
+    if ((await page.textContent(`${card} .state`))?.trim() !== state) console.error(`${product}'s state isn't ${state}:`, await page.textContent(`${card} .state`));
+    if ((await page.textContent(`${card} [data-act="open-app"]`))?.trim() !== button) console.error(`${product}'s button isn't ${button}`);
+  }
+  S.launched = null;
+  await click('[data-product="vesper-oriel"] [data-act="open-app"]');
+  await sleep(300);
+  if (S.launched !== "vesper-oriel") console.error("Open didn't ask the tray app to bring Oriel forward:", S.launched);
+  await page.evaluate(() => dispatchEvent(new CustomEvent("vesper-open-apps", { detail: [] })));
   // Transept didn't open (the tray app said why); Oriel is being updated (Open waits).
   S.opened = { "vesper-transept": { at: before(0.2), problem: "it closed as it started (exit code: 1)" } };
   S.product["vesper-oriel"] = { state: "updating" };
@@ -728,6 +743,17 @@ try {
   Object.assign(S, { role: "operator", firstRun: false, installed: { oriel: true }, join: JOINED, channel: { server: SITE.url, lastReport: "2026-11-29T06:00:00Z", problem: null } });
   await flyout("40-tray-ok");
   if (!(await tray.$('[data-do="launch:vesper-oriel"]'))) console.error("the flyout's Oriel doesn't open it through the tray app");
+  // Oriel open in this session (the tray app says), Transept closed.
+  S.installed = { oriel: true, transept: true };
+  await flyout("40d-tray-app-open");
+  await tray.evaluate(() => dispatchEvent(new CustomEvent("vesper-open-apps", { detail: ["vesper-oriel"] })));
+  await sleep(300);
+  await flyout_now("40d-tray-app-open");
+  for (const [product, state] of [["vesper-oriel", "Open"], ["vesper-transept", "Installed"]]) {
+    const row = `[data-do="launch:${product}"]`;
+    if ((await tray.textContent(`${row} .state`))?.trim() !== state) console.error(`the flyout's ${product} isn't ${state}:`, await tray.textContent(`${row} .state`));
+  }
+  S.installed = { oriel: true };
   // Oriel didn't open: the tray app said why.
   S.opened = { "vesper-oriel": { at: before(0.2), problem: "it didn't start: The system cannot find the file specified. (os error 2)" } };
   await flyout("40c-tray-open-failed");

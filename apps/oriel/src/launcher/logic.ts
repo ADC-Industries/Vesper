@@ -207,22 +207,26 @@ export const MANAGED_WORDS = "Updates on this PC are managed by the site: an adm
 export const localUpdates = (ov: { localUpdates?: boolean } | null | undefined): boolean => ov?.localUpdates !== false;
 
 /**
- * An app's Open on its card (`inTray`: the window is the tray app's, which starts the app; `busy`:
- * the card's own work in progress): whether it is shown (an installed app with a window whose
- * program is there), why it is disabled (`""`: it isn't), and how the last Open failed (`""`: it
- * didn't).
+ * An app's Launch / Open button on its card and in the flyout (`inTray`: the window is the tray
+ * app's, which starts the app; `busy`: the card's own work in progress; `open`: the tray app says
+ * the app is open in this session, `isOpen`): whether it is shown (an installed app with a window
+ * whose program is there), its words ("Open" for an app that is open: it comes to the front;
+ * "Launch" otherwise), why it is disabled (`""`: it isn't), and how the last
+ * Launch failed (`""`: it didn't).
  */
 export const openApp = (
   ov: { programs?: Record<string, string>; opened?: Record<string, { at: string; problem?: string | null }> } | null | undefined,
   p: { product: string; name: string; state: string; waiting?: { closing?: boolean } | null },
   inTray: boolean,
   busy = false,
-): { show: boolean; disabled: string; problem: string } => {
+  open = false,
+): { show: boolean; label: "Launch" | "Open"; disabled: string; problem: string } => {
   const show = inTray && !!ov?.programs?.[p.product];
   const updating = busy || p.state === "updating" || p.state === "rollingBack" || !!p.waiting?.closing;
   const why = ov?.opened?.[p.product]?.problem;
   return {
     show,
+    label: open ? "Open" : "Launch",
     disabled: p.waiting?.closing
       ? `Closing ${fullName(p.name)} to update: it opens again by itself.`
       : updating
@@ -416,6 +420,19 @@ const STATES: Record<string, [string, Tone]> = {
 };
 /** A product's state for its card and the flyout: words and colour (`ok`, `off`, `work`, `bad`). */
 export const productState = (p: { state: string }): [string, Tone] => STATES[p.state] ?? [String(p.state ?? ""), "off"];
+
+/**
+ * An app's state with whether it is open in this session (`open`, from the tray app: `isOpen`):
+ * an installed app that is open reads "Open", in the colour of running things; updating,
+ * waiting to update and the rest keep their own words.
+ */
+export const appState = (p: { state: string }, open: boolean): [string, Tone] => (open && p.state === "installed" ? ["Open", "ok"] : productState(p));
+
+/**
+ * Whether the tray app says `product` is open in this session (`openApps`: the apps it last
+ * listed, `window.vesperOpenApps`; `null`: none listed, as in a browser).
+ */
+export const isOpen = (openApps: readonly string[] | null | undefined, product: string): boolean => !!openApps?.includes(product);
 
 type OvKinds = { kinds?: Record<string, string>; hasLog?: Record<string, boolean> } | null | undefined;
 

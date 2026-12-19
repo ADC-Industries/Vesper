@@ -17,7 +17,12 @@
 //! service can't: the program the service's overview names for it (`programs`, never one from
 //! the link), and only when that is the program the app's installer puts in place (its Program
 //! Files folder; `/usr/bin/<app>` on Linux: [`launch_target`]), and says how it went to the service (`POST /launcher/v1/products/{p}/opened`). The
-//! apps are single-instance: one already running comes to the front. `open-url` (Site settings, from the flyout or the window) opens the
+//! apps are single-instance: one already running comes to the front (the tray first lets it take
+//! the foreground on Windows). While the flyout or the window is showing, the tray tells their
+//! pages which apps are open in this session ([`tell_open_apps`]: every two seconds, when either
+//! is shown and after a Launch or Open), from a process list read in-process (Linux: `/proc`;
+//! Windows: the process snapshot, this Windows session's only) matched against the apps' own
+//! programs; the pages then say "Open" for those and their button opens the window. `open-url` (Site settings, from the flyout or the window) opens the
 //! site's settings on the desktop with the system's opener: the service runs as SYSTEM/root and
 //! can't, so the tray, in the person's session, does. It opens only Oriel's `vesper-oriel://site`
 //! and `vesper-oriel://open` links and the server's web control (`http(s)://<server>:<port>/…`),
@@ -183,13 +188,17 @@ fn known_program_in(
     })
 }
 
-/// [`known_program_in`] on this PC.
-fn known_program(product: &str) -> Option<std::path::PathBuf> {
-    let program_files = std::env::var_os("ProgramW6432")
+/// This PC's 64-bit Program Files folder (Windows).
+fn program_files() -> std::path::PathBuf {
+    std::env::var_os("ProgramW6432")
         .or_else(|| std::env::var_os("ProgramFiles"))
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files"));
-    known_program_in(product, cfg!(windows), &program_files)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files"))
+}
+
+/// [`known_program_in`] on this PC.
+fn known_program(product: &str) -> Option<std::path::PathBuf> {
+    known_program_in(product, cfg!(windows), &program_files())
 }
 
 /// Whether `a` and `b` name the same program file (`windows`: case and `/` or `\` aside).
@@ -199,6 +208,177 @@ fn same_program(a: &std::path::Path, b: &std::path::Path, windows: bool) -> bool
         norm(a) == norm(b)
     } else {
         a == b
+    }
+}
+
+/// The apps the tray opens and tells apart as open ([`known_program_in`]).
+const APPS: [&str; 3] = ["vesper-oriel", "vesper-transept", "vesper-cantor"];
+
+/// Which of the apps are open: those whose own program ([`known_program_in`]: the installer's,
+/// never another copy of it) is among `running` (the programs running in this session).
+fn open_apps_in(
+    running: &[std::path::PathBuf],
+    windows: bool,
+    program_files: &std::path::Path,
+) -> Vec<&'static str> {
+    APPS.into_iter()
+        .filter(|app| {
+            known_program_in(app, windows, program_files)
+                .is_some_and(|known| running.iter().any(|r| same_program(r, &known, windows)))
+        })
+        .collect()
+}
+
+/// A program's path as `/proc/<pid>/exe` names it: a program file replaced while it runs (an
+/// update) reads "<path> (deleted)", and is still that app.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn live_path(link: std::path::PathBuf) -> std::path::PathBuf {
+    match link.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(s) => std::path::PathBuf::from(s),
+        None => link,
+    }
+}
+
+/// The programs running in this person's session whose file name is one of `names` (Linux:
+/// this user's, the only ones whose program `/proc` shows; no other process is started).
+#[cfg(target_os = "linux")]
+fn session_programs(names: &[std::ffi::OsString]) -> Vec<std::path::PathBuf> {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    dir.flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .filter_map(|e| std::fs::read_link(e.path().join("exe")).ok())
+        .map(live_path)
+        .filter(|p| p.file_name().is_some_and(|n| names.iter().any(|x| x == n)))
+        .collect()
+}
+
+/// The programs running in this person's session (Windows: the process list's, in this
+/// Windows session) whose file name is one of `names` (case aside), read in-process.
+#[cfg(windows)]
+fn session_programs(names: &[std::ffi::OsString]) -> Vec<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let names: Vec<String> = names
+        .iter()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .collect();
+    let mut found = Vec::new();
+    // SAFETY: plain Win32 calls with owned buffers of the sizes passed; every handle opened
+    // here is closed here.
+    unsafe {
+        let mut mine = 0u32;
+        if ProcessIdToSessionId(GetCurrentProcessId(), &mut mine) == 0 {
+            return found;
+        }
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return found;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snap, &mut e) != 0;
+        while more {
+            let len = e
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(e.szExeFile.len());
+            let exe = String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase();
+            let mut session = u32::MAX;
+            if names.contains(&exe)
+                && ProcessIdToSessionId(e.th32ProcessID, &mut session) != 0
+                && session == mine
+            {
+                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID);
+                if !h.is_null() {
+                    let mut buf = [0u16; 1024];
+                    let mut size = buf.len() as u32;
+                    if QueryFullProcessImageNameW(
+                        h,
+                        PROCESS_NAME_WIN32,
+                        buf.as_mut_ptr(),
+                        &mut size,
+                    ) != 0
+                    {
+                        found.push(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+                            &buf[..size as usize],
+                        )));
+                    }
+                    CloseHandle(h);
+                }
+            }
+            more = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    found
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn session_programs(_names: &[std::ffi::OsString]) -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
+
+/// The apps open in this session ([`open_apps_in`] over [`session_programs`]).
+fn open_apps() -> Vec<&'static str> {
+    let names: Vec<std::ffi::OsString> = APPS
+        .iter()
+        .filter_map(|a| known_program(a)?.file_name().map(|n| n.to_os_string()))
+        .collect();
+    open_apps_in(&session_programs(&names), cfg!(windows), &program_files())
+}
+
+/// Whether a window is showing (not hidden, not minimised).
+fn showing(w: &tauri::WebviewWindow) -> bool {
+    w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)
+}
+
+/// Tells the pages which apps are open in this session (their state reads "Open" and their
+/// button "Open": `window.vesperOpenApps` and the event `vesper-open-apps`), while the flyout
+/// or the window is showing (`always`: also when not, right after it was asked to show). The
+/// list is read in-process ([`open_apps`]); nothing is started for it.
+fn tell_open_apps(app: &AppHandle, always: bool) {
+    let windows: Vec<_> = ["flyout", "main"]
+        .into_iter()
+        .filter_map(|l| app.get_webview_window(l))
+        .collect();
+    if !always && !windows.iter().any(showing) {
+        return;
+    }
+    let list = serde_json::to_string(&open_apps()).unwrap_or_else(|_| "[]".into());
+    let js = format!(
+        "window.vesperOpenApps={list};window.dispatchEvent(new CustomEvent('vesper-open-apps',{{detail:{list}}}));"
+    );
+    for w in windows {
+        let _ = w.eval(&js);
+    }
+}
+
+/// Lets an app already open bring its window to the front when it is opened again (Windows
+/// gives the foreground only to a program the person is using, or one it allows; the apps are
+/// single-instance: a second start hands over to the open one, which comes to the front).
+fn let_apps_come_forward() {
+    #[cfg(windows)]
+    // SAFETY: a plain Win32 call without pointers.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+            windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+        );
     }
 }
 
@@ -565,6 +745,8 @@ fn show(app: &AppHandle) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        let app = app.clone();
+        std::thread::spawn(move || tell_open_apps(&app, true));
     }
 }
 
@@ -644,6 +826,8 @@ fn toggle_flyout(app: &AppHandle, rect: Option<tauri::Rect>) {
     place_flyout(app, rect);
     let _ = w.show();
     let _ = w.set_focus();
+    let app = app.clone();
+    std::thread::spawn(move || tell_open_apps(&app, true));
 }
 
 /// What a flyout button asked for (`/tray/do/<action>`).
@@ -671,8 +855,11 @@ fn flyout_action(app: &AppHandle, url: &Url) {
             open_url(url);
         }
         "launch" => {
+            // (While the flyout still has the focus.)
+            let_apps_come_forward();
             hide();
             launch(url);
+            tell_open_apps(app, false);
         }
         "quit" => app.exit(0),
         "size" => {
@@ -772,6 +959,10 @@ fn watch(app: AppHandle) {
                 }
             }
         }
+        // The apps open in this session, for the pages, while one of them is showing.
+        if on_page {
+            tell_open_apps(&app, false);
+        }
         std::thread::sleep(Duration::from_secs(2));
     }
 }
@@ -802,13 +993,14 @@ fn main() {
             }));
             // The window: the service's page (its own fallback page until the service answers).
             // Site settings there navigates to `/tray/do/open-url`: opened here, not loaded.
+            let main_handle = app.handle().clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Vesper Launcher")
                 .inner_size(440.0, 640.0)
                 .min_inner_size(380.0, 480.0)
                 .center()
                 .visible(false)
-                .on_navigation(|url| {
+                .on_navigation(move |url| {
                     if url.path() == "/tray/do/open-url" {
                         if from_service(url) {
                             let url = url.clone();
@@ -816,11 +1008,16 @@ fn main() {
                         }
                         return false;
                     }
-                    // Open an app (its card's Open): started here, in the person's session.
+                    // Launch or Open an app (its card's button): started here, in the person's
+                    // session (one already open comes to the front).
                     if url.path() == "/tray/do/launch" {
                         if from_service(url) {
-                            let url = url.clone();
-                            std::thread::spawn(move || launch(&url));
+                            let_apps_come_forward();
+                            let (h, url) = (main_handle.clone(), url.clone());
+                            std::thread::spawn(move || {
+                                launch(&url);
+                                tell_open_apps(&h, false);
+                            });
                         }
                         return false;
                     }
@@ -1083,5 +1280,50 @@ mod tests {
             .contains("isn't an app the tray opens"));
         let o = serde_json::json!({"programs": {"vesper-oriel": own}});
         assert_eq!(launch_target(Some(&o), "vesper-oriel").unwrap(), own);
+    }
+
+    #[test]
+    fn an_app_is_open_only_when_its_own_program_runs() {
+        let w = |s: &str| std::path::PathBuf::from(s);
+        let pf = std::path::Path::new(r"C:\Program Files");
+        // Windows: the installer's program, case and `/` or `\` aside.
+        let running = [
+            w(r"C:\Windows\explorer.exe"),
+            w(r"c:\PROGRAM FILES\vesper oriel\VESPER-ORIEL.EXE"),
+            w("C:/Program Files/Vesper Cantor/vesper-cantor.exe"),
+        ];
+        assert_eq!(
+            open_apps_in(&running, true, pf),
+            ["vesper-oriel", "vesper-cantor"]
+        );
+        // Another copy of an app's program, a look-alike name or another folder: not the app.
+        let others = [
+            w(r"C:\Users\Ann\Downloads\vesper-oriel.exe"),
+            w(r"C:\Program Files\Vesper Oriel\vesper-oriel.exe.old"),
+            w(r"C:\Program Files\Vesper Transept\vesper-oriel.exe"),
+            w(r"D:\Program Files\Vesper Transept\vesper-transept.exe"),
+        ];
+        assert!(open_apps_in(&others, true, pf).is_empty());
+        assert!(open_apps_in(&[], true, pf).is_empty());
+        // Linux: exactly /usr/bin/<app>, case and all.
+        let running = [w("/usr/bin/vesper-transept"), w("/usr/bin/bash")];
+        assert_eq!(open_apps_in(&running, false, pf), ["vesper-transept"]);
+        let others = [
+            w("/USR/BIN/vesper-transept"),
+            w("/usr/bin/Vesper-Oriel"),
+            w("/home/ann/vesper-oriel"),
+            w("/usr/local/bin/vesper-cantor"),
+            w("/usr/bin/vesper-oriel-old"),
+        ];
+        assert!(open_apps_in(&others, false, pf).is_empty());
+        // A program replaced by an update while it runs is still that app.
+        assert_eq!(
+            live_path(w("/usr/bin/vesper-oriel (deleted)")),
+            w("/usr/bin/vesper-oriel")
+        );
+        assert_eq!(
+            live_path(w("/usr/bin/vesper-oriel")),
+            w("/usr/bin/vesper-oriel")
+        );
     }
 }

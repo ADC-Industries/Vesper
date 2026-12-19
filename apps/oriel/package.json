@@ -1,7 +1,7 @@
 {
   "name": "oriel",
   "private": true,
-  "version": "0.5.8",
+  "version": "0.5.9",
   "type": "module",
   "description": "Operator control app (Svelte 5 frontend, Tauri v2 shell)",
   "scripts": {

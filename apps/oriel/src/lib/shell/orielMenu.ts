@@ -14,6 +14,8 @@ import { shortcutLabel, type AppActionId } from "./shortcuts";
 import { EDIT_KEYS, type EditCommand } from "./editTargets.svelte";
 
 export const LATER = "coming later";
+/** Why the imports that write into the Library are off while it is read only. */
+export const LIBRARY_READ_ONLY = "The Library is read only now: the Codex can't be reached or isn't ready yet";
 
 /** What the menu shows (state) and runs (actions). */
 export interface OrielMenuContext {
@@ -37,6 +39,10 @@ export interface OrielMenuContext {
   /** Why this user may not back up the Codex / import Codex export files (the Codex's package
    *  settings and the user's site role), or null. */
   packageRefusal?: { backup: string | null; import: string | null };
+  /** The Library is read only here now (the Library's connection card: not connected, the
+   *  site's Codex unreachable or this box still joining it): the imports that write into it
+   *  are refused. */
+  libraryReadOnly?: boolean;
   act: {
     app: (id: AppActionId) => void;
     newPlaylistFolder: () => void;
@@ -72,22 +78,75 @@ export interface OrielMenuContext {
   };
 }
 
+/** What the Import menu needs: the Oriel menu's Import pane, and the Library's Import button
+ * (`importItems`, the one source of both). */
+export type ImportMenuContext = Pick<OrielMenuContext, "desktop" | "available" | "packageRefusal" | "libraryReadOnly"> & {
+  act: Pick<OrielMenuContext["act"], "app" | "importSlides" | "importMedia" | "packages" | "importProPresenter">;
+};
+
 type Item = Extract<MenuItem, { type: "item" }>;
 const sep: MenuItem = { type: "separator" };
 const header = (label: string): MenuItem => ({ type: "header", label });
 
-export function orielMenu(c: OrielMenuContext): MenuDef[] {
+/** The item makers both menus use. */
+function makers(c: { desktop: boolean; act: { app: (id: AppActionId) => void } }) {
   const item = (id: string, label: string, opts: Partial<Item> = {}): MenuItem => ({ type: "item", id, label, ...opts });
   const later = (id: string, label: string): MenuItem => item(id, label, { disabled: true, note: LATER, title: `${label.replace(/…$/, "")}: ${LATER}` });
   const app = (id: string, label: string, action: AppActionId, opts: Partial<Item> = {}): MenuItem =>
     item(id, label, { shortcut: shortcutLabel(action, c.desktop), run: () => c.act.app(action), ...opts });
+  /** A package item refused to this user: disabled, with the reason and a short note. */
+  const refused = (why: string | null | undefined): Partial<Item> =>
+    why ? { disabled: true, title: why, note: why.startsWith("Only the site's admins") ? "admins only" : "not for viewers" } : {};
+  return { item, later, app, refused };
+}
+
+/** The Import menu: every import Oriel has (the Oriel menu's Import pane and the Library's
+ * Import button show exactly these). */
+export function importItems(c: ImportMenuContext): MenuItem[] {
+  const { item, later, app, refused } = makers(c);
+  /** A row that writes into the Library, while it is read only: disabled, with the reason. */
+  const writes = (): Partial<Item> => (c.libraryReadOnly ? { disabled: true, title: LIBRARY_READ_ONLY } : {});
+  return [
+    app("lyrics", "Lyrics from Text…", "newPresentation", { shortcut: undefined, title: "A new presentation opens in Reflow: type or paste the lyrics", ...writes() }),
+    app("chordpro", "ChordPro Song…", "importChordPro", { title: "A song with chords from a .cho / .chordpro / .pro file or pasted text", ...writes() }),
+    item("media-files", "Media Files…", {
+      disabled: false,
+      title: "Images, videos and sounds into the Codex (the Library's media import)",
+      run: c.act.importMedia,
+      ...writes(),
+      ...(c.available("library") ? {} : { disabled: true, title: PAGES[1]!.missing }),
+    }),
+    item("codex-import", "Codex Export File…", { title: "A .vespercollection or .vesperplaylist file: checked, previewed, then imported", run: () => c.act.packages("import"), ...refused(c.packageRefusal?.import) }),
+    // Desktop only: it reads the library's files on this computer.
+    ...(c.desktop
+      ? [
+          item("propresenter", "ProPresenter Library…", {
+            title: "A ProPresenter library on this computer: pick what to bring over, with its media, into a Codex",
+            run: () => c.act.importProPresenter(),
+            ...refused(c.packageRefusal?.import),
+          }),
+        ]
+      : []),
+    sep,
+    app("songselect", "Song from SongSelect…", "importSongSelect", { title: "Songs downloaded from CCLI SongSelect (lyrics .txt, ChordPro, .usr) or pasted SongSelect lyrics", ...writes() }),
+    later("word", "Lyrics from Word…"),
+    item("pptx", "PowerPoint / Keynote / Google Slides…", {
+      title: "A .pptx into the Codex, editable where possible (Keynote and Google Slides: export as .pptx first)",
+      run: c.act.importSlides,
+      ...writes(),
+    }),
+    later("pdf", "PDF…"),
+    later("other-app", "Library from Another App…"),
+    later("bible-import", "Bible Translation…"),
+  ];
+}
+
+export function orielMenu(c: OrielMenuContext): MenuDef[] {
+  const { item, later, app, refused } = makers(c);
   const edit = (id: string, label: string, cmd: EditCommand): MenuItem => {
     const ok = c.edit.can(cmd);
     return item(id, label, { shortcut: EDIT_KEYS[cmd], disabled: !ok, title: ok ? undefined : `Nothing to ${label.toLowerCase()} here`, run: () => c.edit.run(cmd) });
   };
-  /** A package item refused to this user: disabled, with the reason and a short note. */
-  const refused = (why: string | null | undefined): Partial<Item> =>
-    why ? { disabled: true, title: why, note: why.startsWith("Only the site's admins") ? "admins only" : "not for viewers" } : {};
   const mode = (m: Mode, label: string, action: AppActionId) => app(`v-${m}`, label, action, { checked: c.route === m });
   const page = (id: (typeof PAGES)[number]["id"], label: string) => {
     const def = PAGES.find((p) => p.id === id)!;
@@ -174,36 +233,7 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
     {
       id: "import",
       label: "Import",
-      items: [
-        app("lyrics", "Lyrics from Text…", "newPresentation", { shortcut: undefined, title: "A new presentation opens in Reflow: type or paste the lyrics" }),
-        app("chordpro", "ChordPro Song…", "importChordPro", { title: "A song with chords from a .cho / .chordpro / .pro file or pasted text" }),
-        item("media-files", "Media Files…", {
-          disabled: !c.available("library"),
-          title: c.available("library") ? "Images, videos and sounds into the Codex (the Library's media import)" : PAGES[1]!.missing,
-          run: c.act.importMedia,
-        }),
-        item("codex-import", "Codex Export File…", { title: "A .vespercollection or .vesperplaylist file: checked, previewed, then imported", run: () => c.act.packages("import"), ...refused(c.packageRefusal?.import) }),
-        // Desktop only: it reads the library's files on this computer.
-        ...(c.desktop
-          ? [
-              item("propresenter", "ProPresenter Library…", {
-                title: "A ProPresenter library on this computer: pick what to bring over, with its media, into a Codex",
-                run: () => c.act.importProPresenter(),
-                ...refused(c.packageRefusal?.import),
-              }),
-            ]
-          : []),
-        sep,
-        app("songselect", "Song from SongSelect…", "importSongSelect", { title: "Songs downloaded from CCLI SongSelect (lyrics .txt, ChordPro, .usr) or pasted SongSelect lyrics" }),
-        later("word", "Lyrics from Word…"),
-        item("pptx", "PowerPoint / Keynote / Google Slides…", {
-          title: "A .pptx into the Codex, editable where possible (Keynote and Google Slides: export as .pptx first)",
-          run: c.act.importSlides,
-        }),
-        later("pdf", "PDF…"),
-        later("other-app", "Library from Another App…"),
-        later("bible-import", "Bible Translation…"),
-      ],
+      items: importItems(c),
     },
     {
       id: "export",

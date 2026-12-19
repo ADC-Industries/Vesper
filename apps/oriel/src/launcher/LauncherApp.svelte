@@ -6,6 +6,7 @@
   import { onMount } from "svelte";
   import "./launcher.css";
   import { LauncherApi } from "./api";
+  import { followOpenApps } from "./openApps";
   import { LauncherState } from "./state.svelte";
   import Setup from "./setup/Setup.svelte";
   import Window from "./window/Window.svelte";
@@ -29,8 +30,11 @@
       }
     };
     addEventListener("hashchange", hash);
+    // The apps open in this session (the tray app says): "Open" on their cards.
+    const unfollow = followOpenApps((apps) => (st.openApps = apps));
     return () => {
       removeEventListener("hashchange", hash);
+      unfollow();
       st.stop();
     };
   });

@@ -27,8 +27,11 @@
   import { session } from "../../state/session.svelte";
   import { mediaPrep } from "../../state/mediaPrep.svelte";
   import { prepBadge } from "./prep";
-  import { shell } from "../../state/shell.svelte";
-  import { RAIL, daysLeft, formatBytes, formatDuration, matchesFilter, mediaKind, plural, railIndex, railTarget, shortTime, storageParts } from "./logic";
+  import { RAIL, daysLeft, formatBytes, formatDuration, importsHere, matchesFilter, mediaKind, plural, railIndex, railTarget, shortTime, storageParts } from "./logic";
+  import MenuButton from "../../shell/MenuButton.svelte";
+  import { importItems } from "../../shell/orielMenu";
+  import { importMenuContext } from "../../shell/importMenu.svelte";
+  import { packages } from "../../state/packages.svelte";
   import Plus from "lucide-svelte/icons/plus";
   import MediaTools from "./MediaTools.svelte";
   import UploadsTray from "./UploadsTray.svelte";
@@ -275,6 +278,9 @@
     binView ? binCount : view.kind === "media" ? media.length : view.kind === "trash" ? libraryPage.trash.length : view.kind === "collections" ? libraryPage.collections.length : rows.length,
   );
   let importOpen = $state(false);
+  // The Import button's items: the Oriel menu's Import pane's, from the same source.
+  let connStatus = $derived(conn.status);
+  let importMenu = $derived(importItems(importMenuContext($connStatus.phase === "online")));
   // Import ▸ Media Files… (and the media bin's import buttons) open the Import panel.
   $effect(() => {
     if (libraryPage.importPending && view.kind === "media") {
@@ -391,8 +397,6 @@
       <Button size="sm" variant="ghost" onclick={() => libraryPage.endEdit()}>Done</Button>
     {:else if view.kind === "songs"}
       <Button size="sm" variant="outline" disabled={readOnly} onclick={() => session.newPresentation()}>+ New song</Button>
-      <Button size="sm" variant="ghost" disabled={readOnly} title="A song with chords from a ChordPro file or pasted text" onclick={() => shell.appAction("importChordPro")} data-testid="import-chordpro">Import ChordPro…</Button>
-      <Button size="sm" variant="ghost" disabled={readOnly} title="Songs downloaded from CCLI SongSelect (lyrics .txt, ChordPro, .usr) or pasted SongSelect lyrics" onclick={() => shell.appAction("importSongSelect")} data-testid="import-songselect">Import SongSelect…</Button>
     {:else if view.kind === "themes"}
       <Button size="sm" variant="outline" disabled={readOnly || libraryPage.busy} onclick={() => libraryPage.createTheme()}>+ New theme</Button>
     {:else if view.kind === "media"}
@@ -400,13 +404,16 @@
         <Select label="Bin or media playlist that Add uses" options={addTargets} bind:value={addTarget} style="width: 150px" />
         <Button size="sm" variant="ghost" disabled={readOnly || binsPage.busy || !addTarget || !libraryPage.selected} title="Adds the selected file to the chosen bin or media playlist" onclick={addSelected}>Add</Button>
       {/if}
-      <Button size="sm" variant="outline" disabled={readOnly} aria-expanded={importOpen} onclick={() => (importOpen = !importOpen)}>+ Import</Button>
     {:else if view.kind === "groups"}
       <Button size="sm" variant="outline" disabled={readOnly || binsPage.busy} onclick={() => binsPage.createGroup()}>+ New group</Button>
     {:else if view.kind === "collections"}
       <Button size="sm" variant="outline" icon={Plus} disabled={readOnly || libraryPage.busy} onclick={() => libraryPage.createCollection()}>New collection</Button>
     {:else if view.kind === "trash"}
       <Button size="sm" variant="outline" disabled={!libraryPage.trash.length || readOnly} onclick={() => libraryPage.emptyTrash()}>Empty trash</Button>
+    {/if}
+    {#if !editing && importsHere(view.kind)}
+      <!-- The one import control: the Oriel menu's Import items (importItems), last in the head. -->
+      <MenuButton label="Import" items={importMenu} title="Import songs, slides, media or a library" testid="library-import" testidPrefix="import" onopen={() => void packages.loadRules()} />
     {/if}
   </div>
 
@@ -473,8 +480,8 @@
               : libraryPage.mediaFilter === "missing"
                 ? "Nothing is missing here."
                 : view.media === "image"
-                  ? "No images in this collection yet. Use + Import or drop files here."
-                  : "No videos in this collection yet. Use + Import or drop files here."}
+                  ? "No images in this collection yet. Use Import ▸ Media Files… or drop files here."
+                  : "No videos in this collection yet. Use Import ▸ Media Files… or drop files here."}
           </p>
         {/each}
       </div>

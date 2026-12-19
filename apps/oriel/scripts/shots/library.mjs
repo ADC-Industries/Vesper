@@ -113,6 +113,27 @@ export default async function ({ page, stub, openPage, shot, settle, step }) {
     await shot("page-library-song");
   });
 
+  await step("import menu (songs), next to the Oriel menu's Import pane", async () => {
+    // The Library's one Import button: the Oriel menu's Import items, drawn as its pane.
+    await page.getByTestId("library-import").click();
+    await settle(250);
+    await page.getByTestId("import-chordpro").waitFor();
+    await shot("page-library-import-menu-songs");
+    // Keys: ↓ highlights the first row, Esc closes (back to the button).
+    await page.keyboard.press("ArrowDown");
+    await settle(150);
+    await shot("page-library-import-menu-keys");
+    await page.keyboard.press("Escape");
+    await settle(200);
+    await page.locator(".oriel .logo").click();
+    await settle(200);
+    await page.locator('[data-cat="3"]').hover();
+    await settle(200);
+    await shot("oriel-menu-import");
+    await page.keyboard.press("Escape");
+    await settle(200);
+  });
+
   await step("search", async () => {
     await page.locator(".what input[type=search]").fill("lantern");
     await settle(500);
@@ -203,8 +224,11 @@ export default async function ({ page, stub, openPage, shot, settle, step }) {
     await node("Images").click();
     await settle(300);
     await ctl(stub.url, { uploadDelay: 2500 });
-    await page.locator(".what").getByRole("button", { name: "+ Import" }).click();
-    await settle(200);
+    await page.getByTestId("library-import").click();
+    await settle(250);
+    await shot("page-library-import-menu-media");
+    await page.getByTestId("import-media-files").click();
+    await settle(300);
     await shot("page-library-import");
     const mb = 1024 * 1024;
     // Playwright takes at most 50 MB of file buffers per call.

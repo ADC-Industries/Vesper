@@ -8,6 +8,7 @@
   import "./tray.css";
   import { LauncherApi } from "./api";
   import * as L from "./logic";
+  import { followOpenApps } from "./openApps";
   import type { CheckView, Overview } from "./types";
   import Star from "./Star.svelte";
 
@@ -15,6 +16,8 @@
   let ov = $state.raw<Overview | null>(null);
   let checked = $state("");
   let checking = $state(false);
+  // The apps open in this session (the tray app says, while the flyout shows).
+  let openApps = $state.raw<string[] | null>(null);
   let fly = $state<HTMLDivElement | null>(null);
   let lastH = 0;
   // The tray app acts on these navigations (open the window, Check this PC, hide, quit, size).
@@ -40,7 +43,7 @@
 
   // The window takes the flyout's height.
   $effect(() => {
-    void [s, apps, site, checked, checking, lastCheck];
+    void [s, apps, site, checked, checking, lastCheck, openApps];
     void tick().then(() => {
       if (!fly) return;
       const h = Math.ceil(fly.getBoundingClientRect().height);
@@ -98,9 +101,11 @@
       void refresh();
     };
     addEventListener("focus", focus);
+    const unfollow = followOpenApps((a) => (openApps = a));
     return () => {
       clearInterval(timer);
       removeEventListener("focus", focus);
+      unfollow();
     };
   });
 </script>
@@ -125,24 +130,25 @@
     {/if}
     {#if ov && apps.length}
       <!-- The apps the Launcher runs (Start), and those it only installs: an app with a window
-           (Oriel, Transept, Cantor | Live) opens through the tray app (/tray/do/launch, as the
-           window's Open; one already open comes to the front); a package of programs opens
-           the Launcher. -->
+           (Oriel, Transept, Cantor | Live) launches through the tray app (/tray/do/launch, as the
+           window's Launch / Open), and one the tray app says is open reads "Open" and comes to
+           the front; a package of programs opens the Launcher. -->
       <div class="sep" role="separator"></div>
       <span class="cap" aria-hidden="true">ON THIS PC</span>
       {#each apps as p (p.product)}
         {@const t = L.tile(p.product, p.name)}
-        {@const ps = L.productState(p)}
+        {@const open = L.isOpen(openApps, p.product)}
+        {@const ps = L.appState(p, open)}
         {@const startable = L.isApp(ov, p.product) && p.state !== "running"}
-        {@const o = L.openApp(ov, p, true)}
+        {@const o = L.openApp(ov, p, true, false, open)}
         {@const openable = o.show && !o.disabled}
         <button
           type="button"
           role="menuitem"
           class="item"
           data-do={startable ? "start:" + p.product : openable ? "launch:" + p.product : "open"}
-          aria-label="{p.name}: {ps[0]}{startable ? '. Start it' : openable ? '. Open it' : ''}"
-          title={o.problem || o.disabled || undefined}
+          aria-label="{p.name}: {ps[0]}{startable ? '. Start it' : openable ? (o.label === 'Open' ? '. Bring it to the front' : '. Launch it') : ''}"
+          title={o.problem || o.disabled || (openable ? (o.label === "Open" ? `Bring ${p.name}'s window to the front` : `Launch ${p.name}`) : undefined)}
           onclick={() => (startable ? void start(p.product) : openable ? tray("launch?p=" + encodeURIComponent(p.product)) : tray("open"))}
         >
           <span class="tile" style="background:{t[1]}" aria-hidden="true">{t[0]}</span><span>{p.name}</span>

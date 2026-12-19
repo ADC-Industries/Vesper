@@ -2,46 +2,47 @@
   // The Oriel menu: the logo button and the canvas's two-pane menu (categories left, items
   // right). Content from orielMenu.ts, keys from menu.ts (paneMenuKey). F10 opens it. Lit while
   // the Settings page is open (the header's highlight for it).
-  import Check from "lucide-svelte/icons/check";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
   import Logo from "../components/Logo.svelte";
   import { APP_NAME } from "../config";
   import { useLive } from "../live";
-  import { isTauri } from "../tauri";
   import { session } from "../state/session.svelte";
   import { shell } from "../state/shell.svelte";
   import { showView } from "../state/show.svelte";
-  import { slidesImport } from "../state/slidesImport.svelte";
   import { packages } from "../state/packages.svelte";
   import { openFrom } from "../state/openFrom.svelte";
   import { sendTo } from "../state/sendTo.svelte";
-  import { importProPresenter } from "../state/ppImport.svelte";
-  import { CLOSED, clickItem, hoverItem, inCategories, paneMenuKey, pickCategory, type MenuItem, type MenuNav } from "./menu";
+  import { CLOSED, clickItem, hoverItem, inCategories, paneMenuKey, pickCategory, type MenuNav } from "./menu";
   import { orielMenu } from "./orielMenu";
+  import { importMenuContext } from "./importMenu.svelte";
+  import MenuPane from "./MenuPane.svelte";
   import { editTargets } from "./editTargets.svelte";
-  import { libraryPage } from "../state/library.svelte";
   import { sitePage, siteState } from "../state/site.svelte";
 
   const live = useLive();
   const screensEnabled = live.screensEnabled;
   const options = live.options;
 
+  // (Mounted per connection, with MainView: its status says whether the Library is read only.)
+  const connStatus = session.conn?.status;
+  let online = $derived(connStatus ? $connStatus?.phase === "online" : true);
+
   let nav = $state<MenuNav>(CLOSED);
   let root = $state<HTMLElement | null>(null);
   let logo = $state<HTMLButtonElement | null>(null);
-  const desktop = isTauri();
 
   $effect(() => {
     shell.menuOpen = nav.open !== null;
   });
 
-  let menus = $derived(
-    orielMenu({
+  let menus = $derived.by(() => {
+    // The Import pane's state and actions are the Library's Import button's too (importMenu).
+    const imp = importMenuContext(online);
+    return orielMenu({
+      ...imp,
       appName: APP_NAME,
-      desktop,
       route: shell.route,
-      available: (r) => shell.available(r),
       undoLabel: session.undoState.undoLabel,
       redoLabel: session.undoState.redoLabel,
       undoBusy: session.undoState.busy,
@@ -52,9 +53,8 @@
       mediaVisible: showView.mediaVisible,
       edit: { can: (c) => editTargets.can(c), run: (c) => editTargets.run(c) },
       updates: siteState.has("updates"),
-      packageRefusal: { backup: packages.refusal("backup"), import: packages.refusal("import") },
       act: {
-        app: (id) => shell.appAction(id),
+        ...imp.act,
         newPlaylistFolder: () => void session.newPlaylist(true),
         newLibrary: () => void session.newLibrary(),
         setSlideView: (v) => showView.setSlideView(v),
@@ -67,20 +67,16 @@
         diagnostics: () => shell.closeDialogs() && (shell.showDiagnostics = true),
         about: () => shell.closeDialogs() && (shell.showAbout = true),
         disconnect: () => session.disconnect(),
-        importSlides: () => slidesImport.open(),
-        importMedia: () => libraryPage.openMediaImport(),
         checkUpdates: () => {
           sitePage.tab = "updates";
           shell.go("site");
         },
-        packages: (w) => (w === "import" ? packages.openImport() : w === "playlist" ? packages.openPlaylist() : packages.openCollection()),
         sendTo: () => sendTo.open(),
         openFrom: () => openFrom.open(),
-        importProPresenter: (opts) => importProPresenter(opts),
         exportDialog: (k) => shell.closeDialogs() && (shell.exportDialog = k),
       },
-    }),
-  );
+    });
+  });
 
   let items = $derived(nav.open === null ? [] : (menus[nav.open]?.items ?? []));
 
@@ -145,9 +141,6 @@
     run(r.run);
   }
 
-  function noteOf(it: MenuItem): string {
-    return it.type === "item" ? (it.note ?? it.shortcut ?? "") : "";
-  }
 </script>
 
 <svelte:window onkeydowncapture={onKey} onpointerdowncapture={onPointerDown} onblur={() => close()} />
@@ -187,33 +180,13 @@
           </button>
         {/each}
       </div>
-      <div class="items" role="group" aria-label={menus[nav.open]?.label}>
-        {#each items as it, i (i)}
-          {#if it.type === "separator"}
-            <div class="sep" role="separator"></div>
-          {:else if it.type === "header"}
-            <div class="hdr" role="presentation">{it.label}</div>
-          {:else}
-            <button
-              role={it.checked === undefined ? "menuitem" : "menuitemcheckbox"}
-              class="it"
-              class:hot={!inCategories(nav) && nav.path[0] === i}
-              class:dis={it.disabled}
-              aria-disabled={it.disabled ? "true" : undefined}
-              aria-checked={it.checked === undefined ? undefined : it.checked}
-              title={it.title}
-              tabindex="-1"
-              data-item={i}
-              onpointerenter={() => (nav = hoverItem(menus, nav, 0, i))}
-              onclick={() => onItemClick(i)}
-            >
-              <span class="ck">{#if it.checked}<Check size={14} strokeWidth={2.4} />{/if}</span>
-              <span class="lbl">{it.label}</span>
-              <span class="sc" class:later={!!it.note}>{noteOf(it)}</span>
-            </button>
-          {/if}
-        {/each}
-      </div>
+      <MenuPane
+        {items}
+        label={menus[nav.open]?.label}
+        hot={inCategories(nav) ? -1 : (nav.path[0] ?? -1)}
+        onhover={(i) => (nav = hoverItem(menus, nav, 0, i))}
+        onpick={onItemClick}
+      />
     </div>
   {/if}
 </div>
@@ -287,71 +260,5 @@
   }
   .cat.on {
     background: var(--accent-sel);
-  }
-  .items {
-    width: 300px;
-    padding: 4px;
-    display: flex;
-    flex-direction: column;
-    max-height: min(520px, calc(100vh - 80px));
-    overflow-y: auto;
-  }
-  .it {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 10px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--text);
-    text-align: left;
-    font-size: var(--fs);
-    flex: none;
-  }
-  .it.hot:not(.dis),
-  .it:focus-visible {
-    background: var(--accent-sel);
-    outline: none;
-  }
-  .it.dis {
-    color: var(--text-disabled);
-    cursor: default;
-  }
-  .ck {
-    width: 14px;
-    flex: none;
-    display: grid;
-    place-items: center;
-    color: var(--accent-ring);
-  }
-  .lbl {
-    flex: 1;
-    white-space: nowrap;
-  }
-  .sc {
-    color: var(--text-meta);
-    font-size: 11.5px;
-    white-space: nowrap;
-  }
-  .sc.later {
-    font-style: italic;
-    color: var(--text-disabled);
-  }
-  .sep {
-    height: 1px;
-    margin: 4px 6px;
-    background: var(--line-strong);
-    flex: none;
-  }
-  .hdr {
-    padding: 8px 10px 3px 32px;
-    font-size: var(--fs-xs);
-    font-weight: 700;
-    letter-spacing: var(--label-tracking);
-    text-transform: uppercase;
-    color: var(--text-label);
-    flex: none;
   }
 </style>

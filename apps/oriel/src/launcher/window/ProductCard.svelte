@@ -2,8 +2,9 @@
   // One product on this PC: its tile, version and state, the "stopped by itself" panel, the
   // update's question and a failed update's outcome, and Open / Start / Stop / Update / Go back /
   // Logs. Its actions go through the shared machine state (`st.products`). Update and Go back
-  // only while the site leaves updates to this PC (`L.localUpdates`); Open (an app with a
-  // window, in the tray app's window) asks the tray app to start it.
+  // only while the site leaves updates to this PC (`L.localUpdates`); Launch (an app with a
+  // window, in the tray app's window) asks the tray app to start it, and Open (one the tray app
+  // says is open in this session: its state reads "Open") to bring its window to the front.
   import type { LauncherProduct } from "$protocol";
   import * as L from "../logic";
   import type { LauncherState } from "../state.svelte";
@@ -11,11 +12,12 @@
   let { st, p }: { st: LauncherState; p: LauncherProduct } = $props();
   let ov = $derived(st.ov!);
   let ui = $derived(st.cardUi[p.product] ?? {});
-  let label = $derived(L.productState(p)[0]);
-  let cls = $derived(L.productState(p)[1]);
+  let isOpen = $derived(L.isOpen(st.openApps, p.product));
+  let label = $derived(L.appState(p, isOpen)[0]);
+  let cls = $derived(L.appState(p, isOpen)[1]);
   let tile = $derived(L.tile(p.product, p.name));
   let avail = $derived(ov.available[p.product]);
-  let open = $derived(L.openApp(ov, p, st.inTray, !!ui.busy));
+  let open = $derived(L.openApp(ov, p, st.inTray, !!ui.busy, isOpen));
   let c = $derived(L.card(ov, p, open.show));
   let running = $derived(p.state === "running");
   let busy = $derived(!!ui.busy || ["starting", "updating", "rollingBack"].includes(p.state));
@@ -90,9 +92,9 @@
         class="btn pri sm"
         data-act="open-app"
         disabled={!!open.disabled}
-        title={open.disabled || `Open ${p.name}`}
+        title={open.disabled || (open.label === "Open" ? `Bring ${p.name}'s window to the front` : `Launch ${p.name}`)}
         aria-describedby={open.disabled ? `open-why-${p.product}` : undefined}
-        onclick={() => st.openApp(p.product)}>Open</button
+        onclick={() => st.openApp(p.product)}>{open.label}</button
       >{/if}
     {#if c.start}<button type="button" class="btn pri sm" data-act="start" disabled={busy} onclick={() => run(() => st.startStop(p.product, "start"))}>Start</button>{/if}
     {#if c.stop}<button type="button" class="btn sm" data-act="stop" disabled={busy} onclick={() => run(() => st.startStop(p.product, "stop"))}>Stop</button>{/if}
