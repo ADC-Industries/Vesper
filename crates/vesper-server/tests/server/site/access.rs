@@ -3,7 +3,8 @@
 //! - codes carry a role: a minted code works once and gives its role; the rolling code gives
 //!   admin until the site is set up, operator after, and admins read it remotely;
 //! - one row per PC: a Launcher's pairing makes its machine key and its PC's Oriel key (a
-//!   display box only its machine key); Remove revokes every key of the row;
+//!   display box only its machine key); Remove revokes every key of the row; a rename renames
+//!   its keys (IDN's `api_key_rename`), a key that can't be renamed never holding it up;
 //! - the admin password: set by an admin with the current one, reset only on the server
 //!   machine (trusted, or a machine request under `--no-trust-localhost`), audited;
 //! - the set-up flag: the first PC paired holds the setup, others are told who does; take over;
@@ -161,6 +162,67 @@ async fn codes_carry_a_role_and_the_rolling_code_gives_operator_once_set_up() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_that_cant_be_renamed_never_holds_up_its_pcs_rename() {
+    let fx = fixture("site-access-pc-rename");
+    let server = start_site(&fx, true).await;
+    let addr = server.addr;
+    let booth = pair(&server, "Booth").await;
+    let adm = Some(booth.as_str());
+    let r = pair_with(addr, "Laptop", &server.pairing_code(), json!({})).await;
+    let laptop = ok(&r, 200, "pair")["token"].as_str().unwrap().to_string();
+    let key = idn_open_protocol::trust::token::peek(&laptop)
+        .unwrap()
+        .sub
+        .strip_prefix("key:")
+        .unwrap()
+        .to_string();
+    let pcs = get_json_auth(addr, "/api/v1/site/pcs", adm).await;
+    let id = pcs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Laptop")
+        .unwrap_or_else(|| panic!("{pcs}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Its key revoked in the Site Manager behind the row's back (the row still names it until
+    // the keys are next read): IDN refuses to rename a revoked key.
+    let site = server.shared.site.clone();
+    let k = key.clone();
+    tokio::task::spawn_blocking(move || site.revoke_key_as_server(&k))
+        .await
+        .unwrap()
+        .unwrap();
+    let r = call(
+        addr,
+        "PUT",
+        &format!("/api/v1/site/pcs/{id}"),
+        adm,
+        Some(json!({"name": "Laptop 2"})),
+    )
+    .await;
+    let row = ok(&r, 200, "renamed anyway");
+    assert_eq!(row["name"], "Laptop 2", "{row}");
+    let kept = row["keysNotRenamed"]
+        .as_array()
+        .expect("said in the answer");
+    assert_eq!(kept.len(), 1, "{row}");
+    assert!(
+        kept[0].as_str().unwrap().starts_with(&format!("{key}: ")),
+        "{row}"
+    );
+    let audit = get_json_auth(addr, "/api/v1/site/audit?n=50", adm).await;
+    assert!(
+        audit_has(&audit, "pc/update", |e| e["ok"] == true
+            && e["detail"]["keysNotRenamed"][0] == kept[0]),
+        "{audit}"
+    );
+    server.shutdown().await.unwrap();
+    std::fs::remove_dir_all(&fx.dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_launchers_pc_gets_its_keys_and_remove_revokes_them_all() {
     let fx = fixture("site-access-pcs");
     // Not trusting its machine: a revoked key is nobody (never the server machine).
@@ -287,6 +349,41 @@ async fn a_launchers_pc_gets_its_keys_and_remove_revokes_them_all() {
         (&row["name"], &row["role"]),
         (&json!("Lobby"), &json!("operator"))
     );
+    assert!(
+        row.get("keysNotRenamed").is_none(),
+        "every key renamed: {row}"
+    );
+    // Its keys are renamed as pairing names them, and go on working.
+    let keys = get_json_auth(addr, "/api/v1/site/api-keys", adm).await;
+    let mut names: Vec<&str> = keys
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|k| k["pc"] == machine)
+        .map(|k| k["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "Cantor | Live – Lobby",
+            "Oriel – Lobby",
+            "Transept – Lobby",
+            "Vesper Launcher – Lobby"
+        ],
+        "{keys}"
+    );
+    assert_eq!(status_of(addr, &oriel).await, 200, "the renamed key works");
+    // A role alone renames nothing.
+    let r = call(
+        addr,
+        "PUT",
+        &format!("/api/v1/site/pcs/{machine}"),
+        adm,
+        Some(json!({"role": "operator"})),
+    )
+    .await;
+    assert!(ok(&r, 200, "role").get("keysNotRenamed").is_none());
     assert_eq!(
         call(
             addr,

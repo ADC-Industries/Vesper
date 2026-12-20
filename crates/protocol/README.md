@@ -927,7 +927,7 @@ The site's machines and apps reaching the site's server over IDN's link (the Sit
 
 - **The Site Manager owns remote access** (IDN's remote access setting, idn-site-manager §SM.17.2, kept in the site's store, its tokens in a private file of its own): Vesper reads and sets it through IDN's host API and keeps no copy. `RemoteAccessSettings` is the whole setting; a `PUT` sets all of it (a part left out is off), each Site Manager part at once (no restart; IDN checks the whole setting first and changes nothing when a part is wrong: `400` with IDN's words).
   - **The door:** the link's QUIC port, UDP **29206**, is the site's one way in from outside (the machines' link, IDN Voice and site media); the link's HTTP port **8080** carries the WebSocket link `/idn/link` (what a TLS proxy or a tunnel points at; `GET /healthz`). A machine links over the WebSocket first and moves to QUIC by hole punching or through a forwarded port.
-  - `quicPublic`: the door as forwarded by hand on the router (`host:port`).
+  - `quicPublic`: the door as forwarded by hand on the router, a list in the order machines try it (5 s each: put the address most machines reach first), at most 8 (`REMOTE_ACCESS_MAX_QUIC_PUBLIC`), no address twice. Each `host:port`, or `*:port`: the Site Manager's own public address as STUN learns it, with that port (a port forwarded on a home connection whose address changes). Port 1–65535; a single string is refused (`400`).
   - `stun`: the STUN servers for hole punching (empty: no hole punching; the answer's `stunDefault` are IDN's own, what Oriel uses when the switch is on and none is typed).
   - `portmap`: ask the router to forward the door's port (PCP, NAT-PMP, UPnP IGD).
   - `ddns`: the built-in **DDNS** updater (`provider` `off`, `dyndns2` with `server` and `user`, `cloudflare`, `duckdns`; `hosts`, `ipv6`, `checkSeconds`, 0: IDN's default 300) keeps names on the public address a STUN server sees.
@@ -1039,7 +1039,7 @@ The rolling code is readable remotely now. `siteChanged pairingCodes` is sent ea
 | Route | Body → answer | Who | Errors |
 |---|---|---|---|
 | `GET /site/pcs` | → `SitePc[]`, by name: each with its Launcher key and `apps: SitePcApp[]` (`{app, key, state: notInstalled \| inUse}`; empty for a display box) | paired | |
-| `PUT /site/pcs/{id}` | `PutPc {name?, role?}` → `SitePc` (1–40 characters; its keys keep the name they were made with: IDN can't rename a key) | `admin` | `400` name, `404` |
+| `PUT /site/pcs/{id}` | `PutPc {name?, role?}` → `SitePc` (1–40 characters). A new name renames the PC's keys too, as pairing names them (`Vesper Launcher – <name>`, `Oriel – <name>`, `Transept – <name>`, …; IDN's `api_key_rename`: the keys go on working). A key that can't be renamed keeps its old name and never holds up the rename: the answer's `keysNotRenamed` (`"<key id>: <why>"`) and the audit (`pc/update`, `keysNotRenamed`) say which | `admin` | `400` name, `404` |
 | `DELETE /site/pcs/{id}` | → `204`: **Remove** revokes every key of the row (the Launcher's and every app's), ends its sessions, and releases the setup if it held it (its Launcher's queued actions stay listed, but its key no longer fetches them) | `admin` | `404`; `503` when a key couldn't be revoked (the row is gone anyway) |
 | `DELETE /site/pcs/me` | → `204`: the calling PC's own row goes (Oriel that received the PC's key from its Launcher drops the Oriel-only row it paired by itself before) | Oriel key of a row **without** a Launcher key | `409` the row has a Launcher key |
 | `POST /updates/launchers/{machineId}/app-key/{app}` | `{}` → `201 PairedKey`: the PC's key for `app` (`oriel`, `transept`), made or **re-issued** (the one before is revoked; the other apps' keys stay). The PC's role stays | that machine's Launcher key only | `404` another app, `403` any other key, `503` the Site Manager isn't running |
@@ -2699,7 +2699,7 @@ files back and starts it again.
 
 | Route | |
 |---|---|
-| `GET   /api/v1/cantor` | `CantorState {status, desk, busSources}`: Vesper's `CantorStatus`, the desk's state as the engine reports it (`desk` is null while it doesn't run) and each desk bus's two sources in the engine's output patch (`busSources`: `{"main": ["bus:0", "bus:1"], "aux:3": […], "group:N", "matrix:N", "fx:N", "stream", "headphones"}`) |
+| `GET   /api/v1/cantor` | `CantorState {status, desk, busSources, deskFrames}`: Vesper's `CantorStatus`, the desk's state as the engine reports it (`desk` is null while it doesn't run), each desk bus's two sources in the engine's output patch (`busSources`: `{"main": ["bus:0", "bus:1"], "aux:3": […], "group:N", "matrix:N", "fx:N", "stream", "headphones"}`) and the desk's own clock, read with `desk` (`deskFrames`: samples it has run since it started, at 48 kHz: IDN's `samples_run`; it falls behind the wall clock when blocks run late, and recordings and the soundcheck's `position` go by it) |
 | `PUT   /api/v1/cantor` | `PutCantor {enabled, block?}` (admins, audited `cantor.settings`) → `CantorState`. `block` (32, 64, 128 or 256, `CANTOR_BLOCKS`; else `400`): the samples a block the desk starts with, kept; a running desk given another one is stopped and started again with it (a moment of silence: Config's "Apply & restart audio") |
 | `GET   /api/v1/cantor/sources` | `CantorSources {site, sources, receiver, inputs, routes, problem?}`, read from the engine's routing data (`Console::routing()`): the network's sources by their names as given and this machine's transmitters as `machine (name)` (`CantorSource {name, channels (0: not known), machine, device?, kind?, channelNames}`, device and channel names as this machine's IDN Node heard them from the site; the desk's own transmitter and endpoints left out); the desk's own receiver (`receiver`, the engine's `desk.receiver`), its channels (`inputs`) and the routes onto it (`CantorRoute {input (from 1), source, sourceChannel (from 0)}`): a desk input below `inputs` with no route is free. `problem` (and nothing listed) while the desk doesn't run or without an IDN Node on this machine. Config's "Sources found on IDN": Add routes a source's channels onto free desk inputs with the engine's `route {receiver: <receiver>, changes: [{ch, tx, tx_ch}]}` (`ch`, `tx_ch` from 0), Take off sends the same inputs without `tx` (cleared). The desk routes only onto its own receiver (and its own transmitter onto another receiver on this machine); other routes are refused by the engine |
 | `PATCH /api/v1/cantor` | `PatchCantor {commands: [{cmd, body}]}` (1–64; the role the commands need) → `CantorState`. Run in order; a refused one is skipped and the rest still run (a batch holds unrelated controls' changes); any refusal is a `400` saying each one (`command N (cmd): why`, joined by `; `). `409` while Cantor is off, `503` while its desk doesn't run |
@@ -2802,7 +2802,14 @@ keeps one: `"eq": [null, {"gain": 3}]` changes band 2 alone). Channels and buses
   `starters_dismiss {}` puts the offer aside), `switcher` (`CantorSwitcher {name, cameras}`,
   absent while no Transept runs here) and `feedback` (`CantorFeedback {bus, name, mode, rings
   (Hz, to 10 Hz), notches: [{hz, depthDb}]}` for each bus ringing or holding notches; looked at
-  every half second, so `cantorChanged` follows a ring within about 0.5 s).
+  every half second, so `cantorChanged` follows a ring within about 0.5 s). `behind`
+  (`CantorBehind {now, count, lastMs, worstMs, totalMs, thresholdMs, sinceMs, last?}`, absent
+  until the desk first fell behind since it started): the desk falling behind real time (a
+  block starting more than `thresholdMs`, IDN's `behind_ms`, 5 ms, after it was due). It
+  changes on IDN's `behind` events only: once when a time behind starts (`now: true`, the
+  figures then) and once when the desk has stayed on time for a second (`now: false`, `last`:
+  `CantorBehindEpisode {times, lastedMs, worstMs, endedMs}`), so `cantorChanged` comes once
+  each, never per block. Cantor | Live shows "Desk running behind — X ms" while `now`.
 - **Vesper's own:** `snapshot_fade {name, fade_s}` (admins): the snapshot's recall fade, 0–10 s
   (`null`: the default 0.2 s again), for a snapshot the desk keeps (another name is a `400`). `snapshot_save` takes an optional `fade_s` too. A
   `snapshot_recall` without `fade_s` uses the snapshot's kept fade. Deleting a snapshot forgets

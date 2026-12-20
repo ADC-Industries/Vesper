@@ -45,8 +45,8 @@ exactly this page, and Vesper's page is now UI over it:
   first, each part at once, a token left out keeping the one there is) and `reach()` (how the
   site is reached now). `GET/PUT /api/v1/site/remote-access` keep their path, roles, `If-Match`
   and audit; `503` without the site's Site Manager or its link.
-- **The Site Manager's** (IDN's saved setting, the one store): the forwarded address
-  (`quicPublic`), hole punching (`stun`, the list; empty: off; IDN's default servers offered as
+- **The Site Manager's** (IDN's saved setting, the one store): the forwarded addresses
+  (`quicPublic`, an ordered list of `host:port` or `*:port`, at most 8), hole punching (`stun`, the list; empty: off; IDN's default servers offered as
   `stunDefault`), asking the router (`portmap`), DDNS (dyndns2 / Cloudflare / DuckDNS), the
   tunnel (quick / token) and site media (`siteMedia`, a switch; its other fields sent back as
   read). Applied at once: no Site Manager restart.

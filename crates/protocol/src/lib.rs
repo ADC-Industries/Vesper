@@ -99,14 +99,15 @@ pub use cantor::{
     CANTOR_MAX_SNAPSHOT_NAME, CANTOR_MAX_SNAPSHOTS, CANTOR_MAX_STEM_BYTES, CANTOR_MAX_STEMS,
     CANTOR_METERS_PER_SECOND, CANTOR_OSC_PORT, CANTOR_SAMPLE_RATE, CANTOR_TALKBACK_CHANNEL,
     CANTOR_TALKBACK_INPUT, CANTOR_TALKBACK_MAX_CHUNK, CANTOR_VESPER_CHANNEL, CANTOR_VESPER_INPUT,
-    CantorCommand, CantorCountIn, CantorFeedback, CantorHeadphonesMessage, CantorLayer,
-    CantorLayerStrip, CantorMackie, CantorMarker, CantorMarkerChange, CantorMetersRequest,
-    CantorNotch, CantorOsc, CantorOscClient, CantorOscCount, CantorOscRefused, CantorPeaks,
-    CantorRecallScope, CantorRecording, CantorRecordingPlace, CantorRecordingTrack,
-    CantorRecordings, CantorRoute, CantorSource, CantorSources, CantorState, CantorStatus,
-    CantorSurfaces, CantorSwitcher, CantorTalkReply, CantorTrack, CantorTrackSection,
-    CantorTrackStem, CantorTracks, PatchCantor, PatchCantorRecording, PostCantorMarker, PutCantor,
-    PutCantorOsc, PutCantorSurfaces, PutCantorTrack,
+    CantorBehind, CantorBehindEpisode, CantorCommand, CantorCountIn, CantorFeedback,
+    CantorHeadphonesMessage, CantorLayer, CantorLayerStrip, CantorMackie, CantorMarker,
+    CantorMarkerChange, CantorMetersRequest, CantorNotch, CantorOsc, CantorOscClient,
+    CantorOscCount, CantorOscRefused, CantorPeaks, CantorRecallScope, CantorRecording,
+    CantorRecordingPlace, CantorRecordingTrack, CantorRecordings, CantorRoute, CantorSource,
+    CantorSources, CantorState, CantorStatus, CantorSurfaces, CantorSwitcher, CantorTalkReply,
+    CantorTrack, CantorTrackSection, CantorTrackStem, CantorTracks, PatchCantor,
+    PatchCantorRecording, PostCantorMarker, PutCantor, PutCantorOsc, PutCantorSurfaces,
+    PutCantorTrack,
 };
 pub use cantor_voice::*;
 pub use cloud_backup::*;

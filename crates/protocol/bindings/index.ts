@@ -61,6 +61,8 @@ export type { CameraPreset } from "./CameraPreset";
 export type { CameraReplyState } from "./CameraReplyState";
 export type { CameraState } from "./CameraState";
 export type { CameraStatus } from "./CameraStatus";
+export type { CantorBehind } from "./CantorBehind";
+export type { CantorBehindEpisode } from "./CantorBehindEpisode";
 export type { CantorCommand } from "./CantorCommand";
 export type { CantorCountIn } from "./CantorCountIn";
 export type { CantorFeedback } from "./CantorFeedback";

@@ -281,6 +281,21 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await page.getByTestId("remote-ddns-state").getByText("Updated 7 minutes ago").waitFor({ timeout: 5000 });
       await settle(200);
       await shot("site-remote-ddns-card");
+      // Forwarded by hand: the ordered list (a name, then `*:port`), with its hint; then moved.
+      await ctl(stub.url, { remote: "forwarded" });
+      const router = page.getByTestId("remote-router");
+      await router.getByTestId("remote-forwarded").locator("input").nth(1).waitFor({ timeout: 5000 });
+      await router.scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-remote-forwarded");
+      await router.getByRole("button", { name: "Move *:29206 up" }).click();
+      if ((await router.locator("#ra-fwd-0").inputValue()) !== "*:29206") throw new Error("the forwarded address didn't move up");
+      await router.getByRole("button", { name: "Add forwarded address" }).click();
+      await router.locator("#ra-fwd-2").fill("*:0");
+      await router.getByText("isn't host:port or *:port").waitFor({ timeout: 5000 });
+      await settle(200);
+      await shot("site-remote-forwarded-edit");
+      await page.getByTestId("remote-apply").getByRole("button", { name: "Revert" }).click();
       // Behind carrier-grade NAT: the warning in plain words.
       await ctl(stub.url, { remote: "cgnat" });
       await page.getByTestId("remote-cgnat").waitFor({ timeout: 5000 });

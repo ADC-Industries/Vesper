@@ -10,12 +10,14 @@ import {
   ddnsLine,
   dnsName,
   draftOf,
+  forwardedAddress,
   hostOf,
   hostPort,
   lines,
   linkAddress,
   machineLine,
   minutesAgo,
+  moveItem,
   outsideCount,
   offSite,
   portLine,
@@ -32,6 +34,7 @@ import {
 const off = (): RemoteAccessSettings => ({
   publicUrls: [],
   portmap: false,
+  quicPublic: [],
   stun: [],
   ddns: { provider: "off", hosts: [], ipv6: false, checkSeconds: 0, tokenSet: false },
   tunnel: { mode: "off", tokenSet: false },
@@ -61,7 +64,7 @@ describe("the draft and its body", () => {
     const b = bodyOf(d);
     expect(b.ddns).not.toHaveProperty("token");
     expect(b.tunnel).not.toHaveProperty("token");
-    expect(b).not.toHaveProperty("quicPublic");
+    expect(b.quicPublic).toEqual([]);
   });
 
   it("sends a token only when typed (left out keeps the one set)", () => {
@@ -116,16 +119,16 @@ describe("the draft and its body", () => {
   it("drops the router fields that are off and keeps dyndns2's user and server only for dyndns2", () => {
     const d = draftOf(off());
     d.portmapGateway = "192.0.2.1";
-    d.quicPublic = "203.0.113.5:29206";
+    d.quicPublic = ["203.0.113.5:29206"];
     d.ddnsUser = "someone";
     expect(bodyOf(d)).not.toHaveProperty("portmapGateway");
-    expect(bodyOf(d)).not.toHaveProperty("quicPublic");
+    expect(bodyOf(d).quicPublic).toEqual([]);
     expect(bodyOf(d).ddns).not.toHaveProperty("user");
     d.portmap = true;
     d.forwarded = true;
     d.ddnsProvider = "dyndns2";
     expect(bodyOf(d).portmapGateway).toBe("192.0.2.1");
-    expect(bodyOf(d).quicPublic).toBe("203.0.113.5:29206");
+    expect(bodyOf(d).quicPublic).toEqual(["203.0.113.5:29206"]);
     expect(bodyOf(d).ddns.user).toBe("someone");
   });
 
@@ -228,11 +231,54 @@ describe("checks", () => {
     d.portmapGateway = "192.0.2.1";
     d.forwarded = true;
     expect(problems(d, off()).quicPublic).toBeDefined();
-    d.quicPublic = "203.0.113.5:29206";
+    d.quicPublic = ["203.0.113.5:29206"];
     expect(problems(d, off())).toEqual({});
     d.stun = true;
     d.stunServers = "nope";
     expect(problems(d, off()).stunServers).toContain("host:port");
+  });
+});
+
+describe("the forwarded addresses", () => {
+  it("is an ordered list: host:port or *:port, at most 8, none twice", () => {
+    const s = { ...off(), quicPublic: ["site.example.org:29206", "*:40000"] };
+    const d = draftOf(s);
+    expect(d.forwarded).toBe(true);
+    expect(d.quicPublic).toEqual(["site.example.org:29206", "*:40000"]);
+    expect(changed(d, s)).toBe(false);
+    moveItem(d.quicPublic, 1, -1);
+    expect(d.quicPublic).toEqual(["*:40000", "site.example.org:29206"]);
+    expect(changed(d, s)).toBe(true);
+    expect(restarts(d, s)).toBe(false);
+    expect(bodyOf(d).quicPublic).toEqual(["*:40000", "site.example.org:29206"]);
+    d.quicPublic.push("  ");
+    expect(bodyOf(d).quicPublic).toEqual(["*:40000", "site.example.org:29206"]);
+    expect(problems(d, off())).toEqual({});
+    d.quicPublic.push("SITE.example.org:29206");
+    expect(problems(d, off()).quicPublic).toContain("twice");
+    d.quicPublic = ["*:0"];
+    expect(problems(d, off()).quicPublic).toContain("*:port");
+    d.quicPublic = Array.from({ length: 9 }, (_, i) => `*:${40001 + i}`);
+    expect(problems(d, off()).quicPublic).toContain("At most 8");
+    d.forwarded = false;
+    expect(problems(d, off())).toEqual({});
+    expect(bodyOf(d).quicPublic).toEqual([]);
+    expect(offSite({ ...off(), quicPublic: ["*:40000"] })).toBe(true);
+  });
+
+  it("checks each form and moves nothing past an end", () => {
+    expect(forwardedAddress("*:29206")).toBe(true);
+    expect(forwardedAddress("*:65536")).toBe(false);
+    expect(forwardedAddress("*")).toBe(false);
+    expect(forwardedAddress("203.0.113.5:29206")).toBe(true);
+    expect(forwardedAddress("[2001:db8::1]:29206")).toBe(true);
+    expect(forwardedAddress("site.example.org")).toBe(false);
+    const l = ["a", "b", "c"];
+    moveItem(l, 0, -1);
+    moveItem(l, 2, 1);
+    expect(l).toEqual(["a", "b", "c"]);
+    moveItem(l, 0, 1);
+    expect(l).toEqual(["b", "a", "c"]);
   });
 });
 
@@ -265,13 +311,14 @@ describe("status in words", () => {
   });
 
   it("says whether the port is open", () => {
-    const s = { portmap: true, stun: STUN_DEFAULT };
+    const s = { portmap: true, stun: STUN_DEFAULT, quicPublic: [] };
     expect(portLine(status({ mapped: "203.0.113.5:29206", mappedVia: "upnp" }), s)).toEqual({ text: "Open: the router forwards 203.0.113.5:29206 (UPnP)", status: "ok" });
     expect(portLine(status({ portmapError: "no router answered" }), s).status).toBe("warn");
-    expect(portLine(status(), { portmap: false, stun: [], quicPublic: "203.0.113.5:29206" }).text).toContain("by hand");
-    expect(portLine(status(), { portmap: false, stun: STUN_DEFAULT }).text).toContain("hole punching");
-    expect(portLine(status({ punched: "203.0.113.5:40000" }), { portmap: false, stun: STUN_DEFAULT }).text).toContain("203.0.113.5:40000");
-    expect(portLine(status(), { portmap: false, stun: [] }).status).toBe("off");
+    expect(portLine(status(), { portmap: false, stun: [], quicPublic: ["203.0.113.5:29206"] }).text).toBe("Forwarded by hand: 203.0.113.5:29206");
+    expect(portLine(status(), { portmap: false, stun: [], quicPublic: ["site.example.org:29206", "*:40000"] }).text).toBe("Forwarded by hand: site.example.org:29206 (+1 more)");
+    expect(portLine(status(), { portmap: false, stun: STUN_DEFAULT, quicPublic: [] }).text).toContain("hole punching");
+    expect(portLine(status({ punched: "203.0.113.5:40000" }), { portmap: false, stun: STUN_DEFAULT, quicPublic: [] }).text).toContain("203.0.113.5:40000");
+    expect(portLine(status(), { portmap: false, stun: [], quicPublic: [] }).status).toBe("off");
   });
 
   it("describes linked machines and counts those outside", () => {

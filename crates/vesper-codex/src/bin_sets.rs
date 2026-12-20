@@ -903,11 +903,7 @@ pub fn asset_for_item(item: &idn_library::Item) -> NewAsset {
             id: item.id.clone(),
             sha256,
         },
-        status: if item.away {
-            MediaStatus::Missing
-        } else {
-            MediaStatus::Online
-        },
+        status: MediaStatus::Online,
         ..MediaAsset::default()
     };
     a.schema_version = model::SCHEMA_VERSION;

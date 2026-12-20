@@ -698,8 +698,8 @@ async fn idn_embedded_audio_matches_the_video() {
         .expect("server starts"),
         Err(_) => start_server(&fx, true, false).await,
     };
-    // No settling wait on a real card: idn-audio's start-up latency step (reported to the
-    // IDN maintainers, 2026-11-19) shows here until IDN fixes it.
+    // No settling wait on a real card either: idn-audio no longer steps its latency ~2 s
+    // after the first start (fixed in idn-audio v0.2.0-Alpha96).
     eprintln!("audio output: {:?}", server.shared.sound.engine.status());
     let mut a = Client::connect(server.addr, "").await;
     let outs = &a.state["screens"][0]["outputs"];

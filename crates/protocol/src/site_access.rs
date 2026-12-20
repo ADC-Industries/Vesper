@@ -217,6 +217,11 @@ pub struct SitePc {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub setup_holder: bool,
+    /// The answer to a rename only (`PUT /site/pcs/{id}`): each of its keys that kept its old
+    /// name, `"<key id>: <why>"` (the PC is renamed anyway; the key goes on working).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub keys_not_renamed: Vec<String>,
 }
 
 /// `PUT /api/v1/site/pcs/{id}`: rename a PC (its keys are renamed with it) or change its role.

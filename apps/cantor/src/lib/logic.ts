@@ -1,11 +1,11 @@
 // The shell's decisions, pure (unit tested): who this window acts as, what the main view shows
 // (Cantor off, not allowed, the pages), the header's snapshot label, the footer's status line
-// and the connection badge.
+// (the desk falling behind among it) and the connection badge.
 
 import type { AuthStatus, SiteRole, SiteSession } from "$protocol";
 import type { SocketPhase } from "@vesper/client";
 import type { Status } from "@vesper/ui";
-import type { CantorStatus } from "$protocol";
+import type { CantorBehind, CantorStatus } from "$protocol";
 
 /** The app's pages (the header's nav). */
 export type PageId = "console" | "phones" | "recordings" | "tracks" | "config";
@@ -157,6 +157,43 @@ export function engineLine(e: DeskInfo | null): { format: string | null; dsp: st
   const parts = [rateText(e.sampleRate), `${e.block} samples`];
   if (e.latencyMs !== undefined) parts.push(`${e.latencyMs.toFixed(1)} ms round trip`);
   return { format: parts.join(" · "), dsp: e.dspPercent !== undefined ? `DSP ${Math.round(e.dspPercent)}%` : null };
+}
+
+/** One decimal under 10 ms, whole ms above. */
+function msText(ms: number): string {
+  return ms < 10 ? ms.toFixed(1) : String(Math.round(ms));
+}
+
+/** A time span in words: ms under a second, else seconds (one decimal under a minute), else
+ *  minutes. */
+function spanText(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  return `${Math.round(ms / 60_000)} min`;
+}
+
+/** The footer's item for the desk falling behind real time (null: it never did since it
+ *  started). While it is behind: a quiet warning with how late its blocks start; after, the
+ *  last time behind's figures, greyed. `clock` shows a time of day (ms since 1970). */
+export function behindLine(
+  b: CantorBehind | null | undefined,
+  clock: (ms: number) => string = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+): { status: Status; text: string; title: string } | null {
+  if (!b) return null;
+  const all = `Fallen behind ${b.count === 1 ? "once" : `${b.count} times`} since the desk started, ${spanText(b.totalMs)} in all; the worst block started ${msText(b.worstMs)} ms late.`;
+  if (b.now)
+    return {
+      status: "warn",
+      text: `Desk running behind — ${msText(b.lastMs)} ms`,
+      title: `Since ${clock(b.sinceMs)} the desk's blocks start more than ${msText(b.thresholdMs)} ms late: the server is short of time (other programs, or a block size too small). ${all}`,
+    };
+  const e = b.last;
+  if (!e) return null;
+  return {
+    status: "off",
+    text: `Fell behind at ${clock(e.endedMs - e.lastedMs)} for ${spanText(e.lastedMs)} · worst ${msText(e.worstMs)} ms`,
+    title: `The last time behind ended at ${clock(e.endedMs)}${e.times > 1 ? ` (late ${e.times} times in it)` : ""}. ${all}`,
+  };
 }
 
 /** The footer's left-hand item: how the desk stands. */

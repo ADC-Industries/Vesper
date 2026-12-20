@@ -34,8 +34,7 @@ sha256?: string,
  */
 duration?: number, 
 /**
- * Whether its file is on the library's box (`notLocal`: listed, its bytes elsewhere;
- * unavailable to play, never fetched while it plays).
+ * Where its file stands: `local` (the library lists only items whose files it holds).
  */
 state: LibraryItemState, 
 /**

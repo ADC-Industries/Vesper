@@ -297,6 +297,53 @@ pub struct CantorStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub osc: Option<CantorOscCount>,
+    /// The desk falling behind real time (absent until it first did since it started): it
+    /// changes once when the desk starts being behind and once when it is on time again, so
+    /// `cantorChanged` comes once per time behind, never per block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub behind: Option<CantorBehind>,
+}
+
+/// The desk falling behind real time (IDN's desk clock, §M.39), as its `behind` events said
+/// it: a block is behind when its processing starts more than `threshold_ms` after it was due;
+/// one time behind ends once the desk has stayed on time for a second. The figures are those
+/// at the last event (they don't move during a time behind).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CantorBehind {
+    /// Behind now: a time behind started and hasn't ended.
+    pub now: bool,
+    /// Times the desk fell behind since it started.
+    pub count: u64,
+    /// The latest a block started in the newest time behind, ms (at its start while `now`).
+    pub last_ms: f64,
+    /// The latest any block started since the desk started, ms.
+    pub worst_ms: f64,
+    /// The desk's time spent behind since it started, ms.
+    pub total_ms: f64,
+    /// How late a block may start before it counts (the desk's `behind_ms`), ms.
+    pub threshold_ms: f64,
+    /// When the newest time behind started (ms since 1970, Vesper's clock).
+    pub since_ms: i64,
+    /// The last time behind that ended (absent before the first ended).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last: Option<CantorBehindEpisode>,
+}
+
+/// One time behind of the desk, ended.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CantorBehindEpisode {
+    /// The runs of late blocks in it.
+    pub times: u64,
+    /// How long it lasted, ms.
+    pub lasted_ms: f64,
+    /// The latest a block started in it, ms.
+    pub worst_ms: f64,
+    /// When it ended (ms since 1970, Vesper's clock).
+    pub ended_ms: i64,
 }
 
 /// The senders on the desk's OSC port, counted (IDN's state `osc` and its refused senders).
@@ -365,6 +412,12 @@ pub struct CantorState {
     /// reads which buses an endpoint's outputs carry from it, and patches a bus with it.
     #[serde(default)]
     pub bus_sources: BTreeMap<String, Vec<String>>,
+    /// The desk's own clock: the samples (a channel's, at [`CANTOR_SAMPLE_RATE`]) it has run
+    /// since it started (IDN's `samples_run`), read with `desk` (0 while it doesn't run). A desk short of time runs
+    /// its blocks late and falls behind the wall clock; a recording's length and the
+    /// soundcheck's `position` go by this clock, not the wall's.
+    #[serde(default)]
+    pub desk_frames: u64,
 }
 
 /// `PUT /api/v1/cantor` (admins): the setting.

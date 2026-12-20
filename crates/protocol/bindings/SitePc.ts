@@ -51,4 +51,9 @@ lastSeen?: string,
 /**
  * It holds the site's setup ([`SiteSetupState::holder`]).
  */
-setupHolder?: boolean, };
+setupHolder?: boolean, 
+/**
+ * The answer to a rename only (`PUT /site/pcs/{id}`): each of its keys that kept its old
+ * name, `"<key id>: <why>"` (the PC is renamed anyway; the key goes on working).
+ */
+keysNotRenamed?: Array<string>, };

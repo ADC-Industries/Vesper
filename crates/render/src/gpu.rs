@@ -452,6 +452,9 @@ impl Gpu {
                 label: Some("render"),
                 required_features: adapter.features() & wanted,
                 required_limits: limits.clone(),
+                default_queue: wgpu::QueueDescriptor {
+                    label: Some("render"),
+                },
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
                 trace: wgpu::Trace::Off,
@@ -861,6 +864,7 @@ pub(crate) fn create_texture(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     Tex {

@@ -55,9 +55,9 @@ use idn_site_manager::link::server::{
 };
 use protocol::{
     DdnsProvider, DdnsSettings, DdnsState, LINK_API_SERVICE, LINK_CODEX_SERVICE, LINK_MACHINE_TAG,
-    LINK_PC_TAG, LinkedMachine, LinkedVia, OffSiteReach, REMOTE_ACCESS_MAX_URLS, RemoteAccess,
-    RemoteAccessSettings, RemoteAccessStatus, ServicesReach, SiteMediaSettings, SiteMediaState,
-    TunnelMode, TunnelSettings, TunnelState,
+    LINK_PC_TAG, LinkedMachine, LinkedVia, OffSiteReach, REMOTE_ACCESS_MAX_QUIC_PUBLIC,
+    REMOTE_ACCESS_MAX_URLS, RemoteAccess, RemoteAccessSettings, RemoteAccessStatus, ServicesReach,
+    SiteMediaSettings, SiteMediaState, TunnelMode, TunnelSettings, TunnelState,
 };
 use std::net::{Ipv4Addr, SocketAddr};
 
@@ -357,6 +357,54 @@ fn checked_start(want: &RemoteAccessSettings) -> Result<LinkStart, ApiError> {
     })
 }
 
+/// Checks the door's forwarded addresses (`quic_public`, the Site Manager's): trimmed, blanks
+/// dropped; at most [`REMOTE_ACCESS_MAX_QUIC_PUBLIC`], each `host:port` (a name, an IPv4
+/// address or `[IPv6]`) or `*:port` (the Site Manager's own public address as STUN learns it),
+/// the port 1–65535, none twice. Their order is kept: machines try them in it.
+fn checked_quic_public(want: &[String]) -> Result<Vec<String>, ApiError> {
+    let list: Vec<String> = want.iter().filter_map(|a| text(Some(a.as_str()))).collect();
+    if list.len() > REMOTE_ACCESS_MAX_QUIC_PUBLIC {
+        return Err(bad(format!(
+            "at most {REMOTE_ACCESS_MAX_QUIC_PUBLIC} forwarded addresses"
+        )));
+    }
+    for (i, a) in list.iter().enumerate() {
+        if let Some(why) = quic_public_problem(a) {
+            return Err(bad(format!("the forwarded address \"{a}\" {why}")));
+        }
+        if list[..i].iter().any(|b| b.eq_ignore_ascii_case(a)) {
+            return Err(bad(format!("the forwarded address \"{a}\" is given twice")));
+        }
+    }
+    Ok(list)
+}
+
+/// What is wrong with one forwarded address (`None`: nothing).
+fn quic_public_problem(a: &str) -> Option<&'static str> {
+    const FORMS: &str = "isn't host:port or *:port";
+    let Some((host, port)) = a.rsplit_once(':') else {
+        return Some(FORMS);
+    };
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(FORMS);
+    }
+    if !matches!(port.parse::<u32>(), Ok(1..=65535)) {
+        return Some("has a port outside 1–65535");
+    }
+    let host_ok = if host == "*" {
+        true
+    } else if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        v6.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        !host.is_empty()
+            && host.len() <= 253
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    };
+    (!host_ok).then_some(FORMS)
+}
+
 /// IDN's name of a DDNS provider (`None`: off).
 fn provider_name(p: DdnsProvider) -> Option<&'static str> {
     match p {
@@ -402,7 +450,11 @@ pub(crate) fn to_idn(s: &RemoteAccessSettings) -> link_server::RemoteAccess {
     };
     let m = &s.site_media;
     link_server::RemoteAccess {
-        quic_public: text(s.quic_public.as_deref()),
+        quic_public: s
+            .quic_public
+            .iter()
+            .filter_map(|x| text(Some(x.as_str())))
+            .collect(),
         stun: s
             .stun
             .iter()
@@ -727,7 +779,7 @@ impl Site {
             quic: Some(self.cfg.link_quic),
             public_urls,
             // The Site Manager's saved setting decides these (§SM.2.6): none given here.
-            quic_public: None,
+            quic_public: Vec::new(),
             stun: Vec::new(),
             portmap: false,
             ddns: None,
@@ -1339,7 +1391,10 @@ impl Site {
                     Some(Box::new(self.remote_access_of(&h, &ra))),
                 );
             }
-            let start = match checked_start(&want) {
+            let start = match checked_start(&want).and_then(|s| {
+                checked_quic_public(&want.quic_public)?;
+                Ok(s)
+            }) {
                 Ok(s) => s,
                 Err(e) => {
                     drop(r);
@@ -1556,7 +1611,11 @@ mod tests {
         RemoteAccessSettings {
             public_urls: vec![" idn://site.example.org:29206 ".into()],
             portmap_gateway: Some("192.168.50.1".into()),
-            quic_public: Some(" site.example.org:29206 ".into()),
+            quic_public: vec![
+                " site.example.org:29206 ".into(),
+                "  ".into(),
+                "*:29206".into(),
+            ],
             stun: vec!["stun.example.org:3478".into(), "  ".into()],
             portmap: true,
             ddns: DdnsSettings {
@@ -1588,7 +1647,11 @@ mod tests {
     #[test]
     fn vesper_settings_map_to_idns() {
         let idn = to_idn(&every_part());
-        assert_eq!(idn.quic_public.as_deref(), Some("site.example.org:29206"));
+        assert_eq!(
+            idn.quic_public,
+            vec!["site.example.org:29206".to_string(), "*:29206".to_string()],
+            "trimmed, blanks out, in order"
+        );
         assert_eq!(idn.stun, vec!["stun.example.org:3478".to_string()]);
         assert!(idn.portmap);
         let d = idn.ddns.as_ref().unwrap();
@@ -1619,11 +1682,11 @@ mod tests {
         let mut s = every_part();
         s.ddns.check_seconds = 0;
         s.tunnel.mode = TunnelMode::Off;
-        s.quic_public = Some("  ".into());
+        s.quic_public = vec!["  ".into()];
         let idn = to_idn(&s);
         assert_eq!(idn.ddns.unwrap().check_s, None);
         assert!(idn.tunnel.is_none());
-        assert_eq!(idn.quic_public, None, "blank: none");
+        assert!(idn.quic_public.is_empty(), "blank: none");
     }
 
     #[test]
@@ -1637,13 +1700,53 @@ mod tests {
     }
 
     #[test]
+    fn forwarded_addresses_are_checked_in_order() {
+        let list = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            checked_quic_public(&list(&[
+                " site.example.org:29206 ",
+                "",
+                "*:40000",
+                "203.0.113.5:29206",
+                "[2001:db8::1]:29206",
+            ]))
+            .unwrap(),
+            list(&[
+                "site.example.org:29206",
+                "*:40000",
+                "203.0.113.5:29206",
+                "[2001:db8::1]:29206"
+            ]),
+            "trimmed, blanks out, the order kept"
+        );
+        assert!(checked_quic_public(&[]).unwrap().is_empty());
+        let err = |v: &[&str]| checked_quic_public(&list(v)).unwrap_err().message;
+        assert!(err(&["site.example.org"]).contains("isn't host:port or *:port"));
+        assert!(err(&["site.example.org:"]).contains("isn't host:port"));
+        assert!(err(&[":29206"]).contains("isn't host:port"));
+        assert!(err(&["site example.org:29206"]).contains("isn't host:port"));
+        assert!(err(&["[not-v6]:29206"]).contains("isn't host:port"));
+        assert!(err(&["*:0"]).contains("outside 1–65535"));
+        assert!(err(&["site.example.org:65536"]).contains("outside 1–65535"));
+        assert!(err(&["site.example.org:29206", "Site.Example.org:29206"]).contains("given twice"));
+        let nine: Vec<String> = (1..=9).map(|i| format!("*:{}", 40000 + i)).collect();
+        assert!(
+            checked_quic_public(&nine)
+                .unwrap_err()
+                .message
+                .contains("at most 8")
+        );
+        assert_eq!(checked_quic_public(&nine[..8]).unwrap().len(), 8);
+    }
+
+    #[test]
     fn idns_setting_maps_back_without_tokens() {
         let start = LinkStart {
             public_urls: vec!["wss://link.example.org/idn/link".into()],
             portmap_gateway: Some("192.168.50.1".into()),
         };
         let idn = link_server::RemoteAccess {
-            quic_public: Some("site.example.org:29206".into()),
+            quic_public: vec!["site.example.org:29206".into(), "*:40000".into()],
             stun: vec!["stun.example.org:3478".into()],
             portmap: true,
             ddns: Some(DdnsAccess {
@@ -1667,7 +1770,10 @@ mod tests {
         let s = from_idn(&idn, &start);
         assert_eq!(s.public_urls, start.public_urls, "Vesper's own part");
         assert_eq!(s.portmap_gateway.as_deref(), Some("192.168.50.1"));
-        assert_eq!(s.quic_public.as_deref(), Some("site.example.org:29206"));
+        assert_eq!(
+            s.quic_public,
+            vec!["site.example.org:29206".to_string(), "*:40000".to_string()]
+        );
         assert_eq!(s.stun, vec!["stun.example.org:3478".to_string()]);
         assert!(s.portmap);
         assert_eq!(s.ddns.provider, DdnsProvider::Duckdns);

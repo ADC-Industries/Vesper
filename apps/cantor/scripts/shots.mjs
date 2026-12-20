@@ -36,7 +36,8 @@
 //   recording, the soundcheck's markers panel); Tracks (nothing yet; the library and the set list;
 //   playing with a section, a queued jump and a vamp, the patch with a click for the ears only
 //   and a guide the room would hear; the describe dialog; an operator's; with a soundcheck on);
-//   Config ▸ Control surfaces (off; a Mackie surface and OSC on; who is on the OSC port).
+//   Config ▸ Control surfaces (off; a Mackie surface and OSC on; who is on the OSC port). The
+//   desk falling behind (the footer's warning while it is; the last time's figures after).
 //   Synthetic data only.
 // - A step that fails prints a "shots: " line (the checks count them) and the run goes on.
 
@@ -432,6 +433,15 @@ for (const [w, h] of SIZES) {
     await page.keyboard.press("Escape");
     await sleep(200);
   });
+  // The desk falling behind real time: the footer's quiet warning while it is, then the last
+  // time's figures.
+  const nowMs = Date.now();
+  await open({ behind: { now: true, count: 3, lastMs: 8.4, worstMs: 21.5, totalMs: 940, thresholdMs: 5, sinceMs: nowMs - 4000 } }, "#console", 1000);
+  await step("desk running behind", () => page.getByTestId("status-behind").getByText("Desk running behind — 8.4 ms").waitFor({ timeout: 3000 }));
+  await shot("console-behind");
+  await open({ behind: { now: false, count: 3, lastMs: 12.3, worstMs: 21.5, totalMs: 1290, thresholdMs: 5, sinceMs: nowMs - 600_000, last: { times: 2, lastedMs: 1350, worstMs: 12.3, endedMs: nowMs - 598_000 } } }, "#console", 1000);
+  await step("desk behind, over", () => page.getByTestId("status-behind").getByText("worst 12 ms", { exact: false }).waitFor({ timeout: 3000 }));
+  await shot("console-behind-over");
   // Arrow keys nudge the selected fader.
   await open({}, "#console", 1000);
   await step("keys", async () => {

@@ -5,7 +5,7 @@
 //! site as machines when their Launcher pairs ([`crate::PairResponse::link_token`]) and their
 //! apps reach the server through it. Remote access is what reaches it from off site, and the
 //! **Site Manager owns it** (IDN's remote access setting, idn-site-manager §SM.17.2, kept in
-//! the site's store with its tokens in a file of its own): the forwarded address
+//! the site's store with its tokens in a file of its own): the forwarded addresses
 //! ([`RemoteAccessSettings::quic_public`]), hole punching ([`RemoteAccessSettings::stun`]),
 //! asking the router ([`RemoteAccessSettings::portmap`]), the DDNS updater
 //! ([`DdnsSettings`]), the Cloudflare Tunnel ([`TunnelSettings`], run with `cloudflared`,
@@ -36,6 +36,9 @@ use ts_rs::TS;
 pub const REMOTE_ACCESS_MAX_URLS: usize = 16;
 /// The most STUN servers.
 pub const REMOTE_ACCESS_MAX_STUN: usize = 16;
+/// The most forwarded addresses of the door ([`RemoteAccessSettings::quic_public`], IDN's
+/// limit).
+pub const REMOTE_ACCESS_MAX_QUIC_PUBLIC: usize = 8;
 /// The link service under which the Vesper API is offered to the site's machines: an HTTP
 /// connection over a link stream, answered by the server's own API in-process.
 pub const LINK_API_SERVICE: &str = "vesper.api";
@@ -288,11 +291,13 @@ pub struct RemoteAccessSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub portmap_gateway: Option<String>,
-    /// The Site Manager's: the door (UDP 29206) as forwarded by hand on the router,
-    /// `host:port`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub quic_public: Option<String>,
+    /// The Site Manager's: the door (UDP 29206) as forwarded by hand on the router, at most
+    /// [`REMOTE_ACCESS_MAX_QUIC_PUBLIC`] addresses in the order machines try them (5 s each:
+    /// the one most machines reach first). Each `host:port`, or `*:port`: the Site Manager's
+    /// own public address as STUN learns it, with that port (a port forwarded on a connection
+    /// whose address changes). Empty: none forwarded by hand.
+    #[serde(default)]
+    pub quic_public: Vec<String>,
     /// The Site Manager's: STUN servers (`host:port`) for hole punching; empty: no hole
     /// punching ([`RemoteAccess::stun_default`] are IDN's own).
     #[serde(default)]

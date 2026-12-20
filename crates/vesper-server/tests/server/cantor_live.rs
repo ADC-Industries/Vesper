@@ -157,23 +157,50 @@ async fn silent_until(ws: &mut Socket, n: usize, what: &str) {
     }
 }
 
-/// The soundcheck's place in the recording (seconds) now.
-async fn position(addr: SocketAddr) -> f64 {
-    get_json(addr, "/api/v1/cantor").await["desk"]["soundcheck"]["position"]
-        .as_f64()
-        .expect("a soundcheck position")
+/// The desk's own clock in a Cantor state (`deskFrames`), seconds: how much sound it has run.
+/// A loaded machine runs the desk's blocks late, so it falls behind the wall clock; what the
+/// desk records and plays goes by this clock.
+fn desk_secs(st: &Value) -> f64 {
+    if st["desk"].is_object() {
+        assert_eq!(
+            st["deskFrames"], st["desk"]["samples_run"],
+            "the desk's clock is IDN's own, read with the state"
+        );
+    }
+    st["deskFrames"].as_f64().expect("the desk's clock") / f64::from(protocol::CANTOR_SAMPLE_RATE)
 }
 
-/// How fast the soundcheck goes, recording seconds a second, over about `secs` (a turn of a
-/// section `len` long counted).
+/// The soundcheck's place in the recording (seconds) and the desk's clock (seconds), read
+/// together.
+async fn position(addr: SocketAddr) -> (f64, f64) {
+    let st = get_json(addr, "/api/v1/cantor").await;
+    let at = st["desk"]["soundcheck"]["position"]
+        .as_f64()
+        .expect("a soundcheck position");
+    (at, desk_secs(&st))
+}
+
+/// How fast the soundcheck goes, recording seconds a second of the desk's own clock, over
+/// `secs` of it (a turn of a section `len` long counted).
 async fn speed(addr: SocketAddr, secs: f64, len: f64) -> f64 {
-    let (p0, t0) = (position(addr).await, Instant::now());
-    tokio::time::sleep(Duration::from_secs_f64(secs)).await;
-    let (mut p1, t1) = (position(addr).await, Instant::now());
+    let (p0, c0) = position(addr).await;
+    let end = Instant::now() + Duration::from_secs(30);
+    let (mut p1, c1) = loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (p1, c1) = position(addr).await;
+        if c1 - c0 >= secs {
+            break (p1, c1);
+        }
+        assert!(
+            Instant::now() < end,
+            "the desk ran {:.2} s in 30 s",
+            c1 - c0
+        );
+    };
     if p1 < p0 {
         p1 += len;
     }
-    (p1 - p0) / (t1 - t0).as_secs_f64()
+    (p1 - p0) / (c1 - c0)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -212,7 +239,12 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
     let stop = Arc::new(AtomicBool::new(false));
     let feeder = feed_tone(addr, stop.clone());
     tokio::time::sleep(Duration::from_millis(500)).await;
-    patch_ok(
+    // The desk's clock just before the start and the stop, and in each one's answer (read once
+    // the command ran; the stop finishes the files first): the recording starts and stops
+    // within those, so it is no shorter than the desk ran from the start's answer to just
+    // before the stop, and no longer than from just before the start to the stop's answer.
+    let before_start = desk_secs(&get_json(addr, "/api/v1/cantor").await);
+    let started = patch_ok(
         addr,
         json!([{"cmd": "record_start", "body": {"channels": [talk], "name": NAME}}]),
         "record",
@@ -232,7 +264,12 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
         text(&refused)
     );
     tokio::time::sleep(Duration::from_millis(1700)).await;
-    patch_ok(addr, json!([{"cmd": "record_stop"}]), "stop").await;
+    let before_stop = desk_secs(&get_json(addr, "/api/v1/cantor").await);
+    let stopped = patch_ok(addr, json!([{"cmd": "record_stop"}]), "stop").await;
+    let (least, most) = (
+        before_stop - desk_secs(&started),
+        desk_secs(&stopped) - before_start,
+    );
     // The stage goes silent.
     stop.store(true, Ordering::SeqCst);
     feeder.await.unwrap();
@@ -260,10 +297,22 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
         "{r}"
     );
     let secs = r["seconds"].as_f64().unwrap();
-    // About 2.5 s recorded; a box busy with other builds runs the desk's blocks late (seen:
-    // 1.3 s, and 0.8 s in the whole suite's run), so only "about that" is checked.
-    assert!((0.5..4.0).contains(&secs), "{r}");
-    assert!(r["bytes"].as_u64().unwrap() > 300_000, "{r}");
+    assert!(
+        least > 0.0,
+        "the desk's clock stood still while it recorded: {least} s"
+    );
+    // A block or two either way (the clock is counted on the desk's output, a block behind
+    // its mixing; `seconds` in hundredths).
+    assert!(
+        least - 0.02 <= secs && secs <= most + 0.02,
+        "recorded {secs:.3} s; the desk ran {least:.3} s to {most:.3} s from the start to the \
+         stop: {r}"
+    );
+    // A 32-bit float mono track of that length, at least.
+    assert!(
+        r["bytes"].as_f64().unwrap() >= (secs - 0.01) * 48_000.0 * 4.0,
+        "{r}"
+    );
     assert!(r["started"].is_string(), "{r}");
     assert_eq!(r["peaks"], true, "{r}");
     assert_eq!(r["title"], NAME, "{r}");
@@ -371,7 +420,7 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
 
     // The section loop at 0.5×: half the speed of 1×, so a turn lasts twice as long.
     let (from, to) = (0.1, secs - 0.1);
-    let normal = speed(addr, 0.8, secs).await;
+    let normal = speed(addr, 1.0, secs).await;
     patch_ok(
         addr,
         json!([{"cmd": "soundcheck_loop", "body": {"from": from, "to": to, "speed": 0.5, "on": true}}]),
@@ -379,14 +428,10 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
     )
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let slow = speed(addr, 1.2, to - from).await;
+    let slow = speed(addr, 1.5, to - from).await;
     assert!(
-        (0.8..1.25).contains(&normal) && (0.35..0.65).contains(&slow),
-        "1×: {normal:.2} s/s, 0.5×: {slow:.2} s/s"
-    );
-    assert!(
-        (normal / slow - 2.0).abs() < 0.5,
-        "a turn at 0.5× lasts about twice as long: {normal:.2} / {slow:.2}"
+        (0.95..1.05).contains(&normal) && (0.45..0.55).contains(&slow),
+        "1×: {normal:.3} s/s, 0.5×: {slow:.3} s/s (on the desk's clock)"
     );
     let st = get_json(addr, "/api/v1/cantor").await;
     assert_eq!(

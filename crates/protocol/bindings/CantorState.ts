@@ -18,4 +18,11 @@ desk: unknown,
  * bus: `main`, `aux:N`, `group:N`, `matrix:N`, `fx:N`, `stream`, `headphones`. Routing
  * reads which buses an endpoint's outputs carry from it, and patches a bus with it.
  */
-busSources: { [key in string]: Array<string> }, };
+busSources: { [key in string]: Array<string> }, 
+/**
+ * The desk's own clock: the samples (a channel's, at [`CANTOR_SAMPLE_RATE`]) it has run
+ * since it started (IDN's `samples_run`), read with `desk` (0 while it doesn't run). A desk short of time runs
+ * its blocks late and falls behind the wall clock; a recording's length and the
+ * soundcheck's `position` go by this clock, not the wall's.
+ */
+deskFrames: number, };

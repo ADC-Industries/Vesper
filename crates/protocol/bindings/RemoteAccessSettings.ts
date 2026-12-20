@@ -22,10 +22,13 @@ publicUrls: Array<string>,
  */
 portmapGateway?: string, 
 /**
- * The Site Manager's: the door (UDP 29206) as forwarded by hand on the router,
- * `host:port`.
+ * The Site Manager's: the door (UDP 29206) as forwarded by hand on the router, at most
+ * [`REMOTE_ACCESS_MAX_QUIC_PUBLIC`] addresses in the order machines try them (5 s each:
+ * the one most machines reach first). Each `host:port`, or `*:port`: the Site Manager's
+ * own public address as STUN learns it, with that port (a port forwarded on a connection
+ * whose address changes). Empty: none forwarded by hand.
  */
-quicPublic?: string, 
+quicPublic: Array<string>, 
 /**
  * The Site Manager's: STUN servers (`host:port`) for hole punching; empty: no hole
  * punching ([`RemoteAccess::stun_default`] are IDN's own).

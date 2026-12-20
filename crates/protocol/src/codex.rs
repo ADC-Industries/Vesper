@@ -1207,8 +1207,7 @@ pub struct LibraryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub duration: Option<f64>,
-    /// Whether its file is on the library's box (`notLocal`: listed, its bytes elsewhere;
-    /// unavailable to play, never fetched while it plays).
+    /// Where its file stands: `local` (the library lists only items whose files it holds).
     pub state: LibraryItemState,
     /// Its revision in the library (goes up with every change to it): what a change of it
     /// sends back as the one it saw (`RelinkTarget::Library.rev`).

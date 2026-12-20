@@ -188,6 +188,8 @@ pub fn export_all(out_dir: &Path) -> Result<Vec<String>, ExportError> {
         crate::CantorSwitcher,
         crate::CantorFeedback,
         crate::CantorNotch,
+        crate::CantorBehind,
+        crate::CantorBehindEpisode,
         crate::CantorSource,
         crate::CantorSources,
         crate::CantorRecordingPlace,

@@ -64,9 +64,6 @@ pub const HOLDER: &str = "vesper-codex";
 /// a file still copying or just put back is listed again once the library has looked at it,
 /// so a player may try again then.
 pub const NOT_IN_LIBRARY: &str = "is not in the media library";
-/// The end of [`MediaLibrary::resolve`]'s answer for an item the library lists whose file is
-/// elsewhere (IDN's `not_local`): unavailable to play, never fetched while it plays.
-pub const NOT_LOCAL: &str = "is not on this box (the media library holds it elsewhere)";
 /// A restore of a version that is of a set, not of a media item, is refused with this.
 pub const NOT_AN_ITEM: &str = "that version is of a set, not a media item";
 
@@ -95,9 +92,6 @@ pub struct ItemFile {
     pub sha256: Option<String>,
     /// Its revision in the library (IDN's `rev`: up with every change to it).
     pub rev: u64,
-    /// Its file is on this box (IDN's `state` `local`; `not_local`: listed, its bytes
-    /// elsewhere: unavailable, never fetched while it plays).
-    pub local: bool,
     /// Its file's bytes.
     pub size: u64,
 }
@@ -108,7 +102,6 @@ impl ItemFile {
             path,
             sha256: it.sha256.clone(),
             rev: it.rev,
-            local: !it.away,
             size: it.size,
         }
     }
@@ -244,11 +237,7 @@ impl std::fmt::Display for LibraryRefusal {
 /// The library's item `i` as the Codex tells clients.
 pub fn to_library_item(i: idn_library::Item) -> protocol::LibraryItem {
     protocol::LibraryItem {
-        state: if i.away {
-            protocol::LibraryItemState::NotLocal
-        } else {
-            protocol::LibraryItemState::Local
-        },
+        state: protocol::LibraryItemState::Local,
         rev: i.rev,
         id: i.id,
         path: i.path,
@@ -433,11 +422,7 @@ impl MediaLibrary {
     /// The fonts of the open library `srv`, read again.
     fn refresh_fonts(&self, srv: &LibraryServer) {
         self.set_fonts(font_items(srv.catalog().items, |it| {
-            if it.away {
-                (protocol::LibraryItemState::NotLocal, None)
-            } else {
-                (protocol::LibraryItemState::Local, file_of(srv, it))
-            }
+            (protocol::LibraryItemState::Local, file_of(srv, it))
         }));
     }
 
@@ -553,9 +538,7 @@ impl MediaLibrary {
             }
         }
         match self.item(id) {
-            Some(f) if f.local => Ok(f.path),
-            // Listed, its bytes elsewhere: unavailable now, never fetched while it plays.
-            Some(_) => Err(format!("item {id} {NOT_LOCAL}")),
+            Some(f) => Ok(f.path),
             None => Err(format!("item {id} {NOT_IN_LIBRARY}")),
         }
     }
@@ -569,8 +552,7 @@ impl MediaLibrary {
             State::Open(_) => {
                 let file = self.item(id);
                 let (state, rev) = match &file {
-                    Some(f) if f.local => (S::Local, Some(f.rev)),
-                    Some(f) => (S::NotLocal, Some(f.rev)),
+                    Some(f) => (S::Local, Some(f.rev)),
                     None => (S::Missing, None),
                 };
                 Some(protocol::LibraryItemStatus {
@@ -723,7 +705,6 @@ impl MediaLibrary {
     pub(crate) fn note_item(&self, item: &idn_library::Item) {
         if let Some(f) = write(&self.items).get_mut(&item.id) {
             f.rev = item.rev;
-            f.local = !item.away;
             f.sha256 = item.sha256.clone();
         }
     }
@@ -809,7 +790,6 @@ impl MediaLibrary {
                     path: p,
                     sha256: e.sha256.clone(),
                     rev: e.rev,
-                    local: !e.away,
                     size: e.size,
                 },
             );

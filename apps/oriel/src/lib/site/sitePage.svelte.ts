@@ -705,8 +705,18 @@ export class SitePageState {
   /** Takes a one-time code back. */
   cancelCode = (c: SitePairingCode) => (c.id === undefined ? Promise.resolve(false) : this.act("Taking the code back", (s) => s.cancelPairingCode(c.id as number), () => this.loadPairingCodes()));
 
-  /** Renames a PC or changes its role. */
-  putPc = (pc: SitePc, body: PutPc, what: string) => this.act(what, (s) => s.putPc(pc.id, body), () => Promise.all([this.loadPcs(), this.loadStatus()]));
+  /** Renames a PC (its keys with it) or changes its role. A key the server couldn't rename
+   *  keeps its old name: a warning says so (the PC is renamed anyway). */
+  putPc = (pc: SitePc, body: PutPc, what: string) =>
+    this.act(
+      what,
+      async (s) => {
+        const out = await s.putPc(pc.id, body);
+        const kept = out.keysNotRenamed ?? [];
+        if (kept.length) this.notice("warning", keysKeptText(out.name, kept), "site:pcKeys");
+      },
+      () => Promise.all([this.loadPcs(), this.loadStatus(), this.loadSecurity()]),
+    );
 
   /** Removes a PC (the caller confirmed): every key of it is revoked. */
   removePc = (pc: SitePc) => this.act(`Removing ${pc.name}`, (s) => s.removePc(pc.id), () => Promise.all([this.loadPcs(), this.loadSecurity()]));
@@ -775,4 +785,10 @@ export class SitePageState {
 
   /** Takes the setup over from the PC that held it (admins). */
   takeOverSetup = () => this.act("Taking over the setup", async (s) => (this.status = await s.takeOverSetup()));
+}
+
+/** The warning after a PC's rename when some of its keys kept their old names. */
+export function keysKeptText(name: string, kept: string[]): string {
+  const n = kept.length;
+  return `${name} is renamed, but ${n === 1 ? "one of its keys keeps" : `${n} of its keys keep`} the old name (${kept.join("; ")}). The keys go on working.`;
 }

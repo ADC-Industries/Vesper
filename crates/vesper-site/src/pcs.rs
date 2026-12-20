@@ -63,6 +63,22 @@ impl Pc {
     }
 }
 
+/// The names pairing gives PC `pc`'s keys for its name now, by key id: its Launcher's
+/// (`Vesper Launcher – <name>`) and each app's (`Oriel – <name>`, …).
+fn pc_key_names(pc: &Pc) -> Vec<(String, String)> {
+    // The address only names a PC without a name, which a row never is.
+    let ip = IpAddr::from([0, 0, 0, 0]);
+    pc.launcher_key
+        .iter()
+        .map(|k| (k.clone(), launchers::launcher_key_name(&pc.name, ip)))
+        .chain(
+            pc.app_keys
+                .iter()
+                .map(|(app, k)| (k.clone(), crate::auth::app_key_name(*app, &pc.name, ip))),
+        )
+        .collect()
+}
+
 /// A minted pairing code waiting.
 #[derive(Clone, Debug)]
 pub(crate) struct Minted {
@@ -304,6 +320,7 @@ impl Site {
                     paired_at: rfc3339(pc.paired_at),
                     last_seen,
                     setup_holder: holder.as_deref() == Some(id.as_str()),
+                    keys_not_renamed: Vec::new(),
                 }
             })
             .collect();
@@ -320,10 +337,12 @@ impl Site {
             .ok_or_else(|| no_pc(id))
     }
 
-    /// `PUT /api/v1/site/pcs/{id}` (admins): a new name or role. Its keys keep the name they
-    /// were made with.
+    /// `PUT /api/v1/site/pcs/{id}` (admins): a new name or role. A new name renames its keys
+    /// too, as pairing names them ([`pc_key_names`]; IDN's `api_key_rename`, the keys go on
+    /// working); a key that couldn't be renamed keeps its old name, never holds up the PC's
+    /// rename, and is said in the answer (`keysNotRenamed`) and the audit.
     pub fn put_pc(&self, actor: &Actor, id: &str, want: PutPc) -> Result<SitePc, ApiError> {
-        let detail = json!({"pc": id, "name": want.name, "role": want.role});
+        let mut detail = json!({"pc": id, "name": want.name, "role": want.role});
         let r = (|| {
             self.require(actor, Role::Admin)?;
             let name = match &want.name {
@@ -346,29 +365,65 @@ impl Site {
             };
             let mut st = lock(&self.state);
             let pc = st.stored.pcs.get_mut(id).ok_or_else(|| no_pc(id))?;
+            let new_name = name.as_ref().is_some_and(|n| *n != pc.name);
             // A PC with a Launcher is a machine of the site: its Node takes the new name.
-            let renamed = name.as_ref().is_some_and(|n| *n != pc.name) && pc.launcher_key.is_some();
+            let renamed = new_name && pc.launcher_key.is_some();
             if let Some(n) = name {
                 pc.name = n;
             }
             if let Some(r) = want.role {
                 pc.role = r;
             }
+            let keys = if new_name {
+                pc_key_names(pc)
+            } else {
+                Vec::new()
+            };
             self.save(&st);
-            Ok(renamed)
+            Ok((renamed, keys))
         })();
+        let not_renamed = match &r {
+            Ok((_, keys)) => self.rename_keys(actor, keys),
+            Err(_) => Vec::new(),
+        };
+        if !not_renamed.is_empty() {
+            detail["keysNotRenamed"] = json!(not_renamed);
+        }
         self.audit(
             actor,
             "pc/update",
             &detail,
             r.as_ref().err().map(|e| e.message.as_str()),
         );
-        if r? {
+        let (renamed, keys) = r?;
+        if renamed {
             // Its machine's IDN Node named after the row ([`crate::machine_names`]).
             self.owe_pc_name(id);
         }
         self.changed([SitePart::Pcs, SitePart::Session]);
-        self.listed_pc(actor, id)
+        if !keys.is_empty() {
+            self.changed([SitePart::ApiKeys]);
+        }
+        let mut out = self.listed_pc(actor, id)?;
+        out.keys_not_renamed = not_renamed;
+        Ok(out)
+    }
+
+    /// Renames a PC's keys in the Site Manager (`(id, name)`, as [`pc_key_names`] makes them),
+    /// as `actor`. Each that couldn't be: `"<key id>: <why>"` (the key keeps its old name and
+    /// goes on working).
+    fn rename_keys(&self, actor: &Actor, keys: &[(String, String)]) -> Vec<String> {
+        keys.iter()
+            .filter_map(|(id, name)| {
+                let cmd = SiteCommand::ApiKeyRename {
+                    id: id.clone(),
+                    name: name.clone(),
+                };
+                let e = self.run(actor, &cmd).err()?;
+                tracing::warn!(key = %id, "the PC's key keeps its old name: {}", e.message);
+                Some(format!("{id}: {}", e.message))
+            })
+            .collect()
     }
 
     /// `DELETE /api/v1/site/pcs/{id}` (admins): Remove. Every key of the row is revoked, its

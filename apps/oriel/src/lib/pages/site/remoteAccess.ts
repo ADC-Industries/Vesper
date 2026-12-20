@@ -11,6 +11,8 @@ import type { Status } from "@vesper/ui";
 export const MAX_URLS = 16;
 /** At most this many STUN servers (`REMOTE_ACCESS_MAX_STUN`). */
 export const MAX_STUN = 16;
+/** At most this many forwarded addresses of the door (`REMOTE_ACCESS_MAX_QUIC_PUBLIC`). */
+export const MAX_FORWARDED = 8;
 /** The DDNS check interval's range and default, seconds (`DDNS_CHECK_*`). */
 export const DDNS_CHECK_MIN = 60;
 export const DDNS_CHECK_MAX = 86_400;
@@ -43,9 +45,10 @@ export interface RemoteDraft {
   publicUrls: string[];
   portmap: boolean;
   portmapGateway: string;
-  /** "I forwarded it myself": the forwarded `host:port` is used. */
+  /** "I forwarded it myself": the forwarded addresses are used. */
   forwarded: boolean;
-  quicPublic: string;
+  /** The forwarded addresses (`host:port` or `*:port`), in the order machines try them. */
+  quicPublic: string[];
   stun: boolean;
   /** STUN servers, one per line (none: IDN's default ones). */
   stunServers: string;
@@ -77,8 +80,8 @@ export function draftOf(s: RemoteAccessSettings, stunDefault: string[] = []): Re
     publicUrls: [...s.publicUrls],
     portmap: s.portmap,
     portmapGateway: s.portmapGateway ?? "",
-    forwarded: !!s.quicPublic,
-    quicPublic: s.quicPublic ?? "",
+    forwarded: s.quicPublic.length > 0,
+    quicPublic: [...s.quicPublic],
     stun: s.stun.length > 0,
     stunServers: sameList(s.stun, stunDefault) ? "" : s.stun.join("\n"),
     ddnsProvider: s.ddns.provider,
@@ -113,7 +116,7 @@ function tokenField(t: TokenDraft): { token?: string } {
  *  server typed uses IDN's default ones (`stunDefault`). */
 export function bodyOf(d: RemoteDraft, stunDefault: string[] = []): RemoteAccessSettings {
   const gateway = d.portmapGateway.trim();
-  const forwarded = d.quicPublic.trim();
+  const forwarded = d.forwarded ? d.quicPublic.map((a) => a.trim()).filter((a) => a.length > 0) : [];
   const user = d.ddnsUser.trim();
   const server = d.ddnsServer.trim();
   const host = d.tunnelHost.trim().toLowerCase();
@@ -122,7 +125,7 @@ export function bodyOf(d: RemoteDraft, stunDefault: string[] = []): RemoteAccess
     publicUrls: d.publicUrls.map((u) => u.trim()).filter((u) => u.length > 0),
     portmap: d.portmap,
     ...(d.portmap && gateway ? { portmapGateway: gateway } : {}),
-    ...(d.forwarded && forwarded ? { quicPublic: forwarded } : {}),
+    quicPublic: forwarded,
     stun: d.stun ? (stun.length ? stun : [...stunDefault]) : [],
     ddns: {
       provider: d.ddnsProvider,
@@ -161,7 +164,7 @@ export function restarts(d: RemoteDraft, s: RemoteAccessSettings): boolean {
 export function offSite(s: RemoteAccessSettings): boolean {
   return (
     s.publicUrls.length > 0 ||
-    !!s.quicPublic ||
+    s.quicPublic.length > 0 ||
     s.stun.length > 0 ||
     s.portmap ||
     s.ddns.provider !== "off" ||
@@ -195,6 +198,22 @@ export function hostPort(s: string): boolean {
   return s.startsWith("[") ? host.includes(":") : ipv4(host) || dnsName(host);
 }
 
+/** A forwarded address of the door: `host:port`, or `*:port` (the site's own public address
+ *  as STUN learns it, with that port). */
+export function forwardedAddress(s: string): boolean {
+  const star = /^\*:(\d{1,5})$/.exec(s);
+  if (star) return Number(star[1]) >= 1 && Number(star[1]) <= 65535;
+  return hostPort(s);
+}
+
+/** Moves item `i` of `list` by `by` places (−1: up, 1: down), in place; nothing past an end. */
+export function moveItem<T>(list: T[], i: number, by: number): void {
+  const j = i + by;
+  if (i < 0 || i >= list.length || j < 0 || j >= list.length) return;
+  const [x] = list.splice(i, 1);
+  list.splice(j, 0, x as T);
+}
+
 /** A link address machines are given: `idn://host:29206`, `wss://host/idn/link`. */
 export function linkAddress(u: string): boolean {
   const rest = ["idn://", "wss://", "ws://"].map((p) => (u.startsWith(p) ? u.slice(p.length) : null)).find((r) => r !== null);
@@ -215,9 +234,15 @@ export function problems(d: RemoteDraft, s: Pick<RemoteAccessSettings, "ddns" | 
   if (twice) p.publicUrls = `“${twice}” is in the list twice.`;
   const gw = d.portmapGateway.trim();
   if (d.portmap && gw && !ipv4(gw)) p.portmapGateway = "The router's address is an IPv4 address (192.168.1.1, for example).";
-  const fwd = d.quicPublic.trim();
-  if (d.forwarded && !fwd) p.quicPublic = "Type the address and port the router forwards (host:port).";
-  else if (d.forwarded && !hostPort(fwd)) p.quicPublic = `“${fwd}” isn't host:port.`;
+  if (d.forwarded) {
+    const fwd = d.quicPublic.map((a) => a.trim()).filter((a) => a);
+    const b = fwd.find((a) => !forwardedAddress(a));
+    const twice = fwd.find((a, i) => fwd.findIndex((x) => x.toLowerCase() === a.toLowerCase()) !== i);
+    if (!fwd.length) p.quicPublic = "Type the address and port the router forwards (host:port).";
+    else if (fwd.length > MAX_FORWARDED) p.quicPublic = `At most ${MAX_FORWARDED} forwarded addresses.`;
+    else if (b) p.quicPublic = `“${b}” isn't host:port or *:port.`;
+    else if (twice) p.quicPublic = `“${twice}” is in the list twice.`;
+  }
   if (d.stun) {
     const stun = lines(d.stunServers);
     if (stun.length > MAX_STUN) p.stunServers = `At most ${MAX_STUN} STUN servers.`;
@@ -302,7 +327,8 @@ export function cgnatWarning(s: Pick<RemoteAccessStatus, "cgnatSuspected" | "cgn
 export function portLine(s: RemoteAccessStatus, settings: Pick<RemoteAccessSettings, "portmap" | "quicPublic" | "stun">): { text: string; status: Status } {
   const punching = settings.stun.length > 0;
   if (s.mapped) return { text: `Open: the router forwards ${s.mapped}${s.mappedVia ? ` (${viaWord(s.mappedVia)})` : ""}`, status: "ok" };
-  if (settings.quicPublic) return { text: `Forwarded by hand: ${settings.quicPublic}`, status: "ok" };
+  const fwd = settings.quicPublic;
+  if (fwd.length) return { text: `Forwarded by hand: ${fwd[0]}${fwd.length > 1 ? ` (+${fwd.length - 1} more)` : ""}`, status: "ok" };
   if (settings.portmap && s.portmapError) return { text: `The router didn't open it: ${s.portmapError}`, status: "warn" };
   if (settings.portmap) return { text: "Asking the router…", status: "info" };
   if (punching && s.punched) return { text: `Not forwarded: machines reach it by hole punching at ${s.punched}`, status: "info" };

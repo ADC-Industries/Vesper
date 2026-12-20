@@ -66,6 +66,8 @@ export function cantorControl() {
     playerPatch: {},
     /** The control surfaces as set (`/cantor/surfaces`): off. */
     surfaces: { mackie: null, osc: null },
+    /** The desk falling behind real time (`CantorBehind`; null: it never did). */
+    behind: null,
     /** Who is on the OSC port while it listens (`CantorOscClient`s, `CantorOscRefused`s). */
     oscClients: [],
     oscRefused: [],
@@ -461,6 +463,7 @@ export function cantorState(c) {
       ...(running && c.surfaces?.osc
         ? { osc: { clients: (c.oscClients ?? []).length, subscribers: (c.oscClients ?? []).filter((x) => x.subscriber).length, refused: (c.oscRefused ?? []).length, refusedKey: refusedKey(c.oscRefused ?? []) } }
         : {}),
+      ...(running && c.behind ? { behind: c.behind } : {}),
     },
     desk: running ? deskState(c) : null,
     busSources: busSources(),

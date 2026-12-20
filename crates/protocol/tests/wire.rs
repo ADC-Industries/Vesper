@@ -1202,6 +1202,7 @@ fn json_field_names_match_typescript() {
             paired_at: "2026-12-01T10:00:00Z".into(),
             last_seen: Some("2026-12-02T10:00:00Z".into()),
             setup_holder: false,
+            keys_not_renamed: vec!["key-9: the key was revoked".into()],
         },
     );
     let h = AppKeyHandoff {
@@ -2080,7 +2081,7 @@ fn remote_access_settings() {
     // Everything off by default (no hole punching without STUN servers); a request without a
     // token keeps the one set.
     let d: RemoteAccessSettings = serde_json::from_value(json!({})).unwrap();
-    assert!(d.stun.is_empty() && !d.portmap && d.quic_public.is_none());
+    assert!(d.stun.is_empty() && !d.portmap && d.quic_public.is_empty());
     assert_eq!(d.ddns.provider, DdnsProvider::Off);
     assert_eq!(d.tunnel.mode, TunnelMode::Off);
     assert!(!d.site_media.on);
@@ -2089,6 +2090,7 @@ fn remote_access_settings() {
         "portmap": true,
         "portmapGateway": "192.0.2.1",
         "stun": ["stun.example.org:3478"],
+        "quicPublic": ["site.example.org:29206", "*:29206"],
         "ddns": {"provider": "duckdns", "hosts": ["example.duckdns.org"], "token": "t0ken"},
         "tunnel": {"mode": "token", "host": "link.example.org"},
         "siteMedia": {"on": true, "limitMbps": 20}
@@ -2102,7 +2104,18 @@ fn remote_access_settings() {
     assert_eq!(v["tunnel"]["mode"], "token");
     assert_eq!(v["portmapGateway"], "192.0.2.1");
     assert_eq!(v["stun"][0], "stun.example.org:3478");
+    assert_eq!(
+        v["quicPublic"],
+        json!(["site.example.org:29206", "*:29206"])
+    );
     assert_eq!(v["siteMedia"]["on"], true);
+    // The forwarded addresses are a list: a single string is refused.
+    assert!(
+        serde_json::from_value::<RemoteAccessSettings>(
+            json!({"quicPublic": "site.example.org:29206"})
+        )
+        .is_err()
+    );
     let status = RemoteAccessStatus {
         running: true,
         cgnat_suspected: true,

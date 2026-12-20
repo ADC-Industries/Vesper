@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { adminPage, connectionBadge, deskInfo, deskLine, effectiveRole, engineLine, mainState, newerState, pageFromHash, rateText, sectionFromHash, snapshotLabel, windowTitle } from "./logic";
+import { adminPage, behindLine, connectionBadge, deskInfo, deskLine, effectiveRole, engineLine, mainState, newerState, pageFromHash, rateText, sectionFromHash, snapshotLabel, windowTitle } from "./logic";
 
 const on = { enabled: true, running: true };
 const caps = ["ws", "site", "cantor"];
@@ -109,6 +109,39 @@ describe("the header and footer", () => {
   it("titles the window with the server", () => {
     expect(windowTitle("Vesper Cantor", "Booth A")).toBe("Vesper Cantor — Booth A");
     expect(windowTitle("Vesper Cantor", null)).toBe("Vesper Cantor");
+  });
+});
+
+describe("the desk falling behind", () => {
+  const clock = (ms: number) => `t${ms}`;
+  const b = {
+    now: true,
+    count: 3,
+    lastMs: 7.46,
+    worstMs: 21.2,
+    totalMs: 40,
+    thresholdMs: 5,
+    sinceMs: 1_000,
+  };
+  it("says nothing before it first fell behind", () => {
+    expect(behindLine(null)).toBeNull();
+    expect(behindLine(undefined)).toBeNull();
+    expect(behindLine({ ...b, now: false })).toBeNull();
+  });
+  it("warns while it is behind, with how late", () => {
+    const l = behindLine(b, clock)!;
+    expect(l.status).toBe("warn");
+    expect(l.text).toBe("Desk running behind — 7.5 ms");
+    expect(l.title).toContain("Since t1000");
+    expect(l.title).toContain("more than 5.0 ms late");
+    expect(l.title).toContain("3 times since the desk started, 40 ms in all; the worst block started 21 ms late");
+  });
+  it("shows the last time's figures, quietly, after", () => {
+    const l = behindLine({ ...b, now: false, count: 1, last: { times: 2, lastedMs: 1350, worstMs: 12.25, endedMs: 9_000 } }, clock)!;
+    expect(l.status).toBe("off");
+    expect(l.text).toBe("Fell behind at t7650 for 1.4 s · worst 12 ms");
+    expect(l.title).toContain("ended at t9000 (late 2 times in it)");
+    expect(l.title).toContain("Fallen behind once");
   });
 });
 

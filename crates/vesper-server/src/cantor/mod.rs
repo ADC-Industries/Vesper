@@ -40,6 +40,13 @@
 //! - **Meters** ([`Cantor::meters_frame`]): the engine's meters, read through its typed view
 //!   ([`meters`]), and a channel's spectrum on request, as a binary frame
 //!   ([`protocol::cantor::encode_meters`]) for the meters socket.
+//! - **The desk's clock** ([`CantorState::desk_frames`], with every state answered): the
+//!   samples its clock has run since it started (IDN's `samples_run`, read with the state).
+//!   Under load the desk runs its blocks late and falls behind the wall clock; its recordings
+//!   and the soundcheck go by this clock.
+//! - **Falling behind** ([`behind`]): IDN's `behind` events (the desk's typed events,
+//!   `Console::failure_events`) become the status's `behind`, so `cantorChanged` goes once
+//!   when the desk starts being behind and once when it is on time again, never per block.
 //! - **Transept** takes the desk's stream bus for the stream while the desk runs, and its
 //!   stream mix strip moves that bus ([`stream`]).
 //! - **The engineer's PC** ([`monitor`]): the headphone bus (PFL, or AFL with the desk's
@@ -66,6 +73,7 @@
 //!   phones' port alike) and gives the phones' port its certificate. Without the Site Manager
 //!   here, the machine's IDN Node's membership stands in.
 
+pub mod behind;
 pub mod commands;
 pub mod iem_port;
 pub mod live;
@@ -228,6 +236,8 @@ struct Desk {
     stop: AtomicBool,
     /// Its control surfaces ([`surfaces`]; they hold the console: dropped before it).
     surfaces: Mutex<surfaces::Running>,
+    /// It falling behind real time, as its `behind` events said ([`behind`]).
+    behind: Mutex<Option<protocol::CantorBehind>>,
 }
 
 #[derive(Default)]
@@ -540,10 +550,15 @@ impl Cantor {
             let inner = lock(&self.inner);
             (status_of(&inner, switcher), inner.desk.clone())
         };
+        // The clock is the state's own (`samples_run`), so the soundcheck's place and the desk's
+        // time agree.
+        let desk = desk.map_or(Value::Null, |d| d.console.state());
+        let desk_frames = desk["samples_run"].as_u64().unwrap_or(0);
         CantorState {
             status,
-            desk: desk.map(|d| d.console.state()).unwrap_or(Value::Null),
+            desk,
             bus_sources: routing::bus_sources(),
+            desk_frames,
         }
     }
 
@@ -1040,6 +1055,7 @@ impl Cantor {
             console: Arc::new(console),
             stop: AtomicBool::new(false),
             surfaces: Mutex::new(surfaces::Running::default()),
+            behind: Mutex::new(None),
         });
         // A new desk (its first start): the starters are offered.
         if !lock(&self.inner).doc.fx_placed
@@ -1077,6 +1093,14 @@ impl Cantor {
             .spawn(move || watch(&me, &weak, &phones))
         {
             tracing::warn!("Cantor: no watcher: {e}");
+        }
+        let (me, weak) = (Arc::downgrade(self), Arc::downgrade(&desk));
+        let events = desk.console.failure_events().clone();
+        if let Err(e) = std::thread::Builder::new()
+            .name("cantor-behind".into())
+            .spawn(move || behind::watch(&me, &weak, &events))
+        {
+            tracing::warn!("Cantor: falling behind isn't followed: {e}");
         }
         match self.tap.get().and_then(|t| t()) {
             Some(tap) => {
@@ -1263,6 +1287,7 @@ fn status_of(inner: &Inner, switcher: Option<protocol::CantorSwitcher>) -> Canto
             .desk
             .as_ref()
             .and_then(|d| surfaces::osc_count(&d.console)),
+        behind: inner.desk.as_ref().and_then(|d| lock(&d.behind).clone()),
     }
 }
 

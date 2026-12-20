@@ -50,7 +50,7 @@ fn with_ddns(token: Option<&str>) -> serde_json::Value {
         ddns["token"] = json!(t);
     }
     json!({
-        "quicPublic": "site-a.example.invalid:29206",
+        "quicPublic": ["site-a.example.invalid:29206", "*:40000"],
         "ddns": ddns,
     })
 }
@@ -84,6 +84,45 @@ async fn the_site_managers_setting_round_trips_and_keeps_its_tokens() {
     )
     .await;
     ok(&bad, 400, "not a link address");
+    // The forwarded addresses are checked here too: a clear 400, nothing set.
+    for (want, says) in [
+        (
+            json!(["site-a.example.invalid"]),
+            "isn't host:port or *:port",
+        ),
+        (json!(["*:0"]), "outside 1–65535"),
+        (
+            json!(["*:40000", "203.0.113.5:29206", "*:40000"]),
+            "given twice",
+        ),
+        (
+            json!(
+                (1..=9)
+                    .map(|i| format!("*:{}", 40000 + i))
+                    .collect::<Vec<_>>()
+            ),
+            "at most 8",
+        ),
+    ] {
+        let r = call(addr, "PUT", PATH, None, Some(json!({"quicPublic": want}))).await;
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        assert_eq!(r.status, 400, "{want}: {body}");
+        assert!(body.contains(says), "{want}: {body}");
+    }
+    let r = call(
+        addr,
+        "PUT",
+        PATH,
+        None,
+        Some(json!({"quicPublic": "site-a.example.invalid:29206"})),
+    )
+    .await;
+    assert!(
+        r.status >= 400 && r.status < 500,
+        "a single string is refused"
+    );
+    let g = get_json_auth(addr, PATH, None).await;
+    assert_eq!(g["settings"]["quicPublic"], json!([]), "nothing set: {g}");
 
     // The Site Manager's part: set at once, the tokens never answered.
     let r = call(addr, "PUT", PATH, None, Some(with_ddns(Some(DDNS_SECRET)))).await;
@@ -96,7 +135,11 @@ async fn the_site_managers_setting_round_trips_and_keeps_its_tokens() {
     assert_eq!(v["settings"]["ddns"]["provider"], "dyndns2", "{v}");
     assert_eq!(v["settings"]["ddns"]["tokenSet"], true);
     assert_eq!(v["settings"]["ddns"]["checkSeconds"], 600);
-    assert_eq!(v["settings"]["quicPublic"], "site-a.example.invalid:29206");
+    assert_eq!(
+        v["settings"]["quicPublic"],
+        json!(["site-a.example.invalid:29206", "*:40000"]),
+        "the forwarded addresses in their order"
+    );
     let rev = r.header("etag").unwrap().trim_matches('"').to_string();
     assert_eq!(v["settings"]["revision"], rev.as_str());
     assert_eq!(
@@ -197,7 +240,7 @@ async fn the_site_managers_setting_round_trips_and_keeps_its_tokens() {
     let r = call(addr, "PUT", PATH, None, Some(json!({}))).await;
     let v = ok(&r, 200, "off");
     assert_eq!(v["settings"]["ddns"]["provider"], "off");
-    assert_eq!(v["settings"]["quicPublic"], serde_json::Value::Null);
+    assert_eq!(v["settings"]["quicPublic"], json!([]));
     assert_eq!(v["restarting"], true, "the addresses went: {v}");
     let v = until_link(addr, |s| s["publicUrls"] == json!([])).await;
     let port = v["status"]["httpPort"].as_u64().unwrap() as u16;

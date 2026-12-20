@@ -6,15 +6,20 @@
   // hand), hole punching and its STUN servers, DDNS, the Cloudflare tunnel and site media. The
   // Site Manager owns all of it but the public addresses and the router's address (Vesper's).
   // Every PC reads it; admins change it, with one Apply (at once; a change of the public
-  // addresses or the router's address restarts the link). Tokens are write-only: "set".
+  // addresses or the router's address restarts the link). Tokens are write-only: "set". The
+  // door's forwarded addresses are an ordered list (machines try them in order, `*:port`: the
+  // site's own public address as STUN learns it).
   import type { TokenDraft } from "./remoteAccess";
   import { Button, Chip, ICON_SIZE, ICON_STROKE, Segmented, Select, StatusDot, Switch } from "@vesper/ui";
+  import ArrowDown from "lucide-svelte/icons/arrow-down";
+  import ArrowUp from "lucide-svelte/icons/arrow-up";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import { onDestroy } from "svelte";
   import { useSite } from "../../site/host";
   import {
     DDNS_PROVIDERS,
     LINK_HTTP_PORT,
+    MAX_FORWARDED,
     MAX_URLS,
     QUIC_PORT,
     reachLine,
@@ -29,6 +34,7 @@
     draftOf,
     lines,
     machineLine,
+    moveItem,
     outsideCount,
     portLine,
     problems,
@@ -270,14 +276,30 @@
       </div>
     {/if}
     <div class="st-row">
-      <Switch label="I forwarded it myself" showLabel checked={draft.forwarded} disabled={!canEdit} onchange={(v) => draft && (draft.forwarded = v)} />
+      <Switch label="I forwarded it myself" showLabel checked={draft.forwarded} disabled={!canEdit} onchange={(v) => draft && ((draft.forwarded = v), v && !draft.quicPublic.length && draft.quicPublic.push(""))} />
     </div>
     {#if draft.forwarded}
       <div class="f sub">
-        <label for="ra-fwd">Forwarded to</label>
-        <div class="st-two">
-          <input id="ra-fwd" type="text" class="wide st-mono" placeholder="public-name-or-ip:{QUIC_PORT}" readonly={!canEdit} bind:value={draft.quicPublic} />
-          <span class="st-meta">The public address and port the router forwards to UDP {QUIC_PORT} here.</span>
+        <label for="ra-fwd-0">Forwarded to</label>
+        <div class="st-two" data-testid="remote-forwarded">
+          {#each draft.quicPublic as a, i (i)}
+            <div class="st-row fwd">
+              <span class="fwd-n">{i + 1}</span>
+              <input id="ra-fwd-{i}" type="text" class="url st-mono" aria-label="Forwarded address {i + 1}" placeholder="public-name-or-ip:{QUIC_PORT}" readonly={!canEdit} value={a} oninput={(e) => draft && (draft.quicPublic[i] = e.currentTarget.value)} />
+              {#if canEdit}
+                <Button size="sm" variant="ghost" iconOnly icon={ArrowUp} aria-label="Move {a || `address ${i + 1}`} up" title="Move up" disabled={i === 0} onclick={() => draft && moveItem(draft.quicPublic, i, -1)} />
+                <Button size="sm" variant="ghost" iconOnly icon={ArrowDown} aria-label="Move {a || `address ${i + 1}`} down" title="Move down" disabled={i === draft.quicPublic.length - 1} onclick={() => draft && moveItem(draft.quicPublic, i, 1)} />
+                <Button size="sm" onclick={() => draft?.quicPublic.splice(i, 1)}>Remove</Button>
+              {/if}
+            </div>
+          {/each}
+          {#if canEdit}
+            <div class="st-row">
+              <Button size="sm" onclick={() => draft?.quicPublic.push("")} disabled={draft.quicPublic.length >= MAX_FORWARDED}>Add forwarded address</Button>
+              <span class="st-meta">{draft.quicPublic.length} of {MAX_FORWARDED}</span>
+            </div>
+          {/if}
+          <span class="st-meta">The public addresses and ports the router forwards to UDP {QUIC_PORT} here. Machines try them in this order, 5 seconds each: put the one most of them reach first. <span class="st-mono">*:port</span> is this site's own public address as it is learned (hole punching's STUN), with that port: for a forwarded port on a connection whose address changes.</span>
           {#if probs.quicPublic}<span class="err">{probs.quicPublic}</span>{/if}
         </div>
       </div>
@@ -456,6 +478,16 @@
     flex: 1;
     min-width: 0;
     max-width: 520px;
+  }
+  .fwd {
+    gap: 6px;
+    max-width: 620px;
+  }
+  .fwd-n {
+    width: 14px;
+    color: var(--text-label);
+    font-size: var(--fs-sm);
+    text-align: right;
   }
   .filled {
     padding: 5px 8px;
