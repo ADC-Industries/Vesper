@@ -5,14 +5,13 @@
 import type { Color, MessageEntry } from "$protocol";
 import type { AppActionId } from "../shell/shortcuts";
 import type { MenuItem } from "../shell/menu";
-import type { ContentsHolder, DeleteAnswer } from "../contentChoices";
+import type { ContentsHolder, DeleteAnswer } from "../deletes";
 import { isMode, parseRoute, routeAvailable, routeHash, type Mode, type PageId, type Route } from "../shell/pages";
 import { HEADER_COLORS, session } from "./session.svelte";
 import { libraryState } from "./library.svelte";
 import { screensState } from "./screens.svelte";
 import { showView } from "./show.svelte";
 import { siteState } from "./site.svelte";
-import { contentChoices } from "./contentChoices.svelte";
 
 export type { Mode, PageId, Route } from "../shell/pages";
 
@@ -29,16 +28,11 @@ export interface PromptRequest {
   resolve: (r: { value: string; color?: Color } | null) => void;
 }
 
-/** A delete's questions (see DeleteDialog): what happens to a folder's or bin's contents, and
- * in a synced collection, only here or at every synced campus. */
+/** A delete's question (see DeleteDialog): what happens to a folder's or bin's contents. */
 export interface DeleteAsk {
   title: string;
   /** Today's confirmation text ("Delete “Sunday”?"). */
   message: string;
-  /** The campuses the collection is synced to (null: not synced). */
-  campuses: string[] | null;
-  /** The scope question's act when it isn't a delete ("take it out of the bin"). */
-  act?: string;
   /** The contents question, when it holds anything. */
   contents?: {
     holder: ContentsHolder;
@@ -231,7 +225,6 @@ class Shell {
       this.deleteAsk = null;
       d.resolve(null);
     }
-    contentChoices.close();
   }
 
   setMode(m: Mode) {
@@ -272,7 +265,6 @@ class Shell {
       this.deleteAsk = null;
       d.resolve(null);
     }
-    contentChoices.close();
     return true;
   }
 
@@ -301,7 +293,6 @@ class Shell {
       this.popover !== null ||
       this.prompt !== null ||
       this.deleteAsk !== null ||
-      contentChoices.dialog !== null ||
       this.contextMenu !== null
     );
   }
@@ -383,12 +374,11 @@ class Shell {
   }
 
   /**
-   * Asks before a delete. Not synced and nothing inside: today's confirmation. Otherwise one
-   * dialog asks what happens to the contents and, in a synced collection, only here (the
-   * default) or at all synced locations. Null when cancelled.
+   * Asks before a delete. Nothing inside: the plain confirmation. Otherwise one dialog asks
+   * what happens to the contents. Null when cancelled.
    */
   async askDelete(req: Omit<DeleteAsk, "resolve">): Promise<DeleteAnswer | null> {
-    if (!req.campuses && !req.contents) return (await this.confirm(req.title, req.message)) ? { everywhere: false } : null;
+    if (!req.contents) return (await this.confirm(req.title, req.message)) ? {} : null;
     this.contextMenu = null;
     this.popover = null;
     this.deleteAsk?.resolve(null);

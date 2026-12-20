@@ -9,7 +9,6 @@
   // (UploadsTray), the all-collections view (CollectionsList), and while a song is in Edit its
   // slides grouped by section (the slide editor's EditSlides).
   import Search from "lucide-svelte/icons/search";
-  import ChoiceBadge from "../../components/ChoiceBadge.svelte";
   import { presence } from "../../state/presence.svelte";
   import { personLabel } from "../../state/presenceLogic";
   import RotateCcw from "lucide-svelte/icons/rotate-ccw";
@@ -27,7 +26,7 @@
   import { session } from "../../state/session.svelte";
   import { mediaPrep } from "../../state/mediaPrep.svelte";
   import { prepBadge } from "./prep";
-  import { RAIL, daysLeft, formatBytes, formatDuration, importsHere, matchesFilter, mediaKind, plural, railIndex, railTarget, shortTime, storageParts } from "./logic";
+  import { RAIL, daysLeft, formatBytes, formatDuration, importsHere, matchesFilter, mediaKind, plural, railIndex, railTarget, shortTime } from "./logic";
   import MenuButton from "../../shell/MenuButton.svelte";
   import { importItems } from "../../shell/orielMenu";
   import { importMenuContext } from "../../shell/importMenu.svelte";
@@ -293,13 +292,9 @@
     const st = libraryPage.storage;
     if (!st) return null;
     const mine = st.collections.find((c) => c.collection === activeCollection);
-    // The library's media and its content files (presentations, themes, playlists) apart.
-    const [media, content] = storageParts(st);
-    const lines = [`${media!.label} ${media!.text}${mine ? ` · this collection uses ${formatBytes(mine.mediaBytes)}` : ""}`, `${content!.label} ${content!.text}`];
     return {
       main: `${formatBytes(st.disk.available)} free of ${formatBytes(st.disk.total)}`,
-      lines,
-      detail: lines.join("\n"),
+      detail: `Media library ${formatBytes(st.library.bytes)} in ${plural(st.library.items, "file")}${mine ? ` · this collection uses ${formatBytes(mine.mediaBytes)}` : ""}`,
       low: st.disk.available < st.disk.keepFree * 1.5,
     };
   });
@@ -490,7 +485,7 @@
       <div class="storage" class:low={storageLine.low} title={storageLine.detail}>
         <span class="sl">Codex storage</span>
         <span class="sv">{storageLine.main}</span>
-        {#each storageLine.lines as line (line)}<span class="sd" data-testid="storage-line">{line}</span>{/each}
+        <span class="sd" data-testid="storage-line">{storageLine.detail}</span>
       </div>
     {/if}
   {:else if view.kind === "trash"}
@@ -542,7 +537,7 @@
               ondblclick={() => add(r)}
             >
               <span class="c1">
-                <span class="name">{#if r.dot}<span class="kdot" style:background={r.dot} aria-hidden="true"></span>{/if}{r.title}<ChoiceBadge id={r.id} /></span>
+                <span class="name">{#if r.dot}<span class="kdot" style:background={r.dot} aria-hidden="true"></span>{/if}{r.title}</span>
                 {#if !r.collectionName}
                   {@const lk = presence.lockedBy(view.kind === "themes" ? "theme" : view.kind === "props" ? "prop" : "presentation", r.id)}
                   {#if lk}<span class="editing" data-editing-note>{personLabel(lk)} is editing</span>{/if}

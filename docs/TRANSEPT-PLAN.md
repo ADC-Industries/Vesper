@@ -112,8 +112,7 @@ groups: `showdocs`, `CollectionUpdate`, the Codex writer).
   layers, vertical framing) and `transeptTitle` (`TranseptTitleDoc`: name, sort key, the
   `TranseptTitle`), in `data::COLLECTION_KINDS`: loaded with the collection, written by the
   Codex writer (change log, trash, `documentChanged`), in packages and exports (Open from can
-  pick a scene, with the titles and scenes it shows), two-way sync (deletes through
-  `/transept-scenes`/`/transept-titles`), show boxes' mirrors and write-through. Generic routes
+  pick a scene, with the titles and scenes it shows), show boxes' mirrors and write-through. Generic routes
   `/api/v1/transept-scenes` and `/api/v1/transept-titles`, checked as documents only.
 - **Roles (owner, 2026-12-07):** operators make, change, reorder, duplicate and delete scenes
   and titles (the documents routes, Transept's own scene routes, a scene's vertical framing, a

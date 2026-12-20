@@ -3,4 +3,4 @@
 /**
  * A part of the Codex that changed (`codexChanged`): refetch it.
  */
-export type CodexPart = "status" | "collections" | "trash" | "collectionTrash" | "media" | "backups" | "restores" | "exports" | "choices";
+export type CodexPart = "status" | "collections" | "trash" | "collectionTrash" | "media" | "backups" | "restores" | "exports";

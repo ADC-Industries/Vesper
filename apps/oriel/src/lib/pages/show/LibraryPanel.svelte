@@ -31,12 +31,10 @@
   import type { MenuItem } from "../../shell/menu";
   import { drag, type DragPayload, type DropHandlers } from "../../dnd.svelte";
   import Chip from "@vesper/ui/Chip.svelte";
-  import ChoiceBadge from "../../components/ChoiceBadge.svelte";
   import Splitter from "@vesper/ui/Splitter.svelte";
   import { withoutAudioPlaylists } from "./audio";
   import { KIND_DOT, nodePlace, summaryMeta, treeMove } from "./sections";
   import { moveNode } from "./slideActions";
-  import MediaReady from "./MediaReady.svelte";
   import { editTarget, type EditTarget } from "../../shell/editTargets.svelte";
   import { itemCopy, itemsFromClip, listClipboard } from "../../edit/listClipboard.svelte";
   import { uuid } from "../../edit/ids";
@@ -143,7 +141,7 @@
     showView.listSource = "playlist";
     showView.selectedItemId = it.id;
     showView.selectedPresentationId = null;
-    if (it.kind.type === "presentation" && it.presentation) void session.openPresentation(it.presentation.id, { playlist: pl.id, item: it.id }, { ask: true });
+    if (it.kind.type === "presentation" && it.presentation) void session.openPresentation(it.presentation.id, { playlist: pl.id, item: it.id });
     else if (it.kind.type !== "header") session.open = null;
     scrollToSection(it.id);
   }
@@ -224,7 +222,7 @@
   function pickPresentation(p: PresentationSummary) {
     if (drag.consumeClick()) return;
     showView.listSource = "library";
-    void session.openPresentation(p.id, null, { ask: true });
+    void session.openPresentation(p.id);
   }
 
   /** Double-click a library item: add it to the open playlist (as drawn). */
@@ -244,7 +242,7 @@
     } else if (e.key === "Enter" && shownFolder && folderRows[0]) {
       clickFolderRow(folderRows[0]);
     } else if (e.key === "Enter" && fromLibrary && presentations[0]) {
-      void session.openPresentation(presentations[0].id, null, { ask: true });
+      void session.openPresentation(presentations[0].id);
     }
   }
 
@@ -297,7 +295,7 @@
     const libs = libraryState.libraries.filter((l) => l.id !== p.library);
     openMenu(e, [
       item("open-reflow", "Open in Reflow", () => {
-        void session.openPresentation(p.id, null, { ask: true }).then(() => shell.setMode("reflow"));
+        void session.openPresentation(p.id).then(() => shell.setMode("reflow"));
       }),
       sep,
       item("rename", "Rename", () => rename("presentation", p.id)),
@@ -344,7 +342,7 @@
         addToPlaylistMenu(pres),
         item("reveal", "Reveal in Library", () => void session.revealInLibrary(pres.id)),
         item("open-reflow", "Open in Reflow", () => {
-          void session.openPresentation(pres.id, { playlist: pl.id, item: it.id }, { ask: true }).then(() => shell.setMode("reflow"));
+          void session.openPresentation(pres.id, { playlist: pl.id, item: it.id }).then(() => shell.setMode("reflow"));
         }),
       );
     }
@@ -466,7 +464,6 @@
             <ListMusic size={15} />
           {/if}
           <span class="label">{n.name}</span>
-          <ChoiceBadge id={n.id} compact />
           <span class="n">{folder ? countPlaylists(n) : n.itemCount}</span>
         </button>
       {/if}
@@ -498,7 +495,6 @@
             >
               <LibraryIcon size={15} />
               <span class="label">{l.name}</span>
-              <ChoiceBadge id={l.id} compact />
               <span class="n">{l.presentationCount}</span>
             </button>
           {/if}
@@ -537,7 +533,6 @@
         <SortControl kind="presentations" compact />
         <button class="ibtn" onclick={() => session.newPresentation()} title="New presentation (Ctrl+N)" aria-label="New presentation"><Plus size={15} /></button>
       {:else}
-        {#if session.playlist && siteState.has("codex")}<MediaReady playlist={session.playlist.id} />{/if}
         <button class="hdr-btn" onclick={() => session.playlist && session.addHeader(session.playlist.id)} disabled={!session.playlist} title="Add a header to this playlist">+ Header</button>
       {/if}
     </div>
@@ -577,7 +572,6 @@
               >
                 {#if sub}<Folder size={15} />{:else}<ListMusic size={15} />{/if}
                 <span class="label" class:two={!!when}>{n.name}{#if when}<small>{when}</small>{/if}</span>
-                <ChoiceBadge id={n.id} />
                 <span class="n">{sub ? countPlaylists(n) : n.itemCount}</span>
               </button>
             </li>
@@ -605,7 +599,7 @@
                   title="Double-click or drag onto a playlist to add"
                   data-presentation={p.id}
                 >
-                  <span class="dname">{p.name}{#if isLive}<Chip kind="live" />{/if}<ChoiceBadge id={p.id} /></span>
+                  <span class="dname">{p.name}{#if isLive}<Chip kind="live" />{/if}</span>
                   <span class="dsub"
                     >{[
                       timeNote(listSorts.get("presentations"), { added: p.createdAt, changed: p.modifiedAt, lastUsed: liveUses.at(p.id, p.lastUsedAt) }),
@@ -668,7 +662,6 @@
                     {#if it.kind.type === "media"}<Film size={13} />{/if}
                     <span class="label" class:two={!!summaryMeta(it.presentation)}>{it.displayName}{#if summaryMeta(it.presentation)}<small>{summaryMeta(it.presentation)}</small>{/if}</span>
                     {#if isLive}<Chip kind="live" />{/if}
-                    {#if it.presentation}<ChoiceBadge id={it.presentation.id} />{/if}
                     {#if missing}<span class="tag">missing</span>{/if}
                   </button>
                   {#if playable}

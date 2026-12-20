@@ -6,35 +6,20 @@
 import type { CollectionMedia, DuplicateCopy, DuplicateGroup, LibraryConflict, LibraryVersion, MergeDuplicates, MergeReport } from "$protocol";
 import { ApiRequestError } from "@vesper/client";
 
-/** A media file's state as a badge: its words, a longer line, whether it warns, whether it opens the choice prompt. */
+/** A media file's state as a badge: its words, a longer line, whether it warns. */
 export interface ItemBadge {
   text: string;
   long: string;
   warn: boolean;
-  /** "Needs a choice": a click opens the conflict prompt. */
-  choice: boolean;
-  /** Listed, its file elsewhere: "Fetch now" and "Pin" are offered (on the Codex box). */
-  fetch?: boolean;
 }
 
 /** The badge of a media file of a collection (`null`: here and fine). */
 export function itemBadge(m: Pick<CollectionMedia, "availability" | "library">): ItemBadge | null {
   const s = m.library?.state;
-  if (s === "needsChoice") return { text: "Needs a choice", long: "Changed at two places of the media library: choose which to keep.", warn: true, choice: true };
-  if (s === "notLocal" && m.library?.tooBig) {
-    const size = m.library.size ? ` · ${sizeText(m.library.size)}` : "";
-    return {
-      text: `Fetch on request${size}`,
-      long: "Bigger than the campuses' size limit: another campus has its file, and it is copied here only when someone fetches or pins it (never while it plays).",
-      warn: true,
-      choice: false,
-      fetch: true,
-    };
-  }
-  if (s === "notLocal") return { text: "Not on this box", long: "The media library lists it; its file is at another place and isn't fetched while it plays.", warn: true, choice: false, fetch: true };
+  if (s === "notLocal") return { text: "Not on this box", long: "The media library lists it; its file is at another place and isn't fetched while it plays.", warn: true };
   if (s === "fetching" || s === "waiting" || s === "failed" || m.availability === "copying")
-    return { text: "Fetching", long: s === "failed" ? "Copying it to this box failed; it is tried again." : "Being copied to this box.", warn: false, choice: false };
-  if (m.availability === "missing" || s === "missing") return { text: "File missing", long: "Its file can't be found.", warn: true, choice: false };
+    return { text: "Fetching", long: s === "failed" ? "Copying it to this box failed; it is tried again." : "Being copied to this box.", warn: false };
+  if (m.availability === "missing" || s === "missing") return { text: "File missing", long: "Its file can't be found.", warn: true };
   return null;
 }
 

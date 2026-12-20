@@ -2031,18 +2031,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         Arc::new(bins_show.clone()),
         stx.subscribe(),
     ));
-    // The collections' presentations, themes and playlists published to their part sets (on
-    // the box that hosts the Codex): the conversion at the first passes (a copy of the
-    // documents kept in `pre-sets/`), then within a second of every write; what reaches the
-    // sets from elsewhere is read back after each pass.
-    tokio::spawn(codex::content_publish::run(
-        shared.codex_server(),
-        Arc::new(bins_show.clone()),
-        stx.subscribe(),
-    ));
-    // Sharing media between campuses (the library's sync of chosen sets, on-demand, the
-    // Codex's pins): applied at the start, after changes and every few seconds.
-    tokio::spawn(codex::campuses::run(shared.codex_server(), stx.subscribe()));
     // Media files' settings changed elsewhere (the library's `data_changed`), into what their
     // assets leave unset.
     tokio::spawn(codex::item_data::run(

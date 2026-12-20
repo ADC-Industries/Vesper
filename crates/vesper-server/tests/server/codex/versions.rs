@@ -232,8 +232,8 @@ fn copies_on_disk(fx: &Fixture, main: &str, kind: &str, id: &str) -> Vec<String>
 
 /// Themes, macros and libraries keep the copies their edits replace: every edit counts (the
 /// settings' interval and `keep` are not theirs), the last 20 stay (21+ edits prune the
-/// oldest). Themes' and libraries' copies are listed and restored as versions (the undo of a
-/// choice between campuses); macros' are for undo only (`400` listing, reading and restoring).
+/// oldest). Themes' and libraries' copies are listed and restored as versions; macros' are
+/// for undo only (`400` listing, reading and restoring).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn theme_macro_and_library_copies_are_kept_and_themes_and_libraries_restored() {
     let fx = fixture("codex-copies");

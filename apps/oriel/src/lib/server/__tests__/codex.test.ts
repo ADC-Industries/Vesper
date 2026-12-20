@@ -83,18 +83,15 @@ describe("CodexClient requests", () => {
     expect(c.blobUrl("ab12", "mp4")).toBe(`${API}/codex/blobs/ab12.mp4?token=key`);
   });
 
-  it("the media library's items: one, its versions, a restore, a choice, duplicates, a merge (lane LIB-UI)", async () => {
+  it("the media library's items: one, its versions, a restore, duplicates, a merge (lane LIB-UI)", async () => {
     const calls: Call[] = [];
     const fetch = fakeFetch(
       {
         [`GET ${API}/codex/library/i%201`]: [200, { id: "i 1" }],
         [`GET ${API}/codex/library/i1/versions`]: [200, { versions: [] }],
         [`POST ${API}/codex/library/versions/v1/restore`]: [200, { id: "i1" }],
-        [`POST ${API}/codex/library/i1/choose`]: [200, { id: "i1" }],
         [`GET ${API}/codex/library/duplicates`]: [200, { groups: [], unhashed: 2 }],
         [`POST ${API}/codex/library/merge`]: [200, { merged: ["b"], refused: [] }],
-        [`POST ${API}/codex/library/fetch`]: [200, { fetching: 1, boxes: 0 }],
-        [`POST ${API}/codex/library/pin`]: [200, { pinned: 1 }],
       },
       calls,
     );
@@ -103,23 +100,17 @@ describe("CodexClient requests", () => {
     await c.libraryVersions("i1");
     await c.restoreLibraryVersion("v1", 4);
     await c.restoreLibraryVersion("v1");
-    await c.chooseLibraryCopy("i1", true);
     expect(await c.libraryDuplicates()).toEqual({ groups: [], unhashed: 2 });
     expect(await c.mergeLibraryCopies({ keep: "a", drop: ["b"] })).toEqual({ merged: ["b"], refused: [] });
-    expect(await c.fetchLibraryItems(["i1"])).toEqual({ fetching: 1, boxes: 0 });
-    expect(await c.pinLibraryItems(["i1"], true)).toEqual({ pinned: 1 });
     expect(calls.map((x) => `${x.method} ${x.url.replace(API, "")}`)).toEqual([
       "GET /codex/library/i%201",
       "GET /codex/library/i1/versions",
       "POST /codex/library/versions/v1/restore",
       "POST /codex/library/versions/v1/restore",
-      "POST /codex/library/i1/choose",
       "GET /codex/library/duplicates",
       "POST /codex/library/merge",
-      "POST /codex/library/fetch",
-      "POST /codex/library/pin",
     ]);
-    expect(calls.map((x) => x.body)).toEqual([undefined, undefined, { rev: 4 }, {}, { theirs: true }, undefined, { keep: "a", drop: ["b"] }, { items: ["i1"] }, { items: ["i1"], pin: true }]);
+    expect(calls.map((x) => x.body)).toEqual([undefined, undefined, { rev: 4 }, {}, undefined, { keep: "a", drop: ["b"] }]);
   });
 
   it("finds an asset's file by SHA-256", () => {

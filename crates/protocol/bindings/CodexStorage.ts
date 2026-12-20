@@ -22,15 +22,9 @@ collections: Array<CollectionStorage>,
  */
 library: LibraryUsage, 
 /**
- * Every media item of the media library (content files aside).
+ * Every media item of the media library.
  */
 media: FileUsage, 
-/**
- * The collections' presentations, themes and playlists as content files in the media
- * library (the items of their part sets' entries, this campus's and other campuses'):
- * in `library`'s figures, never in `media`, `shared` or `unreferenced`.
- */
-content: FileUsage, 
 /**
  * Library items used by more than one collection.
  */

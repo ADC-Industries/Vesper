@@ -312,10 +312,7 @@ pub fn report(sh: &Shared, entries: &[TrashEntry]) -> CodexStorage {
     }
     let all = refs.all();
     let live: HashSet<&String> = refs.collections.values().flatten().collect();
-    // (Content files are the collections' documents on their sets, no one's media.)
-    let is_content = |i: &&idn_library::Item| super::content_sets::is_content_path(&i.path);
-    let items = || catalog.items.iter().filter(|i| !is_content(i));
-    let content = usage(catalog.items.iter().filter(is_content).map(|i| &i.size));
+    let items = || catalog.items.iter();
     let shared = usage(
         items()
             .filter(|i| users.get(&i.id).copied().unwrap_or(0) > 1)
@@ -349,7 +346,6 @@ pub fn report(sh: &Shared, entries: &[TrashEntry]) -> CodexStorage {
             trash_days: num("trash_days"),
         },
         media: usage(items().map(|i| &i.size)),
-        content,
         shared,
         unreferenced,
         managed: usage(old.values().map(|(_, b)| b)),

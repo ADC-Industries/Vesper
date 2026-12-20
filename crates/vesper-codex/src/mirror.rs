@@ -293,15 +293,6 @@ struct Linked {
     failed_hellos: u32,
     /// The items pinned last.
     pins: BTreeSet<String>,
-    /// The media report last sent with a hello ([`super::campuses::BoxMedia`]): its hash and
-    /// when.
-    media_sent: Option<(u64, Instant)>,
-    /// What is in use on this box as the Codex last got it ([`super::box_live`]).
-    live_sent: Option<super::box_live::BoxLive>,
-    /// What is in use on this box as last looked at, and since when it is so.
-    live_seen: Option<(super::box_live::BoxLive, Instant)>,
-    /// When a change of it last made the box poll at once.
-    live_polled: Option<Instant>,
     /// The pins were set on the cache open now.
     pins_set: bool,
 }
@@ -371,7 +362,6 @@ impl Handler for MirrorHandler {
             && kind != link::RESTORE_QUEUED
             && kind != link::PRESENCE_CHANGED
             && kind != link::FOLLOW_CHANGED
-            && kind != link::FETCH_NOW
         {
             return match self.served() {
                 Some(h) => h.on_request(from, kind, payload),
@@ -384,8 +374,7 @@ impl Handler for MirrorHandler {
         // (Changes come from the Codex this box shows; the rest from the site's.)
         let sender = {
             let l = crate::lock(&m.linked);
-            // (A box showing its own syncs collections with the site's: changes of those.)
-            if kind == link::CHANGED || kind == link::FETCH_NOW {
+            if kind == link::CHANGED {
                 l.content.clone().or_else(|| l.codex.clone())
             } else {
                 l.codex.clone()
@@ -393,22 +382,6 @@ impl Handler for MirrorHandler {
         };
         if sender.as_deref() != Some(from.fingerprint.as_str()) {
             return Reply::Refused;
-        }
-        if kind == link::FETCH_NOW {
-            // "Fetch now": wanted in the cache (copied in the background, before the pinned
-            // items still missing); never asked by playback.
-            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&payload) else {
-                return Reply::Error("bad request".into());
-            };
-            let cache = crate::lock(&m.linked).cache.clone();
-            if let Some(cache) = cache {
-                for id in v["ids"].as_array().into_iter().flatten().take(10_000) {
-                    if let Some(id) = id.as_str() {
-                        cache.want(id);
-                    }
-                }
-            }
-            return Reply::Ok(b"{}".to_vec());
         }
         if kind == link::PRESENCE_CHANGED {
             let sh = crate::lock(&m.shared).as_ref().and_then(Weak::upgrade);
@@ -1393,19 +1366,6 @@ fn ask_within<T: serde::de::DeserializeOwned>(
     }
 }
 
-/// What is in use on this box now, for the Codex it shows ([`super::box_live`]): the same
-/// documents the Codex box counts as live on itself.
-fn live_report(sh: &Shared) -> super::box_live::BoxLive {
-    super::box_live::BoxLive::new(sh.codex().active, &sh.live_documents())
-}
-
-/// Whether a media report of digest `hash` is to go with the next hello: none got through yet
-/// (`sent`: the last the Codex got, and when), it changed, or the last is
-/// [`super::campuses::MEDIA_REPORT_EVERY`] old.
-fn media_due(sent: Option<(u64, Instant)>, hash: u64) -> bool {
-    !sent.is_some_and(|(h, at)| h == hash && at.elapsed() < super::campuses::MEDIA_REPORT_EVERY)
-}
-
 fn cache_status(c: &Cache, pinned: u32) -> CodexCacheStatus {
     let mut s = CodexCacheStatus {
         pinned,
@@ -1428,25 +1388,6 @@ fn cache_status(c: &Cache, pinned: u32) -> CodexCacheStatus {
 /// The library items the box's playlists and media bins use: the media they trigger, and the
 /// media of the presentations they hold.
 pub fn scheduled_items(c: &crate::data::CollectionContent) -> BTreeSet<String> {
-    items_used(c, None, true)
-}
-
-/// The library items one playlist uses (`playlist`; a folder: the playlists under it): the
-/// media its items trigger and the media of its presentations.
-pub fn playlist_items(
-    c: &crate::data::CollectionContent,
-    playlist: model::PlaylistId,
-) -> BTreeSet<String> {
-    items_used(c, Some(playlist), false)
-}
-
-/// The library items of the playlists (all, or `only` and the playlists under it) and, with
-/// `bins`, the media bins.
-fn items_used(
-    c: &crate::data::CollectionContent,
-    only: Option<model::PlaylistId>,
-    bins: bool,
-) -> BTreeSet<String> {
     fn walk(v: &serde_json::Value, out: &mut HashSet<model::MediaAssetId>) {
         match v {
             serde_json::Value::Object(m) => {
@@ -1464,22 +1405,9 @@ fn items_used(
             _ => {}
         }
     }
-    // A node is in when it is `only` or under it (parents followed up, at most 64 deep).
-    let within = |node: &model::PlaylistNode| -> bool {
-        let Some(top) = only else { return true };
-        let mut at = Some(node.id);
-        for _ in 0..64 {
-            match at {
-                Some(id) if id == top => return true,
-                Some(id) => at = c.playlists.get(&id).and_then(|n| n.parent),
-                None => return false,
-            }
-        }
-        false
-    };
     let mut assets = HashSet::new();
     let mut presentations = HashSet::new();
-    for node in c.playlists.values().filter(|n| within(n)) {
+    for node in c.playlists.values() {
         if let PlaylistNodeKind::Playlist { items, .. } = &node.kind {
             for it in items {
                 match &it.kind {
@@ -1495,11 +1423,9 @@ fn items_used(
             }
         }
     }
-    if bins {
-        for b in c.media_bins.iter() {
-            if let Ok(v) = serde_json::to_value(b) {
-                walk(&v, &mut assets);
-            }
+    for b in c.media_bins.iter() {
+        if let Ok(v) = serde_json::to_value(b) {
+            walk(&v, &mut assets);
         }
     }
     for p in presentations {
@@ -1604,13 +1530,11 @@ impl Mirror {
             self.announce(sh);
             return;
         }
-        let live_changed = self.live_changed(sh);
         let due = {
             let l = crate::lock(&self.linked);
             l.polled
                 .is_none_or(|t| t.elapsed() >= self.options.mirror_poll)
                 || role == CodexRole::Dormant
-                || live_changed
         };
         if due {
             self.poll(sh, &channel, true);
@@ -1939,41 +1863,21 @@ impl Mirror {
         } else {
             config.codex.as_ref().map(|c| c.server_id.clone())
         };
-        let media = (config.role == CodexRole::Client && config.follow == model::CodexFollow::Site)
-            .then(|| self.media_report(config.collection))
-            .flatten();
-        let live = (config.role == CodexRole::Client && config.follow == model::CodexFollow::Site)
-            .then(|| live_report(&**sh));
-        self.live_told(live.clone());
         let (way, hello) = match self.hello_either(
             lan,
             &codex_fp,
             &HelloRequest {
                 v: link::VERSION,
-                // (The site's Codex pushes changes of the collection this box copies of it, or
-                // of the one it syncs with.)
-                collection: following
-                    .filter(|_| config.follow == model::CodexFollow::Site)
-                    .or_else(|| {
-                        let site = config.codex.as_ref()?;
-                        showing_own
-                            .then(|| super::sync_run::followed(&**sh, &site.server_id))
-                            .flatten()
-                    }),
+                // (The site's Codex pushes changes of the collection this box copies of it.)
+                collection: following.filter(|_| config.follow == model::CodexFollow::Site),
                 fonts: super::library::box_fonts(sh),
                 shows,
                 own: Some(own),
-                media: media.clone(),
-                live: live.clone(),
             },
             restores,
         ) {
-            Ok(h) => {
-                self.media_answered(media.as_ref(), true);
-                h
-            }
+            Ok(h) => h,
             Err(e) => {
-                self.media_answered(None, false);
                 self.problem(
                     Some(format!("the site's Codex can't be reached: {e}")),
                     false,
@@ -2058,8 +1962,6 @@ impl Mirror {
             if restores {
                 self.take_restore(sh, channel, &codex_fp);
             }
-            // The collections synced with the site's (any that moved on).
-            super::sync_run::run_due(sh, channel, &codex_fp, &hello, false);
             return;
         }
         if restores && follow == model::CodexFollow::Other {
@@ -2073,11 +1975,6 @@ impl Mirror {
                 let name = self.shown_name(&c.server_id);
                 match self.ensure_content(sh, lan, &c.fingerprint) {
                     Ok(()) => {
-                        let media = (config.role == CodexRole::Client)
-                            .then(|| self.media_report(config.collection))
-                            .flatten();
-                        let live = (config.role == CodexRole::Client).then(|| live_report(&**sh));
-                        self.live_told(live.clone());
                         match ask::<Hello>(
                             channel,
                             &c.fingerprint,
@@ -2085,17 +1982,11 @@ impl Mirror {
                             &HelloRequest {
                                 v: link::VERSION,
                                 collection: following.filter(|_| !switched),
-                                media: media.clone(),
-                                live: live.clone(),
                                 ..HelloRequest::default()
                             },
                         ) {
-                            Ok(h) => {
-                                self.media_answered(media.as_ref(), true);
-                                Some((c.fingerprint.clone(), h))
-                            }
+                            Ok(h) => Some((c.fingerprint.clone(), h)),
                             Err(e) => {
-                                self.media_answered(None, false);
                                 self.away(&name, &e.to_string());
                                 None
                             }
@@ -2332,7 +2223,6 @@ impl Mirror {
             }
             l.pins.clear();
             l.pins_set = false;
-            l.media_sent = None;
         }
         if sh.codex().config.role == CodexRole::Client {
             sh.library().set_remote(Some(cache));
@@ -2637,9 +2527,8 @@ impl Mirror {
     }
 
     /// Pins the items the shown collection's playlists and bins use (when they changed), as
-    /// holder `vesper-codex` ([`super::library::HOLDER`]), while the Codex says to keep the
-    /// collection ready on its boxes ([`link::HelloCollection::keep_ready`], on by default);
-    /// none otherwise. (Pins of the holder `""` an earlier release made are let go of.)
+    /// holder `vesper-codex` ([`super::library::HOLDER`]). (Pins of the holder `""` an
+    /// earlier release made are let go of.)
     fn pin(&self, sh: &Shared) {
         let config = sh.codex().config.clone();
         if config.role != CodexRole::Client {
@@ -2648,22 +2537,7 @@ impl Mirror {
         let Some(cache) = crate::lock(&self.linked).cache.clone() else {
             return;
         };
-        let keep = {
-            let l = crate::lock(&self.linked);
-            l.hello
-                .as_ref()
-                .and_then(|h| {
-                    h.collections
-                        .iter()
-                        .find(|c| Some(c.collection.id) == config.collection)
-                })
-                .is_none_or(|c| c.keep_ready)
-        };
-        let items = if keep {
-            scheduled_items(&sh.data().content)
-        } else {
-            BTreeSet::new()
-        };
+        let items = scheduled_items(&sh.data().content);
         let mut l = crate::lock(&self.linked);
         if l.pins == items && l.pins_set {
             return;
@@ -2677,69 +2551,6 @@ impl Mirror {
         tracing::debug!(items = ids.len(), "Codex mirror: scheduled media pinned");
         l.pins = items;
         l.pins_set = true;
-    }
-
-    /// This box's media cache for the Codex's "media ready" ([`super::campuses::BoxMedia`]),
-    /// when it changed since the last the Codex got or that is a few minutes old; `None`
-    /// otherwise or without a cache. Noted as sent only once the hello carrying it was
-    /// answered ([`Mirror::media_answered`]).
-    fn media_report(&self, collection: Option<CollectionId>) -> Option<super::campuses::BoxMedia> {
-        let l = crate::lock(&self.linked);
-        let cache = l.cache.clone()?;
-        let m = super::campuses::box_media(&cache, collection);
-        media_due(l.media_sent, m.digest()).then_some(m)
-    }
-
-    /// The hello carrying media report `sent` was answered (`true`: the Codex has it) or not
-    /// (`false`: the next hello sends the report again, as one after a Codex restarted must).
-    fn media_answered(&self, sent: Option<&super::campuses::BoxMedia>, answered: bool) {
-        let mut l = crate::lock(&self.linked);
-        if !answered {
-            l.media_sent = None;
-        } else if let Some(m) = sent {
-            l.media_sent = Some((m.digest(), Instant::now()));
-        }
-    }
-
-    /// What is in use on this box (`sent`) goes with a hello now. Noted whether or not the
-    /// Codex answers: every poll sends it again, so one the Codex missed (away, restarted) heals
-    /// at the next, and a box whose Codex is away doesn't poll at every change.
-    fn live_told(&self, sent: Option<super::box_live::BoxLive>) {
-        if sent.is_some() {
-            crate::lock(&self.linked).live_sent = sent;
-        }
-    }
-
-    /// Whether what is in use on this show box changed from what the Codex last got, has held
-    /// for [`super::box_live::SETTLE`] and no change made the box poll in that time: then the
-    /// box polls now, which tells it (a missed one heals at the next regular poll).
-    fn live_changed(&self, sh: &Shared) -> bool {
-        if sh.codex().config.role != CodexRole::Client {
-            return false;
-        }
-        let now = live_report(sh);
-        let mut l = crate::lock(&self.linked);
-        if l.live_sent.as_ref() == Some(&now) {
-            l.live_seen = None;
-            return false;
-        }
-        let since = match &l.live_seen {
-            Some((seen, at)) if *seen == now => *at,
-            _ => {
-                l.live_seen = Some((now, Instant::now()));
-                return false;
-            }
-        };
-        let settle = super::box_live::SETTLE;
-        if since.elapsed() < settle || l.live_polled.is_some_and(|t| t.elapsed() < settle) {
-            return false;
-        }
-        // (Taken as told: a Codex that is away doesn't make the box poll again until the next
-        // change; its regular poll sends it again.)
-        l.live_polled = Some(Instant::now());
-        l.live_seen = None;
-        l.live_sent = Some(now);
-        true
     }
 
     /// `codexChanged` (status) when the status changed meaningfully (not on every byte).
@@ -2850,17 +2661,5 @@ mod tests {
             serde_json::from_str(&format!(r#"{{"codexId": "{}", "seq": 3}}"#, st.codex_id.0))
                 .unwrap();
         assert_eq!(old.held, None);
-    }
-
-    /// A media report goes with a hello when none got through yet (the first, or the last
-    /// hello failed: `None`), when it changed, or when the last is a few minutes old.
-    #[test]
-    fn a_media_report_is_sent_until_the_codex_has_it() {
-        assert!(media_due(None, 7), "none got through");
-        assert!(!media_due(Some((7, Instant::now())), 7), "the Codex has it");
-        assert!(media_due(Some((7, Instant::now())), 8), "changed");
-        if let Some(old) = Instant::now().checked_sub(crate::campuses::MEDIA_REPORT_EVERY) {
-            assert!(media_due(Some((7, old)), 7), "a few minutes old");
-        }
     }
 }

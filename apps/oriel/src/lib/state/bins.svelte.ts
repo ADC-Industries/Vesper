@@ -14,8 +14,7 @@ import { mediaState } from "./media.svelte";
 import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";
 import { sitePage } from "./site.svelte";
-import { contentChoices } from "./contentChoices.svelte";
-import { deleteQuery, removeFromBinAsk } from "../contentChoices";
+import { deleteQuery } from "../deletes";
 
 /** What a drop or "Add to" puts media into. */
 export type BinTarget = { kind: "bin"; id: string } | { kind: "playlist"; id: string };
@@ -143,14 +142,13 @@ class BinsPage {
   }
 
   /** Deletes a bin: a manual bin holding items asks where they go (the trash with it, or
-   * another manual bin); a synced collection asks only here or everywhere. */
+   * another manual bin). */
   async deleteBin(row: BinRow) {
     const n = row.itemCount;
     const targets = this.rows.filter((r) => r.kind === "manual" && r.id !== row.id).map((r) => ({ value: r.id, label: binLabel(r) }));
     const a = await shell.askDelete({
       title: `Delete “${binLabel(row)}”`,
       message: `The bin goes to Recently deleted. Its ${n === 1 ? "file stays" : "files stay"} in the collection.`,
-      campuses: contentChoices.syncedTo(),
       ...(row.kind === "manual" && n > 0 ? { contents: { holder: "bin" as const, what: `It holds ${n === 1 ? "1 item" : `${n} items`}.`, targets } } : {}),
     });
     if (!a) return;
@@ -174,14 +172,13 @@ class BinsPage {
     const a = await shell.askDelete({
       title: `Delete the folder “${name}”`,
       message: "The folder goes away; files stay in the collection.",
-      campuses: contentChoices.syncedTo(),
       contents: { holder: "binFolder", what: `It holds ${bins === 1 ? "1 bin" : `${bins} bins`}.`, targets },
     });
     if (!a?.contents) return;
     const contents = a.contents;
     const conn = session.conn;
     const del = () =>
-      conn!.rest.deleteMediaBinFolder({ browser: f.browser, folder: f.path, contents, everywhere: a.everywhere, ...(contents === "move" && a.to ? { to: a.to } : {}) });
+      conn!.rest.deleteMediaBinFolder({ browser: f.browser, folder: f.path, contents, ...(contents === "move" && a.to ? { to: a.to } : {}) });
     const d = await this.op(`Deleting “${name}”`, del);
     if (!d) return;
     // Undo: its bins back from the trash (and the items they moved), or back into the folder.
@@ -217,24 +214,14 @@ class BinsPage {
     await this.refresh();
   }
 
-/** Removes items from the bin or media playlist shown (their files stay). A bin in a
-   * collection synced with other campuses first asks: only here (the default) or at all synced
-   * locations; not synced, no question. */
+  /** Removes items from the bin or media playlist shown (their files stay). */
   async removeItems(items: { id: string; name: string }[]) {
     const conn = session.conn;
     const v = libraryPage.view;
     if (!conn || !items.length) return;
     const ops = items.map((it) => ({ type: "removeItem" as const, item: it.id }));
     if (v.kind === "bin") {
-      const campuses = contentChoices.syncedTo();
-      let q: Record<string, string> = {};
-      if (campuses) {
-        const row = this.rows.find((r) => r.id === v.id);
-        const a = await shell.askDelete(removeFromBinAsk(row ? binLabel(row) : "the bin", items.map((it) => it.name), campuses));
-        if (!a) return;
-        q = deleteQuery(a);
-      }
-      await this.op("Removing from the bin", (rest) => rest.editMediaBin(v.id, { ops }, q));
+      await this.op("Removing from the bin", (rest) => rest.editMediaBin(v.id, { ops }));
     } else if (v.kind === "mediaPlaylist") {
       await this.op("Removing from the playlist", (rest) => rest.editPlaylist(v.id, { ops }));
     }
@@ -264,14 +251,8 @@ class BinsPage {
   }
 
   async deleteMediaPlaylist(p: { id: string; name: string }) {
-    const a = await shell.askDelete({
-      title: `Delete “${p.name}”`,
-      message: "The playlist goes to Recently deleted. Its files stay in the collection.",
-      // A media playlist is one of the collection's playlists: their own sync.
-      campuses: contentChoices.playlistsSyncedTo(),
-    });
-    if (!a) return;
-    if (!(await this.op(`Deleting “${p.name}”`, (rest) => rest.deletePlaylist(p.id, deleteQuery(a))))) return;
+    if (!(await shell.confirm(`Delete “${p.name}”`, "The playlist goes to Recently deleted. Its files stay in the collection."))) return;
+    if (!(await this.op(`Deleting “${p.name}”`, (rest) => rest.deletePlaylist(p.id)))) return;
     libraryPage.go({ kind: "media", media: "image" });
     await session.refetch("playlistNode", async (conn) => {
       session.playlistTree = await conn.rest.playlists();

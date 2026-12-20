@@ -16,13 +16,14 @@ playlist packages; see [What's left](#whats-left)).
   a collection is one top-level set, bin folders and bins nested sets (audio bins under a set
   "Audio"), a bin's set its library items in the bin's order. Kept both ways: bin edits write the
   sets after every write of the Codex; a set changed by someone else (an administrator in the
-  library's tools, a synced campus) is read back into the bin on `set_changed`. A set holds item
+  library's tools) is read back into the bin on `set_changed`. A set holds item
   ids only, each once, so a bin item's own trigger settings, display name and enabled switch, a
   media used twice and media that aren't library items stay in the bin document, which stays the
   bin's record for the bin API (unchanged). One-time conversion at the Codex's load, recorded
   step by step in `codex/bin-sets.json` (safe to run again after a crash); the bin documents
   stay. Smart bins stay documents. Show boxes read bins as documents (IDN's cache has no sets);
-  sync between Codexes carries bins as documents and each Codex keeps its own sets. Limits:
+  each Codex keeps its own sets in its own library (bins travel between Codexes only as
+  documents, in a package: Send to / Open from). Limits:
   10,000 sets, 16 levels, 50,000 items per set (bin edits past them refused plainly).
 - **Per-file settings travel with the file** as the Codex's data on the library item
   (`vesper_codex::item_data`, IDN `item_data`, kept under 2 KB).
@@ -39,191 +40,17 @@ playlist packages; see [What's left](#whats-left)).
 - **A conflict asks the second person** (Oriel): "Load their copy" (nothing of theirs is
   overwritten) or "Overwrite" (sent against the revision seen, so the library keeps what it
   replaced); a quiet "Undo" gives that version back, and a media file's "Previous versions" lists
-  them with Restore. "Needs a choice" (an item changed at two places of a synced library) opens
-  the same prompt (IDN `choose`). Oriel deletes no library items, so there is no in-use delete
+  them with Restore. Oriel deletes no library items, so there is no in-use delete
   warning.
-- **Sharing between campuses, per collection** (`vesper_codex::campuses`, owner GO 2026-12-15):
-  Settings ▸ Campuses (`GET/PUT /codex/library/sharing`, saved by admins) names a shared place and, per
-  collection, not shared / publish / take / both; the Codex box applies it at every start and
-  every 15 s with the library host's own calls (IDN Beta68: `LibraryServer::set_sync_place`,
-  `sync_options`, `sync_status`, `sync_set`, `sync_in_place`, `pins`, `fetch_here`, `choose`,
-  `item_state`). The collection's top-level set is what syncs.
-  The place is a **folder** (`SharedPlace::Folder`, a path on the Codex box: a mounted share or a
-  synced folder); the enum can take a cloud place later (IDN's `idn_cloud::SyncPlace`). How a campus's sets reach Vesper here: a shared collection's
-  sets made elsewhere (bins, bin folders) are adopted as the collection's bins on the next bins
-  pass (`bin_sets::adopt`, the same ids; leaf sets are bins, sets with children folders); set
-  changes are read back into bins as before; a bin deleted at another campus stays here as a
-  document (never remade). A top-level set another campus shares that no collection here holds is
-  listed "From other campuses"; an admin takes it into a new collection or an existing one
-  (`POST /codex/library/sharing/attach`, which replaces that collection's own top set), never
-  silently. Changes made at both campuses while one was away are both kept and "need a choice".
-- **Keep every file here** (default) or **keep only what is pinned or used** (IDN on-demand), per
-  Codex box. Pins by holder `vesper-codex`: on the Codex box and on show boxes (cache pins), what a
-  collection's playlists, their presentations and its manual bins use, for collections marked
-  "keep ready on this box" (default on). Nothing is fetched while playing: only pins and "Fetch
-  now" fetch, in the background. Readiness (`GET /codex/library/ready?playlist=…`): the Codex box
-  answers itself, show boxes from the media report they send with every mirror hello (when
-  changed, at least every 5 min); Oriel's playlist mark "3 of 40 not on Lobby box yet" with
-  "Fetch now" (`POST /codex/library/fetch`, pushed to show boxes as `vesper.codex.fetch_now`).
-  Gaps (still on Beta68): no last-sync time in the sync status; no way to ask the library to let go
-  of unpinned files now (it lets go only when the disk needs room).
-- **Size limit, fetch on request** (IDN Beta67, owner 2026-12-16): Settings ▸ Campuses ▸ Size limit
-  (`syncMaxMb`, per Codex, i.e. per site; default 1024 MB, 0 none; IDN `set_sync_max_mb`, applied
-  at every start). A file over this campus's limit is listed but not copied by itself: IDN's
-  `too_big`, Vesper's `LibraryItemStatus.tooBig`; Oriel's badge "Fetch on request · 2.30 GB" with
-  **Fetch now** (`POST /codex/library/fetch`) and **Pin** (`POST /codex/library/pin`, items pinned
-  by hand on the Codex box, `<data>/codex/library-pins.json`, at most 2,000). The Codex box's pins
-  (kept-ready items and those pinned by hand) are set whenever a shared place is named, so a
-  kept-ready file over the limit is fetched too. Recordings (library kind `recording`) are never
-  synced (IDN); they never become a collection's media, and a pin by hand refuses them. Nor are
-  files in the library's top-level `Exports/` (IDN Beta68 `local_only`, whatever set holds them;
-  checked with two libraries in `campuses::tests`); a pin by hand refuses them too.
-
-## Content on the library's sets (owner, 2026-12-17; as built, stages 1–7)
-
-The richer-sets plan: a collection's presentations, themes, shelves, playlists and playlist
-folders also live on IDN's library sets (Beta71; Beta72 and Beta73 since 2026-12-18), so the library's sync carries them between
-campuses as it carries bins. Code: `vesper_codex::content_file`, `content_sets`,
-`content_publish`, `content_readback`, `content_choices`, `content_deletes` (bins:
-`bin_sets`). The REST API and the documents are unchanged; the protocol README's "Content on
-the library's sets" says what clients see.
-
-- **What is the truth.** The documents in `collections/<id>/portable/` stay the Codex's working
-  copy: every edit is written there first by the one writer. The sets are what travels.
-- **Shape.** The collection's top-level set (bins hang under it; the unit a campus shares) holds
-  two part sets, Presentations and Themes; its playlists are a top-level set of their own,
-  `<collection> · Playlists`, with their own sharing switch (`CollectionSharing.playlists`,
-  default not shared; stage 2's Playlists part under the top set is moved there at the next
-  pass and retired). A part set carries one marker entry (kind `vesper-part`, data
-  `{"part", "v": 1}`), the only way it is found again anywhere. Which playlists' sets belong
-  to a collection is told by **playlists links** in its Presentations part and in the
-  playlists' set (kind `vesper-link`, `{"playlists", "top", "seen", "v": 1}`, one per campus,
-  travelling with the collection's set and with the playlists), never by the name; a campus
-  syncs one playlists' set per collection, the earliest linked of its own and the linked ones
-  in the place (a link that has seen another gives way; then the lowest id), and the publish
-  pass keeps that one even when its own has a lower id, so a set that would lose is never
-  sent. A campus switched to playlists only before any link went through still pairs: it
-  takes (read-only) the place's sets of its playlists' set's name that another campus wrote
-  and reads their marker, which names the collection's top-level set. A
-  part set that changes is read back whole. A set is a Codex's own (`made`, the only sets it ever deletes by
-  its record) only when its own `set_make` made it. A presentation, theme or
-  playlist is an entry whose item is its **content file** (compact deterministic JSON
-  `{"assets", "document", "format", "formatVersion"}`, named `<name> (<8 hex of its id>).json`,
-  in `<collection folder>/Vesper/<Part>/`); a shelf a set folder of Presentations with a
-  `library` entry; a playlist folder a set folder of Playlists. No order is sent or read for
-  library content; a playlist's item order is inside its file.
-- **Publish pass.** Woken with the bins' pass after every write (and a full check every
-  minute): a document whose fingerprint differs from the one last published is unpublished;
-  its file is built again, and other bytes change the entry against the recorded revision (the
-  entry and its file in one call, a file past IDN's inline limit through the host's
-  `set_entry_make_from` / `set_entry_change_from`; the item keeps its id). A change refused as made elsewhere
-  marks the document "needs a choice", never overwritten. A deleted document's entry goes with
-  its file into the library's trash.
-- **Read-back.** After each pass, the set events since last time (IDN `set_changes`) are read:
-  an entry changed or added elsewhere is decoded and written into the documents through the
-  writer (logged, announced, the version it replaces kept in the history); never over an edit
-  here not yet published, never into a document waiting for a choice; a content file of a newer
-  Vesper is held unread, read again at every pass and taken once this server reads it (updated,
-  or its entry changed since; edited here meanwhile, it waits for a choice); a content file
-  over 32 MiB is never read (a problem says so). A document the writer doesn't take stays to be
-  read again. A set that can't be listed is listed again at the next pass (after a reset, the
-  place in the events doesn't move on). Media a document names that this collection lacks: the item named when
-  its file is here, else an item here with the same SHA-256 (no second copy), else the item
-  named, not here yet. Order is never read.
-- **Choices** (`/codex/content/choices`, `/codex/documents/{kind}/{id}/choose`): changed here
-  and elsewhere, kept twice by IDN, or at both campuses with other content when two
-  collections were joined. "Theirs" reads the other version in (this one kept in the
-  history; the answer's `replaced {kind, id, version}` is its Undo through the history
-  restore, for presentations, playlists, themes and libraries); "mine" writes this one over
-  (IDN keeps the other as a version of the item). The other side carries when that campus
-  made its change (`changedAt`: IDN's `conflict_by.at` for a pair kept twice, else the
-  entry's `changed`). The same change made at two campuses is no pair (IDN Beta72). Two
-  entries for one document (collections joined): the one with the lower entry id stays, the
-  same at both campuses whichever chooses first (both at once never lose it); the choice says
-  what it holds, the other entry goes everywhere, and a campus whose record named that one goes
-  over to the one that stays, still waiting for its own choice.
-- **Deletes and their scopes.** In a synced collection a delete is "only here" (default, IDN
-  `deletes: local`) or "everywhere" (that one delete); playlists follow their own set's
-  sharing. A delete made everywhere at another campus puts the document (or bin) into this
-  campus's trash, not while it is live, unless "Accept deletes made everywhere" is off (then
-  IDN refuses them on every synced set); the document is marked before its trash, so a trash
-  that fails (or a stop before it) is tried again at every pass. An entry gone while another
-  entry for the document is still there (the other of two entries; the part's winning set when
-  another campus empties a duplicate part set) moves the document over to it: nothing goes.
-  Any other entry gone from a set doesn't delete a document here: the pass publishes it again,
-  in that entry taken again (IDN's `rejoin`). After a catch-up reset (the set events lost),
-  IDN's `sync_deleted` (what sync deleted here, a delete made everywhere elsewhere) is taken as
-  those events would have been; what `sync_left` lists (taken out here only, by hand or by
-  Vesper's own "only here") is not. IDN keeps the last 500 `sync_deleted` rows per set: when
-  the list is that full, a removal not in it can't be told from one made by hand and waits for
-  a person (a "changed elsewhere" choice: "mine" publishes it again, "theirs" puts it into the
-  trash). A document deleted "only here" and put back (Undo, a restore from the trash) takes
-  its old entry again with IDN's `rejoin` (as the others have it now; changed there meanwhile,
-  a choice), never a second entry; IDN lists the entry as taken out from its next sync pass,
-  so a quick Undo waits up to 30 s for that. A delete "everywhere" whose document is back
-  before the pass took it loses that choice. A shelf's or playlist folder's set folder whose
-  delete fails keeps its record (a problem, tried again). Taking a media item out of a bin takes the same scope
-  (see `MEDIA-BINS-CODEX-PLAN.md`). A folder's or bin's delete that moved its
-  contents (`up`, `move`) keeps what moved where with its trash entry; the restore's `putBack`
-  returns what is still there.
-- **Bin settings.** Each bin's items' own settings travel as one `bin` entry (`vesper.bin`,
-  `<collection folder>/Vesper/Bins`), keyed by library item (see `MEDIA-BINS-CODEX-PLAN.md`).
-- **Media of documents.** The library media a published presentation or theme names are
-  items of the collection's set of documents' media: one child of its top-level set, named
-  "Document media", marker part `media` (never read as a bin or a part), each under the item
-  the set already has for those bytes (a campus that matched another campus's media to its own
-  copy by SHA-256 keeps naming the set's item, never adds a duplicate). Taken out when no
-  published document names them, at every campus once the collection is synced (`set_items`
-  with `everywhere`; the item stays): a campus whose documents still name one puts it back at
-  its next full look, so the set never only grows at the others.
-- **Copies of the presentations a playlist names** (owner, 2026-12-19: "The other campus
-  gets its own copy of each presentation when the playlist arrives. It can run the service,
-  but later edits at one campus do not reach the other."). The presentations a synced
-  playlists' set's playlists name, and their themes, are entries of its "Playlist
-  presentations" child set (marker `copies`, pinned by kind; naming the same content items;
-  `from` the campus). A campus without a live document of that id makes its own copy (new id,
-  shelf "From <campus>", `import.source` `vesperCampus` with `originalId`; themes copied once,
-  media by hash) and its playlist names the copy, while what it sends names the original.
-  Each original copied once (record: original → copy, campus, SHA-256); never updated; a
-  deleted copy not made again (the item names the original again, missing). Module
-  `content_copies`.
-- **Media of playlists** (owner, 2026-12-19). The library media a published playlist names
-  (its media and audio items, a media or audio playlist's included) are items of the
-  playlists' media set: one child of the playlists' own set, named "Playlist media", the same
-  marker, kept by the same rules as the documents' (under the set's item for those bytes; out
-  when no published playlist names them, at every campus once the playlists are synced). It
-  is synced with the playlists' set, so a collection whose playlists alone are shared sends
-  their media too; turning the playlists' sharing off stops both, nothing is deleted. An item a
-  presentation and a playlist both name is in both sets: one item (IDN: an item may be in any
-  number of sets and no file is copied; it has the same id at every campus, so a campus that
-  has it fetches nothing more; IDN's place keeps a file's bytes per synced set, `SET/f/SHA256`,
-  so with both sets synced those bytes may be written to the place once for each). At the
-  other campus a playlist's media item resolves as a document's does: A's item when its file is
-  there, else an item there with the same SHA-256, which is then used and never fetched for it
-  (nothing keeps A's item ready there: an on-demand library leaves it listed, not copied; a
-  library that keeps every file copies every synced item, as IDN does for any set), else A's
-  item, not here yet until it comes. A read-back document's record keeps the items its file
-  names, so that campus never adds its own copy of the same bytes to the set. The presentations
-  a playlist names do **not** travel with the playlists: they are on the collection's own set,
-  which a playlists-only share doesn't sync.
-- **Pins and keep-ready.** The Presentations and Themes part sets are pinned whole on the Codex
-  box (holder `vesper-codex-content`) and the playlists' own set by its `playlist` entries
-  (IDN's pins by kind: a set pinned whole pins the sets under it, which would pin the
-  playlists' media set): content files are small and are the documents, so an on-demand
-  library keeps them all. The media sets are **not** pinned: their files follow the
-  collection's "keep ready" (pins by item of what its playlists and bins use) and the
-  on-demand rules (fetched on request, "Fetch now", the size limit). A separate set is the
-  way to keep the two rules apart (and no per-item pins: at most 10,000 per holder).
-- **Start and a second start.** A collection's first passes are its conversion: `portable/`
-  copied to `collections/<id>/pre-sets/` (kept), every document published, each step recorded in
-  `codex/content-sets.json`, `converted` once all are; an entry made just before a crash is
-  found again by its id, so nothing is published twice. A second start finds every fingerprint
-  published and writes nothing to the sets.
-- **Files under `codex/`.** `content-sets.json` (per collection: part sets, the two media sets
-  and what they hold, each document's entry, item, revision, fingerprint, choice state;
-  what deletes go everywhere), `bin-sets.json` (bins' sets and settings entries),
-  `library-sharing.json`, `library-pins.json`, `collections/<id>/pre-sets/`.
-- **Two machines.** What one box can't prove is in `docs/CONTENT-SETS-TWO-MACHINE-TEST.md`.
+- **No automatic sync between Codexes** (owner, 2026-12-19). Sharing between campuses (Settings
+  ▸ Campuses, a shared place, on-demand storage, pins and "Fetch now"), the collections' content
+  on the library's sets (the richer-sets plan: part sets, publish, read-back, choices, a delete's
+  scope "only here / everywhere") and the two-way sync of a collection were built in December
+  2026 and removed again: content moves between Codexes only by hand, Library ▸ Send to… and
+  Open from… (packages, with the collision dialog). Their record files (`content-sets.json`,
+  `library-sharing.json`, `library-pins.json`, `sync-links.json`, `pre-sets/`) are no longer
+  read; the library sets and content files they left in a Codex's library stay until an
+  administrator removes them.
 
 ## Decisions (owner, 2026-12-05): several Codexes in one site
 
@@ -243,24 +70,8 @@ These replace "One Codex per site" below.
   another Codex into this one), with the package import's collision rules only.
 - **Access**: site members read and write any Codex of the site, by Vesper's role checks for
   library edits.
-- **Optional two-way sync of a chosen collection** between two Codexes (explicit per
-  collection, unlinkable; deletions as trash; the newer edit wins a conflict, the other kept in
-  history or as a "(conflict)" copy and flagged; offline sides catch up). First version:
-  between a box's own Codex and the site server's (owner, 2026-12-05), linked and run from the
-  box. Built (2026-12-05): the engine (`codex::sync`: the per-document base both sides last
-  agreed on, the plan and its apply through a `SyncSide` per Codex, media assets bringing their
-  file in 2 MiB pieces and pointing at the item there, `codex/sync-links.json`, unit tests);
-  `codex::sync_run`: the box's side (`Local`: the writer with a forced history version before
-  an overwrite, deletes through the REST delete route so they reach the trash, media through
-  the library) and the site server's over the link (`Remote`: `vesper.codex.sync_apply` with
-  JSON ops, `vesper.codex.sync_media` for the files, answered on the site server only, to site
-  members); the routes `GET`/`POST /codex/sync-links`, `DELETE …/{id}`, `POST …/{id}/run`,
-  `POST …/{id}/dismiss`; runs at each poll of the site server when either collection moved on
-  (its push wakes the poll at once; a box back after being away catches up at its first poll,
-  a failed run is retried at every poll); Oriel's sync panel under the Codex switcher (link the
-  active collection with one of the site server's, Sync now, the conflicts with Dismiss,
-  Unlink). Other pairs (two boxes' own Codexes) would only need the box-served kinds to include
-  the sync ones and a remote picked by fingerprint; not offered.
+- **No sync between Codexes** (owner, 2026-12-19): the optional two-way sync of a collection
+  (built 2026-12-05) was removed; copies are by hand only (Send to, Open from).
 
 Built (2026-12-05): `codex::site_codexes` (the boxes' choice on the site's server,
 `hello`'s `shows`/`own`/`follow`/`followCodex`, the site's Codexes; a box serving its own Codex
@@ -714,10 +525,7 @@ Never work around an IDN gap here: report it to the IDN maintainers.
   thumbs/<sha>-<w>.jpg                 media thumbnails by SHA-256 (cache, 320 px)
   uploads/<uploadId>.part|.json        resumable uploads (uploads/<uploadId>/<name> while imported)
   trash/<entry>.json  trash.jsonl      deleted documents and assets (30 days), the trash's index
-  content-sets.json                    the content publish record (content on the library's sets)
-  bin-sets.json                        the bins' sets and settings entries
-  library-sharing.json library-pins.json   campus sharing; items pinned by hand
-  collections/<colId>/pre-sets/        the documents before their first publish (kept)
+  bin-sets.json                        the bins' sets (each collection's, folder's and bin's)
   collection-trash/<colId>/            deleted collections, intact (no expiry), with deleted.json
   backups/sets/ backups/snapshots/ backups/blobs/<sha256>
   exports/                             scheduled encrypted exports (default folder; M13)

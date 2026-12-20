@@ -39,12 +39,6 @@ duration?: number,
  */
 state: LibraryItemState, 
 /**
- * Not here and bigger than the campuses' sync size limit
- * (`LibrarySharingSettings.syncMaxMb`): fetched only on request ("Fetch now") or when
- * pinned, never by itself.
- */
-tooBig?: boolean, 
-/**
  * Its revision in the library (goes up with every change to it): what a change of it
  * sends back as the one it saw (`RelinkTarget::Library.rev`).
  */

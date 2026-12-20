@@ -1269,34 +1269,6 @@ impl Writer {
         docs: Vec<(DocumentKind, Value)>,
         by: ChangeBy,
     ) -> Result<protocol::PackageImported, ConfigError> {
-        self.merge_with(sh, show, collection, docs, by, false).await
-    }
-
-    /// Writes content documents read back from the collection's part sets in the media
-    /// library ([`super::content_readback`]): as [`merge`](Self::merge), except that each
-    /// document's library (shelf), folder and place are taken as given (the read-back sets
-    /// them from the entry's set folder and keeps the local place), and the versions they
-    /// replace always go into the history first.
-    pub async fn merge_from_sets(
-        &self,
-        sh: &Arc<Shared>,
-        show: &dyn Show,
-        collection: CollectionId,
-        docs: Vec<(DocumentKind, Value)>,
-        by: ChangeBy,
-    ) -> Result<protocol::PackageImported, ConfigError> {
-        self.merge_with(sh, show, collection, docs, by, true).await
-    }
-
-    async fn merge_with(
-        &self,
-        sh: &Arc<Shared>,
-        show: &dyn Show,
-        collection: CollectionId,
-        docs: Vec<(DocumentKind, Value)>,
-        by: ChangeBy,
-        from_sets: bool,
-    ) -> Result<protocol::PackageImported, ConfigError> {
         let _w = self.hold().await?;
         writable(sh)?;
         let content = self.content_of(sh, collection)?;
@@ -1420,11 +1392,7 @@ impl Writer {
                 continue;
             }
             let name = name_of(&v);
-            let v = if from_sets {
-                v.clone()
-            } else {
-                as_replacement(&cur, kind, &v)
-            };
+            let v = as_replacement(&cur, kind, &v);
             let replaced = match replacement(kind, v.clone()) {
                 Ok(r) => r,
                 Err(e) => {
@@ -1451,8 +1419,7 @@ impl Writer {
             tidied(&mut out, kind, id, &name, notes);
         }
         if !writes.is_empty() {
-            let mut planned = Planned::new(writes, CollectionUpdate::Content(change), events);
-            planned.force_history = from_sets;
+            let planned = Planned::new(writes, CollectionUpdate::Content(change), events);
             self.commit(sh, show, collection, &content, planned, None, &by)
                 .await?;
         }
@@ -1612,36 +1579,6 @@ impl Writer {
             }
         }
         Ok(out)
-    }
-
-    /// Deletes content document `id` of `kind` (a presentation, playlist or theme) of
-    /// `collection` into the trash, as a delete made at another campus for every campus
-    /// arrives ([`super::content_readback`]): planned by the server as any delete
-    /// ([`super::Server::plan_delete`]), logged and announced. `false`: it isn't there.
-    pub async fn delete_from_elsewhere(
-        &self,
-        sh: &Arc<Shared>,
-        show: &dyn Show,
-        collection: CollectionId,
-        kind: DocumentKind,
-        id: uuid::Uuid,
-        by: ChangeBy,
-    ) -> Result<bool, ConfigError> {
-        let _w = self.hold().await?;
-        writable(sh)?;
-        let content = self.content_of(sh, collection)?;
-        let Some((plan, trashed)) = sh.plan_delete(&content, kind, id)? else {
-            return Ok(false);
-        };
-        let mut planned = Planned::new(
-            plan.writes,
-            CollectionUpdate::Content(plan.change),
-            plan.events,
-        );
-        planned.trashed = Some((kind, trashed));
-        self.commit(sh, show, collection, &content, planned, None, &by)
-            .await?;
-        Ok(true)
     }
 
     /// `DELETE /codex/trash`: empties the trash for good. Returns how many entries went.
@@ -2005,8 +1942,7 @@ impl Writer {
         sh.set_codex(Arc::new(next));
         sh.library().marks_due();
         // Restored: its sets (kept while it was in the trash) are its own again; purged: they
-        // go, here only (`bin_sets`), with the content files its parts held
-        // (`content_publish`).
+        // go (`bin_sets`).
         sh.library().bins_due();
         tracing::info!(collection = %id, "Codex: collection restored");
         codex_changed(
@@ -2074,8 +2010,7 @@ impl Writer {
         sh.set_codex(Arc::new(next));
         sh.library().marks_due();
         // Restored: its sets (kept while it was in the trash) are its own again; purged: they
-        // go, here only (`bin_sets`), with the content files its parts held
-        // (`content_publish`).
+        // go (`bin_sets`).
         sh.library().bins_due();
         tracing::info!(collection = %id, items = items.len(), "Codex: collection deleted for good");
         codex_changed(

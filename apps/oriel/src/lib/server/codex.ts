@@ -13,9 +13,6 @@ import type {
   CodexStorage,
   CollectionMedia,
   CollectionSummary,
-  CreateSyncLink,
-  SyncLinkInfo,
-  SyncRun,
   CreateCollection,
   CreateUpload,
   DeletedCollection,
@@ -30,8 +27,6 @@ import type {
   MergeDuplicates,
   PreviewCopies,
   MergeReport,
-  FetchStarted,
-  PinnedMedia,
   MediaAsset,
   MediaMatchReport,
   MediaMatchRequest,
@@ -82,16 +77,6 @@ export class CodexClient {
   setLinkLibrary = (serverId: string | null) => this.rest.request<LinkLibrary>("PUT", "/codex/link-library", { serverId });
   /** Sets the Codex a box shows (the site's admin, on the site's server). */
   setBoxCodex = (fingerprint: string, codex: string) => this.rest.request<BoxCodex[]>("PUT", `/codex/box-codex/${enc(fingerprint)}`, { codex });
-  /** The collections of this Codex synced with the site server's (on a box showing its own). */
-  syncLinks = () => this.rest.get<SyncLinkInfo[]>("/codex/sync-links");
-  /** Syncs a collection of this Codex with one of the site server's (admins). */
-  createSyncLink = (body: CreateSyncLink) => this.rest.request<SyncLinkInfo>("POST", "/codex/sync-links", body);
-  /** Unlinks (nothing changes in either collection; admins). */
-  unlinkSync = (id: string) => this.rest.request<void>("DELETE", `/codex/sync-links/${enc(id)}`);
-  /** A run now. */
-  runSync = (id: string) => this.rest.request<SyncRun>("POST", `/codex/sync-links/${enc(id)}/run`);
-  /** Dismisses a link's conflicts. */
-  dismissSync = (id: string) => this.rest.request<SyncLinkInfo>("POST", `/codex/sync-links/${enc(id)}/dismiss`);
   /** What Open from can pick in a collection: its presentations and playlists. */
   items = (collection: string) => this.rest.get<CollectionItems>(`/codex/collections/${enc(collection)}/items`);
   /** Deleted collections, newest first. */
@@ -172,16 +157,10 @@ export class CodexClient {
   /** Gives an item back what a version had (`rev`: the item's revision seen; a change since is a `409` with `LibraryConflict`). */
   restoreLibraryVersion = (version: string, rev?: number) =>
     this.rest.request<LibraryItem>("POST", `/codex/library/versions/${enc(version)}/restore`, rev === undefined ? {} : { rev });
-  /** Settles an item changed at two places of a synced library: `theirs` takes the other place's version. */
-  chooseLibraryCopy = (id: string, theirs: boolean) => this.rest.request<LibraryItem>("POST", `/codex/library/${enc(id)}/choose`, { theirs });
   /** The media library's copies of the same file, for the Duplicates screen. */
   libraryDuplicates = () => this.rest.get<LibraryDuplicates>("/codex/library/duplicates");
   /** Merges copies into the one kept (the site's admins). */
   mergeLibraryCopies = (body: MergeDuplicates) => this.rest.request<MergeReport>("POST", "/codex/library/merge", body);
-  /** "Fetch now": library items copied to the Codex box (and the show boxes lacking them) in the background. */
-  fetchLibraryItems = (items: string[]) => this.rest.request<FetchStarted>("POST", "/codex/library/fetch", { items });
-  /** Library items pinned by hand on the Codex box (fetched now and kept), or no longer. */
-  pinLibraryItems = (items: string[], pin: boolean) => this.rest.request<PinnedMedia>("POST", "/codex/library/pin", { items, pin });
 
   /** The documents that use a media asset or a prop ("Used by"). */
   usedBy = (what: "media" | "prop", id: string) => this.rest.get<DocumentUse[]>(`/${what === "media" ? "media" : "props"}/${enc(id)}/used-by`);

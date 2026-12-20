@@ -84,17 +84,6 @@ impl Server for Shared {
     fn live_items(&self) -> Vec<String> {
         live_items(self)
     }
-    fn live_documents(&self) -> Vec<(DocumentKind, uuid::Uuid)> {
-        live_documents(self)
-    }
-    fn plan_delete(
-        &self,
-        content: &CollectionContent,
-        kind: DocumentKind,
-        id: uuid::Uuid,
-    ) -> Result<Option<(ContentPlanned, Vec<Value>)>, ConfigError> {
-        plan_delete(content, kind, id)
-    }
     fn forwarded_collection(&self) -> Option<CollectionId> {
         crate::api::forwarded_collection()
     }
@@ -210,85 +199,6 @@ pub fn live_items(sh: &Shared) -> Vec<String> {
         out.push(format!("the message “{name}”"));
     }
     out
-}
-
-/// The content documents live on this box ([`Server::live_documents`]).
-pub fn live_documents(sh: &Shared) -> Vec<(DocumentKind, uuid::Uuid)> {
-    let state = sh.state();
-    let mut out = Vec::new();
-    for s in [&state.slide, &state.announcements].into_iter().flatten() {
-        out.push((DocumentKind::Presentation, s.presentation.0));
-        if let Some(p) = &s.playlist {
-            out.push((DocumentKind::PlaylistNode, p.playlist.0));
-        }
-    }
-    // The media on the media, slide-media and audio layers.
-    for m in [&state.media, &state.slide_media, &state.audio]
-        .into_iter()
-        .flatten()
-    {
-        out.push((DocumentKind::MediaAsset, m.asset.0));
-    }
-    out
-}
-
-/// Plans deleting one content document as a delete from another campus does
-/// ([`Server::plan_delete`]): its `DELETE` without a revision check (a theme's presentations
-/// keep their look as plain copies).
-fn plan_delete(
-    content: &CollectionContent,
-    kind: DocumentKind,
-    id: uuid::Uuid,
-) -> Result<Option<(ContentPlanned, Vec<Value>)>, ConfigError> {
-    let op = match kind {
-        DocumentKind::Presentation if content.presentation(model::PresentationId(id)).is_some() => {
-            ContentOp::DeletePresentation(model::PresentationId(id), None)
-        }
-        DocumentKind::PlaylistNode if content.playlists.contains_key(&model::PlaylistId(id)) => {
-            ContentOp::DeletePlaylist(
-                model::PlaylistId(id),
-                Some(crate::content::Contents {
-                    how: protocol::DeleteContents::Trash,
-                    to: None,
-                }),
-                None,
-            )
-        }
-        DocumentKind::MediaBin if content.media_bins.iter().any(|b| b.id.0 == id) => {
-            ContentOp::DeleteMediaBin(
-                model::MediaBinId(id),
-                Some(crate::content::Contents {
-                    how: protocol::DeleteContents::Trash,
-                    to: None,
-                }),
-                None,
-            )
-        }
-        DocumentKind::Theme if content.themes.contains_key(&model::ThemeId(id)) => {
-            ContentOp::DeleteTheme(
-                model::ThemeId(id),
-                crate::content::DeleteTheme {
-                    reassign: None,
-                    unlink: true,
-                },
-                None,
-            )
-        }
-        _ => return Ok(None),
-    };
-    let plan = crate::content::plan(content, op)?;
-    let trashed = match &plan.result {
-        ContentResult::Deleted(d) => d.documents.clone(),
-        _ => Vec::new(),
-    };
-    Ok(Some((
-        ContentPlanned {
-            change: plan.change,
-            writes: plan.writes,
-            events: plan.events,
-        },
-        trashed,
-    )))
 }
 
 /// Plans re-adding one content document as it was stored ([`Server::recreate`]): a create

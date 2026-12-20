@@ -95,12 +95,9 @@ pub struct ItemFile {
     pub sha256: Option<String>,
     /// Its revision in the library (IDN's `rev`: up with every change to it).
     pub rev: u64,
-    /// Its file is on this box (IDN's `state` `local`; `not_local`: an item of a synced or
-    /// on-demand library whose bytes are elsewhere: unavailable, never fetched while it plays).
+    /// Its file is on this box (IDN's `state` `local`; `not_local`: listed, its bytes
+    /// elsewhere: unavailable, never fetched while it plays).
     pub local: bool,
-    /// Not here and over the campuses' sync size limit (IDN's `too_big`): fetched only on
-    /// request or when pinned.
-    pub too_big: bool,
     /// Its file's bytes.
     pub size: u64,
 }
@@ -112,7 +109,6 @@ impl ItemFile {
             sha256: it.sha256.clone(),
             rev: it.rev,
             local: !it.away,
-            too_big: it.away && it.too_big,
             size: it.size,
         }
     }
@@ -253,7 +249,6 @@ pub fn to_library_item(i: idn_library::Item) -> protocol::LibraryItem {
         } else {
             protocol::LibraryItemState::Local
         },
-        too_big: i.away && i.too_big,
         rev: i.rev,
         id: i.id,
         path: i.path,
@@ -262,19 +257,6 @@ pub fn to_library_item(i: idn_library::Item) -> protocol::LibraryItem {
         size: i.size,
         sha256: i.sha256,
         duration: i.duration,
-    }
-}
-
-/// Item `id`'s state as a synced library's item answer says it, when it says more than
-/// `local` / `not_local`.
-fn sync_state(srv: &LibraryServer, id: &str) -> Option<protocol::LibraryItemState> {
-    use protocol::LibraryItemState as S;
-    let v = srv.item_state(id)?;
-    match v["state"].as_str()? {
-        "fetching" => Some(S::Fetching),
-        "failed" => Some(S::Failed),
-        "needs_choice" => Some(S::NeedsChoice),
-        _ => None,
     }
 }
 
@@ -333,23 +315,12 @@ pub struct MediaLibrary {
     followed: tokio::sync::Notify,
     /// The bins' sets are due a pass ([`super::bin_sets`]): a write, a set's change.
     bins_due: tokio::sync::Notify,
-    /// The collections' content is due a publish pass ([`super::content_publish`]): a write,
-    /// a set's change (woken with the bins' pass).
-    content_due: tokio::sync::Notify,
     /// The sets the Codex holds for its bins (at the last pass), for the limits' check.
     sets_in_use: std::sync::atomic::AtomicUsize,
     /// The library's fonts as this box has them ([`MediaLibrary::fonts`]).
     fonts: RwLock<Vec<FontItem>>,
     /// Where their files on this box go when they change.
     font_sink: OnceLock<FontSink>,
-    /// What the campuses' sharing last gave the library, and its problems
-    /// ([`super::campuses`]).
-    pub sharing: Mutex<super::campuses::Runtime>,
-    /// The campuses' sharing is due to be applied again (settings changed, a collection
-    /// attached).
-    sharing_due: tokio::sync::Notify,
-    /// The items pinned by hand on this box ([`super::campuses::pin`]), as last loaded.
-    pub hand_pins: RwLock<BTreeSet<String>>,
 }
 
 /// Sets and items' data the library's feed told changed ([`MediaLibrary::take_changed`]).
@@ -416,13 +387,9 @@ impl MediaLibrary {
             changed: Mutex::new(Followed::default()),
             followed: tokio::sync::Notify::new(),
             bins_due: tokio::sync::Notify::new(),
-            content_due: tokio::sync::Notify::new(),
             sets_in_use: std::sync::atomic::AtomicUsize::new(0),
             fonts: RwLock::new(Vec::new()),
             font_sink: OnceLock::new(),
-            sharing: Mutex::new(super::campuses::Runtime::default()),
-            sharing_due: tokio::sync::Notify::new(),
-            hand_pins: RwLock::new(BTreeSet::new()),
         })
     }
 
@@ -511,8 +478,6 @@ impl MediaLibrary {
                 );
                 *write(&self.items) = items;
                 *write(&self.aliases) = aliases;
-                // (A library opened again has been given none of the campuses' sharing.)
-                crate::lock(&self.sharing).forget_given();
                 *write(&self.state) = State::Open(server.clone());
                 self.refresh_fonts(&server);
                 let (me, weak) = (Arc::downgrade(self), Arc::downgrade(&server));
@@ -589,38 +554,28 @@ impl MediaLibrary {
         }
         match self.item(id) {
             Some(f) if f.local => Ok(f.path),
-            // Listed, its bytes elsewhere (a synced or on-demand library): unavailable now,
-            // never fetched while it plays.
+            // Listed, its bytes elsewhere: unavailable now, never fetched while it plays.
             Some(_) => Err(format!("item {id} {NOT_LOCAL}")),
             None => Err(format!("item {id} {NOT_IN_LIBRARY}")),
         }
     }
 
-    /// Item `id` as this box sees it (for clients: "not on this box", "needs a choice"):
+    /// Item `id` as this box sees it (for clients: "not on this box"):
     /// on the library's box from the Codex's map, on a show box from its cache (no
     /// revision there). `None` where this box has no library.
     pub fn item_status(&self, id: &str) -> Option<protocol::LibraryItemStatus> {
         use protocol::LibraryItemState as S;
         match &*read(&self.state) {
-            State::Open(srv) => {
+            State::Open(_) => {
                 let file = self.item(id);
-                let (mut state, rev) = match &file {
+                let (state, rev) = match &file {
                     Some(f) if f.local => (S::Local, Some(f.rev)),
                     Some(f) => (S::NotLocal, Some(f.rev)),
                     None => (S::Missing, None),
                 };
-                // The sync also says `fetching`, `failed` and `needs_choice` (changed at
-                // two places; `LibraryServer::item_state`, nothing where it syncs nothing).
-                if state != S::Missing
-                    && let Some(s) = sync_state(srv, id)
-                {
-                    state = s;
-                }
                 Some(protocol::LibraryItemStatus {
                     id: id.to_string(),
-                    too_big: state == S::NotLocal && file.as_ref().is_some_and(|f| f.too_big),
                     size: file.as_ref().map(|f| f.size),
-                    pinned: read(&self.hand_pins).contains(&self.canonical(id)),
                     state,
                     rev,
                 })
@@ -629,40 +584,16 @@ impl MediaLibrary {
                 id: id.to_string(),
                 state: cache_state(&cache.state(id)),
                 rev: None,
-                too_big: false,
                 size: None,
-                pinned: false,
             }),
             State::Remote(None) => Some(protocol::LibraryItemStatus {
                 id: id.to_string(),
                 state: S::Waiting,
                 rev: None,
-                too_big: false,
                 size: None,
-                pinned: false,
             }),
             State::Closed | State::Failed(_) => None,
         }
-    }
-
-    /// `POST /codex/library/{id}/choose`: settles item `id`, changed at two places of a
-    /// synced library (`needs_choice`): `theirs` takes the other place's version, else this
-    /// box's stays and is sent on (`LibraryServer::choose`). The item now. Blocking.
-    pub fn choose(&self, id: &str, theirs: bool) -> Result<protocol::LibraryItem, LibraryRefusal> {
-        let server = self.server().ok_or_else(|| {
-            LibraryRefusal::Refused(
-                self.problem()
-                    .unwrap_or_else(|| "this box has no media library".into()),
-            )
-        })?;
-        let now = server
-            .choose(&self.canonical(id), theirs)
-            .map_err(LibraryRefusal::of)?;
-        let item = idn_library::Item::from_json(&now).ok_or_else(|| {
-            LibraryRefusal::Refused("the media library's answer can't be read".into())
-        })?;
-        self.note_item(&item);
-        Ok(to_library_item(item))
     }
 
     /// Item `id` was merged into item `into` (a merge this box asked for): the map takes it
@@ -693,44 +624,6 @@ impl MediaLibrary {
         })?;
         v["as"] = json!({"role": "operator", "user": HOLDER});
         server.local(&v).map_err(LibraryRefusal::of)
-    }
-
-    /// A set entry made (`change` false: `set_entry_make`'s request) or changed
-    /// (`set_entry_change`'s) by `v` with the file at `path` on this box as its content, of
-    /// any size (IDN: `LibraryServer::set_entry_make_from` / `set_entry_change_from`, item and
-    /// entry one journal record), made as the Codex. The entry. Blocking.
-    pub fn local_entry_from(
-        &self,
-        mut v: Value,
-        path: &std::path::Path,
-        change: bool,
-    ) -> Result<Value, LibraryRefusal> {
-        let server = self.server().ok_or_else(|| {
-            LibraryRefusal::Refused(
-                self.problem()
-                    .unwrap_or_else(|| "this box has no media library".into()),
-            )
-        })?;
-        v["as"] = json!({"role": "operator", "user": HOLDER});
-        if let Some(o) = v.as_object_mut() {
-            o.remove("op");
-        }
-        let r = if change {
-            server.set_entry_change_from(&v, path)
-        } else {
-            server.set_entry_make_from(&v, path)
-        };
-        r.map_err(LibraryRefusal::of)
-    }
-
-    /// The campuses' sharing is due to be applied again ([`super::campuses::run`]).
-    pub fn sharing_due(&self) {
-        self.sharing_due.notify_one();
-    }
-
-    /// Waits until the campuses' sharing is due.
-    pub async fn wait_sharing_due(&self) {
-        self.sharing_due.notified().await;
     }
 
     /// Writes the Codex's own data on item `id` (IDN's `item_data` for holder [`HOLDER`];
@@ -779,12 +672,10 @@ impl MediaLibrary {
                             id: x["id"].as_str()?.to_string(),
                             of: x["of"].as_str()?.to_string(),
                             at: x["at"].as_u64().unwrap_or(0),
-                            // A name; from another campus (IDN Beta71) `{campus, name}`,
-                            // the name null until that campus has said it.
+                            // A name (read loosely: `{name}` too).
                             by: x["by"]
                                 .as_str()
                                 .or(x["by"]["name"].as_str())
-                                .or(x["by"]["campus"].as_str())
                                 .unwrap_or_default()
                                 .to_string(),
                             was: x["was"].clone(),
@@ -849,22 +740,6 @@ impl MediaLibrary {
             .min_by(|a, b| a.0.cmp(&b.0))
     }
 
-    /// The item to use for media another campus's content file names as item `id` with
-    /// SHA-256 `sha`: `id` when its file is on this box; else an item here with the same
-    /// SHA-256 when there is one (no second copy; the first by ID); else `id` (not here yet:
-    /// fetched or pinned as on-demand media).
-    pub fn local_for(&self, id: &str, sha: &str) -> String {
-        if self.item(id).is_some_and(|f| f.local) || sha.is_empty() || !self.is_open() {
-            return id.to_string();
-        }
-        read(&self.items)
-            .iter()
-            .filter(|(_, f)| f.local && f.sha256.as_deref() == Some(sha))
-            .map(|(i, _)| i.clone())
-            .min()
-            .unwrap_or_else(|| id.to_string())
-    }
-
     /// Item `id` as the Codex knows it (an ID merged into another item: that item's).
     pub fn item(&self, id: &str) -> Option<ItemFile> {
         let items = read(&self.items);
@@ -877,7 +752,7 @@ impl MediaLibrary {
 
     /// `GET /codex/library`: the items whose path or title holds every word of `q` (any case),
     /// of `kind` (`video`, `picture`, `sound`; `None`: any of those three, never the library's
-    /// other kinds such as fonts or documents; never the collections' content files), by
+    /// other kinds such as fonts or documents), by
     /// path, at most `limit`. Blocking (IDN looks at the folder for files copied in by hand). `None` while the
     /// library isn't open.
     pub fn list(
@@ -896,8 +771,6 @@ impl MediaLibrary {
                 Some(k) => i.kind == k,
                 None => MEDIA_KINDS.contains(&i.kind.as_str()),
             })
-            // (The collections' content files are no one's media.)
-            .filter(|i| !super::content_sets::is_content_path(&i.path))
             .filter(|i| {
                 let hay = format!("{} {}", i.path, i.title).to_lowercase();
                 words.iter().all(|w| hay.contains(w.as_str()))
@@ -937,7 +810,6 @@ impl MediaLibrary {
                     sha256: e.sha256.clone(),
                     rev: e.rev,
                     local: !e.away,
-                    too_big: false,
                     size: e.size,
                 },
             );
@@ -1060,25 +932,12 @@ impl MediaLibrary {
         self.followed.notify_one();
         if sets {
             self.bins_due.notify_one();
-            self.content_due.notify_one();
         }
     }
 
-    /// The bins' sets are due a pass (after a write; [`super::bin_sets`]), and so is the
-    /// content's publish pass ([`super::content_publish`]).
+    /// The bins' sets are due a pass (after a write; [`super::bin_sets`]).
     pub fn bins_due(&self) {
         self.bins_due.notify_one();
-        self.content_due.notify_one();
-    }
-
-    /// The collections' content is due a publish pass ([`super::content_publish`]).
-    pub fn content_due(&self) {
-        self.content_due.notify_one();
-    }
-
-    /// Waits until the content is due a publish pass.
-    pub async fn wait_content_due(&self) {
-        self.content_due.notified().await;
     }
 
     /// Waits until the bins' sets are due a pass.
@@ -1218,7 +1077,6 @@ impl MediaLibrary {
             let _ = h.join();
         }
         self.set_fonts(Vec::new());
-        crate::lock(&self.sharing).forget_given();
         if let State::Open(server) = state {
             // IDN's close: returns once its work has stopped and its index is saved (up to
             // 10 s while a request still holds it; then it ends with that request).

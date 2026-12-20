@@ -805,9 +805,6 @@ async fn storage_usage_marks_and_missing_library_media() {
     assert_eq!(s["shared"], json!({"files": 1, "bytes": la}));
     assert_eq!(s["unreferenced"], json!({"files": 1, "bytes": lc}));
     assert_eq!(s["managed"], json!({"files": 0, "bytes": 0}));
-    // The library's own figures hold the collections' content files too (their documents on
-    // their sets, published meanwhile): said apart, never counted as media.
-    assert!(s["content"]["files"].is_u64(), "{s}");
     assert!(s["library"]["items"].as_u64().unwrap() >= 4, "{s}");
     assert_eq!(s["library"]["trashItems"], 0);
     assert_eq!(s["library"]["trashDays"], 30);

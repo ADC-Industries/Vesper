@@ -32,8 +32,6 @@
   import ChunkError from "../components/ChunkError.svelte";
   import PromptDialog from "../components/PromptDialog.svelte";
   import DeleteDialog from "../components/DeleteDialog.svelte";
-  import ContentChoiceDialog from "../components/ContentChoiceDialog.svelte";
-  import { contentChoices } from "../state/contentChoices.svelte";
   import MessageDialog from "../pages/show/MessageDialog.svelte";
   import ChordProDialog from "../components/ChordProDialog.svelte";
   import SongSelectDialog from "../components/SongSelectDialog.svelte";
@@ -167,7 +165,6 @@
   {#if shell.songSelect}{#key shell.songSelect}<SongSelectDialog />{/key}{/if}
   {#if shell.prompt}{#key shell.prompt}<PromptDialog />{/key}{/if}
   {#if shell.deleteAsk}{#key shell.deleteAsk}<DeleteDialog />{/key}{/if}
-  {#if contentChoices.dialog}{#key contentChoices.dialog.id}<ContentChoiceDialog />{/key}{/if}
   {#if shell.contextMenu}{#key shell.contextMenu}<ContextMenu x={shell.contextMenu.x} y={shell.contextMenu.y} items={shell.contextMenu.items} />{/key}{/if}
 </div>
 

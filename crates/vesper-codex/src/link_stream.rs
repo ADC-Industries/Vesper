@@ -133,8 +133,6 @@ pub const BULK_KINDS: &[&str] = &[
     super::backups::remote::RESTORE_BEGIN,
     super::adopt::ADOPT_DOCS,
     super::adopt::UPLOAD_CHUNK,
-    super::sync_run::SYNC_APPLY,
-    super::sync_run::SYNC_MEDIA,
 ];
 
 /// One request to the site's Codex over the link (blocking): a stream from `open` (in bulk for
@@ -419,7 +417,7 @@ mod tests {
     /// source but missing here fails, so a new kind gets a class on purpose.
     #[test]
     fn every_request_kind_has_its_class() {
-        use super::super::{adopt, backups::remote, link, sync_run, write_through};
+        use super::super::{adopt, backups::remote, link, write_through};
         let classes: &[(&str, bool)] = &[
             (link::HELLO, false),
             (link::CHANGES, false),
@@ -428,7 +426,6 @@ mod tests {
             (link::CHANGED, false),
             (link::RESTORE_QUEUED, false),
             (link::FOLLOW_CHANGED, false),
-            (link::FETCH_NOW, false),
             (link::PRESENCE, false),
             (link::LOCK, false),
             (link::PRESENCE_CHANGED, false),
@@ -445,8 +442,6 @@ mod tests {
             (adopt::UPLOAD_BEGIN, false),
             (adopt::UPLOAD_CHUNK, true),
             (adopt::UPLOAD_FINISH, false),
-            (sync_run::SYNC_APPLY, true),
-            (sync_run::SYNC_MEDIA, true),
         ];
         for (kind, bulk) in classes {
             assert_eq!(BULK_KINDS.contains(kind), *bulk, "{kind}");
@@ -459,7 +454,6 @@ mod tests {
             include_str!("link.rs"),
             include_str!("adopt.rs"),
             include_str!("backups/remote.rs"),
-            include_str!("sync_run.rs"),
             include_str!("write_through.rs"),
             include_str!("site_codexes.rs"),
             include_str!("link_library.rs"),

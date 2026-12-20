@@ -20,8 +20,6 @@ import { UploadQueue, type Hasher, type UploadRequest, type UploadTransport, typ
 import { fontAdded } from "../edit/fonts";
 import { hashBlob } from "../pages/library/sha256";
 import { CodexBoxError, CodexBoxLink, boxName } from "../server/codexBox";
-import { contentChoices } from "./contentChoices.svelte";
-import { deleteQuery } from "../contentChoices";
 import { changes } from "./events";
 import { shell } from "./shell.svelte";
 import { sitePage, siteState } from "./site.svelte";
@@ -120,7 +118,6 @@ export function flatPlaylists(tree: PlaylistTreeNode[], path: string[] = []): { 
   return out;
 }
 
-/** The prompt a change of a media library item met: someone changed the item elsewhere meanwhile, or (`choice`) it changed at two places of a synced library. */
 /** "Undo" after an overwrite (`relink`: a relink's overwrite of the item's data; Undo gives
  *  the item their version back, the media stays relinked). */
 export interface OverwriteUndo {
@@ -131,10 +128,10 @@ export interface OverwriteUndo {
   rev: number;
 }
 
+/** The prompt a change of a media library item met: someone changed the item elsewhere meanwhile. */
 export type ConflictPrompt =
   | { kind: "relink"; m: CollectionMedia; target: Extract<RelinkTarget, { type: "library" }>; label: string; c: LibraryConflict }
-  | { kind: "restore"; version: string; name: string; c: LibraryConflict }
-  | { kind: "choice"; m: CollectionMedia };
+  | { kind: "restore"; version: string; name: string; c: LibraryConflict };
 
 class LibraryPageState {
   view = $state<LibraryView>({ kind: "songs", shelf: null });
@@ -661,19 +658,13 @@ class LibraryPageState {
     this.conflict = null;
     const conn = session.conn;
     try {
-      if (p.kind === "choice") {
-        const id = p.m.library?.id;
-        if (id) await this.onCodex((c) => c.chooseLibraryCopy(id, true));
-        conn?.pushNotice("info", `“${p.m.asset.name}” now has the other place's version.`, `choice:${p.m.asset.id}`);
-      } else {
-        const item = await this.onCodex((c) => c.libraryItem(p.c.item));
-        const name = item?.title || item?.path || "the file";
-        conn?.pushNotice(
-          "info",
-          p.kind === "relink" ? `Loaded their copy of “${name}”. Nothing was relinked: pick “Use this file” again to relink to it as it is now.` : `Loaded their copy of “${name}”. Nothing was restored.`,
-          `conflict:${p.c.item}`,
-        );
-      }
+      const item = await this.onCodex((c) => c.libraryItem(p.c.item));
+      const name = item?.title || item?.path || "the file";
+      conn?.pushNotice(
+        "info",
+        p.kind === "relink" ? `Loaded their copy of “${name}”. Nothing was relinked: pick “Use this file” again to relink to it as it is now.` : `Loaded their copy of “${name}”. Nothing was restored.`,
+        `conflict:${p.c.item}`,
+      );
       this.libraryVersion++;
       await this.loadMedia();
     } catch (e) {
@@ -690,14 +681,8 @@ class LibraryPageState {
     // (Sent against the revision it saw, with `overwrite`: the library keeps what it replaces.)
     if (p.kind === "relink") return this.relinkTo(p.m, { ...p.target, rev: p.target.rev ?? p.c.sentRev, overwrite: true }, p.label);
     try {
-      if (p.kind === "choice") {
-        const id = p.m.library?.id;
-        if (id) await this.onCodex((c) => c.chooseLibraryCopy(id, false));
-        session.conn?.pushNotice("info", `“${p.m.asset.name}” keeps this box's version.`, `choice:${p.m.asset.id}`);
-      } else {
-        const now = await this.onCodex((c) => c.restoreLibraryVersion(p.version));
-        await this.offerUndo(p.c.item, p.name, "restore", now?.rev);
-      }
+      const now = await this.onCodex((c) => c.restoreLibraryVersion(p.version));
+      await this.offerUndo(p.c.item, p.name, "restore", now?.rev);
       this.libraryVersion++;
       await this.loadMedia();
     } catch (e) {
@@ -766,41 +751,6 @@ class LibraryPageState {
         return;
       }
       this.fail(e, `Restoring ${name}`);
-    }
-  }
-
-  /** "Needs a choice" on a media file: the prompt. */
-  askChoice(m: CollectionMedia) {
-    this.conflict = { kind: "choice", m };
-  }
-
-  /** "Fetch now" on a media file the Codex box only lists (fetch on request): copied in the background. */
-  async fetchItem(m: CollectionMedia) {
-    const id = m.library?.id;
-    if (!id) return;
-    try {
-      const r = await this.onCodex((c) => c.fetchLibraryItems([id]));
-      if (!r) return;
-      session.conn?.pushNotice("info", r.fetching ? `Fetching “${m.asset.name}” in the background.` : `“${m.asset.name}” is here or on its way.`, "library:fetch");
-      await this.loadMedia();
-    } catch (e) {
-      if (e instanceof CodexBoxError && e.reason !== "unknown") return;
-      this.fail(e, `Fetching “${m.asset.name}”`);
-    }
-  }
-
-  /** Pins a media file by hand on the Codex box (fetched now and kept there), or no longer. */
-  async pinItem(m: CollectionMedia, pin: boolean) {
-    const id = m.library?.id;
-    if (!id) return;
-    try {
-      const r = await this.onCodex((c) => c.pinLibraryItems([id], pin));
-      if (!r) return;
-      session.conn?.pushNotice("info", pin ? `“${m.asset.name}” is pinned: it is fetched and kept on the Codex box.` : `“${m.asset.name}” is no longer pinned.`, "library:pin");
-      await this.loadMedia();
-    } catch (e) {
-      if (e instanceof CodexBoxError && e.reason !== "unknown") return;
-      this.fail(e, pin ? `Pinning “${m.asset.name}”` : `Unpinning “${m.asset.name}”`);
     }
   }
 
@@ -1050,20 +1000,12 @@ class LibraryPageState {
   /** Deletes a theme. One songs follow needs `reassign` (they follow that theme) or `unlink`
    * (they keep their look); the item panel asks which. */
   async deleteTheme(t: ThemeSummary, opts: { reassign?: string; unlink?: boolean } = {}) {
-    // A theme songs follow was asked about in the item panel; a synced collection still asks
-    // only here or everywhere.
-    const campuses = contentChoices.syncedTo(this.loadedCollection);
-    let q = {};
-    if (!t.usedBy || campuses) {
-      const a = await shell.askDelete({
-        title: `Delete “${t.name}”`,
-        message: t.usedBy ? `Delete “${t.name}”?` : `“${t.name}” goes to Recently deleted. No song follows it.`,
-        campuses,
-      });
-      if (!a) return false;
-      q = deleteQuery(a);
+    // (A theme songs follow was asked about in the item panel.)
+    if (!t.usedBy) {
+      const ok = await shell.confirm(`Delete “${t.name}”`, `“${t.name}” goes to Recently deleted. No song follows it.`, "Delete", true);
+      if (!ok) return false;
     }
-    const done = await this.themeOp(`Deleting “${t.name}”`, (rest) => rest.deleteTheme(t.id, opts, q));
+    const done = await this.themeOp(`Deleting “${t.name}”`, (rest) => rest.deleteTheme(t.id, opts));
     if (!done) return false;
     if (this.selected === t.id) this.selected = opts.reassign ?? null;
     await Promise.all([this.loadThemes(), this.loadSongs(), this.loadTrash()]);
@@ -1127,7 +1069,7 @@ class LibraryPageState {
     this.mode = "edit";
     shell.pageEditing = true;
     this.railOpen = false;
-    await session.openPresentation(songId, null, { ask: true });
+    await session.openPresentation(songId);
   }
 
   async endEdit() {

@@ -1,6 +1,6 @@
 // Shots of the media library's items in the Library (lane LIB-UI; see scripts/shots.mjs for
-// `ctx`): Booth A's images with their states ("Not on this box", "Fetching", "Needs a choice",
-// "File missing"), a file that needs a choice with its Previous versions and the choice prompt,
+// `ctx`): Booth A's images with their states ("Not on this box", "Fetching", "File missing"), a
+// file with its Previous versions,
 // the Duplicates screen (suggested keeper, another copy picked, a group merged with the share's
 // copy refused, then empty), a relink that meets a change made elsewhere (the prompt, Overwrite,
 // the Undo bar) and a version's restore that does. The stub's routes: test/stub/routes/library.mjs.
@@ -25,16 +25,11 @@ export default async function ({ page, stub, openPage, shot, settle, step }) {
     await shot("page-library-item-states");
   });
 
-  await step("needs a choice", async () => {
+  await step("a file's previous versions", async () => {
     await tile("Warm Glow").click();
     await settle(800);
     await page.mouse.move(5, 300);
-    await shot("page-library-needs-choice");
-    await page.getByRole("button", { name: "Choose which to keep…" }).click();
-    await settle(300);
-    await shot("page-library-needs-choice-prompt");
-    await dialogButton("Cancel").click();
-    await settle(200);
+    await shot("page-library-item-versions");
   });
 
   await step("duplicates", async () => {

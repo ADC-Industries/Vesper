@@ -893,13 +893,8 @@ pub struct CodexStorage {
     /// The media library (all zero while it isn't open).
     #[serde(default)]
     pub library: LibraryUsage,
-    /// Every media item of the media library (content files aside).
+    /// Every media item of the media library.
     pub media: FileUsage,
-    /// The collections' presentations, themes and playlists as content files in the media
-    /// library (the items of their part sets' entries, this campus's and other campuses'):
-    /// in `library`'s figures, never in `media`, `shared` or `unreferenced`.
-    #[serde(default)]
-    pub content: FileUsage,
     /// Library items used by more than one collection.
     pub shared: FileUsage,
     /// Library items no document uses (live or in a trash): not marked in use, so the
@@ -932,8 +927,8 @@ pub struct CollectionMedia {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub problem: Option<String>,
-    /// For a library asset: its item as this box sees it (`notLocal`: "not on this box";
-    /// `needsChoice`: "needs a choice"), with the revision a relink sends back.
+    /// For a library asset: its item as this box sees it (`notLocal`: "not on this box"),
+    /// with the revision a relink sends back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub library: Option<LibraryItemStatus>,
@@ -1215,12 +1210,6 @@ pub struct LibraryItem {
     /// Whether its file is on the library's box (`notLocal`: listed, its bytes elsewhere;
     /// unavailable to play, never fetched while it plays).
     pub state: LibraryItemState,
-    /// Not here and bigger than the campuses' sync size limit
-    /// (`LibrarySharingSettings.syncMaxMb`): fetched only on request ("Fetch now") or when
-    /// pinned, never by itself.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub too_big: bool,
     /// Its revision in the library (goes up with every change to it): what a change of it
     /// sends back as the one it saw (`RelinkTarget::Library.rev`).
     pub rev: u64,
@@ -1287,9 +1276,6 @@ pub enum LibraryItemState {
     Missing,
     /// Copying it failed (tried again).
     Failed,
-    /// Changed at two places of a synced library: a person chooses which to keep ("needs a
-    /// choice").
-    NeedsChoice,
 }
 
 /// A media asset's library item as this box sees it (`CollectionMedia.library`).
@@ -1305,20 +1291,10 @@ pub struct LibraryItemStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rev: Option<u64>,
-    /// Not here and bigger than the campuses' sync size limit: "fetch on request" (the
-    /// library's box only; `POST /codex/library/fetch` or `POST /codex/library/pin`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub too_big: bool,
     /// Its file's bytes, where this box knows them (the library's box).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub size: Option<u64>,
-    /// Pinned by hand on the library's box (`POST /codex/library/pin`): fetched and kept
-    /// there.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub pinned: bool,
 }
 
 /// `409` of a change of a library item made against a revision it no longer has
@@ -1378,16 +1354,6 @@ pub struct RestoreLibraryVersion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rev: Option<u64>,
-}
-
-/// `POST /api/v1/codex/library/{id}/choose`: settles an item changed at two places of a
-/// synced library ([`LibraryItemState::NeedsChoice`]).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ChooseLibraryCopy {
-    /// `true`: take the other place's version ("load their copy"); `false`: this box's
-    /// stays and is sent on ("overwrite").
-    pub theirs: bool,
 }
 
 /// `GET /api/v1/codex/library/duplicates`: the media library's copies of the same file
@@ -1489,399 +1455,6 @@ pub struct MergeRefused {
     pub why: String,
 }
 
-/// Where the campuses' shared media are kept between them (`LibrarySharingSettings.place`):
-/// none (nothing is shared), or a folder both campuses' Codex boxes reach (a network share
-/// both mount, or a folder a sync tool keeps the same at both). A cloud place may come later.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum SharedPlace {
-    /// Nothing is shared with other campuses.
-    #[default]
-    None,
-    /// A folder on the Codex box (a full path; it must exist).
-    Folder {
-        /// Its full path on the Codex box.
-        path: String,
-    },
-}
-
-/// How a collection's media are shared with other campuses (its bins and their media
-/// files; documents stay each campus's own).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum SharingMode {
-    /// Kept at this campus only.
-    #[default]
-    NotShared,
-    /// Sent to the other campuses; their changes aren't taken.
-    Publish,
-    /// Taken from another campus; changes here aren't sent.
-    Take,
-    /// Sent and taken.
-    Both,
-}
-
-/// One collection's sharing (`LibrarySharingSettings.collections`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CollectionSharing {
-    /// The collection.
-    pub collection: CollectionId,
-    /// How its media are shared.
-    #[serde(default)]
-    pub mode: SharingMode,
-    /// Keep its playlists' and bins' media ready on this campus's boxes (pinned: copied ahead,
-    /// never removed to make room). On by default.
-    #[serde(default = "yes")]
-    pub keep_ready: bool,
-    /// How its playlists are shared: their own set (`<collection> · Playlists`), with its
-    /// own switch (owner, 2026-12-17). Not shared by default; left out: not shared.
-    #[serde(default)]
-    #[ts(as = "Option<SharingMode>", optional)]
-    pub playlists: SharingMode,
-}
-
-/// Which media files the Codex box keeps on its own disk (`LibrarySharingSettings.keepFiles`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum KeepFiles {
-    /// Every file, other campuses' too (the default).
-    #[default]
-    All,
-    /// Only what is kept ready (pinned) or used lately; other campuses' files stay listed and
-    /// are fetched when kept ready or fetched by hand ("Fetch now"). When the disk needs room,
-    /// files nobody keeps ready are let go of, least recently used first, and stay listed.
-    PinnedOrUsed,
-}
-
-/// `PUT /api/v1/codex/library/sharing` (admins): the campuses settings of this Codex's media
-/// library. Collections not listed are not shared and kept ready.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct LibrarySharingSettings {
-    /// Campus sync: whether this Codex syncs media with other campuses at all. Off by default
-    /// (between Codexes, things are sent by hand: Send to, Open from). While off, the place
-    /// and the collections' modes below are kept as saved and nothing is synced.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Where shared media are kept between the campuses.
-    #[serde(default)]
-    pub place: SharedPlace,
-    /// This campus's name as the other campuses see it ("" this server's name).
-    #[serde(default)]
-    pub campus_name: String,
-    /// Which files the Codex box keeps on its own disk.
-    #[serde(default)]
-    pub keep_files: KeepFiles,
-    /// The biggest file (MB, 1 MB = 1 MiB) copied between campuses by itself; a bigger one
-    /// travels as an entry only and is fetched on request or when pinned. `0`: no limit;
-    /// at most 1 048 576; default 1024 (1 GB).
-    #[serde(default = "sync_max_mb")]
-    pub sync_max_mb: u64,
-    /// Per collection.
-    #[serde(default)]
-    pub collections: Vec<CollectionSharing>,
-    /// "Accept deletes made everywhere at other campuses": on (the default), a delete another
-    /// campus makes for every campus puts the document into this campus's trash (not while it
-    /// is in use here); off, such deletes are refused and it stays here.
-    #[serde(default = "accept")]
-    pub accept_deletes_everywhere: bool,
-}
-
-fn accept() -> bool {
-    true
-}
-
-/// The campuses' sync size limit by default (MB).
-pub const SYNC_MAX_MB_DEFAULT: u64 = 1024;
-/// The largest sync size limit the library takes (MB).
-pub const SYNC_MAX_MB_MOST: u64 = 1_048_576;
-
-fn sync_max_mb() -> u64 {
-    SYNC_MAX_MB_DEFAULT
-}
-
-impl Default for LibrarySharingSettings {
-    fn default() -> Self {
-        LibrarySharingSettings {
-            enabled: false,
-            place: SharedPlace::default(),
-            campus_name: String::new(),
-            keep_files: KeepFiles::default(),
-            sync_max_mb: SYNC_MAX_MB_DEFAULT,
-            collections: Vec::new(),
-            accept_deletes_everywhere: true,
-        }
-    }
-}
-
-/// `GET /api/v1/codex/library/sharing` (admins): the settings and how sharing stands, as the
-/// media library reports it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct LibrarySharing {
-    /// The settings as saved.
-    pub settings: LibrarySharingSettings,
-    /// The library has a shared place to sync through now.
-    pub connected: bool,
-    /// Why sharing doesn't work now, when it doesn't (the library isn't open here, the folder
-    /// can't be reached).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub problem: Option<String>,
-    /// Each shared collection's state.
-    pub shared: Vec<SharedCollectionStatus>,
-    /// Collections other campuses share that this campus doesn't take yet: an admin attaches
-    /// one to a new or an existing collection ([`AttachSharedSet`]).
-    pub available: Vec<AvailableShared>,
-}
-
-/// One shared collection as the media library reports it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct SharedCollectionStatus {
-    /// The collection (`null`: the library syncs a set no collection of this Codex has).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub collection: Option<CollectionId>,
-    /// The library's id of the collection's set (the same at every campus).
-    pub set: String,
-    /// This is the collection's playlists' own set (`<collection> · Playlists`), not its
-    /// top-level set. Left out: not.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub playlists: bool,
-    /// How it is shared, as the library has it.
-    pub mode: SharingMode,
-    /// The other campuses sharing it, by name.
-    pub campuses: Vec<String>,
-    /// Files on their way to or from this campus.
-    pub waiting: u32,
-    /// Items changed at two campuses that wait for a person's choice.
-    pub needs_choice: u32,
-    /// Items whose transfer failed (tried again).
-    pub failed: u32,
-    /// Problems in the library's words.
-    pub errors: Vec<String>,
-}
-
-/// A collection another campus shares, not taken here yet.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct AvailableShared {
-    /// The library's id of its set.
-    pub set: String,
-    /// Its name at the campus that shares it.
-    pub name: String,
-    /// How many campuses share it through the place (the place doesn't name them; once it is
-    /// taken, [`SharedCollectionStatus::campuses`] does).
-    pub campuses: u32,
-}
-
-/// `POST /api/v1/codex/library/sharing/attach` (admins): takes a collection another campus
-/// shares into a collection of this Codex: a new one named like it (`collection` left out) or
-/// an existing one not shared yet. Its bins and media arrive as that collection's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct AttachSharedSet {
-    /// The library's id of the shared set ([`AvailableShared::set`]).
-    pub set: String,
-    /// An existing collection (left out: a new one).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub collection: Option<CollectionId>,
-    /// `take` (the default) or `both`.
-    #[serde(default = "take")]
-    pub mode: SharingMode,
-}
-
-fn take() -> SharingMode {
-    SharingMode::Take
-}
-
-/// Whether a collection's content is synced with other campuses: a delete in it then takes a
-/// scope ("only here", the default, or `everywhere`). `GET /api/v1/codex/content/synced`
-/// lists every collection; [`CollectionChoices`] carries it too.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CollectionSync {
-    /// The collection.
-    pub collection: CollectionId,
-    /// Its name.
-    pub name: String,
-    /// Synced with at least one other campus: a delete may be made `everywhere`.
-    pub synced: bool,
-    /// The other campuses it is synced with, by name (for "This is synced to …").
-    pub campuses: Vec<String>,
-    /// Its playlists (their own set, their own switch): synced with at least one other
-    /// campus, so a playlist's or playlist folder's delete may be made `everywhere`.
-    /// Left out: not.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub playlists_synced: bool,
-    /// The other campuses its playlists are synced with, by name (left out: none).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(as = "Option<Vec<String>>", optional)]
-    pub playlists_campuses: Vec<String>,
-}
-
-/// Why a document waits for a person's choice.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum ContentChoiceWhy {
-    /// It was changed at another campus while it had an edit here not yet sent.
-    ChangedElsewhere,
-    /// It was changed at two campuses at once: the media library kept both.
-    Conflict,
-    /// It was at both campuses, with other content, when their collections were joined.
-    BothCampuses,
-}
-
-/// A campus as the media library names it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ChoiceCampus {
-    /// The library's id of the campus.
-    pub campus: String,
-    /// Its name, when the library says it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub name: Option<String>,
-}
-
-/// One side of a choice, for the dialog.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ChoiceSide {
-    /// The document's name.
-    pub name: String,
-    /// When the document was last changed (its own `modifiedAt`: presentations), when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub modified_at: Option<String>,
-    /// Slides (a presentation or theme) or items (a playlist), when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub count: Option<u64>,
-    /// The other side only: when the other campus made its change (Unix ms; for a pair
-    /// kept twice, the time its `conflict_by` gives, else the entry's last change), when
-    /// the library says. The time a dialog shows for that side.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub changed_at: Option<u64>,
-    /// The other side only: when its content file last changed on this box (Unix ms: when
-    /// the change arrived here, not when it was made), when the file is here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub file_changed_at: Option<u64>,
-}
-
-/// A document waiting for a person's choice: this campus's version ("mine") or the other
-/// campus's ("theirs").
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ContentChoice {
-    /// `presentation`, `playlistNode`, `theme` or `library`.
-    pub kind: DocumentKind,
-    /// The document's ID.
-    pub id: String,
-    /// Why.
-    pub why: ContentChoiceWhy,
-    /// The campus whose change the other version holds, when the library says it (a
-    /// `conflict`'s).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub by: Option<ChoiceCampus>,
-    /// This campus's version (absent: the document isn't here).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub mine: Option<ChoiceSide>,
-    /// The other version (absent: it can't be read now).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub theirs: Option<ChoiceSide>,
-}
-
-/// A document from another campus that this server can't read (a newer Vesper's format):
-/// kept unread until this server is updated.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct HeldContent {
-    /// Its kind.
-    pub kind: DocumentKind,
-    /// The document's ID.
-    pub id: String,
-    /// Its name here, else the other campus's.
-    pub name: String,
-    /// Why, in the reader's words (for the log; the dialog says "update this server").
-    pub reason: String,
-}
-
-/// One collection's documents waiting for a choice, and those held.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CollectionChoices {
-    /// The collection, its name, whether it is synced and with whom.
-    #[serde(flatten)]
-    pub sync: CollectionSync,
-    /// Documents waiting for a choice.
-    pub choices: Vec<ContentChoice>,
-    /// Documents held unread (a newer format: "update this server").
-    pub held: Vec<HeldContent>,
-}
-
-/// `GET /api/v1/codex/content/choices`: per collection with any, the documents waiting for a
-/// person's choice and those held. `codexChanged {parts: ["choices"]}` says when it changed.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ContentChoices {
-    /// Collections with a choice or a held document (none: nothing waits).
-    pub collections: Vec<CollectionChoices>,
-    /// Only in the answer of a choice of `theirs`: this campus's version it replaced, kept in
-    /// the document's history (its Undo: `POST /codex/history/{kind}/{id}/{version}/restore`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub replaced: Option<ChoiceReplaced>,
-}
-
-/// This campus's version of a document that a choice of `theirs` replaced: the history
-/// version it was kept as.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ChoiceReplaced {
-    /// `presentation`, `playlistNode`, `theme` or `library`.
-    pub kind: DocumentKind,
-    /// The document's ID.
-    pub id: String,
-    /// The history version (`GET /codex/history/{kind}/{id}/{version}`).
-    pub version: String,
-}
-
-/// Which version a choice takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum ChoiceTake {
-    /// The other campus's version replaces this one (this one is kept in the document's
-    /// history, or the trash for kinds without history).
-    Theirs,
-    /// This campus's version is sent on over the other (the other is kept as a version of
-    /// the library's content item).
-    Mine,
-}
-
-/// `POST /api/v1/codex/documents/{kind}/{id}/choose` (anyone who may edit the collection):
-/// settles a document waiting for a choice. Answers the [`ContentChoices`] left.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ChooseContent {
-    /// Which version.
-    pub take: ChoiceTake,
-    /// The collection (left out: this box's active collection).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub collection: Option<CollectionId>,
-}
-
 /// What happens to what a deleted media bin, bin folder or playlist folder holds (required
 /// when it holds anything).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1913,121 +1486,6 @@ pub struct DeleteMediaBinFolder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub to: Option<MediaBinId>,
-    /// At every campus the collection is synced with (refused when it isn't synced).
-    #[serde(default)]
-    pub everywhere: bool,
-}
-
-/// `GET /api/v1/codex/library/ready?playlist=` or `?collection=`: whether the media a playlist
-/// (or a collection's playlists and bins) use are on each box, the Codex box first.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct MediaReadiness {
-    /// The library items asked about.
-    pub items: u32,
-    /// Per box: the Codex box, then the show boxes that told the Codex lately.
-    pub boxes: Vec<BoxReadiness>,
-}
-
-/// How one box stands for the items asked about.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct BoxReadiness {
-    /// Its name.
-    pub name: String,
-    /// Its IDN fingerprint ("" the Codex box).
-    pub fingerprint: String,
-    /// The Codex box (its library) rather than a show box (its cache).
-    pub codex: bool,
-    /// When it last told (RFC 3339 UTC; the Codex box: now).
-    pub as_of: String,
-    /// Items on its disk, ready to play.
-    pub local: u32,
-    /// Items being copied.
-    pub fetching: u32,
-    /// Bytes of the items being copied done so far.
-    pub fetching_done: u64,
-    /// Bytes of the items being copied in all.
-    pub fetching_total: u64,
-    /// Items not on it (and not on their way).
-    pub not_local: u32,
-    /// Of `notLocal`, items over the campuses' sync size limit: fetched only on request or
-    /// when pinned (the Codex box only).
-    #[serde(default)]
-    pub too_big: u32,
-    /// Items whose copy failed (tried again), with why.
-    pub failed: Vec<ItemProblem>,
-    /// Items changed at two campuses waiting for a choice (the Codex box only).
-    pub needs_choice: u32,
-    /// The items not ready on it (any state but local), at most 500.
-    pub not_ready: Vec<String>,
-    /// Items it keeps ready (pinned).
-    pub pinned: u32,
-    /// Bytes its library or cache uses.
-    pub bytes_used: u64,
-    /// Its cache's cap in bytes (0: none).
-    pub cap_bytes: u64,
-    /// The disk's free bytes (the Codex box; 0 not known).
-    pub free_bytes: u64,
-}
-
-/// An item and what went wrong with it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ItemProblem {
-    /// The library item.
-    pub id: String,
-    /// Why, in the library's words.
-    pub why: String,
-}
-
-/// `POST /api/v1/codex/library/fetch`: copies the media of a playlist, a collection or the
-/// items given to the Codex box (where it keeps only what is pinned) and to each show box
-/// now, in the background, at low priority. Never asked by playback.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct FetchMedia {
-    /// A playlist's media.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub playlist: Option<String>,
-    /// A collection's playlists' and bins' media.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub collection: Option<CollectionId>,
-    /// These library items.
-    #[serde(default)]
-    pub items: Vec<String>,
-}
-
-/// `POST /api/v1/codex/library/pin`: library items pinned (or no longer) by hand on the Codex
-/// box: fetched there now and kept (a file over the sync size limit too), whatever the
-/// collections' "keep ready". Recordings and exports stay at their campus and are refused.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct PinMedia {
-    /// The library items.
-    pub items: Vec<String>,
-    /// Pin them (`false`: no longer pinned by hand).
-    pub pin: bool,
-}
-
-/// The answer of a pin: how many items are pinned by hand now.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct PinnedMedia {
-    /// Items pinned by hand on the Codex box.
-    pub pinned: u32,
-}
-
-/// The answer of a fetch: how many items the Codex box fetches, and the show boxes asked.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct FetchStarted {
-    /// Items the Codex box fetches now.
-    pub fetching: u32,
-    /// Show boxes asked to copy them.
-    pub boxes: u32,
 }
 
 /// A part of the Codex that changed (`codexChanged`): refetch it.
@@ -2054,9 +1512,6 @@ pub enum CodexPart {
     /// ran or failed, the settings or the stored passphrase changed: last run, next run,
     /// problem).
     Exports,
-    /// `GET /api/v1/codex/content/choices` (a document came to wait for a person's choice, or
-    /// was held, or a choice was made).
-    Choices,
 }
 
 /// `GET /api/v1/codex/search?q=&collection=&kinds=&limit=`: the documents matching a query,
@@ -2339,83 +1794,4 @@ pub struct VersionRestored {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub kept: Option<String>,
-}
-
-/// A collection of this Codex synced both ways with one of the site server's Codex (on a box
-/// showing its own: `GET /api/v1/codex/sync-links`). Newer edits win; the loser is kept in
-/// the history or as a "(conflict)" copy, flagged in [`SyncLinkInfo::conflicts`] until
-/// dismissed; deletes go to the trash.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncLinkInfo {
-    /// The link's ID.
-    pub id: String,
-    /// This Codex's collection.
-    pub collection: CollectionId,
-    /// Its name.
-    pub collection_name: String,
-    /// The site server's ID.
-    pub server_id: String,
-    /// The site server's name.
-    pub server_name: String,
-    /// The site server's collection.
-    pub remote_collection: CollectionId,
-    /// Its name, as last heard.
-    pub remote_name: String,
-    /// When the last run finished (RFC 3339).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub last_run: Option<String>,
-    /// What kept the last run from finishing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub problem: Option<String>,
-    /// Conflicts not dismissed yet.
-    pub conflicts: Vec<SyncConflictInfo>,
-}
-
-/// A document edited on both sides between two runs ([`SyncLinkInfo::conflicts`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncConflictInfo {
-    /// `presentation/<id>`.
-    pub doc: String,
-    /// Its name.
-    pub name: String,
-    /// This Codex's edit won (else the site server's).
-    pub won_here: bool,
-    /// The loser's "(conflict)" copy (`theme/<id>`), when kept as one; none: in the history.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub copy: Option<String>,
-    /// When (RFC 3339).
-    pub at: String,
-}
-
-/// `POST /api/v1/codex/sync-links`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateSyncLink {
-    /// This Codex's collection.
-    pub collection: CollectionId,
-    /// The site server's collection.
-    pub remote_collection: CollectionId,
-}
-
-/// `POST /api/v1/codex/sync-links/{id}/run`: what the run did, and the link after.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncRun {
-    /// The link after the run.
-    pub link: SyncLinkInfo,
-    /// Documents copied here.
-    pub to_here: u32,
-    /// Documents copied to the site server's Codex.
-    pub to_there: u32,
-    /// Documents moved to the trash here.
-    pub trashed_here: u32,
-    /// Documents moved to the trash on the site server's Codex.
-    pub trashed_there: u32,
-    /// Steps that failed (tried again at the next run).
-    pub failed: Vec<String>,
 }

@@ -5,4 +5,4 @@
  * says it. Only `local` plays; every other state is unavailable (never fetched while it
  * plays).
  */
-export type LibraryItemState = "local" | "notLocal" | "fetching" | "waiting" | "missing" | "failed" | "needsChoice";
+export type LibraryItemState = "local" | "notLocal" | "fetching" | "waiting" | "missing" | "failed";

@@ -1,6 +1,6 @@
-// A document's media that isn't on this box yet: with it on, "Harbor Light"'s Chorus slide gets
-// a media cue for "Soft Bokeh", a file the library stub lists as not on this box (another
-// campus has it), so the Show page's tile shows that state. The stub's thumbnail draws the
+// A document's media that isn't on this box: with it on, "Harbor Light"'s Chorus slide gets a
+// media cue for "Soft Bokeh", a file the library stub lists as not on this box, so the Show
+// page's tile shows that state. The stub's thumbnail draws the
 // slide without it, as the server does. Off by default. Control: `POST /__stub/mediaAway {on}`.
 
 const HARBOR = "646adb7f-d239-4489-bd2a-07a96e09294c";

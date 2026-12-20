@@ -230,34 +230,20 @@ async fn an_old_layout_migrates_and_serves_the_same_content() {
     std::fs::remove_dir_all(&fx.dir).ok();
 }
 
-/// Waits (up to a minute) until the first start's one-time conversions are done: every
-/// collection's bins and content on their sets, its content read back once, and the bins'
-/// pass past the conversion's set events.
+/// Waits (up to a minute) until the first start's one-time conversion is done: every
+/// collection's bins on their sets.
 async fn converted(data: &Path) {
-    use vesper_server::codex::{bin_sets, content_publish};
+    use vesper_server::codex::bin_sets;
     let codex = data.join("codex");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let bins = bin_sets::Record::load(&codex);
-        let content = content_publish::Record::load(&codex);
-        // (The bins' pass read the set events up to where the content's read-back did: the
-        // conversion's own events are behind both.)
-        let done = bins.converted
-            && !bins.collections.is_empty()
-            && content.seq.is_some()
-            && bins.seq >= content.seq
-            && bins.collections.keys().all(|c| {
-                content
-                    .collections
-                    .get(c)
-                    .is_some_and(|r| r.pre_sets && r.converted && !r.reread)
-            });
-        if done {
+        if bins.converted && !bins.collections.is_empty() {
             return;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the conversions never finished: {bins:?} {content:?}"
+            "the conversion never finished: {bins:?}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -268,9 +254,8 @@ async fn a_second_start_is_idempotent() {
     let fx = fixture("codex-twice");
     let server = start_server(&fx, true, false).await;
     let first = served(server.addr, &fx).await;
-    // The one-time conversions at the first start (the bins' and the content's sets, a copy
-    // of the documents in `pre-sets/`) done and read back once: a stop before then leaves
-    // them to go on at the next start, which is no second start's work.
+    // The one-time conversion at the first start (the bins' sets) done: a stop before then
+    // leaves it to go on at the next start, which is no second start's work.
     converted(&fx.dir).await;
     server.shutdown().await.unwrap();
     // (The library's own state aside: IDN keeps probing and hashing in the background.)

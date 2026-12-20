@@ -19,16 +19,6 @@ state: LibraryItemState,
  */
 rev?: number, 
 /**
- * Not here and bigger than the campuses' sync size limit: "fetch on request" (the
- * library's box only; `POST /codex/library/fetch` or `POST /codex/library/pin`).
- */
-tooBig?: boolean, 
-/**
  * Its file's bytes, where this box knows them (the library's box).
  */
-size?: number, 
-/**
- * Pinned by hand on the library's box (`POST /codex/library/pin`): fetched and kept
- * there.
- */
-pinned?: boolean, };
+size?: number, };

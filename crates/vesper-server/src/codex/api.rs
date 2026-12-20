@@ -33,10 +33,7 @@
 //! | `GET /codex/library/{id}` | `LibraryItem`: one item as the library lists it now (a client's "load theirs" after a `409` with `LibraryConflict`) |
 //! | `GET /codex/library/{id}/versions` | `LibraryVersions`: what overwrites of the item replaced, newest first |
 //! | `POST /codex/library/versions/{version}/restore` | `RestoreLibraryVersion {rev?}` → `LibraryItem`: the item given back what the version had (`409` with `LibraryConflict` when it changed since `rev`) |
-//! | `POST /codex/library/{id}/choose` | `ChooseLibraryCopy {theirs}` → `LibraryItem`: an item changed at two places of a synced library settled (a content edit: any paired client) |
 //! | `GET`, `PUT /codex/previews`, `GET`, `HEAD /codex/library/{id}/preview` | preview copies of the library's videos: the setting (admins), the maker's state, a copy with byte ranges ([`previews`]) |
-//! | `GET`, `PUT /codex/library/sharing`, `POST …/sharing/attach`, `GET /codex/library/ready?playlist=&collection=`, `POST /codex/library/fetch`, `POST /codex/library/pin` | sharing media between campuses, media ready per box, Fetch now, pins by hand ([`campuses`]) |
-//! | `GET /codex/content/choices`, `GET /codex/content/synced`, `POST /codex/documents/{kind}/{id}/choose` | documents waiting for a person's choice, settled; whether each collection is synced with another campus (a delete's scope) ([`choices`]) |
 //! | `GET /codex/library/duplicates` | `LibraryDuplicates`: copies of the same file (media kinds), the suggested keeper and why, where the Codex uses each, files not hashed yet |
 //! | `POST /codex/library/merge` | `MergeDuplicates {keep, drop}` → `MergeReport`: each dropped copy merged into the kept one or refused with why (admins, audited) |
 //! | `GET /codex/search?q=&collection=&kinds=&limit=` | `SearchResults`: this box's active collection, one collection or `all` ([`super::search`]; on a show box beyond its collection: asked of the Codex) |
@@ -45,7 +42,6 @@
 //! | `GET`, `PUT /codex/media-prep`, `POST …/media/{asset}/prepare`, `PUT …/media/{asset}/trim`, `POST …/media/{asset}/original` | media preparation: status and settings (admins), prepare, trim, play the original ([`media_prep`]) |
 //! | `POST /codex/imports/pptx?collection=&library=&name=&fileName=`, `GET /codex/imports/pptx[/{id}]` | PowerPoint import: the `.pptx` as the body → `202 PptxImportJob`; the jobs ([`super::pptx`]) |
 //! | `GET`, `DELETE /codex/collections/{c}/presentations/{p}/original` | an imported presentation's original file: download it; remove it (admins) → `OriginalRemoved` ([`originals`]) |
-//! | `GET`, `POST /codex/sync-links`, `DELETE /codex/sync-links/{id}`, `POST …/{id}/run`, `POST …/{id}/dismiss` | two-way sync of a collection with the site server's Codex, on a box showing its own ([`sync`]) |
 //! | `GET /codex/site`, `GET /codex/box-codex`, `PUT /codex/box-codex/{fingerprint}`, `GET /codex/collections/{id}/items` | several Codexes in one site: the site's Codexes, the Codex each box shows, Open from's picker ([`site_codexes`]) |
 //! | `GET`, `POST`, `DELETE /codex/dormant/upload` | a show box's own, dormant collection: the offer and progress (`DormantUpload`); upload it to the site's Codex (`StartDormantUpload`, admins) → `202`; cancel (admins) → `204` ([`super::adopt`]) |
 //!
@@ -55,8 +51,6 @@
 
 mod adopt;
 mod backups;
-mod campuses;
-mod choices;
 mod export;
 mod history;
 mod media_prep;
@@ -65,7 +59,6 @@ mod package;
 mod pptx;
 mod previews;
 mod site_codexes;
-mod sync;
 
 use super::writer;
 use crate::api::{AppState, Error, err, if_match, parse_body, with_etag};
@@ -154,14 +147,11 @@ pub fn routes() -> Router<AppState> {
         .route("/codex/library/merge", post(merge_library_copies))
         .route("/codex/fonts", get(library_fonts))
         .route("/codex/library/{id}", get(library_item))
-        .route("/codex/library/{id}/choose", post(choose_library_copy))
         .route("/codex/library/{id}/versions", get(library_versions))
         .route(
             "/codex/library/versions/{version}/restore",
             post(restore_library_version),
         )
-        .merge(campuses::routes())
-        .merge(choices::routes())
         .merge(backups::routes())
         .merge(export::routes())
         .merge(history::routes())
@@ -172,7 +162,6 @@ pub fn routes() -> Router<AppState> {
         .merge(originals::routes())
         .merge(previews::routes())
         .merge(site_codexes::routes())
-        .merge(sync::routes())
 }
 
 /// A change of a library item refused, as an answer: `409` with [`protocol::LibraryConflict`]
@@ -265,25 +254,6 @@ async fn restore_library_version(
             };
             library_refusal(&of, body.rev, Value::Null, e).into_response()
         }
-        Err(e) => err(ErrorCode::Internal, e.to_string()).into_response(),
-    }
-}
-
-/// `POST /codex/library/{id}/choose` (a content edit: any paired client): settles an item
-/// changed at two places of a synced library.
-async fn choose_library_copy(
-    State(app): State<AppState>,
-    Path(id): Path<String>,
-    body: Bytes,
-) -> Response {
-    let body: protocol::ChooseLibraryCopy = match parse_body(&body) {
-        Ok(b) => b,
-        Err(e) => return e.into_response(),
-    };
-    let lib = app.shared.library.clone();
-    match tokio::task::spawn_blocking(move || lib.choose(&id, body.theirs)).await {
-        Ok(Ok(item)) => axum::Json(item).into_response(),
-        Ok(Err(e)) => err(ErrorCode::Conflict, e.to_string()).into_response(),
         Err(e) => err(ErrorCode::Internal, e.to_string()).into_response(),
     }
 }

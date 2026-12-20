@@ -5,7 +5,6 @@
   // collection open", G8). While a song is in Edit the column folds into an icon
   // rail (as the board draws it); pointing at it opens the full column over the page.
   import Music from "lucide-svelte/icons/music";
-  import ChoiceBadge from "../../components/ChoiceBadge.svelte";
   import Folder from "lucide-svelte/icons/folder";
   import ImageIcon from "lucide-svelte/icons/image";
   import Film from "lucide-svelte/icons/film";
@@ -26,7 +25,6 @@
   import DormantOffer from "./DormantOffer.svelte";
   import CollectionPresence from "./CollectionPresence.svelte";
   import CodexSwitcher from "./CodexSwitcher.svelte";
-  import SyncPanel from "./SyncPanel.svelte";
   import { codexes } from "../../state/codexes.svelte";
   import { StatusDot, type IconComponent } from "@vesper/ui";
   import { libraryPage, libraryState, type LibraryView } from "../../state/library.svelte";
@@ -191,7 +189,6 @@
         <span class="muted">Loading…</span>
       {/each}
       <CodexSwitcher readOnly={card.readOnly} />
-      <SyncPanel collection={active ? { id: active.collection.id, name: active.collection.name ?? "Untitled" } : null} readOnly={card.readOnly} />
       <button type="button" class="link" onclick={manage}>Manage collections…</button>
     </div>
   {/if}
@@ -213,7 +210,6 @@
       >
         <n.icon size={16} strokeWidth={1.8} aria-hidden="true" />
         <span class="label">{n.label}</span>
-        {#if n.view.kind === "songs" && n.view.shelf}<ChoiceBadge id={n.view.shelf} compact />{/if}
         <span class="count">{n.count}</span>
       </button>
     {/each}

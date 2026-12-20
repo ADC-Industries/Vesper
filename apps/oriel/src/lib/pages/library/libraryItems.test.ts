@@ -23,17 +23,11 @@ describe("item states", () => {
     expect(itemBadge({ availability: "online" })).toBeNull();
     expect(itemBadge({ availability: "online", library: { id: "i", state: "local", rev: 1 } })).toBeNull();
     expect(itemBadge({ availability: "missing", library: { id: "i", state: "notLocal" } })?.text).toBe("Not on this box");
-    const big = itemBadge({ availability: "missing", library: { id: "i", state: "notLocal", tooBig: true, size: 1.5 * 1024 ** 3 } });
-    expect(big?.text).toBe("Fetch on request · 1.50 GB");
-    expect(big?.fetch).toBe(true);
-    expect(itemBadge({ availability: "online", library: { id: "i", state: "local", pinned: true } })).toBeNull();
     expect(itemBadge({ availability: "copying" })?.text).toBe("Fetching");
     expect(itemBadge({ availability: "missing", library: { id: "i", state: "fetching" } })?.text).toBe("Fetching");
     expect(itemBadge({ availability: "missing", library: { id: "i", state: "failed" } })?.long).toContain("tried again");
     expect(itemBadge({ availability: "missing" })).toMatchObject({ text: "File missing", warn: true });
     expect(itemBadge({ availability: "online", library: { id: "i", state: "missing" } })?.text).toBe("File missing");
-    const choice = itemBadge({ availability: "online", library: { id: "i", state: "needsChoice" } });
-    expect(choice).toMatchObject({ text: "Needs a choice", choice: true });
   });
 });
 

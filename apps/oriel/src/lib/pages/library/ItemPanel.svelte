@@ -17,7 +17,6 @@
   import Palette from "lucide-svelte/icons/palette";
   import Download from "lucide-svelte/icons/download";
   import Presentation from "lucide-svelte/icons/presentation";
-  import Pin from "lucide-svelte/icons/pin";
   // Song editing (the slide editor's canvas and inspector) loads on first use.
   const songEdit = () => import("./SongEdit.svelte");
   import PresenceBadge from "../../components/PresenceBadge.svelte";
@@ -508,23 +507,8 @@
               <span class:ok={!itemBadge(media)} class:warn={!!itemBadge(media)}>{itemBadge(media)?.text ?? "Online"}</span>
             </div>
             {#if media.problem}<p class="muted">{media.problem}</p>{/if}
-            <!-- (A file over the campuses' size limit is fetched, not relinked.) -->
-            {#if media.availability === "missing" && !media.library?.tooBig}
+            {#if media.availability === "missing"}
               <Button size="sm" variant="primary" icon={Link2} disabled={readOnly} onclick={() => (libraryPage.relinkFor = media)}>Relink…</Button>
-            {/if}
-            {#if itemBadge(media)?.choice}
-              <Button size="sm" variant="primary" disabled={readOnly} onclick={() => libraryPage.askChoice(media!)}>Choose which to keep…</Button>
-            {/if}
-            {#if media.library?.pinned}
-              <div class="kv"><span>Pinned</span><span>Kept on the Codex box</span></div>
-            {/if}
-            {#if itemBadge(media)?.fetch || media.library?.pinned}
-              <div class="btns" data-testid="item-fetch">
-                {#if itemBadge(media)?.fetch}
-                  <Button size="sm" variant="primary" icon={Download} disabled={readOnly} onclick={() => libraryPage.fetchItem(media!)}>Fetch now</Button>
-                {/if}
-                <Button size="sm" icon={Pin} disabled={readOnly} title={media.library?.pinned ? "Let the Codex box drop it again when it needs room" : "Fetch it now and keep it on the Codex box"} onclick={() => libraryPage.pinItem(media!, !media!.library?.pinned)}>{media.library?.pinned ? "Unpin" : "Pin"}</Button>
-              </div>
             {/if}
             {#if mediaKind(media.asset) === "video" || mediaKind(media.asset) === "audio"}<MediaPrepCard {media} {readOnly} />{/if}
             <PreviousVersions {media} {readOnly} />
@@ -805,11 +789,6 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-  }
-  .btns {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
   }
   .kv {
     display: grid;

@@ -8,7 +8,6 @@ import {
   connectionCard,
   daysLeft,
   formatBytes,
-  storageParts,
   formatDuration,
   liveSummary,
   matchesFilter,
@@ -94,10 +93,6 @@ describe("the connection card", () => {
 describe("formatters", () => {
   it("formats sizes, durations and days", () => {
     expect(formatBytes(512)).toBe("512 B");
-    expect(storageParts({ media: { files: 20, bytes: 1_200_000_000 }, content: { files: 1, bytes: 48_000 } })).toEqual([
-      { label: "Media", text: "1.2 GB in 20 files" },
-      { label: "Presentations, themes, playlists and bin settings", text: "48 KB in 1 file" },
-    ]);
     expect(formatBytes(48_000_000)).toBe("48 MB");
     expect(formatBytes(1_250_000_000)).toBe("1.3 GB");
     expect(formatDuration(30)).toBe("0:30");

@@ -5,7 +5,7 @@
   // (with Control surfaces: Remote API compatibility), Controllers (Stream Decks and MIDI
   // controllers plugged into this computer: the desktop app), Recording & streaming (the server's
   // recording and stream targets),
-  // Media (media preparation, preview copies), Campuses (sharing media with other campuses), CCLI (the licence number, the copyright line, the SongSelect
+  // Media (media preparation, preview copies), CCLI (the licence number, the copyright line, the SongSelect
   // Downloads watcher), Backup & import (who may back up the Codex and import Codex export
   // files), Reports (CCLI usage),
   // Keyboard (the shortcut table, read-only), Bible (once the server has scripture, G11) and
@@ -32,7 +32,6 @@
   import StartupMacros from "./StartupMacros.svelte";
   import MediaPrepSettings from "./MediaPrepSettings.svelte";
   import PreviewCopySettings from "./PreviewCopySettings.svelte";
-  import CampusesSettings from "./CampusesSettings.svelte";
   import TranslationSettings from "./TranslationSettings.svelte";
   import CcliReport from "../reports/CcliReport.svelte";
   import CcliSettings from "./CcliSettings.svelte";
@@ -50,7 +49,6 @@
     { id: "Controllers", label: "Controllers" },
     { id: "Streaming", label: "Recording & streaming" },
     { id: "Media", label: "Media" },
-    { id: "Campuses", label: "Campuses" },
     { id: "Ccli", label: "CCLI" },
     { id: "Packages", label: "Backup & import" },
     { id: "Reports", label: "Reports" },
@@ -62,7 +60,7 @@
   const desktop = isTauri();
   /** Why a section can't be opened (Bible: the server has no scripture), else null. */
   function sectionOff(s: { id: string }): string | null {
-    if ((s.id === "Media" || s.id === "Campuses") && !siteState.has("codex")) return "This server has no Codex library (update the server)";
+    if (s.id === "Media" && !siteState.has("codex")) return "This server has no Codex library (update the server)";
     if (s.id === "Translation" && !siteState.has("translate")) return "This server has no machine translation (update the server)";
     return s.id === "Bible" && !siteState.has("scripture") ? "This server has no Bible yet (update the server)" : null;
   }
@@ -188,9 +186,6 @@
         <h1>Media</h1>
         <MediaPrepSettings />
         <PreviewCopySettings />
-      {:else if section === "Campuses"}
-        <h1>Campuses</h1>
-        <CampusesSettings />
       {:else if section === "Ccli"}
         <h1>CCLI</h1>
         <CcliSettings />

@@ -13,7 +13,7 @@
 //!
 //! | Kind | Request | Answer |
 //! |---|---|---|
-//! | [`HELLO`] | [`HelloRequest`] `{v, collection?, shows?, own?, fonts?, media?, live?}` (a show box's reports: its fonts, its media cache, what is in use on it, [`super::box_live`]) | [`Hello`]: the Codex's ID, its server's ID and name, the schema versions it reads and writes, every collection with its change-log position |
+//! | [`HELLO`] | [`HelloRequest`] `{v, collection?, shows?, own?, fonts?}` (a show box's report: its fonts) | [`Hello`]: the Codex's ID, its server's ID and name, the schema versions it reads and writes, every collection with its change-log position |
 //! | [`CHANGES`] | [`ChangesRequest`] `{v, collection, since, limit?}` | `CollectionChanges` (the change log after `since`; `resync` below its floor) |
 //! | [`INDEX`] | [`IndexRequest`] `{v, collection}` | [`Index`]: the change-log position, then every document's kind, ID and SHA-256 (the bulk snapshot's list) |
 //! | [`DOCS`] | [`DocsRequest`] `{v, collection, kind, ids}` | [`Docs`]: the documents' files with their SHA-256; `missing` ones aren't there; ids in neither list didn't fit in this answer (ask again) |
@@ -25,7 +25,6 @@
 //! | `adopt`, `adopt_docs`, `adopt_finish`, `upload_begin`, `upload_chunk`, `upload_finish` | a show box uploads its own, dormant collection ([`super::adopt`]) | |
 //! | `presence`, `lock`, `presence_changed` | site-wide presence and edit locks (the server's `codex::site_presence`) | |
 //! | `write`, `search` | a show box's forwarded REST write, or a search beyond its collection ([`super::write_through`]) | the Codex's REST answer; `SearchResults` |
-//! | `sync_apply`, `sync_media` | a box's two-way sync with a collection of the site server's ([`super::sync_run`]) | `SyncAnswer`; a media piece |
 //!
 //! Requests that run async Codex code (backups, restores) are answered from the server's
 //! runtime ([`Link::run`]); errors come back as the `ApiError`'s JSON.
@@ -80,9 +79,6 @@ pub const SITE_CODEXES: &str = "vesper.codex.site_codexes";
 /// `vesper.codex.follow_changed` (Codex → box): an admin set which Codex the box shows; it
 /// asks [`HELLO`] at once (its poll is the fallback).
 pub const FOLLOW_CHANGED: &str = "vesper.codex.follow_changed";
-/// Codex → show box: copy these library items now ("Fetch now"; `{v, ids}`): wanted in the
-/// box's media cache, in the background ([`super::campuses`]).
-pub const FETCH_NOW: &str = "vesper.codex.fetch_now";
 /// The link's version (`v` in every request and answer).
 pub const VERSION: u32 = 1;
 /// A [`DOCS`] answer stops adding documents past this many bytes (the channel's payload limit
@@ -121,15 +117,6 @@ pub struct HelloRequest {
     /// missing-fonts report).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fonts: Option<BoxFonts>,
-    /// A show box's media cache as it stands ([`super::campuses::BoxMedia`]): sent when it
-    /// changed, and at least every few minutes; the Codex keeps the last for "media ready".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media: Option<super::campuses::BoxMedia>,
-    /// What is in use on a show box now ([`super::box_live::BoxLive`]): sent with every poll
-    /// and soon after it changes; the Codex keeps the last while the box is online and keeps a
-    /// document deleted at another campus out of the trash while a box uses it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub live: Option<super::box_live::BoxLive>,
 }
 
 /// A show box's fonts as it tells the site's Codex at each poll ([`HelloRequest::fonts`]).
@@ -222,14 +209,6 @@ pub struct HelloCollection {
     pub collection: Collection,
     /// Its change log's newest position.
     pub seq: u64,
-    /// Show boxes keep its playlists' and bins' media ready (pinned; the Codex's "keep ready
-    /// on the boxes", on by default; [`super::campuses`]).
-    #[serde(default = "yes")]
-    pub keep_ready: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 /// [`CHANGES`]'s request (the answer is `protocol::CollectionChanges`).
@@ -445,13 +424,6 @@ pub struct Link {
     /// The show boxes' forwarded writes run lately, by id: each applied once
     /// ([`write_through::Applied`]).
     applied: write_through::Applied,
-    /// The show boxes' media caches as they last told ([`HelloRequest::media`]), by
-    /// fingerprint, with when.
-    box_media: Mutex<HashMap<String, (super::campuses::BoxMedia, SystemTime, String)>>,
-    /// What is in use on the show boxes, as each last told ([`HelloRequest::live`]).
-    box_live: Mutex<super::box_live::BoxLiveStore>,
-    /// How long a box's report of it counts ([`super::CodexOptions::box_live_ttl`]).
-    box_live_ttl: Duration,
 }
 
 impl Link {
@@ -478,37 +450,7 @@ impl Link {
             over_link: Mutex::new(HashMap::new()),
             site: Mutex::new(None),
             applied: write_through::Applied::default(),
-            box_media: Mutex::new(HashMap::new()),
-            box_live: Mutex::new(super::box_live::BoxLiveStore::default()),
-            box_live_ttl: options.box_live_ttl,
         })
-    }
-
-    /// The documents of `collection` in use on the show boxes online now, as each last told
-    /// ([`super::box_live`]).
-    pub fn live_on_boxes(&self, collection: CollectionId) -> Vec<(DocumentKind, uuid::Uuid)> {
-        crate::lock(&self.box_live).in_use(collection, Instant::now(), self.box_live_ttl)
-    }
-
-    /// The show boxes' media caches as they last told: fingerprint → (report, when, name),
-    /// the ones heard from in the last [`LISTED_FOR`].
-    pub fn box_media(&self) -> Vec<(String, super::campuses::BoxMedia, SystemTime, String)> {
-        let mut m = crate::lock(&self.box_media);
-        m.retain(|_, (_, at, _)| at.elapsed().unwrap_or_default() < LISTED_FOR);
-        let mut v: Vec<_> = m
-            .iter()
-            .map(|(f, (b, at, name))| (f.clone(), b.clone(), *at, name.clone()))
-            .collect();
-        v.sort_by_key(|x| x.3.to_lowercase());
-        v
-    }
-
-    /// Asks the show box `fingerprint` to copy library items `ids` now ("Fetch now"; on a
-    /// thread of its own).
-    pub fn fetch_now(&self, fingerprint: &str, ids: &[String]) {
-        let body = serde_json::to_vec(&serde_json::json!({ "v": VERSION, "ids": ids }))
-            .unwrap_or_default();
-        self.send_to_box(fingerprint.to_string(), FETCH_NOW, body);
     }
 
     /// On a box of a site showing its own Codex: the box's own channel (`Some`), on which the
@@ -1000,14 +942,6 @@ impl CodexHandler {
             },
             write_through::SEARCH => self.search(link, payload),
             SITE_CODEXES => Ok(ok(&super::site_codexes::of_site(sh))),
-            super::sync_run::SYNC_APPLY => match self.sh.upgrade() {
-                Some(sh) => Ok(super::sync_run::serve_apply(sh, payload)),
-                None => Err(Reply::Unknown),
-            },
-            super::sync_run::SYNC_MEDIA => match self.sh.upgrade() {
-                Some(sh) => Ok(super::sync_run::serve_media(sh, payload)),
-                None => Err(Reply::Unknown),
-            },
             _ => return Reply::Unknown,
         };
         if link.take_boxes_changed() {
@@ -1112,24 +1046,6 @@ impl CodexHandler {
         if let Some(fonts) = req.fonts.clone() {
             link.note_fonts(from, fonts);
         }
-        if let Some(m) = &req.media {
-            crate::lock(&link.box_media).insert(
-                from.fingerprint.clone(),
-                (m.clone(), SystemTime::now(), from.name.clone()),
-            );
-        }
-        if let Some(live) = req.live.clone() {
-            let taken = crate::lock(&link.box_live).note(
-                &from.fingerprint,
-                live,
-                Instant::now(),
-                link.box_live_ttl,
-            );
-            if !taken {
-                tracing::debug!(box_name = %from.name, "Codex: a box's report of what is in use on it names too many documents: not taken");
-            }
-        }
-        let sharing = super::campuses::load(&codex.layout.codex());
         // (Only the site's server keeps the boxes' choices; another box serving its own Codex
         // to a box that shows it answers `site`, which that box doesn't read.)
         let follow = if super::site_codexes::is_site_server(sh) {
@@ -1147,7 +1063,6 @@ impl CodexHandler {
             .map(|c| HelloCollection {
                 collection: c.collection.clone(),
                 seq: sh.codex_writer().head(sh, c.collection.id),
-                keep_ready: super::campuses::keep_ready(&sharing, c.collection.id),
             })
             .collect();
         Ok(ok(&Hello {

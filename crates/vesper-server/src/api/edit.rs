@@ -18,16 +18,14 @@ pub(super) async fn content(app: &AppState, op: ContentOp, client: Option<String
     )
 }
 
-/// A delete's scope and contents from its query: `everywhere=true` (at every campus the
-/// collection is synced with), `contents=up|trash|move` and `to=<id>` (a bin's or folder's
-/// contents).
-pub(super) struct DeleteQuery {
-    pub everywhere: bool,
+/// A delete's contents from its query: `contents=up|trash|move` and `to=<id>` (a bin's or
+/// folder's contents).
+struct DeleteQuery {
     pub contents: Option<protocol::DeleteContents>,
     pub to: Option<String>,
 }
 
-pub(super) fn delete_query(q: Option<&str>) -> Result<DeleteQuery, Error> {
+fn delete_query(q: Option<&str>) -> Result<DeleteQuery, Error> {
     let contents = match query_param(q, "contents").filter(|s| !s.is_empty()) {
         Some(c) => Some(
             serde_json::from_value::<protocol::DeleteContents>(serde_json::json!(c)).map_err(
@@ -42,7 +40,6 @@ pub(super) fn delete_query(q: Option<&str>) -> Result<DeleteQuery, Error> {
         None => None,
     };
     Ok(DeleteQuery {
-        everywhere: matches!(query_param(q, "everywhere"), Some("true" | "1")),
         contents,
         to: query_param(q, "to")
             .filter(|s| !s.is_empty())
@@ -64,39 +61,6 @@ impl DeleteQuery {
             .contents
             .map(|how| crate::content::Contents { how, to }))
     }
-}
-
-/// The collection a content route acts on (a show box's forwarded request: its collection).
-fn target_collection(app: &AppState) -> model::CollectionId {
-    super::forwarded_collection().unwrap_or(app.shared.codex().active)
-}
-
-/// A content key ([`crate::codex::content_publish::doc_key`]).
-fn key(kind: crate::codex::content_sets::EntryKind, id: uuid::Uuid) -> String {
-    crate::codex::content_publish::doc_key(kind, id)
-}
-
-/// A delete with its scope ([`crate::codex::content_deletes::scoped`]): `keys` name what goes.
-pub(super) async fn content_scoped(
-    app: &AppState,
-    op: ContentOp,
-    client: Option<String>,
-    keys: crate::codex::content_deletes::DeleteKeys,
-    everywhere: bool,
-) -> Response {
-    let sh = app.shared.codex_server();
-    let collection = target_collection(app);
-    let by = change_by(&app.shared);
-    respond(
-        crate::codex::content_deletes::scoped(
-            &sh,
-            collection,
-            keys,
-            everywhere,
-            crate::codex::server::content(&app.shared, &app.show, op, client, by),
-        )
-        .await,
-    )
 }
 
 fn respond(r: Result<ContentResult, crate::config::ConfigError>) -> Response {
@@ -178,27 +142,18 @@ pub(super) async fn update_library(
     .await
 }
 
-/// `DELETE /libraries/{id}?everywhere=`.
+/// `DELETE /libraries/{id}`.
 pub(super) async fn delete_library(
     State(app): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> Response {
-    let parsed = parse_id::<LibraryId>(&id, "library id")
-        .and_then(|id| Ok((id, delete_query(q.as_deref())?)));
-    match parsed {
-        Ok((id, q)) => {
-            let keys = crate::codex::content_deletes::DeleteKeys {
-                content: vec![key(crate::codex::content_sets::EntryKind::Library, id.0)],
-                bins: Vec::new(),
-            };
-            content_scoped(
+    match parse_id::<LibraryId>(&id, "library id") {
+        Ok(id) => {
+            content(
                 &app,
                 ContentOp::DeleteLibrary(id, if_match(&headers)),
                 client_header(&headers),
-                keys,
-                q.everywhere,
             )
             .await
         }
@@ -285,30 +240,18 @@ pub(super) async fn move_presentation(
     .await
 }
 
-/// `DELETE /presentations/{id}?everywhere=`.
+/// `DELETE /presentations/{id}`.
 pub(super) async fn delete_presentation(
     State(app): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> Response {
-    let parsed = parse_id::<PresentationId>(&id, "presentation id")
-        .and_then(|id| Ok((id, delete_query(q.as_deref())?)));
-    match parsed {
-        Ok((id, q)) => {
-            let keys = crate::codex::content_deletes::DeleteKeys {
-                content: vec![key(
-                    crate::codex::content_sets::EntryKind::Presentation,
-                    id.0,
-                )],
-                bins: Vec::new(),
-            };
-            content_scoped(
+    match parse_id::<PresentationId>(&id, "presentation id") {
+        Ok(id) => {
+            content(
                 &app,
                 ContentOp::DeletePresentation(id, if_match(&headers)),
                 client_header(&headers),
-                keys,
-                q.everywhere,
             )
             .await
         }
@@ -394,8 +337,8 @@ pub(super) async fn duplicate_playlist(
     .await
 }
 
-/// `DELETE /playlists/{id}?everywhere=&contents=&to=` (a folder with playlists in it:
-/// `contents` required; `move` puts them into folder `to`, or the top level without one).
+/// `DELETE /playlists/{id}?contents=&to=` (a folder with playlists in it: `contents`
+/// required; `move` puts them into folder `to`, or the top level without one).
 pub(super) async fn delete_playlist(
     State(app): State<AppState>,
     Path(id): Path<String>,
@@ -403,44 +346,17 @@ pub(super) async fn delete_playlist(
     axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> Response {
     let parsed = parse_id::<PlaylistId>(&id, "playlist id").and_then(|id| {
-        let q = delete_query(q.as_deref())?;
-        let c = q.contents::<PlaylistId>("to")?;
-        Ok((id, q, c))
+        Ok((
+            id,
+            delete_query(q.as_deref())?.contents::<PlaylistId>("to")?,
+        ))
     });
     match parsed {
-        Ok((id, q, c)) => {
-            // What goes: the folder, and with `trash` what is in it.
-            let mut ids = vec![id];
-            if c.as_ref()
-                .is_none_or(|c| c.how == protocol::DeleteContents::Trash)
-                && let Some(content) = app.shared.collection_content(target_collection(&app))
-            {
-                let mut i = 0;
-                while i < ids.len() {
-                    let parent = ids[i];
-                    ids.extend(
-                        content
-                            .playlists
-                            .values()
-                            .filter(|n| n.parent == Some(parent))
-                            .map(|n| n.id),
-                    );
-                    i += 1;
-                }
-            }
-            let keys = crate::codex::content_deletes::DeleteKeys {
-                content: ids
-                    .iter()
-                    .map(|p| key(crate::codex::content_sets::EntryKind::Playlist, p.0))
-                    .collect(),
-                bins: Vec::new(),
-            };
-            content_scoped(
+        Ok((id, c)) => {
+            content(
                 &app,
                 ContentOp::DeletePlaylist(id, c, if_match(&headers)),
                 client_header(&headers),
-                keys,
-                q.everywhere,
             )
             .await
         }
@@ -484,8 +400,8 @@ pub(super) async fn update_media_bin(
     .await
 }
 
-/// `DELETE /media-bins/{id}?everywhere=&contents=&to=` (a bin with items: `contents`
-/// `trash` or `move` to bin `to`).
+/// `DELETE /media-bins/{id}?contents=&to=` (a bin with items: `contents` `trash` or `move`
+/// to bin `to`).
 pub(super) async fn delete_media_bin(
     State(app): State<AppState>,
     Path(id): Path<String>,
@@ -493,22 +409,17 @@ pub(super) async fn delete_media_bin(
     axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> Response {
     let parsed = parse_id::<MediaBinId>(&id, "media bin id").and_then(|id| {
-        let q = delete_query(q.as_deref())?;
-        let c = q.contents::<MediaBinId>("to")?;
-        Ok((id, q, c))
+        Ok((
+            id,
+            delete_query(q.as_deref())?.contents::<MediaBinId>("to")?,
+        ))
     });
     match parsed {
-        Ok((id, q, c)) => {
-            let keys = crate::codex::content_deletes::DeleteKeys {
-                content: Vec::new(),
-                bins: vec![crate::codex::bin_sets::bin_key(id)],
-            };
-            content_scoped(
+        Ok((id, c)) => {
+            content(
                 &app,
                 ContentOp::DeleteMediaBin(id, c, if_match(&headers)),
                 client_header(&headers),
-                keys,
-                q.everywhere,
             )
             .await
         }
@@ -526,48 +437,19 @@ pub(super) async fn delete_media_bin_folder(
         Ok(b) => b,
         Err(e) => return e.into_response(),
     };
-    // What goes: the folder and the folders in it (their bins move up a level, or go).
-    let collection = target_collection(&app);
-    let audio = b.browser == model::BinBrowser::Audio;
-    let mut keys = crate::codex::content_deletes::DeleteKeys::default();
-    if let Some(content) = app.shared.collection_content(collection) {
-        let mut folders = std::collections::BTreeSet::new();
-        for bin in content.media_bins.iter().filter(|x| {
-            (x.browser == model::BinBrowser::Audio) == audio && x.folder.starts_with(&b.folder)
-        }) {
-            for l in b.folder.len()..=bin.folder.len() {
-                folders.insert(crate::codex::bin_sets::folder_key(
-                    collection,
-                    audio,
-                    &bin.folder[..l],
-                ));
-            }
-            if b.contents != protocol::DeleteContents::Up {
-                keys.bins.push(crate::codex::bin_sets::bin_key(bin.id));
-            }
-        }
-        keys.bins.extend(folders);
-    }
-    let everywhere = b.everywhere;
-    content_scoped(
+    content(
         &app,
         ContentOp::DeleteMediaBinFolder(Box::new(b)),
         client_header(&headers),
-        keys,
-        everywhere,
     )
     .await
 }
 
-/// `POST /media-bins/{id}/edits?everywhere=` ([`protocol::MediaBinEdit`]): a `removeItem`
-/// in a collection synced with other campuses takes its item out of the bin's set here only,
-/// or with `everywhere=true` at every campus ([`crate::codex::content_deletes::scoped`]: the
-/// keys of the library items it takes out; refused when the collection isn't synced).
+/// `POST /media-bins/{id}/edits` ([`protocol::MediaBinEdit`]).
 pub(super) async fn edit_media_bin(
     State(app): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    axum::extract::RawQuery(q): axum::extract::RawQuery,
     body: Bytes,
 ) -> Response {
     let parsed = parse_id::<MediaBinId>(&id, "media bin id")
@@ -576,40 +458,8 @@ pub(super) async fn edit_media_bin(
         Ok(x) => x,
         Err(e) => return e.into_response(),
     };
-    let everywhere = matches!(query_param(q.as_deref(), "everywhere"), Some("true" | "1"));
     let client = b.client_id.clone().or(client_header(&headers));
-    let removes = b
-        .ops
-        .iter()
-        .any(|o| matches!(o, protocol::MediaBinOp::RemoveItem { .. }));
-    if !removes && !everywhere {
-        return content(&app, ContentOp::EditMediaBin(id, b), client).await;
-    }
-    let bins = app
-        .shared
-        .collection_content(target_collection(&app))
-        .and_then(|c| {
-            let bin = c.media_bins.iter().find(|x| x.id == id)?;
-            Some(crate::codex::bin_sets::removed_item_keys(
-                bin,
-                &b.ops,
-                &c.assets,
-                |i| c.library.canonical(i),
-            ))
-        })
-        .unwrap_or_default();
-    let keys = crate::codex::content_deletes::DeleteKeys {
-        content: Vec::new(),
-        bins,
-    };
-    content_scoped(
-        &app,
-        ContentOp::EditMediaBin(id, b),
-        client,
-        keys,
-        everywhere,
-    )
-    .await
+    content(&app, ContentOp::EditMediaBin(id, b), client).await
 }
 
 pub(super) async fn create_global_group(

@@ -149,7 +149,7 @@ async fn duplicate(
     }
 }
 
-/// `DELETE /themes/{id}?reassign=<theme>` or `?unlink=true` (and `everywhere=`).
+/// `DELETE /themes/{id}?reassign=<theme>` or `?unlink=true`.
 async fn remove(
     State(app): State<AppState>,
     Path(id): Path<String>,
@@ -164,24 +164,14 @@ async fn remove(
             None => None,
         };
         let unlink = matches!(query_param(q.as_deref(), "unlink"), Some("true" | "1"));
-        let scope = super::edit::delete_query(q.as_deref())?;
-        Ok::<_, Error>((id, DeleteTheme { reassign, unlink }, scope.everywhere))
+        Ok::<_, Error>((id, DeleteTheme { reassign, unlink }))
     })();
     match r {
-        Ok((id, opts, everywhere)) => {
-            let keys = crate::codex::content_deletes::DeleteKeys {
-                content: vec![crate::codex::content_publish::doc_key(
-                    crate::codex::content_sets::EntryKind::Theme,
-                    id.0,
-                )],
-                bins: Vec::new(),
-            };
-            super::edit::content_scoped(
+        Ok((id, opts)) => {
+            super::edit::content(
                 &app,
                 ContentOp::DeleteTheme(id, opts, if_match(&headers)),
                 client_header(&headers),
-                keys,
-                everywhere,
             )
             .await
         }

@@ -23,8 +23,4 @@ contents: DeleteContents,
 /**
  * With `move`: the bin their items go into.
  */
-to?: MediaBinId, 
-/**
- * At every campus the collection is synced with (refused when it isn't synced).
- */
-everywhere: boolean, };
+to?: MediaBinId, };

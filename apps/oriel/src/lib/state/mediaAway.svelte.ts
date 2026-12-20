@@ -1,6 +1,6 @@
 // The active collection's media that aren't on this box (crates/protocol/README.md, "Missing
-// media"): a document's media another campus has and this one doesn't yet ("not here yet": the
-// library lists the item, its file is elsewhere), being copied, or missing. A slide naming one
+// media"): a document's media this box doesn't have ("not on this box": the library lists the
+// item, its file is elsewhere), being copied, or missing. A slide naming one
 // shows that state on its tile instead of a picture of it; the server draws the slide without
 // it. Loaded per connection (`status=missing`, so only the few that aren't here), again on
 // `codexChanged {parts: ["media"]}` or `["status"]` (another collection shown), a media asset's

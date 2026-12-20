@@ -53,9 +53,8 @@ import { timersState } from "./timers.svelte";
 import { presence } from "./presence.svelte";
 import { sourcesState } from "./sources.svelte";
 import { audioInputsState } from "./audioInputs.svelte";
-import { contentChoices } from "./contentChoices.svelte";
 import { mediaAway } from "./mediaAway.svelte";
-import { deleteQuery, findTreeNode as findNode, folderTargets, holdsText } from "../contentChoices";
+import { deleteQuery, findTreeNode as findNode, folderTargets, holdsText } from "../deletes";
 
 export type View = "connect" | "main";
 
@@ -329,7 +328,6 @@ class Session {
       presence.attach(),
       sourcesState.attach(),
       audioInputsState.attach(),
-      contentChoices.attach(),
       mediaAway.attach(),
       conn.status.subscribe((s) => {
         // The site removed this computer (its key revoked; the socket closed with 4003).
@@ -570,8 +568,6 @@ class Session {
     try {
       const p = await conn.rest.playlist(id);
       if (this.playlistId === id) this.playlist = p;
-      // Another campus's version waits for a choice: ask, the first time it is opened.
-      if (this.playlistId === id && !keepOpen) contentChoices.opened(id);
     } catch (e) {
       if (e instanceof ApiRequestError && e.code === "notFound") {
         this.playlistId = null;
@@ -580,24 +576,17 @@ class Session {
     }
   }
 
-/**
-   * Opens a presentation in the grid (does not trigger anything). `quiet`: no notices (and no
-   * dialog). `ask`: the operator opened it by hand (the library, Edit or Reflow), so another
-   * campus's version that waits for a choice asks, the first time. Live following and a slide
-   * click don't ask: the dialog would take the show keys mid-service; the badge stays.
-   */
-  async openPresentation(id: string, playlistItem: PlaylistItemRef | null = null, opts: { quiet?: boolean; ask?: boolean } = {}) {
+  /** Opens a presentation in the grid (does not trigger anything). `quiet`: no notices. */
+  async openPresentation(id: string, playlistItem: PlaylistItemRef | null = null, opts: { quiet?: boolean } = {}) {
     const conn = this.conn;
     if (!conn) return;
     const quiet = !!opts.quiet;
-    const ask = !quiet && !!opts.ask;
     const seq = ++this.openSeq;
     if (this.open?.prop) this.propBefore = null;
     showView.selectedPresentationId = playlistItem ? null : id;
     showView.selectedItemId = playlistItem?.item ?? null;
     if (this.open?.presentation.id === id) {
       this.open = { ...this.open, playlistItem };
-      if (ask) contentChoices.opened(id);
       return;
     }
     this.openLoading = true;
@@ -605,11 +594,8 @@ class Session {
       const p = await conn.rest.presentation(id);
       if (seq !== this.openSeq) return;
       this.open = { presentation: p, slides: flattenSlides(p), playlistItem };
-      if (ask) contentChoices.opened(id);
     } catch (e) {
       if (seq !== this.openSeq) return;
-      // A newer Vesper's document can't be read here: say so (opened by hand).
-      if (ask && contentChoices.of(id)?.type === "held") return void contentChoices.show(id);
       const f = openFailure(e, quiet);
       if (f.missing) this.forgetPresentation(id);
       if (f.notice) conn.pushNotice(f.notice.level, f.notice.message);
@@ -849,20 +835,14 @@ class Session {
       this.conn?.pushNotice("info", `“${l.name}” still holds ${l.presentationCount} presentation(s). Delete or move them first.`);
       return;
     }
-    const a = await shell.askDelete({ title: "Delete Library", message: `Delete the library “${l.name}”?`, campuses: contentChoices.syncedTo() });
-    if (!a) return;
-    await this.edit("Delete library", (e) => e.deleteLibrary(id, deleteQuery(a)));
+    if (!(await shell.confirm("Delete Library", `Delete the library “${l.name}”?`))) return;
+    await this.edit("Delete library", (e) => e.deleteLibrary(id));
   }
 
   async deletePresentation(id: string, name: string) {
-    const a = await shell.askDelete({
-      title: "Delete Presentation",
-      message: `Delete “${name}”? Playlist items that use it will show it as missing.`,
-      campuses: contentChoices.syncedTo(),
-    });
-    if (!a) return;
+    if (!(await shell.confirm("Delete Presentation", `Delete “${name}”? Playlist items that use it will show it as missing.`))) return;
     this.deleting.add(id);
-    const ok = await this.edit("Delete presentation", (e) => e.deletePresentation(id, deleteQuery(a))).finally(() => setTimeout(() => this.deleting.delete(id), 5000));
+    const ok = await this.edit("Delete presentation", (e) => e.deletePresentation(id)).finally(() => setTimeout(() => this.deleting.delete(id), 5000));
     if (ok !== null && this.open?.presentation.id === id) {
       this.open = null;
       shell.setMode("show");
@@ -878,15 +858,13 @@ class Session {
   }
 
   /** Deletes a playlist or folder. A folder holding anything asks what happens to it (up a
-   * level, the trash with it, or into another folder); synced playlists (their own switch, apart
-   * from the collection's songs and media) ask only here or everywhere. */
+   * level, the trash with it, or into another folder). */
   async deletePlaylist(id: string, name: string, folder: boolean) {
     const node = folder ? findNode(this.playlistTree, id) : null;
     const kids = node?.children ?? [];
     const a = await shell.askDelete({
       title: folder ? "Delete Folder" : "Delete Playlist",
       message: folder ? `Delete the folder “${name}”?` : `Delete the playlist “${name}”?`,
-      campuses: contentChoices.playlistsSyncedTo(),
       ...(kids.length ? { contents: { holder: "playlistFolder" as const, what: `It holds ${holdsText(kids)}.`, targets: folderTargets(this.playlistTree, id) } } : {}),
     });
     if (!a) return;

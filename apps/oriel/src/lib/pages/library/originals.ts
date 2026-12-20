@@ -23,8 +23,6 @@ export function originalState(state: LibraryItemState, codexHere: boolean): { te
       return null;
     case "missing":
       return { text: "Not in the media library", long: "Its file was deleted from the media library (it may still be in the library's trash).", gone: true, download: false };
-    case "needsChoice":
-      return { text: "Needs a choice", long: "Changed at two places of the media library: choose which to keep in the media library.", gone: false, download: true };
     case "fetching":
     case "waiting":
       return { text: "Fetching", long: `Being copied to this box.${then}`, gone: false, download: !codexHere };

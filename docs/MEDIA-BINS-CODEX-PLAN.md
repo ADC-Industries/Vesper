@@ -134,46 +134,19 @@ its own library). Oriel offers to upload it:
 
 ## Bins on the library's sets (as built, 2026-12)
 
-Since the Codex moved onto IDN's library sets (`docs/CODEX-PLAN.md`, "Content on the library's
-sets"), the bin documents above stay the bins' record for the API, and each manual bin is also
-a set (`vesper_codex::bin_sets`):
+The bin documents above stay the bins' record for the API, and each manual bin is also a set
+in the Codex's own media library (`vesper_codex::bin_sets`, `docs/CODEX-PLAN.md`). Nothing
+syncs these sets between Codexes (owner, 2026-12-19): bins travel only as documents, in a
+package (Send to / Open from).
 
 - **Shape.** A collection's top-level set holds its bin folders and bins as nested sets (audio
   bins under a set "Audio"); a bin's set holds its library items in the bin's order. Smart bins
-  stay documents only. The collection's content part sets (Presentations, Themes) and its set
-  of documents' media are marked (`vesper-part`) and never read or adopted as bins.
-- **Both ways.** Bin edits write the sets after every write of the Codex; a set changed
-  elsewhere (another campus, the library's own tools) is read back into its bin: its items,
-  order, name, settings, and its place. A bin's set moved elsewhere (or a folder's set above
-  it moved or renamed, or deleted with its bins kept, which leaves their sets a level up)
-  moves the bin to the folder its set is in now, unless the bin was moved here meanwhile
-  (then this campus's place wins and travels) or a bin can't be there (put back). The record
-  keeps each bin's folder as last written or read (`folder` in `bin-sets.json`), so a move
-  here is told from one made elsewhere.
-- **Sets made at another campus** under a shared collection's set are taken in: a set with
-  sets under it (or "Audio" at the top) is a folder; a set carrying a bin's settings entry
-  (below) is a bin, made here once its items are; a set with neither is left alone. That is
-  the folder's set made for a new folder before its bin is moved in, or a bin's set whose
-  entry hasn't arrived yet. So a new folder never becomes an empty bin at the other campus.
-  A set made by hand in the library's own tools, without the entry, isn't taken as a bin.
-- **The bin's settings entry.** What the items hold beyond their media (display name, enabled,
-  trigger settings, `addedAt`) travels as one entry of kind `bin` in the bin's set (every
-  bin's set has it, an empty bin's too: it marks the set as a bin's), its file
-  `vesper.bin` in `<collection folder>/Vesper/Bins`, keyed by library item (no bin, item or
-  asset ids, so campuses whose bins agree write the same bytes). Written when the settings
-  change here, never over a change made elsewhere not taken in yet; read back when its file's
-  SHA-256 changed elsewhere. Media that aren't library items don't travel.
-- **Deletes.** A bin or bin folder delete is "only here" (default) or "everywhere" in a synced
-  collection (`?everywhere=true`, `everywhere` in `DeleteMediaBinFolder`). A bin's set deleted
-  everywhere at another campus puts the bin into the trash here (not while its media are live)
-  and the set is never made again; so does a folder's set above it, but only when the bin's
-  own set is gone here too (a folder deleted with `contents=up` keeps its bins, a level up, at
-  every campus). Taking a media item out of a bin takes the same scope (IDN
-  Beta72): only here by default (out of the bin's set at this campus; IDN's `sync_left` lists
-  it as a `set_item`, and the read-back never puts it back into the bin; adding it again ends
-  that), or everywhere (`POST /media-bins/{id}/edits?everywhere=true`: the pass sends
-  `set_items {"how": "remove", "everywhere": true}` before writing the bin's items). After a
-  catch-up reset, the bins deleted everywhere elsewhere are read from IDN's `sync_deleted`.
+  stay documents only.
+- **Both ways.** Bin edits write the sets after every write of the Codex; a set changed by an
+  administrator in the library's own tools is read back into its bin: its items, order and
+  name. Its place in the tree is the Codex's: a set moved or deleted in the library's tools is
+  put back by the next pass.
+- **A collection in the collection trash** keeps its sets until it is purged.
 - **Contents and Undo.** A bin with items is deleted with `contents=trash` or
   `contents=move&to=<bin>` (the items keep their IDs in the bin they go into); a bin folder with
   `up`, `trash` or `move`. The answer's `moved` says what moved from where (the bins moved up

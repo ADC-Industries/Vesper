@@ -1,15 +1,12 @@
 <script lang="ts">
-  // A delete's questions in one dialog (shell.askDelete): what happens to a folder's or bin's
-  // contents (only the choices the server allows for it), then, in a collection synced with
-  // other campuses, the owner's question "only here, or at all synced locations?" with
-  // "Only here" the default button. Not synced: one Delete button. Also asks the scope of taking
-  // items out of a bin (`act`), only when synced.
+  // A delete's question (shell.askDelete): what happens to a folder's or bin's contents (only
+  // the choices the server allows for it), then one Delete button.
   import Button from "@vesper/ui/Button.svelte";
   import Dialog from "@vesper/ui/Dialog.svelte";
   import Select from "@vesper/ui/Select.svelte";
   import type { DeleteContents } from "$protocol";
   import { shell } from "../state/shell.svelte";
-  import { contentsLabel, contentsOptions, scopeQuestion } from "../contentChoices";
+  import { contentsLabel, contentsOptions } from "../deletes";
 
   const ask = $derived(shell.deleteAsk!);
   const options = $derived(ask.contents ? contentsOptions(ask.contents.holder) : []);
@@ -24,19 +21,18 @@
   /** A move needs somewhere to go (a playlist folder's "" is the top level). */
   const ready = $derived(!ask.contents || (contents !== null && (contents !== "move" || ask.contents.targets.some((t) => t.value === to))));
 
-  function finish(everywhere: boolean | null) {
+  function finish(ok: boolean) {
     const req = shell.deleteAsk;
     if (!req) return;
     shell.deleteAsk = null;
-    if (everywhere === null) return req.resolve(null);
+    if (!ok) return req.resolve(null);
     req.resolve({
-      everywhere,
       ...(req.contents && contents ? { contents, ...(contents === "move" ? { to: to || null } : {}) } : {}),
     });
   }
 </script>
 
-<Dialog title={ask.title} onclose={() => finish(null)} width={480}>
+<Dialog title={ask.title} onclose={() => finish(false)} width={480}>
   <div class="body" data-testid="delete-dialog">
     <p>{ask.message}</p>
     {#if ask.contents}
@@ -59,18 +55,10 @@
         {/if}
       </div>
     {/if}
-    {#if ask.campuses}
-      <p class="scope" data-testid="delete-scope">{scopeQuestion(ask.campuses, ask.act)}</p>
-    {/if}
   </div>
   {#snippet footer()}
-    <Button onclick={() => finish(null)}>Cancel</Button>
-    {#if ask.campuses}
-      <Button variant="danger" disabled={!ready} onclick={() => finish(true)}>At all synced locations</Button>
-      <Button variant="primary" disabled={!ready} onclick={() => finish(false)} {@attach (n: HTMLButtonElement) => queueMicrotask(() => n.focus())}>Only here</Button>
-    {:else}
-      <Button variant="danger" disabled={!ready} onclick={() => finish(false)} {@attach (n: HTMLButtonElement) => queueMicrotask(() => n.focus())}>Delete</Button>
-    {/if}
+    <Button onclick={() => finish(false)}>Cancel</Button>
+    <Button variant="danger" disabled={!ready} onclick={() => finish(true)} {@attach (n: HTMLButtonElement) => queueMicrotask(() => n.focus())}>Delete</Button>
   {/snippet}
 </Dialog>
 
@@ -107,10 +95,6 @@
   }
   .row.sel {
     background: var(--surface-raised);
-  }
-  .scope {
-    padding-top: 10px;
-    border-top: 1px solid var(--line);
   }
   .meta {
     color: var(--text-meta);

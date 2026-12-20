@@ -1,8 +1,7 @@
 <script lang="ts">
   // The prompt a change of a media library item meets when someone changed the item elsewhere
-  // meanwhile (a `409` with `LibraryConflict` to a relink or a restore), or when it changed at
-  // two places of a synced library ("Needs a choice"): what changed, "Load their copy" or
-  // "Overwrite". After an overwrite, a quiet "Undo" that gives back the version it replaced.
+  // meanwhile (a `409` with `LibraryConflict` to a relink or a restore): what changed, "Load
+  // their copy" or "Overwrite". After an overwrite, a quiet "Undo" that gives back the version it replaced.
   import { Button, Dialog } from "@vesper/ui";
   import { libraryPage } from "../../state/library.svelte";
   import { conflictLines } from "./libraryItems";
@@ -10,8 +9,7 @@
   let { readOnly }: { readOnly: boolean } = $props();
 
   let p = $derived(libraryPage.conflict);
-  let title = $derived(!p ? "" : p.kind === "choice" ? `“${p.m.asset.name}” needs a choice` : "Changed elsewhere meanwhile");
-  let lines = $derived(!p || p.kind === "choice" ? [] : conflictLines(p.c));
+  let lines = $derived(p ? conflictLines(p.c) : []);
 
   // The Undo bar goes after a while by itself.
   $effect(() => {
@@ -22,20 +20,16 @@
 </script>
 
 {#if p}
-  <Dialog {title} onclose={() => (libraryPage.conflict = null)} width={500} escape>
+  <Dialog title="Changed elsewhere meanwhile" onclose={() => (libraryPage.conflict = null)} width={500} escape>
     <div class="conflict" data-testid="library-conflict">
-      {#if p.kind === "choice"}
-        <p>This file was changed at two places of the media library at once. Load the other place's copy, or overwrite it with this one.</p>
-      {:else}
-        <p>
-          {p.kind === "relink" ? `Someone changed ${p.label} elsewhere since you picked it.` : `Someone changed ${p.name} elsewhere since you opened its versions.`}
-          Nothing was changed yet.
-        </p>
-        <ul class="what">
-          {#each lines as line, i (i)}<li>{line}</li>{/each}
-        </ul>
-        <p class="hint">Overwrite keeps their version: it can be brought back for a while (Previous versions, or Undo).</p>
-      {/if}
+      <p>
+        {p.kind === "relink" ? `Someone changed ${p.label} elsewhere since you picked it.` : `Someone changed ${p.name} elsewhere since you opened its versions.`}
+        Nothing was changed yet.
+      </p>
+      <ul class="what">
+        {#each lines as line, i (i)}<li>{line}</li>{/each}
+      </ul>
+      <p class="hint">Overwrite keeps their version: it can be brought back for a while (Previous versions, or Undo).</p>
     </div>
     {#snippet footer()}
       <Button variant="secondary" onclick={() => (libraryPage.conflict = null)}>Cancel</Button>

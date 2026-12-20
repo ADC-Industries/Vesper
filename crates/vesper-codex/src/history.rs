@@ -6,7 +6,7 @@
 //! they stored comes back as it was, after a restart too): the last [`COPIES`]`.keep` of
 //! each, every replace counting (one the same as a copy already kept moves that copy up to
 //! now); themes' and libraries' copies are listed and restored as versions too
-//! ([`RESTORE_KINDS`]: the undo of a choice between campuses), macros' are not.
+//! ([`RESTORE_KINDS`]), macros' are not.
 //!
 //! ```text
 //! <data>/codex/history.json                        HistorySettings (keep, maxAgeDays,
@@ -50,8 +50,7 @@ pub const COPY_KINDS: &[DocumentKind] = &[
     DocumentKind::Library,
 ];
 
-/// The kinds whose versions (or copies) the history routes list and restore: the content a
-/// choice between campuses can replace ([`super::content_choices`]).
+/// The kinds whose versions (or copies) the history routes list and restore.
 pub const RESTORE_KINDS: &[DocumentKind] = &[
     DocumentKind::Presentation,
     DocumentKind::PlaylistNode,

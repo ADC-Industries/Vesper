@@ -1,6 +1,6 @@
 //! The Codex's own data on its media library's items: IDN's `item_data` for holder
 //! [`HOLDER`](crate::library::HOLDER) (`vesper-codex`), which travels with the file (to
-//! every Codex and campus that has the item; IDN keeps at most 8 KB per program on an item, Vesper stays far under:
+//! every Codex that has the item; IDN keeps at most 8 KB per program on an item, Vesper stays far under:
 //! [`MAX_BYTES`], refused cleanly beyond).
 //!
 //! What it holds ([`FileData`]): the relink hint (what the file was called and where it came
@@ -14,7 +14,7 @@
 //! (a setting it holds) always wins; the item's data fills what the asset leaves unset, and
 //! seeds a new asset made from the item (an upload of bytes the library has, a relink to the
 //! item, an asset made for an item a bin's set gained) and an asset whose item's data changed
-//! elsewhere (another Codex, another campus: on `data_changed`, [`run`]). After every write of
+//! elsewhere (another program: on `data_changed`, [`run`]). After every write of
 //! a library asset ([`crate::writer::Writer::media`]: uploads, relinks, trims, media
 //! preparation) the Codex writes the asset's settings as the item's data when they differ
 //! ([`keep_settings`]): an asset that clears a setting clears it in the item's data too, and

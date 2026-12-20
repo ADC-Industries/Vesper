@@ -82,31 +82,6 @@ export default async function ({ page, stub, openPage, shot, settle, step }) {
     await settle(300);
   });
 
-  // Two-way sync (stub routes/packages.mjs): this server's Codex as a box's own in Hall's
-  // site; the collections card offers syncing the active collection with one of Hall's, then
-  // shows the link with the conflict its run flagged.
-  await step("sync with the site server", async () => {
-    const sync = (b) => fetch(`${stub.url}/api/v1/__stub/sync`, { method: "POST", body: JSON.stringify(b) });
-    await sync({ ownBox: true, reset: true });
-    await openPage("Timers");
-    await openPage("Library");
-    if (!(await page.getByTestId("codex-switcher").isVisible())) await where.locator(".collection").click();
-    await page.getByTestId("sync-start").click({ timeout: 8000 });
-    await page.getByTestId("sync-panel").locator("select").waitFor({ timeout: 8000 });
-    await page.getByTestId("sync-panel").scrollIntoViewIfNeeded();
-    await settle(300);
-    await shot("page-library-sync-pick");
-    await page.getByTestId("sync-panel").getByRole("button", { name: "Sync", exact: true }).click();
-    await page.getByTestId("sync-conflicts").waitFor({ timeout: 8000 });
-    await page.getByTestId("sync-panel").scrollIntoViewIfNeeded();
-    await settle(300);
-    await shot("page-library-sync-linked");
-    await sync({ ownBox: false, reset: true });
-    await openPage("Timers");
-    await openPage("Library");
-    await settle(300);
-  });
-
   await step("a song", async () => {
     await row("Lantern Road").click();
     await settle(1000);

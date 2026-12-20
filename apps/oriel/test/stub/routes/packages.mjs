@@ -22,10 +22,6 @@
 //   documentation address); `GET /codex/collections/{id}/items` the three songs and the
 //   playlist; `GET`, `PUT /codex/box-codex[/{fingerprint}]` the Chapel Box showing Hall's
 //   Codex (any Codex of the site: `{codex}` a server ID).
-// - Two-way sync: `POST /api/v1/__stub/sync {ownBox}` puts this server's Codex in the site as
-//   a box's own (Hall then the site server's, so the Library offers sync); `GET`, `POST
-//   /codex/sync-links`, `DELETE …/{id}`, `POST …/{id}/run` (a run that flags one conflict) and
-//   `…/{id}/dismiss`.
 
 const SOURCE = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
 const SONGS = [
@@ -125,8 +121,6 @@ export default function packagesRoutes(ctx) {
   let seq = 0;
   let rules = { backup: "operator", import: "operator" };
   let boxShows = HALL;
-  let ownBox = false;
-  let links = [];
   const body = (req, done) => {
     let b = "";
     req.on("data", (d) => (b += d));
@@ -152,8 +146,8 @@ export default function packagesRoutes(ctx) {
       return (
         json(res, 200, {
           codexes: [
-            { serverId: self.id, name: self.name, codexId: "9a8b7c6d-1111-4222-8333-944455566677", addresses: [], siteServer: !ownBox, thisServer: true, online: true },
-            { serverId: HALL, name: "Hall (stub)", codexId: "9a8b7c6d-2222-4222-8333-944455566677", addresses: [local], siteServer: ownBox, thisServer: false, online: true, lastSeen: "2026-12-05T11:58:00Z" },
+            { serverId: self.id, name: self.name, codexId: "9a8b7c6d-1111-4222-8333-944455566677", addresses: [], siteServer: true, thisServer: true, online: true },
+            { serverId: HALL, name: "Hall (stub)", codexId: "9a8b7c6d-2222-4222-8333-944455566677", addresses: [local], siteServer: false, thisServer: false, online: true, lastSeen: "2026-12-05T11:58:00Z" },
             { serverId: "c0c1c2c3-1111-4222-8333-944455566677", name: "Chapel", addresses: ["http://192.0.2.10:5555"], siteServer: false, thisServer: false, online: false, lastSeen: "2026-12-03T18:20:00Z" },
           ],
           shown: self.id,
@@ -170,43 +164,6 @@ export default function packagesRoutes(ctx) {
         }),
         true
       );
-    }
-    if (path === "/__stub/sync" && m === "POST") {
-      body(req, (b) => {
-        if (typeof b.ownBox === "boolean") ownBox = b.ownBox;
-        if (b.reset) links = [];
-        json(res, 200, { ownBox, links: links.length });
-      });
-      return true;
-    }
-    if (path === "/codex/sync-links" && m === "GET") return json(res, 200, links), true;
-    if (path === "/codex/sync-links" && m === "POST") {
-      body(req, (b) => {
-        const l = {
-          id: "5e5e5e5e-1111-4222-8333-944455566677",
-          collection: b.collection,
-          collectionName: "Songs",
-          serverId: HALL,
-          serverName: "Hall (stub)",
-          remoteCollection: b.remoteCollection,
-          remoteName: "Hall Songs",
-          conflicts: [],
-        };
-        links = [l];
-        json(res, 201, l);
-      });
-      return true;
-    }
-    if (parts[0] === "codex" && parts[1] === "sync-links" && parts[2]) {
-      const l = links.find((x) => x.id === parts[2]);
-      if (!l) return json(res, 404, { error: { code: "notFound", message: "no such sync link" } }), true;
-      if (m === "DELETE" && !parts[3]) return (links = []), res.writeHead(204).end(), true;
-      if (m === "POST" && parts[3] === "run") {
-        l.lastRun = new Date(Date.now() - 60_000).toISOString();
-        l.conflicts = [{ doc: SONGS[1][0], name: SONGS[1][1], wonHere: false, copy: "Rivers of Grace (conflict)", at: l.lastRun }];
-        return json(res, 200, { link: l, toHere: 3, toThere: 2, trashedHere: 0, trashedThere: 1, failed: [] }), true;
-      }
-      if (m === "POST" && parts[3] === "dismiss") return (l.conflicts = []), json(res, 200, l), true;
     }
     // The site's media library over the link (Site ▸ Codex ▸ Media off site): this server's by
     // default; the Chapel Box showing its own Codex is the other choice.

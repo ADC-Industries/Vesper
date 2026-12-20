@@ -3,7 +3,7 @@
 //! forwarded to the Codex, which keeps the history; the settings answer `409 codexElsewhere`).
 //! Presentations and playlists have versions (the history settings), themes and libraries
 //! (shelves) their last 20 copies ([`crate::codex::history::COPIES`]), listed and restored the
-//! same way (the Undo of a choice between campuses); any other kind answers `400` (macros keep
+//! same way; any other kind answers `400` (macros keep
 //! copies for undo only, with no route here).
 //!
 //! | Route | |

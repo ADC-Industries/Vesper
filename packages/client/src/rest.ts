@@ -175,7 +175,7 @@ export interface RestOptions {
   fetch?: typeof fetch;
 }
 
-/** A delete's query (`everywhere=true`, `contents=up|trash|move`, `to=<id>`). */
+/** A delete's query for a folder's or bin's contents (`contents=up|trash|move`, `to=<id>`). */
 export type DeleteParams = Record<string, string>;
 
 export class RestClient {
@@ -450,30 +450,28 @@ export class RestClient {
   createLibrary = (body: CreateLibrary) => this.request<DocumentRevision>("POST", "/libraries", body);
   renameLibrary = (id: string, name: string, revision: string | null = null) =>
     this.request<DocumentRevision>("PUT", `/libraries/${id}`, { name }, undefined, { ifMatch: revision });
-  /** Deletes take a delete's scope and what happens to a folder's or bin's contents
-   * (`everywhere`, `contents`, `to`: crates/protocol/README.md, "A delete's scope"). */
-  deleteLibrary = (id: string, q: DeleteParams = {}) => this.request<DeletedDocuments>("DELETE", `/libraries/${id}`, undefined, q);
+  deleteLibrary = (id: string) => this.request<DeletedDocuments>("DELETE", `/libraries/${id}`);
   createPresentation = (body: CreatePresentation) => this.request<DocumentRevision>("POST", "/presentations", body);
   duplicatePresentation = (id: string, body: DuplicatePresentation = {}) =>
     this.request<DocumentRevision>("POST", `/presentations/${id}/duplicate`, body);
   movePresentation = (id: string, library: string) =>
     this.request<DocumentRevision>("POST", `/presentations/${id}/move`, { library });
-  deletePresentation = (id: string, q: DeleteParams = {}) => this.request<DeletedDocuments>("DELETE", `/presentations/${id}`, undefined, q);
+  deletePresentation = (id: string) => this.request<DeletedDocuments>("DELETE", `/presentations/${id}`);
   createPlaylist = (body: CreatePlaylistNode) => this.request<DocumentRevision>("POST", "/playlists", body);
   updatePlaylist = (id: string, body: UpdatePlaylistNode) => this.request<DocumentRevision>("PUT", `/playlists/${id}`, body);
   duplicatePlaylist = (id: string, body: DuplicatePlaylist = {}) =>
     this.request<DocumentRevision>("POST", `/playlists/${id}/duplicate`, body);
+  /** `q`: what happens to a folder's contents (`contents`, `to`). */
   deletePlaylist = (id: string, q: DeleteParams = {}) => this.request<DeletedDocuments>("DELETE", `/playlists/${id}`, undefined, q);
   globalGroups = () => this.get<GlobalGroup[]>("/groups");
   // Media bins and global groups (G17): documents of the collection, like playlists.
   createMediaBin = (body: CreateMediaBin) => this.request<DocumentRevision>("POST", "/media-bins", body);
   updateMediaBin = (id: string, body: UpdateMediaBin) => this.request<DocumentRevision>("PUT", `/media-bins/${id}`, body);
+  /** `q`: what happens to the bin's items (`contents`, `to`). */
   deleteMediaBin = (id: string, q: DeleteParams = {}) => this.request<DeletedDocuments>("DELETE", `/media-bins/${id}`, undefined, q);
   /** Deletes a bin folder (it exists while a bin is in it): its bins up a level, into the trash, or their items moved. */
   deleteMediaBinFolder = (body: DeleteMediaBinFolder) => this.request<DeletedDocuments>("POST", "/media-bins/folders/delete", body);
-  /** `q`: `{everywhere: "true"}` takes the edit's `removeItem`s out at every synced campus. */
-  editMediaBin = (id: string, body: MediaBinEdit, q: DeleteParams = {}) =>
-    this.request<MediaBinEditResult>("POST", `/media-bins/${id}/edits`, body, q);
+  editMediaBin = (id: string, body: MediaBinEdit) => this.request<MediaBinEditResult>("POST", `/media-bins/${id}/edits`, body);
   createGlobalGroup = (body: CreateGlobalGroup) => this.request<DocumentRevision>("POST", "/groups", body);
   updateGlobalGroup = (id: string, body: UpdateGlobalGroup) => this.request<DocumentRevision>("PUT", `/groups/${id}`, body);
   deleteGlobalGroup = (id: string) => this.request<DeletedDocuments>("DELETE", `/groups/${id}`);
@@ -490,11 +488,10 @@ export class RestClient {
     this.request<DocumentRevision>("PUT", `/themes/${id}`, body, undefined, { ifMatch: revision });
   duplicateTheme = (id: string, name?: string) => this.request<DocumentRevision>("POST", `/themes/${id}/duplicate`, name ? { name } : {});
   /** Deletes a theme; songs that follow it move to `reassign`, or keep their look (`unlink`). */
-  deleteTheme = (id: string, opts: { reassign?: string; unlink?: boolean } = {}, q: DeleteParams = {}) =>
+  deleteTheme = (id: string, opts: { reassign?: string; unlink?: boolean } = {}) =>
     this.request<DeletedDocuments>("DELETE", `/themes/${id}`, undefined, {
       ...(opts.reassign ? { reassign: opts.reassign } : {}),
       ...(opts.unlink ? { unlink: "true" } : {}),
-      ...q,
     });
   /** Who follows the theme (with `template`: that template slide of it). */
   themeUsedBy = (id: string, template?: string) => this.get<DocumentUse[]>(`/themes/${id}/used-by`, template ? { template } : undefined);

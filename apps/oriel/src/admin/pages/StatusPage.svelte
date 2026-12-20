@@ -3,7 +3,7 @@
   // health), its machine as the server reports it (`GET /server/machine`, admins): the GPU it
   // renders on and video decoding, each volume holding its folders, the interfaces and the
   // ports; and the Codex's storage (`GET /codex/storage`).
-  import { formatBytes, storageParts } from "../../lib/pages/library/logic";
+  import { formatBytes } from "../../lib/pages/library/logic";
   import { detailsLines } from "../../lib/shell/details";
   import { healthLine } from "../../lib/pages/site/updates";
   import { StatusDot } from "@vesper/ui";
@@ -68,7 +68,6 @@
   {/if}
   {#if st}
     <span>Media library: {formatBytes(st.library.bytes)} in {st.library.items} files{st.library.trashItems ? ` · ${st.library.trashItems} in its trash` : ""}</span>
-    {#each storageParts(st) as part (part.label)}<span class="st-meta" data-testid="status-storage-part">{part.label}: {part.text}</span>{/each}
     <span class="st-meta">Thumbnails {formatBytes(st.thumbs.bytes)} · uploads {formatBytes(st.uploads.bytes)}{st.disk.keepFree ? ` · the Codex keeps ${formatBytes(st.disk.keepFree)} free` : ""}</span>
   {:else if admin.site.problems.storage}
     <span class="st-problem">{admin.site.problems.storage}</span>

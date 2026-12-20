@@ -14,7 +14,7 @@ import type {
   TrashRestored,
 } from "$protocol";
 import type { DeleteParams, RestClient } from "@vesper/client";
-import { movedCount, putBackLine } from "../contentChoices";
+import { movedCount, putBackLine } from "../deletes";
 import { uuid } from "./ids";
 import { UndoStack, type UndoEntry } from "./undo";
 
@@ -153,16 +153,16 @@ export class Editor {
     if (e) this.undo.push(e);
   }
 
-  private libraryOps(id: string, q: DeleteParams = {}) {
+  private libraryOps(id: string) {
     return {
-      del: () => this.rest.deleteLibrary(id, q),
+      del: () => this.rest.deleteLibrary(id),
       create: (doc: unknown) => this.rest.createLibrary({ document: doc as never }),
     };
   }
 
-  private presentationOps(id: string, q: DeleteParams = {}) {
+  private presentationOps(id: string) {
     return {
-      del: () => this.rest.deletePresentation(id, q),
+      del: () => this.rest.deletePresentation(id),
       create: (doc: unknown) => this.rest.createPresentation({ document: doc as never }),
     };
   }
@@ -186,9 +186,8 @@ export class Editor {
     this.undo.push(this.renameEntry("Rename", (n) => this.rest.renameLibrary(id, n), from, to));
   }
 
-  /** `q`: the delete's scope ("A delete's scope"); a redo deletes the same way. */
-  async deleteLibrary(id: string, q: DeleteParams = {}): Promise<void> {
-    const o = this.libraryOps(id, q);
+  async deleteLibrary(id: string): Promise<void> {
+    const o = this.libraryOps(id);
     const d = await o.del();
     this.undo.push(this.recreateEntry("Delete Library", d.documents, o.del, o.create));
   }
@@ -224,8 +223,8 @@ export class Editor {
     if (from) this.undo.push(this.renameEntry("Move to Library", (lib) => this.rest.movePresentation(id, lib), from, to));
   }
 
-  async deletePresentation(id: string, q: DeleteParams = {}): Promise<void> {
-    const o = this.presentationOps(id, q);
+  async deletePresentation(id: string): Promise<void> {
+    const o = this.presentationOps(id);
     const d = await o.del();
     this.undo.push(this.recreateEntry("Delete Presentation", d.documents, o.del, o.create));
   }
@@ -254,7 +253,7 @@ export class Editor {
     return r;
   }
 
-  /** `q`: the scope and, for a folder with contents, what happens to them (an undo brings the
+  /** `q`: for a folder with contents, what happens to them (an undo brings the
    * folder back with the contents moved up or elsewhere that are still where they went). */
   async deletePlaylist(id: string, folder: boolean, q: DeleteParams = {}): Promise<void> {
     const o = this.playlistOps(id, q);

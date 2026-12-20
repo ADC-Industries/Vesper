@@ -12,7 +12,7 @@ describe("an imported presentation's original file", () => {
   it("says where it stands only when it isn't here", () => {
     expect(originalState("local", false)).toBeNull();
     expect(originalState("missing", false)).toMatchObject({ text: "Not in the media library", gone: true, download: false });
-    for (const s of ["notLocal", "fetching", "waiting", "failed", "needsChoice"] as LibraryItemState[]) {
+    for (const s of ["notLocal", "fetching", "waiting", "failed"] as LibraryItemState[]) {
       const b = originalState(s, false);
       expect(b?.gone, s).toBe(false);
       expect(b?.download, s).toBe(true);
@@ -30,7 +30,6 @@ describe("an imported presentation's original file", () => {
       expect(b?.long, s).not.toMatch(/fetches it from the site's server/);
     }
     expect(originalState("notLocal", true)?.long).toMatch(/can't be downloaded from here/);
-    expect(originalState("needsChoice", true)?.download).toBe(true);
     expect(originalState("local", true)).toBeNull();
   });
 

@@ -25,8 +25,8 @@ availability: MediaAvailability,
  */
 problem?: string, 
 /**
- * For a library asset: its item as this box sees it (`notLocal`: "not on this box";
- * `needsChoice`: "needs a choice"), with the revision a relink sends back.
+ * For a library asset: its item as this box sees it (`notLocal`: "not on this box"),
+ * with the revision a relink sends back.
  */
 library?: LibraryItemStatus, 
 /**

@@ -30,9 +30,8 @@
 //   {"duplicates": "some"|"none"}         `GET /codex/library/duplicates`: two files with copies
 //                                          (one on a read-only share), or none
 // Lane LIB-UI: Booth A's media carry library item states ("Soft Bokeh" not on this box,
-// "Meadow Haze" fetching, "Warm Glow" needs a choice; lane LIB-CAMPUSES: "Slow Clouds" over the
-// campuses' size limit, "fetch on request", 2.3 GB), `GET /codex/library/{id}[/versions]`,
-// a version's restore, `…/choose`, the duplicates and the merge.
+// "Meadow Haze" fetching), `GET /codex/library/{id}[/versions]`, a version's restore, the
+// duplicates and the merge.
 // The content is shared by every stub in the process (one Codex); the role is per stub.
 
 import { createHash } from "node:crypto";
@@ -218,9 +217,7 @@ function mediaTimes(i, added) {
 }
 
 /** Booth A's media whose library item isn't simply here: [state, availability]. */
-const LIB_STATES = { "Soft Bokeh": ["notLocal", "missing"], "Meadow Haze": ["fetching", "copying"], "Warm Glow": ["needsChoice", "online"], "Slow Clouds": ["notLocal", "missing"] };
-/** Booth A's media over the campuses' size limit ("fetch on request"): their bytes. */
-const TOO_BIG = { "Slow Clouds": 2.3 * 1024 ** 3 };
+const LIB_STATES = { "Soft Bokeh": ["notLocal", "missing"], "Meadow Haze": ["fetching", "copying"] };
 
 function boothAMedia(fx) {
   const out = [];
@@ -244,12 +241,7 @@ function boothAMedia(fx) {
         availability: LIB_STATES[it.name]?.[1] ?? it.availability,
         ...mediaTimes(out.length, it.addedAt),
         ...(it.lastUsedAt ? { lastUsedAt: it.lastUsedAt } : {}),
-        library: {
-          id: uuid(`item:${hash}`),
-          state: LIB_STATES[it.name]?.[0] ?? (it.availability === "missing" ? "missing" : "local"),
-          rev: 7,
-          ...(TOO_BIG[it.name] ? { tooBig: true, size: Math.round(TOO_BIG[it.name]) } : {}),
-        },
+        library: { id: uuid(`item:${hash}`), state: LIB_STATES[it.name]?.[0] ?? (it.availability === "missing" ? "missing" : "local"), rev: 7 },
         colours: ["#1E2A55", "#5B8DEF", out.length],
       });
     }
@@ -980,11 +972,8 @@ export default function libraryRoutes(ctx) {
             const media = codex.content[c.id].media;
             return { collection: c.id, name: c.name, documents: 40, documentBytes: 300_000, mediaBytes: media.length * 48_000_000, uniqueMediaBytes: media.length * 30_000_000, assets: media.length, missing: media.filter((x) => x.availability === "missing").length };
           }),
-          // The library holds the media and the collections' content files (presentations,
-          // themes, playlists, bins' settings), counted apart.
-          library: { bytes: 1_204_600_000, items: 64, trashItems: 1, trashDays: 30 },
+          library: { bytes: 1_200_000_000, items: 22, trashItems: 1, trashDays: 30 },
           media: { files: 22, bytes: 1_200_000_000 },
-          content: { files: 42, bytes: 4_600_000 },
           shared: { files: 3, bytes: 120_000_000 },
           unreferenced: { files: 1, bytes: 40_000_000 },
           managed: { files: 0, bytes: 0 },
@@ -1033,9 +1022,6 @@ export default function libraryRoutes(ctx) {
             { id: uuid(`ver:${parts[2]}:1`), of: parts[2], at: now - 3 * 86400, by: "", was: { data: { "vesper-codex": { relink: { name: "Warm Glow (old)" }, gainDb: -2 } } } },
           ],
         }), true;
-      }
-      if (parts[1] === "library" && parts.length === 4 && parts[3] === "choose" && m === "POST") {
-        return json(res, 200, libItem(parts[2], "Backgrounds/Warm Glow.jpg", 9)), true;
       }
       if (parts[1] === "library" && parts.length === 3 && parts[2] !== "duplicates" && m === "GET") {
         return json(res, 200, libItem(parts[2], "Backgrounds/Welcome Loop.mp4", 8)), true;

@@ -98,7 +98,7 @@ export function slideMenu(sec: PresSection, s: GridSlide, cues: MediaCue[], x: n
   showView.selectedSlide = occurrenceKey(sec, s.id, step);
   const item = (id: string, label: string, run: () => void, more: Partial<Extract<MenuItem, { type: "item" }>> = {}): MenuItem => ({ type: "item", id, label, run, ...more });
   const open = (mode: "edit" | "reflow") => {
-    void session.openPresentation(sec.presentationId, itemRef(sec), { ask: true }).then(() => shell.setMode(mode));
+    void session.openPresentation(sec.presentationId, itemRef(sec)).then(() => shell.setMode(mode));
   };
   const items: MenuItem[] = [
     item("show", "Show", () => clickSlide(sec, s, step), { disabled: !s.enabled, title: s.enabled ? undefined : "Enable the slide to show it" }),
