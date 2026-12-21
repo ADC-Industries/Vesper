@@ -1045,7 +1045,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2089,8 +2089,8 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "idn-common"
-version = "0.4.40"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.40-Beta75#a0724c427ae6cc76b8cd0eab1db9aed1d1ca8f19"
+version = "0.4.43"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.43-Beta78#7b4747d181fd7850e9c3b2356333c0d9e72c80b6"
 dependencies = [
  "libc",
  "serde",
@@ -2100,8 +2100,8 @@ dependencies = [
 
 [[package]]
 name = "idn-open-protocol"
-version = "0.4.40"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.40-Beta75#a0724c427ae6cc76b8cd0eab1db9aed1d1ca8f19"
+version = "0.4.43"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.43-Beta78#7b4747d181fd7850e9c3b2356333c0d9e72c80b6"
 dependencies = [
  "argon2",
  "bytes",
@@ -2134,8 +2134,8 @@ dependencies = [
 
 [[package]]
 name = "idn-pin"
-version = "0.4.40"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.40-Beta75#a0724c427ae6cc76b8cd0eab1db9aed1d1ca8f19"
+version = "0.4.43"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.43-Beta78#7b4747d181fd7850e9c3b2356333c0d9e72c80b6"
 dependencies = [
  "ring",
  "rustls",
@@ -2143,8 +2143,8 @@ dependencies = [
 
 [[package]]
 name = "idn-release-file"
-version = "0.4.40"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.40-Beta75#a0724c427ae6cc76b8cd0eab1db9aed1d1ca8f19"
+version = "0.4.43"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.43-Beta78#7b4747d181fd7850e9c3b2356333c0d9e72c80b6"
 dependencies = [
  "argon2",
  "idn-common",
@@ -4271,7 +4271,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 [[package]]
 name = "statime"
 version = "0.4.0"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.40-Beta75#a0724c427ae6cc76b8cd0eab1db9aed1d1ca8f19"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.43-Beta78#7b4747d181fd7850e9c3b2356333c0d9e72c80b6"
 dependencies = [
  "arrayvec",
  "az",
@@ -5092,7 +5092,7 @@ dependencies = [
 
 [[package]]
 name = "transept"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "idn-open-protocol",
  "protocol",

@@ -5,7 +5,7 @@
 //! |---|---|
 //! | `GET /codex/previews` | `PreviewCopies`: the setting, the maker's state, the copies' space |
 //! | `PUT /codex/previews` | `UpdatePreviewCopies {on}` (admins, audited) → `PreviewCopies` |
-//! | `GET`, `HEAD /codex/library/{id}/preview` | item `id`'s preview copy, `video/mp4` with byte ranges (IDN's `proxy::file_answer`: `206`, at most 8 MiB an answer; `416`; `404` while it has none) |
+//! | `GET`, `HEAD /codex/library/{id}/preview` | item `id`'s preview copy, `video/mp4` with byte ranges (IDN's `proxy::file_answer`: without a `Range` the whole file, `200`; with one `206`, at most 8 MiB an answer; `416`; `404` while it has none) |
 //!
 //! On a show box the settings answer `409 codexElsewhere` ([`crate::codex::write_through`]);
 //! a copy is fetched from the Codex's library at the first `GET` (a `HEAD` before it is

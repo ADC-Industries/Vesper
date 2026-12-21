@@ -18,8 +18,8 @@
 //!   (which never carries a sign-in and shows an S3 access key only by its last characters):
 //!   no secret, no token, no rclone connection string.
 //! - **The program.** rclone v1.76.1 ships beside the server (docs/PACKAGING.md); IDN runs only
-//!   that exact file ([`idn_cloud::rclone_path`], `IDN_RCLONE` overriding,
-//!   [`idn_cloud::checked`]). Its state is in the answer ([`CloudProgram`]); a copy asked for
+//!   that exact file ([`idn_rclone::rclone_path`], `IDN_RCLONE` overriding,
+//!   [`idn_rclone::checked`]). Its state is in the answer ([`CloudProgram`]); a copy asked for
 //!   while it is missing is refused with IDN's own words.
 
 use super::*;
@@ -102,15 +102,18 @@ pub(crate) fn checked_put(want: &CloudBackupPut) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// A new remote as IDN takes it (`idn_cloud::Remote`), checked.
-pub(crate) fn remote_of(r: &CloudRemoteSet) -> Result<idn_cloud::Remote, ApiError> {
+/// A new remote as IDN takes it (`idn_rclone::Remote`), checked.
+pub(crate) fn remote_of(r: &CloudRemoteSet) -> Result<idn_rclone::Remote, ApiError> {
     let t = |s: &str| s.trim().to_string();
     match r.kind {
         CloudRemoteKind::Folder => {
             if r.path.trim().is_empty() {
                 return Err(bad("a folder remote needs its folder's full path"));
             }
-            Ok(idn_cloud::Remote::Folder { path: t(&r.path) })
+            Ok(idn_rclone::Remote::Folder {
+                path: t(&r.path),
+                mount: None,
+            })
         }
         CloudRemoteKind::S3 => {
             if r.bucket.trim().is_empty() {
@@ -125,7 +128,7 @@ pub(crate) fn remote_of(r: &CloudRemoteSet) -> Result<idn_cloud::Remote, ApiErro
                 "" => "Other".to_string(),
                 p => p.to_string(),
             };
-            Ok(idn_cloud::Remote::S3 {
+            Ok(idn_rclone::Remote::S3 {
                 provider,
                 endpoint: t(&r.endpoint),
                 region: t(&r.region),
@@ -139,7 +142,7 @@ pub(crate) fn remote_of(r: &CloudRemoteSet) -> Result<idn_cloud::Remote, ApiErro
             if r.connection.trim().is_empty() {
                 return Err(bad("an rclone remote needs its connection string"));
             }
-            Ok(idn_cloud::Remote::Rclone {
+            Ok(idn_rclone::Remote::Rclone {
                 fs: t(&r.connection),
             })
         }
@@ -500,13 +503,13 @@ pub(crate) fn verify_from_idn(v: &Value) -> CloudVerify {
 
 /// rclone on this server, as IDN would run it.
 fn program_here() -> CloudProgram {
-    match idn_cloud::rclone_path() {
+    match idn_rclone::rclone_path() {
         None => CloudProgram {
             installed: false,
-            problem: Some(idn_cloud::NOT_INSTALLED.to_string()),
+            problem: Some(idn_rclone::NOT_INSTALLED.to_string()),
             running: false,
         },
-        Some(p) => match checked_cached(&p, &CHECKED, idn_cloud::checked) {
+        Some(p) => match checked_cached(&p, &CHECKED, idn_rclone::checked) {
             Ok(()) => CloudProgram {
                 installed: true,
                 problem: None,
@@ -527,7 +530,7 @@ type ProgramKey = (PathBuf, u64, std::time::SystemTime);
 /// The last check of the backup program and its answer ([`checked_cached`]).
 type CheckedCache = Mutex<Option<(ProgramKey, Result<(), String>)>>;
 
-/// The last [`idn_cloud::checked`] of rclone here: it reads the whole program (its SHA-256),
+/// The last [`idn_rclone::checked`] of rclone here: it reads the whole program (its SHA-256),
 /// and every read of the cloud backup page asks.
 static CHECKED: CheckedCache = Mutex::new(None);
 
@@ -658,7 +661,7 @@ impl Site {
                 return Err(api_err(
                     ErrorCode::Unavailable,
                     p.problem
-                        .unwrap_or_else(|| idn_cloud::NOT_INSTALLED.to_string()),
+                        .unwrap_or_else(|| idn_rclone::NOT_INSTALLED.to_string()),
                 ));
             }
             run_cloud(&h, &who, actor, &SiteCommand::CloudBackupNow {})?;

@@ -3,7 +3,7 @@
 # ../README.md, "Desktop app").
 [package]
 name = "cantor"
-version = "0.1.5"
+version = "0.1.6"
 description = "Cantor Live (Vesper Cantor), the live sound desk's control app (desktop shell)"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -29,8 +29,8 @@ tauri-plugin-single-instance = "2"
 # The headphones as IDN media (`phones`): the PC's IDN Node and an IDN input (the same tag as
 # the server's crates), played with IDN's own playback on the chosen output device (ALSA on
 # Linux, WASAPI on Windows; ASIO left out).
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.40-Beta75" }
-idn-audio = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.40-Beta75", default-features = false }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.43-Beta78" }
+idn-audio = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.43-Beta78", default-features = false }
 
 [profile.release]
 codegen-units = 1

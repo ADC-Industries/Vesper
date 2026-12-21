@@ -775,51 +775,58 @@ impl Site {
             }
         }
         let defaults = link_server::Config::default();
+        let mut link = defaults.link.clone();
+        link.services = vec![
+            Service {
+                name: LINK_API_SERVICE.to_string(),
+                target: Target::Handler,
+                // The PCs enrolled at their Launcher's pairing.
+                tags: vec![LINK_PC_TAG.to_string()],
+            },
+            Service {
+                // A machine joined with an off-site join token, until its Launcher's
+                // pairing is approved: the pairing routes only ([`crate::offsite`]).
+                name: protocol::LINK_PAIRING_SERVICE.to_string(),
+                target: Target::Handler,
+                tags: vec![protocol::LINK_OFFSITE_TAG.to_string()],
+            },
+            Service {
+                name: LINK_CODEX_SERVICE.to_string(),
+                target: Target::Handler,
+                // The site's machines this server enrolled ([`Site::machine_link_token`]).
+                tags: vec![LINK_MACHINE_TAG.to_string()],
+            },
+            Service {
+                // The Codex's media library ([`Site::set_link_hook`]): the same machines.
+                name: protocol::LINK_LIBRARY_SERVICE.to_string(),
+                target: Target::Handler,
+                tags: vec![LINK_MACHINE_TAG.to_string()],
+            },
+        ];
         let server = link_server::Config {
-            quic: Some(self.cfg.link_quic),
-            public_urls,
-            // The Site Manager's saved setting decides these (§SM.2.6): none given here.
-            quic_public: Vec::new(),
-            stun: Vec::new(),
-            portmap: false,
-            ddns: None,
-            tunnel: None,
-            // Where the Launcher installed it (or the admin's `IDN_CLOUDFLARED`), said to the
-            // Site Manager itself; `None`: IDN looks on the `PATH` and in Program Files every
-            // minute, so a later install needs no restart.
-            cloudflared: find_cloudflared(),
-            portmap_gateway: r
-                .start
-                .portmap_gateway
-                .as_deref()
-                .and_then(|g| g.parse::<Ipv4Addr>().ok()),
-            services: vec![
-                Service {
-                    name: LINK_API_SERVICE.to_string(),
-                    target: Target::Handler,
-                    // The PCs enrolled at their Launcher's pairing.
-                    tags: vec![LINK_PC_TAG.to_string()],
-                },
-                Service {
-                    // A machine joined with an off-site join token, until its Launcher's
-                    // pairing is approved: the pairing routes only ([`crate::offsite`]).
-                    name: protocol::LINK_PAIRING_SERVICE.to_string(),
-                    target: Target::Handler,
-                    tags: vec![protocol::LINK_OFFSITE_TAG.to_string()],
-                },
-                Service {
-                    name: LINK_CODEX_SERVICE.to_string(),
-                    target: Target::Handler,
-                    // The site's machines this server enrolled ([`Site::machine_link_token`]).
-                    tags: vec![LINK_MACHINE_TAG.to_string()],
-                },
-                Service {
-                    // The Codex's media library ([`Site::set_link_hook`]): the same machines.
-                    name: protocol::LINK_LIBRARY_SERVICE.to_string(),
-                    target: Target::Handler,
-                    tags: vec![LINK_MACHINE_TAG.to_string()],
-                },
-            ],
+            door: link_server::Door::Own(self.cfg.link_quic),
+            listen: link_server::Listen {
+                public_urls,
+                ..defaults.listen.clone()
+            },
+            off_site: link_server::OffSite {
+                // The Site Manager's saved setting decides these (§SM.2.6): none given here.
+                quic_public: Vec::new(),
+                stun: Vec::new(),
+                portmap: false,
+                ddns: None,
+                tunnel: None,
+                // Where the Launcher installed it (or the admin's `IDN_CLOUDFLARED`), said to
+                // the Site Manager itself; `None`: IDN looks on the `PATH` and in Program
+                // Files every minute, so a later install needs no restart.
+                cloudflared: find_cloudflared(),
+                portmap_gateway: r
+                    .start
+                    .portmap_gateway
+                    .as_deref()
+                    .and_then(|g| g.parse::<Ipv4Addr>().ok()),
+            },
+            link,
             ..defaults
         };
         Some(host::LinkComponent {
@@ -1333,7 +1340,7 @@ impl Site {
         RemoteAccess {
             settings,
             status,
-            stun_default: link_server::Config::default().stun,
+            stun_default: link_server::Config::default().off_site.stun,
             restarting: false,
         }
     }

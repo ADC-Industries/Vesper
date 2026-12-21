@@ -7,11 +7,11 @@ description = "A PC's link to its Vesper site over IDN's link: the hosted IDN No
 
 [dependencies]
 # The link in-process (`idn_node::host`, `Config::hosted`: no local API).
-idn-node = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.40-Beta75" }
+idn-node = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.43-Beta78" }
 # Enrolment tokens (`token::Token`) and link streams.
-idn-link = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.40-Beta75" }
+idn-link = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.43-Beta78" }
 # The site's media library over the link (`LinkHandle::library`).
-idn-library = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.40-Beta75" }
+idn-library = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.43-Beta78" }
 protocol = { path = "../protocol" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

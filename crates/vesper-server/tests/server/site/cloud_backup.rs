@@ -77,7 +77,7 @@ fn own_client_taken(r: &Resp) {
 }
 
 fn rclone_here() -> bool {
-    idn_cloud::rclone_path().is_some_and(|p| idn_cloud::checked(&p).is_ok())
+    idn_rclone::rclone_path().is_some_and(|p| idn_rclone::checked(&p).is_ok())
 }
 
 fn folder_remote(path: &Path) -> Value {
@@ -459,7 +459,7 @@ async fn back_up_now_copies_the_library_into_its_machines_folder() {
     assert!(
         rclone_here(),
         "IDN_RCLONE must name rclone v1.76.1 (the file IDN pins): {:?}",
-        idn_cloud::rclone_path()
+        idn_rclone::rclone_path()
     );
     let fx = fixture("cloud-backup-now");
     let server = start_with_codex(

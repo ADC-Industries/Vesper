@@ -404,8 +404,11 @@ impl Handler for MirrorHandler {
         Reply::Ok(b"{}".to_vec())
     }
 
-    fn file(&self, from: &Peer, id: &str) -> Option<std::path::PathBuf> {
-        self.served()?.file(from, id)
+    fn file(&self, from: &Peer, id: &str) -> Result<Option<std::path::PathBuf>, String> {
+        match self.served() {
+            Some(h) => h.file(from, id),
+            None => Ok(None),
+        }
     }
 
     fn on_push(

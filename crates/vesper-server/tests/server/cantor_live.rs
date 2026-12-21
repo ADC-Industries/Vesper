@@ -419,8 +419,17 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
     drop(meters);
 
     // The section loop at 0.5×: half the speed of 1×, so a turn lasts twice as long.
+    // Both speeds are measured on the section loop, so the playback never reaches the
+    // recording's end while a busy box catches up (seen: 0.014 s/s at 1×, the playback over).
     let (from, to) = (0.1, secs - 0.1);
-    let normal = speed(addr, 1.0, secs).await;
+    patch_ok(
+        addr,
+        json!([{"cmd": "soundcheck_loop", "body": {"from": from, "to": to, "speed": 1.0, "on": true}}]),
+        "loop at 1×",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let normal = speed(addr, 1.0, to - from).await;
     patch_ok(
         addr,
         json!([{"cmd": "soundcheck_loop", "body": {"from": from, "to": to, "speed": 0.5, "on": true}}]),

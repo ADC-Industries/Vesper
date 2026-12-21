@@ -1209,8 +1209,13 @@ impl Handler for CodexHandler {
         }
     }
 
-    fn file(&self, _from: &Peer, id: &str) -> Option<PathBuf> {
-        self.sh.upgrade()?.library().server()?.file(id)
+    /// IDN's `file_for`: an archived item is brought back by itself and the fetch is told
+    /// why it waits (restoring, bucket unreachable) instead of "no such file".
+    fn file(&self, from: &Peer, id: &str) -> Result<Option<PathBuf>, String> {
+        let Some(lib) = self.sh.upgrade().and_then(|sh| sh.library().server()) else {
+            return Ok(None);
+        };
+        lib.file_for(from, id)
     }
 
     fn on_push(&self, from: &Peer, offer: &FileInfo) -> Option<Box<dyn FileSink>> {
