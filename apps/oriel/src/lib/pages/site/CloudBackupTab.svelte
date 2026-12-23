@@ -15,6 +15,7 @@
   import { onDestroy } from "svelte";
   import { useSite } from "../../site/host";
   import {
+    HOLD_BACK_DEFAULT,
     OVERDUE_DAYS_MAX,
     S3_PROVIDERS,
     alertBanner,
@@ -35,6 +36,7 @@
     remoteLine,
     removedMachines,
     rotateAdvice,
+    signInBanner,
     verifyCopy,
     verifyHeadline,
     verifyRunningText,
@@ -80,6 +82,7 @@
   let warns = $derived(warnings(cb));
   let removed = $derived(cb && cb.settings.remote.kind !== "none" ? removedMachines(sitePage.events) : []);
   let banner = $derived(alertBanner(cb));
+  let signIn = $derived(signInBanner(cb));
   let saving = $state(false);
   let starting = $state(false);
 
@@ -178,6 +181,16 @@
       <span class="st-two">
         <span class="st-strong">{banner.title}</span>
         <span class="st-meta">{banner.detail}</span>
+      </span>
+    </div>
+  {/if}
+
+  {#if signIn}
+    <div class="alert-box error" role="alert" data-testid="cloud-sign-in-error">
+      <CircleAlert size={ICON_SIZE} strokeWidth={ICON_STROKE} aria-hidden="true" />
+      <span class="st-two">
+        <span class="st-strong">{signIn.title}</span>
+        <span class="st-meta">{signIn.detail}</span>
       </span>
     </div>
   {/if}
@@ -379,7 +392,7 @@
         <label for="cb-path">Folder</label>
         <div class="st-two">
           <input id="cb-path" type="text" class="wide st-mono" placeholder="/mnt/backup or \\nas\backup" bind:value={draft.path} />
-          <span class="st-meta">A folder on this server or a share mounted on it (another building on the same network). Machines copy their own files there too, so it must be reachable from each.</span>
+          <span class="st-meta">A folder on this server or a share mounted on it (another building on the same network). Machines copy their own files there too, so it must be reachable from each. Make the folder first: a folder that isn't there is taken for a disk that was unplugged, and nothing is copied.</span>
           {#if probs.path}<span class="err">{probs.path}</span>{/if}
         </div>
       </div>
@@ -409,6 +422,8 @@
         <Switch label="Site backups (the site's settings and machines)" showLabel checked={draft.site} onchange={(v) => draft && (draft.site = v)} />
         <Switch label="Media library" showLabel checked={draft.library} onchange={(v) => draft && (draft.library = v)} />
         <Switch label="Recordings" showLabel checked={draft.recordings} onchange={(v) => draft && (draft.recordings = v)} />
+        <Switch label="Program settings (Cantor | Live, Transept, displays)" showLabel checked={draft.programSettings} onchange={(v) => draft && (draft.programSettings = v)} />
+        {#if draft.programSettings}<span class="st-meta" data-testid="cloud-settings-warning">These daily copies can hold stream keys and other sign-ins. Choose storage only trusted people can open.</span>{/if}
         {#if probs.what}<span class="err">{probs.what}</span>{/if}
       </span>
     </div>
@@ -441,6 +456,14 @@
         <span class="st-row">Warn me when a copy hasn't finished for <input id="cb-overdue" type="number" class="num" min="0" max={OVERDUE_DAYS_MAX} bind:value={draft.overdueDays} /> days</span>
         <span class="st-meta">0: don't warn. A late or failing copy shows here and on the Site page's Cloud backup tab.</span>
         {#if probs.overdueDays}<span class="err">{probs.overdueDays}</span>{/if}
+      </div>
+    </div>
+    <div class="f">
+      <label for="cb-hold">Missing files</label>
+      <div class="st-two">
+        <span class="st-row">Hold a copy back when more than <input id="cb-hold" type="number" class="num" min="0" max="100" bind:value={draft.holdBackPercent} /> % of its files are gone at once</span>
+        <span class="st-meta">A disk that isn't plugged in looks like everything was deleted: the copy is held back so the cloud keeps your files. After deleting a lot on purpose, raise this for one night, then set it back to {HOLD_BACK_DEFAULT} %.</span>
+        {#if probs.holdBackPercent}<span class="err">{probs.holdBackPercent}</span>{/if}
       </div>
     </div>
     <div class="f mid"><span>Backup</span><Switch label="Back up each night" showLabel checked={draft.on} onchange={(v) => draft && (draft.on = v)} /></div>

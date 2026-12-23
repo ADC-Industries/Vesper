@@ -47,6 +47,18 @@ site: boolean,
  */
 library: boolean, 
 /**
- * …and recordings (Transept's, Cantor's, Voice's).
+ * …and recordings (Transept's, Cantor's, Voice's)…
  */
-recordings: boolean, };
+recordings: boolean, 
+/**
+ * …and the daily copies the machines' programs keep of their settings (the sound
+ * desk's, the switcher's, the display service's). Off by default: they may hold
+ * sign-ins such as a stream's key.
+ */
+programSettings: boolean, 
+/**
+ * A run is held back (it fails, sends nothing, moves nothing away) when more than this
+ * share (0–100) of a copy's files are gone here at once, or all of them: a disk that
+ * isn't mounted looks like that. IDN's default: 50.
+ */
+holdBackPercent: number, };

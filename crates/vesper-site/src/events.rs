@@ -275,16 +275,18 @@ pub fn convert(entry: &SiteEventEntry) -> (SiteEvent, BTreeSet<SitePart>) {
                 .map(str::to_owned);
             detail = fields.clone();
             // The cloud backup's own (`cloud_backup_failed`, `cloud_backup_overdue`, the
-            // read-back check's `cloud_backup_verified` / `…_verify_failed`): its page is
-            // read again.
-            let parts: &[SitePart] = if name.starts_with("cloud_backup") {
-                &[P::CloudBackup]
-            } else if name.starts_with("site_link_") || e.fingerprint.is_some() {
-                // `site_link_slow` / `site_link_tested` (a link's speed): the devices.
-                &[P::Devices]
-            } else {
-                &[]
-            };
+            // read-back check's `cloud_backup_verified` / `…_verify_failed`), and the
+            // scheduled site backup's `site_backup_failed` (the cloud copy's `site` job copies
+            // those backups): its page is read again.
+            let parts: &[SitePart] =
+                if name.starts_with("cloud_backup") || name == "site_backup_failed" {
+                    &[P::CloudBackup]
+                } else if name.starts_with("site_link_") || e.fingerprint.is_some() {
+                    // `site_link_slow` / `site_link_tested` (a link's speed): the devices.
+                    &[P::Devices]
+                } else {
+                    &[]
+                };
             (name.clone(), parts)
         }
         // A kind of event newer than this server: its name and fields as they come.
@@ -594,6 +596,14 @@ mod tests {
             assert_eq!(e.name, name);
             assert_eq!(parts, [SitePart::Devices].into(), "{name}");
         }
+
+        // The scheduled site backup failed: the cloud backup's page (its `site` job).
+        let (e, parts) = convert(&entry(Idn::Other {
+            name: "site_backup_failed".into(),
+            fields: json!({"error": "disk full", "last_ok": 1_789_000_000}),
+        }));
+        assert_eq!(e.name, "site_backup_failed");
+        assert_eq!(parts, [SitePart::CloudBackup].into());
 
         let (e, parts) = convert(&entry(Idn::KeyRequested {
             id: 3,

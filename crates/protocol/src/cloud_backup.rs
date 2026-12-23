@@ -98,8 +98,18 @@ pub struct CloudBackupSettings {
     pub site: bool,
     /// …the media library (each machine's, and the one this server serves)…
     pub library: bool,
-    /// …and recordings (Transept's, Cantor's, Voice's).
+    /// …and recordings (Transept's, Cantor's, Voice's)…
     pub recordings: bool,
+    /// …and the daily copies the machines' programs keep of their settings (the sound
+    /// desk's, the switcher's, the display service's). Off by default: they may hold
+    /// sign-ins such as a stream's key.
+    #[serde(default)]
+    pub program_settings: bool,
+    /// A run is held back (it fails, sends nothing, moves nothing away) when more than this
+    /// share (0–100) of a copy's files are gone here at once, or all of them: a disk that
+    /// isn't mounted looks like that. IDN's default: 50.
+    #[serde(default)]
+    pub hold_back_percent: u32,
 }
 
 /// A new remote with its sign-in (`PUT`'s `remote`). Google Drive isn't set here: its
@@ -174,6 +184,13 @@ pub struct CloudBackupPut {
     /// As [`CloudBackupSettings::recordings`].
     #[serde(default)]
     pub recordings: bool,
+    /// As [`CloudBackupSettings::program_settings`].
+    #[serde(default)]
+    pub program_settings: bool,
+    /// As [`CloudBackupSettings::hold_back_percent`] (0–100); absent: the one set stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hold_back_percent: Option<u32>,
 }
 
 /// What a machine holds that a plan copies (`None` in [`CloudMachine::holds`]: not known yet).
@@ -184,6 +201,9 @@ pub struct CloudHolds {
     pub library: bool,
     /// Recordings.
     pub recordings: bool,
+    /// Daily copies of its programs' settings.
+    #[serde(default)]
+    pub settings: bool,
     /// A media library that syncs bins between campuses through the remote.
     pub sync: bool,
 }
@@ -266,6 +286,10 @@ pub struct CloudMachine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub problem: Option<String>,
+    /// The plan it keeps can't be used: why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub plan_error: Option<String>,
 }
 
 /// The backup program (rclone) on this server.
@@ -290,6 +314,12 @@ pub struct CloudBackup {
     pub settings: CloudBackupSettings,
     /// The backup program here.
     pub program: CloudProgram,
+    /// The sign-in can't be opened on this server (a site backup restored onto another
+    /// machine): why. Set the remote again; meanwhile "Back up now" and every change but
+    /// turning the backup off are refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sign_in_error: Option<String>,
     /// The last "Back up now" (Unix seconds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

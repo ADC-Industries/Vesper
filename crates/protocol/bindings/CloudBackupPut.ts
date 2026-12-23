@@ -49,4 +49,12 @@ library: boolean,
 /**
  * As [`CloudBackupSettings::recordings`].
  */
-recordings: boolean, };
+recordings: boolean, 
+/**
+ * As [`CloudBackupSettings::program_settings`].
+ */
+programSettings: boolean, 
+/**
+ * As [`CloudBackupSettings::hold_back_percent`] (0–100); absent: the one set stays.
+ */
+holdBackPercent?: number, };

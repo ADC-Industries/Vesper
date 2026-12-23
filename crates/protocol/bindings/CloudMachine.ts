@@ -37,4 +37,8 @@ jobs: Array<CloudJob>,
 /**
  * Its backup program isn't there or won't start: why.
  */
-problem?: string, };
+problem?: string, 
+/**
+ * The plan it keeps can't be used: why.
+ */
+planError?: string, };

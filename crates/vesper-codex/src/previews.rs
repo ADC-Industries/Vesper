@@ -82,6 +82,11 @@ pub fn start(srv: &Arc<LibraryServer>) {
     }
 }
 
+/// What an admin is told when IDN answers `code: "ffmpeg_not_found"` (previews, thumbnails
+/// and exports need its FFmpeg programs).
+pub const FFMPEG_MISSING: &str =
+    "FFmpeg is missing on this server: repair or reinstall Vesper's server package";
+
 /// The library's "make preview copies" setting in its `space()` (IDN's default: on).
 pub fn setting(space: &Value) -> bool {
     space["previews"]["on"].as_bool().unwrap_or(true)
@@ -95,7 +100,11 @@ pub fn of(space: &Value, maker: Option<Result<(), String>>, usage: (u64, u64)) -
     let told = p["error"]
         .as_str()
         .filter(|e| !e.is_empty())
-        .map(str::to_string);
+        .map(|e| match p["code"].as_str() {
+            // IDN's code for its FFmpeg programs missing: what to do about it, with its words.
+            Some("ffmpeg_not_found") => format!("{FFMPEG_MISSING} ({e})"),
+            _ => e.to_string(),
+        });
     let (maker, error) = match maker {
         Some(Err(why)) => (PreviewMaker::Waiting, Some(why)),
         Some(Ok(())) if told.is_some() && on => (PreviewMaker::Waiting, told),
@@ -413,6 +422,16 @@ mod tests {
             (PreviewMaker::Waiting, Some("no ffprobe"))
         );
         assert_eq!((p.height, p.kbps), (720, 2000));
+
+        // IDN's code for FFmpeg missing: what to do, then IDN's own words.
+        let gone =
+            space(json!({"on": true, "error": "ffmpeg: not found", "code": "ffmpeg_not_found"}));
+        let p = of(&gone, Some(Ok(())), (0, 0));
+        assert_eq!(p.maker, PreviewMaker::Waiting);
+        assert_eq!(
+            p.error.as_deref(),
+            Some(format!("{FFMPEG_MISSING} (ffmpeg: not found)").as_str())
+        );
 
         let off = space(json!({"on": false, "height": 540, "kbps": 1500}));
         let p = of(&off, None, (10, 1));

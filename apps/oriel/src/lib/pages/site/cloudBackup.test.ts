@@ -22,6 +22,7 @@ import {
   remoteLine,
   removedMachines,
   rotateAdvice,
+  signInBanner,
   tabDot,
   verifyCopy,
   verifyHeadline,
@@ -44,6 +45,8 @@ const settings = (over: Partial<CloudBackupSettings> = {}): CloudBackupSettings 
   site: true,
   library: true,
   recordings: false,
+  programSettings: false,
+  holdBackPercent: 50,
   ...over,
 });
 const job = (over: Partial<CloudJob> = {}): CloudJob => ({ name: "library", folder: "Vesper backup/library/Booth (3fa9c1)", running: false, failing: false, overdue: false, bytes: 0, files: 0, ...over });
@@ -155,7 +158,7 @@ describe("the status in words", () => {
     expect(machineLine({ fingerprint: "", name: "This server", here: true, online: true, jobs: [] }).text).toBe("Ready");
     expect(machineLine({ fingerprint: "a", name: "Stage PC", here: false, online: false, jobs: [] }).text).toBe("Offline");
     expect(machineLine({ fingerprint: "a", name: "Stage PC", here: false, online: true, jobs: [] }).text).toMatch(/Asked/);
-    expect(machineLine({ fingerprint: "a", name: "Stage PC", here: false, online: true, holds: { library: false, recordings: false, sync: false }, jobs: [] }).text).toBe("Nothing to copy on it");
+    expect(machineLine({ fingerprint: "a", name: "Stage PC", here: false, online: true, holds: { library: false, recordings: false, settings: false, sync: false }, jobs: [] }).text).toBe("Nothing to copy on it");
     expect(machineLine({ fingerprint: "a", name: "Stage PC", here: false, online: true, jobs: [], problem: "backup program not installed (rclone, shipped with IDN)" }).status).toBe("error");
   });
   it("names the remote without a sign-in", () => {
@@ -217,7 +220,7 @@ describe("failing and late copies", () => {
     expect(pastFailure(job())).toBeNull();
   });
   it("are named on their machine's line", () => {
-    const m = (jobs: CloudJob[], over: Partial<CloudMachine> = {}): CloudMachine => ({ fingerprint: "a", name: "Stage PC", here: false, online: true, holds: { library: true, recordings: true, sync: false }, jobs, ...over });
+    const m = (jobs: CloudJob[], over: Partial<CloudMachine> = {}): CloudMachine => ({ fingerprint: "a", name: "Stage PC", here: false, online: true, holds: { library: true, recordings: true, settings: false, sync: false }, jobs, ...over });
     expect(machineLine(m([job({ failing: true }), job({ name: "recordings", overdue: true })]))).toEqual({ status: "error", text: "Failing: Media library" });
     expect(machineLine(m([job({ overdue: true }), job({ name: "recordings", overdue: true })]))).toEqual({ status: "warn", text: "Late: Media library, Recordings" });
     expect(machineLine(m([job({ overdue: true })], { online: false }))).toEqual({ status: "warn", text: "Late: Media library · offline" });
@@ -329,5 +332,46 @@ describe("the Google sign-in's address", () => {
     expect(pastedLooksRight("  http://localhost:53682/?code=x ")).toBe(true);
     expect(pastedLooksRight("https://accounts.google.com/o/oauth2/auth?x")).toBe(false);
     expect(pastedLooksRight("")).toBe(false);
+  });
+});
+
+describe("Beta84's backup settings", () => {
+  it("sends the settings copies and the hold-back share, and sees them changed", () => {
+    const s = settings();
+    const d = draftOf(s);
+    expect(d.programSettings).toBe(false);
+    expect(d.holdBackPercent).toBe(50);
+    d.programSettings = true;
+    d.holdBackPercent = 90;
+    expect(changed(d, s)).toBe(true);
+    expect(bodyOf(d, s)).toMatchObject({ programSettings: true, holdBackPercent: 90 });
+    d.holdBackPercent = 101;
+    expect(problems(d, s).holdBackPercent).toBeTruthy();
+  });
+  it("starts with the settings copies off and holds back past 50 %", () => {
+    const d = freshDraft();
+    expect(d.programSettings).toBe(false);
+    expect(d.holdBackPercent).toBe(50);
+  });
+  it("counts the settings copies as something to back up", () => {
+    const d = draftOf(settings({ site: false, library: false, recordings: false, programSettings: true }));
+    expect(problems(d, settings()).what).toBeUndefined();
+  });
+  it("calls a machine with only settings copies one that holds something", () => {
+    const m: CloudMachine = { fingerprint: "a", name: "Stage PC", here: false, online: true, holds: { library: false, recordings: false, settings: true, sync: false }, jobs: [] };
+    expect(machineLine(m).text).not.toBe("Nothing to copy on it");
+  });
+  it("shows a plan the machine can't use as an error", () => {
+    const m: CloudMachine = { fingerprint: "a", name: "Stage PC", here: false, online: true, planError: "the plan can't be read", jobs: [] };
+    expect(machineLine(m)).toEqual({ status: "error", text: "Its backup plan can't be used: the plan can't be read" });
+  });
+  it("tells to set the remote again when the sign-in can't be opened here", () => {
+    const base = { settings: settings(), program: { installed: true, running: false }, machines: [], verify: {} } as unknown as CloudBackup;
+    expect(signInBanner(base)).toBeNull();
+    const b = signInBanner({ ...base, signInError: "sealed for another machine" });
+    expect(b?.detail).toMatch(/^Set the storage and its keys again/);
+    expect(b?.detail).toContain("sealed for another machine");
+    const g = signInBanner({ ...base, settings: settings({ remote: { kind: "drive", signInSet: true } }), signInError: "x" });
+    expect(g?.detail).toMatch(/^Sign in to Google again/);
   });
 });

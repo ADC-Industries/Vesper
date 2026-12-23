@@ -11,7 +11,7 @@
 const NOW = () => Math.floor(Date.now() / 1000);
 const HERE = "Booth A (ef405d)";
 
-const baseSettings = () => ({ on: false, remote: { kind: "none", signInSet: false }, folder: "", fromHour: 1, toHour: 5, limit: "", keepDays: 30, overdueDays: 2, site: true, library: true, recordings: true });
+const baseSettings = () => ({ on: false, remote: { kind: "none", signInSet: false }, folder: "", fromHour: 1, toHour: 5, limit: "", keepDays: 30, overdueDays: 2, site: true, library: true, recordings: true, programSettings: false, holdBackPercent: 50 });
 
 const job = (name, over = {}) => ({ name, folder: `Vesper backup/${name}/${HERE}`, running: false, failing: false, overdue: false, bytes: 0, files: 0, ...over });
 
@@ -46,7 +46,7 @@ const PRESETS = {
           job("recordings-voice", { lastOk: NOW() - 9 * 3600, files: 3, bytes: 210_000_000 }),
         ],
       },
-      { fingerprint: "c1d2e3", name: "Chapel Box", here: false, online: true, folder: "Chapel Box (c1d2e3)", holds: { library: true, recordings: false, sync: false }, jobs: [{ ...job("library", { lastOk: NOW() - 8 * 3600, files: 96, bytes: 4_100_000_000 }), folder: "Vesper backup/library/Chapel Box (c1d2e3)" }] },
+      { fingerprint: "c1d2e3", name: "Chapel Box", here: false, online: true, folder: "Chapel Box (c1d2e3)", holds: { library: true, recordings: false, settings: false, sync: false }, jobs: [{ ...job("library", { lastOk: NOW() - 8 * 3600, files: 96, bytes: 4_100_000_000 }), folder: "Vesper backup/library/Chapel Box (c1d2e3)" }] },
     ],
     verify: {},
   }),
@@ -59,11 +59,25 @@ const PRESETS = {
       job("library", { running: true, files: 38, bytes: 2_600_000_000, lastOk: NOW() - 33 * 3600, warning: "Easter service.mov (48 GB) can't be sent within the hours at the speed cap: it was cut off at 05:00 and starts again whole next night" }),
       job("recordings-voice", { lastOk: NOW() - 9 * 3600, files: 3, bytes: 210_000_000 }),
     ];
-    s.machines.push({ fingerprint: "f9e8d7", name: "Lobby Display", here: false, online: false, folder: "Lobby Display (f9e8d7)", holds: { library: false, recordings: false, sync: false }, jobs: [] });
-    s.machines.push({ fingerprint: "a1b2c3", name: "Stage PC", here: false, online: true, folder: "Stage PC (a1b2c3)", holds: { library: false, recordings: true, sync: false }, jobs: [{ ...job("recordings", { lastError: "the remote refused the sign-in: SignatureDoesNotMatch", failing: true, failedAt: NOW() - 20 * 60, retryAt: NOW() + 4 * 60 }), folder: "Vesper backup/recordings/Stage PC (a1b2c3)" }] });
+    s.machines.push({ fingerprint: "f9e8d7", name: "Lobby Display", here: false, online: false, folder: "Lobby Display (f9e8d7)", holds: { library: false, recordings: false, settings: false, sync: false }, jobs: [] });
+    s.machines.push({ fingerprint: "a1b2c3", name: "Stage PC", here: false, online: true, folder: "Stage PC (a1b2c3)", holds: { library: false, recordings: true, settings: false, sync: false }, jobs: [{ ...job("recordings", { lastError: "the remote refused the sign-in: SignatureDoesNotMatch", failing: true, failedAt: NOW() - 20 * 60, retryAt: NOW() + 4 * 60 }), folder: "Vesper backup/recordings/Stage PC (a1b2c3)" }] });
     return s;
   },
   // A copy failing now (two nights running), another one's old failure that is over.
+  // A site backup restored onto this server: the sign-in can't be opened here (set the remote
+  // again); the settings copies on, Cantor | Live's recordings and settings copied, and a
+  // machine whose plan can't be read.
+  signin: () => {
+    const s = PRESETS.s3();
+    s.signInError = "the sign-in was sealed for another machine";
+    s.settings.programSettings = true;
+    s.machines[0].jobs.push(
+      job("recordings-desk", { lastOk: NOW() - 9 * 3600, files: 14, bytes: 6_300_000_000 }),
+      job("settings-desk", { lastOk: NOW() - 9 * 3600, files: 2, bytes: 48_000 }),
+    );
+    s.machines.push({ fingerprint: "b7c8d9", name: "Overflow PC", here: false, online: true, folder: "Overflow PC (b7c8d9)", holds: { library: true, recordings: false, settings: true, sync: false }, planError: "the plan can't be read: unknown key \"kind\"", jobs: [] });
+    return s;
+  },
   failing: () => {
     const s = PRESETS.s3();
     s.machines[0].jobs[1] = job("library", { lastOk: NOW() - 3 * 86400, files: 412, bytes: 38_200_000_000, lastError: "the storage is full: QuotaExceeded (the bucket's limit is 50 GB)", failing: true, failedAt: NOW() - 2 * 86400 + 3600, retryAt: NOW() + 40 * 60 });

@@ -46,6 +46,11 @@ export const JOB_NAMES: Record<string, string> = {
   library: "Media library",
   recordings: "Recordings",
   "recordings-voice": "Voice recordings",
+  "recordings-desk": "Cantor | Live recordings",
+  "recordings-switcher": "Transept recordings",
+  "settings-desk": "Cantor | Live settings",
+  "settings-switcher": "Transept settings",
+  "settings-display": "Display settings",
 };
 export const jobName = (n: string) => JOB_NAMES[n] ?? n;
 
@@ -54,6 +59,8 @@ export const KEEP_DAYS_MAX = 3650;
 export const OVERDUE_DAYS_MAX = 365;
 /** Days before a copy is called late, unless set otherwise. */
 export const OVERDUE_DAYS_DEFAULT = 2;
+/** The share of a copy's files that may vanish at once before a run is held back, unless set otherwise. */
+export const HOLD_BACK_DEFAULT = 50;
 
 export interface CloudDraft {
   on: boolean;
@@ -75,6 +82,10 @@ export interface CloudDraft {
   site: boolean;
   library: boolean;
   recordings: boolean;
+  /** The daily copies of the programs' settings (they may hold stream keys). */
+  programSettings: boolean;
+  /** Hold a run back when more than this share (0–100 %) of a copy's files are gone at once. */
+  holdBackPercent: number;
 }
 
 /** The settings as a draft (no sign-in: the one set is never shown). */
@@ -103,10 +114,13 @@ export function draftOf(s: CloudBackupSettings): CloudDraft {
     site: s.site,
     library: s.library,
     recordings: s.recordings,
+    programSettings: s.programSettings,
+    holdBackPercent: s.holdBackPercent,
   };
 }
 
-/** A first draft when nothing is set: 1:00–5:00, 30 days, late after 2 days, everything. */
+/** A first draft when nothing is set: 1:00–5:00, 30 days, late after 2 days, held back past
+ *  50 %, everything but the programs' settings (they may hold stream keys). */
 export function freshDraft(): CloudDraft {
   return draftOf({
     on: false,
@@ -120,6 +134,8 @@ export function freshDraft(): CloudDraft {
     site: true,
     library: true,
     recordings: true,
+    programSettings: false,
+    holdBackPercent: HOLD_BACK_DEFAULT,
   });
 }
 
@@ -175,7 +191,8 @@ export function problems(d: CloudDraft, s: CloudBackupSettings): Record<string, 
   if (limitOfMbit(d.speed) === null) p.speed = "A number of Mbit/s, or empty for no cap.";
   if (!Number.isInteger(d.keepDays) || d.keepDays < 0 || d.keepDays > KEEP_DAYS_MAX) p.keepDays = `0 to ${KEEP_DAYS_MAX} days.`;
   if (!Number.isInteger(d.overdueDays) || d.overdueDays < 0 || d.overdueDays > OVERDUE_DAYS_MAX) p.overdueDays = `0 to ${OVERDUE_DAYS_MAX} days (0: don't warn).`;
-  if (d.on && !d.site && !d.library && !d.recordings) p.what = "Choose at least one thing to back up.";
+  if (!Number.isInteger(d.holdBackPercent) || d.holdBackPercent < 0 || d.holdBackPercent > 100) p.holdBackPercent = "0 to 100 %.";
+  if (d.on && !d.site && !d.library && !d.recordings && !d.programSettings) p.what = "Choose at least one thing to back up.";
   return p;
 }
 
@@ -192,6 +209,8 @@ export function bodyOf(d: CloudDraft, s: CloudBackupSettings): CloudBackupPut {
     site: d.site,
     library: d.library,
     recordings: d.recordings,
+    programSettings: d.programSettings,
+    holdBackPercent: d.holdBackPercent,
   };
   if (remoteChanged(d, s)) {
     const r: CloudRemoteSet = { kind: d.where, path: "", provider: "", endpoint: "", region: "", bucket: "", accessKey: "", secretKey: "", connection: "" };
@@ -218,7 +237,9 @@ export function changed(d: CloudDraft, s: CloudBackupSettings): boolean {
     b.overdueDays !== s.overdueDays ||
     b.site !== s.site ||
     b.library !== s.library ||
-    b.recordings !== s.recordings
+    b.recordings !== s.recordings ||
+    b.programSettings !== s.programSettings ||
+    b.holdBackPercent !== s.holdBackPercent
   );
 }
 
@@ -309,13 +330,14 @@ export function pastFailure(j: CloudJob): string | null {
 /** A machine's state in one line: its copies failing now or late come first. */
 export function machineLine(m: CloudMachine): { status: Status; text: string } {
   if (m.problem) return { status: "error", text: m.problem };
+  if (m.planError) return { status: "error", text: `Its backup plan can't be used: ${m.planError}` };
   const offline = !m.here && !m.online ? " · offline" : "";
   const failing = m.jobs.filter((j) => j.failing && !j.running);
   if (failing.length) return { status: "error", text: `Failing: ${failing.map((j) => jobName(j.name)).join(", ")}${offline}` };
   const late = m.jobs.filter((j) => j.overdue && !j.running);
   if (late.length) return { status: "warn", text: `Late: ${late.map((j) => jobName(j.name)).join(", ")}${offline}` };
   if (!m.here && !m.online) return { status: "off", text: m.jobs.length ? "Offline · as it last said" : "Offline" };
-  if (m.holds && !m.holds.library && !m.holds.recordings && !m.holds.sync) return { status: "off", text: "Nothing to copy on it" };
+  if (m.holds && !m.holds.library && !m.holds.recordings && !m.holds.settings && !m.holds.sync) return { status: "off", text: "Nothing to copy on it" };
   if (!m.here && !m.holds) return { status: "off", text: "Asked what it holds…" };
   if (m.jobs.some((j) => j.running)) return { status: "ok", text: "Copying" };
   return { status: "ok", text: m.here ? "Ready" : "Online" };
@@ -345,6 +367,17 @@ export function rotateAdvice(r: CloudRemote): string {
     default:
       return "Change the remote's keys.";
   }
+}
+
+/** The banner when this server can't open the remote's sign-in (a site backup restored onto
+ *  another machine): set the remote again; until then only turning the backup off is taken. */
+export function signInBanner(cb: CloudBackup | null): { title: string; detail: string } | null {
+  if (!cb?.signInError) return null;
+  const again = cb.settings.remote.kind === "drive" ? "Sign in to Google again" : "Set the storage and its keys again";
+  return {
+    title: "The backup can't sign in on this server",
+    detail: `${again} below. Until then copies keep running on the other machines with the plan they hold, and "Back up now" and changes other than turning the backup off are refused. (${cb.signInError})`,
+  };
 }
 
 /** The page's state at a glance: what to show at the top. */

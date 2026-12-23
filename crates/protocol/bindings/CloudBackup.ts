@@ -17,6 +17,12 @@ settings: CloudBackupSettings,
  */
 program: CloudProgram, 
 /**
+ * The sign-in can't be opened on this server (a site backup restored onto another
+ * machine): why. Set the remote again; meanwhile "Back up now" and every change but
+ * turning the backup off are refused.
+ */
+signInError?: string, 
+/**
  * The last "Back up now" (Unix seconds).
  */
 nowAt?: number, 

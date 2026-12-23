@@ -13,6 +13,10 @@ library: boolean,
  */
 recordings: boolean, 
 /**
+ * Daily copies of its programs' settings.
+ */
+settings: boolean, 
+/**
  * A media library that syncs bins between campuses through the remote.
  */
 sync: boolean, };

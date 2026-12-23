@@ -90,6 +90,9 @@ pub(crate) fn checked_put(want: &CloudBackupPut) -> Result<(), ApiError> {
             protocol::CLOUD_OVERDUE_DAYS_MAX
         )));
     }
+    if want.hold_back_percent.is_some_and(|p| p > 100) {
+        return Err(bad("the hold-back share is 0 to 100 percent"));
+    }
     if !limit_ok(want.limit.trim()) {
         return Err(bad(format!(
             "the speed cap {:?} isn't a speed (e.g. 625K or 5M)",
@@ -113,6 +116,9 @@ pub(crate) fn remote_of(r: &CloudRemoteSet) -> Result<idn_rclone::Remote, ApiErr
             Ok(idn_rclone::Remote::Folder {
                 path: t(&r.path),
                 mount: None,
+                // Never made: a folder that isn't there is a disk taken out or a share not
+                // mounted, and copies made then would land on the wrong disk.
+                create: false,
             })
         }
         CloudRemoteKind::S3 => {
@@ -166,10 +172,12 @@ pub(crate) fn command_of(want: &CloudBackupPut) -> Result<SiteCommand, ApiError>
         to_hour: Some(want.to_hour),
         limit: Some(want.limit.trim().to_string()),
         keep_days: Some(want.keep_days),
+        hold_back_percent: want.hold_back_percent,
         overdue_days: want.overdue_days,
         site: Some(want.site),
         library: Some(want.library),
         recordings: Some(want.recordings),
+        settings: Some(want.program_settings),
     })
 }
 
@@ -187,6 +195,8 @@ fn audit_detail(want: &CloudBackupPut) -> Value {
         "site": want.site,
         "library": want.library,
         "recordings": want.recordings,
+        "programSettings": want.program_settings,
+        "holdBackPercent": want.hold_back_percent,
     })
 }
 
@@ -253,6 +263,8 @@ pub(crate) fn settings_from_idn(c: &Value) -> CloudBackupSettings {
         site: c["site"].as_bool().unwrap_or(false),
         library: c["library"].as_bool().unwrap_or(false),
         recordings: c["recordings"].as_bool().unwrap_or(false),
+        program_settings: c["settings"].as_bool().unwrap_or(false),
+        hold_back_percent: c["hold_back_percent"].as_u64().unwrap_or(0).min(100) as u32,
     }
 }
 
@@ -322,6 +334,7 @@ pub(crate) fn backup_from_idn(
             holds: None,
             jobs,
             problem,
+            plan_error: some_text(&here["plan_error"]),
         });
     }
     if let Some(ms) = c["machines"].as_object() {
@@ -334,6 +347,7 @@ pub(crate) fn backup_from_idn(
                 let holds = has.is_object().then(|| CloudHolds {
                     library: has["library"].as_bool().unwrap_or(false),
                     recordings: has["recordings"].as_bool().unwrap_or(false),
+                    settings: has["settings"].as_bool().unwrap_or(false),
                     sync: has["sync"].as_bool().unwrap_or(false),
                 });
                 let name = some_text(&m["name"])
@@ -348,6 +362,7 @@ pub(crate) fn backup_from_idn(
                     holds,
                     jobs,
                     problem,
+                    plan_error: some_text(&answer["plan_error"]),
                 }
             })
             .collect();
@@ -359,6 +374,7 @@ pub(crate) fn backup_from_idn(
     CloudBackup {
         settings,
         program: CloudProgram { running, ..program },
+        sign_in_error: some_text(&c["sign_in_error"]),
         now_at: some_time(&c["now_at"]),
         machines,
         verify: verify_from_idn(&c["verify"]),
@@ -406,6 +422,7 @@ fn marks_from_idn(
                         holds: None,
                         jobs: Vec::new(),
                         problem: None,
+                        plan_error: None,
                     });
                     Some(machines.len() - 1)
                 }
@@ -750,6 +767,7 @@ impl Site {
                 &SiteCommand::CloudDriveFinish {
                     url: url.to_string(),
                     folder: None,
+                    shared_drive: None,
                     client_id: own(&req.client_id),
                     client_secret: own(&req.client_secret),
                 },
@@ -837,6 +855,10 @@ mod tests {
         p.keep_days = protocol::CLOUD_KEEP_DAYS_MAX + 1;
         assert!(checked_put(&p).is_err());
         p.keep_days = 30;
+        p.hold_back_percent = Some(101);
+        assert!(checked_put(&p).is_err());
+        p.hold_back_percent = Some(100);
+        assert!(checked_put(&p).is_ok());
         p.limit = "fast".into();
         assert!(checked_put(&p).is_err());
         p.limit = "5M".into();
@@ -874,6 +896,8 @@ mod tests {
             site: true,
             library: true,
             recordings: false,
+            program_settings: true,
+            hold_back_percent: Some(80),
         })
         .unwrap()
         .body();
@@ -884,12 +908,19 @@ mod tests {
         assert_eq!(body["keep_days"], 30);
         assert_eq!(body["recordings"], false);
         assert_eq!(body["overdue_days"], 3);
+        assert_eq!(body["settings"], true, "the programs' settings copies");
+        assert_eq!(body["hold_back_percent"], 80);
         let kept = command_of(&CloudBackupPut::default()).unwrap().body();
         assert!(kept.get("remote").is_none(), "no remote: the one set stays");
         assert!(
             kept.get("overdue_days").is_none(),
             "no days: the ones set stay"
         );
+        assert!(
+            kept.get("hold_back_percent").is_none(),
+            "no share: the one set stays"
+        );
+        assert_eq!(kept["settings"], false, "settings copies off unless asked");
     }
 
     #[test]
@@ -900,9 +931,16 @@ mod tests {
             "remote": {"kind": "s3", "bucket": "b", "access_key": "AKIAEXAMPLE0001",
                        "secret_key": "s3cr3t-example", "provider": "Wasabi"},
             "folder": "Vesper", "from_hour": 1, "to_hour": 5, "limit": "5M", "keep_days": 30,
-            "site": true, "library": true, "recordings": true,
+            "site": true, "library": true, "recordings": true, "settings": true,
+            "hold_back_percent": 50, "sign_in_error": "the sign-in is sealed for another machine",
         });
         let out = backup_from_idn(&c, &HashMap::new(), CloudProgram::default());
+        assert!(out.settings.program_settings);
+        assert_eq!(out.settings.hold_back_percent, 50);
+        assert_eq!(
+            out.sign_in_error.as_deref(),
+            Some("the sign-in is sealed for another machine")
+        );
         let text = serde_json::to_string(&out).unwrap();
         assert!(!text.contains("s3cr3t"), "{text}");
         assert!(!text.contains("AKIAEXAMPLE"), "{text}");
@@ -922,7 +960,8 @@ mod tests {
                                "last_ok": 100, "last_error": "old trouble"}]},
             "machines": {"aa11": {"online": true, "folder": "Stage PC (aa11)", "answer": {
                 "backup": {"jobs": [{"name": "library", "last_ok": 50}]},
-                "has": {"library": true, "recordings": false, "sync": false}}}},
+                "has": {"library": true, "recordings": false, "settings": true, "sync": false},
+                "plan_error": "the plan can't be read"}}},
             "copies": [
                 {"job": "site", "fingerprint": "", "failing": false, "overdue": false,
                  "last_error": "old trouble"},
@@ -970,6 +1009,9 @@ mod tests {
         );
         assert!(row("ff88").is_none());
         let pc = &out.machines[1];
+        assert!(pc.holds.as_ref().unwrap().settings);
+        assert_eq!(pc.plan_error.as_deref(), Some("the plan can't be read"));
+        assert_eq!(here.plan_error, None);
         let lib = pc.jobs.iter().find(|j| j.name == "library").unwrap();
         assert!(lib.failing && lib.overdue);
         assert_eq!(lib.failed_at, Some(70));

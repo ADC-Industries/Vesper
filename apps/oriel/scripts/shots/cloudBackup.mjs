@@ -55,6 +55,20 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await settle(200);
       await shot("site-cloud-warning-machines");
     });
+    await step("site cloud backup: sign-in from another machine, settings copies, a plan unread", async () => {
+      await ctl(stub.url, { reset: true });
+      await ctl(stub.url, { access: "open", cloud: "signin" });
+      await open();
+      await page.getByTestId("cloud-sign-in-error").waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-cloud-sign-in-error");
+      await page.getByTestId("cloud-machines").scrollIntoViewIfNeeded();
+      await settle(200);
+      await shot("site-cloud-plan-error");
+      await page.getByTestId("cloud-settings-warning").scrollIntoViewIfNeeded();
+      await settle(200);
+      await shot("site-cloud-settings-copies");
+    });
     await step("site cloud backup: program missing", async () => {
       await ctl(stub.url, { reset: true });
       await ctl(stub.url, { cloud: "missing" });

@@ -1962,6 +1962,7 @@ mod tests {
             bytes: 0,
             reconnects,
             dropped: 0,
+            disk_cuts: 0,
             skipped_pictures: 0,
             skipping: false,
             paused: false,
