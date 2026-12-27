@@ -93,6 +93,8 @@ class Shell {
   chordPro = $state.raw<{ mode: "import" } | { mode: "apply"; presentation: string } | null>(null);
   /** The SongSelect import dialog (files, or pasted lyrics: `text` from Reflow's smart paste). */
   songSelect = $state.raw<{ text?: string; files?: { name: string; data: string }[] } | null>(null);
+  /** The "Check Ready" check of a playlist (`components/ReadyCheckDialog`). */
+  readyCheck = $state.raw<{ id: string; name: string } | null>(null);
   /** Where to go once the Screens page's unsaved changes are settled. */
   private pending: Route | null = null;
 
@@ -211,6 +213,7 @@ class Shell {
     this.messageEditor = null;
     this.chordPro = null;
     this.songSelect = null;
+    this.readyCheck = null;
     this.popover = null;
     this.menuOpen = false;
     this.contextMenu = null;
@@ -253,6 +256,7 @@ class Shell {
     this.messageEditor = null;
     this.chordPro = null;
     this.songSelect = null;
+    this.readyCheck = null;
     this.popover = null;
     this.contextMenu = null;
     if (this.prompt) {
@@ -290,6 +294,7 @@ class Shell {
       this.messageEditor !== null ||
       this.chordPro !== null ||
       this.songSelect !== null ||
+      this.readyCheck !== null ||
       this.popover !== null ||
       this.prompt !== null ||
       this.deleteAsk !== null ||

@@ -54,6 +54,11 @@ mismatched: number,
  */
 unreadable: number, 
 /**
+ * Files that have no copy: the location takes their name for another file's (they differ
+ * only in upper and lower case).
+ */
+notCopied: number, 
+/**
  * Each copy.
  */
 results: Array<CloudVerifyResult>, };

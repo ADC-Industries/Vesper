@@ -20,6 +20,7 @@
   import AboutDialog from "../components/AboutDialog.svelte";
   import SlidesImportDialog from "../components/SlidesImportDialog.svelte";
   import PackageDialog from "../components/PackageDialog.svelte";
+  import ReadyCheckDialog from "../components/ReadyCheckDialog.svelte";
   import SendToDialog from "../components/SendToDialog.svelte";
   import OpenFromDialog from "../components/OpenFromDialog.svelte";
   import PpImportDialog from "../components/PpImportDialog.svelte";
@@ -153,6 +154,7 @@
   {#if shell.showAbout}<AboutDialog />{/if}
   {#if shell.showSlidesImport}<SlidesImportDialog />{/if}
   {#if shell.showPackages}<PackageDialog />{/if}
+  {#if shell.readyCheck}{#key shell.readyCheck}<ReadyCheckDialog {conn} playlist={shell.readyCheck} />{/key}{/if}
   {#if shell.showSendTo}<SendToDialog />{/if}
   {#if shell.showOpenFrom}<OpenFromDialog />{/if}
   {#if shell.showPpImport}<PpImportDialog />{/if}

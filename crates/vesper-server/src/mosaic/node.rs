@@ -18,6 +18,7 @@
 use crate::lock;
 use crate::site::Site;
 use idn_open_protocol::node::Node;
+use idn_open_protocol::node::folders::OwnFolder;
 use idn_open_protocol::xml::Element;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
@@ -107,6 +108,12 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     /// machine's own Node's link, in bulk or as a normal call (a show box off site).
     fn open_codex_stream(&self, _bulk: bool) -> vesper_codex::link_stream::LinkOpening {
         Box::pin(async { Err(no_own_link()) })
+    }
+    /// Tells this machine's Node the folder of the Codex's encrypted exports, for the site's
+    /// cloud backup (job [`vesper_codex::export::schedule::CLOUD_JOB`]). The Node keeps it.
+    /// Blocking.
+    fn tell_exports(&self, _folder: &std::path::Path) -> Result<(), String> {
+        Err("no IDN Node is used on this server".into())
     }
     /// Why this server has no Node though it should host one (starting it failed, or the Node
     /// it used went away; `None`: one is in use, or none is wanted). Doesn't connect.
@@ -438,6 +445,17 @@ impl Nodes for IdnNodes {
         }
     }
 
+    fn tell_exports(&self, folder: &std::path::Path) -> Result<(), String> {
+        let told = OwnFolder {
+            name: vesper_codex::export::schedule::CLOUD_JOB.into(),
+            path: folder.to_path_buf(),
+            leave_out: Vec::new(),
+        };
+        // A refusal (not allowed yet) is no broken connection: the others keep theirs.
+        self.with(|n| Ok(n.tell_folders(std::slice::from_ref(&told))))?
+            .map_err(|e| e.to_string())
+    }
+
     fn hosting_failed(&self) -> Option<String> {
         self.machine.as_ref()?.hosting_failed()
     }
@@ -660,6 +678,7 @@ mod tests {
             found: true,
             locked: false,
             revoked: false,
+            damaged: false,
             joined: true,
             last_active: 0,
             via: vesper_idn_host::SiteVia::Lan,

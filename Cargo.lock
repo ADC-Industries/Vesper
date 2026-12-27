@@ -2812,8 +2812,8 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "idn-aoip-device"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-common",
  "idn-open-protocol",
@@ -2824,8 +2824,8 @@ dependencies = [
 
 [[package]]
 name = "idn-asio-abi"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-common",
  "libc",
@@ -2834,8 +2834,8 @@ dependencies = [
 
 [[package]]
 name = "idn-audio"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "cpal",
  "idn-asio-abi",
@@ -2851,8 +2851,8 @@ dependencies = [
 
 [[package]]
 name = "idn-authority"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-common",
  "idn-open-protocol",
@@ -2865,8 +2865,8 @@ dependencies = [
 
 [[package]]
 name = "idn-captions"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-common",
  "idn-open-protocol",
@@ -2881,21 +2881,22 @@ dependencies = [
 
 [[package]]
 name = "idn-cec"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "idn-cloud"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-common",
  "idn-library",
  "idn-open-protocol",
  "idn-rclone",
+ "idn-storage",
  "idn-web",
  "ring",
  "serde_json",
@@ -2903,8 +2904,8 @@ dependencies = [
 
 [[package]]
 name = "idn-common"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "libc",
  "serde",
@@ -2915,8 +2916,8 @@ dependencies = [
 
 [[package]]
 name = "idn-doctor"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-common",
  "idn-open-protocol",
@@ -2931,8 +2932,8 @@ dependencies = [
 
 [[package]]
 name = "idn-dsp"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-open-protocol",
  "nnnoiseless",
@@ -2940,8 +2941,8 @@ dependencies = [
 
 [[package]]
 name = "idn-feeds"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-common",
  "idn-open-protocol",
@@ -2951,8 +2952,8 @@ dependencies = [
 
 [[package]]
 name = "idn-ffmpeg"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "ashpd",
  "ffmpeg-sys-next",
@@ -2973,13 +2974,12 @@ dependencies = [
  "wayland-protocols",
  "wgpu",
  "windows",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "idn-iem"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-pin",
  "idn-voice-audio",
@@ -2992,8 +2992,8 @@ dependencies = [
 
 [[package]]
 name = "idn-input"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-common",
  "idn-open-protocol",
@@ -3004,8 +3004,8 @@ dependencies = [
 
 [[package]]
 name = "idn-library"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "crc32fast",
  "idn-common",
@@ -3013,6 +3013,7 @@ dependencies = [
  "idn-open-protocol",
  "idn-rclone",
  "idn-s3",
+ "idn-storage",
  "idn-voice-audio",
  "idn-web",
  "serde",
@@ -3023,8 +3024,8 @@ dependencies = [
 
 [[package]]
 name = "idn-link"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "axum",
  "bytes",
@@ -3052,8 +3053,8 @@ dependencies = [
 
 [[package]]
 name = "idn-mixer"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "fundsp",
  "idn-audio",
@@ -3074,8 +3075,8 @@ dependencies = [
 
 [[package]]
 name = "idn-mqtt"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "bytes",
  "idn-common",
@@ -3090,8 +3091,8 @@ dependencies = [
 
 [[package]]
 name = "idn-nat"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-common",
  "idn-open-protocol",
@@ -3105,8 +3106,8 @@ dependencies = [
 
 [[package]]
 name = "idn-node"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "axum",
  "bytes",
@@ -3123,6 +3124,7 @@ dependencies = [
  "idn-nat",
  "idn-node-support",
  "idn-open-protocol",
+ "idn-storage",
  "idn-web",
  "libc",
  "odbc-api",
@@ -3143,8 +3145,8 @@ dependencies = [
 
 [[package]]
 name = "idn-node-support"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-common",
  "idn-open-protocol",
@@ -3153,8 +3155,8 @@ dependencies = [
 
 [[package]]
 name = "idn-omt"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "cc",
  "idn-common",
@@ -3164,8 +3166,8 @@ dependencies = [
 
 [[package]]
 name = "idn-open-protocol"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "argon2 0.6.0",
  "ash",
@@ -3202,8 +3204,8 @@ dependencies = [
 
 [[package]]
 name = "idn-pin"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "ring",
  "rustls",
@@ -3211,8 +3213,8 @@ dependencies = [
 
 [[package]]
 name = "idn-plugin-host"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "clack-extensions",
  "clack-host",
@@ -3228,8 +3230,8 @@ dependencies = [
 
 [[package]]
 name = "idn-rclone"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "aes",
  "ctr",
@@ -3242,8 +3244,8 @@ dependencies = [
 
 [[package]]
 name = "idn-release-file"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "argon2 0.6.0",
  "idn-common",
@@ -3254,8 +3256,8 @@ dependencies = [
 
 [[package]]
 name = "idn-s3"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-common",
  "idn-web",
@@ -3265,10 +3267,9 @@ dependencies = [
 
 [[package]]
 name = "idn-shq-gpu"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
- "bytemuck",
  "idn-common",
  "idn-open-protocol",
  "wgpu",
@@ -3276,8 +3277,8 @@ dependencies = [
 
 [[package]]
 name = "idn-site-manager"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "axum",
  "futures",
@@ -3291,6 +3292,7 @@ dependencies = [
  "idn-open-protocol",
  "idn-rclone",
  "idn-s3",
+ "idn-storage",
  "idn-store",
  "idn-voice",
  "idn-web",
@@ -3306,9 +3308,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "idn-storage"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
+dependencies = [
+ "idn-common",
+ "idn-open-protocol",
+ "idn-rclone",
+ "ring",
+ "serde_json",
+]
+
+[[package]]
 name = "idn-store"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "idn-common",
  "idn-open-protocol",
@@ -3319,8 +3333,8 @@ dependencies = [
 
 [[package]]
 name = "idn-switcher"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -3340,8 +3354,8 @@ dependencies = [
 
 [[package]]
 name = "idn-voice"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "axum",
  "bytes",
@@ -3368,8 +3382,8 @@ dependencies = [
 
 [[package]]
 name = "idn-voice-audio"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "opusic-c",
  "tokio",
@@ -3377,8 +3391,8 @@ dependencies = [
 
 [[package]]
 name = "idn-voice-client"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "futures-util",
  "idn-common",
@@ -3397,8 +3411,8 @@ dependencies = [
 
 [[package]]
 name = "idn-web"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.53"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "argon2 0.6.0",
  "axum",
@@ -6445,7 +6459,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "statime"
 version = "0.4.0"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.53-Beta88#b4dfdff4886a2b821e92affdc8d87fa26cb7c018"
 dependencies = [
  "arrayvec",
  "az",
@@ -7447,6 +7461,7 @@ dependencies = [
  "idn-doctor",
  "idn-link",
  "idn-open-protocol",
+ "idn-storage",
  "libc",
  "protocol",
  "serde",
@@ -7616,6 +7631,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "subsetter",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tower",
@@ -7654,6 +7670,7 @@ dependencies = [
  "idn-open-protocol",
  "idn-rclone",
  "idn-site-manager",
+ "idn-storage",
  "idn-web",
  "protocol",
  "serde",

@@ -6,9 +6,9 @@
 //! names them:
 //!
 //! - `program`: the program, `HOST (Transept)` (announced while there is a scene to put on it);
-//! - `preview`: the preview bus, `HOST (Transept (Preview))` (the engine's `preview_output`,
+//! - `preview`: the preview bus, `HOST (Transept Preview)` (the engine's `preview_output`,
 //!   on from its start: the preview bus is drawn for the transitions anyway);
-//! - `inputs`: the multiview, `HOST (Transept (Multiview))` (1920 × 1080, about 15 pictures a
+//! - `inputs`: the multiview, `HOST (Transept Multiview)` (1920 × 1080, about 15 pictures a
 //!   second), sent only **while a client holds it** ([`MediaHold`]): the first hold turns the
 //!   engine's `multiview_output` on, the last one let go turns it off, and an engine started
 //!   while one is held sends it from its start (`SwitcherConfig::multiview_output`).

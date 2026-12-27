@@ -17,6 +17,11 @@
   import FileText from "lucide-svelte/icons/file-text";
   import Film from "lucide-svelte/icons/film";
   import Play from "lucide-svelte/icons/play";
+  import Cloud from "lucide-svelte/icons/cloud";
+  import CloudDownload from "lucide-svelte/icons/cloud-download";
+  import HardDrive from "lucide-svelte/icons/hard-drive";
+  import TriangleAlert from "lucide-svelte/icons/triangle-alert";
+  import ClipboardCheck from "lucide-svelte/icons/clipboard-check";
   import Search from "lucide-svelte/icons/search";
   import X from "lucide-svelte/icons/x";
   import type { PlaylistItemDetail, PlaylistTreeNode, PresentationSummary } from "$protocol";
@@ -34,7 +39,7 @@
   import Splitter from "@vesper/ui/Splitter.svelte";
   import { withoutAudioPlaylists } from "./audio";
   import { KIND_DOT, nodePlace, summaryMeta, treeMove } from "./sections";
-  import { moveNode } from "./slideActions";
+  import { moveNode, selectItem } from "./slideActions";
   import { editTarget, type EditTarget } from "../../shell/editTargets.svelte";
   import { itemCopy, itemsFromClip, listClipboard } from "../../edit/listClipboard.svelte";
   import { uuid } from "../../edit/ids";
@@ -43,6 +48,8 @@
   import { sortList, timeNote, timeValue } from "../../listSort";
   import { liveUses } from "../../state/liveUses.svelte";
   import { listSorts } from "../../state/listSorts.svelte";
+  import { playlistMedia } from "../../state/playlistMedia.svelte";
+  import { arrivalLine, arrivalMarks } from "./arrivals";
 
   const live = useLive();
   const livePlaylistItem = live.livePlaylistItem;
@@ -83,6 +90,13 @@
     return q ? items.filter((i) => i.kind.type === "header" || i.displayName.toLowerCase().includes(q)) : items;
   });
   let fromLibrary = $derived(showView.listSource === "library");
+  // Media on their way to the server (a restore, a show box's copies): marked per item.
+  $effect(() => {
+    const id = session.playlistId;
+    if (id && session.conn && !fromLibrary && !shownFolder) return playlistMedia.follow(id);
+  });
+  let marks = $derived(arrivalMarks(playlistMedia.media));
+  let arrival = $derived(arrivalLine(playlistMedia.media));
   let srcName = $derived(
     shownFolder ? shownFolder.name : fromLibrary ? (libraryState.libraries.find((l) => l.id === libraryState.libraryId)?.name ?? "Library") : (session.playlist?.name ?? "Playlist"),
   );
@@ -129,21 +143,8 @@
     return KIND_DOT[it.presentation?.kind ?? "text"];
   }
 
-  function scrollToSection(itemId: string) {
-    // After the centre switched to the playlist (when it showed a library item).
-    setTimeout(() => document.querySelector(`[data-section="item:${CSS.escape(itemId)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" }));
-  }
-
   function clickItem(it: PlaylistItemDetail) {
-    if (drag.consumeClick()) return;
-    const pl = session.playlist;
-    if (!pl) return;
-    showView.listSource = "playlist";
-    showView.selectedItemId = it.id;
-    showView.selectedPresentationId = null;
-    if (it.kind.type === "presentation" && it.presentation) void session.openPresentation(it.presentation.id, { playlist: pl.id, item: it.id });
-    else if (it.kind.type !== "header") session.open = null;
-    scrollToSection(it.id);
+    if (!drag.consumeClick()) selectItem(it);
   }
 
   function goLive(it: PlaylistItemDetail) {
@@ -310,12 +311,18 @@
     ]);
   }
 
+  /** The "Check Ready" check of a playlist. */
+  function readyCheck(p: { id: string; name: string }) {
+    if (shell.closeDialogs()) shell.readyCheck = { id: p.id, name: p.name };
+  }
+
   function playlistMenu(e: MouseEvent, n: PlaylistTreeNode) {
     const folder = n.kind === "folder";
     if (!folder) void session.selectPlaylist(n.id);
     openMenu(e, [
       item("rename", "Rename", () => rename("playlist", n.id)),
       ...(folder ? [] : [item("duplicate", "Duplicate", () => void session.duplicatePlaylist(n.id)), item("send-to", "Send to…", () => sendTo.open(n.id, n.name))]),
+      ...(folder || !siteState.has("readyCheck") ? [] : [item("ready-check", "Check Ready", () => readyCheck(n))]),
       item("delete", "Delete…", () => void session.deletePlaylist(n.id, n.name, folder)),
       sep,
       item("new-playlist", "New Playlist", () => void session.newPlaylist(false, folder ? n.id : null)),
@@ -533,6 +540,9 @@
         <SortControl kind="presentations" compact />
         <button class="ibtn" onclick={() => session.newPresentation()} title="New presentation (Ctrl+N)" aria-label="New presentation"><Plus size={15} /></button>
       {:else}
+        {#if siteState.has("readyCheck")}
+          <button class="ibtn" onclick={() => session.playlist && readyCheck(session.playlist)} disabled={!session.playlist} title="Check Ready: look for problems in this playlist" aria-label="Check Ready: look for problems in this playlist" data-testid="ready-check"><ClipboardCheck size={15} /></button>
+        {/if}
         <button class="hdr-btn" onclick={() => session.playlist && session.addHeader(session.playlist.id)} disabled={!session.playlist} title="Add a header to this playlist">+ Header</button>
       {/if}
     </div>
@@ -617,6 +627,7 @@
           {/each}
         </ul>
       {:else if session.playlist}
+        {#if arrival}<p class="arriving" role="status" data-testid="playlist-arriving"><CloudDownload size={13} aria-hidden="true" />{arrival}</p>{/if}
         <ul class="list pl" aria-label="Playlist items" data-drop-list {@attach editTarget(itemsTarget)}>
           {#each playlistItems as it (it.id)}
             {@const dragging = drag.payload?.kind === "item" && drag.payload.id === it.id}
@@ -641,6 +652,7 @@
             {:else}
               {@const isLive = $livePlaylistItem === it.id}
               {@const missing = it.kind.type === "presentation" && !it.presentation}
+              {@const mark = marks.get(it.id)}
               {@const playable = it.kind.type === "media" || it.kind.type === "videoInput"}
               <li class="item-li" data-item-id={it.id}>
                 {#if isRenaming("item", it.id)}
@@ -663,6 +675,12 @@
                     <span class="label" class:two={!!summaryMeta(it.presentation)}>{it.displayName}{#if summaryMeta(it.presentation)}<small>{summaryMeta(it.presentation)}</small>{/if}</span>
                     {#if isLive}<Chip kind="live" />{/if}
                     {#if missing}<span class="tag">missing</span>{/if}
+                    {#if mark}
+                      <span class="mark {mark.state}" role="img" aria-label={mark.text} title={mark.text} data-testid="item-arrival">
+                        {#if mark.state === "here"}<HardDrive size={13} />{:else if mark.state === "missing"}<TriangleAlert size={13} />{:else if mark.state === "arriving"}<CloudDownload size={13} />{:else}<Cloud size={13} />{/if}
+                      </span>
+                      {#if mark.percent !== null}<span class="bar" aria-hidden="true"><span style:width={`${mark.percent}%`}></span></span>{/if}
+                    {/if}
                   </button>
                   {#if playable}
                     <button class="go" onclick={() => goLive(it)} aria-label={`Show ${it.displayName}`} title="Show on screen"><Play size={12} /></button>
@@ -855,6 +873,13 @@
     align-items: center;
     gap: 8px;
     padding: 8px 8px 6px 12px;
+    container-type: inline-size;
+  }
+  /* (In a narrow panel the playlist's name goes first: its count is also over the slides.) */
+  @container (max-width: 270px) {
+    h2:has(~ .hdr-btn) + .n {
+      display: none;
+    }
   }
   .chdr h2 {
     font-size: 12px;
@@ -967,6 +992,46 @@
   }
   .item-li {
     position: relative;
+  }
+  .arriving {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: var(--text-meta);
+  }
+  .mark {
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--text-meta);
+  }
+  .mark.arriving {
+    padding: 0;
+  }
+  .row .mark.arriving :global(svg) {
+    color: var(--accent);
+  }
+  .row .mark.missing :global(svg) {
+    color: var(--warn);
+  }
+  .bar {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 1px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--line-strong);
+    overflow: hidden;
+  }
+  .bar > span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.4s;
   }
   .row.playable {
     padding-right: 34px;

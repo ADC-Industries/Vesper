@@ -40,6 +40,12 @@ export function footerFor(st: LauncherState): Footer {
     case "server": {
       const mode = st.siteMode();
       const target = st.joinTarget();
+      if (mode === "restore") {
+        const several = (wz.cloudInfo?.locations.length ?? 0) > 1 && !wz.cloud.location;
+        f.off = wz.backupFrom === "cloud" ? !wz.cloudInfo || several : !wz.backupInfo;
+        f.note = !f.off ? "Next: install, then the server is brought back" : wz.backupFrom === "file" ? "Choose the backup and check it" : several ? "Choose the storage" : "Say where the backups are";
+        break;
+      }
       f.off = (mode === "new" ? !wz.siteName.trim() : !target) || nameBad;
       f.note = f.off ? (mode === "new" ? "Give the site a name" : "Choose the site, or type its server's name") : "Next: install" + (mode === "join" ? ", then this PC joins the site" : "");
       break;

@@ -332,6 +332,51 @@ pub struct PlaylistItemDetail {
     pub presentation: Option<PresentationSummary>,
 }
 
+/// `GET /api/v1/playlists/{id}/media` and `POST …/media/first`: how the media of a playlist's
+/// items stand on this server's disk. Media arrive while a show box copies the site's Codex,
+/// and after a restore from a backup.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistMedia {
+    /// The items that use media, in the playlist's order.
+    pub items: Vec<PlaylistItemMedia>,
+}
+
+/// The media of one playlist item ([`PlaylistMedia`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistItemMedia {
+    /// The playlist item.
+    pub id: PlaylistItemId,
+    /// How its files stand together.
+    pub state: PlaylistMediaState,
+    /// Its media files.
+    pub files: u32,
+    /// Those on this server.
+    pub here: u32,
+    /// Those that can't be found.
+    pub missing: u32,
+    /// How much of them is here, 0 to 1 (files count alike, a file on its way by its bytes).
+    pub progress: f32,
+}
+
+/// How a playlist item's media stand on this server: the last of these that any of its files is
+/// in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaylistMediaState {
+    /// All here.
+    Here,
+    /// A file can't be found, and none is on its way.
+    Missing,
+    /// Kept elsewhere, copied here when a cue wants it or the playlist is opened.
+    Elsewhere,
+    /// Its turn to be copied here hasn't come.
+    Waiting,
+    /// Being copied here now, or brought back by a restore.
+    Arriving,
+}
+
 /// `GET /api/v1/themes`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

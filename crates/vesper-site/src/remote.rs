@@ -327,16 +327,9 @@ fn checked_start(want: &RemoteAccessSettings) -> Result<LinkStart, ApiError> {
         )));
     }
     for (i, u) in urls.iter().enumerate() {
-        let rest = ["idn://", "wss://", "ws://"]
-            .iter()
-            .find_map(|p| u.strip_prefix(p));
-        let ok = rest.is_some_and(|r| {
-            let host = r.split('/').next().unwrap_or("");
-            !host.is_empty() && !r.contains(char::is_whitespace)
-        }) && u.len() <= 512;
-        if !ok {
+        if let Err(why) = idn_link::transport::check_url(u) {
             return Err(bad(format!(
-                "\"{u}\" isn't a link address: idn://host:29206 or wss://host/idn/link"
+                "\"{u}\" isn't a link address ({why}): idn://host:29206 or wss://host/idn/link"
             )));
         }
         if urls[..i].contains(u) {

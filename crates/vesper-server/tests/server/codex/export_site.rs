@@ -128,6 +128,70 @@ async fn the_site_part_is_staged_and_applied_at_the_next_start() {
     std::fs::remove_dir_all(&fb.dir).ok();
 }
 
+/// A new server takes a lost one's place from its backup: the site, what it showed, its own
+/// settings and its server ID; the empty collection it started with is out of the way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_server_takes_the_place_of_a_lost_one() {
+    let fa = fixture("cx-take-place-a");
+    let a = start_with_codex(&fa, true, SiteConfig::loopback(), Default::default()).await;
+    let lost = get_json(a.addr, "/api/v1/server").await;
+    let site_a = get_json(a.addr, "/api/v1/site").await["siteId"].clone();
+    let shown = get_json(a.addr, "/api/v1/codex").await["collection"].clone();
+    ok(
+        &http(a.addr, "POST", "/api/v1/codex/backups/snapshots", &[], None).await,
+        201,
+        "a snapshot of its settings",
+    );
+    let file = export_with(a.addr, json!({"passphrase": PASS, "includeSite": true})).await;
+    let plain = export(a.addr, PASS).await;
+    a.shutdown().await.unwrap();
+
+    let fb = fixture("cx-take-place-b");
+    let b = start_with_codex(&fb, true, SiteConfig::loopback(), Default::default()).await;
+    assert_ne!(get_json(b.addr, "/api/v1/server").await["id"], lost["id"]);
+    let take = async |file: &[u8], pass: &str| {
+        let id = upload_import(b.addr, file).await;
+        http(
+            b.addr,
+            "POST",
+            &format!("/api/v1/codex/export/imports/{id}/take-place"),
+            &[],
+            Some(json!({"passphrase": pass})),
+        )
+        .await
+    };
+    // A wrong passphrase and a file without the site change nothing.
+    ok(
+        &take(&file, "not the passphrase").await,
+        400,
+        "a wrong passphrase",
+    );
+    ok(&take(&plain, PASS).await, 400, "a file without the site");
+    assert!(!fb.dir.join("machine/site-manager/restore-pending").exists());
+    let r = ok(&take(&file, PASS).await, 200, "taking its place");
+    assert_eq!(r["imported"]["siteStaged"], true, "{r}");
+    assert_eq!(r["settings"], true, "{r}");
+    assert!(r["problem"].is_null(), "{r}");
+    assert_eq!(r["serverName"], lost["name"], "{r}");
+    assert_eq!(r["active"], shown, "{r}");
+    b.shutdown().await.unwrap();
+
+    let b = start_with_codex(&fb, true, SiteConfig::loopback(), Default::default()).await;
+    let now = get_json(b.addr, "/api/v1/server").await;
+    assert_eq!(now["id"], lost["id"], "the lost server's ID: {now}");
+    assert_eq!(now["name"], lost["name"], "{now}");
+    assert_eq!(get_json(b.addr, "/api/v1/site").await["siteId"], site_a);
+    assert_eq!(get_json(b.addr, "/api/v1/codex").await["collection"], shown);
+    let nightly = get_json(b.addr, "/api/v1/codex/export/settings").await;
+    assert_eq!(
+        nightly["active"], true,
+        "its nightly exports go on: {nightly}"
+    );
+    b.shutdown().await.unwrap();
+    std::fs::remove_dir_all(&fa.dir).ok();
+    std::fs::remove_dir_all(&fb.dir).ok();
+}
+
 /// A scheduled export on the site's server always holds the site's identity.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_scheduled_export_on_the_sites_server_holds_the_site() {

@@ -418,7 +418,8 @@ npm ci                         # once, at the repository's root (npm workspaces)
 cd apps/transept
 npm run dev                    # http://localhost:5174, /api proxied to VESPER_SERVER (default 127.0.0.1:5555)
 npm run check && npx vitest run && npm run build
-npm run shots                  # PNGs in <tmp>/transept-shots (both 1920×1080 and 1366×768)
+npm run shots                  # PNGs in <tmp>/transept-shots (both 1920×1080 and 1366×768;
+                               # SHOTS_PICTURES=failed keeps only failed steps' pictures)
 ```
 
 ## Desktop app

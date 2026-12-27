@@ -12,10 +12,17 @@ import type {
   SiteLinkNeedPut,
   AccessSetup,
   CloudBackup,
+  SiteBackupsPut,
+  SiteStorage,
+  StorageAdd,
+  StorageChange,
+  StorageChanged,
+  StorageDriveFinish,
+  StorageDriveStart,
+  StorageDriveUrl,
+  StorageHoldSet,
+  StorageRecoveryFile,
   CloudBackupPut,
-  CloudDriveFinish,
-  CloudDriveStart,
-  CloudDriveUrl,
   CloudVerifyStart,
   FinishSetup,
   ApprovePairing,
@@ -174,10 +181,22 @@ export class SiteClient {
   cloudBackupNow = () => this.rest.request<CloudBackup>("POST", "/site/cloud-backup/now", {});
   /** "Test my backup": the copies read back without restoring them, all or one job's / machine's; answers at once (`verify` follows it). */
   cloudBackupVerify = (body: CloudVerifyStart = {}) => this.rest.request<CloudBackup>("POST", "/site/cloud-backup/verify", body);
-  /** Google Drive's sign-in, step 1: Google's page to open in a browser (admins). */
-  cloudDriveStart = (body: CloudDriveStart = {}) => this.rest.request<CloudDriveUrl>("POST", "/site/cloud-backup/drive/start", body);
-  /** Step 2: the address the browser ended on, pasted back (admins). */
-  cloudDriveFinish = (body: CloudDriveFinish) => this.rest.request<CloudBackup>("POST", "/site/cloud-backup/drive/finish", body);
+  /** The site's scheduled backups (admins). */
+  putSiteBackups = (body: SiteBackupsPut) => this.rest.request<CloudBackup>("PUT", "/site/cloud-backup/site-backups", body);
+  /** The storage locations (admins), never a sign-in. */
+  storage = () => this.rest.get<SiteStorage>("/site/storage");
+  addLocation = (body: StorageAdd) => this.rest.request<StorageChanged>("POST", "/site/storage/locations", body);
+  putLocation = (id: string, body: StorageChange) => this.rest.request<StorageChanged>("PUT", `/site/storage/locations/${encodeURIComponent(id)}`, body);
+  removeLocation = (id: string) => this.rest.request<SiteStorage>("DELETE", `/site/storage/locations/${encodeURIComponent(id)}`);
+  testLocation = (id: string) => this.rest.request<SiteStorage>("POST", `/site/storage/locations/${encodeURIComponent(id)}/test`, {});
+  /** A Google Drive sign-in: Google's page, then the address the browser ended on. */
+  driveStart = (body: StorageDriveStart = {}) => this.rest.request<StorageDriveUrl>("POST", "/site/storage/drive/start", body);
+  driveFinish = (body: StorageDriveFinish) => this.rest.request<StorageChanged>("POST", "/site/storage/drive/finish", body);
+  /** Uploads and downloads held, slowed or let go again. */
+  storageAutoPause = (on: boolean) => this.rest.request<SiteStorage>("PUT", "/site/storage/auto-pause", { on });
+  storageHold = (body: StorageHoldSet) => this.rest.request<SiteStorage>("PUT", "/site/storage/hold", body);
+  /** Every location with its sign-in in one encrypted file. */
+  storageRecovery = (passphrase: string) => this.rest.request<StorageRecoveryFile>("POST", "/site/storage/recovery", { passphrase });
 
   membership = () => this.rest.get<SiteMembership>("/site/membership");
   join = (body: JoinSite) => this.rest.request<SiteMembership>("POST", "/site/join", body);

@@ -49,6 +49,8 @@ pub const PROXY_IDLE: Duration = Duration::from_secs(10);
 pub const PROXY_EVERY: u32 = 15;
 /// How often the OMT sources on the network are looked up.
 pub const OMT_LOOKUP_EVERY: Duration = Duration::from_secs(5);
+/// The list has had time to fill this long after the lookups started.
+const LIST_SETTLES: Duration = Duration::from_secs(5);
 /// How long one OMT lookup waits for answers.
 const OMT_LOOKUP_WAIT: Duration = Duration::from_millis(1500);
 
@@ -430,6 +432,7 @@ pub struct LiveSources {
     dirty: Arc<AtomicBool>,
     shared: OnceLock<Weak<Shared>>,
     started: AtomicBool,
+    started_at: OnceLock<Instant>,
     stopped: AtomicBool,
 }
 
@@ -566,11 +569,19 @@ impl LiveSources {
         out.into_values().collect()
     }
 
+    /// The list only just started to fill: a source missing from it may still turn up.
+    pub fn settling(&self) -> bool {
+        self.started_at
+            .get()
+            .is_none_or(|t| t.elapsed() < LIST_SETTLES)
+    }
+
     /// Starts the registry thread (once).
     fn ensure_started(&self) {
         if self.started.swap(true, Ordering::AcqRel) {
             return;
         }
+        let _ = self.started_at.set(Instant::now());
         let Some(weak) = self.shared.get().cloned() else {
             return;
         };

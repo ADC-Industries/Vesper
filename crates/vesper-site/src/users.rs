@@ -74,7 +74,7 @@ impl Site {
                 action: "set".into(),
                 name: name.into(),
                 role: role.map(|r| idn_role(r).as_str().to_string()),
-                password,
+                password: password.map(idn_site_manager::typed::Secret),
             },
         )
         .map_err(|e| (e, None))?;

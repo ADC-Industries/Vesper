@@ -1,0 +1,13 @@
+# Test runner settings (cargo nextest; `cargo test` doesn't read them).
+
+# Cantor's tests each run a server with a sound desk in real time, in a debug build. With one on
+# every core the desks fall behind and the sound comes in pieces: the in-ear tests then never
+# get their second of steady sound (2026-12-23: 16 at once failed in both runs, 8 and 4 passed).
+[test-groups]
+desks = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = 'package(vesper-server) & test(/^cantor/)'
+test-group = 'desks'
+# Started first, so that the group isn't what the whole run waits for at its end.
+priority = 50

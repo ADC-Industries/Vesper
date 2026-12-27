@@ -15,6 +15,8 @@
   let title = $derived(
     wz.manage
       ? "The changes are made"
+      : L.isServerRole(role) && st.siteMode() === "restore"
+        ? (wz.backupInfo?.serverName || site || "Your server") + " is back"
       : L.isServerRole(role) && st.siteMode() === "new"
         ? (site || "Your site") + " is ready"
         : wz.joinedBy === "tv"
@@ -69,6 +71,15 @@
     <p class="p">{wz.manage ? "" : L.doneLine(st.answers().conn) + " "}Here is what runs on it and how to open it.</p>
   </div>
 </div>
+{#if !wz.manage && L.isServerRole(role) && st.siteMode() === "restore"}
+  <div class="card col" style="padding:10px 12px;gap:3px">
+    <span style="font-weight:700">{wz.backupFrom === "cloud" ? "Your media is on its way" : "Next: bring back your media"}</span>
+    <span class="hint" style="line-height:1.45"
+      >{#if wz.backupFrom === "cloud"}Pictures, videos and sounds are being copied back from your storage. Open the playlist you need in Oriel: its items come first, and each shows how far it is. Then check
+        your screens: this PC's displays may have other names.{:else}Pictures, videos and sounds weren't in the backup. Copy them back from your media backup, then check your screens in Oriel: this PC's displays may have other names.{/if}</span
+    >
+  </div>
+{/if}
 {#if newSite}
   <div class="card col nextpc" style="gap:10px;padding:12px">
     <div class="row" style="gap:14px;flex-wrap:nowrap">

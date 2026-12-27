@@ -1,22 +1,17 @@
 //! Cloud backup (`/api/v1/site/cloud-backup`, admins only): a thin typed layer over IDN's
-//! Site Manager, which does it all (idn-site-manager §SM.8.2; IDN docs/MEDIA-API.md "Backup to
-//! the cloud"): the setting (`cloud_backup`), a copy now (`cloud_backup_now`), the read-back
-//! check (`cloud_backup_verify`), the Google Drive sign-in
-//! (`cloud_drive_start` → `{url}`, then `cloud_drive_finish {url}`) and the status's `cloud`.
-//! Vesper keeps nothing of it: the sign-in is IDN's, sealed with this machine's key.
+//! Site Manager, which does it all: the setting (`cloud_backup`, which names a storage location:
+//! [`super::storage`]), a copy now (`cloud_backup_now`), the read-back check
+//! (`cloud_backup_verify`), the site's scheduled backups (`backup_schedule`) and the status's
+//! `cloud`.
 //!
-//! - **Through IDN's host calls** (v0.4.31-Beta66 on): the changes are typed commands
-//!   (`typed::SiteCommand::{CloudBackup, CloudBackupNow, CloudBackupVerify, CloudDriveStart,
-//!   CloudDriveFinish}`) run as the person asking (`host::Handle::run_from`: IDN checks their
-//!   role and audits the change as theirs), the state is `host::Handle::cloud_status`.
+//! - **Through IDN's host calls**: the changes are typed commands run as the person asking
+//!   (`host::Handle::run_from`: IDN checks their role and audits the change as theirs), the
+//!   state is `host::Handle::backups_status`: the scheduled backups' and the cloud copy's.
 //! - **Alerts and the read-back check.** IDN watches every copy: one that fails or hasn't
 //!   finished for `overdue_days` is marked ([`CloudJob::failing`], [`CloudJob::overdue`], from
 //!   the status's `copies`), and its events `cloud_backup_failed` / `cloud_backup_overdue`
 //!   reach the site's alerts. `cloud_backup_verify` reads the copies back without restoring
 //!   them ([`CloudVerify`]).
-//! - **Sign-ins never come back out.** Answers are built field by field from IDN's status
-//!   (which never carries a sign-in and shows an S3 access key only by its last characters):
-//!   no secret, no token, no rclone connection string.
 //! - **The program.** rclone v1.76.1 ships beside the server (docs/PACKAGING.md); IDN runs only
 //!   that exact file ([`idn_rclone::rclone_path`], `IDN_RCLONE` overriding,
 //!   [`idn_rclone::checked`]). Its state is in the answer ([`CloudProgram`]); a copy asked for
@@ -24,23 +19,22 @@
 
 use super::*;
 use protocol::{
-    CloudBackup, CloudBackupPut, CloudBackupSettings, CloudDriveFinish, CloudDriveStart,
-    CloudDriveUrl, CloudHolds, CloudJob, CloudMachine, CloudProgram, CloudRemote, CloudRemoteKind,
-    CloudRemoteSet, CloudVerify, CloudVerifyReport, CloudVerifyResult, CloudVerifyRunning,
-    CloudVerifyStart,
+    CloudBackup, CloudBackupPut, CloudBackupSettings, CloudHolds, CloudJob, CloudMachine,
+    CloudNotCopied, CloudProgram, CloudVerify, CloudVerifyReport, CloudVerifyResult,
+    CloudVerifyRunning, CloudVerifyStart, SiteBackups, SiteBackupsPut, StorageKind,
 };
 
-fn bad(msg: impl Into<String>) -> ApiError {
+pub(super) fn bad(msg: impl Into<String>) -> ApiError {
     api_err(ErrorCode::BadRequest, msg)
 }
 
 /// A text of IDN's JSON (`""` when absent or not text).
-fn text_of(v: &Value) -> String {
+pub(super) fn text_of(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
 /// Some text, or `None` when absent or empty.
-fn some_text(v: &Value) -> Option<String> {
+pub(super) fn some_text(v: &Value) -> Option<String> {
     v.as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -48,26 +42,8 @@ fn some_text(v: &Value) -> Option<String> {
 }
 
 /// A time of IDN's (Unix seconds), `None` for 0 or absent.
-fn some_time(v: &Value) -> Option<u64> {
+pub(super) fn some_time(v: &Value) -> Option<u64> {
     v.as_u64().filter(|t| *t > 0)
-}
-
-/// Whether `s` is a speed rclone takes as a cap: digits, an optional fraction, an optional
-/// `K`/`M`/`G` (bytes a second); "" no cap.
-pub(crate) fn limit_ok(s: &str) -> bool {
-    if s.is_empty() {
-        return true;
-    }
-    let num = s.trim_end_matches(['K', 'M', 'G', 'k', 'm', 'g']);
-    if s.len() - num.len() > 1 || num.is_empty() {
-        return false;
-    }
-    let mut parts = num.splitn(2, '.');
-    let whole = parts.next().unwrap_or_default();
-    let frac = parts.next();
-    !whole.is_empty()
-        && whole.bytes().all(|b| b.is_ascii_digit())
-        && frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Vesper's checks of a `PUT` (IDN checks the rest).
@@ -93,103 +69,70 @@ pub(crate) fn checked_put(want: &CloudBackupPut) -> Result<(), ApiError> {
     if want.hold_back_percent.is_some_and(|p| p > 100) {
         return Err(bad("the hold-back share is 0 to 100 percent"));
     }
-    if !limit_ok(want.limit.trim()) {
-        return Err(bad(format!(
-            "the speed cap {:?} isn't a speed (e.g. 625K or 5M)",
-            want.limit
-        )));
-    }
-    if let Some(r) = &want.remote {
-        remote_of(r)?;
+    if want.on && want.location.trim().is_empty() {
+        return Err(bad("choose where copies go first"));
     }
     Ok(())
 }
 
-/// A new remote as IDN takes it (`idn_rclone::Remote`), checked.
-pub(crate) fn remote_of(r: &CloudRemoteSet) -> Result<idn_rclone::Remote, ApiError> {
-    let t = |s: &str| s.trim().to_string();
-    match r.kind {
-        CloudRemoteKind::Folder => {
-            if r.path.trim().is_empty() {
-                return Err(bad("a folder remote needs its folder's full path"));
-            }
-            Ok(idn_rclone::Remote::Folder {
-                path: t(&r.path),
-                mount: None,
-                // Never made: a folder that isn't there is a disk taken out or a share not
-                // mounted, and copies made then would land on the wrong disk.
-                create: false,
-            })
-        }
-        CloudRemoteKind::S3 => {
-            if r.bucket.trim().is_empty() {
-                return Err(bad("an S3 remote needs its bucket"));
-            }
-            if r.access_key.trim().is_empty() || r.secret_key.trim().is_empty() {
-                return Err(bad(
-                    "an S3 remote needs its access key and secret key (both, every time it is set)",
-                ));
-            }
-            let provider = match r.provider.trim() {
-                "" => "Other".to_string(),
-                p => p.to_string(),
-            };
-            Ok(idn_rclone::Remote::S3 {
-                provider,
-                endpoint: t(&r.endpoint),
-                region: t(&r.region),
-                access_key: t(&r.access_key),
-                secret_key: t(&r.secret_key),
-                bucket: t(&r.bucket),
-                path: t(&r.path),
-            })
-        }
-        CloudRemoteKind::Rclone => {
-            if r.connection.trim().is_empty() {
-                return Err(bad("an rclone remote needs its connection string"));
-            }
-            Ok(idn_rclone::Remote::Rclone {
-                fs: t(&r.connection),
-            })
-        }
-        CloudRemoteKind::Drive => Err(bad(
-            "Google Drive is set by signing in (drive/start, then drive/finish)",
-        )),
-        CloudRemoteKind::None => Err(bad("which remote: folder, s3 or rclone")),
-    }
-}
-
 /// IDN's `cloud_backup` command for a `PUT`.
-pub(crate) fn command_of(want: &CloudBackupPut) -> Result<SiteCommand, ApiError> {
-    Ok(SiteCommand::CloudBackup {
+pub(crate) fn command_of(want: &CloudBackupPut) -> SiteCommand {
+    SiteCommand::CloudBackup {
         on: Some(want.on),
-        remote: match &want.remote {
-            Some(r) => Some(remote_of(r)?.to_json()),
-            None => None,
-        },
+        location: Some(want.location.trim().to_string()),
         folder: Some(want.folder.trim().to_string()),
         from_hour: Some(want.from_hour),
         to_hour: Some(want.to_hour),
-        limit: Some(want.limit.trim().to_string()),
         keep_days: Some(want.keep_days),
         hold_back_percent: want.hold_back_percent,
+        leftover_hours: None,
         overdue_days: want.overdue_days,
         site: Some(want.site),
         library: Some(want.library),
         recordings: Some(want.recordings),
         settings: Some(want.program_settings),
-    })
+    }
 }
 
-/// What a `PUT` is audited with: never a sign-in.
+/// Vesper's checks of the scheduled backups (`had`: a passphrase was set before).
+fn checked_backups(want: &SiteBackupsPut, had: bool) -> Result<(), ApiError> {
+    if !(1..=24 * 30).contains(&want.every_hours) {
+        return Err(bad("a backup is made every 1 to 720 hours"));
+    }
+    if !(1..=365).contains(&want.keep) {
+        return Err(bad("1 to 365 backups are kept"));
+    }
+    match want.passphrase.as_deref().filter(|p| !p.is_empty()) {
+        Some(p) if p.chars().count() < protocol::BACKUP_PASSPHRASE_MIN => Err(bad(format!(
+            "the passphrase needs at least {} characters",
+            protocol::BACKUP_PASSPHRASE_MIN
+        ))),
+        None if want.on && !had => Err(bad("the site's backups need a passphrase first")),
+        _ => Ok(()),
+    }
+}
+
+/// The site's scheduled backups in IDN's status (`backups`): as set, and the last one made.
+fn site_backups_from_idn(b: &Value) -> SiteBackups {
+    let n = |v: &Value| v.as_u64().unwrap_or(0) as u32;
+    SiteBackups {
+        on: b["on"].as_bool().unwrap_or(false),
+        every_hours: n(&b["every_hours"]),
+        keep: n(&b["keep"]),
+        passphrase_set: b["passphrase_set"].as_bool().unwrap_or(false),
+        last_at: some_time(&b["last_at"]),
+        last_error: some_text(&b["last_error"]),
+    }
+}
+
+/// What a `PUT` is audited with.
 fn audit_detail(want: &CloudBackupPut) -> Value {
     json!({
         "on": want.on,
-        "remote": want.remote.as_ref().map(|r| r.kind),
+        "location": want.location,
         "folder": want.folder,
         "fromHour": want.from_hour,
         "toHour": want.to_hour,
-        "limit": want.limit,
         "keepDays": want.keep_days,
         "overdueDays": want.overdue_days,
         "site": want.site,
@@ -200,64 +143,15 @@ fn audit_detail(want: &CloudBackupPut) -> Value {
     })
 }
 
-/// The remote as IDN's status shows it (`remote`: its kind and everything but the sign-in),
-/// field by field: never a sign-in, an rclone connection string never (it may hold one).
-pub(crate) fn remote_from_idn(v: &Value) -> CloudRemote {
-    let kind = match v["kind"].as_str().unwrap_or_default() {
-        "drive" => CloudRemoteKind::Drive,
-        "s3" => CloudRemoteKind::S3,
-        "folder" => CloudRemoteKind::Folder,
-        "rclone" => CloudRemoteKind::Rclone,
-        _ => CloudRemoteKind::None,
-    };
-    let mut r = CloudRemote {
-        kind,
-        sign_in_set: matches!(
-            kind,
-            CloudRemoteKind::Drive | CloudRemoteKind::S3 | CloudRemoteKind::Rclone
-        ),
-        ..Default::default()
-    };
-    match kind {
-        CloudRemoteKind::Folder => r.path = some_text(&v["path"]),
-        CloudRemoteKind::S3 => {
-            r.path = some_text(&v["path"]);
-            r.provider = some_text(&v["provider"]);
-            r.endpoint = some_text(&v["endpoint"]);
-            r.region = some_text(&v["region"]);
-            r.bucket = some_text(&v["bucket"]);
-            // Masked by IDN (`…1a2b`); masked again here should it ever come whole.
-            r.access_key = some_text(&v["access_key"]).map(|k| masked(&k));
-        }
-        CloudRemoteKind::Drive => r.path = some_text(&v["folder"]),
-        _ => {}
-    }
-    r
-}
-
-/// A key as it may be shown: IDN's masked form as is (`…1a2b`), anything longer cut to its
-/// last 4 characters the same way.
-pub(crate) fn masked(k: &str) -> String {
-    if k.starts_with('…') && k.chars().count() <= 5 {
-        return k.to_string();
-    }
-    let n = k.chars().count();
-    if n < 8 {
-        return String::new();
-    }
-    format!("…{}", k.chars().skip(n - 4).collect::<String>())
-}
-
-/// The settings in IDN's status (never the sign-in).
+/// The settings in IDN's status.
 pub(crate) fn settings_from_idn(c: &Value) -> CloudBackupSettings {
     let hour = |v: &Value| v.as_u64().unwrap_or(0).min(23) as u8;
     CloudBackupSettings {
         on: c["on"].as_bool().unwrap_or(false),
-        remote: remote_from_idn(&c["remote"]),
+        location: text_of(&c["location"]),
         folder: text_of(&c["folder"]),
         from_hour: hour(&c["from_hour"]),
         to_hour: hour(&c["to_hour"]),
-        limit: text_of(&c["limit"]),
         keep_days: c["keep_days"].as_u64().unwrap_or(0) as u32,
         overdue_days: c["overdue_days"].as_u64().unwrap_or(0) as u32,
         site: c["site"].as_bool().unwrap_or(false),
@@ -274,6 +168,8 @@ pub(crate) fn job_from_idn(j: &Value) -> CloudJob {
         name: text_of(&j["name"]),
         folder: text_of(&j["folder"]),
         running: j["running"].as_bool().unwrap_or(false),
+        held: j["held"].as_bool().unwrap_or(false),
+        location_failed: j["location_failed"].as_bool().unwrap_or(false),
         last_ok: some_time(&j["last_ok"]),
         last_error: some_text(&j["last_error"]),
         failing: false,
@@ -374,7 +270,8 @@ pub(crate) fn backup_from_idn(
     CloudBackup {
         settings,
         program: CloudProgram { running, ..program },
-        sign_in_error: some_text(&c["sign_in_error"]),
+        location_error: some_text(&c["location_error"]),
+        site_backups: SiteBackups::default(),
         now_at: some_time(&c["now_at"]),
         machines,
         verify: verify_from_idn(&c["verify"]),
@@ -492,6 +389,7 @@ pub(crate) fn verify_from_idn(v: &Value) -> CloudVerify {
             missing: n(&l["missing"]),
             mismatched: n(&l["mismatched"]),
             unreadable: n(&l["unreadable"]),
+            not_copied: n(&l["not_copied"]),
             results: l["results"]
                 .as_array()
                 .map(|a| {
@@ -505,9 +403,21 @@ pub(crate) fn verify_from_idn(v: &Value) -> CloudVerify {
                             missing: n(&r["missing"]),
                             mismatched: n(&r["mismatched"]),
                             unreadable: n(&r["unreadable"]),
+                            not_copied: n(&r["not_copied"]),
                             missing_paths: paths(&r["missing_paths"]),
                             mismatched_paths: paths(&r["mismatched_paths"]),
                             unreadable_paths: paths(&r["unreadable_paths"]),
+                            not_copied_files: r["not_copied_files"]
+                                .as_array()
+                                .map(|a| {
+                                    a.iter()
+                                        .map(|f| CloudNotCopied {
+                                            path: text_of(&f["path"]),
+                                            reason: text_of(&f["reason"]),
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
                             error: some_text(&r["error"]),
                         })
                         .collect()
@@ -523,17 +433,20 @@ fn program_here() -> CloudProgram {
     match idn_rclone::rclone_path() {
         None => CloudProgram {
             installed: false,
+            needed: false,
             problem: Some(idn_rclone::NOT_INSTALLED.to_string()),
             running: false,
         },
         Some(p) => match checked_cached(&p, &CHECKED, idn_rclone::checked) {
             Ok(()) => CloudProgram {
                 installed: true,
+                needed: false,
                 problem: None,
                 running: false,
             },
             Err(e) => CloudProgram {
                 installed: false,
+                needed: false,
                 problem: Some(e),
                 running: false,
             },
@@ -578,7 +491,7 @@ fn checked_cached(
 
 /// Runs a cloud command on the site's Site Manager as `who`, from `actor`'s client and
 /// address: IDN checks their role and audits it as theirs.
-fn run_cloud(
+pub(super) fn run_cloud(
     h: &host::Handle,
     who: &str,
     actor: &Actor,
@@ -589,7 +502,7 @@ fn run_cloud(
 
 impl Site {
     /// The running Site Manager (with its API: IDN's host calls need it), or why there is none.
-    fn cloud_handle(&self) -> Result<Arc<host::Handle>, ApiError> {
+    pub(super) fn cloud_handle(&self) -> Result<Arc<host::Handle>, ApiError> {
         let Some(h) = self.handle() else {
             if self.enrolled_elsewhere() {
                 return Err(api_err(
@@ -625,12 +538,32 @@ impl Site {
     }
 
     fn cloud_now(&self, h: &host::Handle) -> Result<CloudBackup, ApiError> {
-        let cloud = h.cloud_status().ok_or_else(not_running)?;
-        Ok(backup_from_idn(
-            &cloud,
-            &self.machine_names(),
-            program_here(),
-        ))
+        let st = h.backups_status().map_err(from_idn)?;
+        let mut b = backup_from_idn(&st["cloud"], &self.machine_names(), program_here());
+        b.program.needed = self.needs_program(&b.settings.location);
+        b.site_backups = site_backups_from_idn(&st["backups"]);
+        Ok(b)
+    }
+
+    /// How the site's scheduled backups and cloud copies stand, for the "Check Ready"
+    /// check: `None` when this server doesn't run the site. Not for answers as it is (its
+    /// texts are the admins'), and without the backup program's check, which may read the
+    /// whole program. Blocking.
+    pub fn backups_stand(&self) -> Option<CloudBackup> {
+        let h = self.cloud_handle().ok()?;
+        let st = h.backups_status().ok()?;
+        let mut b = backup_from_idn(&st["cloud"], &self.machine_names(), CloudProgram::default());
+        b.site_backups = site_backups_from_idn(&st["backups"]);
+        Some(b)
+    }
+
+    /// Whether the storage location `id` is reached through rclone (IDN's own code reaches a
+    /// folder and S3 storage).
+    fn needs_program(&self, id: &str) -> bool {
+        self.storage_now()
+            .locations
+            .iter()
+            .any(|l| l.id == id && !matches!(l.remote.kind, StorageKind::Folder | StorageKind::S3))
     }
 
     /// `GET /api/v1/site/cloud-backup` (admins).
@@ -640,8 +573,7 @@ impl Site {
         self.cloud_now(&h)
     }
 
-    /// `PUT /api/v1/site/cloud-backup` (admins): the whole setting, a new remote with its
-    /// sign-in when given (else the one set stays).
+    /// `PUT /api/v1/site/cloud-backup` (admins): the whole setting.
     pub fn put_cloud_backup(
         &self,
         actor: &Actor,
@@ -652,7 +584,7 @@ impl Site {
             let who = self.require(actor, Role::Admin)?;
             checked_put(&want)?;
             let h = self.cloud_handle()?;
-            run_cloud(&h, &who, actor, &command_of(&want)?)?;
+            run_cloud(&h, &who, actor, &command_of(&want))?;
             self.cloud_now(&h)
         })();
         self.audit(
@@ -673,11 +605,12 @@ impl Site {
         let r = (|| -> Result<CloudBackup, ApiError> {
             let who = self.require(actor, Role::Admin)?;
             let h = self.cloud_handle()?;
-            let p = program_here();
-            if !p.installed {
+            let now = self.cloud_now(&h)?;
+            if now.program.needed && !now.program.installed {
                 return Err(api_err(
                     ErrorCode::Unavailable,
-                    p.problem
+                    now.program
+                        .problem
                         .unwrap_or_else(|| idn_rclone::NOT_INSTALLED.to_string()),
                 ));
             }
@@ -696,88 +629,43 @@ impl Site {
         r
     }
 
-    /// `POST /api/v1/site/cloud-backup/drive/start` (admins): Google's page for a Drive
-    /// sign-in, to open in the person's browser.
-    pub fn cloud_drive_start(
+    /// `PUT /api/v1/site/cloud-backup/site-backups` (admins): the site's scheduled backups.
+    pub fn put_site_backups(
         &self,
         actor: &Actor,
-        req: CloudDriveStart,
-    ) -> Result<CloudDriveUrl, ApiError> {
-        let r = (|| -> Result<CloudDriveUrl, ApiError> {
-            let who = self.require(actor, Role::Admin)?;
-            let h = self.cloud_handle()?;
-            let own = |v: &Option<String>| {
-                v.as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            };
-            let v = run_cloud(
-                &h,
-                &who,
-                actor,
-                &SiteCommand::CloudDriveStart {
-                    client_id: own(&req.client_id),
-                    client_secret: own(&req.client_secret),
-                },
-            )?;
-            let url = some_text(&v["url"]).ok_or_else(|| {
-                api_err(
-                    ErrorCode::Unavailable,
-                    "the Site Manager gave no Google page",
-                )
-            })?;
-            Ok(CloudDriveUrl { url })
-        })();
-        let detail =
-            json!({"ownClient": req.client_id.as_deref().is_some_and(|s| !s.trim().is_empty())});
-        self.audit(
-            actor,
-            "cloudDriveStart",
-            &detail,
-            r.as_ref().err().map(|e| e.message.as_str()),
-        );
-        r
-    }
-
-    /// `POST /api/v1/site/cloud-backup/drive/finish` (admins): the address the browser ended
-    /// on, pasted back: Google Drive becomes where copies go.
-    pub fn cloud_drive_finish(
-        &self,
-        actor: &Actor,
-        req: CloudDriveFinish,
+        want: SiteBackupsPut,
     ) -> Result<CloudBackup, ApiError> {
+        let pass = want.passphrase.as_deref().filter(|p| !p.is_empty());
+        let detail = json!({
+            "on": want.on, "everyHours": want.every_hours, "keep": want.keep,
+            "newPassphrase": pass.is_some(),
+        });
         let r = (|| -> Result<CloudBackup, ApiError> {
             let who = self.require(actor, Role::Admin)?;
-            let url = req.url.trim();
-            if url.is_empty() {
-                return Err(bad("paste the address your browser ended on"));
-            }
             let h = self.cloud_handle()?;
-            let own = |v: &Option<String>| {
-                v.as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            };
+            let st = h.backups_status().map_err(from_idn)?;
+            let set = site_backups_from_idn(&st["backups"]);
+            checked_backups(&want, set.passphrase_set)?;
             run_cloud(
                 &h,
                 &who,
                 actor,
-                &SiteCommand::CloudDriveFinish {
-                    url: url.to_string(),
+                &SiteCommand::BackupSchedule {
+                    on: Some(want.on),
+                    every_hours: Some(want.every_hours),
+                    keep: Some(want.keep),
+                    // The cloud copy's `site` job sends them on: no second way there.
+                    location: None,
                     folder: None,
-                    shared_drive: None,
-                    client_id: own(&req.client_id),
-                    client_secret: own(&req.client_secret),
+                    passphrase: pass.map(Into::into),
                 },
             )?;
             self.cloud_now(&h)
         })();
         self.audit(
             actor,
-            "cloudDriveFinish",
-            &json!({}),
+            "siteBackups",
+            &detail,
             r.as_ref().err().map(|e| e.message.as_str()),
         );
         if r.is_ok() {
@@ -830,19 +718,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn speed_caps() {
-        for ok in ["", "5M", "625K", "1.5M", "100", "2G", "10k"] {
-            assert!(limit_ok(ok), "{ok}");
-        }
-        for no in ["M", "5MM", "5 M", "-5M", "1.M", ".5M", "5T", "five"] {
-            assert!(!limit_ok(no), "{no}");
-        }
-    }
-
-    #[test]
     fn put_checks() {
         let mut p = CloudBackupPut {
             on: true,
+            location: "loc-1".into(),
             from_hour: 1,
             to_hour: 5,
             keep_days: 30,
@@ -859,38 +738,56 @@ mod tests {
         assert!(checked_put(&p).is_err());
         p.hold_back_percent = Some(100);
         assert!(checked_put(&p).is_ok());
-        p.limit = "fast".into();
-        assert!(checked_put(&p).is_err());
-        p.limit = "5M".into();
-        p.remote = Some(CloudRemoteSet {
-            kind: CloudRemoteKind::Drive,
-            ..Default::default()
-        });
-        assert!(checked_put(&p).is_err(), "Drive is a sign-in");
-        p.remote = Some(CloudRemoteSet {
-            kind: CloudRemoteKind::S3,
-            bucket: "b".into(),
-            access_key: "AKIA0000".into(),
-            ..Default::default()
-        });
-        assert!(checked_put(&p).is_err(), "the secret is needed");
+        p.location = String::new();
+        assert!(checked_put(&p).is_err(), "on needs a location");
+        p.on = false;
+        assert!(checked_put(&p).is_ok(), "off needs none");
     }
 
     #[test]
-    fn remotes_go_to_idn_whole_with_their_sign_in() {
+    fn scheduled_backups_need_a_passphrase() {
+        let want = |on, passphrase: Option<&str>| SiteBackupsPut {
+            on,
+            every_hours: 24,
+            keep: 14,
+            passphrase: passphrase.map(str::to_string),
+        };
+        assert!(checked_backups(&want(true, None), false).is_err());
+        assert!(checked_backups(&want(true, Some("")), false).is_err());
+        assert!(checked_backups(&want(true, Some("short")), true).is_err());
+        assert!(checked_backups(&want(true, Some("long enough")), false).is_ok());
+        assert!(
+            checked_backups(&want(true, None), true).is_ok(),
+            "set before"
+        );
+        assert!(checked_backups(&want(false, None), false).is_ok());
+        let mut w = want(false, None);
+        w.every_hours = 0;
+        assert!(checked_backups(&w, false).is_err());
+    }
+
+    #[test]
+    fn the_scheduled_backups_as_idn_tells_them() {
+        let b = site_backups_from_idn(&json!({
+            "on": true, "every_hours": 12, "keep": 5, "passphrase_set": true,
+            "last_at": 1_790_000_000u64, "last_error": "", "files": [],
+        }));
+        assert_eq!((b.on, b.every_hours, b.keep), (true, 12, 5));
+        assert!(b.passphrase_set);
+        assert_eq!(b.last_at, Some(1_790_000_000));
+        assert_eq!(b.last_error, None);
+        let never = site_backups_from_idn(&json!({"on": false, "last_at": 0}));
+        assert_eq!((never.last_at, never.passphrase_set), (None, false));
+    }
+
+    #[test]
+    fn the_setting_goes_to_idn_whole() {
         let body = command_of(&CloudBackupPut {
             on: true,
-            remote: Some(CloudRemoteSet {
-                kind: CloudRemoteKind::S3,
-                bucket: " church-backup ".into(),
-                access_key: "AKIAEXAMPLE0001".into(),
-                secret_key: "s3cr3t-example".into(),
-                ..Default::default()
-            }),
+            location: " loc-1 ".into(),
             folder: "Vesper".into(),
             from_hour: 1,
             to_hour: 5,
-            limit: "5M".into(),
             keep_days: 30,
             overdue_days: Some(3),
             site: true,
@@ -899,19 +796,15 @@ mod tests {
             program_settings: true,
             hold_back_percent: Some(80),
         })
-        .unwrap()
         .body();
-        assert_eq!(body["remote"]["kind"], "s3", "{body}");
-        assert_eq!(body["remote"]["bucket"], "church-backup", "{body}");
-        assert_eq!(body["remote"]["provider"], "Other", "{body}");
+        assert_eq!(body["location"], "loc-1", "{body}");
         assert_eq!(body["from_hour"], 1);
         assert_eq!(body["keep_days"], 30);
         assert_eq!(body["recordings"], false);
         assert_eq!(body["overdue_days"], 3);
         assert_eq!(body["settings"], true, "the programs' settings copies");
         assert_eq!(body["hold_back_percent"], 80);
-        let kept = command_of(&CloudBackupPut::default()).unwrap().body();
-        assert!(kept.get("remote").is_none(), "no remote: the one set stays");
+        let kept = command_of(&CloudBackupPut::default()).body();
         assert!(
             kept.get("overdue_days").is_none(),
             "no days: the ones set stay"
@@ -924,32 +817,25 @@ mod tests {
     }
 
     #[test]
-    fn answers_never_carry_a_sign_in() {
-        // Even should IDN's status ever carry one, only the named fields are taken.
+    fn the_status_as_idn_gives_it() {
         let c = json!({
-            "on": true,
-            "remote": {"kind": "s3", "bucket": "b", "access_key": "AKIAEXAMPLE0001",
-                       "secret_key": "s3cr3t-example", "provider": "Wasabi"},
-            "folder": "Vesper", "from_hour": 1, "to_hour": 5, "limit": "5M", "keep_days": 30,
-            "site": true, "library": true, "recordings": true, "settings": true,
-            "hold_back_percent": 50, "sign_in_error": "the sign-in is sealed for another machine",
+            "on": true, "location": "loc-1", "folder": "Vesper", "from_hour": 1, "to_hour": 5,
+            "keep_days": 30, "site": true, "library": true, "recordings": true, "settings": true,
+            "hold_back_percent": 50, "location_error": "no storage location loc-1",
+            "here": {"jobs": [{"name": "library", "held": true, "running": false},
+                              {"name": "site", "location_failed": true}]},
         });
         let out = backup_from_idn(&c, &HashMap::new(), CloudProgram::default());
+        assert_eq!(out.settings.location, "loc-1");
         assert!(out.settings.program_settings);
         assert_eq!(out.settings.hold_back_percent, 50);
         assert_eq!(
-            out.sign_in_error.as_deref(),
-            Some("the sign-in is sealed for another machine")
+            out.location_error.as_deref(),
+            Some("no storage location loc-1")
         );
-        let text = serde_json::to_string(&out).unwrap();
-        assert!(!text.contains("s3cr3t"), "{text}");
-        assert!(!text.contains("AKIAEXAMPLE"), "{text}");
-        assert_eq!(out.settings.remote.access_key.as_deref(), Some("…0001"));
-        assert!(out.settings.remote.sign_in_set);
-        let r = remote_from_idn(&json!({"kind": "rclone", "fs": ":sftp,pass=hunter2:x"}));
-        assert!(!serde_json::to_string(&r).unwrap().contains("hunter2"));
-        assert_eq!(masked("…1a2b"), "…1a2b");
-        assert_eq!(masked("short"), "");
+        let jobs = &out.machines[0].jobs;
+        assert!(jobs[0].held && !jobs[0].running);
+        assert!(jobs[1].location_failed);
     }
 
     #[test]
@@ -1065,11 +951,12 @@ mod tests {
                         "copy": "Vesper/library/Server"},
             "last": {"ok": false, "started": 1, "took_ms": 900, "stopped": false,
                      "copies": 2, "failed": 1, "files": 9, "checked": 8, "bytes": 4096,
-                     "missing": 1, "mismatched": 0, "unreadable": 0,
+                     "missing": 1, "mismatched": 0, "unreadable": 0, "not_copied": 1,
                      "results": [{"job": "library", "machine": "Server", "folder": "Vesper/library/Server",
                                   "ok": false, "checked": 8, "missing": 1, "mismatched": 0,
                                   "unreadable": 0, "missing_paths": ["Loops/blue.mp4"],
-                                  "mismatched_paths": [], "unreadable_paths": []}]},
+                                  "mismatched_paths": [], "unreadable_paths": [], "not_copied": 1,
+                                  "not_copied_files": [{"path": "Loops/Red.mp4", "reason": "Loops/RED.mp4"}]}]},
         }));
         let run = v.running.unwrap();
         assert_eq!((run.done, run.of), (1, 3));
@@ -1078,5 +965,7 @@ mod tests {
         assert!(!last.ok);
         assert_eq!((last.copies, last.failed, last.missing), (2, 1, 1));
         assert_eq!(last.results[0].missing_paths, ["Loops/blue.mp4"]);
+        assert_eq!((last.not_copied, last.results[0].not_copied), (1, 1));
+        assert_eq!(last.results[0].not_copied_files[0].path, "Loops/Red.mp4");
     }
 }

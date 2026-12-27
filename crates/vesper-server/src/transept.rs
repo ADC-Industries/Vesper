@@ -27,7 +27,7 @@
 //! - **The program** is announced on the network (`HOST (Transept)`,
 //!   `Switcher::publish_program(true)`) while there is a scene to put on it, and taken out of
 //!   the source lists while there is none (the engine starts unannounced). The preview bus is
-//!   sent too (`preview_output`, `HOST (Transept (Preview))`), and the multiview while a
+//!   sent too (`preview_output`, `HOST (Transept Preview)`), and the multiview while a
 //!   Transept app receives it as IDN media (`multiview_output` at run time): see [`media`].
 //!   The video socket's previews come from this process ([`Transept::tap`],
 //!   [`Transept::multiview_jpeg`]).
@@ -1198,7 +1198,7 @@ impl Transept {
             width: w,
             height: h,
             fps: format.fps.fraction(),
-            // The preview bus as an IDN source (`HOST (Transept (Preview))`) for the app's
+            // The preview bus as an IDN source (`HOST (Transept Preview)`) for the app's
             // IDN media ([`media`]); the multiview only while an app holds it.
             preview_output: true,
             multiview_output: multiview_on,

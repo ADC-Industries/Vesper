@@ -2359,6 +2359,11 @@ impl Mosaic {
         }
     }
 
+    /// This machine's IDN Node.
+    pub(crate) fn nodes(&self) -> Arc<dyn Nodes> {
+        self.nodes.clone()
+    }
+
     /// Lets this server's own hosted IDN Node into the site unless it was told the Site
     /// Manager beside it is its own ([`Site::own_node_told`]: in the site with no code or
     /// approval) (its fingerprint from the Node
@@ -2373,6 +2378,7 @@ impl Mosaic {
     /// ([`Nodes::own_site_back`]).
     fn approve_vesper_nodes(&self, site: &Site) {
         if let Some(own) = self.nodes.own() {
+            site.note_own_node(&own);
             let member = site
                 .devices()
                 .iter()

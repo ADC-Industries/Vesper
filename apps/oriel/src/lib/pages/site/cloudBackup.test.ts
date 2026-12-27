@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CloudBackup, CloudBackupSettings, CloudJob, CloudMachine, CloudVerifyReport, CloudVerifyResult } from "$protocol";
+import type { CloudBackup, CodexExportStatus, CloudBackupSettings, CloudJob, CloudMachine, CloudVerifyReport, CloudVerifyResult } from "$protocol";
 import {
   alertBanner,
   alerts,
@@ -7,39 +7,34 @@ import {
   changed,
   dateText,
   draftOf,
+  exportGap,
   freshDraft,
   hoursLine,
   jobLine,
-  limitOfMbit,
+  locationBanner,
   machineLine,
-  mbitOfLimit,
   nextLine,
   overall,
   pastFailure,
-  pastedLooksRight,
   problems,
-  remoteChanged,
-  remoteLine,
   removedMachines,
-  rotateAdvice,
-  signInBanner,
+  siteBackupsLine,
+  siteBackupsMissing,
   tabDot,
   verifyCopy,
   verifyHeadline,
   verifyRunningText,
   verifyTarget,
   warnings,
-  WHERE,
 } from "./cloudBackup";
 
 const NOW = Date.UTC(2026, 11, 15, 12, 0, 0);
 const settings = (over: Partial<CloudBackupSettings> = {}): CloudBackupSettings => ({
   on: true,
-  remote: { kind: "s3", provider: "Wasabi", endpoint: "https://s3.example.invalid", region: "eu-1", bucket: "church-backup", accessKey: "…7890", signInSet: true },
+  location: "loc-1",
   folder: "Vesper backup",
   fromHour: 1,
   toHour: 5,
-  limit: "2441K",
   keepDays: 30,
   overdueDays: 2,
   site: true,
@@ -49,90 +44,47 @@ const settings = (over: Partial<CloudBackupSettings> = {}): CloudBackupSettings 
   holdBackPercent: 50,
   ...over,
 });
-const job = (over: Partial<CloudJob> = {}): CloudJob => ({ name: "library", folder: "Vesper backup/library/Booth (3fa9c1)", running: false, failing: false, overdue: false, bytes: 0, files: 0, ...over });
-
-describe("the speed cap", () => {
-  it("is typed in Mbit/s and sent as rclone's KiB a second", () => {
-    expect(limitOfMbit("")).toBe("");
-    expect(limitOfMbit("20")).toBe("2441K");
-    expect(limitOfMbit("2,5")).toBe("305K");
-    expect(limitOfMbit("0")).toBeNull();
-    expect(limitOfMbit("fast")).toBeNull();
-    expect(limitOfMbit("-3")).toBeNull();
-  });
-  it("reads back as Mbit/s", () => {
-    expect(mbitOfLimit("2441K")).toBe("20");
-    expect(mbitOfLimit("5M")).toBe("41.9");
-    expect(mbitOfLimit("")).toBe("");
-    expect(mbitOfLimit("junk")).toBe("");
-  });
-});
+const job = (over: Partial<CloudJob> = {}): CloudJob => ({ name: "library", folder: "Vesper backup/library/Booth (3fa9c1)", running: false, held: false, locationFailed: false, failing: false, overdue: false, bytes: 0, files: 0, ...over });
 
 describe("the draft", () => {
-  it("never holds a sign-in and sends the remote only when changed", () => {
+  it("is the setting, sent whole", () => {
     const s = settings();
     const d = draftOf(s);
-    expect(d.where).toBe("s3");
-    expect(d.s3.accessKey).toBe("");
-    expect(d.s3.secretKey).toBe("");
-    expect(d.speed).toBe("20");
     expect(changed(d, s)).toBe(false);
-    expect(bodyOf(d, s).remote).toBeUndefined();
-    d.keepDays = 14;
+    d.folder = " Elsewhere ";
     expect(changed(d, s)).toBe(true);
-    expect(bodyOf(d, s)).toMatchObject({ keepDays: 14, limit: "2441K", folder: "Vesper backup" });
-    expect(bodyOf(d, s).remote).toBeUndefined();
+    expect(bodyOf(d)).toEqual({ ...s, folder: "Elsewhere" });
   });
-  it("asks for both S3 keys again when the storage changes", () => {
-    const s = settings();
-    const d = draftOf(s);
-    d.s3.bucket = "other-bucket";
-    expect(remoteChanged(d, s)).toBe(true);
-    expect(problems(d, s)).toMatchObject({ accessKey: expect.any(String), secretKey: expect.any(String) });
-    d.s3.accessKey = "AKIANEW";
-    d.s3.secretKey = "new-secret";
-    expect(problems(d, s)).toEqual({});
-    expect(bodyOf(d, s).remote).toMatchObject({ kind: "s3", bucket: "other-bucket", accessKey: "AKIANEW", secretKey: "new-secret", provider: "Wasabi" });
-  });
-  it("needs a folder's path, a Google sign-in, something to copy", () => {
-    const none = settings({ remote: { kind: "none", signInSet: false } });
-    const d = freshDraft();
-    d.on = true;
-    expect(d.where).toBe("drive");
-    expect(problems(d, none).where).toMatch(/Sign in to Google/);
-    d.where = "folder";
-    expect(problems(d, none).path).toBeTruthy();
-    d.path = "/mnt/backup";
-    d.site = d.library = d.recordings = false;
-    expect(problems(d, none).what).toBeTruthy();
-    d.library = true;
-    expect(problems(d, none)).toEqual({});
-    expect(bodyOf(d, none).remote).toMatchObject({ kind: "folder", path: "/mnt/backup" });
-  });
-  it("keeps a Drive that is signed in without sending a remote", () => {
-    const s = settings({ remote: { kind: "drive", signInSet: true } });
-    const d = draftOf(s);
-    expect(d.where).toBe("drive");
-    expect(problems(d, s)).toEqual({});
-    expect(bodyOf(d, s).remote).toBeUndefined();
-  });
-  it("checks the days kept", () => {
-    const s = settings();
-    const d = draftOf(s);
-    d.keepDays = 5000;
-    expect(problems(d, s).keepDays).toBeTruthy();
+  it("needs a storage location and something to copy when on", () => {
+    const d = { ...freshDraft(), on: true };
+    expect(problems(d).location).toBeTruthy();
+    expect(problems({ ...d, on: false }).location).toBeUndefined();
+    expect(problems({ ...d, location: "loc-1", site: false, library: false, recordings: false }).what).toBeTruthy();
+    expect(problems({ ...d, location: "loc-1" })).toEqual({});
+    expect(problems({ ...d, location: "loc-1", keepDays: 4000 }).keepDays).toBeTruthy();
   });
 });
 
-describe("every kind of storage", () => {
-  it("offers S3 and rclone with Drive and folders, and checks a new S3 remote's keys", () => {
-    expect(WHERE.map((w) => w.value)).toEqual(["drive", "s3", "folder", "rclone"]);
-    const s = settings();
-    const d = draftOf(s);
-    d.s3.accessKey = "AKIAEXAMPLE0001";
-    d.s3.secretKey = "example-secret";
-    expect(problems(d, s).where).toBeUndefined();
-    expect(bodyOf(d, s).remote?.kind).toBe("s3");
+describe("the site's backups", () => {
+  const b = (over = {}) => ({ on: true, everyHours: 24, keep: 14, passphraseSet: true, ...over });
+  const cb = (on: boolean, site = true) => ({ settings: settings({ site }), siteBackups: b({ on }) }) as unknown as CloudBackup;
+  it("say when the last one was made, or why it failed", () => {
+    expect(siteBackupsLine(b({ lastAt: NOW / 1000 - 3600 }), NOW)).toEqual({ status: "ok", text: "Last made 1 h ago" });
+    expect(siteBackupsLine(b({ lastError: "disk full" }), NOW).status).toBe("error");
+    expect(siteBackupsLine(b({ on: false }), NOW)).toEqual({ status: "off", text: "Off" });
+  });
+  it("are missed only where the cloud copy should carry them", () => {
+    expect(siteBackupsMissing(cb(false))).toBe(true);
+    expect(siteBackupsMissing(cb(true))).toBe(false);
+    expect(siteBackupsMissing(cb(false, false))).toBe(false);
+  });
+});
+
+describe("a job held or without its storage", () => {
+  it("says so", () => {
+    expect(jobLine(job({ held: true }), NOW)).toEqual({ status: "off", text: "Held while a restore brings its files" });
+    expect(nextLine(job({ held: true }), settings(), NOW)).toBe("After the restore");
+    expect(jobLine(job({ failing: true, locationFailed: true, lastError: "x" }), NOW).text).toContain("storage location");
   });
 });
 
@@ -161,23 +113,20 @@ describe("the status in words", () => {
     expect(machineLine({ fingerprint: "a", name: "Stage PC", here: false, online: true, holds: { library: false, recordings: false, settings: false, sync: false }, jobs: [] }).text).toBe("Nothing to copy on it");
     expect(machineLine({ fingerprint: "a", name: "Stage PC", here: false, online: true, jobs: [], problem: "backup program not installed (rclone, shipped with IDN)" }).status).toBe("error");
   });
-  it("names the remote without a sign-in", () => {
-    expect(remoteLine(settings().remote)).toBe("S3 storage: church-backup at https://s3.example.invalid · key …7890");
-    expect(remoteLine({ kind: "drive", signInSet: true })).toBe("Google Drive (signed in)");
-    expect(remoteLine({ kind: "folder", path: "/mnt/backup", signInSet: false })).toBe("Folder: /mnt/backup");
-    expect(remoteLine({ kind: "rclone", signInSet: true })).toBe("Other (rclone connection string set)");
-  });
   it("lists warnings and the overall state", () => {
     const cb: CloudBackup = {
       settings: settings(),
-      program: { installed: true, running: false },
+      program: { installed: true, needed: true, running: false },
       machines: [{ fingerprint: "", name: "This server", here: true, online: true, jobs: [job({ warning: "a file too large for the hours" })] }],
       verify: {},
+      siteBackups: { on: true, everyHours: 24, keep: 14, passphraseSet: true },
     };
     expect(warnings(cb)).toEqual([{ machine: "This server", job: "Media library", text: "a file too large for the hours" }]);
     expect(overall(cb)).toBe("on");
-    expect(overall({ ...cb, program: { installed: false, running: false } })).toBe("missing");
-    expect(overall({ ...cb, settings: settings({ remote: { kind: "none", signInSet: false } }) })).toBe("unset");
+    expect(overall({ ...cb, program: { installed: false, needed: true, running: false } })).toBe("missing");
+    // A folder or S3 storage is reached without it.
+    expect(overall({ ...cb, program: { installed: false, needed: false, running: false } })).not.toBe("missing");
+    expect(overall({ ...cb, settings: settings({ location: "" }) })).toBe("unset");
     expect(overall({ ...cb, settings: settings({ on: false }) })).toBe("off");
   });
 });
@@ -190,12 +139,12 @@ describe("the late warning's setting", () => {
     expect(changed(d, s)).toBe(false);
     d.overdueDays = 0;
     expect(changed(d, s)).toBe(true);
-    expect(problems(d, s)).toEqual({});
-    expect(bodyOf(d, s).overdueDays).toBe(0);
+    expect(problems(d)).toEqual({});
+    expect(bodyOf(d).overdueDays).toBe(0);
     d.overdueDays = 366;
-    expect(problems(d, s).overdueDays).toMatch(/0 to 365/);
+    expect(problems(d).overdueDays).toMatch(/0 to 365/);
     d.overdueDays = 1.5;
-    expect(problems(d, s).overdueDays).toBeTruthy();
+    expect(problems(d).overdueDays).toBeTruthy();
     expect(freshDraft().overdueDays).toBe(2);
   });
 });
@@ -227,7 +176,7 @@ describe("failing and late copies", () => {
     expect(machineLine(m([job({ lastError: "old", lastOk: t })])).text).toBe("Online");
   });
   it("make one banner and the tab's dot", () => {
-    const cb = (machines: CloudMachine[]): CloudBackup => ({ settings: settings(), program: { installed: true, running: false }, machines, verify: {} });
+    const cb = (machines: CloudMachine[]): CloudBackup => ({ settings: settings(), program: { installed: true, needed: true, running: false }, machines, verify: {}, siteBackups: { on: true, everyHours: 24, keep: 14, passphraseSet: true } });
     const here = (jobs: CloudJob[]): CloudMachine => ({ fingerprint: "", name: "This server", here: true, online: true, jobs });
     const chapel = (jobs: CloudJob[]): CloudMachine => ({ fingerprint: "c1", name: "Chapel Box", here: false, online: false, jobs });
     const quiet = cb([here([job({ lastOk: t, lastError: "old" })])]);
@@ -261,6 +210,8 @@ describe("Test my backup", () => {
     missingPaths: [],
     mismatchedPaths: [],
     unreadablePaths: [],
+    notCopied: 0,
+    notCopiedFiles: [],
     ...over,
   });
   const report = (over: Partial<CloudVerifyReport> = {}): CloudVerifyReport => ({
@@ -275,6 +226,7 @@ describe("Test my backup", () => {
     missing: 0,
     mismatched: 0,
     unreadable: 0,
+    notCopied: 0,
     results: [],
     ...over,
   });
@@ -306,6 +258,13 @@ describe("Test my backup", () => {
     expect(verifyCopy(result({ ok: false, error: "the folder isn't there" }))).toMatchObject({ status: "error", text: "Couldn't be checked: the folder isn't there" });
     expect(verifyCopy(result({ job: "site", ok: false, mismatched: 1, mismatchedPaths: ["x"] })).title).toBe("Booth (3fa9c1) · Site backups");
   });
+  it("says which files have no copy, as their name is taken for another's", () => {
+    const one = verifyCopy(result({ notCopied: 1, notCopiedFiles: [{ path: "Media/Red.mp4", reason: "Media/RED.mp4" }] }));
+    expect(one).toMatchObject({ status: "warn", text: "1 file not copied · 12 files read" });
+    expect(one.lists).toEqual([{ label: "No copy (name taken by)", count: 1, paths: ["Media/Red.mp4 (Media/RED.mp4)"], more: 0 }]);
+    expect(verifyHeadline(report({ notCopied: 1 }), NOW)).toMatchObject({ status: "warn" });
+    expect(verifyHeadline(report({ notCopied: 1 }), NOW).text).toMatch(/^1 file has no copy/);
+  });
   it("tests one machine's copies by its fingerprint, this server's by its folder", () => {
     expect(verifyTarget({ fingerprint: "c1d2", name: "Chapel", here: false, online: true, jobs: [] })).toBe("c1d2");
     expect(verifyTarget({ fingerprint: "", name: "This server", here: true, online: true, folder: "Booth (ef405d)", jobs: [] })).toBe("Booth (ef405d)");
@@ -314,28 +273,17 @@ describe("Test my backup", () => {
 });
 
 describe("after a machine is removed", () => {
-  it("names it and says to change the keys", () => {
+  it("names it", () => {
     const events = [
       { name: "device_online", machine: "Lobby Display", fingerprint: "aa" },
       { name: "device_revoked", machine: "Old Stage PC", fingerprint: "bb" },
       { name: "device_revoked", machine: "Old Stage PC", fingerprint: "bb" },
     ];
     expect(removedMachines(events)).toEqual(["Old Stage PC"]);
-    expect(rotateAdvice({ kind: "s3", signInSet: true })).toMatch(/new access key/);
-    expect(rotateAdvice({ kind: "drive", signInSet: true })).toMatch(/Sign in to Google again/);
   });
 });
 
-describe("the Google sign-in's address", () => {
-  it("is the one the browser ends on", () => {
-    expect(pastedLooksRight("http://127.0.0.1:53682/?state=abc&code=4/0Ab")).toBe(true);
-    expect(pastedLooksRight("  http://localhost:53682/?code=x ")).toBe(true);
-    expect(pastedLooksRight("https://accounts.google.com/o/oauth2/auth?x")).toBe(false);
-    expect(pastedLooksRight("")).toBe(false);
-  });
-});
-
-describe("Beta84's backup settings", () => {
+describe("the settings copies and the hold-back share", () => {
   it("sends the settings copies and the hold-back share, and sees them changed", () => {
     const s = settings();
     const d = draftOf(s);
@@ -344,9 +292,9 @@ describe("Beta84's backup settings", () => {
     d.programSettings = true;
     d.holdBackPercent = 90;
     expect(changed(d, s)).toBe(true);
-    expect(bodyOf(d, s)).toMatchObject({ programSettings: true, holdBackPercent: 90 });
+    expect(bodyOf(d)).toMatchObject({ programSettings: true, holdBackPercent: 90 });
     d.holdBackPercent = 101;
-    expect(problems(d, s).holdBackPercent).toBeTruthy();
+    expect(problems(d).holdBackPercent).toBeTruthy();
   });
   it("starts with the settings copies off and holds back past 50 %", () => {
     const d = freshDraft();
@@ -355,7 +303,7 @@ describe("Beta84's backup settings", () => {
   });
   it("counts the settings copies as something to back up", () => {
     const d = draftOf(settings({ site: false, library: false, recordings: false, programSettings: true }));
-    expect(problems(d, settings()).what).toBeUndefined();
+    expect(problems(d).what).toBeUndefined();
   });
   it("calls a machine with only settings copies one that holds something", () => {
     const m: CloudMachine = { fingerprint: "a", name: "Stage PC", here: false, online: true, holds: { library: false, recordings: false, settings: true, sync: false }, jobs: [] };
@@ -365,13 +313,31 @@ describe("Beta84's backup settings", () => {
     const m: CloudMachine = { fingerprint: "a", name: "Stage PC", here: false, online: true, planError: "the plan can't be read", jobs: [] };
     expect(machineLine(m)).toEqual({ status: "error", text: "Its backup plan can't be used: the plan can't be read" });
   });
-  it("tells to set the remote again when the sign-in can't be opened here", () => {
-    const base = { settings: settings(), program: { installed: true, running: false }, machines: [], verify: {} } as unknown as CloudBackup;
-    expect(signInBanner(base)).toBeNull();
-    const b = signInBanner({ ...base, signInError: "sealed for another machine" });
-    expect(b?.detail).toMatch(/^Set the storage and its keys again/);
-    expect(b?.detail).toContain("sealed for another machine");
-    const g = signInBanner({ ...base, settings: settings({ remote: { kind: "drive", signInSet: true } }), signInError: "x" });
-    expect(g?.detail).toMatch(/^Sign in to Google again/);
+  it("says when the location set can't be used", () => {
+    const base = { settings: settings(), program: { installed: true, needed: true, running: false }, machines: [], verify: {} } as unknown as CloudBackup;
+    expect(locationBanner(base)).toBeNull();
+    expect(locationBanner({ ...base, locationError: "no storage location loc-1" })?.detail).toContain("no storage location loc-1");
+    expect(locationBanner({ ...base, settings: settings({ location: "" }), locationError: "x" })).toBeNull();
+  });
+});
+
+describe("exportGap", () => {
+  const cb = (over: Partial<CloudBackupSettings> = {}) => ({ settings: settings({ programSettings: true, ...over }), machines: [] }) as unknown as CloudBackup;
+  const st = (enabled: boolean, passphraseSet: boolean, time = "00:30") => ({ settings: { enabled, time }, passphraseSet }) as unknown as CodexExportStatus;
+  it("says what keeps songs out of the backup, and nothing when they are in it", () => {
+    expect(exportGap(cb(), st(true, true))).toBeNull();
+    expect(exportGap(cb(), null)).toBeNull();
+    expect(exportGap(cb({ on: false }), st(false, false))).toBeNull();
+    expect(exportGap(cb(), st(false, false))).toEqual({ title: expect.stringContaining("aren't in this backup"), text: expect.stringContaining("turn on Nightly exports and store a passphrase"), codex: true });
+    expect(exportGap(cb(), st(true, false))?.text).not.toContain("turn on");
+    expect(exportGap(cb({ programSettings: false }), st(true, true))?.codex).toBe(false);
+  });
+  it("says when the export is made after the night's copies began", () => {
+    const at = (fromHour: number, toHour: number, time: string) => exportGap(cb({ fromHour, toHour }), st(true, true, time));
+    expect(at(1, 5, "02:00")).toEqual({ title: expect.stringContaining("a night late"), text: expect.stringContaining("made at 02:00, after the copies begin at 01:00"), codex: true });
+    expect(at(1, 5, "00:30")).toBeNull();
+    expect(at(1, 5, "05:00")).toBeNull();
+    expect(at(23, 5, "02:00")?.codex).toBe(true);
+    expect(at(23, 5, "22:30")).toBeNull();
   });
 });

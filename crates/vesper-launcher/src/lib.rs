@@ -21,6 +21,7 @@
 //!   products they tick, the review of a change, plain words for a failed install.
 //! - [`products`]: the choice saved and acted on: products installed and removed with their
 //!   progress (resumed downloads, cancel), the server's backup, a server's site.
+//! - [`restore`]: setting the PC up from a lost server's backup.
 //! - [`roles`]: acting on the machine's roles (the Vesper server, Vesper Mosaic Display).
 //! - [`diagnostics`]: IDN's network checks (its doctor library) in plain language, and a report
 //!   for support.
@@ -55,6 +56,7 @@ pub mod mosaic_display;
 pub mod offsite;
 pub mod own_log;
 pub mod products;
+pub mod restore;
 pub mod roles;
 pub mod selfupdate;
 pub mod settings;

@@ -33,6 +33,14 @@ import type {
   RemoteAccessSettings,
   ScheduledExport,
   SiteApiKey,
+  SiteBackupsPut,
+  SiteStorage,
+  StorageAdd,
+  StorageChange,
+  StorageChanged,
+  StorageDriveFinish,
+  StorageHoldSet,
+  StorageRecoveryFile,
   SiteAuditEntry,
   SiteDevice,
   SiteLinkNeed,
@@ -105,6 +113,8 @@ export class SitePageState {
   remoteAccess = $state.raw<RemoteAccess | null>(null);
   /** Cloud backup (the site's server only; admins only: null, its refusal in `problems`). */
   cloudBackup = $state.raw<CloudBackup | null>(null);
+  /** The storage locations (admins). */
+  locations = $state.raw<SiteStorage | null>(null);
   /** Why a list couldn't be read (by list), shown in its place. */
   problems = $state<Record<string, string>>({});
   /** The Codex box the Codex's routes go to (a show box's side connection), or null. */
@@ -176,6 +186,7 @@ export class SitePageState {
     this.storage = null;
     this.remoteAccess = null;
     this.cloudBackup = null;
+    this.locations = null;
     this.linkRestart = null;
     this.problems = {};
     this.link?.reset();
@@ -209,6 +220,7 @@ export class SitePageState {
       this.loadStorage(),
       this.loadRemoteAccess(),
       this.loadCloudBackup(),
+      this.loadLocations(),
     ]);
   }
 
@@ -417,21 +429,54 @@ export class SitePageState {
     return !!r;
   }
 
-  /** Google Drive's sign-in, step 1: Google's page (admins), or null. */
-  async cloudDriveStart(): Promise<string | null> {
-    const s = this.client();
-    if (!s) return null;
-    const r = await this.admin("Opening Google's sign-in", () => s.cloudDriveStart({}));
-    return r?.url ?? null;
-  }
-
-  /** Step 2: the address the browser ended on (admins). True when signed in. */
-  async cloudDriveFinish(url: string): Promise<boolean> {
+  /** The site's scheduled backups (admins). True when applied. */
+  async saveSiteBackups(body: SiteBackupsPut): Promise<boolean> {
     const s = this.client();
     if (!s) return false;
-    const r = await this.admin("Signing in to Google Drive", () => s.cloudDriveFinish({ url: url.trim() }));
+    const r = await this.admin("Saving the site's backups", () => s.putSiteBackups(body));
     if (r) this.cloudBackup = r;
     return !!r;
+  }
+
+  /** The storage locations: only the site's server has them, and only admins read them. */
+  loadLocations = async () => {
+    if (this.status && !this.status.running) return;
+    return this.read("locations", this.client()?.storage(), (v) => (this.locations = v));
+  };
+
+  /** A change of the storage (admins): the list as the server then has it. */
+  private async storageChange<T extends SiteStorage | StorageChanged>(what: string, run: (s: SiteClient) => Promise<T>): Promise<T | null> {
+    const s = this.client();
+    if (!s) return null;
+    const r = await this.admin(what, () => run(s));
+    if (!r) return null;
+    this.locations = "storage" in r ? r.storage : r;
+    return r;
+  }
+
+  /** A new location; its id, or null when refused. */
+  addLocation = async (body: StorageAdd) => (await this.storageChange("Adding the storage", (s) => s.addLocation(body)))?.id ?? null;
+  changeLocation = async (id: string, body: StorageChange) => !!(await this.storageChange("Changing the storage", (s) => s.putLocation(id, body)));
+  removeLocation = async (id: string) => !!(await this.storageChange("Removing the storage", (s) => s.removeLocation(id)));
+  testLocation = async (id: string) => !!(await this.storageChange("Testing the storage", (s) => s.testLocation(id)));
+  /** Transfers paused by themselves during a service, or not. */
+  autoPauseStorage = async (on: boolean) => !!(await this.storageChange("Changing the automatic pause", (s) => s.storageAutoPause(on)));
+  holdStorage = async (body: StorageHoldSet) => !!(await this.storageChange("Changing the pause", (s) => s.storageHold(body)));
+  /** Google Drive's sign-in, step 2: the location's id, or null when refused. */
+  driveFinish = async (body: StorageDriveFinish) => (await this.storageChange("Signing in to Google Drive", (s) => s.driveFinish(body)))?.id ?? null;
+
+  /** Google Drive's sign-in, step 1: Google's page (admins), or null. */
+  async driveStart(): Promise<string | null> {
+    const s = this.client();
+    if (!s) return null;
+    return (await this.admin("Opening Google's sign-in", () => s.driveStart()))?.url ?? null;
+  }
+
+  /** The recovery file (admins), or null. */
+  async storageRecovery(passphrase: string): Promise<StorageRecoveryFile | null> {
+    const s = this.client();
+    if (!s) return null;
+    return (await this.admin("Making the recovery file", () => s.storageRecovery(passphrase))) ?? null;
   }
 
   /** A restart of the site's link that the last remote access change started, until a read
@@ -481,6 +526,7 @@ export class SitePageState {
     if (parts.includes("apiKeys") || parts.includes("users")) void this.loadSecurity();
     if (parts.includes("remoteAccess")) void this.loadRemoteAccess();
     if (parts.includes("cloudBackup")) void this.loadCloudBackup();
+    if (parts.includes("storage")) void this.loadLocations();
   }
 
   /** A `siteEvent`: "Recently" gets it at once (no refetch). */

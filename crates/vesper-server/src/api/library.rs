@@ -42,6 +42,9 @@ pub(super) fn routes() -> Router<AppState> {
             get(playlist).put(update_playlist).delete(delete_playlist),
         )
         .route("/playlists/{id}/edits", post(edit_playlist))
+        .route("/playlists/{id}/media", get(playlist_media))
+        .route("/playlists/{id}/media/first", post(playlist_media_first))
+        .route("/playlists/{id}/ready-check", post(ready_check))
         .route("/playlists/{id}/duplicate", post(duplicate_playlist))
         .route("/looks", get(looks))
 }
@@ -282,6 +285,29 @@ async fn playlists(State(app): State<AppState>) -> ApiResult<Vec<PlaylistTreeNod
     ok(tree(&app.shared.data(), &app.shared.last_used.times()))
 }
 
+/// What a playlist's item is called in lists: its own name, else what it refers to.
+pub(crate) fn item_name(d: &ShowData, it: &model::PlaylistItem) -> String {
+    if let Some(n) = it.name.as_ref().filter(|n| !n.is_empty()) {
+        return n.clone();
+    }
+    match &it.kind {
+        PlaylistItemKind::Presentation {
+            presentation: l, ..
+        } => d
+            .content
+            .presentation(l.id)
+            .map(|p| p.name.clone())
+            .or_else(|| l.name.clone())
+            .unwrap_or_else(|| "Missing presentation".into()),
+        PlaylistItemKind::Media(t) => d.content.asset_name(t.asset),
+        PlaylistItemKind::Header { name, .. } => name.clone(),
+        PlaylistItemKind::VideoInput(_) => "Video input".into(),
+        PlaylistItemKind::Placeholder => "Placeholder".into(),
+        PlaylistItemKind::Unsupported { source_type, .. } => source_type.clone(),
+        PlaylistItemKind::Unknown => "Unknown item".into(),
+    }
+}
+
 async fn playlist(
     State(app): State<AppState>,
     Path(id): Path<String>,
@@ -307,28 +333,9 @@ async fn playlist(
                     .map(|p| summary(&d, p, &used)),
                 _ => None,
             };
-            let fallback = match &it.kind {
-                PlaylistItemKind::Presentation {
-                    presentation: l, ..
-                } => presentation
-                    .as_ref()
-                    .map(|p| p.name.clone())
-                    .or_else(|| l.name.clone())
-                    .unwrap_or_else(|| "Missing presentation".into()),
-                PlaylistItemKind::Media(t) => d.content.asset_name(t.asset),
-                PlaylistItemKind::Header { name, .. } => name.clone(),
-                PlaylistItemKind::VideoInput(_) => "Video input".into(),
-                PlaylistItemKind::Placeholder => "Placeholder".into(),
-                PlaylistItemKind::Unsupported { source_type, .. } => source_type.clone(),
-                PlaylistItemKind::Unknown => "Unknown item".into(),
-            };
             PlaylistItemDetail {
                 id: it.id,
-                display_name: it
-                    .name
-                    .clone()
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or(fallback),
+                display_name: item_name(&d, it),
                 name: it.name.clone(),
                 enabled: it.enabled,
                 kind: it.kind.clone(),
@@ -343,6 +350,55 @@ async fn playlist(
         purpose: *purpose,
         items,
     })
+}
+
+async fn playlist_media(state: State<AppState>, id: Path<String>) -> ApiResult<PlaylistMedia> {
+    playlist_media_now(state, id, false).await
+}
+
+async fn playlist_media_first(
+    state: State<AppState>,
+    id: Path<String>,
+) -> ApiResult<PlaylistMedia> {
+    playlist_media_now(state, id, true).await
+}
+
+/// How the media of a playlist's items stand here; `first`: brought here before the rest.
+async fn playlist_media_now(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    first: bool,
+) -> ApiResult<PlaylistMedia> {
+    let id: PlaylistId = parse_id(&id, "playlist id")?;
+    let d = app.shared.data();
+    let r = tokio::task::spawn_blocking(move || {
+        let items = match &d.content.playlists.get(&id)?.kind {
+            PlaylistNodeKind::Playlist { items, .. } => items.as_slice(),
+            _ => &[],
+        };
+        if first {
+            crate::codex::mirror::playlist_media_first(&d.content, items);
+        }
+        Some(crate::codex::mirror::playlist_media(&d.content, items))
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+    match r {
+        Some(items) => ok(PlaylistMedia { items }),
+        None => Err(err(
+            ErrorCode::NotFound,
+            format!("playlist {} not found", id.0),
+        )),
+    }
+}
+
+/// The "Check Ready" check ([`crate::ready`]).
+async fn ready_check(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<protocol::ReadyCheck> {
+    let id: PlaylistId = parse_id(&id, "playlist id")?;
+    ok(crate::ready::check(&app, id).await?)
 }
 
 async fn looks(State(app): State<AppState>) -> ApiResult<Vec<model::Look>> {

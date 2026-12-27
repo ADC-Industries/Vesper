@@ -67,6 +67,7 @@ mod omt;
 mod pairing;
 mod pp_import;
 mod presence;
+mod ready;
 mod releases;
 mod remote_compat;
 mod reports;

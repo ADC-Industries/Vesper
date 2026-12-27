@@ -23,6 +23,7 @@
 //! | `GET  /api/v1/playlists` | folder / playlist tree |
 //! | `GET  /api/v1/playlists/{id}` | a playlist with its items resolved |
 //! | `GET  /api/v1/playlists/{id}/order-of-service`, `….pdf` | the playlist as an order of service (words, CCLI lines, notes as asked), JSON or PDF ([`crate::exports`]) |
+//! | `POST /api/v1/playlists/{id}/ready-check` | what would go wrong with the playlist in a service ([`crate::ready`]) |
 //! | `GET  /api/v1/looks` | documents |
 //! | `GET/POST /api/v1/clear-groups`, `GET/PUT/DELETE /api/v1/clear-groups/{id}` | clear groups of the active collection, with revisions (`If-Match`; [`crate::showdocs`]) |
 //! | `POST /api/v1/looks/import`, `…/import/apply` | looks, masks and audio inputs from another program, compared with this server's (the package-import role; [`crate::look_import`]) |
@@ -90,6 +91,7 @@ mod exports;
 pub(crate) use exports::download_headers;
 mod inputs;
 mod library;
+pub(crate) use library::item_name;
 mod looks;
 mod machine;
 mod media;
@@ -150,7 +152,8 @@ use model::{
 use protocol::{
     ApiError, Command, CommandResponse, ErrorCode, LibrarySummary, MediaAssetInfo, MediaBinDetail,
     MediaBinItemInfo, MediaBinNode, MediaBinNodeType, PairRequest, PlaylistDetail,
-    PlaylistItemDetail, PlaylistNodeType, PlaylistTreeNode, PresentationSummary, ServerInfo,
+    PlaylistItemDetail, PlaylistMedia, PlaylistNodeType, PlaylistTreeNode, PresentationSummary,
+    ServerInfo,
 };
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -254,6 +257,7 @@ pub const CAPABILITIES: &[&str] = &[
     "transeptThumbs",
     "cantor",
     "cantorIdnHeadphones",
+    "readyCheck",
 ];
 
 /// Builds the router.
@@ -315,6 +319,7 @@ pub fn router(app: AppState) -> Router {
         .merge(vesper_scripture::api::routes::<AppState>())
         .merge(crate::site::api::routes::<AppState>())
         .merge(crate::codex::api::routes())
+        .merge(crate::cloud_restore::routes())
         .merge(updates::routes())
         .merge(server_machine::routes())
         .merge(machine::routes())

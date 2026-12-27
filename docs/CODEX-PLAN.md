@@ -124,7 +124,7 @@ Devices' per-box picker. See the protocol README's "Several Codexes".
   by default; Oriel: a tick box "Include the site's identity"). Scheduled exports on the site's
   server always hold it. See "M13" below.
 - **The Codex's own membership is part of Vesper**: the site's device list marks it `builtIn`,
-  Oriel shows it as "Codex (built-in)" with no remove button, and the server refuses removing
+  Oriel lists it under the server (never as a machine) with no remove button, and the server refuses removing
   it (`409`).
 - **Unused pairing keys** (Site Manager, not the Codex): only keys Vesper recorded as made for a
   pairing are revoked when still unused after 24 h; never a key picked by its name.
@@ -497,7 +497,7 @@ doesn't run the site's Site Manager); scheduled exports on the site's server alw
   DeviceRole::App)` (`codex::member`), idempotently (an existing membership is returned as it
   is), with `dir = <data>/machine/codex-member/`, and keeps the `Enrollment` for M8. Vesper wires
   no self-approval of its own. In the site's device list it is marked `builtIn` (owner,
-  2026-11-23): Oriel shows it as "Codex (built-in)", part of Vesper, with no remove button, and
+  2026-11-23): Oriel lists it under the server, part of Vesper (never as a machine), with no remove button, and
   the server refuses removing it (`409`: it would only join again at the next start).
 - **Show boxes** use their own `Enrollment` and `Channel` (no IDN Node). Discovery runs through
   the site directory on the trust connection, with no multicast. Peers are addressed by
