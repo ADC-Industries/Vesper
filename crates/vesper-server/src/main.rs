@@ -412,6 +412,8 @@ async fn run() -> anyhow::Result<()> {
         },
         // whisper in a worker process of this program (`vesper --idn-captions-worker`).
         captions: vesper_server::captions::CaptionsOptions::this_program(),
+        // Transcripts of recordings: whisper in the same worker.
+        transcripts: Default::default(),
         codex: vesper_server::codex::CodexOptions {
             max_upload_bytes: a.max_upload_gib.saturating_mul(1 << 30),
             media_workers: a.media_workers.clamp(1, 8),

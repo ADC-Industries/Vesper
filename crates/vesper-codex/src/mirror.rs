@@ -1388,9 +1388,8 @@ fn cache_status(c: &Cache, pinned: u32) -> CodexCacheStatus {
     s
 }
 
-/// The library items the box's playlists and media bins use: the media they trigger, and the
-/// media of the presentations they hold.
-pub fn scheduled_items(c: &crate::data::CollectionContent) -> BTreeSet<String> {
+/// The media assets `v` names (every `asset` in it).
+fn named_assets(v: &impl Serialize) -> HashSet<model::MediaAssetId> {
     fn walk(v: &serde_json::Value, out: &mut HashSet<model::MediaAssetId>) {
         match v {
             serde_json::Value::Object(m) => {
@@ -1408,41 +1407,119 @@ pub fn scheduled_items(c: &crate::data::CollectionContent) -> BTreeSet<String> {
             _ => {}
         }
     }
+    let mut out = HashSet::new();
+    if let Ok(v) = serde_json::to_value(v) {
+        walk(&v, &mut out);
+    }
+    out
+}
+
+/// The media a playlist item uses: what it triggers, or its presentation's.
+pub fn playlist_item_assets(
+    c: &crate::data::CollectionContent,
+    it: &model::PlaylistItem,
+) -> HashSet<model::MediaAssetId> {
+    match &it.kind {
+        PlaylistItemKind::Presentation { presentation, .. } => c
+            .presentation(presentation.id)
+            .map(|p| c.presentation_assets(p).into_iter().collect())
+            .unwrap_or_default(),
+        other => named_assets(other),
+    }
+}
+
+/// The library items the box's playlists and media bins use: the media they trigger, and the
+/// media of the presentations they hold.
+pub fn scheduled_items(c: &crate::data::CollectionContent) -> BTreeSet<String> {
     let mut assets = HashSet::new();
     let mut presentations = HashSet::new();
     for node in c.playlists.values() {
         if let PlaylistNodeKind::Playlist { items, .. } = &node.kind {
             for it in items {
-                match &it.kind {
-                    PlaylistItemKind::Presentation { presentation, .. } => {
-                        presentations.insert(presentation.id);
-                    }
-                    other => {
-                        if let Ok(v) = serde_json::to_value(other) {
-                            walk(&v, &mut assets);
-                        }
-                    }
+                // (Each presentation once, however many playlists hold it.)
+                if let PlaylistItemKind::Presentation { presentation, .. } = &it.kind
+                    && !presentations.insert(presentation.id)
+                {
+                    continue;
                 }
+                assets.extend(playlist_item_assets(c, it));
             }
         }
     }
     for b in c.media_bins.iter() {
-        if let Ok(v) = serde_json::to_value(b) {
-            walk(&v, &mut assets);
-        }
-    }
-    for p in presentations {
-        if let Some(p) = c.presentation(p) {
-            assets.extend(c.presentation_assets(p));
-        }
+        assets.extend(named_assets(&b));
     }
     assets
         .into_iter()
-        .filter_map(|a| match &c.assets.get(&a)?.location {
-            AssetLocation::Library { id, .. } => Some(id.clone()),
-            _ => None,
+        .filter_map(|a| library_item(c, a))
+        .collect()
+}
+
+/// The library item of asset `a`, when that is where it is.
+fn library_item(c: &crate::data::CollectionContent, a: model::MediaAssetId) -> Option<String> {
+    match &c.assets.get(&a)?.location {
+        AssetLocation::Library { id, .. } => Some(id.clone()),
+        _ => None,
+    }
+}
+
+/// How the media of a playlist's items stand on this box, in the playlist's order; items
+/// without media are left out.
+pub fn playlist_media(
+    c: &crate::data::CollectionContent,
+    items: &[model::PlaylistItem],
+) -> Vec<protocol::PlaylistItemMedia> {
+    use super::library::Arrival;
+    use protocol::PlaylistMediaState as S;
+    items
+        .iter()
+        .filter_map(|it| {
+            let assets = playlist_item_assets(c, it);
+            if assets.is_empty() {
+                return None;
+            }
+            let (mut here, mut missing, mut part) = (0, 0, 0.0);
+            let mut state = S::Here;
+            for a in &assets {
+                let (s, p) = if c.asset_path(*a).is_ok() {
+                    (S::Here, 1.0)
+                } else {
+                    match library_item(c, *a).map(|id| c.library.arrival(&id)) {
+                        // (Here since the look for its file, or gone from the disk.)
+                        None | Some(Arrival::Here | Arrival::Missing) => (S::Missing, 0.0),
+                        Some(Arrival::Elsewhere) => (S::Elsewhere, 0.0),
+                        Some(Arrival::Waiting) => (S::Waiting, 0.0),
+                        Some(Arrival::Coming(p)) => (S::Arriving, p),
+                    }
+                };
+                here += u32::from(s == S::Here);
+                missing += u32::from(s == S::Missing);
+                part += p;
+                state = state.max(s);
+            }
+            let files = assets.len() as u32;
+            Some(protocol::PlaylistItemMedia {
+                id: it.id,
+                state,
+                files,
+                here,
+                missing,
+                progress: part / files as f32,
+            })
         })
         .collect()
+}
+
+/// Brings the media of playlist items `items` to this box before the rest, in their order.
+/// Blocking.
+pub fn playlist_media_first(c: &crate::data::CollectionContent, items: &[model::PlaylistItem]) {
+    let mut ids = Vec::new();
+    for it in items.iter().filter(|i| i.enabled) {
+        let mut assets: Vec<_> = playlist_item_assets(c, it).into_iter().collect();
+        assets.sort_by_key(|a| a.0);
+        ids.extend(assets.into_iter().filter_map(|a| library_item(c, a)));
+    }
+    c.library.bring_first(&ids);
 }
 
 /// The mirror's loop (see the module docs).
@@ -2601,14 +2678,12 @@ fn find_site_codex(channel: &Arc<Channel>) -> std::io::Result<Library> {
     Library::find_on_via(channel.clone(), &pick.fingerprint, FIND)
 }
 
-/// Media of the shown collection a cue uses: the library items not on this box yet are
+/// Media of the shown collection a cue uses: the library items not on this box yet (on a show
+/// box, or while a restore brings them back) are
 /// wanted now (copied before the pinned ones still missing). Their names, for a notice. (An
 /// item the cache doesn't list yet, just added to the Codex, counts: it is copied once the
 /// cache has caught up with the library.)
 pub fn want(sh: &Shared, assets: &[model::MediaAssetId]) -> Vec<String> {
-    if !sh.library().is_remote() {
-        return Vec::new();
-    }
     let data = sh.data();
     let mut copying = Vec::new();
     for a in assets {
@@ -2617,13 +2692,25 @@ pub fn want(sh: &Shared, assets: &[model::MediaAssetId]) -> Vec<String> {
         };
         // (A prepared asset whose copy is still copying plays its original meanwhile.)
         if let AssetLocation::Library { id, .. } = &asset.location
-            && !sh.library().want(id)
+            && !wanted(sh.library(), id)
             && data.content.asset_path(*a).is_err()
         {
             copying.push(asset.name.clone());
         }
     }
     copying
+}
+
+/// Whether item `id` is here; wanted now when it isn't.
+fn wanted(lib: &super::library::MediaLibrary, id: &str) -> bool {
+    if lib.is_remote() {
+        return lib.want(id);
+    }
+    if !lib.copying(id) {
+        return true;
+    }
+    lib.bring_first(&[id.to_string()]);
+    false
 }
 
 #[cfg(test)]

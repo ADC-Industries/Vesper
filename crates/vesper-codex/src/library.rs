@@ -36,6 +36,9 @@
 //!   box hosting the Codex they are the library's own files, followed with its changes; on a
 //!   show box the cache keeps every font of the library (`pin_kinds` for [`HOLDER`],
 //!   [`super::mirror`]), and a font not copied yet is simply not there yet.
+//! - **Transcripts** of its sound and the desk's recordings are the library's own (kept beside
+//!   what they are of), made by the transcriber the server gives it
+//!   ([`MediaLibrary::set_transcriber`]), only when a person asks.
 //! - **Originals** (an imported PowerPoint deck's own file, kept beside what it became): an
 //!   item of kind `document` in the [`ORIGINALS_FOLDER`] folder, attached to the import's first
 //!   new picture with the role [`ORIGINAL_ROLE`] (IDN's `attach`: it goes into the trash and
@@ -94,6 +97,8 @@ pub struct ItemFile {
     pub rev: u64,
     /// Its file's bytes.
     pub size: u64,
+    /// A restore from a backup is bringing its file back: listed, not here yet.
+    pub coming: bool,
 }
 
 impl ItemFile {
@@ -103,8 +108,24 @@ impl ItemFile {
             sha256: it.sha256.clone(),
             rev: it.rev,
             size: it.size,
+            coming: it.coming.is_some(),
         }
     }
+}
+
+/// How much of an item's file is on this box ([`MediaLibrary::arrival`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Arrival {
+    /// Here.
+    Here,
+    /// On its way: the part of it that is here, 0 to 1.
+    Coming(f32),
+    /// Its turn hasn't come.
+    Waiting,
+    /// Kept elsewhere, and copied here only when a cue wants it.
+    Elsewhere,
+    /// Not in the library, or copying it failed.
+    Missing,
 }
 
 /// One font of the library as this box knows it ([`MediaLibrary::fonts`]).
@@ -249,6 +270,14 @@ pub fn to_library_item(i: idn_library::Item) -> protocol::LibraryItem {
     }
 }
 
+/// `done` of `total`, 0 to 1.
+fn part(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        return 0.0;
+    }
+    (done as f64 / total as f64).clamp(0.0, 1.0) as f32
+}
+
 /// A show box's cache state of an item, as the Codex tells clients.
 pub(crate) fn cache_state(s: &ItemState) -> protocol::LibraryItemState {
     use protocol::LibraryItemState as S;
@@ -280,6 +309,8 @@ pub struct MediaLibrary {
     state: RwLock<State>,
     /// Item ID → its file, as last looked at.
     items: RwLock<HashMap<String, ItemFile>>,
+    /// The items a restore brings back first, as asked ([`MediaLibrary::bring_first`]).
+    first: std::sync::Mutex<Vec<String>>,
     /// Merged ID → the ID of the item it was merged into (IDN's merge: a dropped copy's ID
     /// answers as the kept item for ever), as last looked at.
     aliases: RwLock<HashMap<String, String>>,
@@ -310,6 +341,8 @@ pub struct MediaLibrary {
     fonts: RwLock<Vec<FontItem>>,
     /// Where their files on this box go when they change.
     font_sink: OnceLock<FontSink>,
+    /// What writes the library's sound out ([`MediaLibrary::set_transcriber`]).
+    transcriber: OnceLock<Arc<dyn idn_library::Transcriber>>,
 }
 
 /// Sets and items' data the library's feed told changed ([`MediaLibrary::take_changed`]).
@@ -364,6 +397,7 @@ impl MediaLibrary {
         Arc::new(MediaLibrary {
             state: RwLock::new(State::Closed),
             items: RwLock::new(HashMap::new()),
+            first: std::sync::Mutex::new(Vec::new()),
             aliases: RwLock::new(HashMap::new()),
             used: RwLock::new(HashMap::new()),
             stop: Arc::new(AtomicBool::new(false)),
@@ -379,6 +413,7 @@ impl MediaLibrary {
             sets_in_use: std::sync::atomic::AtomicUsize::new(0),
             fonts: RwLock::new(Vec::new()),
             font_sink: OnceLock::new(),
+            transcriber: OnceLock::new(),
         })
     }
 
@@ -390,6 +425,15 @@ impl MediaLibrary {
             && let Some(s) = self.font_sink.get()
         {
             s(files);
+        }
+    }
+
+    /// What makes the transcripts of the library's sound when a person asks for one (the
+    /// server's, once): given to the library open now and at every later opening.
+    pub fn set_transcriber(&self, t: Arc<dyn idn_library::Transcriber>) {
+        let _ = self.transcriber.set(t.clone());
+        if let Some(server) = self.server() {
+            server.set_transcriber(Some(t));
         }
     }
 
@@ -464,6 +508,9 @@ impl MediaLibrary {
                 *write(&self.items) = items;
                 *write(&self.aliases) = aliases;
                 *write(&self.state) = State::Open(server.clone());
+                if let Some(t) = self.transcriber.get() {
+                    server.set_transcriber(Some(t.clone()));
+                }
                 self.refresh_fonts(&server);
                 let (me, weak) = (Arc::downgrade(self), Arc::downgrade(&server));
                 let spawned = std::thread::Builder::new()
@@ -538,6 +585,7 @@ impl MediaLibrary {
             }
         }
         match self.item(id) {
+            Some(f) if f.coming => Err("still coming back from the backup".into()),
             Some(f) => Ok(f.path),
             None => Err(format!("item {id} {NOT_IN_LIBRARY}")),
         }
@@ -552,6 +600,7 @@ impl MediaLibrary {
             State::Open(_) => {
                 let file = self.item(id);
                 let (state, rev) = match &file {
+                    Some(f) if f.coming => (S::Waiting, Some(f.rev)),
                     Some(f) => (S::Local, Some(f.rev)),
                     None => (S::Missing, None),
                 };
@@ -791,6 +840,7 @@ impl MediaLibrary {
                     sha256: e.sha256.clone(),
                     rev: e.rev,
                     size: e.size,
+                    coming: false,
                 },
             );
         }
@@ -1017,8 +1067,72 @@ impl MediaLibrary {
         false
     }
 
-    /// On a show box: item `id` is in the site's library but not on this box yet (being
-    /// copied, waiting, or copied when triggered).
+    /// Brings the files of items `ids` here before the others still on their way: copies on a
+    /// show box, files a restore from a backup fetches on the library's box. What was asked
+    /// for before comes right after them. Those here already are passed over.
+    pub fn bring_first(&self, ids: &[String]) {
+        if let Some(cache) = self.cache() {
+            for id in ids {
+                if !matches!(cache.state(id), ItemState::Local(_)) {
+                    cache.want(id);
+                }
+            }
+            return;
+        }
+        let Some(server) = self.server() else { return };
+        // IDN forgets the earlier list with each new one: it is kept here.
+        let mut first = crate::lock(&self.first);
+        let mut now: Vec<String> = Vec::new();
+        for id in ids.iter().chain(first.iter()) {
+            let id = self.canonical(id);
+            if !now.contains(&id) && self.item(&id).is_some_and(|f| f.coming) {
+                now.push(id);
+            }
+        }
+        if *first == now {
+            return;
+        }
+        if !now.is_empty()
+            && let Err(e) = server.coming_first(&now)
+        {
+            // The restore ended meanwhile.
+            tracing::debug!("media first: {e}");
+        }
+        *first = now;
+    }
+
+    /// A restore from a backup is bringing items' files back.
+    pub fn restoring(&self) -> bool {
+        self.server().is_some_and(|s| s.coming_now().is_some())
+    }
+
+    /// How much of item `id` is on this box.
+    pub fn arrival(&self, id: &str) -> Arrival {
+        match &*read(&self.state) {
+            State::Open(server) => match self.item(id) {
+                None => Arrival::Missing,
+                Some(f) if !f.coming => Arrival::Here,
+                Some(_) => match server.item(&self.canonical(id)).and_then(|i| i.coming) {
+                    None => Arrival::Here,
+                    // (Partly here already: its other files wait for their turn.)
+                    Some(c) if !c.fetching && c.owed_bytes >= c.bytes => Arrival::Waiting,
+                    Some(c) => Arrival::Coming(part(c.bytes.saturating_sub(c.owed_bytes), c.bytes)),
+                },
+            },
+            State::Remote(None) => Arrival::Waiting,
+            State::Remote(Some(cache)) => match cache.state(id) {
+                ItemState::Local(_) => Arrival::Here,
+                ItemState::Fetching { done, total } => Arrival::Coming(part(done, total)),
+                ItemState::Waiting => Arrival::Waiting,
+                ItemState::NotLocal => Arrival::Elsewhere,
+                ItemState::Missing | ItemState::Failed(_) => Arrival::Missing,
+            },
+            State::Closed | State::Failed(_) => Arrival::Missing,
+        }
+    }
+
+    /// Item `id` is in the library but not on this box yet: on a show box being copied,
+    /// waiting, or copied when triggered; on the library's box still being restored.
     pub fn copying(&self, id: &str) -> bool {
         match &*read(&self.state) {
             State::Remote(None) => true,
@@ -1026,6 +1140,7 @@ impl MediaLibrary {
                 cache.state(id),
                 ItemState::Fetching { .. } | ItemState::Waiting | ItemState::NotLocal
             ),
+            State::Open(_) => self.item(id).is_some_and(|f| f.coming),
             _ => false,
         }
     }
@@ -1594,6 +1709,95 @@ mod tests {
         assert_eq!(lib.list("", None, 100).unwrap().total, 3, "no item twice");
         lib.stop();
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A restore from a backup lists items before their files are here: the Codex says they
+    /// are on their way (never "missing"), brings the asked ones first with what was asked
+    /// before right after them, and plays them once they are in. Synthetic files.
+    #[test]
+    fn a_restores_items_are_on_their_way_until_their_files_are_here() {
+        let root =
+            std::env::temp_dir().join(format!("vesper-codex-coming-{}", uuid::Uuid::new_v4()));
+        let (from, to) = (root.join("lost"), root.join("new"));
+        let wait = |what: &str, ok: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !ok() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        for n in ["one", "two", "three"] {
+            let bytes = format!("synthetic picture {n} ").repeat(64);
+            std::fs::write(from.join(format!("{n}.png")), bytes).unwrap();
+        }
+        let lost = MediaLibrary::new();
+        lost.ensure_open(&from);
+        wait("the lost library lists its files", &|| {
+            lost.items().len() == 3
+        });
+        let ids: HashMap<String, String> = lost
+            .server()
+            .unwrap()
+            .catalog()
+            .items
+            .into_iter()
+            .map(|i| (i.path, i.id))
+            .collect();
+        lost.stop();
+        let copy: Value =
+            serde_json::from_str(&idn_library::index::readable_index(&from).unwrap()).unwrap();
+
+        let lib = MediaLibrary::new();
+        lib.ensure_open(&to);
+        let srv = lib.server().unwrap();
+        let paths: Vec<(String, String)> = ids.keys().map(|p| (p.clone(), p.clone())).collect();
+        let expected = srv.expect_back(&copy, &paths);
+        assert_eq!(expected.expected, 3);
+        let files: Vec<(String, u64)> = ids
+            .keys()
+            .map(|p| (p.clone(), std::fs::metadata(from.join(p)).unwrap().len()))
+            .collect();
+        srv.coming_begin(&files);
+        let (one, two, three) = (&ids["one.png"], &ids["two.png"], &ids["three.png"]);
+        wait("the items are on their way", &|| {
+            [one, two, three]
+                .iter()
+                .all(|i| lib.arrival(i) == Arrival::Waiting)
+        });
+        assert!(lib.copying(one));
+        assert!(lib.resolve(one).unwrap_err().contains("coming back"));
+
+        lib.bring_first(std::slice::from_ref(two));
+        lib.bring_first(std::slice::from_ref(three));
+        let turns = ["three.png", "two.png", "one.png"].map(|p| srv.coming_turn(p));
+        assert!(
+            turns.is_sorted_by(|a, b| a < b),
+            "newest asked first: {turns:?}"
+        );
+
+        for (path, time, _) in &expected.times {
+            let part = to.join(format!(".{path}.part"));
+            std::fs::copy(from.join(path), &part).unwrap();
+            let f = std::fs::File::options().write(true).open(&part).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(*time))
+                .unwrap();
+            drop(f);
+            std::fs::rename(&part, to.join(path)).unwrap();
+            srv.coming_fetched(path);
+        }
+        wait("the items are here", &|| {
+            [one, two, three]
+                .iter()
+                .all(|i| lib.arrival(i) == Arrival::Here && lib.resolve(i).is_ok())
+        });
+        srv.coming_end();
+        assert!(!lib.copying(one));
+        assert_eq!(lib.arrival("no such item"), Arrival::Missing);
+        drop(srv);
+        lib.stop();
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// IDN Beta64's merge: a dropped copy's ID answers as the kept item for ever. The Codex

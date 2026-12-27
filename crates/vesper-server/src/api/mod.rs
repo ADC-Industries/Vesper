@@ -44,6 +44,7 @@
 //! | `GET  /api/v1/diagnostics` | render and load issues |
 //! | `GET  /api/v1/diagnostics/idn` | IDN's network checks on this machine (operator) |
 //! | `GET/PUT /api/v1/captions/config`, `POST /api/v1/captions/lines`, `GET /api/v1/captions/models` | live captions ([`crate::captions`]) |
+//! | `/api/v1/transcripts…` | transcripts of recordings, made when a person asks ([`transcripts`]) |
 //! | `GET  /api/v1/server/details` | this Vesper's version, OS, CPU, GPU, uptime and products (G9) |
 //! | `GET  /api/v1/server/stats` | health counters: frame pacing per screen, video decoders, process memory, threads, files (soak) |
 //! | `GET/POST /api/v1/macros`, `GET/PUT/DELETE /api/v1/macros/{id}` | macros of the active collection, with revisions (`If-Match`; [`crate::showdocs`]); `triggerMacro` runs one |
@@ -109,6 +110,7 @@ mod stage;
 mod streaming;
 mod themes;
 mod thumbnails;
+mod transcripts;
 mod transept;
 mod transept_captions;
 mod transept_library;
@@ -150,7 +152,8 @@ use model::{
 use protocol::{
     ApiError, Command, CommandResponse, ErrorCode, LibrarySummary, MediaAssetInfo, MediaBinDetail,
     MediaBinItemInfo, MediaBinNode, MediaBinNodeType, PairRequest, PlaylistDetail,
-    PlaylistItemDetail, PlaylistNodeType, PlaylistTreeNode, PresentationSummary, ServerInfo,
+    PlaylistItemDetail, PlaylistMedia, PlaylistNodeType, PlaylistTreeNode, PresentationSummary,
+    ServerInfo,
 };
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -254,6 +257,7 @@ pub const CAPABILITIES: &[&str] = &[
     "transeptThumbs",
     "cantor",
     "cantorIdnHeadphones",
+    "transcripts",
 ];
 
 /// Builds the router.
@@ -312,9 +316,11 @@ pub fn router(app: AppState) -> Router {
         .merge(remote::routes())
         .merge(scripture::routes())
         .merge(captions::routes())
+        .merge(transcripts::routes())
         .merge(vesper_scripture::api::routes::<AppState>())
         .merge(crate::site::api::routes::<AppState>())
         .merge(crate::codex::api::routes())
+        .merge(crate::cloud_restore::routes())
         .merge(updates::routes())
         .merge(server_machine::routes())
         .merge(machine::routes())

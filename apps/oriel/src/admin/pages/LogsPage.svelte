@@ -7,7 +7,7 @@
   import type { SiteDevice } from "$protocol";
   import { Button } from "@vesper/ui";
   import { useSite } from "../../lib/site/host";
-  import { deviceName } from "../../lib/pages/site/logic";
+  
   import DeviceLogs from "../../lib/pages/site/DeviceLogs.svelte";
   import type { AdminState } from "../admin.svelte";
   import { logChoice, logSourceText, logValue } from "../status";
@@ -35,7 +35,7 @@
     <option value="launcher">Vesper Launcher on the server machine</option>
     {#if withLogs.length}
       <optgroup label="IDN Node log snapshots">
-        {#each withLogs as d (d.fingerprint)}<option value="node:{d.fingerprint}">{deviceName(d)}</option>{/each}
+        {#each withLogs as d (d.fingerprint)}<option value="node:{d.fingerprint}">{d.name}</option>{/each}
       </optgroup>
     {/if}
   </select>

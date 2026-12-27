@@ -1,7 +1,7 @@
 <script lang="ts">
   // The bottom bin's Audio tab, right side: the selected audio bin's or audio playlist's files
-  // (click to play on the Audio layer, right-click for Add to / Remove from Playlist, drag a
-  // bin's file onto an audio playlist), shuffle / repeat and a filter. A bin's files are in the
+  // (click to play on the Audio layer, right-click for Add to / Remove from Playlist and
+  // Transcript…, drag a bin's file onto an audio playlist), shuffle / repeat and a filter. A bin's files are in the
   // operator's order (the sort button, listSort.ts); a playlist keeps its saved order. The
   // transport and the Audio layer's volume are in the right column.
   import ArrowDown from "lucide-svelte/icons/arrow-down";
@@ -16,6 +16,7 @@
   import { useLive } from "../../live";
   import type { MenuItem } from "../../shell/menu";
   import { drag } from "../../dnd.svelte";
+  import { transcripts } from "../../state/transcripts.svelte";
   import SortControl from "../../components/SortControl.svelte";
   import { binTimes, sortBinItems, timeNote } from "../../listSort";
   import { listSorts } from "../../state/listSorts.svelte";
@@ -100,6 +101,10 @@
       });
     } else if (s.kind === "playlist") {
       items.push({ type: "separator" }, { type: "item", id: "remove", label: "Remove from Playlist", run: () => void mediaState.removeAudioItem(s.id, r.id) });
+    }
+    if (r.asset && transcripts.offered) {
+      const asset = r.asset;
+      items.push({ type: "separator" }, { type: "item", id: "transcript", label: "Transcript…", run: () => void transcripts.open(asset, r.name) });
     }
     openMenu(e, items);
   }

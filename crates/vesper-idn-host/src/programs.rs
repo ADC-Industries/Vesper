@@ -122,8 +122,8 @@ pub fn init(chosen: Option<PathBuf>) -> Option<PathBuf> {
     dir()
 }
 
-/// Sets IDN's programs folder to `dir` (`false` when the process had one already: IDN keeps
-/// the first).
+/// Sets IDN's programs folder to `dir` (`false` when the process has another one already: IDN
+/// keeps the first).
 pub fn set(dir: &Path) -> bool {
     idn_common::paths::set_programs_dir(dir.to_path_buf())
 }

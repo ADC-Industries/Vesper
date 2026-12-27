@@ -49,6 +49,10 @@ peaks: boolean,
  */
 libraryId?: string, 
 /**
+ * The languages it has a transcript in, of the whole or of a track (`/transcripts`).
+ */
+transcripts: Array<string>, 
+/**
  * Its markers, in order of their place.
  */
 markers: Array<CantorMarker>, };

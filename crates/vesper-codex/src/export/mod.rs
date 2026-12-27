@@ -371,10 +371,12 @@ pub(crate) async fn make(
         server_name: identity.name.clone(),
         version: sh.version().into(),
         collections: Vec::new(),
+        active: Some(sh.codex().active),
         backup_sets: 0,
         snapshots: 0,
         site: false,
         media_included: false,
+        devices: sh.site().own_machines(),
     };
     let copied = {
         let _w = sh.codex_writer().exclusive().await;

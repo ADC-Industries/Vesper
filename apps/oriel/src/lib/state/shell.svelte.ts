@@ -72,6 +72,8 @@ class Shell {
   showPpImport = $state(false);
   /** The version history dialog (`state/packages`). */
   showVersions = $state(false);
+  /** A sound's transcript (`state/transcripts`). */
+  showTranscript = $state(false);
   /** The live output dialog (the old toolbar's "Live" popover). */
   showLive = $state(false);
   /** File ▸ Export's slides and order of service, File ▸ Print… (`components/ExportDialog`). */
@@ -206,6 +208,7 @@ class Shell {
     this.showOpenFrom = false;
     this.showPpImport = false;
     this.showVersions = false;
+    this.showTranscript = false;
     this.showLive = false;
     this.exportDialog = null;
     this.messageEditor = null;
@@ -248,6 +251,7 @@ class Shell {
     this.showOpenFrom = false;
     this.showPpImport = false;
     this.showVersions = false;
+    this.showTranscript = false;
     this.showLive = false;
     this.exportDialog = null;
     this.messageEditor = null;
@@ -285,6 +289,7 @@ class Shell {
       this.showOpenFrom ||
       this.showPpImport ||
       this.showVersions ||
+      this.showTranscript ||
       this.showLive ||
       this.exportDialog !== null ||
       this.messageEditor !== null ||

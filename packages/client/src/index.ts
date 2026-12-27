@@ -26,3 +26,5 @@ export * from "./state";
 export * from "./storage";
 export * from "./talkbackClient.svelte";
 export * from "./tauri";
+export * from "./transcripts";
+export * from "./transcripts.svelte";

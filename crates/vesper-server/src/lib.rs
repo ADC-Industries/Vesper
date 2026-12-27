@@ -96,6 +96,7 @@ pub mod audio_inputs;
 pub mod cantor;
 pub mod captions;
 pub mod ccli;
+pub mod cloud_restore;
 pub mod codex;
 pub mod communication;
 pub mod config;
@@ -127,6 +128,7 @@ pub mod presence;
 pub mod preview;
 pub mod releases;
 pub mod remote_compat;
+pub mod service_on;
 pub mod show;
 pub mod showdocs;
 pub mod signage;
@@ -135,6 +137,7 @@ pub mod stage;
 pub mod themes;
 pub mod thumbs;
 pub mod timers;
+pub mod transcripts;
 pub mod transept;
 pub mod transept_sound;
 pub mod transept_streams;
@@ -239,6 +242,8 @@ pub struct ServerConfig {
     /// How live captions' speech engine runs: the program whisper runs in (see
     /// [`captions::CaptionsOptions`]; the `vesper` binary passes itself).
     pub captions: captions::CaptionsOptions,
+    /// How transcripts of recordings are made (see [`transcripts`]).
+    pub transcripts: transcripts::TranscriptsOptions,
     /// What makes the IDN doctor report of `GET /api/v1/diagnostics/idn` (`None`: IDN's checks
     /// on this machine, [`idn_doctor::run_checks`]; tests pass a synthetic report).
     pub idn_doctor: Option<idn_doctor::DoctorRun>,
@@ -279,6 +284,7 @@ impl ServerConfig {
             slide_pictures: pptx_import::render::Renderer::Auto,
             translation: translate::TranslateOptions::default(),
             captions: captions::CaptionsOptions::default(),
+            transcripts: transcripts::TranscriptsOptions::default(),
             idn_doctor: None,
             launcher_api: format!("http://{}", vesper_launcher::config::DEFAULT_LISTEN),
             cantor_phone_port: protocol::CANTOR_PHONE_PORT,
@@ -565,6 +571,8 @@ pub struct Shared {
     pub backups: codex::backups::Backups,
     /// The Codex's encrypted exports and imports (see [`codex::export`]).
     pub exports: codex::export::Exports,
+    /// A lost server brought back from the cloud copies ([`cloud_restore`]).
+    pub cloud_restore: cloud_restore::CloudRestore,
     /// A show box's upload of its dormant collection to the site's Codex (G15).
     pub adopt: codex::adopt::Adopter,
     /// The server is announced over mDNS (the `mdns` capability).
@@ -649,12 +657,16 @@ pub struct Shared {
     pub presence: presence::Presence,
     /// Live captions (see [`captions`]).
     pub captions: captions::Hub,
+    /// Transcripts of recordings (see [`transcripts`]).
+    pub transcripts: transcripts::Hub,
     /// Recording and streaming screens (see [`gateways`]).
     pub gateways: gateways::Gateways,
     /// CCLI song usage (see [`ccli`]).
     pub ccli: ccli::CcliLog,
     /// When this server last showed each presentation and playlist live (see [`last_used`]).
     pub last_used: last_used::LastUsed,
+    /// When a client last put something live ([`service_on`]).
+    pub cues: service_on::Cues,
     /// The site's update channel and its Launchers (see [`updates`]).
     pub updates: updates::Updates,
     /// Vesper's releases on GitHub, brought into the update channel (see [`releases`]).
@@ -1246,6 +1258,7 @@ impl RunningServer {
             sh.codex_link.stop();
             sh.site.shutdown();
             sh.codex_member.stop();
+            sh.transcripts.stop();
             sh.library.stop();
             sh.live_sources.shutdown();
             sh.captions.stop();
@@ -1292,6 +1305,7 @@ impl Drop for RunningServer {
             sh.gateways.shutdown();
             sh.mirror.stop();
             sh.codex_link.stop();
+            sh.transcripts.stop();
             sh.library.stop();
             if let Some(ad) = mdns {
                 ad.stop();
@@ -1573,9 +1587,12 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         ),
         audios: Mutex::new(Default::default()),
         captions: captions::Hub::with_options(&data.root, config.captions.clone()),
+        transcripts: transcripts::Hub::new(&data.root, &config.transcripts, &config.captions),
         gateways: gateways::Gateways::load(&config.data_dir),
         ccli: ccli::CcliLog::new(&config.data_dir),
         last_used: last_used::LastUsed::new(&config.data_dir),
+        cues: service_on::Cues::default(),
+        cloud_restore: cloud_restore::CloudRestore::load(&config.data_dir),
         translate: translate::Translation::new(&data.root, &config.translation),
         launcher_api: config.launcher_api.clone(),
         idn_doctor: idn_doctor::IdnDoctor::new(
@@ -1600,6 +1617,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     });
     shared.live_sources.bind(Arc::downgrade(&shared));
     shared.captions.bind(Arc::downgrade(&shared));
+    shared.transcripts.bind(&shared);
     if let Some(look) = initial
         .look
         .and_then(|id| data.looks.iter().find(|l| l.id == id))
@@ -1986,17 +2004,59 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     });
 
     // Scheduled Codex exports: the schedule looked at every `tick` (and uploaded imports that
-    // waited too long dropped).
+    // waited too long dropped). Their folder is told to the machine's IDN Node, whose part of
+    // the site's cloud backup copies it: at the first look, again until it was taken, then
+    // every ten minutes (a Node whose state was cleared learns it anew).
     let sh = shared.clone();
     let mut stop_exports = stx.subscribe();
+    let nodes = mosaic_nodes.clone();
     tokio::spawn(async move {
+        const TOLD_AGAIN: std::time::Duration = std::time::Duration::from_secs(600);
         let tick = sh.exports.options().tick;
+        let folder =
+            vesper_codex::export::Paths::new(&sh.codex_server().data().root).default_folder();
+        let mut told: Option<std::time::Instant> = None;
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(tick) => {}
                 _ = stop_exports.wait_for(|s| *s) => break,
             }
             sh.exports.tick(&sh.codex_server()).await;
+            // Once they are on, though the first isn't made yet: the backup then lists them.
+            if told.is_none_or(|t| t.elapsed() >= TOLD_AGAIN)
+                && (folder.is_dir()
+                    || (sh.exports.status(&sh.codex_server()).await).is_ok_and(|s| s.active))
+            {
+                let (nodes, folder) = (nodes.clone(), folder.clone());
+                match tokio::task::spawn_blocking(move || nodes.tell_exports(&folder)).await {
+                    Ok(Ok(())) => told = Some(std::time::Instant::now()),
+                    Ok(Err(e)) => tracing::debug!("the exports' folder for the cloud backup: {e}"),
+                    Err(e) => tracing::warn!("the exports' folder for the cloud backup: {e}"),
+                }
+            }
+        }
+    });
+
+    // A lost server restored here: its media, once the server started as it.
+    tokio::spawn(cloud_restore::run(shared.clone(), stx.subscribe()));
+
+    // The site's transfers to and from storage are paused while a service is on.
+    let sh = shared.clone();
+    let mut stop_service = stx.subscribe();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(service_on::EVERY) => {}
+                _ = stop_service.wait_for(|s| *s) => break,
+            }
+            let sh = sh.clone();
+            let told = tokio::task::spawn_blocking(move || {
+                let restoring = sh.library.restoring();
+                sh.site.service_on(service_on::on(&sh), restoring);
+            });
+            if let Err(e) = told.await {
+                tracing::warn!("pausing transfers for a service: {e}");
+            }
         }
     });
 

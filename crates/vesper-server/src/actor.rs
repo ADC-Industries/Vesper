@@ -485,6 +485,7 @@ impl Actor {
                         None => break,
                         Some(Request::Command { command, reply }) => {
                             let name = command.name();
+                            self.shared.cues.note(&command);
                             let res = self.apply(command).await;
                             if let Err(e) = &res {
                                 tracing::debug!(command = %name, "refused: {e}");
@@ -992,13 +993,10 @@ impl Actor {
         });
     }
 
-    /// On a show box: media just triggered that isn't on this box yet is copied now (before
-    /// the scheduled media still missing); until it is here the cue behaves like missing media,
+    /// Media just triggered that isn't on this box yet (a show box's, or one a restore brings
+    /// back) is copied now (before the scheduled media still missing); until it is here the cue behaves like missing media,
     /// and the operator is told it is still copying.
     fn want_media(&self, before: &ShowState) {
-        if !self.shared.library.is_remote() {
-            return;
-        }
         let new = |now: &Option<crate::show::LiveMedia>, was: &Option<crate::show::LiveMedia>| {
             now.as_ref()
                 .filter(|m| was.as_ref().map(|w| (w.asset, w.play)) != Some((m.asset, m.play)))

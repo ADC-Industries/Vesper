@@ -42,6 +42,8 @@ pub(super) fn routes() -> Router<AppState> {
             get(playlist).put(update_playlist).delete(delete_playlist),
         )
         .route("/playlists/{id}/edits", post(edit_playlist))
+        .route("/playlists/{id}/media", get(playlist_media))
+        .route("/playlists/{id}/media/first", post(playlist_media_first))
         .route("/playlists/{id}/duplicate", post(duplicate_playlist))
         .route("/looks", get(looks))
 }
@@ -343,6 +345,46 @@ async fn playlist(
         purpose: *purpose,
         items,
     })
+}
+
+async fn playlist_media(state: State<AppState>, id: Path<String>) -> ApiResult<PlaylistMedia> {
+    playlist_media_now(state, id, false).await
+}
+
+async fn playlist_media_first(
+    state: State<AppState>,
+    id: Path<String>,
+) -> ApiResult<PlaylistMedia> {
+    playlist_media_now(state, id, true).await
+}
+
+/// How the media of a playlist's items stand here; `first`: brought here before the rest.
+async fn playlist_media_now(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    first: bool,
+) -> ApiResult<PlaylistMedia> {
+    let id: PlaylistId = parse_id(&id, "playlist id")?;
+    let d = app.shared.data();
+    let r = tokio::task::spawn_blocking(move || {
+        let items = match &d.content.playlists.get(&id)?.kind {
+            PlaylistNodeKind::Playlist { items, .. } => items.as_slice(),
+            _ => &[],
+        };
+        if first {
+            crate::codex::mirror::playlist_media_first(&d.content, items);
+        }
+        Some(crate::codex::mirror::playlist_media(&d.content, items))
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+    match r {
+        Some(items) => ok(PlaylistMedia { items }),
+        None => Err(err(
+            ErrorCode::NotFound,
+            format!("playlist {} not found", id.0),
+        )),
+    }
 }
 
 async fn looks(State(app): State<AppState>) -> ApiResult<Vec<model::Look>> {

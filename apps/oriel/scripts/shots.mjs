@@ -8,6 +8,11 @@
 // - Builds `dist/` first unless ORIEL_SHOTS_NO_BUILD=1.
 // - Output folder: the first argument, else ORIEL_SHOTS_DIR, else <tmp>/oriel-shots. The PNGs are
 //   never committed.
+// - Each page at each size is a job of its own (scripts/shotsRun.mjs), many side by side.
+//   SHOTS_JOBS=<n> changes how many run at once.
+// - SHOTS_PICTURES=failed clicks through everything but keeps only the pictures of failed steps
+//   (the full check runs this way); without it every picture is written, for looking at them.
+// - ORIEL_SHOTS_ONLY=library,site: only those pages ("start": the screens in this file).
 // - Every screen at 1920×1080 and 1366×768: connect (unreachable, pairing, key revoked), the Show
 //   page (header and status bar), the Oriel menu's panes, the connection pill,
 //   the "?" list, Edit, Reflow and every page button's page, toasts, the offline and reconnected
@@ -15,18 +20,20 @@
 // - Browser console errors and page errors are printed to stderr.
 // - Each page's own shots are in `scripts/shots/<page>.mjs` (one file per page, so parallel lanes
 //   don't edit the same file). Every file there default-exports `async (ctx) => {}`; it starts on
-//   the Show page (playlist open, a presentation selected) and goes back there afterwards (Ctrl+S).
+//   the Show page (playlist open, a presentation selected) with a stub server and a browser window
+//   of its own, so the order of the pages never matters.
 //   `ctx`: `page` (Playwright), `w`, `h`, `stub`, `shot(name)` (writes `<w>-<name>.png`),
 //   `shotOf(otherPage, name)`,
 //   `settle(ms)`, `esc()`, `step(label, fn)` and `openPage(name)` (clicks a header page button).
 
 import { execSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 import { slideSvg, startStub } from "../test/stub/server.mjs";
+import { capture, picturesOf, splitRun } from "./shotsRun.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = resolve(process.argv[2] ?? process.env.ORIEL_SHOTS_DIR ?? join(tmpdir(), "oriel-shots"));
@@ -38,11 +45,32 @@ const SIZES = [
   [1366, 768],
 ];
 
-if (process.env.ORIEL_SHOTS_NO_BUILD !== "1") execSync("npm run build", { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
-mkdirSync(OUT, { recursive: true });
+// The pages' own shots (scripts/shots/*.mjs), and "start": the screens in this file.
+const only = process.env.ORIEL_SHOTS_ONLY?.split(",");
+const PAGES = readdirSync(join(ROOT, "scripts/shots"))
+  .filter((f) => f.endsWith(".mjs"))
+  .map((f) => f.slice(0, -4));
+
+/** About how long a page takes: its number of shots. */
+const weight = (p) => (p === "start" ? 20 : (readFileSync(join(ROOT, "scripts/shots", `${p}.mjs`), "utf8").match(/shot(Of)?\(/g)?.length ?? 0));
+
+const job = await splitRun({
+  script: import.meta.url,
+  out: OUT,
+  jobs: ["start", ...PAGES]
+    .filter((p) => !only || only.includes(p))
+    .sort((a, b) => weight(b) - weight(a))
+    .flatMap((p) => SIZES.map(([w]) => `${w}:${p}`)),
+  atOnce: 16,
+  build: () => {
+    if (process.env.ORIEL_SHOTS_NO_BUILD !== "1") execSync("npm run build", { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
+  },
+});
+const [w, h] = SIZES.find(([w]) => job.startsWith(`${w}:`));
+const name = job.slice(job.indexOf(":") + 1);
+const { shot, step, watch, finish } = picturesOf(OUT, w);
 
 const browser = await chromium.launch({ executablePath: CHROMIUM });
-const written = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The live preview: the live slide of the fixtures drawn as a JPEG by the browser.
@@ -54,45 +82,15 @@ async function makePreviewJpeg() {
   const slide = doc.sections.flatMap((s) => s.slides).find((s) => s.id === live.slide);
   const lines = slide.elements.flatMap((e) => e.kind?.text?.paragraphs ?? []).map((p) => p.runs.map((r) => r.text).join(""));
   await page.setContent(`<body style="margin:0;background:#000">${slideSvg(lines, "#2F5FB8", 640, 360)}</body>`);
-  const jpeg = await page.screenshot({ type: "jpeg", quality: 85 });
+  const jpeg = await capture(page, { type: "jpeg", quality: 85 });
   await page.close();
   return jpeg;
 }
-
-// The pages' own shots (scripts/shots/*.mjs), in file name order.
-const PAGE_SHOTS = await Promise.all(
-  readdirSync(join(ROOT, "scripts/shots"))
-    .filter((f) => f.endsWith(".mjs"))
-    // ORIEL_SHOTS_ONLY=library,site: only those pages' own shots (while working on them).
-    .filter((f) => !process.env.ORIEL_SHOTS_ONLY || process.env.ORIEL_SHOTS_ONLY.split(",").includes(f.slice(0, -4)))
-    .sort()
-    .map(async (f) => ({ name: f.slice(0, -4), run: (await import(pathToFileURL(join(ROOT, "scripts/shots", f)).href)).default })),
-);
-
-const stub = await startStub({ dist: join(ROOT, "dist"), previewJpeg: await makePreviewJpeg() });
 
 async function settle(page, ms = 600) {
   await page.waitForLoadState("networkidle").catch(() => {});
   await page.evaluate(() => document.fonts.ready);
   await sleep(ms);
-}
-
-async function shot(page, w, name) {
-  const file = join(OUT, `${w}-${name}.png`);
-  await page.screenshot({ path: file });
-  written.push(file);
-}
-
-/** Runs a step; a selector that moved in a redesign logs a warning instead of stopping. */
-async function step(label, fn) {
-  try {
-    await fn();
-  } catch (e) {
-    // The first line, and which element Playwright was waiting for.
-    const lines = e.message.split("\n");
-    const what = lines.find((l) => l.includes("waiting for"))?.trim();
-    console.warn(`shots: ${label}: ${lines[0]}${what ? ` (${what})` : ""}`);
-  }
 }
 
 const NOTICES = [
@@ -103,29 +101,21 @@ const NOTICES = [
   { type: "notice", level: "info", message: "Timer “Countdown” reset", key: "timer" },
 ];
 
-for (const [w, h] of SIZES) {
-  const context = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
-  const page = await context.newPage();
-  page.on("console", (m) => {
-    if (m.type() === "error" && !/WebSocket|ERR_EMPTY_RESPONSE|ERR_CONNECTION|501|404|423/.test(m.text())) console.error(`[${w}] console: ${m.text()}`);
-  });
-  page.on("pageerror", (e) => console.error(`[${w}] page error: ${e.message}\n${e.stack}`));
-  const esc = async () => {
-    await page.keyboard.press("Escape");
-    await settle(page, 250);
-  };
+const stub = await startStub({ dist: join(ROOT, "dist"), previewJpeg: await makePreviewJpeg() });
+const context = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+const page = await context.newPage();
+watch(page);
+page.on("console", (m) => {
+  if (m.type() === "error" && !/WebSocket|ERR_EMPTY_RESPONSE|ERR_CONNECTION|501|404|423/.test(m.text())) console.error(`[${w}] console: ${m.text()}`);
+});
+page.on("pageerror", (e) => console.error(`[${w}] page error: ${e.message}\n${e.stack}`));
+const esc = async () => {
+  await page.keyboard.press("Escape");
+  await settle(page, 250);
+};
 
-  // Connect screen: no server answering, then a server that wants pairing.
-  stub.setMode("down");
-  await page.goto(stub.url + "/");
-  await settle(page);
-  await shot(page, w, "connect");
-  stub.setMode("unpaired");
-  await page.goto(stub.url + "/");
-  await settle(page);
-  await shot(page, w, "connect-pair");
-
-  // Show page with the playlist open and a presentation selected: header and status bar.
+/** The Show page with the playlist open and a presentation selected: header and status bar. */
+async function openShow() {
   stub.setMode("local");
   await page.goto(stub.url + "/");
   await settle(page, 1000);
@@ -137,7 +127,22 @@ for (const [w, h] of SIZES) {
   });
   await page.mouse.move(w - 5, h - 5);
   await settle(page, 1500);
-  await shot(page, w, "show");
+}
+
+/** The screens around the pages: connect, the menu, the pill, "?", toasts, offline, removed. */
+async function start() {
+  // Connect screen: no server answering, then a server that wants pairing.
+  stub.setMode("down");
+  await page.goto(stub.url + "/");
+  await settle(page);
+  await shot(page, "connect");
+  stub.setMode("unpaired");
+  await page.goto(stub.url + "/");
+  await settle(page);
+  await shot(page, "connect-pair");
+
+  await openShow();
+  await shot(page, "show");
 
   // The Oriel menu, every pane.
   await step("Oriel menu", async () => {
@@ -147,7 +152,7 @@ for (const [w, h] of SIZES) {
     for (let i = 0; i < panes.length; i++) {
       await page.locator(`[data-cat="${i}"]`).hover();
       await settle(page, 150);
-      await shot(page, w, `menu-${panes[i]}`);
+      await shot(page, `menu-${panes[i]}`);
     }
   });
   await esc();
@@ -157,68 +162,68 @@ for (const [w, h] of SIZES) {
   await step("connection pill", async () => {
     await page.locator(".conn .pill").click();
     await settle(page, 400);
-    await shot(page, w, "connection");
+    await shot(page, "connection");
   });
   await esc();
   await step("shortcut list", async () => {
     await page.getByRole("button", { name: "Keyboard shortcuts" }).click();
     await settle(page, 300);
-    await shot(page, w, "shortcuts");
+    await shot(page, "shortcuts");
   });
   await esc();
-
-  // Edit and Reflow (modes) and every page: scripts/shots/<page>.mjs.
-  const ctx = {
-    page,
-    w,
-    h,
-    stub,
-    shot: (name) => shot(page, w, name),
-    // Another tab's shot (a page's own tab, e.g. with a stand-in for the desktop shell).
-    shotOf: (p, name) => shot(p, w, name),
-    settle: (ms) => settle(page, ms),
-    esc,
-    step,
-    async openPage(name) {
-      await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name }).click();
-      await settle(page, 900);
-      await page.mouse.move(w - 5, h - 5);
-    },
-  };
-  for (const { name, run } of PAGE_SHOTS) {
-    await step(`page ${name}`, () => run(ctx));
-    await page.keyboard.press("Control+s");
-    await settle(page, 300);
-  }
 
   // Toasts: five notices, three lines on screen (two toasts and "3 more").
   for (const n of NOTICES) stub.push(n);
   await settle(page, 300);
-  await shot(page, w, "toasts");
+  await shot(page, "toasts");
   await page.reload();
   await settle(page, 1200);
 
   // Offline: the stub drops the socket and refuses reconnects.
   stub.setMode("down");
   await sleep(2500);
-  await shot(page, w, "offline");
+  await shot(page, "offline");
 
   // Back online: the green banner for 3.5 s.
   stub.setMode("local");
   await page.getByRole("button", { name: "Retry now" }).click({ timeout: 2000 }).catch(() => {});
   await sleep(1200);
-  await shot(page, w, "reconnected");
+  await shot(page, "reconnected");
   await sleep(3000);
 
   // The site removes this computer: the socket closes with 4003, back to the connect screen.
   stub.revoke();
   await settle(page, 800);
-  await shot(page, w, "revoked");
+  await shot(page, "revoked");
   stub.setMode("local");
-
-  await context.close();
 }
 
+if (name === "start") await start();
+else {
+  await openShow();
+  // Edit and Reflow (modes) and every page: scripts/shots/<page>.mjs.
+  const ctx = {
+    page,
+    w,
+    h,
+    stub,
+    shot: (n) => shot(page, n),
+    // Another tab's shot (a page's own tab, e.g. with a stand-in for the desktop shell).
+    shotOf: (p, n) => shot(p, n),
+    settle: (ms) => settle(page, ms),
+    esc,
+    step,
+    async openPage(label) {
+      await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: label }).click();
+      await settle(page, 900);
+      await page.mouse.move(w - 5, h - 5);
+    },
+  };
+  const { default: run } = await import(pathToFileURL(join(ROOT, "scripts/shots", `${name}.mjs`)).href);
+  await step(`page ${name}`, () => run(ctx));
+}
+
+await context.close();
 await browser.close();
 await stub.close();
-console.log(written.join("\n"));
+await finish();

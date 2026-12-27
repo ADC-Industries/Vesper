@@ -24,6 +24,8 @@
   import OpenFromDialog from "../components/OpenFromDialog.svelte";
   import PpImportDialog from "../components/PpImportDialog.svelte";
   import VersionHistoryDialog from "../components/VersionHistoryDialog.svelte";
+  import TranscriptDialog from "@vesper/ui/TranscriptDialog.svelte";
+  import { transcripts } from "../state/transcripts.svelte";
   import ExportDialog from "../components/ExportDialog.svelte";
   import UnlockDialog from "../pages/site/UnlockDialog.svelte";
   import { siteState, sitePage } from "../state/site.svelte";
@@ -157,6 +159,10 @@
   {#if shell.showOpenFrom}<OpenFromDialog />{/if}
   {#if shell.showPpImport}<PpImportDialog />{/if}
   {#if shell.showVersions}<VersionHistoryDialog />{/if}
+  {#if shell.showTranscript && transcripts.sound}
+    {@const s = transcripts.sound}
+    <TranscriptDialog item={s.item} title={s.name} src={s.src} watch={transcripts.watch} onclose={() => (shell.showTranscript = false)} />
+  {/if}
   {#if shell.exportDialog}{#key shell.exportDialog}<ExportDialog kind={shell.exportDialog} />{/key}{/if}
   {#if siteState.wizardOpen}<SetupDialog />{/if}
   {#if sitePage.ask}<UnlockDialog ask={sitePage.ask} onreply={(v) => sitePage.reply(v)} />{/if}

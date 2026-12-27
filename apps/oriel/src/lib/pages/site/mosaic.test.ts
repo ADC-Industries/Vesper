@@ -475,7 +475,7 @@ describe("screens kept in step", () => {
     expect(withStepGroup({ stepGroup: "Front" } as never, "  ")).toEqual({});
     expect(withStepGroup({} as never, " Front ")).toEqual({ stepGroup: "Front" });
     expect(sourceHost("BOOTH (Front)")).toBe("BOOTH");
-    expect(sourceHost("BOOTH (Stage (left))")).toBe("BOOTH (Stage");
+    expect(sourceHost("BOOTH (Stage (left))")).toBe("BOOTH");
   });
 
   it("says how a screen in a group is doing, and what's wrong", () => {

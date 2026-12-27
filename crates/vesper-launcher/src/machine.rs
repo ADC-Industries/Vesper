@@ -165,6 +165,8 @@ pub enum SiteMode {
     New,
     /// It joins an existing site as another server.
     Join,
+    /// It takes the place of a lost server, from its backup ([`crate::restore`]).
+    Restore,
 }
 
 /// The site step of the setup (servers only, besides `onTv`).
@@ -193,7 +195,7 @@ impl SiteChoice {
     /// The library chosen, or the mode's default.
     pub fn library(&self) -> Library {
         self.library.unwrap_or(match self.mode {
-            SiteMode::New => Library::Here,
+            SiteMode::New | SiteMode::Restore => Library::Here,
             SiteMode::Join => Library::Site,
         })
     }
@@ -357,8 +359,8 @@ pub fn library_for(c: &Choice, w: &Wanted) -> Option<Library> {
         return None;
     }
     Some(match (c.site.mode, w.codex) {
-        (SiteMode::New, true) => Library::Here,
-        (SiteMode::New, false) => Library::None,
+        (SiteMode::New | SiteMode::Restore, true) => Library::Here,
+        (SiteMode::New | SiteMode::Restore, false) => Library::None,
         (SiteMode::Join, true) => Library::Copy,
         (SiteMode::Join, false) => Library::Site,
     })

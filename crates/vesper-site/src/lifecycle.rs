@@ -133,6 +133,13 @@ impl Site {
             voice: true,
             // The link component ([`super::remote`]): always; remote access adds the outside.
             link: self.link_component(),
+            // Text messages stay as the site has them set.
+            messaging: None,
+            // Set for the whole process already (`vesper_idn_host::programs`).
+            programs_dir: None,
+            log_name: None,
+            // The Node beside it is at its usual endpoint.
+            node: None,
         };
         // Never over a Site Manager that hasn't ended yet (a request still held it when its
         // stop gave up waiting): it still owns the site's folder and ports.

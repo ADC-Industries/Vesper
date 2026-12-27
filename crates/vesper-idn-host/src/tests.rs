@@ -113,6 +113,7 @@ fn remembered(slot: &str, name: &str, active: bool) -> RememberedSite {
         found: true,
         locked: false,
         revoked: false,
+        damaged: false,
         joined: true,
         last_active: 0,
         via: SiteVia::Lan,
@@ -863,6 +864,23 @@ fn site_notices_read_exactly() {
     .unwrap();
     assert_eq!((many.kind, many.max), (SiteNoticeKind::TooMany, Some(8)));
     assert!(SiteNotice::of(&notice("revoked", serde_json::json!({})), &[]).is_none());
+}
+
+#[test]
+fn a_revocation_is_shown_until_the_site_lets_the_machine_in_again() {
+    let told = |kept: &mut Option<SiteNotice>, fields| {
+        SiteNotice::told(kept, &notice("site_revoked", fields), &[]);
+    };
+    let mut kept = None;
+    told(&mut kept, serde_json::json!({"site": "a1"}));
+    assert_eq!(kept.as_ref().unwrap().site.as_deref(), Some("a1"));
+    // Another site's end leaves it; its own ends it, and is nothing to show itself.
+    told(&mut kept, serde_json::json!({"site": "b2", "over": true}));
+    assert!(kept.is_some());
+    told(&mut kept, serde_json::json!({"site": "a1", "over": true}));
+    assert!(kept.is_none());
+    told(&mut kept, serde_json::json!({"site": "a1", "over": true}));
+    assert!(kept.is_none());
 }
 
 #[test]

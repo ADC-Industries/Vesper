@@ -60,6 +60,12 @@ impl Cantor {
         lock(&self.library).clone()
     }
 
+    /// The desk is recording now.
+    pub fn is_recording(&self) -> bool {
+        let desk = lock(&self.inner).desk.clone();
+        desk.is_some_and(|d| is_recording(&d.console.state()))
+    }
+
     /// The desk's recordings, newest first, the one being made first (`problem` while the desk
     /// doesn't run). `lib`: the Codex's library server on this box, for the library's titles
     /// and ids.
@@ -404,6 +410,7 @@ fn from_facts(
         growing: facts["growing"].as_bool().unwrap_or(false),
         peaks: false,
         library_id: None,
+        transcripts: Vec::new(),
         markers: Vec::new(),
     }
 }
@@ -419,10 +426,11 @@ fn with_library(mut r: CantorRecording, lib: Option<&LibraryServer>) -> CantorRe
     }
     let Some(lib) = lib else { return r };
     if let Some(id) = lib.id_of(&library_path(&r.name)) {
-        if let Some(item) = lib.item(&id)
-            && !item.title.trim().is_empty()
-        {
-            r.title = item.title;
+        if let Some(item) = lib.item(&id) {
+            r.transcripts = crate::transcripts::languages_kept(lib, &id);
+            if !item.title.trim().is_empty() {
+                r.title = item.title;
+            }
         }
         r.library_id = Some(id);
     }

@@ -85,6 +85,7 @@ mod songselect;
 mod stage;
 mod streaming;
 mod themes;
+mod transcripts;
 mod transept;
 mod transept_cantor;
 mod transept_captions;

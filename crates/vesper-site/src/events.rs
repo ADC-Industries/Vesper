@@ -3,9 +3,9 @@
 //! protocol's [`SiteEvent`]s, and which parts of the state each one changes ([`SitePart`],
 //! for `siteChanged`).
 //!
-//! Names are the Site Manager's push channel's (`join_requested`, `device_revoked`,
-//! `join_code_wrong`, `key_requested`, `device_left`, …; the machines' own, such as
-//! `two_sites`, pass through). Some come from this server, for what it does itself:
+//! Names are Vesper's own ([`SiteEventName`]: `join_requested`, `device_revoked`,
+//! `join_code_wrong`, `key_requested`, `device_left`, …); any other event of the Site
+//! Manager's, and the machines' own, such as `two_sites`, pass through under IDN's name. Some come from this server, for what it does itself:
 //! `join_code_issued` and `join_code_cancelled` (a code issued or taken back through this API),
 //! and `key_requested` / `key_request_cancelled` for pairings waiting at this server.
 //! A relayed `key_requested` says in `detail.codeOk` whether the client typed the pairing
@@ -70,7 +70,7 @@ pub fn name_str(n: SiteEventName) -> &'static str {
         SiteEventName::JoinCodeCancelled => "join_code_cancelled",
         SiteEventName::AlreadyInSite => "already_in_site",
         SiteEventName::SiteManagerUnreachable => "site_manager_unreachable",
-        SiteEventName::Revoked => "revoked",
+        SiteEventName::SiteRevoked => "site_revoked",
         SiteEventName::TwoSites => "two_sites",
         SiteEventName::KeyRequested => "key_requested",
         SiteEventName::KeyRequestCancelled => "key_request_cancelled",
@@ -281,6 +281,9 @@ pub fn convert(entry: &SiteEventEntry) -> (SiteEvent, BTreeSet<SitePart>) {
             let parts: &[SitePart] =
                 if name.starts_with("cloud_backup") || name == "site_backup_failed" {
                     &[P::CloudBackup]
+                } else if name.starts_with("storage_location_") {
+                    // A location stopped working, or works again (`over`): what uses it with it.
+                    &[P::Storage, P::CloudBackup]
                 } else if name.starts_with("site_link_") || e.fingerprint.is_some() {
                     // `site_link_slow` / `site_link_tested` (a link's speed): the devices.
                     &[P::Devices]
@@ -308,12 +311,17 @@ pub const CLOUD_ERROR_ADMINS_ONLY: &str = "see the cloud backup's error as an ad
 /// event as it is.
 pub fn for_non_admins(e: &SiteEvent) -> SiteEvent {
     let mut e = e.clone();
-    if !e.name.starts_with("cloud_backup") {
+    if !e.name.starts_with("cloud_backup") && !e.name.starts_with("storage_location_") {
         return e;
     }
     let masked = mask_errors(&mut e.detail);
     let what = match e.name.as_str() {
         "cloud_backup_failed" => Some("A cloud backup copy failed"),
+        "storage_location_failed" if e.detail["over"] == true => {
+            e.text = "A storage location works again".into();
+            return e;
+        }
+        "storage_location_failed" => Some("A storage location doesn't work"),
         "cloud_backup_verify_failed" => Some("A cloud backup read-back check failed"),
         _ if masked => Some("A cloud backup problem"),
         _ => None,
@@ -448,6 +456,17 @@ mod tests {
         assert_eq!(seen.detail["error"], CLOUD_ERROR_ADMINS_ONLY);
         assert_eq!(seen.detail["job"], "library", "the rest stays");
         assert_eq!(seen.name, "cloud_backup_failed", "the fact of it stays");
+
+        // A storage location's outage: the same.
+        let outage = SiteEvent {
+            name: "storage_location_failed".into(),
+            text: "Offsite: secret-ish words from the remote".into(),
+            detail: json!({"name": "Offsite", "error": "secret-ish words from the remote"}),
+            ..ours(SiteEventName::KeyRequested, String::new())
+        };
+        let seen = for_non_admins(&outage);
+        assert!(!serde_json::to_string(&seen).unwrap().contains("secret-ish"));
+        assert_eq!(seen.detail["name"], "Offsite");
 
         // The read-back check's: nested errors too; an empty or absent one stays as it is.
         let verify = SiteEvent {
@@ -604,6 +623,20 @@ mod tests {
         }));
         assert_eq!(e.name, "site_backup_failed");
         assert_eq!(parts, [SitePart::CloudBackup].into());
+
+        let (_, parts) = convert(&entry(Idn::Other {
+            name: "storage_location_failed".into(),
+            fields: json!({"id": "loc-1", "name": "Offsite", "error": "refused"}),
+        }));
+        assert_eq!(parts, [SitePart::Storage, SitePart::CloudBackup].into());
+        // The end of it is the same event with `over`: said as such, without the error's words.
+        let (e, _) = convert(&entry(Idn::Other {
+            name: "storage_location_failed".into(),
+            fields: json!({"id": "loc-1", "error": "refused", "over": true}),
+        }));
+        let seen = for_non_admins(&e);
+        assert_eq!(seen.text, "A storage location works again");
+        assert_eq!(seen.detail["error"], CLOUD_ERROR_ADMINS_ONLY);
 
         let (e, parts) = convert(&entry(Idn::KeyRequested {
             id: 3,

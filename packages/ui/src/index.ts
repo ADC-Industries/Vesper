@@ -26,5 +26,6 @@ export { default as StatusDot } from "./StatusDot.svelte";
 export { default as Switch } from "./Switch.svelte";
 export { default as Tabs } from "./Tabs.svelte";
 export { default as Toast } from "./Toast.svelte";
+export { default as TranscriptDialog } from "./TranscriptDialog.svelte";
 export * from "./logic";
 export * from "./types";

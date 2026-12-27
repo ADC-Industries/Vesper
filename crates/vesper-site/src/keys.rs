@@ -52,7 +52,7 @@ impl Site {
             // report theirs through `TokenCheck::check` (`Enrollment::report_key_use`).
             match h.verify_token(token, APP) {
                 Ok(t) => claims = Some(t.claims),
-                Err(e) => why.push(e),
+                Err(e) => why.push(e.to_string()),
             }
         }
         if claims.is_none()

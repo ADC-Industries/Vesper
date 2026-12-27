@@ -47,6 +47,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/codex/export/imports/{id}/preview", post(preview))
         .route("/codex/export/imports/{id}/apply", post(apply))
+        .route("/codex/export/imports/{id}/take-place", post(take_place))
 }
 
 fn respond<T: serde::Serialize>(r: Result<T, protocol::ApiError>) -> Response {
@@ -301,6 +302,41 @@ async fn preview(
         r.as_ref().err().map(|e| e.message.clone()),
     )
     .await;
+    respond(r)
+}
+
+async fn take_place(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let action = "codex.takePlace";
+    let mut detail = json!({"import": id});
+    let actor = match admin(&app, &access, peer, action, &detail).await {
+        Ok(a) => a,
+        Err(e) => return e.into_response(),
+    };
+    let req: protocol::TakePlaceRequest = match parse_body(&body) {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    let by = crate::api::change_by(&app.shared);
+    let r = app
+        .shared
+        .exports
+        .take_place(&app.codex, &app.show, &id, req, by)
+        .await;
+    if let Ok(res) = &r {
+        detail["server"] = json!(res.server_name);
+        detail["made"] = json!(res.created_at);
+        detail["added"] = json!(res.imported.added);
+        detail["settings"] = json!(res.settings);
+        detail["problem"] = json!(res.problem);
+    }
+    let error = r.as_ref().err().map(|e| e.message.clone());
+    audit(&app, &actor, action, detail, error).await;
     respond(r)
 }
 

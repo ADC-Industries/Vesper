@@ -9,13 +9,22 @@ export type CloudJob = {
  */
 name: string, 
 /**
- * Where its copy is in the remote, from the remote's top.
+ * Where its copy is in the location, from the location's top.
  */
 folder: string, 
 /**
  * A copy of it runs now.
  */
 running: boolean, 
+/**
+ * Held back while a restore brings its files.
+ */
+held: boolean, 
+/**
+ * Its last run failed because the storage location couldn't be used: the location's own
+ * state ([`StorageLocation`](crate::StorageLocation)) says why.
+ */
+locationFailed: boolean, 
 /**
  * The last whole copy (Unix seconds).
  */

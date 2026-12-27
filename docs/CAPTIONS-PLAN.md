@@ -180,7 +180,8 @@ recording's encoder, never receivers).
 
 Hardware audio inputs as a source (the server has no input capture yet), CEA-608 in
 streams and recordings, captions as a stage layout element (the stage option draws the
-captions box under the layout), GPU whisper on Windows, a captions history / transcript export.
+captions box under the layout), GPU whisper on Windows, a captions history (a recording is
+written out afterwards instead: "Transcripts of recordings" in `crates/protocol/README.md`).
 
 ## 7. Status
 

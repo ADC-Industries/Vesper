@@ -57,7 +57,7 @@ mod media_prep;
 mod originals;
 mod package;
 mod pptx;
-mod previews;
+pub(crate) mod previews;
 mod site_codexes;
 
 use super::writer;
