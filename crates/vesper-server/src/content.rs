@@ -983,6 +983,24 @@ pub fn plan_with(
                     n.modified_at = Some(now());
                 }
             }
+            // (As moves, a new date or mark isn't a change of its content.)
+            if (body.service_date.is_some() || body.keep.is_some())
+                && !matches!(cur.kind, PlaylistNodeKind::Playlist { .. })
+            {
+                return Err(err(
+                    ErrorCode::BadRequest,
+                    "a playlist folder has no date and isn't kept downloaded: set it on its playlists",
+                ));
+            }
+            if let Some(date) = &body.service_date {
+                n.service_date = match date {
+                    Some(d) => Some(crate::codex::keep::clean_date(d)?),
+                    None => None,
+                };
+            }
+            if let Some(keep) = body.keep {
+                n.keep = crate::codex::keep::clean_keep(keep)?;
+            }
             if let Some(parent) = body.parent {
                 check_parent(data, parent, Some(id))?;
                 n.parent = parent;
@@ -1031,6 +1049,9 @@ pub fn plan_with(
                         })
                         .collect(),
                 },
+                // (A copy is for another day.)
+                service_date: None,
+                keep: cur.keep.clone(),
                 created_at: Some(now()),
                 modified_at: Some(now()),
                 ..PlaylistNode::default()

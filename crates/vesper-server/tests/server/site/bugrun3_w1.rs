@@ -192,3 +192,106 @@ async fn the_compat_api_never_refuses_a_good_key_while_the_site_manager_restarts
     assert_eq!(http(rc, "GET", "/version", &remote, None).await.status, 200);
     server.shutdown().await.unwrap();
 }
+
+/// The Site Manager restarted inside this process with a machine connected (a remote access
+/// change): the machine is back by itself, the outage is told once at most, and the server
+/// then closes well within IDN's 10 s with the machine still connected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_restart_with_a_machine_connected_is_one_outage_at_most() {
+    let fx = fixture("w1-outage");
+    // One port across the restart, as a real site has: the machine looks for it there.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .unwrap()
+        .port();
+    let cfg = SiteConfig {
+        discovery_port: port,
+        ..SiteConfig::loopback()
+    };
+    let server = start_with_site(&fx, true, cfg).await;
+    let addr = server.addr;
+    let st = get_json(addr, "/api/v1/site").await;
+    let ds = st["discoveryPort"].as_u64().unwrap() as u16;
+    let r = call(addr, "POST", "/api/v1/site/join-code", None, None).await;
+    let code = ok(&r, 201, "code");
+    let one = machine(&fx, ds, "BOX-1");
+    one.join_with_code(code["code"].as_str().unwrap()).unwrap();
+    until(&one, "joins", |s| matches!(s, TrustState::Enrolled { .. })).await;
+    let fp = one.fingerprint();
+    // (Null while the Site Manager restarts, which takes longer on a busy machine: 503.)
+    let health = || async {
+        let r = http(
+            addr,
+            "GET",
+            &format!("/api/v1/site/devices/{fp}"),
+            &[],
+            None,
+        )
+        .await;
+        if r.status == 503 {
+            return Value::Null;
+        }
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        serde_json::from_slice::<Value>(&r.body).unwrap()["health"].clone()
+    };
+    let told = |events: &Value, name: &str| {
+        events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["name"] == name && e["fingerprint"] == fp.as_str())
+            .count()
+    };
+    let online = |what: &'static str| async move {
+        let end = Instant::now() + Duration::from_secs(30);
+        while health().await != "online" {
+            assert!(Instant::now() < end, "BOX-1 online {what}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    online("at first").await;
+    // (Its event may come a moment after its health.)
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let before = get_json(addr, "/api/v1/site/events?n=200").await;
+        if told(&before, "device_online") == 1 {
+            break;
+        }
+        assert!(Instant::now() < end, "told online once: {before}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let r = http(
+        addr,
+        "PUT",
+        "/api/v1/site/remote-access",
+        &[],
+        Some(json!({"publicUrls": ["idn://site-w1.example.invalid:29206"]})),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    // (The restart itself, then whatever is still to be told about it.)
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    online("after the restart").await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let after = get_json(addr, "/api/v1/site/events?n=200").await;
+    let (off, on) = (
+        told(&after, "device_offline"),
+        told(&after, "device_online") - 1,
+    );
+    assert!(
+        off <= 1 && on == off,
+        "offline {off} times, online again {on} times: {after}"
+    );
+    eprintln!("the restart: offline {off} times, online again {on} times");
+
+    let t = Instant::now();
+    server.shutdown().await.unwrap();
+    assert!(
+        t.elapsed() < Duration::from_secs(10),
+        "closed in {:?}",
+        t.elapsed()
+    );
+    eprintln!("closed in {:?}", t.elapsed());
+    drop(one);
+}

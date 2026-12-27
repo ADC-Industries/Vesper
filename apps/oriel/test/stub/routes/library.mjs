@@ -430,6 +430,7 @@ export default function libraryRoutes(ctx) {
   if (!codex) codex = initialCodex(fx);
   /** This stub's part: normal, a show box, or the box holding the Codex. */
   let role = { role: "normal" };
+  let keep = "all";
   let uploadDelay = 0;
   /** Lane LIB-UI: conflicts on and the duplicates shown. */
   let relinkConflict = false;
@@ -470,6 +471,7 @@ export default function libraryRoutes(ctx) {
       trash: codex.trash.length,
       deletedCollections: codex.deleted.length,
       mediaLibrary: { available: true, served: true },
+      keep,
     };
     if (role.role !== "showBox") s.boxes = SHOW_BOXES.map((b) => ({ ...b, collection: b.collection === "active" ? codex.active : b.collection }));
     if (role.role === "showBox") {
@@ -744,6 +746,13 @@ export default function libraryRoutes(ctx) {
     // ---- the Codex
     if (parts[0] === "codex") {
       if (path === "/codex" && m === "GET") return json(res, 200, status()), true;
+      if (path === "/codex/keep" && m === "PUT") {
+        readBody(req, (b) => {
+          keep = b.keep;
+          json(res, 200, status());
+        });
+        return true;
+      }
       if (path === "/codex/collections" && m === "GET") return json(res, 200, codex.collections.map(summary)), true;
       if (path === "/codex/dormant/upload") {
         if (!dormant || role.role !== "showBox") return apiError(res, 404, "notFound", "this box has no dormant collection of its own"), true;

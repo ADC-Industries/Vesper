@@ -1,17 +1,18 @@
 //! Cloud backup (`/api/v1/site/cloud-backup`): a thin layer over the site's Site Manager's
-//! cloud backup (IDN's `cloud_backup`, `cloud_backup_now`, the Drive sign-in and the status's
-//! `cloud`). With a FOLDER remote (a temporary folder) and synthetic files only:
+//! cloud backup and storage locations (`/api/v1/site/storage`). With a FOLDER location (a
+//! temporary folder) and synthetic files only:
 //!
-//! - the setting's round trip, a new remote or the one set kept, Vesper's own checks;
-//! - sign-ins never come back out: an S3 remote's keys, an rclone connection string and a Drive
+//! - the setting's round trip, a location added, changed, tested, held and removed, Vesper's own
+//!   checks, the site's scheduled backups and their passphrase, the recovery file;
+//! - sign-ins never come back out: S3 keys, a share's password, an rclone connection string and a Drive
 //!   sign-in's own Google client secret are in no answer, in no file of the server's data folder
 //!   in plain (the Site Manager's stored state included), in no settings backup and not in the
 //!   audit (IDN's own, which up to v0.4.32-Beta67 wrote them there), the access key masked;
 //! - admins only (an operator PC refused, then unlocked);
 //! - the backup program's state in the answer;
 //! - "Back up now" copies the library the server serves into
-//!   `<folder>/library/<machine>/current`, and the status shows it (needs rclone v1.76.1:
-//!   `IDN_RCLONE=<path>`, ignored otherwise: see docs/PACKAGING.md "rclone").
+//!   `<folder>/library/<machine>/current`, and the status shows it: a folder
+//!   needs no rclone.
 //!
 //! Google Drive itself can't be tested here (Google's sign-in): the owner tests it by hand.
 //!
@@ -20,9 +21,12 @@
 use super::*;
 
 const PATH: &str = "/api/v1/site/cloud-backup";
+const STORAGE: &str = "/api/v1/site/storage";
 const S3_SECRET: &str = "s3-secret-example-0123456789";
 const S3_KEY: &str = "AKIAEXAMPLEKEY7890";
 const RCLONE_PASS: &str = "rclone-pass-example-4567";
+const SMB_PASS: &str = "smb-pass-example-1357";
+const RECOVERY_PASS: &str = "recovery-pass-example-9753";
 const DRIVE_SECRET: &str = "drive-client-secret-example-2468";
 
 fn s3_remote() -> Value {
@@ -61,42 +65,47 @@ fn files_holding(dir: &Path, needle: &[u8]) -> Vec<String> {
 
 /// Whether rclone is where IDN would run it (`IDN_RCLONE`, or beside the program), the version
 /// IDN ships.
-/// A Drive sign-in with the church's own Google client is passed to IDN, not refused here:
-/// its answer is IDN's (without rclone a refusal: the start names rclone, so the finish has
-/// no sign-in under way) and never shows the secret.
-fn own_client_taken(r: &Resp) {
-    let body = String::from_utf8_lossy(&r.body);
-    assert!(
-        r.status != 400
-            || (!rclone_here()
-                && (body.contains("rclone") || body.contains("no sign-in under way"))),
-        "its own client is taken: {} {body}",
-        r.status
-    );
-    assert!(!body.contains(DRIVE_SECRET), "{body}");
-}
-
 fn rclone_here() -> bool {
     idn_rclone::rclone_path().is_some_and(|p| idn_rclone::checked(&p).is_ok())
 }
 
-fn folder_remote(path: &Path) -> Value {
+/// Adds a location; its id.
+async fn add(addr: SocketAddr, name: &str, remote: Value) -> String {
+    let body = json!({"name": name, "remote": remote, "limit": "5M"});
+    let r = call(
+        addr,
+        "POST",
+        &format!("{STORAGE}/locations"),
+        None,
+        Some(body),
+    )
+    .await;
+    let v = ok(&r, 200, "a location added");
+    v["id"].as_str().expect("the new location's id").to_string()
+}
+
+async fn add_folder(addr: SocketAddr, path: &Path) -> String {
+    add(
+        addr,
+        "Backup disk",
+        json!({"kind": "folder", "path": path.display().to_string()}),
+    )
+    .await
+}
+
+fn setting(location: &str) -> Value {
     json!({
-        "on": true,
-        "remote": {"kind": "folder", "path": path.display().to_string()},
-        "folder": "vesper-test",
-        "fromHour": 1,
-        "toHour": 5,
-        "limit": "5M",
-        "keepDays": 30,
-        "site": true,
-        "library": true,
-        "recordings": true,
+        "on": true, "location": location, "folder": "vesper-test", "fromHour": 1, "toHour": 5,
+        "keepDays": 30, "site": true, "library": true, "recordings": true,
     })
 }
 
+async fn put(addr: SocketAddr, path: &str, body: Value) -> Resp {
+    call(addr, "PUT", path, None, Some(body)).await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_setting_round_trips_and_sign_ins_never_come_back_out() {
+async fn the_setting_round_trips_and_names_a_storage_location() {
     let fx = fixture("cloud-backup");
     let server = start_site(&fx, true).await;
     let addr = server.addr;
@@ -104,7 +113,7 @@ async fn the_setting_round_trips_and_sign_ins_never_come_back_out() {
     // Nothing set yet; the program's state as IDN would find it.
     let v = get_json_auth(addr, PATH, None).await;
     assert_eq!(v["settings"]["on"], false, "{v}");
-    assert_eq!(v["settings"]["remote"]["kind"], "none", "{v}");
+    assert_eq!(v["settings"]["location"], "", "{v}");
     assert_eq!(v["program"]["installed"], rclone_here(), "{v}");
     if !rclone_here() {
         assert!(
@@ -116,92 +125,56 @@ async fn the_setting_round_trips_and_sign_ins_never_come_back_out() {
         );
     }
     assert_eq!(v["machines"][0]["here"], true, "this server first: {v}");
+    assert_eq!(v["siteBackups"]["on"], false, "{v}");
+    let st = get_json_auth(addr, STORAGE, None).await;
+    assert_eq!(st["locations"], json!([]), "{st}");
+    assert_eq!(st["hold"]["mode"], "normal", "{st}");
 
-    // A folder remote: the whole setting back as set.
+    // A location, then the whole setting back as set.
     let target = fx.dir.join("cloud-target");
     std::fs::create_dir_all(&target).unwrap();
+    let id = add_folder(addr, &target).await;
     let v = ok(
-        &call(addr, "PUT", PATH, None, Some(folder_remote(&target))).await,
+        &put(addr, PATH, setting(&id)).await,
         200,
-        "a folder remote",
+        "the setting on the folder",
     );
-    let s = &v["settings"];
-    assert_eq!(s["on"], true, "{v}");
-    assert_eq!(s["remote"]["kind"], "folder", "{v}");
-    assert_eq!(s["remote"]["path"], target.display().to_string(), "{v}");
-    assert_eq!(s["folder"], "vesper-test");
-    assert_eq!(s["fromHour"], 1);
-    assert_eq!(s["toHour"], 5);
-    assert_eq!(s["limit"], "5M");
-    assert_eq!(s["keepDays"], 30);
-    assert_eq!(s["site"], true);
-    assert_eq!(s["library"], true);
-    assert_eq!(s["recordings"], true);
+    for (k, want) in setting(&id).as_object().unwrap() {
+        assert_eq!(&v["settings"][k], want, "{k}: {v}");
+    }
+    assert!(v["locationError"].is_null(), "{v}");
     let g = get_json_auth(addr, PATH, None).await;
     assert_eq!(g["settings"], v["settings"], "GET gives the same");
 
-    // Vesper's own checks.
+    // Vesper's own checks, and nothing changed by a refusal.
     for (body, why) in [
-        (json!({"on": true, "fromHour": 24}), "an hour past 23"),
-        (json!({"on": true, "limit": "fast"}), "not a speed"),
         (
-            json!({"on": true, "remote": {"kind": "drive"}}),
-            "Drive is a sign-in",
+            json!({"on": true, "location": id, "fromHour": 24}),
+            "an hour past 23",
         ),
         (
-            json!({"on": true, "remote": {"kind": "s3", "bucket": "b", "accessKey": S3_KEY}}),
-            "an S3 key without its secret",
+            json!({"on": true, "location": id, "overdueDays": 366}),
+            "late after a year",
         ),
+        (json!({"on": true}), "no location"),
     ] {
-        ok(&call(addr, "PUT", PATH, None, Some(body)).await, 400, why);
+        ok(&put(addr, PATH, body).await, 400, why);
     }
     let g = get_json_auth(addr, PATH, None).await;
-    assert_eq!(g["settings"], v["settings"], "nothing changed by a refusal");
+    assert_eq!(g["settings"], v["settings"]);
 
-    // The setting without a remote: the one set stays.
-    let mut keep = folder_remote(&target);
-    keep.as_object_mut().unwrap().remove("remote");
-    keep["keepDays"] = json!(14);
+    // A folder needs no rclone. Where the location does, "now" without it is refused with
+    // IDN's words; with it, it goes.
+    assert_eq!(g["program"]["needed"], false, "{g}");
+    let r = call(addr, "POST", &format!("{PATH}/now"), None, Some(json!({}))).await;
+    ok(&r, 200, "now to a folder");
+    let far = add(addr, "Far away", rclone_remote()).await;
     let v = ok(
-        &call(addr, "PUT", PATH, None, Some(keep)).await,
+        &put(addr, PATH, setting(&far)).await,
         200,
-        "remote kept",
+        "the setting on an rclone remote",
     );
-    assert_eq!(v["settings"]["remote"]["kind"], "folder", "{v}");
-    assert_eq!(v["settings"]["keepDays"], 14);
-
-    let audit = get_json_auth(addr, "/api/v1/site/audit?n=50", None).await;
-    assert!(audit.to_string().contains("cloudBackup"), "{audit}");
-
-    // The Drive sign-in's finish with nothing started: refused with IDN's words.
-    let r = call(
-        addr,
-        "POST",
-        &format!("{PATH}/drive/finish"),
-        None,
-        Some(json!({"url": "http://127.0.0.1:53682/?state=x&code=y"})),
-    )
-    .await;
-    assert!(r.status >= 400, "no sign-in under way: {}", r.status);
-    assert!(
-        !r.json()["error"]["message"]
-            .as_str()
-            .unwrap_or("")
-            .is_empty(),
-        "says why: {}",
-        String::from_utf8_lossy(&r.body)
-    );
-    let r = call(
-        addr,
-        "POST",
-        &format!("{PATH}/drive/finish"),
-        None,
-        Some(json!({"url": " "})),
-    )
-    .await;
-    ok(&r, 400, "nothing pasted");
-
-    // Without rclone, "now" is refused with IDN's words; with it, it goes.
+    assert_eq!(v["program"]["needed"], true, "{v}");
     let r = call(addr, "POST", &format!("{PATH}/now"), None, Some(json!({}))).await;
     if rclone_here() {
         ok(&r, 200, "now");
@@ -209,6 +182,197 @@ async fn the_setting_round_trips_and_sign_ins_never_come_back_out() {
         assert_eq!(r.status, 503, "{}", String::from_utf8_lossy(&r.body));
         assert!(String::from_utf8_lossy(&r.body).contains("rclone"));
     }
+    // The read-back check answers, and its state is in the answer.
+    let r = call(addr, "POST", &format!("{PATH}/verify"), None, None).await;
+    assert_ne!(r.status, 500, "{}", String::from_utf8_lossy(&r.body));
+    let v = get_json_auth(addr, PATH, None).await;
+    assert!(v["verify"].is_object(), "{v}");
+    let audit = get_json_auth(addr, "/api/v1/site/audit?n=50", None).await;
+    assert!(audit.to_string().contains("cloudBackup"), "{audit}");
+    server.shutdown().await.unwrap();
+}
+
+/// A location's life: added, listed, changed, tested, in use (not removed), let go, removed; and
+/// the hold on transfers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn storage_locations_are_added_changed_held_and_removed() {
+    let fx = fixture("storage-locations");
+    let server = start_site(&fx, true).await;
+    let addr = server.addr;
+    let target = fx.dir.join("cloud-target");
+    std::fs::create_dir_all(&target).unwrap();
+    let id = add_folder(addr, &target).await;
+    let at = format!("{STORAGE}/locations/{id}");
+
+    let st = get_json_auth(addr, STORAGE, None).await;
+    let l = &st["locations"][0];
+    assert_eq!(
+        (&l["id"], &l["name"]),
+        (&json!(id), &json!("Backup disk")),
+        "{st}"
+    );
+    assert_eq!(l["remote"]["kind"], "folder", "{st}");
+    assert_eq!(l["remote"]["path"], target.display().to_string(), "{st}");
+    assert_eq!(l["remote"]["signInSet"], false, "{st}");
+    assert_eq!(l["limit"], "5M", "{st}");
+    assert_eq!(l["state"], "neverUsed", "{st}");
+
+    for (body, why) in [
+        (
+            json!({"name": "", "remote": {"kind": "folder", "path": "/x"}}),
+            "no name",
+        ),
+        (
+            json!({"name": "Backup disk", "remote": {"kind": "folder", "path": "/x"}}),
+            "a name twice",
+        ),
+        (
+            json!({"name": "A", "remote": {"kind": "folder"}}),
+            "no path",
+        ),
+        (
+            json!({"name": "A", "remote": {"kind": "drive"}}),
+            "Drive is a sign-in",
+        ),
+        (
+            json!({"name": "A", "remote": {"kind": "smb", "host": "nas"}}),
+            "no share",
+        ),
+        (
+            json!({"name": "A", "remote": {"kind": "s3", "bucket": "b", "accessKey": S3_KEY}}),
+            "an S3 key without its secret",
+        ),
+        (
+            json!({"name": "A", "remote": {"kind": "folder", "path": "/x"}, "limit": "fast"}),
+            "not a speed",
+        ),
+    ] {
+        let r = call(
+            addr,
+            "POST",
+            &format!("{STORAGE}/locations"),
+            None,
+            Some(body),
+        )
+        .await;
+        ok(&r, if why == "a name twice" { 409 } else { 400 }, why);
+    }
+
+    // Tested: a small file written and read back, nothing left behind.
+    let v = ok(
+        &call(addr, "POST", &format!("{at}/test"), None, Some(json!({}))).await,
+        200,
+        "a test",
+    );
+    assert_eq!(v["locations"][0]["state"], "ok", "{v}");
+    assert_eq!(
+        std::fs::read_dir(&target).unwrap().count(),
+        0,
+        "left behind"
+    );
+
+    let v = ok(
+        &put(addr, &at, json!({"name": "Disk B", "limit": ""})).await,
+        200,
+        "renamed",
+    );
+    assert_eq!(v["id"], json!(id), "{v}");
+    assert_eq!(v["storage"]["locations"][0]["name"], "Disk B", "{v}");
+    assert_eq!(v["storage"]["locations"][0]["limit"], "", "{v}");
+
+    // In use: neither removed nor pointed elsewhere without a word.
+    ok(&put(addr, PATH, setting(&id)).await, 200, "the setting");
+    let r = call(addr, "DELETE", &at, None, None).await;
+    assert!((400..500).contains(&r.status), "in use: {}", r.status);
+    let other = fx.dir.join("cloud-target-2");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut moved = json!({"remote": {"kind": "folder", "path": other.display().to_string()}});
+    let r = put(addr, &at, moved.clone()).await;
+    assert!(
+        (400..500).contains(&r.status),
+        "another place: {}",
+        r.status
+    );
+    moved["moved"] = json!(true);
+    let v = ok(&put(addr, &at, moved).await, 200, "moved");
+    assert_eq!(
+        v["storage"]["locations"][0]["remote"]["path"],
+        other.display().to_string(),
+        "{v}"
+    );
+
+    let hold = format!("{STORAGE}/hold");
+    let v = ok(
+        &put(addr, &hold, json!({"mode": "paused", "liftAfterS": 600})).await,
+        200,
+        "paused",
+    );
+    assert_eq!(v["hold"]["mode"], "paused", "{v}");
+    assert!(v["hold"]["liftsAt"].as_u64().is_some(), "{v}");
+    ok(
+        &put(addr, &hold, json!({"mode": "slow"})).await,
+        400,
+        "slower than what",
+    );
+    ok(
+        &put(addr, &hold, json!({"mode": "paused", "liftAfterS": 5})).await,
+        400,
+        "too short",
+    );
+    let v = ok(
+        &put(addr, &hold, json!({"mode": "normal"})).await,
+        200,
+        "let go",
+    );
+    assert_eq!(v["hold"], json!({"mode": "normal"}), "{v}");
+
+    // No longer used: removed, its files left alone.
+    std::fs::write(other.join("kept.txt"), b"kept").unwrap();
+    let mut off = setting("");
+    off["on"] = json!(false);
+    ok(&put(addr, PATH, off).await, 200, "off");
+    let v = ok(&call(addr, "DELETE", &at, None, None).await, 200, "removed");
+    assert_eq!(v["locations"], json!([]), "{v}");
+    assert!(other.join("kept.txt").is_file());
+    server.shutdown().await.unwrap();
+}
+
+/// The site's scheduled backups: a passphrase first, then one is made without being asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sites_backups_are_made_once_they_have_a_passphrase() {
+    const PASS: &str = "synthetic backup words 8642";
+    let fx = fixture("site-backups");
+    let server = start_site(&fx, true).await;
+    let addr = server.addr;
+    let path = format!("{PATH}/site-backups");
+    let want = json!({"on": true, "everyHours": 24, "keep": 7});
+    ok(&put(addr, &path, want.clone()).await, 400, "no passphrase");
+    let mut with = want.clone();
+    with["passphrase"] = json!("short");
+    ok(&put(addr, &path, with.clone()).await, 400, "a short one");
+    with["passphrase"] = json!(PASS);
+    let r = put(addr, &path, with).await;
+    let v = ok(&r, 200, "on");
+    assert!(!String::from_utf8_lossy(&r.body).contains(PASS));
+    let b = &v["siteBackups"];
+    assert_eq!((&b["on"], &b["keep"]), (&json!(true), &json!(7)), "{v}");
+    assert_eq!(b["passphraseSet"], true, "{v}");
+    ok(&put(addr, &path, want).await, 200, "the passphrase stays");
+
+    // Made within about two minutes of the setting (IDN's word).
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        let v = get_json_auth(addr, PATH, None).await;
+        if v["siteBackups"]["lastAt"].as_u64().is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no backup was made: {v}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let held = files_holding(&fx.dir, PASS.as_bytes());
+    assert!(held.is_empty(), "the passphrase in plain in: {held:?}");
+    let audit = get_json_auth(addr, "/api/v1/site/audit?n=50", None).await;
+    assert!(!audit.to_string().contains(PASS), "{audit}");
     server.shutdown().await.unwrap();
 }
 
@@ -219,87 +383,56 @@ async fn cloud_backup_is_for_admins_only() {
     let addr = server.addr;
     let key = pair(&server, "Booth laptop").await;
     operator_pcs(addr, None).await;
-    let target = fx.dir.join("cloud-target");
-    std::fs::create_dir_all(&target).unwrap();
+    let one = format!("{STORAGE}/locations/loc-x");
     for (method, path, body) in [
         ("GET", PATH.to_string(), None),
-        ("PUT", PATH.to_string(), Some(folder_remote(&target))),
+        ("PUT", PATH.to_string(), Some(setting("loc-x"))),
         ("POST", format!("{PATH}/now"), Some(json!({}))),
         ("POST", format!("{PATH}/verify"), Some(json!({}))),
-        ("POST", format!("{PATH}/drive/start"), Some(json!({}))),
+        (
+            "PUT",
+            format!("{PATH}/site-backups"),
+            Some(json!({"on": false, "everyHours": 24, "keep": 7})),
+        ),
+        ("GET", STORAGE.to_string(), None),
         (
             "POST",
-            format!("{PATH}/drive/finish"),
+            format!("{STORAGE}/locations"),
+            Some(json!({"name": "A", "remote": {"kind": "folder", "path": "/x"}})),
+        ),
+        ("PUT", one.clone(), Some(json!({"name": "B"}))),
+        ("DELETE", one.clone(), None),
+        ("POST", format!("{one}/test"), Some(json!({}))),
+        ("POST", format!("{STORAGE}/drive/start"), Some(json!({}))),
+        (
+            "POST",
+            format!("{STORAGE}/drive/finish"),
             Some(json!({"url": "http://127.0.0.1:53682/?code=x"})),
+        ),
+        (
+            "PUT",
+            format!("{STORAGE}/hold"),
+            Some(json!({"mode": "paused"})),
+        ),
+        (
+            "POST",
+            format!("{STORAGE}/recovery"),
+            Some(json!({"passphrase": "long enough"})),
         ),
     ] {
         let r = call(addr, method, &path, Some(&key), body).await;
         ok(&r, 403, &format!("an operator PC: {method} {path}"));
     }
-    // Unlocked, the PC gets past the check (the answer is then the Site Manager's).
+    // Unlocked, the PC gets past the check.
     let admin = unlocked(addr, &key).await;
-    for (method, path, body) in [
-        ("GET", PATH.to_string(), None),
-        ("PUT", PATH.to_string(), Some(folder_remote(&target))),
-    ] {
-        let r = call(addr, method, &path, Some(&admin), body).await;
-        assert_ne!(
-            r.status,
-            403,
-            "unlocked: {method} {path}: {}",
-            String::from_utf8_lossy(&r.body)
-        );
+    for path in [PATH, STORAGE] {
+        let r = call(addr, "GET", path, Some(&admin), None).await;
+        ok(&r, 200, &format!("unlocked: {path}"));
     }
     server.shutdown().await.unwrap();
 }
 
-/// Vesper's own checks answer first, and nothing of a refused setting reaches IDN.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn bad_settings_are_refused_and_a_secret_is_written_nowhere_in_plain() {
-    let fx = fixture("cloud-backup-checks");
-    let server = start_site(&fx, true).await;
-    let addr = server.addr;
-    let target = fx.dir.join("cloud-target");
-    std::fs::create_dir_all(&target).unwrap();
-    for (body, why) in [
-        (json!({"on": true, "fromHour": 24}), "an hour past 23"),
-        (json!({"on": true, "limit": "fast"}), "not a speed"),
-        (json!({"on": true, "overdueDays": 366}), "late after a year"),
-        (
-            json!({"on": true, "remote": {"kind": "drive"}}),
-            "Drive is a sign-in",
-        ),
-        (
-            json!({"on": true, "remote": {"kind": "s3", "bucket": "b", "accessKey": S3_KEY}}),
-            "an S3 key without its secret",
-        ),
-    ] {
-        ok(&call(addr, "PUT", PATH, None, Some(body)).await, 400, why);
-    }
-    let r = call(
-        addr,
-        "POST",
-        &format!("{PATH}/drive/finish"),
-        None,
-        Some(json!({"url": " "})),
-    )
-    .await;
-    ok(&r, 400, "nothing pasted");
-    let v = get_json_auth(addr, PATH, None).await;
-    assert_eq!(v["settings"]["remote"]["kind"], "none", "{v}");
-    // The read-back check with no copies to read answers, and its state is in the answer.
-    let r = call(addr, "POST", &format!("{PATH}/verify"), None, None).await;
-    assert_ne!(r.status, 500, "{}", String::from_utf8_lossy(&r.body));
-    let v = get_json_auth(addr, PATH, None).await;
-    assert!(v["verify"].is_object(), "{v}");
-    let audit = get_json_auth(addr, "/api/v1/site/audit?n=50", None).await;
-    let audit_text = audit.to_string();
-    assert!(audit_text.contains("cloudBackup"), "{audit_text}");
-    assert!(!audit_text.contains(S3_KEY), "{audit_text}");
-    server.shutdown().await.unwrap();
-}
-
-/// Every place a sign-in must not be, with S3, rclone and a Drive sign-in's own Google client
+/// Every place a sign-in must not be, with S3, a network share, rclone and a Drive sign-in's own Google client
 /// (IDN up to v0.4.32-Beta67 wrote an S3 remote's keys and an rclone connection string in plain
 /// into the Site Manager's audit, and so its stored state; fixed in v0.4.33-Beta68): answers,
 /// files of the data folder (the Site Manager's store among them), settings backups, the audit
@@ -309,79 +442,111 @@ async fn sign_ins_stay_out_of_answers_files_backups_and_the_audit() {
     let fx = fixture("cloud-backup-keyed-on");
     let server = start_site(&fx, true).await;
     let addr = server.addr;
-    let target = fx.dir.join("cloud-target");
-    std::fs::create_dir_all(&target).unwrap();
-
-    // An S3 remote: the secret never answered, the access key masked.
-    let mut s3 = folder_remote(&target);
-    s3["on"] = json!(false);
-    s3["remote"] = s3_remote();
-    let r = call(addr, "PUT", PATH, None, Some(s3.clone())).await;
-    let v = ok(&r, 200, "an S3 remote");
+    // S3: the secret never answered, the access key masked.
+    let id = add(addr, "Offsite", s3_remote()).await;
+    let r = call(addr, "GET", STORAGE, None, None).await;
     let text = String::from_utf8_lossy(&r.body).to_string();
     assert!(!text.contains(S3_SECRET), "no secret in the answer: {text}");
     assert!(!text.contains(S3_KEY), "the access key masked: {text}");
-    let rem = &v["settings"]["remote"];
-    assert_eq!(rem["kind"], "s3", "{v}");
+    let rem = &r.json()["locations"][0]["remote"];
+    assert_eq!(rem["kind"], "s3", "{text}");
     assert_eq!(rem["bucket"], "church-backup");
-    assert_eq!(rem["provider"], "Minio");
-    assert_eq!(rem["accessKey"], "…7890", "{v}");
+    assert_eq!(rem["accessKey"], "…7890", "{text}");
     assert_eq!(rem["signInSet"], true);
 
-    // The setting without a remote: the one set stays, sign-in and all.
-    let mut keep = s3.clone();
-    keep.as_object_mut().unwrap().remove("remote");
-    keep["keepDays"] = json!(14);
+    // Another folder in the bucket, no keys given: the ones set stay.
+    let mut other = s3_remote();
+    let o = other.as_object_mut().unwrap();
+    o.remove("accessKey");
+    o.remove("secretKey");
+    o.insert("path".into(), json!("church"));
     let v = ok(
-        &call(addr, "PUT", PATH, None, Some(keep)).await,
+        &put(
+            addr,
+            &format!("{STORAGE}/locations/{id}"),
+            json!({"remote": other}),
+        )
+        .await,
         200,
-        "remote kept",
+        "another folder",
     );
-    assert_eq!(v["settings"]["remote"]["kind"], "s3", "{v}");
-    assert_eq!(v["settings"]["remote"]["signInSet"], true);
-    assert_eq!(v["settings"]["keepDays"], 14);
+    let rem = &v["storage"]["locations"][0]["remote"];
+    assert_eq!(
+        (&rem["path"], &rem["accessKey"]),
+        (&json!("church"), &json!("…7890")),
+        "{v}"
+    );
 
-    // An rclone remote: its connection string never answered.
-    let mut rc = s3.clone();
-    rc["remote"] = rclone_remote();
-    let r = call(addr, "PUT", PATH, None, Some(rc)).await;
-    let v = ok(&r, 200, "an rclone remote");
-    assert!(!String::from_utf8_lossy(&r.body).contains(RCLONE_PASS));
-    assert_eq!(v["settings"]["remote"]["kind"], "rclone", "{v}");
-    assert_eq!(v["settings"]["remote"]["signInSet"], true, "{v}");
+    // A network share's password, an rclone connection string.
+    add(
+        addr,
+        "NAS",
+        json!({"kind": "smb", "host": "nas.example.invalid", "share": "media", "user": "backup",
+               "password": SMB_PASS}),
+    )
+    .await;
+    add(addr, "Other", rclone_remote()).await;
 
-    // A Drive sign-in with the church's own Google client: taken (IDN answers it, whatever
-    // its answer without Google; without rclone IDN refuses it, in its words), its secret
-    // kept nowhere. (Without rclone the secret never gets past IDN's refusal: the check below
-    // then proves less for it than for the S3 and rclone sign-ins.)
+    // The recovery file: encrypted, its passphrase kept nowhere.
     let r = call(
         addr,
         "POST",
-        &format!("{PATH}/drive/start"),
+        &format!("{STORAGE}/recovery"),
+        None,
+        Some(json!({"passphrase": RECOVERY_PASS})),
+    )
+    .await;
+    let v = ok(&r, 200, "a recovery file");
+    assert!(!v["data"].as_str().unwrap().is_empty(), "{v}");
+    assert!(!v["name"].as_str().unwrap().is_empty(), "{v}");
+
+    // A Drive sign-in with the church's own Google client: with rclone its start gives Google's
+    // page for that client; an answer Google never gave is refused. Without rclone both are, in
+    // IDN's words (the check below then proves less for its secret than for the others).
+    let start = call(
+        addr,
+        "POST",
+        &format!("{STORAGE}/drive/start"),
         None,
         Some(json!({"clientId": "church-client.example", "clientSecret": DRIVE_SECRET})),
     )
     .await;
-    own_client_taken(&r);
+    let text = String::from_utf8_lossy(&start.body).to_string();
+    assert!(!text.contains(DRIVE_SECRET), "{text}");
+    if rclone_here() {
+        let v = ok(&start, 200, "a sign-in with its own client starts");
+        let url = v["url"].as_str().unwrap_or_default();
+        assert!(url.starts_with("https://accounts.google.com/"), "{v}");
+        assert!(url.contains("church-client.example"), "{v}");
+    } else {
+        ok(&start, 503, "no rclone");
+        assert!(text.contains("rclone"), "{text}");
+    }
     let r = call(
         addr,
         "POST",
-        &format!("{PATH}/drive/finish"),
+        &format!("{STORAGE}/drive/finish"),
         None,
-        Some(json!({"url": "http://127.0.0.1:53682/?state=x&code=y", "clientId": "church-client.example", "clientSecret": DRIVE_SECRET})),
+        Some(json!({"url": "http://127.0.0.1:53682/?state=x&code=y", "name": "Drive", "clientId": "church-client.example", "clientSecret": DRIVE_SECRET})),
     )
     .await;
-    own_client_taken(&r);
+    ok(&r, 409, "an answer Google never gave");
+    assert!(!String::from_utf8_lossy(&r.body).contains(DRIVE_SECRET));
 
     // The sign-ins are nowhere in plain: no answer, no file of the data folder (the Site
     // Manager's stored state), no settings backup, not the audit.
-    let r = call(addr, "GET", PATH, None, None).await;
+    let r = call(addr, "GET", STORAGE, None, None).await;
     let text = String::from_utf8_lossy(&r.body).to_string();
-    assert!(
-        !text.contains(S3_SECRET) && !text.contains(RCLONE_PASS),
-        "{text}"
-    );
-    for needle in [S3_SECRET, S3_KEY, RCLONE_PASS, DRIVE_SECRET] {
+    let all = [
+        S3_SECRET,
+        S3_KEY,
+        SMB_PASS,
+        RCLONE_PASS,
+        DRIVE_SECRET,
+        RECOVERY_PASS,
+    ];
+    for needle in all {
+        assert!(!text.contains(needle), "{text}");
         let held = files_holding(&fx.dir, needle.as_bytes());
         assert!(held.is_empty(), "{needle} in plain in: {held:?}");
         for item in vesper_server::codex::backups::vesper::collect(&fx.dir).unwrap() {
@@ -397,24 +562,19 @@ async fn sign_ins_stay_out_of_answers_files_backups_and_the_audit() {
     }
     let audit = get_json_auth(addr, "/api/v1/site/audit?n=200", None).await;
     let audit_text = audit.to_string();
-    assert!(audit_text.contains("cloudBackup"), "{audit_text}");
+    assert!(audit_text.contains("storageAdd"), "{audit_text}");
     // IDN's own lines of these changes are there (so the check reads IDN's audit too).
     assert!(
-        audit.as_array().unwrap().iter().any(
-            |e| e["source"] != "vesper" && e["action"].as_str().unwrap_or("").contains("cloud")
-        ),
-        "IDN's audit of the cloud backup isn't read: {audit_text}"
+        audit
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["source"] != "vesper"
+                && e["action"].as_str().unwrap_or("").contains("storage")),
+        "IDN's audit of the storage isn't read: {audit_text}"
     );
-    for (needle, what) in [
-        (S3_SECRET, "the S3 secret"),
-        (S3_KEY, "the S3 access key"),
-        (RCLONE_PASS, "the rclone string"),
-        (DRIVE_SECRET, "the Drive client's secret"),
-    ] {
-        assert!(
-            !audit_text.contains(needle),
-            "{what} in the audit: {audit_text}"
-        );
+    for needle in all {
+        assert!(!audit_text.contains(needle), "{needle} in: {audit_text}");
     }
     server.shutdown().await.unwrap();
 }
@@ -454,13 +614,8 @@ async fn upload(addr: SocketAddr, name: &str, bytes: &[u8]) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs rclone v1.76.1 as IDN pins it: IDN_RCLONE=<path to it> (docs/PACKAGING.md, \"rclone\")"]
 async fn back_up_now_copies_the_library_into_its_machines_folder() {
-    assert!(
-        rclone_here(),
-        "IDN_RCLONE must name rclone v1.76.1 (the file IDN pins): {:?}",
-        idn_rclone::rclone_path()
-    );
+    // (A folder is reached without rclone: there or not, the copy runs.)
     let fx = fixture("cloud-backup-now");
     let server = start_with_codex(
         &fx,
@@ -490,12 +645,12 @@ async fn back_up_now_copies_the_library_into_its_machines_folder() {
 
     let target = fx.dir.join("cloud-target");
     std::fs::create_dir_all(&target).unwrap();
-    let mut set = folder_remote(&target);
+    let mut set = setting(&add_folder(addr, &target).await);
     set["recordings"] = json!(false);
     ok(
-        &call(addr, "PUT", PATH, None, Some(set)).await,
+        &put(addr, PATH, set).await,
         200,
-        "a folder remote",
+        "the setting on the folder",
     );
     let v = ok(
         &call(addr, "POST", &format!("{PATH}/now"), None, Some(json!({}))).await,
@@ -611,5 +766,61 @@ async fn back_up_now_copies_the_library_into_its_machines_folder() {
             assert_eq!(last["failed"], 0, "{last}");
         }
     }
+    server.shutdown().await.unwrap();
+}
+
+/// A slide put live pauses the site's transfers by themselves; an admin who lets them go is left
+/// alone; switched off, a pause of the server's own ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn transfers_are_paused_by_themselves_during_a_service() {
+    let fx = fixture("storage-auto-pause");
+    let server = start_site(&fx, true).await;
+    let addr = server.addr;
+    let target = fx.dir.join("cloud-target");
+    std::fs::create_dir_all(&target).unwrap();
+    add_folder(addr, &target).await;
+    let st = get_json_auth(addr, STORAGE, None).await;
+    assert_eq!(st["autoPause"], true, "{st}");
+    assert_eq!(st["hold"]["mode"], "normal", "{st}");
+
+    let held = async |mode: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+        loop {
+            let st = get_json_auth(addr, STORAGE, None).await;
+            if st["hold"]["mode"] == mode {
+                return st;
+            }
+            assert!(std::time::Instant::now() < deadline, "not {mode}: {st}");
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    };
+    let slide =
+        json!({"type": "triggerSlide", "presentation": fx.song.id.0.to_string(), "index": 0});
+    let r = call(addr, "POST", "/api/v1/commands", None, Some(slide)).await;
+    ok(&r, 200, "a slide");
+    let st = held("paused").await;
+    assert_eq!(st["hold"]["auto"], true, "{st}");
+
+    let auto = format!("{STORAGE}/auto-pause");
+    let st = ok(
+        &put(addr, &auto, json!({"on": false})).await,
+        200,
+        "switched off",
+    );
+    assert_eq!(st["autoPause"], false, "{st}");
+    held("normal").await;
+
+    // On again in the same service: paused again, and let go by a person for good.
+    ok(&put(addr, &auto, json!({"on": true})).await, 200, "on");
+    held("paused").await;
+    let hold = format!("{STORAGE}/hold");
+    ok(
+        &put(addr, &hold, json!({"mode": "normal"})).await,
+        200,
+        "let go",
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+    let st = get_json_auth(addr, STORAGE, None).await;
+    assert_eq!(st["hold"], json!({"mode": "normal"}), "{st}");
     server.shutdown().await.unwrap();
 }

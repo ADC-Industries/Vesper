@@ -2,6 +2,7 @@
 import type { CodexBoxSync } from "./CodexBoxSync";
 import type { CodexFollow } from "./CodexFollow";
 import type { CodexId } from "./CodexId";
+import type { CodexKeep } from "./CodexKeep";
 import type { CodexRole } from "./CodexRole";
 import type { CodexSync } from "./CodexSync";
 import type { CollectionId } from "./CollectionId";
@@ -66,4 +67,9 @@ boxes?: Array<CodexBoxSync>,
  * In a site: which Codex this box shows, as the site's server set it (`site` outside a
  * site, and on the site's server itself, which always shows its own).
  */
-follow: CodexFollow, };
+follow: CodexFollow, 
+/**
+ * Which playlists' media this box keeps on its disk while it is a show box
+ * (`PUT /codex/keep`). A box that hosts the Codex has all its media.
+ */
+keep: CodexKeep, };

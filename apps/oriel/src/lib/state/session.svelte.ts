@@ -33,6 +33,7 @@ import { boxName } from "../server/codexBox";
 import { flattenSlides, type GridSlide } from "../model";
 import { LatestLive } from "../live";
 import { Editor } from "../edit/editor";
+import type { PlaylistSettings } from "../playlistDates";
 import { uuid } from "../edit/ids";
 import { openFailure } from "../edit/open";
 import type { UndoState } from "../edit/undo";
@@ -877,6 +878,18 @@ class Session {
 
   async duplicatePlaylist(id: string) {
     await this.edit("Duplicate", (e) => e.duplicatePlaylist(id));
+  }
+
+  /** A playlist's date and the servers that keep its media. Whether it was saved. */
+  async setPlaylistSettings(n: PlaylistTreeNode, to: PlaylistSettings): Promise<boolean> {
+    const from: PlaylistSettings = { serviceDate: n.serviceDate ?? null, keep: n.keep ?? { on: "off" } };
+    if (JSON.stringify(from) === JSON.stringify(to)) return true;
+    const done = await this.edit("Saving the date and downloads", async (e) => {
+      await e.setPlaylistSettings(n.id, from, to);
+      return true;
+    });
+    if (done) this.playlistTree = (await this.conn?.rest.playlists().catch(() => null)) ?? this.playlistTree;
+    return !!done;
   }
 
   /** Adds a presentation to a playlist after `after` (undefined = at the end). */

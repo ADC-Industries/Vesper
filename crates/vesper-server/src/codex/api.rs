@@ -11,6 +11,7 @@
 //! | `GET /codex/collection-trash` | `DeletedCollection[]`, newest first |
 //! | `POST /codex/collection-trash/{id}/restore` | back (admins) → `CollectionSummary` |
 //! | `DELETE /codex/collection-trash/{id}` | for good, with its item trash entries (admins, `If-Match`) → `204` |
+//! | `PUT /codex/keep` | `{keep: all \| upcoming}`: which playlists' media this box keeps on its disk as a show box (admins) → `CodexStatus` |
 //! | `PUT /codex/assignment` | `{collection, confirm?}`: the collection this box shows (admins; `409 liveShow` while something is live, unless confirmed) → `CodexStatus` |
 //! | `GET /codex/collections/{id}/changes?since=&limit=` | `CollectionChanges`: the change log after `since` |
 //! | `GET /codex/trash`, `DELETE /codex/trash` | `TrashItem[]`, newest first; purge (admins) → `TrashPurged` |
@@ -138,6 +139,7 @@ pub fn routes() -> Router<AppState> {
             post(relink_media),
         )
         .route("/codex/assignment", put(assign))
+        .route("/codex/keep", put(set_keep))
         .route("/codex/collections/{id}/changes", get(changes))
         .route("/codex/trash", get(trash).delete(purge))
         .route("/codex/trash/{id}/restore", post(restore))
@@ -718,6 +720,33 @@ async fn assign(
         .shared
         .codex_writer
         .assign(&app.codex, &app.show, body.collection, body.confirm)
+        .await;
+    match audited(&app, &actor, action, detail, r).await {
+        Ok(s) => axum::Json(s).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn set_keep(
+    State(app): State<AppState>,
+    axum::Extension(access): axum::Extension<Access>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    body: Bytes,
+) -> Response {
+    let body: protocol::SetCodexKeep = match parse_body(&body) {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    let action = "codex.keep";
+    let detail = json!({"keep": body.keep});
+    let actor = match admin(&app, &access, peer, action, &detail).await {
+        Ok(a) => a,
+        Err(e) => return e.into_response(),
+    };
+    let r = app
+        .shared
+        .codex_writer
+        .set_keep(&app.codex, body.keep)
         .await;
     match audited(&app, &actor, action, detail, r).await {
         Ok(s) => axum::Json(s).into_response(),

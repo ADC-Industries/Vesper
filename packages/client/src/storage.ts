@@ -30,8 +30,6 @@ export type KeySource = "launcher" | "paired";
 /** Where an app keeps its entries: every key starts with `prefix` (e.g. "oriel."). */
 export interface StorageNames {
   prefix: string;
-  /** A prefix used before a rename; entries found under it are moved to `prefix`. */
-  legacyPrefix?: string;
 }
 
 export class Credentials {
@@ -42,16 +40,7 @@ export class Credentials {
 
   private get(key: string): string | null {
     try {
-      const { prefix, legacyPrefix } = this.names;
-      const v = this.kv?.getItem(prefix + key) ?? null;
-      if (v !== null || !this.kv || legacyPrefix === undefined) return v;
-      // Saved before the rename: move it to the new prefix.
-      const legacy = this.kv.getItem(legacyPrefix + key);
-      if (legacy !== null) {
-        this.kv.setItem(prefix + key, legacy);
-        this.kv.removeItem(legacyPrefix + key);
-      }
-      return legacy;
+      return this.kv?.getItem(this.names.prefix + key) ?? null;
     } catch {
       return null;
     }
@@ -59,8 +48,7 @@ export class Credentials {
 
   private set(key: string, value: string | null): void {
     try {
-      const { prefix, legacyPrefix } = this.names;
-      if (legacyPrefix !== undefined) this.kv?.removeItem(legacyPrefix + key);
+      const { prefix } = this.names;
       if (value === null) this.kv?.removeItem(prefix + key);
       else this.kv?.setItem(prefix + key, value);
     } catch {

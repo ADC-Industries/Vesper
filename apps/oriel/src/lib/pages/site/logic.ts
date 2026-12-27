@@ -133,16 +133,10 @@ export function idnCompatBadge(d: Pick<SiteDevice, "idnCompat">): { label: strin
   }
 }
 
-/** The device's name as Oriel shows it ("Codex (built-in)" for the Codex's own membership). */
-export function deviceName(d: Pick<SiteDevice, "name" | "builtIn">): string {
-  return d.builtIn ? "Codex (built-in)" : d.name;
-}
-
 const KIND: Record<string, string> = { app: "App", output: "Output", input: "Input" };
 
 /** What a device is, under its name: its kind, an IDN Node, relaying pairings. */
-export function deviceKindLine(d: Pick<SiteDevice, "kind" | "node" | "builtIn" | "relay">): string {
-  if (d.builtIn) return "Part of Vesper on this server";
+export function deviceKindLine(d: Pick<SiteDevice, "kind" | "node" | "relay">): string {
   return [KIND[d.kind] ?? d.kind, d.node && "IDN Node", d.relay && "Relays pairings"].filter((x) => x).join(" · ");
 }
 
@@ -182,7 +176,8 @@ export function canRestartService(s: Pick<DeviceService, "id" | "state">, restar
 }
 
 /** "4 devices · 3 online · 1 needs attention" (removed ones left out). */
-export function deviceSummary(devices: Pick<SiteDevice, "health">[]): string {
+export function deviceSummary(all: Pick<SiteDevice, "health" | "builtIn">[]): string {
+  const devices = all.filter((d) => !d.builtIn);
   const list = devices.filter((d) => d.health !== "removed");
   const online = list.filter((d) => d.health !== "offline").length;
   const attention = list.filter((d) => d.health === "needsAttention").length;

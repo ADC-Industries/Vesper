@@ -929,7 +929,8 @@ pub struct CreatePlaylistNode {
     pub document: Option<PlaylistNode>,
 }
 
-/// `PUT /api/v1/playlists/{id}` (`If-Match`): rename and / or move.
+/// `PUT /api/v1/playlists/{id}` (`If-Match`): rename and / or move; a playlist's date and the
+/// servers that keep it downloaded (`400` for a folder).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePlaylistNode {
@@ -953,6 +954,18 @@ pub struct UpdatePlaylistNode {
     )]
     #[ts(optional)]
     pub after: Option<Option<PlaylistId>>,
+    /// The day it is used (`null` = none).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double"
+    )]
+    #[ts(optional)]
+    pub service_date: Option<Option<model::ServiceDate>>,
+    /// The servers that keep its media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub keep: Option<model::KeepDownloaded>,
 }
 
 /// One edit of a manual media bin's items (`POST /api/v1/media-bins/{id}/edits`). Undo works

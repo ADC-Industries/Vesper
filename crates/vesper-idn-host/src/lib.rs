@@ -236,6 +236,8 @@ pub fn remembered_of(r: &client_sites::RememberedSite) -> RememberedSite {
         found: r.found,
         locked: r.locked,
         revoked: r.revoked,
+        // (Not told to a client.)
+        damaged: false,
         joined: r.joined,
         last_active: r.last_active,
         via: match r.via.as_str() {
@@ -686,10 +688,10 @@ impl HostedNode for Handle {
         Handle::set_site(self, server)
     }
     fn join_with_code(&self, code: &str) -> Result<(), String> {
-        Handle::join_with_code(self, code)
+        Handle::join_with_code(self, code).map_err(|e| e.to_string())
     }
     fn leave_site(&self) -> Result<(), String> {
-        Handle::leave_site(self)
+        Handle::leave_site(self).map_err(|e| e.to_string())
     }
     fn sites_found(&self) -> Vec<SiteInfo> {
         Handle::sites_found(self)
@@ -701,10 +703,10 @@ impl HostedNode for Handle {
         Handle::sites(self)
     }
     fn switch_site(&self, which: &str) -> Result<(), String> {
-        Handle::switch_site(self, which)
+        Handle::switch_site(self, which).map_err(|e| e.to_string())
     }
     fn forget_site(&self, which: &str) -> Result<(), String> {
-        Handle::forget_site(self, which)
+        Handle::forget_site(self, which).map_err(|e| e.to_string())
     }
     fn set_own_site_manager(&self, sm: Option<(&Path, &str)>) {
         Handle::set_own_site_manager(self, sm)
@@ -1180,8 +1182,8 @@ impl<B: Backend> MachineNode<B> {
         let mut kept = lock(&self.notices);
         if let Ok((notices, next, sites)) = read {
             kept.0 = next;
-            if let Some(n) = notices.iter().rev().find_map(|n| SiteNotice::of(n, &sites)) {
-                kept.1 = Some(n);
+            for n in &notices {
+                SiteNotice::told(&mut kept.1, n, &sites);
             }
         }
         kept.1.clone()
@@ -1245,6 +1247,23 @@ pub struct SiteNotice {
 }
 
 impl SiteNotice {
+    /// Takes the Node's notice `n` into `kept`, the latest one shown. A `site_revoked` with
+    /// `over` (the site lets this machine in again) isn't one to show: it ends the revocation
+    /// kept for that site.
+    fn told(kept: &mut Option<SiteNotice>, n: &Notice, sites: &[RememberedSite]) {
+        let Some(new) = SiteNotice::of(n, sites) else {
+            return;
+        };
+        if n.fields.get("over").and_then(|v| v.as_bool()) != Some(true) {
+            *kept = Some(new);
+        } else if kept
+            .as_ref()
+            .is_some_and(|k| k.kind == new.kind && k.site == new.site)
+        {
+            *kept = None;
+        }
+    }
+
     /// The site notice `n` is (`None`: another kind of notice), its sites named from `sites`
     /// (the Node's remembered sites, [`Handle::sites`]).
     ///

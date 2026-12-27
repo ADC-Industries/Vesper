@@ -10,7 +10,7 @@ import { MachineState } from "../lib/site/machine.svelte";
 import { LauncherApi, LauncherError } from "./api";
 import * as L from "./logic";
 import { launcherMachineSource } from "./machineSource";
-import type { Diagnostics, FoundSite, MachineView, Overview, Review } from "./types";
+import type { CloudForm, Diagnostics, FoundSite, MachineView, Overview, Review, RestoreCloud, RestoreFile } from "./types";
 
 export type Tab = "products" | "diag" | "logs" | "pc";
 
@@ -26,6 +26,16 @@ export interface Wizard {
   typeOpen: boolean;
   typed: string;
   siteCode: string;
+  /** The backup to set this PC up from: the file picked, its passphrase, and what the Launcher found in it. */
+  backup: File | null;
+  backupPass: string;
+  backupInfo: RestoreFile | null;
+  /** Or from the cloud copies: how they are reached, what was typed, and that the Launcher took it. */
+  backupFrom: "cloud" | "file";
+  cloud: CloudForm;
+  cloudInfo: RestoreCloud | null;
+  backupError: string;
+  backupBusy: boolean;
   over: Record<string, boolean>;
   source: string;
   otherOpen: boolean;
@@ -59,6 +69,14 @@ export function newSetup(manage: boolean, step?: L.StepId): Wizard {
     typeOpen: false,
     typed: "",
     siteCode: "",
+    backup: null,
+    backupPass: "",
+    backupInfo: null,
+    backupFrom: "cloud",
+    cloud: { by: "recovery", file: null, filePass: "", pass: "", sitePass: "", location: "", folder: "", endpoint: "", region: "", bucket: "", accessKey: "", secretKey: "", host: "", share: "", user: "", password: "", path: "" },
+    cloudInfo: null,
+    backupError: "",
+    backupBusy: false,
     over: {},
     source: "",
     otherOpen: false,
@@ -310,7 +328,7 @@ export class LauncherState {
     if (L.isServerRole(role)) {
       site.mode = this.siteMode();
       if (site.mode === "new") site.name = this.wz?.siteName.trim() || this.keptSiteName() || undefined;
-      else site.server = (this.wz?.manage && this.machine?.site?.server) || this.joinTarget()?.host;
+      else if (site.mode === "join") site.server = (this.wz?.manage && this.machine?.site?.server) || this.joinTarget()?.host;
       site.library = L.library(site.mode, ticked.codex);
     }
     const body: Choice = { role, products: L.overrides(ticked, defaults), site };
@@ -413,6 +431,59 @@ export class LauncherState {
   }
   pickSiteMode(v: string): void {
     Object.assign(this.wz!, { siteMode: v, reviewKey: "" });
+  }
+  /** The backup file or its passphrase changed: what was found in the last one no longer counts. */
+  setBackup(change: { backup?: File | null; backupPass?: string }): void {
+    Object.assign(this.wz!, change, { backupInfo: null, backupError: "" });
+  }
+  pickBackupFrom(from: "cloud" | "file"): void {
+    Object.assign(this.wz!, { backupFrom: from, backupInfo: null, cloudInfo: null, backupError: "" });
+  }
+  /** Something typed about the cloud copies changed: what the Launcher took no longer counts. */
+  setCloud(change: Partial<CloudForm>): void {
+    const wz = this.wz!;
+    Object.assign(wz.cloud, change);
+    // (The choice between a recovery file's locations stays on the page while it is made.)
+    if (!("location" in change)) wz.cloudInfo = null;
+    wz.backupError = "";
+  }
+  /** The Launcher opens the recovery file, or takes the sign-in, and keeps it for the install. */
+  async checkCloud(): Promise<void> {
+    const wz = this.wz!;
+    const c = { ...wz.cloud };
+    if (!L.cloudReady(c)) return;
+    wz.backupBusy = true;
+    wz.backupError = "";
+    try {
+      const recovery = c.by === "recovery" ? L.base64(new Uint8Array(await c.file!.arrayBuffer())) : undefined;
+      const info = await this.api.call<RestoreCloud>("POST", "/restore/cloud", L.cloudChoice(c, recovery));
+      if (JSON.stringify({ ...wz.cloud, file: null }) === JSON.stringify({ ...c, file: null }) && wz.cloud.file === c.file) wz.cloudInfo = info;
+    } catch (e) {
+      wz.cloudInfo = null;
+      wz.backupError = errText(e);
+    } finally {
+      wz.backupBusy = false;
+    }
+  }
+  /** The Launcher opens the backup with its passphrase and keeps it for the install. */
+  async checkBackup(): Promise<void> {
+    const wz = this.wz!;
+    const { backup, backupPass } = wz;
+    if (!backup || !backupPass) return;
+    wz.backupBusy = true;
+    wz.backupError = "";
+    try {
+      const info = await this.api.call<RestoreFile>("POST", `/restore?file=${encodeURIComponent(backup.name)}`, backup, {
+        "X-Vesper-Passphrase": btoa(String.fromCharCode(...new TextEncoder().encode(backupPass))),
+        "Content-Type": "application/octet-stream",
+      });
+      // (Another file or passphrase since: that one is checked by itself.)
+      if (wz.backup === backup && wz.backupPass === backupPass) wz.backupInfo = info;
+    } catch (e) {
+      wz.backupError = errText(e);
+    } finally {
+      wz.backupBusy = false;
+    }
   }
   pickSite(i: number): void {
     Object.assign(this.wz!, { pick: i, typeOpen: false, error: "" });

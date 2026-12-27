@@ -150,7 +150,8 @@ use model::{
 use protocol::{
     ApiError, Command, CommandResponse, ErrorCode, LibrarySummary, MediaAssetInfo, MediaBinDetail,
     MediaBinItemInfo, MediaBinNode, MediaBinNodeType, PairRequest, PlaylistDetail,
-    PlaylistItemDetail, PlaylistNodeType, PlaylistTreeNode, PresentationSummary, ServerInfo,
+    PlaylistItemDetail, PlaylistMedia, PlaylistNodeType, PlaylistTreeNode, PresentationSummary,
+    ServerInfo,
 };
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -315,6 +316,7 @@ pub fn router(app: AppState) -> Router {
         .merge(vesper_scripture::api::routes::<AppState>())
         .merge(crate::site::api::routes::<AppState>())
         .merge(crate::codex::api::routes())
+        .merge(crate::cloud_restore::routes())
         .merge(updates::routes())
         .merge(server_machine::routes())
         .merge(machine::routes())

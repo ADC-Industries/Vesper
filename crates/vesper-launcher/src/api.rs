@@ -41,6 +41,8 @@
 //! | `GET  /launcher/v1/status` | `LauncherReport`: products, versions, states, health |
 //! | `POST /launcher/v1/actions` | `LauncherAction` (update: from the store, else downloaded from the site's channel, else from GitHub; rollback; install: "Add app") → `UpdateOutcome`; an update or rollback `403 managedBySite` when the site turned "Local control of updates" off, unless the site's server on this PC passes on an admin's action ([`SITE_ACTION_HEADER`]) |
 //! | `GET  /launcher/v1/catalogue` | `Catalogue`: the products this machine can add, from the site's channel and GitHub |
+//! | `POST /launcher/v1/restore?file=NAME` | a lost server's backup as the body, its passphrase base64 in `X-Vesper-Passphrase` → `RestoreFile` `{file, serverName, serverId, createdAt, collections}`: checked and kept for the setup with `site.mode: "restore"` ([`crate::restore`]) |
+//! | `POST /launcher/v1/restore/cloud` | `{place: CloudRestorePlace, passphrase}`: a recovery file (opened here) or a storage's sign-in → `{locations}`: kept in memory for the setup with `site.mode: "restore"` ([`crate::restore`]) |
 //! | `POST /launcher/v1/packages?file=NAME` | a package as the body, its `.minisig` base64 in `X-Vesper-Signature` → stored after verification: `{product, version, platform, keyId}` (a product this machine doesn't manage yet is managed from then on, as "Add app" does, so the setup can install it "from a file") |
 //! | `GET  /launcher/v1/products/{product}/logs?lines=200` | its log, as text |
 //! | `GET  /launcher/v1/log?maxBytes=` | `LogTail` (JSON): the end of the Launcher's own log, 256 KiB (at most 4 MiB): its `--log-file`, else on Linux the journal of `vesper-launcher.service` ([`crate::own_log`]) |
@@ -134,6 +136,11 @@ pub fn router(l: Arc<Launcher>) -> Router {
             "/launcher/v1/packages",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(MAX_PACKAGE)),
         )
+        .route(
+            "/launcher/v1/restore",
+            post(choose_restore).layer(axum::extract::DefaultBodyLimit::max(MAX_PACKAGE)),
+        )
+        .route("/launcher/v1/restore/cloud", post(choose_cloud))
         .route("/launcher/v1/products/{product}/logs", get(logs))
         .route("/launcher/v1/diagnostics", get(diagnostics))
         .merge(crate::own_log::routes())
@@ -874,6 +881,58 @@ async fn answer_waiting(
     match l.answer_waiting(&product, b.answer) {
         Ok(w) => axum::Json(w).into_response(),
         Err(e) => launcher_error(e),
+    }
+}
+
+/// The cloud copies a new server is set up from ([`crate::restore`]).
+async fn choose_cloud(
+    State(l): State<Arc<Launcher>>,
+    axum::Json(want): axum::Json<crate::restore::CloudChoice>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || l.choose_cloud(want)).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => launcher_error(e),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            &e.to_string(),
+        ),
+    }
+}
+
+/// The backup a new server is set up from, with its passphrase ([`crate::restore`]).
+async fn choose_restore(
+    State(l): State<Arc<Launcher>>,
+    Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(pass) = headers
+        .get(crate::restore::PASSPHRASE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            base64::engine::general_purpose::STANDARD
+                .decode(v.trim())
+                .ok()
+        })
+        .and_then(|b| String::from_utf8(b).ok())
+        .filter(|p| !p.is_empty())
+    else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "badRequest",
+            "Type the backup's passphrase.",
+        );
+    };
+    let name = q.get("file").cloned().unwrap_or_else(|| "backup".into());
+    match tokio::task::spawn_blocking(move || l.choose_restore(&name, &body, pass)).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => launcher_error(e),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            &e.to_string(),
+        ),
     }
 }
 

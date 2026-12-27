@@ -299,6 +299,8 @@ pub fn select(c: &CollectionContent, pick: &Pick) -> Result<Vec<(DocumentKind, V
         }
         let mut root = node.clone();
         root.parent = None;
+        // (Its date goes along; which servers keep it is for the ones it comes to.)
+        root.keep = model::KeepDownloaded::Off;
         Ok(to_value(&root))
     };
     let (roots, picked): (Vec<Value>, Vec<Value>) =

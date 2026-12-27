@@ -11,6 +11,7 @@ mod export;
 mod export_site;
 mod fonts;
 mod history;
+mod keep;
 mod library_link;
 mod link_identity;
 mod media;

@@ -341,6 +341,8 @@ export default function ({ fx, json, apiError, state, bump }) {
         const node = "parent" in b || "after" in b ? take(tree) : find(tree, parts[1]);
         if (!node) return apiError(res, 404, "notFound", "no such playlist");
         if (b.name) node.name = b.name;
+        if ("serviceDate" in b) node.serviceDate = b.serviceDate ?? undefined;
+        if ("keep" in b) node.keep = b.keep.on === "off" ? undefined : b.keep;
         if ("parent" in b || "after" in b) {
           const list = b.parent ? (find(tree, b.parent)?.children ?? tree) : tree;
           list.splice(b.after ? list.findIndex((n) => n.id === b.after) + 1 : 0, 0, node);

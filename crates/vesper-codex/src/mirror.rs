@@ -33,8 +33,10 @@
 //! collection). The Codex down: the box keeps showing what it has and says so in its status.
 //!
 //! **Media** through IDN's library cache (`library::cache::Cache`): every library item the
-//! box's playlists and media bins use is pinned (recomputed after changes); anything else is
-//! wanted when a cue that uses it is triggered. An item not here yet is `copying`: the cue
+//! box's playlists and media bins use is pinned (looked at every second; with the box's setting
+//! [`model::CodexKeep::Upcoming`] only the upcoming, marked and recently used playlists', the
+//! bins' and what is live or open), the former copied first ([`super::keep`]); anything
+//! else is wanted when a cue that uses it is triggered. An item not here yet is `copying`: the cue
 //! behaves like missing media (the render never blocks). IDN evicts unpinned copies over the
 //! cap ([`super::CodexOptions::cache_bytes`]).
 //!
@@ -1388,9 +1390,8 @@ fn cache_status(c: &Cache, pinned: u32) -> CodexCacheStatus {
     s
 }
 
-/// The library items the box's playlists and media bins use: the media they trigger, and the
-/// media of the presentations they hold.
-pub fn scheduled_items(c: &crate::data::CollectionContent) -> BTreeSet<String> {
+/// The media assets `v` names (every `asset` in it).
+fn named_assets(v: &impl Serialize) -> HashSet<model::MediaAssetId> {
     fn walk(v: &serde_json::Value, out: &mut HashSet<model::MediaAssetId>) {
         match v {
             serde_json::Value::Object(m) => {
@@ -1408,41 +1409,179 @@ pub fn scheduled_items(c: &crate::data::CollectionContent) -> BTreeSet<String> {
             _ => {}
         }
     }
-    let mut assets = HashSet::new();
-    let mut presentations = HashSet::new();
-    for node in c.playlists.values() {
-        if let PlaylistNodeKind::Playlist { items, .. } = &node.kind {
-            for it in items {
-                match &it.kind {
-                    PlaylistItemKind::Presentation { presentation, .. } => {
-                        presentations.insert(presentation.id);
-                    }
-                    other => {
-                        if let Ok(v) = serde_json::to_value(other) {
-                            walk(&v, &mut assets);
-                        }
-                    }
-                }
+    let mut out = HashSet::new();
+    if let Ok(v) = serde_json::to_value(v) {
+        walk(&v, &mut out);
+    }
+    out
+}
+
+/// The media a playlist item uses: what it triggers, or its presentation's.
+pub fn playlist_item_assets(
+    c: &crate::data::CollectionContent,
+    it: &model::PlaylistItem,
+) -> HashSet<model::MediaAssetId> {
+    match &it.kind {
+        PlaylistItemKind::Presentation { presentation, .. } => c
+            .presentation(presentation.id)
+            .map(|p| c.presentation_assets(p).into_iter().collect())
+            .unwrap_or_default(),
+        other => named_assets(other),
+    }
+}
+
+/// Library items gathered in order, each once.
+#[derive(Default)]
+struct Gathered {
+    items: Vec<String>,
+    seen: HashSet<String>,
+    /// (Each presentation once, however many playlists hold it.)
+    presentations: HashSet<model::PresentationId>,
+}
+
+impl Gathered {
+    fn assets(
+        &mut self,
+        c: &crate::data::CollectionContent,
+        assets: impl IntoIterator<Item = model::MediaAssetId>,
+    ) {
+        let mut assets: Vec<_> = assets.into_iter().collect();
+        assets.sort_by_key(|a| a.0);
+        for id in assets.into_iter().filter_map(|a| library_item(c, a)) {
+            if self.seen.insert(id.clone()) {
+                self.items.push(id);
             }
         }
     }
+
+    fn playlist_items<'a>(
+        &mut self,
+        c: &crate::data::CollectionContent,
+        items: impl IntoIterator<Item = &'a model::PlaylistItem>,
+    ) {
+        for it in items {
+            if let PlaylistItemKind::Presentation { presentation, .. } = &it.kind
+                && !self.presentations.insert(presentation.id)
+            {
+                continue;
+            }
+            self.assets(c, playlist_item_assets(c, it));
+        }
+    }
+
+    fn playlists(&mut self, c: &crate::data::CollectionContent, ids: &[model::PlaylistId]) {
+        for id in ids {
+            if let Some(PlaylistNodeKind::Playlist { items, .. }) =
+                c.playlists.get(id).map(|n| &n.kind)
+            {
+                self.playlist_items(c, items);
+            }
+        }
+    }
+}
+
+/// The library items the playlists `ids` use, in their order: the media they trigger, and the
+/// media of the presentations they hold.
+pub fn playlist_items(
+    c: &crate::data::CollectionContent,
+    ids: &[model::PlaylistId],
+) -> Vec<String> {
+    let mut g = Gathered::default();
+    g.playlists(c, ids);
+    g.items
+}
+
+/// The library items of the playlists `kept`, those to come first in front (how many), and of
+/// the media bins.
+fn scheduled_items(
+    c: &crate::data::CollectionContent,
+    kept: &super::keep::Kept,
+) -> (Vec<String>, usize) {
+    let mut g = Gathered::default();
+    g.playlists(c, &kept.first);
+    let first = g.items.len();
+    g.playlists(c, &kept.rest);
     for b in c.media_bins.iter() {
-        if let Ok(v) = serde_json::to_value(b) {
-            walk(&v, &mut assets);
-        }
+        g.assets(c, named_assets(&b));
     }
-    for p in presentations {
-        if let Some(p) = c.presentation(p) {
-            assets.extend(c.presentation_assets(p));
-        }
+    (g.items, first)
+}
+
+/// The library items of what is live or open on this box.
+fn items_in_use(c: &crate::data::CollectionContent, used: &super::InUse) -> Vec<String> {
+    let mut g = Gathered::default();
+    g.assets(c, used.assets.iter().copied());
+    for p in used.presentations.iter().filter_map(|p| c.presentation(*p)) {
+        g.assets(c, c.presentation_assets(p));
     }
-    assets
-        .into_iter()
-        .filter_map(|a| match &c.assets.get(&a)?.location {
-            AssetLocation::Library { id, .. } => Some(id.clone()),
-            _ => None,
+    for p in c.props.iter().filter(|p| used.props.contains(&p.id)) {
+        g.assets(c, named_assets(p));
+    }
+    g.playlists(c, &used.playlists);
+    g.items
+}
+
+/// The library item of asset `a`, when that is where it is.
+fn library_item(c: &crate::data::CollectionContent, a: model::MediaAssetId) -> Option<String> {
+    match &c.assets.get(&a)?.location {
+        AssetLocation::Library { id, .. } => Some(id.clone()),
+        _ => None,
+    }
+}
+
+/// How the media of a playlist's items stand on this box, in the playlist's order; items
+/// without media are left out.
+pub fn playlist_media(
+    c: &crate::data::CollectionContent,
+    items: &[model::PlaylistItem],
+) -> Vec<protocol::PlaylistItemMedia> {
+    use super::library::Arrival;
+    use protocol::PlaylistMediaState as S;
+    items
+        .iter()
+        .filter_map(|it| {
+            let assets = playlist_item_assets(c, it);
+            if assets.is_empty() {
+                return None;
+            }
+            let (mut here, mut missing, mut part) = (0, 0, 0.0);
+            let mut state = S::Here;
+            for a in &assets {
+                let (s, p) = if c.asset_path(*a).is_ok() {
+                    (S::Here, 1.0)
+                } else {
+                    match library_item(c, *a).map(|id| c.library.arrival(&id)) {
+                        // (Here since the look for its file, or gone from the disk.)
+                        None | Some(Arrival::Here | Arrival::Missing) => (S::Missing, 0.0),
+                        Some(Arrival::Elsewhere) => (S::Elsewhere, 0.0),
+                        Some(Arrival::Waiting) => (S::Waiting, 0.0),
+                        Some(Arrival::Coming(p)) => (S::Arriving, p),
+                    }
+                };
+                here += u32::from(s == S::Here);
+                missing += u32::from(s == S::Missing);
+                part += p;
+                state = state.max(s);
+            }
+            let files = assets.len() as u32;
+            Some(protocol::PlaylistItemMedia {
+                id: it.id,
+                state,
+                files,
+                here,
+                missing,
+                progress: part / files as f32,
+            })
         })
         .collect()
+}
+
+/// Brings the media of playlist items `items` to this box before the rest, in their order.
+/// Blocking.
+pub fn playlist_media_first(c: &crate::data::CollectionContent, items: &[model::PlaylistItem]) {
+    let mut g = Gathered::default();
+    g.playlist_items(c, items.iter().filter(|i| i.enabled));
+    c.library.bring_first(&g.items);
 }
 
 /// The mirror's loop (see the module docs).
@@ -2529,9 +2668,11 @@ impl Mirror {
         });
     }
 
-    /// Pins the items the shown collection's playlists and bins use (when they changed), as
-    /// holder `vesper-codex` ([`super::library::HOLDER`]). (Pins of the holder `""` an
-    /// earlier release made are let go of.)
+    /// Pins the items the shown collection's kept playlists and its bins use (when they
+    /// changed), as holder `vesper-codex` ([`super::library::HOLDER`]), and has those of the
+    /// upcoming, marked and recently used playlists copied first ([`super::keep`]). A box that doesn't keep
+    /// every playlist also pins what is live or open on it, so that never goes to make room.
+    /// (Pins of the holder `""` an earlier release made are let go of.)
     fn pin(&self, sh: &Shared) {
         let config = sh.codex().config.clone();
         if config.role != CodexRole::Client {
@@ -2540,20 +2681,30 @@ impl Mirror {
         let Some(cache) = crate::lock(&self.linked).cache.clone() else {
             return;
         };
-        let items = scheduled_items(&sh.data().content);
-        let mut l = crate::lock(&self.linked);
-        if l.pins == items && l.pins_set {
-            return;
+        let data = sh.data();
+        let kept = super::keep::now(sh, &data.content, config.keep);
+        let (scheduled, first) = scheduled_items(&data.content, &kept);
+        let mut items: BTreeSet<String> = scheduled.iter().cloned().collect();
+        if config.keep == model::CodexKeep::Upcoming {
+            items.extend(items_in_use(&data.content, &sh.in_use()));
         }
-        let ids: Vec<String> = items.iter().cloned().collect();
-        if let Err(e) = cache.pins(super::library::HOLDER, "set", &ids) {
-            tracing::warn!("Codex mirror: the scheduled media aren't pinned: {e}");
-            return;
+        let changed = {
+            let l = crate::lock(&self.linked);
+            l.pins != items || !l.pins_set
+        };
+        if changed {
+            let ids: Vec<String> = items.iter().cloned().collect();
+            if let Err(e) = cache.pins(super::library::HOLDER, "set", &ids) {
+                tracing::warn!("Codex mirror: the scheduled media aren't pinned: {e}");
+                return;
+            }
+            let _ = cache.pins("", "set", &[]);
+            tracing::debug!(items = ids.len(), "Codex mirror: scheduled media pinned");
+            let mut l = crate::lock(&self.linked);
+            l.pins = items;
+            l.pins_set = true;
         }
-        let _ = cache.pins("", "set", &[]);
-        tracing::debug!(items = ids.len(), "Codex mirror: scheduled media pinned");
-        l.pins = items;
-        l.pins_set = true;
+        sh.library().bring_next(&scheduled[..first]);
     }
 
     /// `codexChanged` (status) when the status changed meaningfully (not on every byte).
@@ -2601,14 +2752,12 @@ fn find_site_codex(channel: &Arc<Channel>) -> std::io::Result<Library> {
     Library::find_on_via(channel.clone(), &pick.fingerprint, FIND)
 }
 
-/// Media of the shown collection a cue uses: the library items not on this box yet are
+/// Media of the shown collection a cue uses: the library items not on this box yet (on a show
+/// box, or while a restore brings them back) are
 /// wanted now (copied before the pinned ones still missing). Their names, for a notice. (An
 /// item the cache doesn't list yet, just added to the Codex, counts: it is copied once the
 /// cache has caught up with the library.)
 pub fn want(sh: &Shared, assets: &[model::MediaAssetId]) -> Vec<String> {
-    if !sh.library().is_remote() {
-        return Vec::new();
-    }
     let data = sh.data();
     let mut copying = Vec::new();
     for a in assets {
@@ -2617,13 +2766,25 @@ pub fn want(sh: &Shared, assets: &[model::MediaAssetId]) -> Vec<String> {
         };
         // (A prepared asset whose copy is still copying plays its original meanwhile.)
         if let AssetLocation::Library { id, .. } = &asset.location
-            && !sh.library().want(id)
+            && !wanted(sh.library(), id)
             && data.content.asset_path(*a).is_err()
         {
             copying.push(asset.name.clone());
         }
     }
     copying
+}
+
+/// Whether item `id` is here; wanted now when it isn't.
+fn wanted(lib: &super::library::MediaLibrary, id: &str) -> bool {
+    if lib.is_remote() {
+        return lib.want(id);
+    }
+    if !lib.copying(id) {
+        return true;
+    }
+    lib.bring_first(&[id.to_string()]);
+    false
 }
 
 #[cfg(test)]

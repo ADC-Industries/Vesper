@@ -944,6 +944,7 @@ async fn show_box_offers_and_replacement_takeover() {
         .map(|i| i.item)
         .collect();
     let target = || RestoreTarget {
+        lost: false,
         server_id: own_id.to_string(),
         current: current.clone(),
     };

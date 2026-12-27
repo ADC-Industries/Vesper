@@ -529,7 +529,7 @@ export function offlineMarkNote(s: Pick<MosaicSlideshow, "on" | "mark" | "suppor
 
 /** The host part of a source's name ("BOOTH (Front)" → "BOOTH"). */
 export function sourceHost(source: string): string {
-  const i = source.lastIndexOf(" (");
+  const i = source.indexOf(" (");
   return (i > 0 ? source.slice(0, i) : source).trim();
 }
 

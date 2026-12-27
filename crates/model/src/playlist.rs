@@ -35,6 +35,14 @@ pub struct PlaylistNode {
     /// Folder or playlist.
     #[serde(default, skip_serializing_if = "is_default")]
     pub kind: PlaylistNodeKind,
+    /// When it is used (playlists only): its media come to the servers before the others'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub service_date: Option<ServiceDate>,
+    /// The servers that keep its media on their disk (playlists only).
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<KeepDownloaded>", optional))]
+    pub keep: KeepDownloaded,
     /// Creation time (unset on documents from before it was kept: the lists then use the
     /// file's earliest known time).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,11 +67,71 @@ impl Default for PlaylistNode {
             name: String::new(),
             sort_key: SortKey::new(),
             kind: PlaylistNodeKind::default(),
+            service_date: None,
+            keep: KeepDownloaded::Off,
             created_at: None,
             modified_at: None,
             import: None,
         }
     }
+}
+
+/// The day a playlist is used, and the time if it matters: a calendar date and a wall-clock time
+/// without a time zone, so the day is the same on every computer. Each server compares it with
+/// its own clock.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceDate {
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    /// `HH:MM`, 24 hours (`None` = the whole day).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub time: Option<String>,
+}
+
+/// Which servers keep a playlist's media on their disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "on", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum KeepDownloaded {
+    /// No server in particular.
+    #[default]
+    Off,
+    /// Every server that shows its collection.
+    Everywhere,
+    /// These servers.
+    Servers {
+        /// The servers.
+        servers: Vec<KeepServer>,
+    },
+    /// Unknown tag (as `off`).
+    #[serde(other)]
+    Unknown,
+}
+
+impl KeepDownloaded {
+    /// The server `server_id` is to keep the media.
+    pub fn on_server(&self, server_id: &str) -> bool {
+        match self {
+            KeepDownloaded::Everywhere => true,
+            KeepDownloaded::Servers { servers } => servers.iter().any(|s| s.id == server_id),
+            KeepDownloaded::Off | KeepDownloaded::Unknown => false,
+        }
+    }
+}
+
+/// A server chosen in [`KeepDownloaded::Servers`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct KeepServer {
+    /// Its server ID (`GET /api/v1/server`'s `id`).
+    pub id: String,
+    /// Its name when it was chosen: shown once the server is gone from the site.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
 }
 
 /// Folder or playlist.

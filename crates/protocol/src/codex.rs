@@ -22,7 +22,7 @@
 //! - **Events:** `codexChanged {parts, collection?}` ([`CodexPart`]): refetch those parts.
 
 use model::{
-    AssetLocation, ChangeBy, ChangeEntry, CodexFollow, CodexId, CodexRole, Collection,
+    AssetLocation, ChangeBy, ChangeEntry, CodexFollow, CodexId, CodexKeep, CodexRole, Collection,
     CollectionId, DocumentKind, MediaAsset, MediaAssetId, MediaBinId, MediaBinItemId, MediaRootId,
     RelinkMethod,
 };
@@ -72,6 +72,32 @@ pub struct CodexStatus {
     /// site, and on the site's server itself, which always shows its own).
     #[serde(default)]
     pub follow: CodexFollow,
+    /// Which playlists' media this box keeps on its disk while it is a show box
+    /// (`PUT /codex/keep`). A box that hosts the Codex has all its media.
+    #[serde(default)]
+    pub keep: CodexKeep,
+}
+
+/// `PUT /api/v1/codex/keep` (admins): which playlists' media this box keeps as a show box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetCodexKeep {
+    /// The setting.
+    pub keep: CodexKeep,
+}
+
+/// A Vesper server of the site ([`SiteCodexes::servers`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteServer {
+    /// Its server ID (`GET /api/v1/server`'s `id`).
+    pub server_id: String,
+    /// Its name.
+    pub name: String,
+    /// The server ID of the Codex it shows, once heard since the site's server started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shows: Option<String>,
 }
 
 /// One Codex of the site (`GET /api/v1/codex/site`). Every Vesper server keeps its own Codex;
@@ -116,6 +142,10 @@ pub struct SiteCodexes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub shown: Option<String>,
+    /// The site's Vesper servers, whichever Codex each shows, the site's server first, then by
+    /// name: those switched off too, until they are removed from the site.
+    #[serde(default)]
+    pub servers: Vec<SiteServer>,
     /// Why the list may be short (the site's server can't be reached from this box now).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

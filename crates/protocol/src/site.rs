@@ -1181,7 +1181,8 @@ pub enum SiteEventName {
     /// A machine asks to join (`requestId`; refetch the join requests).
     JoinRequested,
     /// A join request left the list (`requestId`): withdrawn (the machine stopped asking, the
-    /// window closed) or answered (a `device_joined` or `join_denied` says which).
+    /// window closed), answered (a `device_joined` or `join_denied` says which), or approved
+    /// with the approval not saved (no `device_joined` then: it isn't in the site).
     JoinCancelled,
     /// A machine joined the site (approved, or by code).
     DeviceJoined,
@@ -1214,8 +1215,8 @@ pub enum SiteEventName {
     AlreadyInSite,
     /// (A machine) the Site Manager can't be reached.
     SiteManagerUnreachable,
-    /// (A machine) it was removed from its site.
-    Revoked,
+    /// (A machine) it was removed from its site (`detail.over`: let in again).
+    SiteRevoked,
     /// (A machine) two Site Managers claim the network.
     TwoSites,
     /// A client asks to pair and waits for approval (`detail.pairing`: its id in
@@ -1256,7 +1257,7 @@ pub enum SiteEventLevel {
 pub struct SiteEvent {
     /// Its name: a [`SiteEventName`], or a newer one.
     #[ts(
-        type = "\"join_requested\" | \"join_cancelled\" | \"device_joined\" | \"device_online\" | \"device_offline\" | \"join_denied\" | \"join_refused\" | \"join_withdrawn\" | \"device_revoked\" | \"join_code_issued\" | \"join_code_used\" | \"join_code_wrong\" | \"join_code_burned\" | \"join_code_expired\" | \"join_code_cancelled\" | \"already_in_site\" | \"site_manager_unreachable\" | \"revoked\" | \"two_sites\" | \"key_requested\" | \"key_request_cancelled\" | \"device_left\" | \"join_waiting\" | \"join_waiting_ended\" | (string & {})"
+        type = "\"join_requested\" | \"join_cancelled\" | \"device_joined\" | \"device_online\" | \"device_offline\" | \"join_denied\" | \"join_refused\" | \"join_withdrawn\" | \"device_revoked\" | \"join_code_issued\" | \"join_code_used\" | \"join_code_wrong\" | \"join_code_burned\" | \"join_code_expired\" | \"join_code_cancelled\" | \"already_in_site\" | \"site_manager_unreachable\" | \"site_revoked\" | \"two_sites\" | \"key_requested\" | \"key_request_cancelled\" | \"device_left\" | \"join_waiting\" | \"join_waiting_ended\" | (string & {})"
     )]
     pub name: String,
     /// Level.
@@ -1327,9 +1328,12 @@ pub enum SitePart {
     PairingCodes,
     /// `GET /api/v1/site/remote-access`: its settings changed, or the link started or stopped.
     RemoteAccess,
-    /// `GET /api/v1/site/cloud-backup`: its settings changed, or a "Back up now" or a Google
-    /// Drive sign-in was made (its status moves on its own: read it again while shown).
+    /// `GET /api/v1/site/cloud-backup`: its settings changed, or a "Back up now" was
+    /// made (its status moves on its own: read it again while shown).
     CloudBackup,
+    /// `GET /api/v1/site/storage`: a storage location or the hold on transfers changed, or a
+    /// location stopped or started working.
+    Storage,
 }
 
 /// A client's pairing waiting for a site admin's approval (`GET /api/v1/site/pairings`):

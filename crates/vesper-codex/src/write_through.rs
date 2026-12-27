@@ -731,6 +731,7 @@ mod tests {
             ("PUT", "/api/v1/screens/x", Local),
             ("POST", "/api/v1/commands", Local),
             ("PUT", "/api/v1/codex/assignment", Local),
+            ("PUT", "/api/v1/codex/keep", Local),
             ("GET", "/api/v1/codex/search", Local),
             ("GET", "/api/v1/codex/library", CodexBox),
             ("GET", "/api/v1/codex/previews", CodexBox),

@@ -285,14 +285,14 @@ mod tests {
         );
         let m = TranseptVideoMessage::IdnSource {
             stream: TranseptVideoStream::Preview,
-            source: "BOX (Transept (Preview))".into(),
+            source: "BOX (Transept Preview)".into(),
             port: Some(5962),
         };
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(
             v,
             serde_json::json!({"type": "idnSource", "stream": "preview",
-                "source": "BOX (Transept (Preview))", "port": 5962})
+                "source": "BOX (Transept Preview)", "port": 5962})
         );
         let m = TranseptVideoMessage::IdnSource {
             stream: TranseptVideoStream::Program,

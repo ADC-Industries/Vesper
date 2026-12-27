@@ -38,10 +38,16 @@
 //! | `POST /site/join` | `JoinSite {server?, code?}` → `SiteMembership` (admins; `409` while this site has other machines) |
 //! | `POST /site/leave` | `204`: leave it; this server runs its own site again (admins) |
 //! | `GET/PUT /site/remote-access` | `RemoteAccess {settings, status, stunDefault}` (`503` while the site's Site Manager doesn't run here); `PUT` takes `RemoteAccessSettings`, the whole setting (admins; `If-Match`): the Site Manager's part applied at once, Vesper's public addresses and router starting the Site Manager again when changed ([`super::remote`]) |
-//! | `GET/PUT /site/cloud-backup` | `CloudBackup {settings, program, nowAt, machines, verify}` (admins; `503` while the site's Site Manager or its API doesn't run here); `PUT` takes `CloudBackupPut`, the whole setting, a new remote with its sign-in or none (the one set stays) ([`super::cloud`]) |
+//! | `GET/PUT /site/cloud-backup` | `CloudBackup {settings, program, nowAt, machines, verify}` (admins; `503` while the site's Site Manager or its API doesn't run here); `PUT` takes `CloudBackupPut`, the whole setting ([`super::cloud`]) |
 //! | `POST /site/cloud-backup/verify` | `CloudVerifyStart {job?, machine?}` (or no body): the copies read back without restoring them, answered at once → `CloudBackup` whose `verify` follows it (admins) |
 //! | `POST /site/cloud-backup/now` | a copy now, here and on every machine → `CloudBackup` (admins; `503` while the backup program is missing) |
-//! | `POST /site/cloud-backup/drive/start`, `…/drive/finish` | `CloudDriveStart` → `CloudDriveUrl {url}` (Google's page); `CloudDriveFinish {url}` (the address the browser ended on) → `CloudBackup` (admins); the church's own Google client (`clientId`/`clientSecret`) optional |
+//! | `PUT /site/cloud-backup/site-backups` | `SiteBackupsPut {on, everyHours, keep, passphrase?}`: the site's scheduled backups → `CloudBackup` (admins) |
+//! | `GET /site/storage` | `SiteStorage {locations, hold}`: the storage locations, never a sign-in (admins) ([`super::storage`]) |
+//! | `POST /site/storage/locations`, `PUT/DELETE …/{id}`, `POST …/{id}/test` | `StorageAdd`, `StorageChange` → `StorageChanged {id, storage}`; remove (refused while used) and test → `SiteStorage` (admins) |
+//! | `POST /site/storage/drive/start`, `…/drive/finish` | `StorageDriveStart` → `StorageDriveUrl {url}` (Google's page); `StorageDriveFinish {url, name or id}` (the address the browser ended on) → `StorageChanged` (admins) |
+//! | `PUT /site/storage/auto-pause` | `StorageAutoPause {on}`: transfers paused by themselves during a service → `SiteStorage` (admins) |
+//! | `PUT /site/storage/hold` | `StorageHoldSet {mode, limit?, liftAfterS?}`: transfers held or slowed for a service → `SiteStorage` (admins) |
+//! | `POST /site/storage/recovery` | `StorageRecovery {passphrase}` → `StorageRecoveryFile {name, data}`: every location with its sign-in, encrypted (admins) |
 //! | `GET /site/audit?n=` | `SiteAuditEntry[]`, newest first |
 //! | `GET /site/events?n=` | `SiteEvent[]`, newest first (the cloud backup's error texts for admins only) |
 
@@ -52,7 +58,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRef, Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use protocol::{ApiError, ErrorCode};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -144,8 +150,19 @@ where
         )
         .route("/site/cloud-backup/now", post(cloud_backup_now))
         .route("/site/cloud-backup/verify", post(cloud_backup_verify))
-        .route("/site/cloud-backup/drive/start", post(cloud_drive_start))
-        .route("/site/cloud-backup/drive/finish", post(cloud_drive_finish))
+        .route("/site/cloud-backup/site-backups", put(put_site_backups))
+        .route("/site/storage", get(storage))
+        .route("/site/storage/locations", post(storage_add))
+        .route(
+            "/site/storage/locations/{id}",
+            put(storage_put).delete(storage_remove),
+        )
+        .route("/site/storage/locations/{id}/test", post(storage_test))
+        .route("/site/storage/drive/start", post(storage_drive_start))
+        .route("/site/storage/drive/finish", post(storage_drive_finish))
+        .route("/site/storage/hold", put(storage_hold))
+        .route("/site/storage/auto-pause", put(storage_auto_pause))
+        .route("/site/storage/recovery", post(storage_recovery))
         .route("/site/audit", get(audit))
         .route("/site/events", get(events))
 }
@@ -853,22 +870,102 @@ async fn cloud_backup_verify(
     ok(blocking(&app, move |s| s.cloud_backup_verify(&a, req)).await??)
 }
 
-async fn cloud_drive_start(
-    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
-    body: Bytes,
-) -> ApiResult<protocol::CloudDriveUrl> {
-    let req: protocol::CloudDriveStart = optional_body(&body)?;
-    let a = actor(&app, access, peer);
-    ok(blocking(&app, move |s| s.cloud_drive_start(&a, req)).await??)
-}
-
-async fn cloud_drive_finish(
+async fn put_site_backups(
     (State(app), axum::Extension(access), axum::Extension(peer)): Who,
     body: Bytes,
 ) -> ApiResult<protocol::CloudBackup> {
-    let req: protocol::CloudDriveFinish = parse_body(&body)?;
+    let req: protocol::SiteBackupsPut = parse_body(&body)?;
     let a = actor(&app, access, peer);
-    ok(blocking(&app, move |s| s.cloud_drive_finish(&a, req)).await??)
+    ok(blocking(&app, move |s| s.put_site_backups(&a, req)).await??)
+}
+
+// ---- storage locations ------------------------------------------------------------------------
+
+async fn storage(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+) -> ApiResult<protocol::SiteStorage> {
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.storage(&a)).await??)
+}
+
+async fn storage_add(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<protocol::StorageChanged> {
+    let req: protocol::StorageAdd = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.storage_add(&a, req)).await??)
+}
+
+async fn storage_put(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<protocol::StorageChanged> {
+    let req: protocol::StorageChange = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.storage_put(&a, &id, req)).await??)
+}
+
+async fn storage_remove(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    Path(id): Path<String>,
+) -> ApiResult<protocol::SiteStorage> {
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.storage_remove(&a, &id)).await??)
+}
+
+async fn storage_test(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    Path(id): Path<String>,
+) -> ApiResult<protocol::SiteStorage> {
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.storage_test(&a, &id)).await??)
+}
+
+async fn storage_drive_start(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<protocol::StorageDriveUrl> {
+    let req: protocol::StorageDriveStart = optional_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.storage_drive_start(&a, req)).await??)
+}
+
+async fn storage_drive_finish(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<protocol::StorageChanged> {
+    let req: protocol::StorageDriveFinish = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.storage_drive_finish(&a, req)).await??)
+}
+
+async fn storage_auto_pause(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<protocol::SiteStorage> {
+    let req: protocol::StorageAutoPause = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.storage_auto_pause(&a, req.on)).await??)
+}
+
+async fn storage_hold(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<protocol::SiteStorage> {
+    let req: protocol::StorageHoldSet = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.storage_hold(&a, req)).await??)
+}
+
+async fn storage_recovery(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<protocol::StorageRecoveryFile> {
+    let req: protocol::StorageRecovery = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.storage_recovery(&a, req)).await??)
 }
 
 // ---- audit, events ----------------------------------------------------------------------------

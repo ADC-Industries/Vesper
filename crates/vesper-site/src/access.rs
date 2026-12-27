@@ -123,7 +123,11 @@ impl Site {
                     // After a damaged site.json, fail closed (the access may have been
                     // `operatorPcs`).
                     None if damaged => actor.role = Some(Role::Viewer),
-                    None if !has_admin_user(&users) => (actor.user, actor.role) = admin(),
+                    // (Users that can't be read just now aren't "no admin user": nobody is let
+                    // in as the admin for that.)
+                    None if matches!(has_admin_user(&users), Ok(false)) => {
+                        (actor.user, actor.role) = admin();
+                    }
                     None => actor.role = Some(Role::Viewer),
                 }
             }
@@ -240,10 +244,18 @@ impl Site {
                 "too many sign-in attempts; wait a minute",
             ));
         }
-        let verified = (user != idn_users::ADMIN)
-            .then(|| self.users().verify(user, password, None))
-            .flatten();
         let detail = json!({"user": user});
+        let verified = if user == idn_users::ADMIN {
+            None
+        } else {
+            // The users can't be read just now: nothing is known about the password.
+            self.users().verify(user, password, None).map_err(|e| {
+                let why = format!("the users can't be read: {e}");
+                self.audit(actor, "sign_in", &detail, Some(&why));
+                tracing::warn!("a sign-in couldn't be checked: {why}");
+                busy("The sign-in couldn't be checked just now")
+            })?
+        };
         let Some((name, role)) = verified else {
             self.audit(actor, "sign_in", &detail, Some("wrong user or password"));
             return Err(api_err(ErrorCode::Unauthorized, "wrong user or password"));
@@ -733,14 +745,13 @@ impl Site {
                     None,
                 );
             }
-            if want.access == AccessSetup::Users && !has_admin_user(&self.users()) {
-                return fail(
-                    api_err(
-                        ErrorCode::Conflict,
-                        "access \"users\" needs an admin user: add a user with the role admin first",
-                    ),
-                    None,
-                );
+            if want.access == AccessSetup::Users
+                && let Err(e) = needs_admin_user(
+                    &self.users(),
+                    "access \"users\" needs an admin user: add a user with the role admin first",
+                )
+            {
+                return fail(e, None);
             }
         }
         if want.enabled != current.enabled {

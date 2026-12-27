@@ -2,7 +2,7 @@
 // so browser Back works and a page can be bookmarked), the dialogs, menus, popovers and
 // question prompts, and the app actions that shortcuts, menus and buttons share.
 
-import type { Color, MessageEntry } from "$protocol";
+import type { Color, MessageEntry, PlaylistTreeNode } from "$protocol";
 import type { AppActionId } from "../shell/shortcuts";
 import type { MenuItem } from "../shell/menu";
 import type { ContentsHolder, DeleteAnswer } from "../deletes";
@@ -93,6 +93,8 @@ class Shell {
   chordPro = $state.raw<{ mode: "import" } | { mode: "apply"; presentation: string } | null>(null);
   /** The SongSelect import dialog (files, or pasted lyrics: `text` from Reflow's smart paste). */
   songSelect = $state.raw<{ text?: string; files?: { name: string; data: string }[] } | null>(null);
+  /** A playlist's "Date and Downloads…" dialog: the playlist as it was when opened. */
+  playlistSettings = $state.raw<PlaylistTreeNode | null>(null);
   /** Where to go once the Screens page's unsaved changes are settled. */
   private pending: Route | null = null;
 
@@ -211,6 +213,7 @@ class Shell {
     this.messageEditor = null;
     this.chordPro = null;
     this.songSelect = null;
+    this.playlistSettings = null;
     this.popover = null;
     this.menuOpen = false;
     this.contextMenu = null;
@@ -253,6 +256,7 @@ class Shell {
     this.messageEditor = null;
     this.chordPro = null;
     this.songSelect = null;
+    this.playlistSettings = null;
     this.popover = null;
     this.contextMenu = null;
     if (this.prompt) {
@@ -290,6 +294,7 @@ class Shell {
       this.messageEditor !== null ||
       this.chordPro !== null ||
       this.songSelect !== null ||
+      this.playlistSettings !== null ||
       this.popover !== null ||
       this.prompt !== null ||
       this.deleteAsk !== null ||

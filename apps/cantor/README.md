@@ -83,7 +83,8 @@ npm run dev                 # http://localhost:5175, /api proxied to VESPER_SERV
 npm run check               # svelte-check (+ the shared packages')
 npx vitest run              # unit tests
 npm run build               # dist/
-npm run shots               # screenshots against Oriel's stub server (test/stub/cantor.mjs adds Cantor's routes)
+npm run shots               # screenshots against Oriel's stub server (test/stub/cantor.mjs adds Cantor's routes;
+                            # SHOTS_PICTURES=failed keeps only failed steps' pictures)
 ```
 
 ## Desktop app

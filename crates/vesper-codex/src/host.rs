@@ -69,6 +69,12 @@ pub trait Server: Send + Sync + 'static {
 
     /// What is live on this box, named (for the `liveShow` refusal of a switch).
     fn live_items(&self) -> Vec<String>;
+    /// What is live on this box or open in a client: its media stay on its disk
+    /// ([`super::mirror`]).
+    fn in_use(&self) -> InUse;
+    /// Days playlists were used on this box, in no order, a playlist maybe more than once
+    /// (other documents' IDs may be among them). For [`super::keep`].
+    fn playlist_uses(&self) -> Vec<(model::PlaylistId, chrono::NaiveDate)>;
     /// The collection a show box's forwarded request being handled acts on, if any.
     fn forwarded_collection(&self) -> Option<CollectionId>;
     /// Plans adding one content document (a library, presentation, playlist node, theme,
@@ -218,6 +224,12 @@ impl<T: Server + ?Sized> Server for Arc<T> {
     fn live_items(&self) -> Vec<String> {
         (**self).live_items()
     }
+    fn in_use(&self) -> InUse {
+        (**self).in_use()
+    }
+    fn playlist_uses(&self) -> Vec<(model::PlaylistId, chrono::NaiveDate)> {
+        (**self).playlist_uses()
+    }
     fn forwarded_collection(&self) -> Option<CollectionId> {
         (**self).forwarded_collection()
     }
@@ -306,6 +318,19 @@ impl<T: Show + ?Sized> Show for Arc<T> {
     fn reload_data(&self) -> ShowFuture<'_, u64> {
         (**self).reload_data()
     }
+}
+
+/// What is live or open on a box ([`Server::in_use`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InUse {
+    /// Media on a layer.
+    pub assets: Vec<model::MediaAssetId>,
+    /// Presentations live, last triggered, or open in a client.
+    pub presentations: Vec<model::PresentationId>,
+    /// Playlists playing, last played from, or open in a client.
+    pub playlists: Vec<model::PlaylistId>,
+    /// Props showing.
+    pub props: Vec<model::PropId>,
 }
 
 /// A change of the active collection's content, for the show actor.

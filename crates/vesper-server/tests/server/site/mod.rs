@@ -1948,13 +1948,14 @@ async fn join_code_expires_after_ten_minutes() {
     let ds = get_json(addr, "/api/v1/site").await["discoveryPort"]
         .as_u64()
         .unwrap() as u16;
-    let mut ws = Client::connect(addr, "protocolVersion=1").await;
     let code = ok(
         &call(addr, "POST", "/api/v1/site/join-code", None, None).await,
         201,
         "code",
     );
-    tokio::time::sleep(Duration::from_secs(605)).await;
+    // Connected only shortly before: a client that reads nothing for long is let go of.
+    tokio::time::sleep(Duration::from_secs(580)).await;
+    let mut ws = Client::connect(addr, "protocolVersion=1").await;
     let mut expired = None;
     while expired.is_none() {
         let m = ws.next_any().await;

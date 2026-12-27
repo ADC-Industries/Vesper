@@ -89,6 +89,8 @@
 //!   requests and the media library's), its pushes to show boxes.
 //! - [`mirror`]: a show box's copy of the site's collection and its media cache; the roles
 //!   `dormant` and `client`, waking on leave.
+//! - [`keep`]: which playlists' media come first and which a show box keeps (the date and the
+//!   mark of a playlist, the box's setting).
 //! - [`adopt`]: a show box uploads its own, dormant collection to the site's Codex (G15).
 //! - presence and edit locks site-wide over the box-to-Codex link: the server's
 //!   `codex::site_presence` (the link's [`link::PRESENCE`], [`link::LOCK`] and
@@ -116,6 +118,7 @@ pub mod export;
 pub mod history;
 pub mod host;
 pub mod item_data;
+pub mod keep;
 pub mod library;
 pub mod link;
 pub mod link_library;
@@ -139,7 +142,7 @@ pub mod worker;
 pub mod write_through;
 pub mod writer;
 
-pub use host::{CollectionUpdate, ContentPlanned, Forwarded, Server, Show, ShowFuture};
+pub use host::{CollectionUpdate, ContentPlanned, Forwarded, InUse, Server, Show, ShowFuture};
 
 /// The server, as the Codex's modules see it (see [`Server`]).
 pub(crate) type Shared = dyn Server;
