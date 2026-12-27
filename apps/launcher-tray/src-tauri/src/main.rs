@@ -643,7 +643,8 @@ fn is_site_server(host: &str, port: u16, site: Option<&(String, u16)>) -> bool {
 /// What `/tray/do/open-url?u=<link>` may open (`site`: the site's server, [`site_server`]):
 /// Oriel's `vesper-oriel://site` or `vesper-oriel://open` (its `?server=`, when given, the
 /// server on this PC or the site's), or the web control of the server on this PC or the site's
-/// (`http(s)://<server>:<port>/`, any `#/page`). Nothing else: no other scheme, host, port, path
+/// (`http(s)://<server>:<port>/`, any `#/page`), or Google's sign-in page (a restore from Google
+/// Drive: `https://accounts.google.com/o/oauth2/…`). Nothing else: no other scheme, host, port, path
 /// or user name. `None`: refused.
 fn open_target(link: &str, site: Option<&(String, u16)>) -> Option<Url> {
     let url = Url::parse(link).ok()?;
@@ -669,6 +670,9 @@ fn open_target(link: &str, site: Option<&(String, u16)>) -> Option<Url> {
                 }
             }
             Some(url)
+        }
+        "https" if url.host_str() == Some("accounts.google.com") => {
+            (url.port().is_none() && url.path().starts_with("/o/oauth2/")).then_some(url)
         }
         "http" | "https" => {
             let host = url.host_str()?;
@@ -1170,8 +1174,16 @@ mod tests {
         assert!(ok("http://192.0.2.10:5555/#/site"));
         assert!(ok("https://192.0.2.10:5555/#/site"));
         assert!(alone("http://127.0.0.1:5555/#/site"));
+        // Google's sign-in page.
+        assert!(alone(
+            "https://accounts.google.com/o/oauth2/auth?client_id=x&scope=drive.file"
+        ));
         // Nothing else.
         for bad in [
+            "https://accounts.google.com/",
+            "http://accounts.google.com/o/oauth2/auth",
+            "https://accounts.google.com:8443/o/oauth2/auth",
+            "https://accounts.google.com.example.com/o/oauth2/auth",
             "https://example.com/",
             "http://192.0.2.10:5555/api/v1/site",
             "http://192.0.2.10:5555/?x=1#/site",

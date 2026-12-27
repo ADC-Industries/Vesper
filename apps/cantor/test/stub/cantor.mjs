@@ -4,9 +4,7 @@
 // the setting and the desk's state between shots; `PATCH` applies the Console's commands to a
 // synthetic desk (test/stub/cantorDesk.mjs); `GET /cantor/plugins` and `/cantor/plugin-params`
 // answer synthetic plugins. Cantor Live 3: markers on recordings (`/cantor/markers`,
-// `/cantor/recordings/{name}/markers…`), the tracks folder (`/cantor/tracks…`, uploads taken and
-// dropped) and the track player (the desk's `player`, its `player_*` commands, in
-// test/stub/cantorDesk.mjs). Synthetic data only.
+// `/cantor/recordings/{name}/markers…`). Synthetic data only.
 
 import { PLUGINS, applyCommands, busSources, deskState, newDesk, pluginParams, siteSources } from "./cantorDesk.mjs";
 
@@ -52,108 +50,29 @@ export function cantorControl() {
     soundcheck: null,
     /** New recordings go into the media library. */
     library: true,
-    /** Cantor Live 2: a new desk's starters offered; the switcher this server runs (null: none);
-     *  the buses ringing or holding notches. */
+    /** Cantor Live 2: a new desk's starters offered; the buses ringing or holding notches. */
     offerStarters: false,
-    switcher: { name: "BOOTH (Transept)", cameras: ["Pulpit cam", "Wide cam", "Band cam"] },
     feedback: [],
-    /** Cantor Live 3: markers dropped by the show (Vesper's setting), the tracks folder, Vesper's
-     *  set list, the player (IDN's `player` JSON, null: nothing loaded), the stem roles' channels. */
+    /** Cantor Live 3: markers dropped by the show (Vesper's setting). */
     autoMarkers: true,
-    tracks: newTracks(),
-    setList: ["Song of Light", "Morning Hymn", "Rise Up"],
-    player: null,
-    playerPatch: {},
     /** The control surfaces as set (`/cantor/surfaces`): off. */
     surfaces: { mackie: null, osc: null },
     /** The desk falling behind real time (`CantorBehind`; null: it never did). */
     behind: null,
+    /** A recording that stopped by itself (`CantorRecordingStopped`; null: none). */
+    recordingStopped: null,
+    /** What is wrong on the desk now (`CantorProblem[]`). */
+    problems: [],
     /** Who is on the OSC port while it listens (`CantorOscClient`s, `CantorOscRefused`s). */
     oscClients: [],
     oscRefused: [],
-    /** Builds the player's JSON for a loaded set (used by the desk's `player_load`). */
-    playerOf,
   };
-}
-
-// ---- Tracks (`/cantor/tracks…`) and the player, synthetic ----
-
-const stem = (file, role, name) => ({ file, role, name, channels: role === "click" || role === "guide" ? 1 : 2 });
-const section = (name, at, color) => ({ name, at, kind: "section", ...(color ? { color } : {}) });
-
-/** Four backing tracks: three described, one folder of WAVs not described yet. */
-export function newTracks() {
-  const files = (stems) => stems.map((x) => x.file);
-  const t = (folder, seconds, tempoBpm, ts, countIn, stems, sections) => ({ folder, name: folder, seconds, tempoBpm, timeSignature: ts, countIn, stems, sections, files: files(stems), described: true });
-  const band = [stem("01 Click.wav", "click", "Click"), stem("02 Guide.wav", "guide", "Guide"), stem("03 Drums.wav", "drums", "Drums"), stem("04 Bass.wav", "bass", "Bass"), stem("05 Keys.wav", "keys", "Keys"), stem("06 Pads.wav", "pads", "Pads")];
-  return [
-    t("Morning Hymn", 262.4, 72, [3, 4], "desk", band.filter((x) => x.role !== "drums"), [section("Intro", 0), section("Verse 1", 13.3, "#3d8bfd"), section("Chorus", 53.3, "#e5484d"), section("Verse 2", 93.3, "#3d8bfd"), section("Bridge", 160, "#f5a524"), section("Outro", 226.7)]),
-    t("Rise Up", 241.0, 128, [4, 4], "own", band, [section("Count-in", 0), section("Verse", 3.75, "#3d8bfd"), section("Chorus", 33.75, "#e5484d"), section("Bridge", 123.75, "#f5a524"), section("Tag", 183.75, "#9a6dd7")]),
-    t("Song of Light", 300.0, 96, [4, 4], "desk", band, [section("Intro", 0), section("Verse 1", 10, "#3d8bfd"), section("Chorus", 50, "#e5484d"), section("Verse 2", 90, "#3d8bfd"), section("Chorus 2", 130, "#e5484d"), section("Bridge", 170, "#f5a524"), section("Outro", 250)]),
-    { folder: "New song stems", name: "New song stems", seconds: 0, timeSignature: [4, 4], countIn: "desk", stems: [], sections: [], files: ["Click.wav", "Bass.wav", "Keys L.wav"], described: false, problem: "not described yet: say what each stem is" },
-  ];
-}
-
-/** IDN's `player` JSON for a loaded set (the stub's tracks), at `current`. */
-export function playerOf(c, folders, more = {}) {
-  const tracks = folders.map((f) => {
-    const t = c.tracks.find((x) => x.folder === f) ?? { folder: f, name: f, seconds: 0, timeSignature: [4, 4], countIn: "desk", sections: [], stems: [] };
-    return {
-      folder: t.folder, name: t.name, seconds: t.seconds, tempo_bpm: t.tempoBpm ?? null, time_signature: t.timeSignature, count_in: t.countIn,
-      sections: t.sections.map((s, id) => ({ id: id + 1, name: s.name, at_s: s.at, kind: s.kind ?? null, color: s.color ?? null })),
-      stems: t.stems.map((s) => ({ name: s.name, role: s.role, channels: s.channels })), ready: true, error: null,
-    };
-  });
-  const roles = [...new Set(tracks.flatMap((t) => t.stems.map((s) => s.role)))];
-  return {
-    current: 0, track: folders[0] ?? null, tracks, playing: false, counting_in: false, position_s: 0, position_samples: 0, section: null, queued: null, looping: null,
-    next_ready: true, roles, unpatched: roles.filter((r) => c.playerPatch[r] === undefined), underruns: 0, error: null, tracks_dir: "/srv/vesper/machine/cantor/tracks", ...more,
-  };
-}
-
-function tracksList(c) {
-  return { tracks: c.tracks, folder: "/srv/vesper/machine/cantor/tracks" };
 }
 
 function bodyOf(req, fn) {
   let body = "";
   req.on("data", (d) => (body += d));
   req.on("end", () => fn(body));
-}
-
-function tracksRoute(c, ctx, req, res, path) {
-  if (path === "/cantor/tracks" && req.method === "GET") return ctx.json(res, 200, tracksList(c)), true;
-  const f = path.match(/^\/cantor\/tracks\/([^/]+)\/files\/([^/]+)$/);
-  if (f && req.method === "PUT") {
-    const folder = decodeURIComponent(f[1]), file = decodeURIComponent(f[2]);
-    req.on("data", () => {});
-    req.on("end", () => {
-      let t = c.tracks.find((x) => x.folder === folder);
-      if (!t) c.tracks.push((t = { folder, name: folder, seconds: 0, timeSignature: [4, 4], countIn: "desk", stems: [], sections: [], files: [], described: false }));
-      if (!t.files.includes(file)) t.files.push(file);
-      ctx.json(res, 200, tracksList(c));
-    });
-    return true;
-  }
-  const m = path.match(/^\/cantor\/tracks\/([^/]+)$/);
-  if (!m) return false;
-  const folder = decodeURIComponent(m[1]);
-  if (req.method === "DELETE") {
-    if (c.player?.tracks.some((x) => x.folder === folder)) return ctx.apiError(res, 409, "conflict", "the track player has this track loaded: unload it first"), true;
-    c.tracks = c.tracks.filter((x) => x.folder !== folder);
-    return ctx.json(res, 200, tracksList(c)), true;
-  }
-  if (req.method === "PUT") {
-    bodyOf(req, (body) => {
-      const b = JSON.parse(body || "{}");
-      const old = c.tracks.find((x) => x.folder === folder);
-      const t = { folder, name: b.name, seconds: old?.seconds || 214.5, tempoBpm: b.tempoBpm, timeSignature: b.timeSignature, countIn: b.countIn ?? "desk", stems: b.stems, sections: b.sections ?? [], files: old?.files ?? b.stems.map((x) => x.file), described: true };
-      c.tracks = [...c.tracks.filter((x) => x.folder !== folder), t].sort((a, z) => a.folder.localeCompare(z.folder));
-      ctx.json(res, 200, tracksList(c));
-    });
-    return true;
-  }
-  return false;
 }
 
 // ---- Markers (`/cantor/markers`, `/cantor/recordings/{name}/markers…`), synthetic ----
@@ -456,14 +375,14 @@ export function cantorState(c) {
       defaultFadeS: c.defaultFadeS ?? 0.2,
       configVersion: c.configVersion ?? 0,
       offerStarters: !!c.offerStarters,
-      ...(c.switcher ? { switcher: c.switcher } : {}),
       feedback: c.feedback ?? [],
       autoMarkers: c.autoMarkers !== false,
-      setList: c.setList ?? [],
       ...(running && c.surfaces?.osc
         ? { osc: { clients: (c.oscClients ?? []).length, subscribers: (c.oscClients ?? []).filter((x) => x.subscriber).length, refused: (c.oscRefused ?? []).length, refusedKey: refusedKey(c.oscRefused ?? []) } }
         : {}),
       ...(running && c.behind ? { behind: c.behind } : {}),
+      ...(c.recordingStopped ? { recordingStopped: c.recordingStopped } : {}),
+      problems: running ? c.problems : [],
     },
     desk: running ? deskState(c) : null,
     busSources: busSources(),
@@ -478,7 +397,6 @@ const refusedKey = (refused) =>
 export const cantorRoutes = (c) => (ctx) => (req, res, { path, query }) => {
   if (path.startsWith("/cantor/voice") && voiceRoute(c, ctx, req, res, path)) return true;
   if ((path === "/cantor/markers" || /^\/cantor\/recordings\/[^/]+\/markers/.test(path)) && markersRoute(c, ctx, req, res, path)) return true;
-  if (path.startsWith("/cantor/tracks") && tracksRoute(c, ctx, req, res, path)) return true;
   if (path === "/cantor/surfaces") {
     if (c.role !== "admin") return ctx.apiError(res, 403, "forbidden", "for the site's admins"), true;
     const view = () => {

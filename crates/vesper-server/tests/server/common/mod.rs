@@ -104,6 +104,8 @@ pub fn fixture(tag: &str) -> Fixture {
     // FFmpeg is probed once for the whole test binary, before this test's server renders
     // (M-4: a probe while another server renders can crash it in the Vulkan loader).
     media::warm_up();
+    // IDN's media worker (details, thumbnails, preview copies, exports): the `vesper` program.
+    vesper_server::media_worker::stand_in(env!("CARGO_BIN_EXE_vesper").into());
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "server-{tag}-{}-{}",
         std::process::id(),

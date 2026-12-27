@@ -27,7 +27,7 @@
 //! - **The program** is announced on the network (`HOST (Transept)`,
 //!   `Switcher::publish_program(true)`) while there is a scene to put on it, and taken out of
 //!   the source lists while there is none (the engine starts unannounced). The preview bus is
-//!   sent too (`preview_output`, `HOST (Transept (Preview))`), and the multiview while a
+//!   sent too (`preview_output`, `HOST (Transept Preview)`), and the multiview while a
 //!   Transept app receives it as IDN media (`multiview_output` at run time): see [`media`].
 //!   The video socket's previews come from this process ([`Transept::tap`],
 //!   [`Transept::multiview_jpeg`]).
@@ -90,6 +90,7 @@ pub use thumbs::{SceneThumb, THUMB_REFRESH, THUMB_SETTLE, THUMB_WIDTH};
 
 use crate::lock;
 use idn_open_protocol::api::TappedFrame;
+use idn_open_protocol::secure::SecureConfig;
 use idn_switcher::scene::{self, ItemSource};
 use idn_switcher::{Direction, InputTap, Kind, Source, Switcher, SwitcherConfig, Ycc, ptz};
 use protocol::{
@@ -211,6 +212,22 @@ pub struct Discovery {
     pub gpu: Option<(wgpu::Device, wgpu::Queue)>,
     /// This machine's IDN Node, when the server has one.
     pub node: Option<Arc<idn_open_protocol::node::Node>>,
+    /// The machine is to have a Node: with none in `node` it is late, and the engine's
+    /// outputs take no receiver until it came ([`Transept::node_came`]).
+    pub node_awaited: bool,
+}
+
+/// The encryption of what is sent by this machine: its Node's; while a Node that is to be
+/// there (`awaited`) isn't, `waiting` (every receiver refused); without one, none.
+pub fn secure_of(
+    node: Option<&Arc<idn_open_protocol::node::Node>>,
+    awaited: bool,
+    waiting: impl FnOnce() -> SecureConfig,
+) -> Option<SecureConfig> {
+    match node {
+        Some(n) => Some(n.secure_config()),
+        None => awaited.then(waiting),
+    }
 }
 
 impl std::fmt::Debug for Discovery {
@@ -259,6 +276,9 @@ struct Engine {
     sw: Switcher,
     /// Its number ([`Transept::generation`]).
     generation: u64,
+    /// Its outputs take no receiver: the machine's IDN Node wasn't there at the start
+    /// ([`Transept::node_came`]).
+    waits_for_node: AtomicBool,
     /// The format it runs at.
     format: TranseptFormat,
     /// Camera ID → its input.
@@ -523,6 +543,31 @@ impl Transept {
         self.start_engine(&c, discovery);
         self.publish();
         Ok(self.status())
+    }
+
+    /// The engine runs and its outputs wait for the machine's IDN Node.
+    pub fn waits_for_node(&self) -> bool {
+        lock(&self.inner)
+            .engine
+            .as_ref()
+            .is_some_and(|e| e.waits_for_node.load(Ordering::Relaxed))
+    }
+
+    /// The machine's IDN Node came after the engine's start: its outputs take the Node's
+    /// encryption and let receivers in, nothing that runs interrupted. Not taken (IDN's log
+    /// says why): they go on waiting, and the next look tries again.
+    pub fn node_came(&self, node: Arc<idn_open_protocol::node::Node>) {
+        let Some(engine) = lock(&self.inner).engine.clone() else {
+            return;
+        };
+        engine.sw.attach_node(node);
+        let waits = engine.sw.waits_for_node();
+        engine.waits_for_node.store(waits, Ordering::Relaxed);
+        drop(engine);
+        if !waits {
+            tracing::info!("Transept: this machine's IDN Node is there: the outputs are open");
+        }
+        self.publish();
     }
 
     /// Takes [`SETTINGS_FILE`] as a settings restore wrote it (blocking): the running engine
@@ -1198,7 +1243,7 @@ impl Transept {
             width: w,
             height: h,
             fps: format.fps.fraction(),
-            // The preview bus as an IDN source (`HOST (Transept (Preview))`) for the app's
+            // The preview bus as an IDN source (`HOST (Transept Preview)`) for the app's
             // IDN media ([`media`]); the multiview only while an app holds it.
             preview_output: true,
             multiview_output: multiview_on,
@@ -1207,15 +1252,26 @@ impl Transept {
             gpu: gpu.is_some(),
             gpu_device: gpu,
             node: discovery.node.clone(),
-            secure: discovery.node.as_ref().map(|n| n.secure_config()),
+            secure: secure_of(
+                discovery.node.as_ref(),
+                discovery.node_awaited,
+                SecureConfig::refusing,
+            ),
             // Announced once there is a scene to put on it (`publish_program_now`).
             publish_program: false,
             ..Default::default()
         };
         match Switcher::start(cfg) {
             Ok(sw) => {
+                let waits = sw.waits_for_node();
+                if waits {
+                    tracing::warn!(
+                        "Transept: this machine's IDN Node isn't there yet: the switcher's outputs take no receiver until it is"
+                    );
+                }
                 let engine = Arc::new(Engine {
                     sw,
+                    waits_for_node: AtomicBool::new(waits),
                     generation: self.generations.fetch_add(1, Ordering::Relaxed) + 1,
                     format,
                     inputs: Mutex::new(HashMap::new()),
@@ -1697,6 +1753,10 @@ fn status_of(inner: &Inner) -> TranseptStatus {
         enabled: inner.doc.enabled,
         running: inner.engine.is_some(),
         problem: inner.problem.clone(),
+        waiting_for_node: inner
+            .engine
+            .as_ref()
+            .is_some_and(|e| e.waits_for_node.load(Ordering::Relaxed)),
         program_name: inner.engine.as_ref().map(|_| PROGRAM_NAME.to_string()),
         program_published: inner.engine.is_some() && inner.program_published,
         cameras: inner

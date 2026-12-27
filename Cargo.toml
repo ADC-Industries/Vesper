@@ -22,3 +22,12 @@ debug = false
 # the feature.
 [profile.dev.package.idn-open-protocol]
 opt-level = 3
+
+# IDN Open Protocol is tested with its own changed copies of these four crates. Cargo reads a
+# [patch] section only from the top workspace, so without this one the build silently takes the
+# unchanged crates from crates.io. Keep the tag the same as in every crate's Cargo.toml.
+[patch.crates-io]
+quinn-proto = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.56-Beta91" }
+cpal = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.56-Beta91" }
+whisper-rs-sys = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.56-Beta91" }
+rubato = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.56-Beta91" }

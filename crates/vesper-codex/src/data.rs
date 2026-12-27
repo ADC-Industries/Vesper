@@ -158,6 +158,9 @@ pub struct CollectionContent {
     /// Vesper Transept's titles, sorted by sort key (inputs of kind `title` on every box
     /// showing the collection).
     pub transept_titles: Arc<Vec<TranseptTitleDoc>>,
+    /// Experiment: the assets' files, resolved elsewhere (a partial set of documents); when
+    /// set, [`CollectionContent::asset_path`] reads only this.
+    pub paths: Option<Arc<HashMap<MediaAssetId, Result<PathBuf, String>>>>,
     /// Per-document fingerprints of the collection's documents.
     pub hashes: DocHashes,
     /// What happened while loading the collection's documents.
@@ -601,6 +604,7 @@ impl CollectionContent {
             global_groups: Arc::new(global_groups),
             transept_scenes: Arc::new(transept_scenes),
             transept_titles: Arc::new(transept_titles),
+            paths: None,
             hashes,
             report: Arc::new(report),
         }
@@ -1215,6 +1219,12 @@ impl CollectionContent {
     /// isn't on this box (yet: a show box copies a new library item from the Codex when it is
     /// wanted) plays its original, which it played before, when that one is here.
     pub fn asset_path(&self, id: MediaAssetId) -> Result<PathBuf, String> {
+        if let Some(t) = &self.paths {
+            return t
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| Err(format!("media asset {} is not in the library", id.0)));
+        }
         let a = self
             .assets
             .get(&id)

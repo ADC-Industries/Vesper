@@ -22,9 +22,6 @@
 //! | `POST  /cantor/markers` | `PostCantorMarker {name?, color?, agoMs?}` (operators): a marker in the recording being made, now less `agoMs` → `CantorMarker`; `409` while not recording |
 //! | `POST  /cantor/recordings/{name}/markers` | `CantorMarkerChange {at, name?, color?}` (operators): a marker added to a recording → `CantorRecordings`; `400` past its end |
 //! | `PATCH /cantor/recordings/{name}/markers/{id}` | `CantorMarkerChange` (operators): renamed, recoloured, moved → `CantorRecordings`; `DELETE` deletes it; `404` no such marker |
-//! | `GET   /cantor/tracks` | `CantorTracks`: the track player's tracks in the desk's tracks folder |
-//! | `PUT   /cantor/tracks/{folder}/files/{file}` | (operators, audited) the raw WAV, streamed (at most `CANTOR_MAX_STEM_BYTES`): a stem of a track, its folder made when new → `CantorTracks`; `400` not a WAV |
-//! | `PUT   /cantor/tracks/{folder}` | `PutCantorTrack` (operators, audited): its `track.json` written → `CantorTracks`; `DELETE` deletes the track's folder (`409` while in the player's set list) |
 //! | `GET   /cantor/surfaces` | `CantorSurfaces` (admins): the control surfaces (Mackie Control over MIDI, OSC over UDP) as set and running, who is on the OSC port (`osc.clients`, `osc.refused`), and this machine's MIDI ports |
 //! | `PUT   /cantor/surfaces` | `PutCantorSurfaces {rev?, mackie?, osc?}` (admins, audited): kept and applied to the running desk → `CantorSurfaces`; `400` a setting it can't take; `409` `rev` given and the setting changed since that read |
 //! | `GET   /cantor/voice` | `CantorVoice`: the musicians' phones, the talkback channel, its desk channel and sends ([`crate::cantor::voice`]) |
@@ -68,15 +65,6 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/cantor/recordings/{name}/markers/{id}",
             axum::routing::patch(marker_change).delete(marker_delete),
-        )
-        .route("/cantor/tracks", get(tracks))
-        .route(
-            "/cantor/tracks/{folder}",
-            axum::routing::put(track_put).delete(track_delete),
-        )
-        .route(
-            "/cantor/tracks/{folder}/files/{file}",
-            axum::routing::put(track_file).layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route("/cantor/surfaces", get(surfaces).put(surfaces_put))
         .route("/cantor/voice", get(voice_state))
@@ -477,137 +465,6 @@ async fn marker_delete(
     )
     .await?;
     ok(r)
-}
-
-async fn tracks(State(app): State<AppState>) -> ApiResult<protocol::CantorTracks> {
-    let sh = app.shared.clone();
-    let r = tokio::task::spawn_blocking(move || sh.cantor.tracks())
-        .await
-        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
-    ok(r)
-}
-
-async fn track_put(
-    State(app): State<AppState>,
-    axum::Extension(access): axum::Extension<Access>,
-    axum::Extension(peer): axum::Extension<SocketAddr>,
-    Path(folder): Path<String>,
-    body: Bytes,
-) -> ApiResult<protocol::CantorTracks> {
-    let b: protocol::PutCantorTrack = parse_body(&body)?;
-    let r = run(
-        &app,
-        &access,
-        peer,
-        SiteRole::Operator,
-        "cantor.track.describe",
-        json!({"track": folder}),
-        true,
-        move |c, _| c.put_track(&folder, &b),
-    )
-    .await?;
-    ok(r)
-}
-
-async fn track_delete(
-    State(app): State<AppState>,
-    axum::Extension(access): axum::Extension<Access>,
-    axum::Extension(peer): axum::Extension<SocketAddr>,
-    Path(folder): Path<String>,
-) -> ApiResult<protocol::CantorTracks> {
-    let r = run(
-        &app,
-        &access,
-        peer,
-        SiteRole::Operator,
-        "cantor.track.delete",
-        json!({"track": folder}),
-        true,
-        move |c, _| c.delete_track(&folder),
-    )
-    .await?;
-    ok(r)
-}
-
-/// A stem uploaded: streamed into a hidden part file beside it, checked to be a WAV when whole,
-/// then put in place (a stem that isn't one leaves the stem it would replace as it was).
-async fn track_file(
-    State(app): State<AppState>,
-    axum::Extension(access): axum::Extension<Access>,
-    axum::Extension(peer): axum::Extension<SocketAddr>,
-    Path((folder, file)): Path<(String, String)>,
-    body: axum::body::Body,
-) -> ApiResult<protocol::CantorTracks> {
-    use tokio::io::AsyncWriteExt;
-    let detail = json!({"track": folder, "file": file});
-    let actor = crate::codex::api::at_least(
-        &app,
-        &access,
-        peer,
-        SiteRole::Operator,
-        "cantor.track.file",
-        &detail,
-    )
-    .await?;
-    let sh = app.shared.clone();
-    let r: Result<protocol::CantorTracks, ApiError> = async {
-        let (fo, fi) = (folder.clone(), file.clone());
-        let path = tokio::task::spawn_blocking({
-            let sh = sh.clone();
-            move || sh.cantor.track_file_path(&fo, &fi)
-        })
-        .await
-        .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))??;
-        let part = path.with_file_name(format!(".{file}.part"));
-        let io = |e: std::io::Error| {
-            ApiError::new(
-                ErrorCode::Internal,
-                format!("the stem couldn't be written: {e}"),
-            )
-        };
-        let mut out = tokio::fs::File::create(&part).await.map_err(io)?;
-        let mut stream = body.into_data_stream();
-        let mut n: u64 = 0;
-        let written: Result<(), ApiError> = async {
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(|e| {
-                    ApiError::new(ErrorCode::BadRequest, format!("the upload broke off: {e}"))
-                })?;
-                n += chunk.len() as u64;
-                if n > protocol::CANTOR_MAX_STEM_BYTES {
-                    return Err(ApiError::invalid(
-                        "file",
-                        format!(
-                            "a stem is at most {} GiB",
-                            protocol::CANTOR_MAX_STEM_BYTES >> 30
-                        ),
-                    ));
-                }
-                out.write_all(&chunk).await.map_err(io)?;
-            }
-            out.flush().await.map_err(io)?;
-            Ok(())
-        }
-        .await;
-        drop(out);
-        if let Err(e) = written {
-            let _ = tokio::fs::remove_file(&part).await;
-            return Err(e);
-        }
-        tokio::task::spawn_blocking(move || sh.cantor.track_file_put(&part, &path))
-            .await
-            .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?
-    }
-    .await;
-    crate::codex::api::audit(
-        &app,
-        &actor,
-        "cantor.track.file",
-        detail,
-        r.as_ref().err().map(|e| e.message.clone()),
-    )
-    .await;
-    ok(r.map_err(Error)?)
 }
 
 /// The meters socket: a binary frame about [`CANTOR_METERS_PER_SECOND`] times a second while

@@ -364,7 +364,7 @@ pub fn check_name(n: &str) -> Result<String, ApiError> {
 }
 
 /// A colour as `#rrggbb` (lower case).
-pub fn check_color(c: &str) -> Result<String, ApiError> {
+fn check_color(c: &str) -> Result<String, ApiError> {
     let c = c.trim();
     let ok = c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|x| x.is_ascii_hexdigit());
     if ok {

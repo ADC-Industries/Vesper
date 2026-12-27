@@ -10,6 +10,7 @@
 //! changing sends `cantorChanged` once per event, so once per time behind and never per
 //! block. Events the desk no longer keeps (missed: the push of events dropped while the
 //! whole process was stopped, IDN's known limit) are made up for from the state's `behind`.
+//! The thread hands the same events to [`super::alerts`] (a recording that stopped by itself).
 //! Vesper leaves `behind_ms` at IDN's default (5 ms); there is no setting for it.
 
 use super::{Cantor, Desk};
@@ -26,7 +27,7 @@ use std::time::Duration;
 const WAIT: Duration = Duration::from_millis(500);
 
 /// Milliseconds since 1970, now.
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -142,6 +143,15 @@ pub(super) fn watch(me: &Weak<Cantor>, desk: &Weak<Desk>, events: &Arc<Events>) 
                 }
                 *b = Some(new);
                 changed = true;
+            }
+        }
+        // The same events say when a recording stopped by itself.
+        if let Some(me) = me.upgrade() {
+            for (_, ev) in &list {
+                me.recorder_event(&d, ev);
+            }
+            if lost {
+                me.recorder_missed(&d);
             }
         }
         drop(d);

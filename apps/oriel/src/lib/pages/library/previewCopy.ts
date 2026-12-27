@@ -80,9 +80,7 @@ export function copiesShown(r: { st: PreviewCopies } | { elsewhere: string } | {
 export function makerLine(p: PreviewCopies): { text: string; problem: boolean } {
   const space = p.copies ? `${p.copies === 1 ? "1 copy" : `${p.copies} copies`}, ${formatBytes(p.bytes)}` : "no copies yet";
   if (p.maker === "waiting") {
-    const missing = /ffprobe/.test(p.error ?? "") ? "ffprobe" : /ffmpeg/.test(p.error ?? "") ? "ffmpeg" : null;
-    const what = missing ? `FFmpeg's ${missing} program isn't on this box` : "a program it needs is missing";
-    return { text: `Not making copies: ${what}. Install FFmpeg (or Vesper's package, which brings it) and they start within a minute.${p.error ? ` (${p.error})` : ""}`, problem: true };
+    return { text: `Not making copies: ${p.error || "a program it needs is missing on this server: repair or reinstall Vesper's server package"}.`, problem: true };
   }
   if (p.maker === "working") return { text: `Making copies: at most ${p.height} lines, about ${(p.kbps / 1000).toFixed(1)} Mb/s · ${space}`, problem: false };
   return { text: `Off: no new copies are made · ${space}`, problem: false };

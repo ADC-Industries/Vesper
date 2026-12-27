@@ -26,11 +26,11 @@
 //                                    always the site's admin; the web admin panel's trusted
 //                                    local browser)
 //   {"remote": "off"|"ddns"|"cgnat"|"tunnel"} remote access as in ../remoteAccess.mjs's presets
-//   {"cloud": "empty"|"missing"|"s3"|"warning"|"failing"|"late"|"checking"|"goodReport"|"badReport"} cloud backup as in ../cloudBackup.mjs's presets
+//   {"cloud": "empty"|"missing"|"s3"|"warning"|"refused"|"gone"|"failing"|"late"|"checking"|"goodReport"|"badReport"} cloud backup as in ../cloudBackup.mjs's presets
 //   {"revoked": "Name"}             a machine of that name was just removed from the site (an event)
 
 import { remotePublic, remoteReset, remoteRoute } from "../remoteAccess.mjs";
-import { cloudReset, cloudRoute } from "../cloudBackup.mjs";
+import { cloudReset, cloudRoute, storageRoute } from "../cloudBackup.mjs";
 
 // Times count back from the moment the stub (or a reset) set the site up.
 let NOW = Date.now();
@@ -91,6 +91,7 @@ function initial() {
     exportDelay: 0,
     apiError: null,
     settingsDamaged: false,
+    noAdminUser: false,
     joinMode: "code_or_approval",
     pairingOpen: false,
     idnNode: { mode: "hosted", fingerprint: "fp-booth", siteAddress: "192.0.2.10", siteState: "enrolled", clockLocked: true },
@@ -108,6 +109,7 @@ function initial() {
     ],
     devices: [
       { fingerprint: "fp-codex", name: "Codex", kind: "app", admin: false, health: "online", problems: [], restarting: [], services: [], node: false, builtIn: true, connections: ["lan"] },
+      { fingerprint: "fp-cantor", name: "Cantor", kind: "app", admin: false, health: "online", problems: [], restarting: [], services: [], node: false, builtIn: true, connections: ["lan"] },
       {
         fingerprint: "fp-chapel",
         // A Vesper box joins its site as "<name> (Vesper)".
@@ -225,7 +227,7 @@ function initial() {
         result: { beforeRestore: snapshots["set-chapel"][1], applied: [], summary: "1 screen changed", restart: [] },
       },
     ],
-    exportSettings: { enabled: true, time: "02:00", keepNightly: 7, keepWeekly: 4 },
+    exportSettings: { enabled: true, time: "00:30", keepNightly: 7, keepWeekly: 4 },
     passphraseSet: true,
     scheduled: [
       { file: "vesper-codex-2026-11-23.vcodex", createdAt: at(720), bytes: 18_400_000 },
@@ -380,9 +382,9 @@ function importPreview(id) {
   };
 }
 
-const ADMIN_WRITES = /^\/site\/(name|settings|join-requests|pairing|join-code|join-codes|devices|pairings|pcs|pairing-codes|admin-password|api-keys|users|password|join|leave|remote-access|cloud-backup|link-need|off-site-joins)|^\/codex\/(backups\/.+\/restore|backups\/restores|backups\/snapshots$|export)/;
+const ADMIN_WRITES = /^\/site\/(name|settings|join-requests|pairing|join-code|join-codes|devices|pairings|pcs|pairing-codes|admin-password|api-keys|users|password|join|leave|remote-access|cloud-backup|storage|link-need|off-site-joins)|^\/codex\/(backups\/.+\/restore|backups\/restores|backups\/snapshots$|export)/;
 /** Reads only an admin may make. */
-const ADMIN_READS = /^\/site\/(settings|pairing-code|pairing-codes|cloud-backup|off-site-joins)$/;
+const ADMIN_READS = /^\/site\/(settings|pairing-code|pairing-codes|cloud-backup|storage|off-site-joins)$/;
 
 export default function siteRoutes(ctx) {
   const { json, apiError } = ctx;
@@ -438,6 +440,7 @@ export default function siteRoutes(ctx) {
     discoveryPort: 5959,
     ...(site.apiError ? { apiError: site.apiError } : { apiPort: 29202 }),
     ...(site.settingsDamaged ? { settingsDamaged: true } : {}),
+    ...(site.noAdminUser ? { noAdminUser: true } : {}),
     you: you(req),
     revision: site.revision,
     setup: site.setup,
@@ -480,6 +483,7 @@ export default function siteRoutes(ctx) {
         if (b.exportDelay !== undefined) site.exportDelay = b.exportDelay;
         if (b.apiError !== undefined) site.apiError = b.apiError;
         if (b.settingsDamaged !== undefined) site.settingsDamaged = b.settingsDamaged;
+        if (b.noAdminUser !== undefined) site.noAdminUser = b.noAdminUser;
         if (b.idnNode) site.idnNode = b.idnNode;
         if (b.setup) {
           site.setup = b.setup;
@@ -492,7 +496,7 @@ export default function siteRoutes(ctx) {
         }
         if (b.cloud) {
           cloudReset(b.cloud);
-          ctx.push({ type: "siteChanged", parts: ["cloudBackup"] });
+          ctx.push({ type: "siteChanged", parts: ["cloudBackup", "storage"] });
         }
         if (b.link) {
           linkPreset();
@@ -516,6 +520,7 @@ export default function siteRoutes(ctx) {
     const settings = () => ({ enabled: true, joinMode: site.joinMode, access: site.access, adminPasswordSet: site.adminPasswordSet, revision: site.revision });
 
     if (path === "/site/remote-access") return remoteRoute(req, res, { json, apiError, readBody, push: (e) => ctx.push(e) });
+    if (path.startsWith("/site/storage") && storageRoute(req, res, path, { json, apiError, readBody, push: (e) => ctx.push(e) })) return true;
     if (path.startsWith("/site/cloud-backup") && cloudRoute(req, res, path, { json, apiError, readBody, push: (e) => ctx.push(e) })) return true;
 
     // ---------------------------------------------------------------- site access

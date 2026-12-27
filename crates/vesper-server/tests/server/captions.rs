@@ -1,9 +1,10 @@
 //! Live captions (`docs/CAPTIONS-PLAN.md`): the configuration API, lines from another
 //! captioner (the `external` source) on the captions layer, max lines, clearing, looks and
 //! the hold. The speech engine itself (whisper) needs a model of 75 MB or more and speech to
-//! hear (no speech synthesiser here): `engine_runs_on_the_program_bus` (CPU) and
-//! `engine_runs_on_the_gpu_or_says_why_not` run it when
-//! `VESPER_TEST_WHISPER_DIR` names a folder holding `ggml-base.en.bin`. whisper runs in IDN's
+//! hear (no speech synthesiser here): `engine_runs_on_the_program_bus` (CPU),
+//! `engine_runs_on_the_gpu_or_says_why_not` and `speech_on_the_bus_becomes_lines` run it when
+//! `VESPER_TEST_WHISPER_DIR` names a folder holding `ggml-base.en.bin` (and, for the last,
+//! whisper.cpp's public sample `jfk.wav`). whisper runs in IDN's
 //! worker process, the `vesper` binary (`vesper --idn-captions-worker`), as in the server.
 
 use crate::common::*;
@@ -336,6 +337,53 @@ async fn engine_runs_on_the_gpu_or_says_why_not() {
     server.shutdown().await.unwrap();
 }
 
+/// Speech played on the program bus comes as lines with its words, on the GPU when the box has
+/// one and on the CPU. Needs `VESPER_TEST_WHISPER_DIR` with `jfk.wav` in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn speech_on_the_bus_becomes_lines() {
+    let models = std::env::var_os("VESPER_TEST_WHISPER_DIR");
+    let speech = models
+        .as_ref()
+        .map(|d| std::path::Path::new(d).join("jfk.wav"));
+    let (Some(models), Some(speech)) = (models, speech.filter(|f| f.is_file())) else {
+        eprintln!("skipped: VESPER_TEST_WHISPER_DIR with jfk.wav is not set");
+        return;
+    };
+    // `VESPER_TEST_GPU` names a GPU (`GET /captions/gpus`) that "Auto" wouldn't take, such as one
+    // built into the processor.
+    let named = std::env::var("VESPER_TEST_GPU").ok();
+    for processor in ["gpu", "cpu"] {
+        let fx = fixture(&format!("captions-speech-{processor}"));
+        std::fs::copy(&speech, fx.dir.join("media").join("speech.wav")).unwrap();
+        let clip = crate::audio::add_asset(&fx, "speech", "wav", model::MediaKind::Audio);
+        let mut more = json!({"processor": processor});
+        if let (Some(g), "gpu") = (&named, processor) {
+            more["gpuDevice"] = json!(g);
+        }
+        let (server, mut ws, workers) = engine_server_in(&fx, &models, more).await;
+        eprintln!("{processor}: {}", ws.state["captions"]);
+        assert_eq!(ws.state["captions"]["status"], "running");
+        if named.is_some() {
+            assert_eq!(ws.state["captions"]["gpu"], processor == "gpu");
+        }
+        ws.ok(json!({"type": "triggerMedia", "asset": clip.id.0.to_string()}))
+            .await;
+        let t0 = std::time::Instant::now();
+        ws.wait_state("the speech comes as lines", |_, s| {
+            let said: Vec<String> = lines(s).into_iter().map(|(t, _)| t).collect();
+            said.join(" ").to_lowercase().contains("your country")
+        })
+        .await;
+        eprintln!(
+            "{processor}: {:?} after {:?}",
+            lines(&ws.state),
+            t0.elapsed()
+        );
+        server.shutdown().await.unwrap();
+        drop(workers);
+    }
+}
+
 /// A server whose captions run `base.en` (from `models`) with the settings `more` (the
 /// processor, the source), once the engine is running or has failed (the state then in the
 /// client).
@@ -348,8 +396,20 @@ async fn engine_server(
     Client,
     tokio::sync::MutexGuard<'static, ()>,
 ) {
+    engine_server_in(&fixture(name), models, more).await
+}
+
+/// [`engine_server`] with the documents and media of `fx`.
+async fn engine_server_in(
+    fx: &Fixture,
+    models: &std::ffi::OsStr,
+    more: Value,
+) -> (
+    vesper_server::RunningServer,
+    Client,
+    tokio::sync::MutexGuard<'static, ()>,
+) {
     let workers = WORKERS.lock().await;
-    let fx = fixture(name);
     let cache = fx.dir.join("cache").join("whisper");
     std::fs::create_dir_all(&cache).unwrap();
     let file = std::path::Path::new(&models).join("ggml-base.en.bin");
@@ -358,7 +418,7 @@ async fn engine_server(
     std::os::unix::fs::symlink(&file, cache.join("ggml-base.en.bin")).unwrap();
     #[cfg(not(unix))]
     std::fs::copy(&file, cache.join("ggml-base.en.bin")).unwrap();
-    let server = start_server_with(&fx, |c| c.captions.worker = Some(vesper())).await;
+    let server = start_server_with(fx, |c| c.captions.worker = Some(vesper())).await;
     let addr = server.addr;
     let mut ws = Client::connect(addr, "protocolVersion=1").await;
     let mut cfg = json!({"enabled": true, "model": "base.en"});

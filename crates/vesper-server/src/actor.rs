@@ -453,6 +453,12 @@ impl Actor {
         // The audio inputs' devices open now (their meters show before anyone turns one on),
         // and the inputs whose mode is On start.
         let before = self.state.clone();
+        // Experiment (`crate::resume`): what was live before a hard stop goes on.
+        if !self.state.continues.is_empty() || self.state.slide.is_some() {
+            self.sync_videos().await;
+            self.sync_audio().await;
+            self.shared.publish(self.state.clone());
+        }
         self.sync_audio_inputs();
         if self.state != before {
             self.shared.publish(self.state.clone());
@@ -485,6 +491,7 @@ impl Actor {
                         None => break,
                         Some(Request::Command { command, reply }) => {
                             let name = command.name();
+                            self.shared.cues.note(&command);
                             let res = self.apply(command).await;
                             if let Err(e) = &res {
                                 tracing::debug!(command = %name, "refused: {e}");
@@ -975,13 +982,6 @@ impl Actor {
                     model::ActionKind::Capture { operation } => capture(&sh, operation)
                         .err()
                         .map(|why| format!("The capture action failed: {why}")),
-                    model::ActionKind::CantorTrack { track, count_in } => sh
-                        .cantor
-                        .start_track(track.trim(), *count_in)
-                        .err()
-                        .map(|e| {
-                            format!("The track “{}” didn't start: {}", track.trim(), e.message)
-                        }),
                     _ => None,
                 };
                 if let Some(msg) = failed {
@@ -992,13 +992,10 @@ impl Actor {
         });
     }
 
-    /// On a show box: media just triggered that isn't on this box yet is copied now (before
-    /// the scheduled media still missing); until it is here the cue behaves like missing media,
+    /// Media just triggered that isn't on this box yet (a show box's, or one a restore brings
+    /// back) is copied now (before the scheduled media still missing); until it is here the cue behaves like missing media,
     /// and the operator is told it is still copying.
     fn want_media(&self, before: &ShowState) {
-        if !self.shared.library.is_remote() {
-            return;
-        }
         let new = |now: &Option<crate::show::LiveMedia>, was: &Option<crate::show::LiveMedia>| {
             now.as_ref()
                 .filter(|m| was.as_ref().map(|w| (w.asset, w.play)) != Some((m.asset, m.play)))

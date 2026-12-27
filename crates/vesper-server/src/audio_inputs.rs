@@ -347,7 +347,7 @@ pub fn plan(data: &ShowData, op: AudioInputOp) -> Result<AudioInputPlan, ConfigE
 // ---- live state ---------------------------------------------------------------------------------
 
 /// An audio input in the show ([`crate::show::ShowState::audio_inputs`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LiveInput {
     /// In the mix.
     pub on: bool,

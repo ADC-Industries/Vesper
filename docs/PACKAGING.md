@@ -185,7 +185,10 @@ the service starts), and the units only add it to `ReadWritePaths=`; `vesper` is
 IDN programs of that group on the machine use it. One Node per machine: when an IDN Node already
 runs (one installed by hand, or an earlier Launcher's), the server is its client and leaves it
 running (`After=idn-node.service`). `VESPER_ARGS="--idn-node client-only"` never hosts it (for a
-machine whose admin keeps a separately installed Node). Site ▸ Displays and `GET /api/v1/site`
+machine whose admin keeps a separately installed Node). While a machine that
+is to have a Node has none running, Transept's switcher and Cantor's desk take no receiver on the
+network (nothing goes out unencrypted because a Node was late); `IDN_NODE=off` in
+`/etc/default/vesper` says that the machine works without one. Site ▸ Displays and `GET /api/v1/site`
 (`idnNode`) show which it is.
 
 **Upgrades and removal.** An upgrade restarts the service and keeps `/etc/default/vesper`, and an
@@ -265,8 +268,11 @@ its programs folder**, never on the `PATH`:
 
 | Program | Run by | Without it |
 |---|---|---|
-| `idn-codec` | IDN Voice (a channel as a source: the phones' talkback into the desk; its in-ear feeds) and the Site Manager's site media (machines off site) | Voice says "needs idn-codec on this machine" for those channels; site media doesn't run (Site ▸ Remote access shows why) |
-| `ffmpeg`, `ffprobe` | IDN's library (details, thumbnails, preview copies, where IDN Data looks at it) and the offline desk's MP3, Opus and FLAC exports | files listed without details or thumbnails; those exports refused |
+| `idn-codec` | IDN Voice (a channel as a source: the phones' talkback into the desk; its in-ear feeds), the Site Manager's site media (machines off site), and IDN's media worker: the library's details, thumbnails and preview copies, and the offline desk's MP3, Opus and FLAC exports | Voice says "needs idn-codec on this machine" for those channels; site media doesn't run (Site ▸ Remote access shows why); the media worker's jobs run in the `vesper` program instead (`vesper --idn-media-worker`, a process of its own) |
+| `ffmpeg`, `ffprobe` | nothing since IDN v0.4.56-Beta91 (IDN Data's video downloads alone, which Vesper doesn't use); still in the packages | nothing |
+
+`idn-codec` must be of the IDN release the server is built with: IDN refuses a media worker of
+another version. `packaging/idn-helpers.sh` builds it from the pinned release.
 
 **The programs folder** is set by the server before anything of IDN starts
 (`vesper_idn_host::programs::init`, which calls IDN's `idn_common::paths::set_programs_dir`, and
@@ -277,8 +283,7 @@ can make), else the program's own folder (the Windows install folder, a developm
 `target/<profile>/`).
 The log says the folder and each helper missing at start, and the IDN doctor (Site ▸ IDN
 checks, `GET /api/v1/diagnostics/idn`) has a group "Helper programs": one check per helper
-(`idn-codec`, `ffmpeg`, `ffprobe`, rclone), a warning naming what
-stops working when one is missing.
+(`idn-codec`, rclone), a warning naming what stops working when one is missing.
 
 **FFmpeg for the helpers: bundled, on Linux too** (owner, 2026-12-15). An exception to Vesper's
 rule that Linux uses the system FFmpeg, for IDN's helpers alone: the server keeps Ubuntu's
@@ -487,13 +492,12 @@ by clang for the MinGW target, with clang's AMX intrinsics headers skipped (bind
 out their tile type, and FFmpeg doesn't use it).
 
 Live captions' whisper.cpp is built by CMake with the same MinGW compilers and linked in
-statically (no libgomp: OpenMP is off; no libstdc++ or libwinpthread DLL). One fix-up is needed:
-ggml drops the `lib` prefix from its static libraries on every Windows build (`ggml.a`), while
-rustc looks for `libggml.a` for the GNU target. `build-server.sh` sets
-`CMAKE_PROJECT_ggml_INCLUDE` to `packaging/windows/ggml-lib-prefix.cmake` (whisper-rs-sys hands
-`CMAKE_*` variables on to CMake), which puts the prefix back. `whisper-rs-sys` doesn't rebuild for
-a changed variable, so the script cleans a cached build that still has `ggml.a` or was built with
-other ggml flags (a stamp file in the target folder). `GGML_NATIVE` can't apply when
+statically (no libgomp: OpenMP is off; no libstdc++ or libwinpthread DLL). ggml drops
+the `lib` prefix from its static libraries on every Windows build (`ggml.a`); the copy of
+`whisper-rs-sys` that IDN is tested with (`[patch.crates-io]` in `Cargo.toml`) links them by that
+name, so nothing has to be renamed. `whisper-rs-sys` doesn't rebuild for a changed variable, so
+the script cleans a cached build that has `libggml.a` or was built with other ggml flags (a stamp
+file in the target folder). `GGML_NATIVE` can't apply when
 cross-compiling, so the script turns on **AVX, AVX2, FMA and F16C** (owner, 2026-11-25): live
 captions need that speed, and the Windows server therefore needs a CPU with AVX2 (Intel Haswell /
 AMD Excavator, 2013–2015, or later). Older CPUs can't run it.

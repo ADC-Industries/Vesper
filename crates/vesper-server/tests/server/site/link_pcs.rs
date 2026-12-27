@@ -730,7 +730,7 @@ async fn a_pcs_machine_is_named_by_its_row_through_its_node() {
             let settings = serde_json::Map::from_iter([("name".to_string(), json!("Vestry Desk"))]);
             let cmd = idn_site_manager::typed::SiteCommand::Node {
                 fingerprint: fp,
-                settings,
+                settings: idn_site_manager::typed::Settings(settings),
             };
             let h = site.handle().expect("the site's Site Manager runs");
             h.run(idn_site_manager::users::ADMIN, &cmd)

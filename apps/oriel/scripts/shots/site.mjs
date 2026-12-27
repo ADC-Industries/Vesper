@@ -261,6 +261,15 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await settle(300);
       await shot("site-settings-damaged-cleared");
     });
+    await step("site without an admin user", async () => {
+      await ctl(stub.url, { access: "users", settingsDamaged: false, noAdminUser: true });
+      await openPage("Library");
+      await openPage("Site");
+      await page.getByTestId("site-settings-damaged").waitFor({ timeout: 5000 });
+      await settle(300);
+      await shot("site-no-admin-user");
+      await ctl(stub.url, { access: "open", noAdminUser: false });
+    });
     await step("site remote access: off (the LAN link runs), DDNS, CGNAT, tunnel, editing, read-only", async () => {
       // The site's server only (its Site Manager runs here: the stub's does).
       await ctl(stub.url, { access: "open", settingsDamaged: false, remote: "off" });

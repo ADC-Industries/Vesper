@@ -996,7 +996,8 @@ impl Cantor {
         host: &str,
     ) -> Option<CantorVoiceDesk> {
         let port = self.phones_port()?;
-        self.membership()?.lan_cert()?;
+        let member = self.membership()?;
+        member.lan_cert()?;
         let desk = lock(&self.inner).desk.clone()?;
         let d = desk.console.iem_description();
         drop(desk);
@@ -1016,6 +1017,7 @@ impl Cantor {
             port,
             site_ca: a.ca_pem(),
             site_ca_fingerprint: a.ca_fingerprint(),
+            machine: member.fingerprint(),
             udp_port,
             multicast,
         })

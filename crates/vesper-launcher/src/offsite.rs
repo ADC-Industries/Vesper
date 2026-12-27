@@ -44,6 +44,7 @@
 use crate::launcher::{Launcher, LauncherError, io};
 use crate::link::{OFF_SITE, PcLink, lock};
 use crate::setup::{JoinState, ServerAt};
+use idn_common::code::{Code, code_of};
 use std::io::ErrorKind as K;
 use std::path::Path;
 use std::sync::Arc;
@@ -181,26 +182,31 @@ pub fn not_a_token(token: &str) -> Result<Vec<String>, LauncherError> {
     }
 }
 
-/// The site's refusal of a join (or the network's failure), in plain words: `kind` and
-/// `message` IDN's, `urls` the addresses the token carries. Never carries the token.
-pub fn enrol_problem(kind: K, message: &str, urls: &[String]) -> String {
-    let m = message.to_ascii_lowercase();
-    if m.contains("already used") || m.contains("used already") || m.contains("was used") {
-        return format!(
-            "This off-site join token was used already: a token works once. {NEW_TOKEN}"
-        );
+/// The site's refusal of a join (or the network's failure), in plain words: `e` IDN's (its
+/// code says which refusal), `urls` the addresses the token carries. Never carries the token.
+pub fn enrol_problem(e: &std::io::Error, urls: &[String]) -> String {
+    match code_of(e) {
+        Code::CodeUsed => {
+            return format!(
+                "This off-site join token was used already: a token works once. {NEW_TOKEN}"
+            );
+        }
+        Code::CodeExpired => {
+            return format!(
+                "This off-site join token ran out: it lasts only as long as was chosen when it was made. {NEW_TOKEN}"
+            );
+        }
+        Code::CodeRevoked => {
+            return format!(
+                "This off-site join token was taken back by the site's administrator. {NEW_TOKEN}"
+            );
+        }
+        Code::Busy => {
+            return "The site's server is busy just now. Try the same token again in a moment: it wasn't used.".into();
+        }
+        _ => {}
     }
-    if m.contains("expired") || m.contains("ran out") {
-        return format!(
-            "This off-site join token ran out: it lasts only as long as was chosen when it was made. {NEW_TOKEN}"
-        );
-    }
-    if m.contains("revoked") || m.contains("withdrawn") || m.contains("taken back") {
-        return format!(
-            "This off-site join token was taken back by the site's administrator. {NEW_TOKEN}"
-        );
-    }
-    match kind {
+    match e.kind() {
         K::NotConnected
         | K::TimedOut
         | K::ConnectionRefused
@@ -220,7 +226,7 @@ pub fn enrol_problem(kind: K, message: &str, urls: &[String]) -> String {
         K::InvalidInput | K::InvalidData => {
             "That isn't an off-site join token for this site: it may be another kind of code. Copy the off-site join token (IDNJ1-…) again, or scan its QR code.".into()
         }
-        _ => format!("This PC couldn't join the site's link: {message}"),
+        _ => format!("This PC couldn't join the site's link: {e}"),
     }
 }
 
@@ -294,10 +300,7 @@ impl Launcher {
                     // Nothing is kept that could join again: the Node's folder goes.
                     let _ = node.stop();
                     let _ = std::fs::remove_dir_all(&dir);
-                    return Err(std::io::Error::new(
-                        e.kind(),
-                        enrol_problem(e.kind(), &e.to_string(), &urls),
-                    ));
+                    return Err(std::io::Error::new(e.kind(), enrol_problem(&e, &urls)));
                 }
             };
             drop(token);
@@ -905,10 +908,12 @@ mod tests {
     #[test]
     fn each_failure_is_said_in_plain_words() {
         let urls = ["idn://site.example.invalid:29206".to_string()];
-        let p = |k, m: &str| enrol_problem(k, m, &urls);
-        assert!(p(K::PermissionDenied, "token already used").contains("used already"));
-        assert!(p(K::PermissionDenied, "the token expired").contains("ran out"));
-        assert!(p(K::PermissionDenied, "token revoked").contains("taken back"));
+        let p = |k: K, m: &str| enrol_problem(&std::io::Error::new(k, m), &urls);
+        let coded = |c: Code| enrol_problem(&c.io("no"), &urls);
+        assert!(coded(Code::CodeUsed).contains("used already: a token works once"));
+        assert!(coded(Code::CodeExpired).contains("token ran out"));
+        assert!(coded(Code::CodeRevoked).contains("was taken back by"));
+        assert!(coded(Code::Busy).contains("Try the same token again"));
         // A refusal IDN doesn't say more about: all three, and where to get a new one.
         for k in [K::PermissionDenied, K::NotFound] {
             let t = p(k, "refused");

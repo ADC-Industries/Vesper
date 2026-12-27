@@ -1,48 +1,44 @@
 <script lang="ts">
   // Site ▸ Cloud backup (the site's server only; admins only): IDN's Site Manager copies the
-  // site's backups, the media library and recordings each night, inside the hours set and at
-  // the speed cap, to Google Drive (a two-step sign-in: Google's page, then the address the
-  // browser ended on pasted back), S3 storage, a folder or any rclone remote. Each machine
-  // copies what it holds into a folder of its own; the status lists them with their last and
+  // site's backups, the media library and recordings each night, inside the hours set, to one of
+  // the storage locations (StorageCard). Each machine copies what it holds into a folder of its own; the status lists them with their last and
   // next copy, warnings and the "nothing to copy" note; copies failing now (red) or late (amber)
   // on their job, their machine and in one banner at the top. "Test my backup" reads every copy
-  // back without restoring it and reports what is missing, different or unreadable. Sign-ins
-  // are write-only. When the backup program (rclone, shipped with the server) is missing, the
+  // back without restoring it and reports what is missing, different or unreadable. When the backup program (rclone, shipped with the server) is missing, the
   // page says so first.
-  import { Button, Segmented, Select, StatusDot, Switch, ICON_SIZE, ICON_STROKE } from "@vesper/ui";
+  import { Button, Select, StatusDot, Switch, ICON_SIZE, ICON_STROKE } from "@vesper/ui";
   import CircleAlert from "lucide-svelte/icons/circle-alert";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import { onDestroy } from "svelte";
   import { useSite } from "../../site/host";
+  import SiteBackupsCard from "./SiteBackupsCard.svelte";
+  import StorageCard from "./StorageCard.svelte";
+  import { locationOf, remoteLine, rotateAdvice } from "./storage";
   import {
     HOLD_BACK_DEFAULT,
     OVERDUE_DAYS_MAX,
-    S3_PROVIDERS,
     alertBanner,
     bodyOf,
     changed,
     draftOf,
+    exportGap,
     freshDraft,
     hourText,
     hoursLine,
     jobLine,
     jobName,
+    locationBanner,
     machineLine,
     nextLine,
     overall,
     pastFailure,
-    pastedLooksRight,
     problems,
-    remoteLine,
     removedMachines,
-    rotateAdvice,
-    signInBanner,
     verifyCopy,
     verifyHeadline,
     verifyRunningText,
     verifyTarget,
     warnings,
-    WHERE,
     type CloudDraft,
   } from "./cloudBackup";
 
@@ -61,14 +57,16 @@
     if (!s) return;
     const j = JSON.stringify(s);
     if (j !== draftOfJson || !draft) {
-      draft = s.remote.kind === "none" ? { ...freshDraft(), on: s.on } : draftOf(s);
+      draft = s.location ? draftOf(s) : { ...freshDraft(), on: s.on };
       draftOfJson = j;
     }
   });
 
   // The status moves on its own (copies running, machines answering): read again every 5 s.
   const poll = setInterval(() => {
-    if (sitePage.cloudBackup) void sitePage.loadCloudBackup();
+    if (!sitePage.cloudBackup) return;
+    void sitePage.loadCloudBackup();
+    void sitePage.loadLocations();
   }, 5000);
   onDestroy(() => clearInterval(poll));
   let now = $state(Date.now());
@@ -77,12 +75,15 @@
   });
 
   let mode = $derived(overall(cb));
-  let probs = $derived(draft && cb ? problems(draft, cb.settings) : {});
+  let probs = $derived(draft && cb ? problems(draft) : {});
   let dirty = $derived(!!draft && !!cb && changed(draft, cb.settings));
   let warns = $derived(warnings(cb));
-  let removed = $derived(cb && cb.settings.remote.kind !== "none" ? removedMachines(sitePage.events) : []);
+  let gap = $derived(exportGap(cb, sitePage.exportStatus));
+  let removed = $derived(cb && cb.settings.location ? removedMachines(sitePage.events) : []);
   let banner = $derived(alertBanner(cb));
-  let signIn = $derived(signInBanner(cb));
+  let place = $derived(cb ? locationOf(sitePage.locations, cb.settings.location) : null);
+  let unusable = $derived(locationBanner(cb));
+  let choices = $derived([{ value: "", label: "Choose…" }, ...(sitePage.locations?.locations ?? []).map((l) => ({ value: l.id, label: l.name }))]);
   let saving = $state(false);
   let starting = $state(false);
 
@@ -90,15 +91,9 @@
   let testing = $state(false);
   let verifyRun = $derived(cb?.verify.running ?? null);
   let report = $derived(cb?.verify.last ?? null);
-  let canTest = $derived(!!cb && cb.program.installed && cb.settings.remote.kind !== "none");
+  let canTest = $derived(!!cb && (cb.program.installed || !cb.program.needed) && !!cb.settings.location);
   let head = $derived(report ? verifyHeadline(report, now) : null);
   let reportCopies = $derived(report ? report.results.map((r) => ({ key: r.folder, ...verifyCopy(r) })) : []);
-
-  // Google Drive's sign-in: step 1 opens Google's page, step 2 takes the address back.
-  let driveUrl = $state<string | null>(null);
-  let pasted = $state("");
-  let driveBusy = $state(false);
-  let pastedOk = $derived(pastedLooksRight(pasted));
 
   const HOURS = Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: hourText(h) }));
 
@@ -106,13 +101,13 @@
     if (!draft || !cb || Object.keys(probs).length || !dirty) return;
     saving = true;
     try {
-      await sitePage.saveCloudBackup(bodyOf(draft, cb.settings));
+      await sitePage.saveCloudBackup(bodyOf(draft));
     } finally {
       saving = false;
     }
   }
   function revert() {
-    if (cb) draft = cb.settings.remote.kind === "none" ? freshDraft() : draftOf(cb.settings);
+    if (cb) draft = cb.settings.location ? draftOf(cb.settings) : freshDraft();
   }
   async function backUpNow() {
     starting = true;
@@ -130,33 +125,14 @@
       testing = false;
     }
   }
-  async function openGoogle() {
-    driveBusy = true;
-    try {
-      const url = await sitePage.cloudDriveStart();
-      if (url) {
-        driveUrl = url;
-        pasted = "";
-        window.open(url, "_blank", "noopener,noreferrer");
-      }
-    } finally {
-      driveBusy = false;
-    }
-  }
-  async function finishGoogle() {
-    if (!pastedOk) return;
-    driveBusy = true;
-    try {
-      if (await sitePage.cloudDriveFinish(pasted)) {
-        driveUrl = null;
-        pasted = "";
-      }
-    } finally {
-      driveBusy = false;
-    }
+  /** The first storage added is where the backup goes, once saved. */
+  function added(id: string) {
+    if (draft && !draft.location) draft.location = id;
   }
   async function unlock() {
-    if (await sitePage.unlockFor()) void sitePage.loadCloudBackup();
+    if (!(await sitePage.unlockFor())) return;
+    void sitePage.loadCloudBackup();
+    void sitePage.loadLocations();
   }
 </script>
 
@@ -185,12 +161,12 @@
     </div>
   {/if}
 
-  {#if signIn}
-    <div class="alert-box error" role="alert" data-testid="cloud-sign-in-error">
+  {#if unusable}
+    <div class="alert-box error" role="alert" data-testid="cloud-location-error">
       <CircleAlert size={ICON_SIZE} strokeWidth={ICON_STROKE} aria-hidden="true" />
       <span class="st-two">
-        <span class="st-strong">{signIn.title}</span>
-        <span class="st-meta">{signIn.detail}</span>
+        <span class="st-strong">{unusable.title}</span>
+        <span class="st-meta">{unusable.detail}</span>
       </span>
     </div>
   {/if}
@@ -200,8 +176,19 @@
       <TriangleAlert size={ICON_SIZE} strokeWidth={ICON_STROKE} aria-hidden="true" />
       <span class="st-two">
         <span class="st-strong">The backup program isn't installed on this server.</span>
-        <span class="st-meta">Cloud backup runs rclone, which comes with Vesper's server package. Install or repair the server package (the same version), then come back. {cb.program.problem ? `(${cb.program.problem})` : ""}</span>
+        <span class="st-meta">This kind of location is reached with rclone, which comes with Vesper's server package. Install or repair the server package (the same version), then come back. {cb.program.problem ? `(${cb.program.problem})` : ""}</span>
       </span>
+    </div>
+  {/if}
+
+  {#if gap}
+    <div class="warn-box" role="status" data-testid="cloud-export-gap">
+      <TriangleAlert size={ICON_SIZE} strokeWidth={ICON_STROKE} aria-hidden="true" />
+      <span class="st-two st-grow">
+        <span class="st-strong">{gap.title}</span>
+        <span class="st-meta">{gap.text}</span>
+      </span>
+      {#if gap.codex}<Button size="sm" onclick={() => (sitePage.tab = "codex")}>Open Codex</Button>{/if}
     </div>
   {/if}
 
@@ -210,7 +197,7 @@
       <TriangleAlert size={ICON_SIZE} strokeWidth={ICON_STROKE} aria-hidden="true" />
       <span class="st-two">
         <span class="st-strong">{removed.join(", ")} {removed.length === 1 ? "was" : "were"} removed from the site.</span>
-        <span class="st-meta">Every machine that backs up holds the storage's sign-in. {rotateAdvice(cb.settings.remote)}</span>
+        <span class="st-meta">Every machine that backs up holds the storage's sign-in. {rotateAdvice(place?.remote.kind ?? "rclone")}</span>
       </span>
     </div>
   {/if}
@@ -224,14 +211,14 @@
     <div class="f"><span>Backup</span>
       <span data-testid="cloud-state">
         {#if mode === "missing"}<StatusDot status="error" label="Backup program missing" />
-        {:else if mode === "unset"}<StatusDot status="off" label="Not set up: choose where copies go below" />
+        {:else if mode === "unset"}<StatusDot status="off" label="Not set up: add storage and choose it below" />
         {:else if mode === "off"}<StatusDot status="off" label="Off" />
         {:else if cb.program.running}<StatusDot status="ok" pulse label="Copying now" />
         {:else}<StatusDot status="ok" label="On" />{/if}
       </span>
     </div>
-    {#if cb.settings.remote.kind !== "none"}
-      <div class="f"><span>Where</span><span data-testid="cloud-where">{remoteLine(cb.settings.remote)}{cb.settings.folder ? ` · in “${cb.settings.folder}”` : ""}</span></div>
+    {#if cb.settings.location}
+      <div class="f"><span>Where</span><span data-testid="cloud-where">{place ? `${place.name} (${remoteLine(place.remote)})` : "A storage location that is gone"}{cb.settings.folder ? ` · in “${cb.settings.folder}”` : ""}</span></div>
       <div class="f"><span>When</span><span>{hoursLine(cb.settings.fromHour, cb.settings.toHour)}{cb.nowAt ? ` · last “Back up now” ${new Date(cb.nowAt * 1000).toLocaleString()}` : ""}</span></div>
     {/if}
     {#each warns as w (w.machine + w.job)}
@@ -323,89 +310,19 @@
     {/if}
   </section>
 
-  <section class="st-card" aria-labelledby="cb-where-h" data-testid="cloud-where-card">
-    <div class="st-row">
-      <h2 id="cb-where-h">Where copies go</h2>
-      <span class="st-grow"></span>
-      <Segmented label="Where copies go" size="sm" options={WHERE} value={draft.where} onchange={(v) => draft && (draft.where = v)} />
+  <StorageCard onadded={added} />
+
+  <SiteBackupsCard {cb} {now} />
+
+  <section class="st-card" aria-labelledby="cb-what-h" data-testid="cloud-what">
+    <h2 id="cb-what-h">Nightly copies</h2>
+    <div class="f">
+      <span>Copy to</span>
+      <span class="st-two">
+        <span class="st-row"><Select label="Copy to" options={choices} value={draft.location} onchange={(v) => draft && (draft.location = v)} /></span>
+        {#if probs.location}<span class="err">{probs.location}</span>{/if}
+      </span>
     </div>
-    {#if draft.where === "drive"}
-      {#if cb.settings.remote.kind === "drive" && !driveUrl}
-        <div class="f"><span>Google Drive</span><span class="st-two"><StatusDot status="ok" label="Signed in" /><span class="st-meta">Vesper sees only the files it made in the Drive.</span></span></div>
-        <div class="st-row"><Button size="sm" onclick={openGoogle} disabled={driveBusy}>Sign in again…</Button></div>
-      {:else}
-        <ol class="steps" data-testid="cloud-drive-steps">
-          <li class:done={!!driveUrl}>
-            <span class="st-strong">Open Google's page</span>
-            <span class="st-meta">Sign in with the church's Google account and allow access. Vesper sees only the files it makes in the Drive.</span>
-            <div class="st-row">
-              <Button size="sm" variant={driveUrl ? "secondary" : "primary"} onclick={openGoogle} disabled={driveBusy}>{driveBusy && !driveUrl ? "Opening…" : driveUrl ? "Open it again" : "Open Google's page"}</Button>
-              {#if driveUrl}<a class="st-meta" href={driveUrl} target="_blank" rel="noreferrer" data-testid="cloud-drive-link">Didn't open? Use this link.</a>{/if}
-            </div>
-          </li>
-          <li class:off={!driveUrl}>
-            <span class="st-strong">Paste the address your browser ended on</span>
-            <span class="st-meta">After you allow access, the browser goes to a page that doesn't load (it starts with http://127.0.0.1:53682/). Copy that whole address from the address bar and paste it here.</span>
-            <div class="st-row">
-              <input type="text" class="wide st-mono" aria-label="The address your browser ended on" placeholder="http://127.0.0.1:53682/?state=…&code=…" disabled={!driveUrl} bind:value={pasted} />
-              <Button size="sm" variant="primary" onclick={finishGoogle} disabled={!driveUrl || !pastedOk || driveBusy}>{driveBusy && driveUrl ? "Signing in…" : "Finish sign-in"}</Button>
-            </div>
-            {#if pasted && !pastedOk}<span class="err">That isn't the address Google sends the browser to: it starts with http://127.0.0.1:53682/ and has code= in it.</span>{/if}
-          </li>
-        </ol>
-        {#if probs.where}<span class="err">{probs.where}</span>{/if}
-      {/if}
-    {:else if draft.where === "s3"}
-      <div class="f">
-        <label for="cb-provider">Provider</label>
-        <Select id="cb-provider" options={S3_PROVIDERS} value={draft.s3.provider} onchange={(v) => draft && (draft.s3.provider = v)} />
-      </div>
-      <div class="f">
-        <label for="cb-endpoint">Address</label>
-        <div class="st-two">
-          <input id="cb-endpoint" type="text" class="wide st-mono" placeholder="Empty: the provider's own" bind:value={draft.s3.endpoint} />
-          <span class="st-meta">For Backblaze, Wasabi, R2 or your own MinIO: the S3 address they give.</span>
-        </div>
-      </div>
-      <div class="f"><label for="cb-region">Region</label><input id="cb-region" type="text" class="narrow st-mono" placeholder="us-east-1" bind:value={draft.s3.region} /></div>
-      <div class="f">
-        <label for="cb-bucket">Bucket</label>
-        <div class="st-two"><input id="cb-bucket" type="text" class="wide st-mono" bind:value={draft.s3.bucket} />{#if probs.bucket}<span class="err">{probs.bucket}</span>{/if}</div>
-      </div>
-      <div class="f">
-        <label for="cb-key">Access key</label>
-        <div class="st-two">
-          <input id="cb-key" type="text" autocomplete="off" class="wide st-mono" placeholder={cb.settings.remote.kind === "s3" && cb.settings.remote.accessKey ? `set: ${cb.settings.remote.accessKey} (type to replace)` : ""} bind:value={draft.s3.accessKey} />
-          {#if probs.accessKey}<span class="err">{probs.accessKey}</span>{/if}
-        </div>
-      </div>
-      <div class="f">
-        <label for="cb-secret">Secret key</label>
-        <div class="st-two">
-          <input id="cb-secret" type="password" autocomplete="off" class="wide" placeholder={cb.settings.remote.kind === "s3" ? "set (type to replace)" : ""} bind:value={draft.s3.secretKey} />
-          <span class="st-meta">Never shown again once saved. Give the key access to this bucket only.</span>
-          {#if probs.secretKey}<span class="err">{probs.secretKey}</span>{/if}
-        </div>
-      </div>
-    {:else if draft.where === "folder"}
-      <div class="f">
-        <label for="cb-path">Folder</label>
-        <div class="st-two">
-          <input id="cb-path" type="text" class="wide st-mono" placeholder="/mnt/backup or \\nas\backup" bind:value={draft.path} />
-          <span class="st-meta">A folder on this server or a share mounted on it (another building on the same network). Machines copy their own files there too, so it must be reachable from each. Make the folder first: a folder that isn't there is taken for a disk that was unplugged, and nothing is copied.</span>
-          {#if probs.path}<span class="err">{probs.path}</span>{/if}
-        </div>
-      </div>
-    {:else}
-      <div class="f">
-        <label for="cb-conn">Connection</label>
-        <div class="st-two">
-          <input id="cb-conn" type="password" autocomplete="off" class="wide st-mono" placeholder={cb.settings.remote.kind === "rclone" ? "set (type to replace)" : ":sftp,host=backup.example.org,user=church:backups"} bind:value={draft.connection} />
-          <span class="st-meta">An rclone connection string, for storage the other choices don't cover. It may hold a password: never shown again once saved.</span>
-          {#if probs.connection}<span class="err">{probs.connection}</span>{/if}
-        </div>
-      </div>
-    {/if}
     <div class="f">
       <label for="cb-folder">Folder in it</label>
       <div class="st-two">
@@ -413,10 +330,6 @@
         <span class="st-meta">Everything goes under this folder.</span>
       </div>
     </div>
-  </section>
-
-  <section class="st-card" aria-labelledby="cb-what-h" data-testid="cloud-what">
-    <h2 id="cb-what-h">What and when</h2>
     <div class="f mid"><span>Back up</span>
       <span class="st-two">
         <Switch label="Site backups (the site's settings and machines)" showLabel checked={draft.site} onchange={(v) => draft && (draft.site = v)} />
@@ -434,14 +347,6 @@
         to <Select label="To" options={HOURS} value={String(draft.toHour)} onchange={(v) => draft && (draft.toHour = Number(v))} />
         <span class="st-meta">{draft.fromHour === draft.toHour ? "the same hour: any time of day" : "the server's time; a copy not done by then goes on the next night"}</span>
       </span>
-    </div>
-    <div class="f">
-      <label for="cb-speed">Speed cap</label>
-      <div class="st-two">
-        <span class="st-row"><input id="cb-speed" type="text" inputmode="decimal" class="num" placeholder="none" bind:value={draft.speed} /> Mbit/s</span>
-        <span class="st-meta">Leave room on the church's upload for streaming. Empty: no cap.</span>
-        {#if probs.speed}<span class="err">{probs.speed}</span>{/if}
-      </div>
     </div>
     <div class="f">
       <label for="cb-keep">Keep removed files</label>
@@ -470,7 +375,7 @@
   </section>
 
   <div class="apply" data-testid="cloud-apply">
-    <span class="st-meta grow">{draft.where === "drive" && cb.settings.remote.kind !== "drive" ? "Sign in to Google above first; the rest is saved with it." : "Saved at once; machines get the new plan within a minute."}</span>
+    <span class="st-meta grow">Saves the nightly copies above; machines get the new plan within a minute.</span>
     {#if Object.keys(probs).length && dirty}<span class="err">Fix what's marked first.</span>{/if}
     <Button size="sm" onclick={revert} disabled={!dirty || saving}>Revert</Button>
     <Button size="sm" variant="primary" onclick={save} disabled={!dirty || saving || Object.keys(probs).length > 0}>{saving ? "Saving…" : "Save"}</Button>
@@ -494,9 +399,6 @@
   }
   .wide {
     width: min(460px, 100%);
-  }
-  .narrow {
-    width: 160px;
   }
   .num {
     width: 80px;
@@ -623,25 +525,6 @@
   td.job {
     padding-left: 22px;
     color: var(--text-label);
-  }
-  .steps {
-    margin: 0;
-    padding-left: 22px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .steps li {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .steps li.off {
-    opacity: 0.55;
-  }
-  .steps li.done > .st-strong::after {
-    content: " ✓";
-    color: var(--ok-text);
   }
   .apply {
     position: sticky;

@@ -203,7 +203,7 @@ async fn export_import_round_trip_replace_and_relink() {
     );
     assert_eq!(st["settings"]["keepNightly"], 7);
     assert_eq!(st["settings"]["keepWeekly"], 4);
-    assert_eq!(st["settings"]["time"], "02:00");
+    assert_eq!(st["settings"]["time"], "00:30");
     assert!(
         st["folder"].as_str().unwrap().ends_with("codex/exports"),
         "{st}"
@@ -688,6 +688,15 @@ async fn scheduled_exports_need_a_stored_passphrase_and_are_pruned() {
     assert!(first["bytes"].as_u64().unwrap() > 0);
     let file = std::fs::read(folder.join(&name)).unwrap();
     assert!(!contains(&file, STORED));
+    // This server's own settings went with it, though no daily snapshot was due yet.
+    let sets = get_json(addr, "/api/v1/codex/backups").await;
+    assert!(
+        sets.as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["set"]["product"] == "vesper"),
+        "{sets}"
+    );
     let files = open(&file, STORED);
     let manifest: Value =
         serde_json::from_slice(&files.iter().find(|(n, _)| n == "export.json").unwrap().1).unwrap();

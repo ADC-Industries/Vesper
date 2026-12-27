@@ -99,7 +99,9 @@ src/
     PageFrame.svelte           a page's toolbar row (name, controls, Done / Close) and content
   lib/components/              shared dialogs: connect screen, prompts, context menu, About,
                                Diagnostics, conflicts, the logo
-scripts/shots.mjs              screenshots of every screen against the stub server
+scripts/shots.mjs              screenshots of every screen against the stub server (all pages side by
+                               side; SHOTS_PICTURES=failed keeps only failed steps' pictures)
+scripts/shotsRun.mjs           what the three apps' shots.mjs share: jobs side by side, pictures
 scripts/shots/<page>.mjs       each page's own screenshots (picked up by shots.mjs; dialogs.mjs: the
                                shared dialogs)
 test/stub/                     stub server (REST fixtures, scripted WebSocket) and its fixture capture;

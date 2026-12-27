@@ -49,6 +49,7 @@ pub mod bindings;
 pub mod cantor;
 pub mod cantor_voice;
 pub mod cloud_backup;
+pub mod cloud_restore;
 pub mod codex;
 pub mod command;
 pub mod diag;
@@ -78,6 +79,7 @@ pub mod site_access;
 pub mod slides_import;
 pub mod sources;
 pub mod state;
+pub mod storage;
 pub mod streaming;
 pub mod transept;
 pub mod transept_captions;
@@ -95,22 +97,21 @@ pub use cantor::{
     CANTOR_DEFAULT_FADE_S, CANTOR_EVENTS_PER_SECOND, CANTOR_IEM_METER_HZ, CANTOR_INPUTS,
     CANTOR_MAX_COMMANDS, CANTOR_MAX_FADE_S, CANTOR_MAX_LAYER_NAME, CANTOR_MAX_LAYER_STRIPS,
     CANTOR_MAX_LAYERS, CANTOR_MAX_MARKER_NAME, CANTOR_MAX_OSC_ALLOW, CANTOR_MAX_OUTPUT_DELAY_MS,
-    CANTOR_MAX_PEAK_POINTS, CANTOR_MAX_RECORDING_TITLE, CANTOR_MAX_SECTIONS,
-    CANTOR_MAX_SNAPSHOT_NAME, CANTOR_MAX_SNAPSHOTS, CANTOR_MAX_STEM_BYTES, CANTOR_MAX_STEMS,
-    CANTOR_METERS_PER_SECOND, CANTOR_OSC_PORT, CANTOR_SAMPLE_RATE, CANTOR_TALKBACK_CHANNEL,
-    CANTOR_TALKBACK_INPUT, CANTOR_TALKBACK_MAX_CHUNK, CANTOR_VESPER_CHANNEL, CANTOR_VESPER_INPUT,
-    CantorBehind, CantorBehindEpisode, CantorCommand, CantorCountIn, CantorFeedback,
-    CantorHeadphonesMessage, CantorLayer, CantorLayerStrip, CantorMackie, CantorMarker,
-    CantorMarkerChange, CantorMetersRequest, CantorNotch, CantorOsc, CantorOscClient,
-    CantorOscCount, CantorOscRefused, CantorPeaks, CantorRecallScope, CantorRecording,
-    CantorRecordingPlace, CantorRecordingTrack, CantorRecordings, CantorRoute, CantorSource,
-    CantorSources, CantorState, CantorStatus, CantorSurfaces, CantorSwitcher, CantorTalkReply,
-    CantorTrack, CantorTrackSection, CantorTrackStem, CantorTracks, PatchCantor,
-    PatchCantorRecording, PostCantorMarker, PutCantor, PutCantorOsc, PutCantorSurfaces,
-    PutCantorTrack,
+    CANTOR_MAX_PEAK_POINTS, CANTOR_MAX_RECORDING_TITLE, CANTOR_MAX_SNAPSHOT_NAME,
+    CANTOR_MAX_SNAPSHOTS, CANTOR_METERS_PER_SECOND, CANTOR_OSC_PORT, CANTOR_SAMPLE_RATE,
+    CANTOR_TALKBACK_CHANNEL, CANTOR_TALKBACK_INPUT, CANTOR_TALKBACK_MAX_CHUNK,
+    CANTOR_VESPER_CHANNEL, CANTOR_VESPER_INPUT, CantorBehind, CantorBehindEpisode, CantorCommand,
+    CantorFeedback, CantorHeadphonesMessage, CantorLayer, CantorLayerStrip, CantorMackie,
+    CantorMarker, CantorMarkerChange, CantorMetersRequest, CantorNotch, CantorOsc, CantorOscClient,
+    CantorOscCount, CantorOscRefused, CantorPeaks, CantorProblem, CantorRecallScope,
+    CantorRecording, CantorRecordingPlace, CantorRecordingStopped, CantorRecordingTrack,
+    CantorRecordings, CantorRoute, CantorSource, CantorSources, CantorState, CantorStatus,
+    CantorSurfaces, CantorTalkReply, PatchCantor, PatchCantorRecording, PostCantorMarker,
+    PutCantor, PutCantorOsc, PutCantorSurfaces,
 };
 pub use cantor_voice::*;
 pub use cloud_backup::*;
+pub use cloud_restore::*;
 pub use codex::*;
 pub use command::*;
 pub use diag::{DiagCheck, DiagMark, DiagReport, DiagSection};
@@ -139,6 +140,7 @@ pub use site_access::*;
 pub use slides_import::*;
 pub use sources::*;
 pub use state::*;
+pub use storage::*;
 pub use streaming::*;
 pub use transept::*;
 pub use transept_captions::*;

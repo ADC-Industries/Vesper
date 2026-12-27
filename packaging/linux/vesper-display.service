@@ -50,6 +50,9 @@ TimeoutStopSec=20
 ExecStartPre=+/usr/bin/systemd-tmpfiles --create /usr/lib/tmpfiles.d/vesper.conf
 ReadWritePaths=-/run/idn-node
 LimitNOFILE=65536
+# IDN's sound threads ask for real-time priority 60, nothing higher. Without this they run at
+# normal priority and drop out sooner on a busy machine.
+LimitRTPRIO=60
 
 # Hardening. Writable: /var/lib/vesper, /var/cache/vesper, /run/idn-node and a private /tmp only.
 NoNewPrivileges=yes

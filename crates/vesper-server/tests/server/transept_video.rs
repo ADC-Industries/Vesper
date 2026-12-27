@@ -938,8 +938,8 @@ async fn the_previews_are_offered_as_idn_sources() {
         v["port"].as_u64().expect("its port") as u16
     };
     source("program", "(Transept)");
-    let preview_port = source("preview", "(Transept (Preview))");
-    source("inputs", "(Transept (Multiview))");
+    let preview_port = source("preview", "(Transept Preview)");
+    source("inputs", "(Transept Multiview)");
     assert_eq!(answers["vertProgram"]["type"], "streamError");
     assert!(
         answers["vertProgram"]["message"]

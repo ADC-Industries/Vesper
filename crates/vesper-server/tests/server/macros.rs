@@ -975,6 +975,61 @@ async fn undo_of_a_macro_edit_keeps_its_stored_action_after_a_restart() {
     server.shutdown().await.unwrap();
 }
 
+/// A slide with an action of a kind this version doesn't have ("Start Track", once): it loads,
+/// is shown with that action skipped, and is edited and saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slide_with_an_unknown_action_loads_shows_and_saves() {
+    let fx = fixture("slide-unknown-action");
+    let mut song = serde_json::to_value(&fx.song).unwrap();
+    song["sections"][0]["slides"][0]["actions"] = json!([
+        {"id": "0a000000-0000-4000-8000-000000000031",
+         "kind": {"type": "cantorTrack", "track": "Song A", "countIn": false}},
+    ]);
+    let pid = fx.song.id.0.to_string();
+    write_doc(&fx.dir, "portable", "presentation", &pid, &song);
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    let mut a = Client::connect(addr, "").await;
+    let skipped = a.state["diagnostics"]["skippedActions"].as_u64().unwrap();
+    a.ok(json!({"type": "triggerSlide", "presentation": pid, "index": 0}))
+        .await;
+    assert_eq!(a.state["layers"]["slide"]["slideIndex"], 0);
+    assert_eq!(
+        a.state["diagnostics"]["skippedActions"].as_u64().unwrap() - skipped,
+        1
+    );
+    let doc = format!("/api/v1/presentations/{pid}");
+    let slide = get_json(addr, &doc).await["sections"][0]["slides"][0].clone();
+    assert_eq!(slide["actions"][0]["kind"]["type"], "unknown", "{slide}");
+    // The whole slide written back, then another action beside it.
+    let clear = json!({"id": "0a000000-0000-4000-8000-000000000032",
+        "kind": {"type": "clearLayer", "targets": [{"layer": "audio"}]}});
+    for op in [
+        json!({"type": "replaceSlide", "slide": slide}),
+        json!({"type": "addSlideAction", "slide": slide["id"], "action": clear}),
+    ] {
+        let r = http(
+            addr,
+            "POST",
+            &format!("{doc}/edits"),
+            &[],
+            Some(json!({ "ops": [op] })),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    }
+    let p = get_json(addr, &doc).await;
+    assert_eq!(
+        p["sections"][0]["slides"][0]["actions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{p}"
+    );
+    server.shutdown().await.unwrap();
+}
+
 /// Review 5: an HTTP action not filled in yet (`http://`) is skipped when it runs, counted in
 /// `skippedActions`, with no notice; the actions after it run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

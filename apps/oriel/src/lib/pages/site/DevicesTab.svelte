@@ -2,8 +2,9 @@
   // Site ▸ Devices: the Site Manager's view of each machine (health, problems, version) with
   // Identify, Restart (a picker of the device's services as its Node reports them, or the
   // service's id typed when it reports none), Logs and Remove from site (confirmed in place, as
-  // drawn). The Codex's own
-  // membership shows as "Codex (built-in)" with no Remove. A pairing relay (a Vesper box the
+  // drawn). Vesper's own
+  // services on the site's server (the Codex, the sound desk: `builtIn`) are no machines: listed
+  // under the server, not counted. A pairing relay (a Vesper box the
   // site's server marked itself, IDN Beta11) says "Relays pairings"; an admin can turn that off
   // or on (Relay off / Relay on) for the rare manual case: Relay on only for a Vesper box
   // (M-6: the server refuses any other machine), Relay off for any machine marked. G9: "This Vesper" (version, OS, CPU,
@@ -21,9 +22,8 @@
   import type { DeviceService, SiteDevice } from "$protocol";
   import { Button, StatusDot } from "@vesper/ui";
   import { useSite } from "../../site/host";
-  import { HEALTH, formatWhen, canRestartService, connectionText, deviceKindLine, deviceName, deviceSummary, healthText, idnCompatBadge, linkLine, needText, relayToggle, serviceState, slowText, testLine } from "./logic";
+  import { HEALTH, formatWhen, canRestartService, connectionText, deviceKindLine, deviceSummary, healthText, idnCompatBadge, linkLine, needText, relayToggle, serviceState, slowText, testLine } from "./logic";
   import { errorText } from "@vesper/client";
-  import { onDestroy } from "svelte";
   import type { MosaicBox, MosaicChannel } from "$protocol";
   import { machineLines } from "../../shell/details";
   import { boxSummary, updatesNote } from "./mosaic";
@@ -43,7 +43,7 @@
   } = $props();
   const mosaicBox = (d: SiteDevice) => mosaic?.boxes.find((b) => b.machine === d.fingerprint);
   const facts = (d: SiteDevice): string[] =>
-    d.machine && !d.builtIn ? machineLines(d.machine, { online: d.health !== "offline" && d.health !== "removed", nodeStartedAt: d.nodeStartedAt }) : [];
+    d.machine ? machineLines(d.machine, { online: d.health !== "offline" && d.health !== "removed", nodeStartedAt: d.nodeStartedAt }) : [];
   const products = (d: SiteDevice): string => (d.services ?? []).map((s) => s.name).filter((n) => n).join(", ");
 
   let identifying = $state<Record<string, boolean>>({});
@@ -51,7 +51,9 @@
   let removeAsk = $state<string | null>(null);
   let restartOpen = $state<string | null>(null);
 
-  let list = $derived(sitePage.devices.filter((d) => d.health !== "removed"));
+  let list = $derived(sitePage.devices.filter((d) => d.health !== "removed" && !d.builtIn));
+  /** The server's own services in its site. */
+  let own = $derived(sitePage.devices.filter((d) => d.health !== "removed" && d.builtIn));
 
   // The link test: operators and admins; a refusal (busy) shown on the device's row.
   let canTest = $derived(!!sitePage.status?.you && sitePage.status.you.role !== "viewer");
@@ -60,18 +62,15 @@
   let anyOnLink = $derived(list.some((d) => d.link));
   let running = $derived(list.some((d) => d.link?.test?.state === "running"));
   let now = $state(Date.now());
-  let poll: ReturnType<typeof setInterval> | null = null;
+  // Read again every 2 s while a link is tested, else every 15 s: a device can go without the
+  // site telling an event.
   $effect(() => {
-    if (running && !poll) poll = setInterval(() => void sitePage.loadDevices(), 2000);
-    if (!running && poll) {
-      clearInterval(poll);
-      poll = null;
-    }
+    const t = setInterval(() => void sitePage.loadDevices(), running ? 2000 : 15_000);
+    return () => clearInterval(t);
   });
   $effect(() => {
     if (sitePage.devices) now = Date.now();
   });
-  onDestroy(() => poll && clearInterval(poll));
   async function testLink(d: SiteDevice) {
     const s = sitePage.client();
     if (!s) return;
@@ -142,10 +141,21 @@
 
 {#if anyOnLink && sitePage.linkNeed}<p class="st-meta need" data-testid="site-link-need">{needText(sitePage.linkNeed)}</p>{/if}
 
-{#if here}
+{#if here || own.length}
   <section class="here" aria-label="This Vesper" data-testid="this-vesper">
-    <span class="st-strong">{here[0]}</span>
-    <span class="st-meta">{here.slice(1).join(" · ")}</span>
+    <span class="st-strong">{here?.[0] ?? "The site's server"}</span>
+    {#if here}<span class="st-meta">{here.slice(1).join(" · ")}</span>{/if}
+    {#if own.length}
+      <ul class="own" aria-label="Built-in services" data-testid="site-own-services">
+        {#each own as d (d.fingerprint)}
+          <li>
+            <span>{d.name}</span>
+            <StatusDot status={HEALTH[d.health]?.status ?? "off"} label={healthText(d)} />
+            {#each d.problems.filter((p) => p.text !== d.reason) as p (p.problem)}<span class="st-meta">{p.text}</span>{/each}
+          </li>
+        {/each}
+      </ul>
+    {/if}
   </section>
 {/if}
 
@@ -159,7 +169,7 @@
         <tr class:ident={identifying[d.fingerprint]}>
           <td>
             <span class="st-two">
-              <span class="st-strong">{deviceName(d)}</span>
+              <span class="st-strong">{d.name}</span>
               <span class="st-meta"
                 >{deviceKindLine(d)}{#if relayToggle(d)}
                   <button
@@ -172,8 +182,8 @@
                     >{d.relay ? "Relay off" : "Relay on"}</button
                   >{/if}</span
               >
-              {#if !d.builtIn && products(d)}<span class="st-meta">Runs {products(d)}</span>{/if}
-              {#if !d.builtIn}<BoxCodexPicker fingerprint={d.fingerprint} />{/if}
+              {#if products(d)}<span class="st-meta">Runs {products(d)}</span>{/if}
+              <BoxCodexPicker fingerprint={d.fingerprint} />
               {#if mosaicBox(d)}{@const mb = mosaicBox(d)!}<span class="st-meta" class:mwarn={!mb.reachable} data-testid="device-mosaic">{boxSummary(mb, mosaic?.channels ?? [])}</span>{/if}
               {#if f.length}
                 <span class="st-meta facts" data-testid="device-machine" title={f.join("\n")}>
@@ -214,9 +224,7 @@
               <Button size="sm" onclick={() => restart(d)} disabled={off} aria-expanded={services(d).length ? restartOpen === d.fingerprint : undefined}>Restart</Button>
               <Button size="sm" onclick={() => toggleLogs(d)} aria-expanded={logsOpen === d.fingerprint}>Logs</Button>
             {/if}
-            {#if !d.builtIn}
-              <Button size="sm" onclick={() => ((removeAsk = removeAsk === d.fingerprint ? null : d.fingerprint), (logsOpen = null), (restartOpen = null))} aria-expanded={removeAsk === d.fingerprint}>Remove from site</Button>
-            {/if}
+            <Button size="sm" onclick={() => ((removeAsk = removeAsk === d.fingerprint ? null : d.fingerprint), (logsOpen = null), (restartOpen = null))} aria-expanded={removeAsk === d.fingerprint}>Remove from site</Button>
           </td>
         </tr>
         {#if restartOpen === d.fingerprint && services(d).length}
@@ -258,7 +266,7 @@
           </tr>
         {/if}
       {:else}
-        <tr><td colspan="4" class="st-empty">No devices in the site yet.</td></tr>
+        <tr><td colspan="4" class="st-empty">No other machines in the site yet.</td></tr>
       {/each}
     </tbody>
   </table>
@@ -377,6 +385,19 @@
   }
   .relay:hover {
     text-decoration: underline;
+  }
+  .own {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 24px;
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .own li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   .here {
     display: flex;

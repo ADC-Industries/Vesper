@@ -15,6 +15,9 @@
 //! - **When**: every [`super::ExportOptions::tick`] the schedule is looked at; an export is
 //!   due when the newest one in the folder is older than the last time slot passed (a box
 //!   that was off at the time exports when it is back).
+//! - **For the cloud backup** the default folder is the one given to the machine's IDN Node
+//!   ([`CLOUD_JOB`]): it holds nothing but exports, where a folder an admin chose may hold
+//!   anything. With another folder chosen, the newest [`CLOUD_COPIES`] are kept in it too.
 
 use super::{Exports, Paths, api, join_err};
 use crate::Shared;
@@ -30,6 +33,10 @@ use std::sync::Arc;
 /// File names: `<PREFIX><date-time>.<EXTENSION>`.
 const PREFIX: &str = "vesper-codex-";
 const STAMP: &str = "%Y-%m-%d-%H%M%S";
+/// The cloud backup's job with the encrypted exports (a program's settings, in IDN's words).
+pub const CLOUD_JOB: &str = "settings-vesper";
+/// The exports also kept in the default folder while they go to another one.
+const CLOUD_COPIES: usize = 3;
 
 /// The settings (defaults when missing or unreadable).
 pub fn settings(paths: &Paths) -> CodexExportSettings {
@@ -104,6 +111,20 @@ pub fn list_in(dir: &Path) -> Vec<(ScheduledExport, NaiveDateTime)> {
         .collect();
     out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.file.cmp(&a.0.file)));
     out
+}
+
+/// Keeps a copy of the export `name` of `dir` in `own` (the default folder), the newest
+/// [`CLOUD_COPIES`] of them.
+fn keep_for_cloud(dir: &Path, own: &Path, name: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(own)?;
+    // (`.part` files stay out of the cloud's copy.)
+    let part = own.join(format!("{name}.part"));
+    std::fs::copy(dir.join(name), &part)?;
+    std::fs::rename(&part, own.join(name))?;
+    for (old, _) in list_in(own).into_iter().skip(CLOUD_COPIES) {
+        std::fs::remove_file(own.join(old.file))?;
+    }
+    Ok(())
 }
 
 /// The files to remove from `list` (newest first) to keep `nightly` days and `weekly` weeks.
@@ -369,9 +390,28 @@ impl Exports {
                         format!("the folder {} can't be written: {e}", dir.display()),
                     )
                 })?;
+            // This server's own settings as they are now go with it: a new server that takes
+            // this one's place has them from here, and the daily snapshot may be hours old, or
+            // not made yet.
+            let by = model::ChangeBy {
+                client: crate::site::SERVER_MACHINE.into(),
+                client_id: None,
+                machine: crate::backups::own_machine(sh),
+            };
+            if let Err(e) = sh
+                .backups()
+                .snapshot_now(sh, model::SnapshotReason::Scheduled, by)
+                .await
+            {
+                tracing::warn!(
+                    "the scheduled export has this server's settings as of the last snapshot: {}",
+                    e.message
+                );
+            }
             let (bytes, _) = super::make(sh, passphrase, "scheduled", super::Site::Here).await?;
             let at = Local::now().naive_local();
             let (d, nightly, weekly) = (dir.clone(), s.keep_nightly, s.keep_weekly);
+            let own = paths.default_folder();
             tokio::task::spawn_blocking(move || -> anyhow::Result<(String, Vec<String>)> {
                 let base = format!("{PREFIX}{}", at.format(STAMP));
                 let mut name = format!("{base}.{}", super::EXTENSION);
@@ -381,6 +421,11 @@ impl Exports {
                     n += 1;
                 }
                 crate::store::write_atomic(&d.join(&name), &bytes)?;
+                if d != own
+                    && let Err(e) = keep_for_cloud(&d, &own, &name)
+                {
+                    tracing::warn!("the export's copy for the cloud backup: {e}");
+                }
                 let list: Vec<(String, NaiveDateTime)> = list_in(&d)
                     .into_iter()
                     .map(|(e, at)| (e.file, at))
@@ -464,6 +509,32 @@ mod tests {
     }
 
     #[test]
+    fn exports_going_elsewhere_keep_their_newest_for_the_cloud() {
+        let t = std::env::temp_dir().join(format!("codex-cloud-{}", uuid::Uuid::new_v4()));
+        let (dir, own) = (t.join("nas"), t.join("exports"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("holiday.txt"), "not ours").unwrap();
+        for day in 1..=5 {
+            let name = format!("{PREFIX}2026-12-0{day}-020000.{}", crate::export::EXTENSION);
+            std::fs::write(dir.join(&name), [day]).unwrap();
+            keep_for_cloud(&dir, &own, &name).unwrap();
+        }
+        let mut kept: Vec<String> = std::fs::read_dir(&own)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        kept.sort();
+        assert_eq!(
+            kept,
+            (3..=5)
+                .map(|d| format!("{PREFIX}2026-12-0{d}-020000.vcodex"))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(list_in(&dir).len(), 5, "the chosen folder keeps its own");
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
     fn names_parse_and_retention_keeps_nights_and_weeks() {
         assert_eq!(
             stamp_of("vesper-codex-2026-11-22-020000.vcodex"),
@@ -501,7 +572,10 @@ mod tests {
 
     #[test]
     fn due_after_the_last_slot() {
-        let s = CodexExportSettings::default(); // 02:00
+        let s = CodexExportSettings {
+            time: "02:00".into(),
+            ..CodexExportSettings::default()
+        };
         let now = at("2026-11-22 10:00");
         assert_eq!(next_due(&s, None, None, now), now, "none yet: now");
         assert_eq!(

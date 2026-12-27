@@ -881,11 +881,11 @@ impl Site {
                     "operator PCs need the admin password (adminPassword)",
                 ));
             }
-            if want.access == AccessSetup::Users && !has_admin_user(&self.users()) {
-                return Err(api_err(
-                    ErrorCode::Conflict,
+            if want.access == AccessSetup::Users {
+                needs_admin_user(
+                    &self.users(),
                     "full users need an admin user: add a user with the role admin first",
-                ));
+                )?;
             }
             let hash = want
                 .admin_password
@@ -1196,6 +1196,45 @@ mod tests {
             Some(Role::Admin),
             "an admin user is admin on an operator PC"
         );
+        // Users that can't be read just now: nobody is the admin for that, a sign-in says to
+        // try again, and the session is there once they can be.
+        let users = std::fs::read_dir(&site.idn_dir)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .find(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains("ada")))
+            .expect("the users' file");
+        let kept = std::fs::read(&users).unwrap();
+        std::fs::remove_file(&users).unwrap();
+        std::fs::create_dir(&users).unwrap();
+        assert_eq!(role("k-op", None), Some(Role::Viewer));
+        assert_eq!(role("k-op", Some(&s)), Some(Role::Viewer));
+        let e = site
+            .sign_in(
+                &site.actor(&pc_access("k-op", None), ip),
+                ip,
+                "ada",
+                "password-ada",
+            )
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unavailable, "{}", e.message);
+        assert!(e.message.ends_with("Try again in a moment."));
+        std::fs::remove_dir(&users).unwrap();
+        // Damaged, or gone: no admin user is left, and no PC is the admin for that.
+        for lost in [Some(&b"\0\0\0\0"[..]), None] {
+            match lost {
+                Some(b) => std::fs::write(&users, b).unwrap(),
+                None => _ = std::fs::remove_file(&users),
+            }
+            for (key, session) in [("k-op", None), ("k-adm", None), ("k-op", Some(s.as_str()))] {
+                assert_eq!(role(key, session), Some(Role::Viewer), "{key}, {lost:?}");
+            }
+            let here = site.actor(&Access::Local, ip);
+            assert_eq!(here.role, Some(Role::Admin));
+        }
+        assert!(site.status(&site.actor(&Access::Local, ip)).no_admin_user);
+        std::fs::write(&users, kept).unwrap();
+        assert_eq!(role("k-op", Some(&s)), Some(Role::Admin));
+        assert!(!site.status(&site.actor(&Access::Local, ip)).no_admin_user);
         // The server machine is always admin.
         assert_eq!(site.actor(&Access::Local, ip).role, Some(Role::Admin));
         // Removed: the PC's sessions end, its key counts no more.

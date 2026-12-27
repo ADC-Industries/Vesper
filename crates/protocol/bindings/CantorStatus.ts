@@ -3,8 +3,9 @@ import type { CantorBehind } from "./CantorBehind";
 import type { CantorFeedback } from "./CantorFeedback";
 import type { CantorLayer } from "./CantorLayer";
 import type { CantorOscCount } from "./CantorOscCount";
+import type { CantorProblem } from "./CantorProblem";
 import type { CantorRecallScope } from "./CantorRecallScope";
-import type { CantorSwitcher } from "./CantorSwitcher";
+import type { CantorRecordingStopped } from "./CantorRecordingStopped";
 
 /**
  * Vesper's side of the desk: the setting, the engine, the snapshots' fades.
@@ -83,16 +84,6 @@ offerStarters: boolean,
  */
 autoMarkers: boolean, 
 /**
- * The track player's set list as the Tracks page keeps it (track folders in order;
- * operators set it, `set_list {tracks}`); `player_load` loads it into the player.
- */
-setList: Array<string>, 
-/**
- * The switcher this server runs (Vesper Transept), for audio follows video; absent while
- * none runs here (a channel can't follow a camera then).
- */
-switcher?: CantorSwitcher, 
-/**
  * The buses ringing now or holding feedback notches (the desk's feedback detection).
  */
 feedback: Array<CantorFeedback>, 
@@ -106,4 +97,14 @@ osc?: CantorOscCount,
  * changes once when the desk starts being behind and once when it is on time again, so
  * `cantorChanged` comes once per time behind, never per block.
  */
-behind?: CantorBehind, };
+behind?: CantorBehind, 
+/**
+ * The last recording that stopped by itself, or didn't start (absent: none, a person put
+ * the warning aside, or a recording runs again). Kept across a restart of the server. A
+ * stop a person asked for is never here.
+ */
+recordingStopped?: CantorRecordingStopped, 
+/**
+ * What is wrong on the desk now that a person should know of, as long as it lasts.
+ */
+problems: Array<CantorProblem>, };

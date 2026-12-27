@@ -16,7 +16,7 @@
 //!   the passphrase the admin stored (never answered back; without one nothing runs and the
 //!   status says why), keeping some nightly and weekly ones.
 //! - **Import** ([`ImportUpload`], [`OpenImport`], [`ImportPreview`], [`ImportRequest`],
-//!   [`ImportResult`]): upload the file, preview it with its passphrase, apply chosen parts.
+//!   [`ImportResult`]; on a new server in a lost one's place, [`TakePlaceResult`]): upload the file, preview it with its passphrase, apply chosen parts.
 
 use model::{BackupSetId, CodexId, CollectionId};
 use serde::{Deserialize, Serialize};
@@ -49,7 +49,9 @@ impl Default for CodexExportSettings {
         CodexExportSettings {
             enabled: true,
             folder: None,
-            time: "02:00".into(),
+            // Before the cloud backup's window opens (01:00 unless set otherwise): each file in
+            // a program's folder is copied once a night, one made later the night after.
+            time: "00:30".into(),
             keep_nightly: 7,
             keep_weekly: 4,
         }
@@ -184,6 +186,10 @@ pub struct ExportManifest {
     pub version: String,
     /// Its collections.
     pub collections: Vec<ExportedCollection>,
+    /// The collection the Codex box showed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub active: Option<CollectionId>,
     /// Its settings backup sets.
     pub backup_sets: u32,
     /// Their snapshots.
@@ -193,6 +199,10 @@ pub struct ExportManifest {
     pub site: bool,
     /// Always `false`: documents only.
     pub media_included: bool,
+    /// The site's devices that are this server itself (its IDN Node, the Codex, Cantor), by
+    /// fingerprint: a server that takes its place comes with new ones, and these go.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
 }
 
 /// A collection in an export.
@@ -385,4 +395,39 @@ pub struct ImportResult {
     pub media_included: bool,
     /// [`MEDIA_NOTE`].
     pub note: String,
+}
+
+/// `POST /api/v1/codex/export/imports/{id}/take-place` (admins): this new server takes the place
+/// of the lost one the file was made on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TakePlaceRequest {
+    /// The file's passphrase.
+    pub passphrase: String,
+    /// The site was put in place another way (from the cloud copies: its own backup, which
+    /// keeps the storage sign-ins): only the rest of the file is taken.
+    #[serde(default)]
+    pub without_site: bool,
+}
+
+/// What taking a lost server's place did. The server restarts next.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TakePlaceResult {
+    /// The lost server's name, which this one has now.
+    pub server_name: String,
+    /// When the file was made (RFC 3339 UTC): what changed after isn't in it.
+    pub created_at: String,
+    /// What came from the file.
+    pub imported: ImportResult,
+    /// The collection this server shows now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub active: Option<CollectionId>,
+    /// The lost server's own settings are back (its screens, looks, inputs, name).
+    pub settings: bool,
+    /// Why its settings, or the collection it showed, didn't come back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
 }

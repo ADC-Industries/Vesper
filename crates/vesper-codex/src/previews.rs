@@ -8,9 +8,9 @@
 //!   "A host serving a library of its own makes the copies itself"), with the library's own
 //!   settings (`set_previews`: `on`, IDN's default on; `height`; `kbps`). The Codex's setting
 //!   "Make preview copies" is the library's `on`, and the maker follows it (`make_previews(on)`).
-//!   FFmpeg's `ffmpeg` and `ffprobe` come from IDN's programs folder (set at the server's start,
-//!   `vesper_idn_host::programs::init`), else the `PATH`; a missing one is named by IDN and shown
-//!   as the maker waiting ([`protocol::PreviewMaker::Waiting`]).
+//!   IDN's media worker makes them, a process of its own (`idn-codec` in IDN's programs folder,
+//!   set at the server's start, `vesper_idn_host::programs::init`); a missing one is named by IDN
+//!   and shown as the maker waiting ([`protocol::PreviewMaker::Waiting`]).
 //! - **Status** ([`status`]): the setting, the maker's state, and the copies on disk (IDN keeps
 //!   them at `.library/proxies/HASH.mp4`, `idn_library::proxy_file`; counted at most every
 //!   [`USAGE_EVERY`]).
@@ -82,10 +82,9 @@ pub fn start(srv: &Arc<LibraryServer>) {
     }
 }
 
-/// What an admin is told when IDN answers `code: "ffmpeg_not_found"` (previews, thumbnails
-/// and exports need its FFmpeg programs).
-pub const FFMPEG_MISSING: &str =
-    "FFmpeg is missing on this server: repair or reinstall Vesper's server package";
+/// What an admin is told when IDN answers `code: "no_media_worker"` (previews, thumbnails
+/// and exports are made by its media worker, `idn-codec`).
+pub const WORKER_MISSING: &str = "a part of Vesper that reads media files is missing on this server: repair or reinstall Vesper's server package";
 
 /// The library's "make preview copies" setting in its `space()` (IDN's default: on).
 pub fn setting(space: &Value) -> bool {
@@ -101,8 +100,8 @@ pub fn of(space: &Value, maker: Option<Result<(), String>>, usage: (u64, u64)) -
         .as_str()
         .filter(|e| !e.is_empty())
         .map(|e| match p["code"].as_str() {
-            // IDN's code for its FFmpeg programs missing: what to do about it, with its words.
-            Some("ffmpeg_not_found") => format!("{FFMPEG_MISSING} ({e})"),
+            // IDN's code for its media worker missing: what to do about it, with its words.
+            Some("no_media_worker") => format!("{WORKER_MISSING} ({e})"),
             _ => e.to_string(),
         });
     let (maker, error) = match maker {
@@ -423,14 +422,14 @@ mod tests {
         );
         assert_eq!((p.height, p.kbps), (720, 2000));
 
-        // IDN's code for FFmpeg missing: what to do, then IDN's own words.
+        // IDN's code for its media worker missing: what to do, then IDN's own words.
         let gone =
-            space(json!({"on": true, "error": "ffmpeg: not found", "code": "ffmpeg_not_found"}));
+            space(json!({"on": true, "error": "idn-codec: not found", "code": "no_media_worker"}));
         let p = of(&gone, Some(Ok(())), (0, 0));
         assert_eq!(p.maker, PreviewMaker::Waiting);
         assert_eq!(
             p.error.as_deref(),
-            Some(format!("{FFMPEG_MISSING} (ffmpeg: not found)").as_str())
+            Some(format!("{WORKER_MISSING} (idn-codec: not found)").as_str())
         );
 
         let off = space(json!({"on": false, "height": 540, "kbps": 1500}));

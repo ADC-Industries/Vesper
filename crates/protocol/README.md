@@ -96,6 +96,8 @@ Without a valid key, everything except `GET /api/v1/server`, `POST /api/v1/pair`
 | `GET /api/v1/presentations/{id}/slides/{slideId}/render?w=960&hide=<id>,<id>` | PNG, see [Editor render](#editor-render) |
 | `GET /api/v1/playlists` | `PlaylistTreeNode[]` (folders and playlists, nested, no items), each with `createdAt` / `modifiedAt` as presentations (`modifiedAt`: the name or the items; a move doesn't count) and, playlists only, `lastUsedAt` (when this server last showed one of its items live: a slide, or an audio playlist's track) |
 | `GET /api/v1/playlists/{id}` | `PlaylistDetail` (items with `displayName`, their own `name` if renamed, and the presentation's summary) |
+| `GET /api/v1/playlists/{id}/media` | `PlaylistMedia {items: [{id, state, files, here, missing, progress}]}`: how the media of the playlist's items stand on this server's disk (items without media left out). `state`: `here`, `missing`, `elsewhere` (copied when wanted), `waiting` or `arriving` (a show box copying the site's Codex, or a restore from a backup); `progress` 0 to 1. Poll it while something isn't here |
+| `POST /api/v1/playlists/{id}/media/first` | the same answer, after moving the playlist's media ahead of the rest of what is still to be copied here or restored: what a client sends when it opens a playlist |
 | `POST /api/v1/playlists`, `PUT`, `DELETE /api/v1/playlists/{id}` | `CreatePlaylistNode` → `201`; `UpdatePlaylistNode` (rename / move, `If-Match`); delete → `DeletedDocuments`: a folder holding playlists or folders needs `?contents=up` (they move up a level), `trash` (they go with it) or `move&to=<folder>` (into that folder; no `to`: the top level), else `409` (what moved is in the answer's `moved`: see [undo of a delete that moved contents](#undo-moved-contents)) |
 | `POST /api/v1/playlists/{id}/edits`, `/duplicate` | `PlaylistEdit` → `PlaylistEditResult`; `DuplicatePlaylist` → `201` |
 | `GET /api/v1/looks` | `Look[]` |
@@ -220,7 +222,7 @@ Errors come back as `{"error": {"code": "notFound", "message": "presentation …
 | `incompatibleProtocol` | 400 | client and server majors differ |
 | `wsOnly` | 400 | command needs the WebSocket (previews) |
 | `notImplemented` | 501 | defined in the protocol, not implemented by this server yet |
-| `unavailable` | 503 | renderer gone or server shutting down; the Codex's media library isn't open (an upload's finish); on a show box, a content edit (or a search beyond its collection, or its assignment) while the site's Codex can't be reached |
+| `unavailable` | 503 | renderer gone or server shutting down; the Codex's media library isn't open (an upload's finish); on a show box, a content edit (or a search beyond its collection, or its assignment) while the site's Codex can't be reached; the site's Site Manager is too busy, or can't read one of its files, just now (a sign-in, storage, cloud backup): the message says to try again |
 | `codexElsewhere` | 409 | on a show box: uploads and Codex management belong to the box that holds the site's Codex; the body's `codex` (`CodexBox`) names it |
 | `otherIdnNode` | 409 | Vesper Mosaic Display's loopback `POST join`: the machine's IDN Node runs in another program, so the box's service can't join it (not worth trying again) |
 | `siteRunHere` | 409 | `POST /api/v1/site/leave` on a server that runs its site itself: there is no other server's site to leave. The answer's `site` `{siteName, serverName}` (beside `error`) names the site and this server; to make it part of another server's site, join that one (Site ▸ Security) once this site's other machines are gone |
@@ -886,7 +888,7 @@ Join modes, roles and event names keep IDN's spelling (`code_or_approval`, `oper
 
 | Route | |
 |---|---|
-| `GET /api/v1/site` | `SiteStatus`: `name` (the site's name: Vesper's, an IDN site has none; the server's name until set) and `nameSet`, enabled, running (`error` why not; `apiError` why it runs without its API), `settingsDamaged` (started from a damaged `site.json`, until the access is set again), joinMode, pairingOpen, siteId, ports, `you` (`SiteSession`), revision, `membership` |
+| `GET /api/v1/site` | `SiteStatus`: `name` (the site's name: Vesper's, an IDN site has none; the server's name until set) and `nameSet`, enabled, running (`error` why not; `apiError` why it runs without its API), `settingsDamaged` (started from a damaged `site.json`, until the access is set again), `noAdminUser` (access `users` without any admin user), joinMode, pairingOpen, siteId, ports, `you` (`SiteSession`), revision, `membership` |
 | `PUT /api/v1/site/name` | `SiteName {name}` → `SiteName`: names the site (trimmed, 1–60 characters, no control characters; `400` otherwise). Admins. Also the server machine without a key while the site was never named, even under `--no-trust-localhost` (a request from loopback, addressed to a local host name, not a web page from elsewhere: the Launcher's first-run setup); once named, `403` for it. Audited (`siteName`), refusals too |
 | `GET/PUT /api/v1/site/settings` | `SiteSettings {enabled, joinMode, access, pin?}` (responses: `pinSet`, never the PIN) with `ETag` / `If-Match` (admins); `409` with `current` on a stale revision; `enabled` only changes by joining or leaving another site (`409` otherwise) |
 | `GET/POST/DELETE /api/v1/site/session` | who this client acts as (`SiteSession`); sign in `SiteSignIn` (`users`; 401 wrong; 5 tries a minute per address); sign out and lock |
@@ -919,7 +921,7 @@ Join modes, roles and event names keep IDN's spelling (`code_or_approval`, `oper
 
 Changes answer `503 unavailable` while this server isn't running the Site Manager (for a server in another site: make them at that site's server). A Site Manager that should run but didn't start (its ports in use at boot: `GET /site` says so in `error`) is tried again every 15 seconds, and when the site settings are saved with `enabled: true`; once it runs, `siteChanged status`. When only its API (admin panel) port is taken, it starts without the API: `running: true`, no `apiPort`, and `apiError` says why (no other port is tried). Discovery and the site's authority run, but what needs the API (pairing a client, API keys, changes run as a site user) answers errors until a start with the API port free (the next server start); Oriel shows `apiError` as a warning on the Site page.
 
-On the WebSocket, `{"type":"siteEvent","event":{…}}` carries a typed `SiteEvent` (`name`, `level`, `text`, `at`, and `fingerprint`, `machine`, `address`, `requestId`, `codeId`, `triesLeft` where they apply). They are the Site Manager's typed events as they happen, with its names (`SiteEventName`): `join_requested`, `join_cancelled` (a request left the list: withdrawn, or answered), `device_joined`, `device_online`, `device_offline`, `join_denied`, `join_refused`, `join_withdrawn` (a machine approved by code withdrew), `device_revoked`, `join_code_used`, `join_code_wrong` (`triesLeft`), `join_code_burned` (`detail.replaced` when a newer code took its place), `join_code_expired`, the machines' own as their IDN Nodes report them (`already_in_site`, `site_manager_unreachable`, `revoked`, `two_sites`, …) and what needs attention on them; `key_requested` (a client waits for approval: `detail.pairing` its id, `machine` the server it asked at), `key_request_cancelled` (one ended unanswered), `device_left` (a machine left by itself); plus this server's own, for codes issued and taken back through this API (`join_code_issued`, `join_code_cancelled`) and for pairings waiting at this server (`key_requested`, `key_request_cancelled` with `p<n>` ids). Show the `text` of a name you don't know. `{"type":"siteChanged","parts":["joinRequests","devices"]}` says which lists to refetch (`status`, `joinRequests`, `joinCodes`, `devices`, `users`, `membership`, `pairings`, `apiKeys`, `mosaic` (`GET /mosaic`: the display boxes, their screens and the channels), `signage` (`GET /signage`), `remoteAccess` (`GET /site/remote-access`), `cloudBackup` (`GET /site/cloud-backup`), and `session` when an unlock ended by itself or the access level changed: refetch `GET /site/session`).
+On the WebSocket, `{"type":"siteEvent","event":{…}}` carries a typed `SiteEvent` (`name`, `level`, `text`, `at`, and `fingerprint`, `machine`, `address`, `requestId`, `codeId`, `triesLeft` where they apply). They are the Site Manager's typed events as they happen, with its names (`SiteEventName`): `join_requested`, `join_cancelled` (a request left the list: withdrawn, answered, or approved with the approval not saved), `device_joined`, `device_online`, `device_offline`, `join_denied`, `join_refused`, `join_withdrawn` (a machine approved by code withdrew), `join_failed` (approved, but the site couldn't keep it, `detail.reason`: it isn't in the site and may ask again), `device_revoked`, `join_code_used`, `join_code_wrong` (`triesLeft`), `join_code_burned` (`detail.replaced` when a newer code took its place), `join_code_expired`, the machines' own as their IDN Nodes report them (`already_in_site`, `site_manager_unreachable`, `revoked`, `two_sites`, …) and what needs attention on them; `key_requested` (a client waits for approval: `detail.pairing` its id, `machine` the server it asked at), `key_request_cancelled` (one ended unanswered), `device_left` (a machine left by itself); plus this server's own, for codes issued and taken back through this API (`join_code_issued`, `join_code_cancelled`) and for pairings waiting at this server (`key_requested`, `key_request_cancelled` with `p<n>` ids). Show the `text` of a name you don't know. `{"type":"siteChanged","parts":["joinRequests","devices"]}` says which lists to refetch (`status`, `joinRequests`, `joinCodes`, `devices`, `users`, `membership`, `pairings`, `apiKeys`, `mosaic` (`GET /mosaic`: the display boxes, their screens and the channels), `signage` (`GET /signage`), `remoteAccess` (`GET /site/remote-access`), `cloudBackup` (`GET /site/cloud-backup`), and `session` when an unlock ended by itself or the access level changed: refetch `GET /site/session`).
 
 ### Remote access
 
@@ -951,20 +953,43 @@ The site's machines and apps reaching the site's server over IDN's link (the Sit
 
 ### Cloud backup
 
-The site's backups, the media library and recordings copied off site each night (Oriel's Site ▸ Cloud backup), done entirely by IDN's Site Manager and each machine's Node with rclone v1.76.1 (IDN's `cloud_backup`, `cloud_backup_now`, `cloud_backup_verify`, `cloud_drive_start`, `cloud_drive_finish` and the status's `cloud`; packaging: `docs/PACKAGING.md`, "Cloud backup: rclone"). Admins only (`403` otherwise), audited as `cloudBackup`, `cloudBackupNow`, `cloudBackupVerify`, `cloudDriveStart`, `cloudDriveFinish` without any sign-in; `siteChanged` `cloudBackup`. Sign-ins go in and never come out: an answer has no secret, token or rclone connection string, an S3 access key only by its last characters (`…7890`) and `signInSet`. Vesper checks first (`400`): hours 0–23, a speed cap rclone takes (`5M`, `625K`, empty: none), `keepDays` up to 3650, `overdueDays` up to 365, a folder remote's path, an S3 remote's bucket and both keys, an rclone remote's connection; Google Drive only through its sign-in. Copies are plain files, `<folder>/<job>/<machine>/current`, removed and replaced files under `…/removed/<date>/<HHMMSS>` for `keepDays`. After a machine is removed from the site, change the remote's keys (each machine that copies holds them).
+The site's backups, the media library and recordings copied off site each night (Oriel's Site ▸ Cloud backup), done entirely by IDN's Site Manager and each machine's Node with rclone v1.76.1 (packaging: `docs/PACKAGING.md`, "Cloud backup: rclone"). Where copies go is a [storage location](#storage-locations), named by its id in `settings.location`. Admins only (`403` otherwise), audited as `cloudBackup`, `cloudBackupNow`, `cloudBackupVerify`, `siteBackups`; `siteChanged` `cloudBackup`. Vesper checks first (`400`): hours 0–23, `keepDays` up to 3650, `overdueDays` up to 365, a location when on. Copies are plain files, `<folder>/<job>/<machine>/current`, removed and replaced files under `…/removed/<date>/<HHMMSS>` for `keepDays`. `locationError` says why the location set can't be used (removed, or its sign-in can't be read on this server).
 
-**Alerts.** IDN watches every copy: a job whose last run failed and none has finished since is `failing` (with `failedAt` and `lastError`); one with no finished copy for `settings.overdueDays` days (default 2, 0: never) is `overdue`. `lastError` stays after a later good copy: only `failing` says it fails now (Oriel shows the old one small and grey). A failing or late copy that no machine's answer lists (a machine not heard from since the server started) is added to that machine's jobs with only those marks, so it is never left out. IDN's events `cloud_backup_failed`, `cloud_backup_overdue`, `cloud_backup_verified` and `cloud_backup_verify_failed` (each again later with `over: true`) are in the site's events and push `siteChanged` `cloudBackup`. Oriel shows a failing copy in red and a late one in amber on its job and machine, one banner at the top of Site ▸ Cloud backup and a dot on that tab.
+**Site backups** (`siteBackups`, `SiteBackups {on, everyHours, keep, passphraseSet, lastAt?, lastError?}`): the site's settings, machines and keys in one encrypted file, made on a schedule in the Site Manager's `backups` folder and sent on by the `site` copy. A new server needs one, and its passphrase, to take a lost one's place. They need a passphrase first (at least 8 characters); it is never answered nor written in plain.
 
-**Test my backup** (`POST …/verify`): IDN reads the copies in the remote back without restoring them, all of them or one job's and/or one machine's (`CloudVerifyStart {job?, machine?}`, `machine` its fingerprint or its folder's name). Every byte is read at the speed cap, so on a large library it takes as long as a download. The answer comes at once; `verify.running` (`CloudVerifyRunning {started, done, of, copy?}`) follows it, then `verify.last` (`CloudVerifyReport {ok, started, tookMs, stopped, error?, copies, failed, checked, bytes, missing, mismatched, unreadable, results}`), each copy a `CloudVerifyResult {job, machine, folder, ok, checked, missing, mismatched, unreadable, missingPaths, mismatchedPaths, unreadablePaths, error?}` whose path lists hold at most 50 each (the counts may be larger).
+**Alerts.** IDN watches every copy: a job whose last run failed and none has finished since is `failing` (with `failedAt` and `lastError`); one with no finished copy for `settings.overdueDays` days (default 2, 0: never) is `overdue`. `lastError` stays after a later good copy: only `failing` says it fails now (Oriel shows the old one small and grey). `locationFailed`: the storage location couldn't be used, and its own state says why; `held`: held back while a restore brings its files. A failing or late copy that no machine's answer lists (a machine not heard from since the server started) is added to that machine's jobs with only those marks, so it is never left out. IDN's events `cloud_backup_failed`, `cloud_backup_overdue`, `cloud_backup_verified` and `cloud_backup_verify_failed` (each again later with `over: true`) are in the site's events and push `siteChanged` `cloudBackup`. Oriel shows a failing copy in red and a late one in amber on its job and machine, one banner at the top of Site ▸ Cloud backup and a dot on that tab.
+
+**Test my backup** (`POST …/verify`): IDN reads the copies in the remote back without restoring them, all of them or one job's and/or one machine's (`CloudVerifyStart {job?, machine?}`, `machine` its fingerprint or its folder's name). Every byte is read at the location's speed cap, so on a large library it takes as long as a download. The answer comes at once; `verify.running` (`CloudVerifyRunning {started, done, of, copy?}`) follows it, then `verify.last` (`CloudVerifyReport {ok, started, tookMs, stopped, error?, copies, failed, checked, bytes, missing, mismatched, unreadable, notCopied, results}`), each copy a `CloudVerifyResult {job, machine, folder, ok, checked, missing, mismatched, unreadable, notCopied, missingPaths, mismatchedPaths, unreadablePaths, notCopiedFiles, error?}` whose lists hold at most 50 each (the counts may be larger). `notCopiedFiles` (`CloudNotCopied {path, reason}`): files with no copy, as the location takes their name for another file's (they differ only in upper and lower case).
 
 | Route | |
 |---|---|
-| `GET /api/v1/site/cloud-backup` | `CloudBackup {settings, program, nowAt?, machines, verify}`: `program` (`CloudProgram {installed, problem?, running}`, rclone here as IDN finds it: `IDN_RCLONE` or beside the program), `machines` (`CloudMachine[]`, this server first: `name`, `here`, `online`, `folder` (its folder name under each job), `holds` (what it has to copy), `jobs` (`CloudJob {name, folder, running, lastOk?, lastError?, failing, failedAt?, overdue, bytes, files, retryAt?, warning?, note?}`; `note` e.g. "nothing to copy: …"), `problem`), `verify` (`CloudVerify {running?, last?}`: the read-back check, above) |
-| `PUT /api/v1/site/cloud-backup` | `CloudBackupPut {on, remote?, folder, fromHour, toHour, limit, keepDays, overdueDays?, site, library, recordings}` → `CloudBackup`; `remote` (`CloudRemoteSet`: `kind` `folder` / `s3` / `rclone`, with its sign-in) only to change it, else the one set stays; `overdueDays` (0–365) absent: the one set stays. |
-| `POST /api/v1/site/cloud-backup/now` | A copy now, here and on every machine → `CloudBackup` (`503` with IDN's words while rclone is missing) |
+| `GET /api/v1/site/cloud-backup` | `CloudBackup {settings, program, locationError?, nowAt?, siteBackups, machines, verify}`: `program` (`CloudProgram {installed, needed, problem?, running}`, rclone here as IDN finds it: `IDN_RCLONE` or beside the program; `needed`: the location is reached through it, which a folder and S3 storage are not), `machines` (`CloudMachine[]`, this server first: `name`, `here`, `online`, `folder` (its folder name under each job), `holds` (what it has to copy), `jobs` (`CloudJob {name, folder, running, held, locationFailed, lastOk?, lastError?, failing, failedAt?, overdue, bytes, files, retryAt?, warning?, note?}`; `note` e.g. "nothing to copy: …"), `problem`), `verify` (`CloudVerify {running?, last?}`: the read-back check, above) |
+| `PUT /api/v1/site/cloud-backup` | `CloudBackupPut {on, location, folder, fromHour, toHour, keepDays, overdueDays?, site, library, recordings, programSettings, holdBackPercent?}` → `CloudBackup`; `overdueDays` (0–365) and `holdBackPercent` (0–100) absent: the ones set stay. |
+| `PUT /api/v1/site/cloud-backup/site-backups` | `SiteBackupsPut {on, everyHours, keep, passphrase?}` → `CloudBackup`; `passphrase` absent: the one set stays |
+| `POST /api/v1/site/cloud-backup/now` | A copy now, here and on every machine → `CloudBackup` (`503` with IDN's words while the location needs rclone and it is missing) |
 | `POST /api/v1/site/cloud-backup/verify` | `CloudVerifyStart {job?, machine?}` (or `{}`: every copy) → `CloudBackup` at once, its `verify.running` set; the report follows in `verify.last` (refused in IDN's words, e.g. while rclone is missing) |
-| `POST /api/v1/site/cloud-backup/drive/start` | `CloudDriveStart {clientId?, clientSecret?}` (the church's own Google client, optional) → `CloudDriveUrl {url}`: Google's page, to open in the person's browser |
-| `POST /api/v1/site/cloud-backup/drive/finish` | `CloudDriveFinish {url, clientId?, clientSecret?}`: the address the browser ended on (`http://127.0.0.1:53682/?state=…&code=…`), pasted back → `CloudBackup` with Google Drive set |
+
+### Storage locations
+
+The places outside the server where files are kept, each set up once under a name (Oriel's Site ▸ Cloud backup, "Storage"): Google Drive, S3-compatible storage, a network share (SMB), a folder on the server (used by the server only) or any rclone remote. Admins only, audited as `storageAdd`, `storageChange`, `storageRemove`, `storageTest`, `storageDriveStart`, `storageDriveFinish`, `storageHold`, `storageRecovery` without any sign-in; `siteChanged` `storage`. Sign-ins go in and never come out: an answer has no secret, password, token or rclone connection string, an S3 access key only by its last characters (`…7890`) and `signInSet`. IDN's events `storage_location_failed` (one per outage) and `storage_location_working` are in the site's events; their error texts go to admins only. After a machine is removed from the site, change the location's keys (each machine that copies holds them).
+
+| Route | |
+|---|---|
+| `GET /api/v1/site/storage` | `SiteStorage {locations, hold}`: `locations` (`StorageLocation {id, name, remote, limit, state, error?, lastOk?, nextRetry?, free?, usedBy}`, by name; `state` as on this server: `ok`, `neverUsed`, `failing`, `notMounted`, `notThere`, `refused`), `hold` (`StorageHold {mode, limit?, liftsAt?}`) |
+| `POST /api/v1/site/storage/locations` | `StorageAdd {name, remote, limit}` → `StorageChanged {id, storage}`; `remote` (`StorageRemoteSet`: `kind` `folder` / `s3` / `smb` / `rclone`, with its sign-in); Google Drive only by signing in; `limit` as rclone writes it (`5M`, `625K`, empty: none), for each machine |
+| `PUT /api/v1/site/storage/locations/{id}` | `StorageChange {name?, remote?, limit?, moved}` → `StorageChanged`: what is given changes; a sign-in left empty in `remote` stays, unless the kind or the server changes; another place while it is in use needs `moved: true` |
+| `DELETE /api/v1/site/storage/locations/{id}` | Taken off the list, its files left alone → `SiteStorage`; refused while something uses it |
+| `POST /api/v1/site/storage/locations/{id}/test` | A small file written, read back and removed → `SiteStorage` once done (up to a minute or so) |
+| `POST /api/v1/site/storage/drive/start` | `StorageDriveStart {clientId?, clientSecret?}` (the church's own Google client, optional) → `StorageDriveUrl {url}`: Google's page, to open in the person's browser |
+| `POST /api/v1/site/storage/drive/finish` | `StorageDriveFinish {url, name?, id?, limit?, clientId?, clientSecret?}`: the address the browser ended on (`http://127.0.0.1:53682/?state=…&code=…`), pasted back → `StorageChanged`: a new location `name`, or `id` signed in to again |
+| `PUT /api/v1/site/storage/hold` | `StorageHoldSet {mode, limit?, liftAfterS?}` (`paused`, `slow`, `normal`): transfers of the whole site during a service → `SiteStorage`; lifts by itself after `liftAfterS` (60 to 604800, 6 hours when absent) |
+| `PUT /api/v1/site/storage/auto-pause` | `StorageAutoPause {on}` (on by default) → `SiteStorage`: transfers are paused by themselves while a service is on the site's server (it streams or records, or a client put something live in the last hour; 10 minutes once the screens are clear) and go on after it. Never while a restore brings media back, at most 8 hours for one service, and what an admin sets with `hold` wins. `hold.auto` says a pause is this one |
+| `POST /api/v1/site/storage/recovery` | `StorageRecovery {passphrase}` → `StorageRecoveryFile {name, data}` (base64): every location with its sign-in, encrypted, for a new server that takes this one's place |
+| `POST /api/v1/server/cloud-restore/look` | `CloudRestoreLook {place}` → `CloudRestoreFound {servers}` (admins): the servers whose copies a place holds. `place`: a recovery file with its passphrase (`location`: which of its storages, when it holds several), a `remote` with its sign-in, or `drive: true`, the Google Drive signed in to below (`field: "drive"` while there is none); nothing of it is kept |
+| `POST /api/v1/server/cloud-restore/drive/start` | → `StorageDriveUrl {url}` (admins): Google's page, for a restore without a recovery file; one not finished in 15 minutes is let go of |
+| `POST /api/v1/server/cloud-restore/drive/finish` | `CloudRestoreDriveFinish {url}`: the address the browser ended on → `{}`; the sign-in stays on the server, in memory, for `place.drive` |
+| `POST /api/v1/server/cloud-restore` | `CloudRestoreStart {place, from, passphrase, sitePassphrase?}` → `CloudRestore` at once: on a new server, the lost one `from` brought back from its cloud copy (without `sitePassphrase`, the site's own backup is tried with the other passphrases given). Its steps: `backup`, `site`, `library`, then `restart` (restart the server), `media` (it is the lost server; its media comes while it is used) and `done`; `failed` with `problem`: start it again |
+| `GET /api/v1/server/cloud-restore` | `CloudRestore`: how far it is; while the media comes, `itemsHere` of `items` and `bytesOwed`; `problem` meanwhile: what it waits for (tried again by itself) |
 
 ## Site access and pairing
 
@@ -995,8 +1020,8 @@ The role a request acts with (`SiteSession.role`). "Admin", "Operator" and "View
 - In `users` the PC's role doesn't apply: a session acts with its signed-in user's own role (a viewer stays a viewer on an admin PC), and a PC nobody signed in on is view only. Admin elevation by unlocking is `operatorPcs`'s.
 - A **session** is one Oriel window or browser tab. `POST /site/unlock` and `POST /site/session` answer its token once (`SiteSession.session`); the client sends it with the PC's key on every request as the header `X-Vesper-Session` (allowed by CORS). Sent with an existing session's token, the unlock or sign-in replaces what that session was. A session ends on lock or sign-out, after 30 minutes idle (an unlock: without an admin action; a sign-in: without a request), when the server restarts, when the access setup changes, or when its PC is removed or pairs again. Sessions are kept in memory, at most 1024 (the longest idle goes first). A request without the header (or with a token of another PC, or an ended one) acts with the PC's role alone.
 - The server machine itself is `admin` in every setup.
-- `users` on a site that has lost its admin users (removed on another tool): a PC nobody signed in on acts as `admin`, so the site can't be locked out (as today).
-- After a damaged `site.json` (as today): `users`, every PC view only until an admin sets the access again, and the site counts as set up (the rolling code gives `operator`, never `admin`).
+- `users` on a site that has lost its admin users (a damaged users' file, or removed on another tool): paired PCs are view only, and `GET /site` says `noAdminUser: true`. Add an admin user on the server machine, which is always `admin`.
+- After a damaged `site.json`: `users`, every PC view only until an admin sets the access again, and the site counts as set up (the rolling code gives `operator`, never `admin`).
 
 ### Routes
 
@@ -1262,7 +1287,7 @@ The Codex's protection without replicas (admins only, but the reads `GET …/exp
 
 - **The file** is an IDN backup (`idn_open_protocol::backup`, kind `vesper-codex`; Argon2id and ChaCha20-Poly1305 with the passphrase; at most 512 MB of files, more answers `409`) holding `export.json` (`ExportManifest {format: "vesper-codex", formatVersion, createdAt, reason, codexId, serverId, serverName, version, collections: [ExportedCollection {id, name, documents, seq, lastChangeAt?}], backupSets, snapshots, site, mediaIncluded}`), `codex/codex.json`, `codex/collections/<id>/…`, `codex/backups/…` and, on the site's server (a scheduled export always; a manual one only with `includeSite`), `site/site-manager.idnbackup`: the running Site Manager's own backup (IDN's `host::Handle::backup`, kind `site-manager`: its folder without what IDN leaves out and a consistent copy of its open database), with the same passphrase. Not in it: the item and collection trashes, uploads, thumbnails, the media library, anything of `machine/`. Passphrases have at least 8 characters (`400` with `field: passphrase`).
 - **Manual export:** `POST /api/v1/codex/export` with `CreateExport {passphrase, includeSite?}` (its own passphrase, never the stored one) → the file (`application/octet-stream`, `Content-Disposition: attachment; filename="vesper-codex-<date>.vcodex"`). **The site's identity only when asked:** `includeSite: true` adds the Site Manager's folder (manifest `site: true`); absent or `false` (the default) leaves it out, even on the site's server. Asked on a box that doesn't run its site's Site Manager it answers `409`. Oriel offers it as a tick box "Include the site's identity", off by default (owner, 2026-11-23). Scheduled exports on the site's server always include it.
-- **Scheduled exports:** nightly at `time` (the Codex box's local time, `02:00` by default) into `folder` (an absolute path on the Codex box: a USB drive, a NAS mount; default `<data>/codex/exports/`), encrypted with a passphrase an admin stored, keeping the newest export of each of the `keepNightly` most recent days that have exports (7) plus of each of the `keepWeekly` most recent weeks (4); only files named `vesper-codex-<date>.vcodex` are pruned. A box that was off at the time exports when it is back. `GET /api/v1/codex/export/settings` → `CodexExportStatus {settings: CodexExportSettings {enabled, folder?, time, keepNightly, keepWeekly}, folder, passphraseSet, active, problem?, last?, nextAt?, mediaIncluded, note}`; `PUT` with `UpdateExportSettings` (the fields to change; `folder: ""` the default; `400` with `field`). **The stored passphrase** (`PUT /api/v1/codex/export/passphrase` `SetExportPassphrase {passphrase}`, `DELETE` clears it; both → `CodexExportStatus`) is kept on the Codex box only (`machine/`, readable by the server's user alone: mode 0600 on Linux; on Windows a protected ACL for SYSTEM, the Administrators and the server's account), never answered back (only `passphraseSet`), never logged or audited, never in a settings snapshot or an export. **Without one no scheduled export runs** (`active: false`, `problem` says why). A scheduled export that failed (the folder can't be written, a drive gone; each try first writes a small file into the folder) is tried again 30 minutes later, or at once when the settings or the stored passphrase change; `nextAt` says when. `GET /api/v1/codex/export/scheduled` → `ScheduledExport[] {file, createdAt, bytes}`, newest first. `codexChanged {parts: ["exports"]}` tells clients to read both again: after every scheduled export (made or failed: `last`, `nextAt`, `problem`), and when the settings or the stored passphrase change.
+- **Scheduled exports:** nightly at `time` (the Codex box's local time, `00:30` by default: before the cloud backup's window opens, which copies an export made later only the night after) into `folder` (an absolute path on the Codex box: a USB drive, a NAS mount; default `<data>/codex/exports/`), encrypted with a passphrase an admin stored, keeping the newest export of each of the `keepNightly` most recent days that have exports (7) plus of each of the `keepWeekly` most recent weeks (4); only files named `vesper-codex-<date>.vcodex` are pruned. A box that was off at the time exports when it is back. `GET /api/v1/codex/export/settings` → `CodexExportStatus {settings: CodexExportSettings {enabled, folder?, time, keepNightly, keepWeekly}, folder, passphraseSet, active, problem?, last?, nextAt?, mediaIncluded, note}`; `PUT` with `UpdateExportSettings` (the fields to change; `folder: ""` the default; `400` with `field`). **The stored passphrase** (`PUT /api/v1/codex/export/passphrase` `SetExportPassphrase {passphrase}`, `DELETE` clears it; both → `CodexExportStatus`) is kept on the Codex box only (`machine/`, readable by the server's user alone: mode 0600 on Linux; on Windows a protected ACL for SYSTEM, the Administrators and the server's account), never answered back (only `passphraseSet`), never logged or audited, never in a settings snapshot or an export. **Without one no scheduled export runs** (`active: false`, `problem` says why). A scheduled export that failed (the folder can't be written, a drive gone; each try first writes a small file into the folder) is tried again 30 minutes later, or at once when the settings or the stored passphrase change; `nextAt` says when. `GET /api/v1/codex/export/scheduled` → `ScheduledExport[] {file, createdAt, bytes}`, newest first. `codexChanged {parts: ["exports"]}` tells clients to read both again: after every scheduled export (made or failed: `last`, `nextAt`, `problem`), and when the settings or the stored passphrase change.
 - **Import:** upload the file (`POST /api/v1/codex/export/imports`, the file as the body → `201 ImportUpload {id, bytes, expiresAt}`; kept an hour, `DELETE …/imports/{id}` drops it), preview it (`POST …/imports/{id}/preview` with `OpenImport {passphrase}` → `ImportPreview {id, manifest, sealedAt, collections: [ImportCollection {collection, comparison, here?, active, tooNew}], backupSets: [ImportBackupSet {id, product, machine, name, snapshots, present}], site, mediaIncluded, note}`; `comparison`: `new`, `same`, `newer` / `older` (by the newest change), `inTrash` (in this Codex's collection trash: restore it or delete it for good first)), then apply it (`POST …/imports/{id}/apply` with `ImportRequest {passphrase, replace?, skip?, backups?, site?}` → `ImportResult {added, replaced, skipped, backupSets, snapshots, siteStaged, restartNeeded, mediaIncluded, note}`; the upload is used up). A wrong passphrase or a damaged file answers `400` with `field: passphrase`; a file that isn't a Codex export `400`; one from a newer format `409`. **Defaults:** collections not in this Codex are added (unless in `skip`); a collection that is here is kept unless named in `replace` (not the one this box shows: `409`, assign another first): its current copy goes to the collection trash first, as a collection of its own named "… (before import)" (restoring it is the undo), the collection keeps its ID and its change log, which logs every document the import added, changed or removed (`documentChanged` with `collection`; show boxes following it catch up as after any edit); settings backup sets this Codex lacks (by ID and by product and machine) are added with their snapshots (`backups: false` leaves them), sets it has are kept. New collections come with their change log as exported; the Codex keeps its own ID, so show boxes that followed the exported Codex compare everything once. `codexChanged` (`status`, `collections`, `collectionTrash`, `backups`) as for any change; the search covers the imported collections at once.
 - **The site's identity** (`site: true`, on the site's server only; `409` elsewhere, `400` with `field: site` for a file without one): the file's Site Manager backup is staged through the running Site Manager (IDN's `host::Handle::stage_restore`, before anything else of the import changes; the file's API keys and login tokens stay valid) and **takes the site's place at the server's next start** (`409` when other machines have joined the site or its Site Manager isn't running; IDN sets it aside at the start when a machine joined since, or after a week): `siteStaged: true`, **`restartNeeded: true`**. Audited as `codex.export`, `codex.exportSettings`, `codex.exportPassphrase` (whether set, never the passphrase), `codex.importUpload`, `codex.importPreview`, `codex.import`, `codex.importDrop`.
 
@@ -1439,6 +1464,7 @@ Server to server, over IDN's file channel `channel/1` between the site's machine
 | `DELETE /api/v1/codex/export/imports/{id}` | `204` (admins) |
 | `POST /api/v1/codex/export/imports/{id}/preview` | `OpenImport {passphrase}` → `ImportPreview` (admins) |
 | `POST /api/v1/codex/export/imports/{id}/apply` | `ImportRequest` → `ImportResult` (admins) |
+| `POST /api/v1/codex/export/imports/{id}/take-place` | `TakePlaceRequest {passphrase, withoutSite?}` → `TakePlaceResult {serverName, createdAt, imported, active?, settings, problem?}` (admins): a new server takes the place of the lost one whose scheduled backup it is: its site (staged), collections, settings backups, the collection it showed, its own settings and server ID; restart it next. `withoutSite`: not the site, which came back another way. `409` once other machines are in this server's site; `problem`: what didn't come back |
 | `POST /api/v1/codex/imports/pptx?collection=&library=&name=&fileName=` | the `.pptx` as the body → `202 PptxImportJob` (see [PowerPoint import](#powerpoint-import)) |
 | `POST /api/v1/codex/media/have` | `MediaHave {sha256s}` → `MediaHad {have}` (the package-import role; see [Vesper packages](#vesper-packages): Send to) |
 | `GET /api/v1/codex/import-sources?collection=` | `ImportSources`: the other programs' libraries imported into a collection (see [Vesper packages](#vesper-packages): From another program) |
@@ -1882,13 +1908,13 @@ copying to it. Jobs not finished survive a restart. There is no WebSocket messag
 IDN's media library on the Codex box makes a small copy of each video (H.264 + AAC in MP4, at
 most `height` lines, about `kbps`; none for a video already that small, for pictures or for
 sound), so Oriel and the site's other machines can look at a video without its original.
-Outputs always play the original. FFmpeg's `ffmpeg` and `ffprobe` come from IDN's programs
-folder (`--idn-programs`, the package's `/usr/lib/vesper/idn/bin`, else beside `vesper`), else
-the `PATH`.
+Outputs always play the original. IDN's media worker makes them (`idn-codec` in IDN's
+programs folder: `--idn-programs`, the package's `/usr/lib/vesper/idn/bin`, else beside `vesper`;
+a server without it does the work in a process of its own program).
 
 | Route | |
 |---|---|
-| `GET /api/v1/codex/previews` | `PreviewCopies {on, height, kbps, maker, error?, copies, bytes}`: the setting "Make preview copies" (the library's own; IDN's default on), the copies' lines and bit rate, the maker (`working`, `off`, `waiting` with `error` naming the program missing, looked for again every 20 s), the copies on disk; `503` while the library isn't open. Also `CodexStatus.mediaLibrary.previews` on the Codex box |
+| `GET /api/v1/codex/previews` | `PreviewCopies {on, height, kbps, maker, error?, copies, bytes}`: the setting "Make preview copies" (the library's own; IDN's default on), the copies' lines and bit rate, the maker (`working`, `off`, `waiting` with `error` saying why), the copies on disk; `503` while the library isn't open. Also `CodexStatus.mediaLibrary.previews` on the Codex box |
 | `PUT /api/v1/codex/previews` | `UpdatePreviewCopies {on}` (admins, audited `codex.previewCopies`) → `PreviewCopies`; `codexChanged {parts: ["status"]}` |
 | `GET`, `HEAD /api/v1/codex/library/{id}/preview` | library item `id`'s preview copy (`video/mp4`): `206` with `Content-Range`, at most 8 MiB an answer (from the start when no `Range` is sent), `416` for a range past its end, `404` while it has none (yet); a `HEAD` says its whole length (`Content-Length`) and `Accept-Ranges: bytes` |
 
@@ -2001,7 +2027,7 @@ switching aren't (a pan pad sends many a second, and a show many cuts).
 
 | Route | |
 |---|---|
-| `GET /api/v1/transept` | `TranseptStatus {enabled, running, problem?, programName?, programPublished, cameras: TranseptCameraEntry[], scenes: TranseptScene[], rundowns: TranseptRundown[], rundown: RundownState, switcher?: SwitcherStatus, format, runningFormat?, compositor?}` (`problem`: why the engine doesn't run while enabled; `programName`: `Transept` while it runs; `programPublished`: the program announced on the network; `switcher`, `runningFormat`, `compositor`: while the engine runs, see [Switching](#transept-switching)) |
+| `GET /api/v1/transept` | `TranseptStatus {enabled, running, problem?, waitingForNode, programName?, programPublished, cameras: TranseptCameraEntry[], scenes: TranseptScene[], rundowns: TranseptRundown[], rundown: RundownState, switcher?: SwitcherStatus, format, runningFormat?, compositor?}` (`problem`: why the engine doesn't run while enabled; `programName`: `Transept` while it runs; `programPublished`: the program announced on the network; `switcher`, `runningFormat`, `compositor`: while the engine runs, see [Switching](#transept-switching)) |
 | `PUT /api/v1/transept` | `PutTransept {enabled}` (admins): saved; the engine starts or stops → `TranseptStatus` (a failed start is `problem`, `running: false`) |
 | `POST /api/v1/transept/restart` | (admins) the engine stopped and started again with the kept cameras → `TranseptStatus`; `409` while the setting is off |
 | `GET /api/v1/transept/cameras` | `TranseptCameraEntry[]`, in the order they were added |
@@ -2104,6 +2130,10 @@ set (absent from the file: the default, 1920 × 1080 at 30 where the engine comp
 GPU, 1280 × 720 at 30 on the CPU); `runningFormat` the one the engine runs at. `compositor` is
 the engine's `gpu` or `cpu` (with its reason when it fell back to the CPU): the engine composites
 on the server renderer's GPU device when that is a hardware GPU.
+
+`waitingForNode`: the engine started before this machine's IDN Node was there, so its outputs on
+the network take no receiver (they would be unencrypted); they open by themselves once the Node is
+there, nothing that runs interrupted. Recordings and streams go on meanwhile.
 
 **Event.** `transeptChanged {transept: TranseptStatus}` on the WebSocket (also with
 `?stream=events`) whenever the status differs from the last one sent: the setting, the engine, a
@@ -2664,7 +2694,7 @@ encryption; on the server's own machine from the output's shared memory), or wit
 `streamError` saying why there is none (`Transept is off`, `the engine is starting`, `nothing
 is on program yet`, …; the vertical streams: not offered so). The sources are the engine's
 outputs: `HOST (Transept)` (the program, announced while there is a scene), `HOST (Transept
-(Preview))` (the preview bus, sent from the engine's start) and `HOST (Transept (Multiview))`
+Preview)` (the preview bus, sent from the engine's start) and `HOST (Transept Multiview)`
 (the multiview, 1920 × 1080 at about 15 pictures a second, sent **only while a client holds it**:
 from its `idn` subscribe until it unsubscribes, subscribes it in another format or closes the
 socket). A source that goes away while held (Transept turned off, its engine stopped or started
@@ -2727,12 +2757,31 @@ files back and starts it again.
 | `POST  /api/v1/cantor/recordings/{name}/markers` | `CantorMarkerChange {at, name?, color?}` (operators) → `CantorRecordings`; `at` past the end `400` |
 | `PATCH /api/v1/cantor/recordings/{name}/markers/{id}` | `CantorMarkerChange {at?, name?, color?}` (operators; `name ""` gives it back its number, `color ""` clears) → `CantorRecordings` |
 | `DELETE /api/v1/cantor/recordings/{name}/markers/{id}` | (operators) → `CantorRecordings` |
-| `GET   /api/v1/cantor/tracks` | `CantorTracks {tracks, folder, problem?}` (operators): the desk's tracks folder, each `CantorTrack {folder, name, seconds, tempoBpm?, timeSignature, countIn: own\|desk, stems: [{file, role, name, channels}], sections: [{name, at, kind?, color?}], files, described, problem?}` |
-| `PUT   /api/v1/cantor/tracks/{track}` | `PutCantorTrack {name, tempoBpm?, timeSignature, countIn, stems, sections}` (operators, audited `cantor.track.describe`): writes the folder's `track.json` → `CantorTracks`; stems must be WAVs there (1–`CANTOR_MAX_STEMS`), sections ≤ `CANTOR_MAX_SECTIONS` |
-| `DELETE /api/v1/cantor/tracks/{track}` | (operators, audited `cantor.track.delete`) the folder; loaded in the player `409` → `CantorTracks` |
-| `PUT   /api/v1/cantor/tracks/{track}/files/{file}` | the raw WAV (`application/octet-stream`, at most `CANTOR_MAX_STEM_BYTES`; operators, audited `cantor.track.file`): one stem into the folder (made if new); not a RIFF/RF64 WAVE `400` → `CantorTracks` |
 | `GET   /api/v1/cantor/surfaces` | `CantorSurfaces {rev, mackie: {port?, connected, problem?}, osc: {on, port, allow, listening?, problem?, clients, refused}, midiInputs, midiOutputs, midiProblem?, running}` (admins): the desk's control surfaces as set and running; `rev` changes with every change of the setting |
 | `PUT   /api/v1/cantor/surfaces` | `PutCantorSurfaces {rev?, mackie?, osc?: {port, allow}}` (admins, audited `cantor.surfaces`): both as wanted (absent: off), applied to the running desk → `CantorSurfaces`; an OSC port under 1024, no address or more than `CANTOR_MAX_OSC_ALLOW`, or one that isn't an IP address `400`; `rev` (a read's) given and the setting changed since `409`. Both are full control of the desk on the LAN with no sign-in (IDN's), OSC limited to the allow list's senders (OSC has no password, so it is never on without one) |
+
+**Warnings** in `CantorStatus` (each change sends `cantorChanged` and grows `configVersion`):
+
+- `recordingStopped` (`CantorRecordingStopped {id, recording, started, atMs, why, freeBytes?,
+  keptSeconds?}`): the last recording that stopped by itself (the disk full or gone, a write
+  error), or that the desk couldn't start (`started: false`). Vesper closes a stopped recording at
+  once, so its files are finished and another can start; `keptSeconds`, how much of it can be
+  played (it may be about 2 seconds short), comes a moment later. It stays, also across a restart of the server, until an operator
+  puts it aside (`recording_stopped_dismiss {id}`, taken while the desk doesn't run too) or a
+  recording runs again. A stop somebody asked for is never here. Every client also gets a `notice`
+  (level `error`, key `cantorRecording`) when a recording stopped by itself.
+- `problems` (`CantorProblem[]`, by `kind`): what is wrong on the desk now, gone when it is over:
+  `notSaved {file, error}` (a file of the desk's own couldn't be written), `pluginFailed {strip,
+  plugin?, error}` (`strip` in the desk's words: `channel 3`, `aux 2`, `fx 4`, `main`; empty when
+  it names none; a strip goes on without the plugin that failed, and without all of its plugins when
+  loading that one crashed or never ended; the desk doesn't tell which), `recordingTrouble
+  {recording, error}` (the recording goes on, part of it may not be on the disk) and `diskLow {recording, freeBytes?}` (the disk of the recording being made is
+  getting full: under 5 GB or a twentieth free; the desk tells it only while it records;
+  `freeBytes` is rounded down), and `waitingForNode {nodeHere}` (the desk started before this
+  machine's IDN Node was there: its network outputs take no receiver, since they would be
+  unencrypted, while its sound cards work. Once the Node is there the
+  desk opens them by itself within seconds, nothing interrupted; `nodeHere`: the Node is there but
+  the desk couldn't take its encryption yet, and tries again).
 
 **Commands** are the engine's own (see IDN's `idn-mixer` README for every field): `cmd` names it,
 `body` is its body, settings as JSON merge patches (arrays merge element by element, `null`
@@ -2760,9 +2809,10 @@ keeps one: `"eq": [null, {"gain": 3}]` changes band 2 alone). Channels and buses
   8; `geq.gains` 31; `talkback`'s `aux` 16) is refused with 400.
 - **Admins** (set up): `desk` (desk-wide settings: the clock `auto`/`card`/`site`/`own`/`device`
   with `clock_device`, output delays, duckers, the feedback detector's thresholds `feedback`,
-  audio follows video's `afv` `off` and `fade` (its `switcher` and `on` are Vesper's: a `400`),
-  …), `output` (the output
-  patch and an output's delay), `route`, `receiver_latency`, `endpoint_add`, `endpoint`,
+  …; the engine's audio follows video, `afv` and a channel's `follows`, a channel for the ears
+  only, `iem_only`, and the track player, `player_*`, aren't offered: a `400`, and Vesper turns
+  the first two off on a desk or snapshot saved with them on), `output` (the output patch and
+  an output's delay), `route`, `receiver_latency`, `endpoint_add`, `endpoint`,
   `endpoint_remove`, `switcher_feed`, `switcher_inputs`, `switcher_input`, `snapshot_save`,
   `snapshot_delete`, `snapshot_order`, `plugins_scan`, `iem_mix_add`,
   `iem_mix_delete`; a `channel` or `channels` patch that sets `source`, `input_b`, `use_b`,
@@ -2778,29 +2828,17 @@ keeps one: `"eq": [null, {"gain": 3}]` changes band 2 alone). Channels and buses
   over one), `peaks_make`. `record_start` during a soundcheck and `soundcheck` while recording are
   a `409`. Markers are the routes above (`record_marker` and `marker_*` aren't commands);
   `recording_move` and the offline desk aren't offered.
-- **Operators, the track player (Cantor Live 3):** `player_load {tracks}` (folders of the
-  tracks folder, at most 64; `[]` unloads; during a soundcheck a `409`, and `soundcheck` while
-  the player is loaded a `409`), `player_play {track?, section?}`, `player_pause`, `player_stop
-  {fade_s}`, `player_next` (the set's next track, at once with no gap while playing; on the
-  last a `400`), `player_jump {section, now}` (at the next bar line unless `now`),
-  `player_loop {on, section?}` (vamp), `player_count_in {bars}` (the desk's click, then play);
-  Vesper's own `set_list {tracks}` (the set list the page and a slide's `cantorTrack` load,
-  kept in `CantorStatus.setList`). **Admins:** `player_patch {role, channel}` (a stem role's
-  desk channel, `null` none) and a channel's `iem_only` (in-ear mixes only). Vesper's own
-  `auto_markers {on}` (admins; `CantorStatus.autoMarkers`): markers dropped by the show.
+- **Admins, Cantor Live 3:** Vesper's own `auto_markers {on}` (`CantorStatus.autoMarkers`): markers
+  dropped by the show.
 - **Operators, Cantor Live 2:** the auto-mix (`desk {automix}`; a channel's `automix` and
   `automix_weight`, −12 to +12 dB: it shares the level between open speech microphones);
-  audio follows video, a channel's `follows` (a camera of the Transept this server runs, by its
-  name; `""` none): with no switcher running here a `409`, a camera Transept hasn't a `400`;
-  Vesper points the desk's `afv` at its own switcher (`HOST (Transept)`) and turns it on as a
-  camera is given; a bus strip's `feedback` (`off`, `detect`, `notch`; IDN: aux buses `detect`)
+  a bus strip's `feedback` (`off`, `detect`, `notch`; IDN: aux buses `detect`)
   and `feedback_clear {}` or `{bus | group | matrix | fx}` (its notches lifted, its rings
   ended); `starter {name}` (one of the state's `starters`; another is a `400`): the desk as it
   was is saved first as the snapshot `Before <name>` (numbered `(2)`, … when taken; `409` when
   the desk keeps `CANTOR_MAX_SNAPSHOTS` already), then the starter replaces the layout (the app
   asks first). `CantorStatus` carries `offerStarters` (a new desk, until a starter is applied or
-  `starters_dismiss {}` puts the offer aside), `switcher` (`CantorSwitcher {name, cameras}`,
-  absent while no Transept runs here) and `feedback` (`CantorFeedback {bus, name, mode, rings
+  `starters_dismiss {}` puts the offer aside) and `feedback` (`CantorFeedback {bus, name, mode, rings
   (Hz, to 10 Hz), notches: [{hz, depthDb}]}` for each bus ringing or holding notches; looked at
   every half second, so `cantorChanged` follows a ring within about 0.5 s). `behind`
   (`CantorBehind {now, count, lastMs, worstMs, totalMs, thresholdMs, sinceMs, last?}`, absent
@@ -2885,8 +2923,8 @@ offset  size  field
 
 The sections are the engine's meters, read from its typed view (`Console::meters_view()`):
 `ch`: per channel `[in peak, in RMS, out peak, out RMS, gate GR, comp GR, limiter GR, de-esser
-GR]`; `auto`: one row, per channel, what automix, the duckers and audio-follows-video do to it
-(dB); `out`: per internal bus channel `[peak, RMS]`; `bus_gr`: per bus place `[comp GR, limiter
+GR]`; `auto`: one row, per channel, what automix and the duckers do to it (dB);
+`out`: per internal bus channel `[peak, RMS]`; `bus_gr`: per bus place `[comp GR, limiter
 GR]`; `late`: one row, per input channel, a linked pair's on its first; `bus_late`: one row, per
 bus place; `bus_lufs`: per bus place the loudness `[momentary, short-term, integrated]` LUFS,
 -1440 (off) where the bus isn't metered (main and stream always; another bus once its `loudness`
@@ -2940,10 +2978,12 @@ Manager this server hosts) and listen to their in-ear mixes on the desk, through
   without reconnecting (`Receiver::set_mix`), and is refused any other. Taking a mix away
   withdraws the phone's tokens; it asks for a session again. A mix id with a comma or a space
   can't be allowed (`400`). The session's `desk` (`CantorVoiceDesk {address, port, siteCa,
-  siteCaFingerprint, udpPort, multicast}`, null until the phones' port is up and the desk is a
+  siteCaFingerprint, machine, udpPort, multicast}`, null until the phones' port is up and the desk is a
   member of the site: ask again) is what the receiver connects with: `desk` = `address`
   (`HOST:PORT`, the host the phone reached this server by), `iemToken`, and `siteCa` (PEM)
-  pinned (`Trust::Certificate`).
+  pinned (`Trust::Certificate`) with `machine` (the desk's own fingerprint: the receiver's
+  `machine`, so no other machine of the site can answer in the desk's place). The receiver must
+  be IDN's of v0.4.56-Beta91 or later: the desk refuses an older one with a message.
 - **The phones' port** (HTTPS, `CANTOR_PHONE_PORT` 29215, IDN's desk network port; opened once
   the desk first runs, `503` while it doesn't): the desk's in-ear side for an `iem:` token
   alone, run by the desk itself as that token's holder: `GET /api/v1/iem` (the flow's
@@ -3052,4 +3092,4 @@ cargo run -p vesper-server --example ws_probe -- --codex                # Codex 
 cargo run -p vesper-server --example ws_probe -- --codex-search grace --codex-collection all --watch-seconds 0
 ```
 
-Environment: `VESPER_VIDEO_DECODE=software` (same as `--software-decode`) and `VESPER_VAAPI_DEVICE=<render node>` (default `/dev/dri/renderD128`). The pre-rename names `STAGE_VIDEO_DECODE` and `STAGE_VAAPI_DEVICE` still work for one release, with a deprecation warning in the log.
+Environment: `VESPER_VIDEO_DECODE=software` (same as `--software-decode`) and `VESPER_VAAPI_DEVICE=<render node>` (default `/dev/dri/renderD128`).

@@ -7,7 +7,7 @@ import { ADMIN_PASSWORD_MIN } from "../lib/pages/site/access";
 import { ago } from "../lib/pages/site/logic";
 import { siteRunHereText } from "@vesper/client";
 import { LauncherError } from "./api";
-import type { CheckView, FoundSite, IdnSitesView, MachineProduct, Overview, ProductProgress, ReleaseChannel, RoleOffer, RunView, SiteChoice } from "./types";
+import type { CheckView, CloudForm, FoundSite, IdnSitesView, MachineProduct, Overview, ProductProgress, ReleaseChannel, RoleOffer, RunView, SiteChoice } from "./types";
 
 /** The products' tiles in the window and the flyout: letter and colour, by package ID. */
 export const TILES: Record<string, [string, string]> = {
@@ -101,6 +101,50 @@ export const suggestedConn = (sitesFound: number): string => (sitesFound > 0 ? "
 export const roleFor = (conn: string, operated: boolean): string => (conn === "remote" ? (operated ? "operator" : "display") : operated ? "both" : "server");
 
 /** The site a server starts with: Both joins the site found; On this PC starts a new one. */
+/** Bytes as base64. */
+export const base64 = (b: Uint8Array): string => {
+  let s = "";
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+
+/** What the page asks about the cloud copies is filled in. */
+export const cloudReady = (c: CloudForm): boolean =>
+  c.by === "recovery"
+    ? !!c.file && !!c.filePass
+    : !!c.pass && (c.by === "drive" || (c.by === "s3" ? !!c.bucket.trim() && !!c.accessKey.trim() && !!c.secretKey : !!c.host.trim() && !!c.share.trim()));
+
+/** `url` looks like the address Google sends the browser to after the person agreed. */
+export const googleAddress = (url: string): boolean => /^https?:\/\/(127\.0\.0\.1|localhost):53682\/\S*[?&]code=/.test(url.trim());
+
+/** A web page's link from the Launcher's own: in the tray's window the tray app opens it in the browser. */
+export const outside = (href: string, inTray: boolean): string => (inTray ? "/tray/do/open-url?u=" + encodeURIComponent(href) : href);
+
+/** The cloud copies as the Launcher takes them (`POST /restore/cloud`). */
+export const cloudChoice = (c: CloudForm, recovery?: string): unknown => {
+  const folder = c.folder.trim() ? { folder: c.folder.trim() } : {};
+  const t = (s: string) => s.trim();
+  const place =
+    c.by === "recovery"
+      ? { recovery, recoveryPassphrase: c.filePass, ...(c.location ? { location: c.location } : {}) }
+      : c.by === "drive"
+        ? { drive: true }
+        : c.by === "s3"
+          ? { remote: { kind: "s3", endpoint: t(c.endpoint), region: t(c.region), bucket: t(c.bucket), path: t(c.path), accessKey: t(c.accessKey), secretKey: c.secretKey } }
+          : { remote: { kind: "smb", host: t(c.host), share: t(c.share), path: t(c.path), user: t(c.user), password: c.password } };
+  return { place: { ...place, ...folder }, passphrase: c.pass, ...(c.sitePass ? { sitePassphrase: c.sitePass } : {}) };
+};
+
+/** When a backup was made, as a person says it. */
+export const backupWhen = (at: string): string => {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? "at an unknown time" : d.toLocaleString(undefined, { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+};
+
+/** The collections a backup holds, in a sentence. */
+export const collectionsLine = (names: string[]): string =>
+  names.length === 0 ? "It holds no collection." : names.length === 1 ? `It holds the collection “${names[0]}”.` : `It holds ${names.length} collections: ${names.join(", ")}.`;
+
 export const siteModeFor = (conn: string): string => (conn === "both" ? "join" : "new");
 
 const DONE_LINES: Record<string, string> = {

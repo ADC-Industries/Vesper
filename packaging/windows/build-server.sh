@@ -31,19 +31,17 @@ if [[ $build == 1 ]]; then
   # FFmpeg, MinGW-w64's compilers and linker, the static C/C++ runtimes, bindgen's target
   # (shared with IDN's helpers: packaging/idn-helpers.sh).
   source "$here/cross-env.sh"
-  # Live captions (whisper.cpp): ggml names its static libraries ggml.a on Windows, rustc
-  # looks for libggml.a; this puts the prefix back (see the file).
-  export CMAKE_PROJECT_ggml_INCLUDE="$here/ggml-lib-prefix.cmake"
-  # A cross-build can't tune whisper.cpp for the build machine's CPU (GGML_NATIVE), so it would
+  # Live captions: a cross-build can't tune whisper.cpp for this machine's CPU (GGML_NATIVE), so it would
   # be baseline x86-64 (SSE2) and captions slow. AVX2 (with FMA and F16C: Intel Haswell / AMD
   # Excavator, 2013–2015, and later) is the owner's choice (2026-11-25): such a PC is the least
   # that keeps up with live captions anyway; older CPUs can't run this Windows server.
   ggml_flags=(GGML_NATIVE=OFF GGML_AVX=ON GGML_AVX2=ON GGML_FMA=ON GGML_F16C=ON)
   for f in "${ggml_flags[@]}"; do export "${f?}"; done
-  # whisper-rs-sys doesn't rerun its build for a changed variable: a cache from a build without
-  # the prefix (ggml.a) or with other ggml flags is rebuilt.
+  # whisper-rs-sys doesn't rerun its build for a changed variable: a cache with other ggml
+  # flags is rebuilt, and so is one with ggml's libraries named libggml.a: the crate (the copy IDN
+  # is tested with, see [patch.crates-io] in Cargo.toml) links them by ggml's own name, ggml.a.
   stamp="$target_dir/$target/release/.vesper-ggml-flags"
-  if compgen -G "$target_dir/$target/release/build/whisper-rs-sys-*/out/lib/ggml.a" > /dev/null \
+  if compgen -G "$target_dir/$target/release/build/whisper-rs-sys-*/out/lib/libggml.a" > /dev/null \
     || [[ "$(cat "$stamp" 2>/dev/null)" != "${ggml_flags[*]}" ]]; then
     (cd "$root" && cargo clean --release --target "$target" -p whisper-rs-sys)
   fi

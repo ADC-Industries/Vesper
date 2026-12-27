@@ -3,11 +3,7 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { fileURLToPath } from "node:url";
 
 // Where `npm run dev` proxies /api to. Override with VESPER_SERVER=http://host:port.
-// TODO: drop the deprecated STAGE_SERVER fallback one release after the rename.
-if (!process.env.VESPER_SERVER && process.env.STAGE_SERVER) {
-  console.warn("STAGE_SERVER is deprecated and will be removed in the next release; use VESPER_SERVER");
-}
-const server = process.env.VESPER_SERVER ?? process.env.STAGE_SERVER ?? "http://127.0.0.1:5555";
+const server = process.env.VESPER_SERVER ?? "http://127.0.0.1:5555";
 /** The build's pages: Oriel, the web admin panel and the Vesper Launcher's window. */
 const PAGES: Record<string, string> = { main: "./index.html", admin: "./admin.html", launcher: "./launcher.html" };
 const bindings = fileURLToPath(new URL("../../crates/protocol/bindings", import.meta.url));

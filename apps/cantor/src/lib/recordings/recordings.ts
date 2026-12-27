@@ -12,6 +12,9 @@ export interface RecordNow {
   name: string;
   /** Its length so far, seconds, when the state was read. */
   seconds: number;
+  /** Where it is on the desk's clock (where a marker set now goes), when the state was read.
+   *  `seconds`, what the files hold, can stand still behind a slow disk. */
+  position: number;
   bytes: number;
   tracks: number;
   /** Blocks the recorder dropped (the disk too slow). */
@@ -54,6 +57,7 @@ export function readRecord(desk: unknown): RecordNow | null {
   if (!r || !name) return null;
   return {
     name,
+    position: num(r.position_s, num(r.seconds, num(r.running_s))),
     seconds: num(r.seconds, num(r.running_s)),
     bytes: num(r.bytes),
     tracks: num(r.tracks),

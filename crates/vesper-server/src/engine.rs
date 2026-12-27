@@ -1816,6 +1816,9 @@ fn render_live(
     // Render targets follow the running screens and their size / alpha / background.
     screens.retain(|id, _| runtimes.iter().any(|r| r.id == *id));
     let configs: Vec<Screen> = runtimes.iter().map(|r| r.screen()).collect();
+    if replan {
+        shared.shadow.check(shared, &data, &state, &configs, clock);
+    }
     for (rt, s) in runtimes.iter().zip(&configs) {
         let config = ScreenConfig::from(s);
         let ls = screens.entry(rt.id).or_insert_with(|| LiveScreen {
@@ -2210,6 +2213,9 @@ fn render_live(
             Ok(Some(f)) => {
                 let done = Instant::now();
                 let ms = (done - t).as_secs_f64() * 1000.0;
+                if st_first(rt) {
+                    crate::mono::mark(&format!("first render of {}", configs[i].name));
+                }
                 *lock(&rt.latest) = Some(Arc::new(f));
                 let mut st = lock(&rt.stats);
                 st.last_render_ms = Some(ms);
@@ -2238,6 +2244,10 @@ fn render_live(
     }
     pictures.prune();
     next_live_change(&data, &state, screens)
+}
+
+fn st_first(rt: &ScreenRuntime) -> bool {
+    lock(&rt.latest).is_none()
 }
 
 /// Slide pictures of stage layouts: rendered slides kept as in-memory images under made-up

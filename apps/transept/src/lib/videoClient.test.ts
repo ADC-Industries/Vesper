@@ -167,11 +167,11 @@ describe("VideoClient with IDN media", () => {
       { type: "subscribe", streams: ["vertProgram"], format: "h264" },
       { type: "subscribe", streams: ["program", "preview", "inputs"], format: "idn" },
     ]);
-    ws.text({ type: "idnSource", stream: "preview", source: "BOX (Transept (Preview))", port: 5962 });
-    ws.text({ type: "idnSource", stream: "inputs", source: "BOX (Transept (Multiview))" });
+    ws.text({ type: "idnSource", stream: "preview", source: "BOX (Transept Preview)", port: 5962 });
+    ws.text({ type: "idnSource", stream: "inputs", source: "BOX (Transept Multiview)" });
     expect(media.opened).toEqual([
-      { stream: "preview", source: "BOX (Transept (Preview))", max: { width: 960, height: 540 } },
-      { stream: "inputs", source: "BOX (Transept (Multiview))", max: { width: 1280, height: 720 } },
+      { stream: "preview", source: "BOX (Transept Preview)", max: { width: 960, height: 540 } },
+      { stream: "inputs", source: "BOX (Transept Multiview)", max: { width: 1280, height: 720 } },
     ]);
     // A picture becomes a frame; the stream goes live.
     media.handlers.get("preview")!({ state: "live", via: "machine" });
@@ -262,7 +262,7 @@ describe("VideoClient with IDN media", () => {
     );
     const m2 = new FakeMedia();
     const s2 = startedIdn(m2);
-    s2.ws.text({ type: "idnSource", stream: "preview", source: "BOX (Transept (Preview))" });
+    s2.ws.text({ type: "idnSource", stream: "preview", source: "BOX (Transept Preview)" });
     m2.handlers.get("preview")!(packed(1, 8, 4));
     expect(s2.c.transport).toBe("web");
     expect(s2.c.transportNote).toContain("can't show IDN pictures");

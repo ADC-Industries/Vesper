@@ -96,6 +96,7 @@ pub mod audio_inputs;
 pub mod cantor;
 pub mod captions;
 pub mod ccli;
+pub mod cloud_restore;
 pub mod codex;
 pub mod communication;
 pub mod config;
@@ -108,6 +109,7 @@ pub mod engine;
 pub mod exports;
 pub mod fonts_missing;
 pub mod gateways;
+pub mod gpu_load;
 pub mod heap;
 pub mod idn_doctor;
 pub mod inputs;
@@ -119,6 +121,8 @@ pub mod live_sources;
 pub mod log_tail;
 pub mod look_import;
 pub mod machine;
+pub mod media_worker;
+pub mod mono;
 pub mod mosaic;
 pub mod outputs;
 pub mod own_address;
@@ -127,6 +131,9 @@ pub mod presence;
 pub mod preview;
 pub mod releases;
 pub mod remote_compat;
+pub mod resume;
+pub mod service_on;
+pub mod shadow;
 pub mod show;
 pub mod showdocs;
 pub mod signage;
@@ -538,6 +545,9 @@ impl ScreenRuntime {
     }
 }
 
+/// How often what waits for the machine's IDN Node is looked at ([`Shared::look_for_node`]).
+const NODE_LOOK: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Notices kept for clients that connect later.
 const RECENT_NOTICES: usize = 20;
 
@@ -565,6 +575,8 @@ pub struct Shared {
     pub backups: codex::backups::Backups,
     /// The Codex's encrypted exports and imports (see [`codex::export`]).
     pub exports: codex::export::Exports,
+    /// A lost server brought back from the cloud copies ([`cloud_restore`]).
+    pub cloud_restore: cloud_restore::CloudRestore,
     /// A show box's upload of its dormant collection to the site's Codex (G15).
     pub adopt: codex::adopt::Adopter,
     /// The server is announced over mDNS (the `mdns` capability).
@@ -631,6 +643,8 @@ pub struct Shared {
     /// The video-input layer's live source whose sound plays (see [`live_sound`]); kept in
     /// step with the show state by the show actor.
     pub live_sound: Mutex<Option<live_sound::Playing>>,
+    /// Experiment: what a separate display program would hold ([`shadow`]).
+    pub shadow: shadow::Shadow,
     /// Video thumbnails (JPEG) by file, size, modification time and width.
     pub video_thumbs: Mutex<thumbs::BytesLru>,
     /// Durations of video files without a probe in their asset, by path.
@@ -655,6 +669,8 @@ pub struct Shared {
     pub ccli: ccli::CcliLog,
     /// When this server last showed each presentation and playlist live (see [`last_used`]).
     pub last_used: last_used::LastUsed,
+    /// When a client last put something live ([`service_on`]).
+    pub cues: service_on::Cues,
     /// The site's update channel and its Launchers (see [`updates`]).
     pub updates: updates::Updates,
     /// Vesper's releases on GitHub, brought into the update channel (see [`releases`]).
@@ -718,6 +734,7 @@ impl Shared {
                 .filter(|(_, _, a)| !a.is_software)
                 .map(|(d, q, _)| (d, q)),
             node: self.mosaic.machine_node(),
+            node_awaited: self.mosaic.node_awaited(),
         }
     }
 
@@ -728,6 +745,23 @@ impl Shared {
             mdns: self.mdns_on.load(Ordering::Relaxed),
             server: live_sources::discovery_server(self),
             node: self.mosaic.machine_node(),
+            node_awaited: self.mosaic.node_awaited(),
+        }
+    }
+
+    /// Gives the machine's IDN Node to what started without it: Transept's running outputs
+    /// and Cantor's desk take it as they run (blocking; every
+    /// [`NODE_LOOK`]).
+    fn look_for_node(&self) {
+        if self.transept.waits_for_node()
+            && let Some(node) = self.mosaic.machine_node()
+        {
+            self.transept.node_came(node);
+        }
+        if self.cantor.looks_again() {
+            // A stream or recording of Transept's may carry the desk's sound.
+            let streaming = self.transept_streams.status().busy;
+            self.cantor.look_again(&self.cantor_discovery(), streaming);
         }
     }
 
@@ -831,6 +865,7 @@ impl Shared {
 
     /// Hands a new show state to the render thread (called by the show actor only).
     pub fn publish(&self, state: ShowState) {
+        self.shadow.take(&self.data(), &state, &self.signage);
         *lock(&self.show) = state;
         self.version.fetch_add(1, Ordering::AcqRel);
         self.send_render(Cmd::Wake);
@@ -839,6 +874,7 @@ impl Shared {
     /// Asks the render thread to plan every screen again without a show state change (signage
     /// channels' new pictures).
     pub fn wake_render(&self) {
+        self.shadow.take(&self.data(), &self.state(), &self.signage);
         self.version.fetch_add(1, Ordering::AcqRel);
         self.send_render(Cmd::Wake);
     }
@@ -885,6 +921,13 @@ impl Shared {
             r.push_back(m.clone());
         }
         let _ = self.events.send(m);
+    }
+
+    /// Forgets the notice with `key`: clients that connect from now on aren't told of it.
+    pub fn drop_notice(&self, key: &str) {
+        lock(&self.recent_notices).retain(
+            |old| !matches!(old.as_ref(), ServerMessage::Notice { key: Some(o), .. } if o == key),
+        );
     }
 
     /// The most recent notices (oldest first).
@@ -1430,6 +1473,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     if data.screens.is_empty() {
         tracing::warn!("the data directory has no screens; nothing will be rendered");
     }
+    mono::mark("documents read");
     let data = Arc::new(data);
     // Room for a collection switch's or a reload's burst of documentChanged events (one per
     // document); a client that still falls behind gets the `lagged` notice and reloads.
@@ -1485,7 +1529,11 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     }
 
     let (tx, rx) = std::sync::mpsc::channel();
-    let initial = ShowState::initial(&data, show::load_live_look(&data.root));
+    mono::mark("site read");
+    let resumed = resume::load();
+    let resuming = resumed.is_some();
+    let initial =
+        resumed.unwrap_or_else(|| ShowState::initial(&data, show::load_live_look(&data.root)));
     let transept = Arc::new(transept::Transept::load(&config.data_dir, events.clone()));
     let transept_sound = Arc::new(transept_sound::TranseptSound::new(
         transept.clone(),
@@ -1560,6 +1608,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         videos: Mutex::new(Default::default()),
         element_plays: Default::default(),
         live_sound: Mutex::new(None),
+        shadow: shadow::Shadow::default(),
         video_thumbs: Mutex::new(thumbs::BytesLru::new(32 << 20)),
         video_durations: Mutex::new(Default::default()),
         sound: sound::Hub::start(&data.audio_device, config.audio_device.clone()),
@@ -1576,6 +1625,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         gateways: gateways::Gateways::load(&config.data_dir),
         ccli: ccli::CcliLog::new(&config.data_dir),
         last_used: last_used::LastUsed::new(&config.data_dir),
+        cues: service_on::Cues::default(),
+        cloud_restore: cloud_restore::CloudRestore::load(&config.data_dir),
         translate: translate::Translation::new(&data.root, &config.translation),
         launcher_api: config.launcher_api.clone(),
         idn_doctor: idn_doctor::IdnDoctor::new(
@@ -1620,14 +1671,28 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     // the probe stands up FFmpeg's own Vulkan instance and device, and creating an instance
     // while another thread renders through the Vulkan loader can crash it (see the `render`
     // crate docs, "One GPU device per process"; M-4).
+    mono::mark("server state made");
     tokio::task::spawn_blocking(media::warm_up).await?;
+    mono::mark("ffmpeg looked at");
     let sh = shared.clone();
     let engine = tokio::task::spawn_blocking(move || Engine::start(sh, ropts, tx, rx)).await??;
+    mono::mark("renderer ready");
+    let plays: Vec<u64> = initial.continues.keys().copied().collect();
+    let show = actor::spawn(shared.clone(), initial);
+    if resuming {
+        // The outputs open once what was live can be drawn.
+        let limit = Instant::now() + std::time::Duration::from_secs(5);
+        while plays.iter().any(|p| shared.video(*p).is_none()) && Instant::now() < limit {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        mono::mark("videos open");
+    }
     let sh = shared.clone();
     let d = data.clone();
     tokio::task::spawn_blocking(move || engine::apply_config(&sh, &d)).await?;
-
-    let show = actor::spawn(shared.clone(), initial);
+    mono::mark("outputs open");
+    resume::keep(&shared);
+    gpu_load::from_env();
     let signage_show = show.clone();
     let mirror_show = show.clone();
     let transept_show = show.clone();
@@ -1696,6 +1761,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
 
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let addr = listener.local_addr()?;
+    mono::mark("API listening");
     let _ = shared.listening.set(addr);
     let identity = shared.auth.identity();
     tracing::info!(
@@ -1914,19 +1980,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     shared.transept_streams.start();
     shared.transept_sound.start(shared.sound.engine.tap());
     shared.transept_sound.set_cantor(&shared.cantor);
-    // Cantor's audio follows video: the switcher this server runs (Transept), while it runs.
-    let weak = Arc::downgrade(&shared);
-    shared.cantor.set_switcher(Arc::new(move || {
-        let sh = weak.upgrade()?;
-        let st = sh.transept.status();
-        if !st.running {
-            return None;
-        }
-        Some(protocol::CantorSwitcher {
-            name: output::idn::full_name(transept::PROGRAM_NAME).ok()?,
-            cameras: st.cameras.into_iter().map(|c| c.camera.name).collect(),
-        })
-    }));
     shared.transept.set_host(Arc::new(TranseptHost(
         Arc::downgrade(&shared),
         transept_show.downgrade(),
@@ -1942,12 +1995,37 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     shared.cantor.set_tap(Arc::new(move || {
         weak.upgrade().map(|sh| sh.sound.engine.tap())
     }));
+    // A recording that stopped by itself is told to every client (Oriel shows notices).
+    let weak = Arc::downgrade(&shared);
+    shared.cantor.set_notifier(Arc::new(move |message| {
+        let Some(sh) = weak.upgrade() else { return };
+        let key = cantor::alerts::NOTICE_KEY;
+        match message {
+            Some(m) => sh.notice_keyed(NoticeLevel::Error, m, Some(key.to_string())),
+            None => sh.drop_notice(key),
+        }
+    }));
     let sh = shared.clone();
     tokio::task::spawn_blocking(move || {
         let discovery = sh.cantor_discovery();
         // Recordings into the Codex's media library while this box hosts it.
         sh.cantor.set_library(sh.cantor_library());
         sh.cantor.start_saved(&discovery);
+    });
+
+    // What started without the machine's IDN Node (nothing of it goes out until the Node is
+    // there), and a desk whose folder another one still held: looked at again.
+    let weak = Arc::downgrade(&shared);
+    let mut stop_waits = stx.subscribe();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(NODE_LOOK) => {}
+                _ = stop_waits.wait_for(|s| *s) => break,
+            }
+            let Some(sh) = weak.upgrade() else { break };
+            let _ = tokio::task::spawn_blocking(move || sh.look_for_node()).await;
+        }
     });
 
     // Cantor's phones: their expiry dates, looked at every second.
@@ -1986,17 +2064,59 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     });
 
     // Scheduled Codex exports: the schedule looked at every `tick` (and uploaded imports that
-    // waited too long dropped).
+    // waited too long dropped). Their folder is told to the machine's IDN Node, whose part of
+    // the site's cloud backup copies it: at the first look, again until it was taken, then
+    // every ten minutes (a Node whose state was cleared learns it anew).
     let sh = shared.clone();
     let mut stop_exports = stx.subscribe();
+    let nodes = mosaic_nodes.clone();
     tokio::spawn(async move {
+        const TOLD_AGAIN: std::time::Duration = std::time::Duration::from_secs(600);
         let tick = sh.exports.options().tick;
+        let folder =
+            vesper_codex::export::Paths::new(&sh.codex_server().data().root).default_folder();
+        let mut told: Option<std::time::Instant> = None;
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(tick) => {}
                 _ = stop_exports.wait_for(|s| *s) => break,
             }
             sh.exports.tick(&sh.codex_server()).await;
+            // Once they are on, though the first isn't made yet: the backup then lists them.
+            if told.is_none_or(|t| t.elapsed() >= TOLD_AGAIN)
+                && (folder.is_dir()
+                    || (sh.exports.status(&sh.codex_server()).await).is_ok_and(|s| s.active))
+            {
+                let (nodes, folder) = (nodes.clone(), folder.clone());
+                match tokio::task::spawn_blocking(move || nodes.tell_exports(&folder)).await {
+                    Ok(Ok(())) => told = Some(std::time::Instant::now()),
+                    Ok(Err(e)) => tracing::debug!("the exports' folder for the cloud backup: {e}"),
+                    Err(e) => tracing::warn!("the exports' folder for the cloud backup: {e}"),
+                }
+            }
+        }
+    });
+
+    // A lost server restored here: its media, once the server started as it.
+    tokio::spawn(cloud_restore::run(shared.clone(), stx.subscribe()));
+
+    // The site's transfers to and from storage are paused while a service is on.
+    let sh = shared.clone();
+    let mut stop_service = stx.subscribe();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(service_on::EVERY) => {}
+                _ = stop_service.wait_for(|s| *s) => break,
+            }
+            let sh = sh.clone();
+            let told = tokio::task::spawn_blocking(move || {
+                let restoring = sh.library.restoring();
+                sh.site.service_on(service_on::on(&sh), restoring);
+            });
+            if let Err(e) = told.await {
+                tracing::warn!("pausing transfers for a service: {e}");
+            }
         }
     });
 

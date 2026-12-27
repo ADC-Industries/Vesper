@@ -9,7 +9,6 @@ import {
   damagedWarning,
   defaultChoices,
   deviceKindLine,
-  deviceName,
   deviceSummary,
   healthText,
   importNote,
@@ -48,17 +47,14 @@ describe("devices", () => {
       "3 devices · 2 online · 1 needs attention",
     );
     expect(deviceSummary([{ health: "online" }])).toBe("1 device · 1 online");
-  });
-  it("names the Codex's own membership", () => {
-    expect(deviceName({ name: "Codex", builtIn: true })).toBe("Codex (built-in)");
-    expect(deviceName({ name: "Chapel Box" })).toBe("Chapel Box");
+    // The server's own services are no machines.
+    expect(deviceSummary([{ health: "online" }, { health: "online", builtIn: true }, { health: "online", builtIn: true }])).toBe("1 device · 1 online");
   });
   it("says what a device is, and that it relays pairings", () => {
     const d = { kind: "app", node: false };
     expect(deviceKindLine(d)).toBe("App");
     expect(deviceKindLine({ ...d, node: true, relay: true })).toBe("App · IDN Node · Relays pairings");
     expect(deviceKindLine({ ...d, kind: "output" })).toBe("Output");
-    expect(deviceKindLine({ ...d, builtIn: true, relay: true })).toBe("Part of Vesper on this server");
   });
   it("offers the relay toggle only for a Vesper box, or to take a mark off (M-6)", () => {
     const d = { kind: "app", name: "LOBBY (Vesper)", health: "online" as const };
@@ -218,6 +214,10 @@ describe("site manager status", () => {
     );
     expect(damagedWarning({ settingsDamaged: true, you: you("admin") })).toContain("keeping Full users is enough");
     expect(damagedWarning({ you: you("admin") })).toBeNull();
+    expect(damagedWarning({ noAdminUser: true, you: you("viewer") })).toBe(
+      "This site has no admin user left, so paired computers can only view. Add an admin user in Security on the server machine.",
+    );
+    expect(damagedWarning({ noAdminUser: true, you: you("admin") })).toContain("Add an admin user in Security.");
     expect(damagedWarning({ settingsDamaged: false, you: you("viewer") })).toBeNull();
     expect(damagedWarning(null)).toBeNull();
   });

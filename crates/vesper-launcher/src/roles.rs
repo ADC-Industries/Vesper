@@ -15,7 +15,7 @@
 //! | Oriel | `orielInstall` (from the site's channel, else GitHub, or the packages given) | `orielRemove` (apt remove; Windows: its uninstaller, silent) |
 //! | Transept | `transeptInstall` (as Oriel) | `transeptRemove` (as Oriel) |
 //! | Cantor | `cantorInstall` (as Oriel) | `cantorRemove` (as Oriel) |
-//! | Vesper server | `serverInstall`, then `serverOn`; for a server joining a site `siteJoin` (the server joins it, `POST /api/v1/site/join` on this PC); `ownJoin` (the Launcher joins its own server's site with that server's code) | `serverOff`, `serverBackup` (its library and settings copied into the Launcher's `backups/`), `serverRemove` |
+//! | Vesper server | `serverInstall`, then `serverOn`; for a server joining a site `siteJoin` (the server joins it, `POST /api/v1/site/join` on this PC); for one set up from a backup `restore` ([`crate::restore`]); `ownJoin` (the Launcher joins its own server's site with that server's code) | `serverOff`, `serverBackup` (its library and settings copied into the Launcher's `backups/`), `serverRemove` |
 //! | Codex | `library`: the server's library here or the site's (recorded; the server keeps a library by itself while it runs its own site) | the same step |
 //! | Mosaic Display | as the display box role above | `mosaicOff`, then `mosaicRemove` |
 //!
@@ -206,6 +206,8 @@ pub enum Step {
     Library,
     /// The server here joins the chosen site as another of its servers.
     SiteJoin,
+    /// The server here takes a lost server's place from its backup ([`crate::restore`]).
+    Restore,
     /// The Launcher joins the site of the server on this PC (with that server's code).
     OwnJoin,
 }
@@ -231,6 +233,7 @@ impl Step {
             Step::MosaicRemove => "mosaicRemove",
             Step::Library => "library",
             Step::SiteJoin => "siteJoin",
+            Step::Restore => "restore",
             Step::OwnJoin => "ownJoin",
         }
     }
@@ -270,6 +273,7 @@ impl Step {
             Step::MosaicRemove => "Remove Vesper Mosaic Display",
             Step::Library => "Set where the site's library is kept",
             Step::SiteJoin => "Join the server to the site",
+            Step::Restore => "Restore the backup",
             Step::OwnJoin => "Join this PC's Launcher to the site",
         }
     }
@@ -387,6 +391,10 @@ pub fn plan_machine(h: &MachineHave, want: &MachineWant) -> Vec<Step> {
             steps.push(Step::SiteJoin);
         }
         if !h.joined {
+            // Before the Launcher joins: the restore replaces the server's site.
+            if want.site.mode == crate::machine::SiteMode::Restore {
+                steps.push(Step::Restore);
+            }
             steps.push(Step::OwnJoin);
         }
     }
@@ -1030,6 +1038,7 @@ impl Launcher {
             Step::ServerBackup => self.backup_server().await,
             Step::Library => self.set_library(),
             Step::SiteJoin => self.server_join_site().await,
+            Step::Restore => self.restore_server().await,
             Step::OwnJoin => self.own_join().await,
 
             Step::MosaicOff => {
@@ -1682,6 +1691,17 @@ mod tests {
             plan_machine(&bare, &want("server", &[], joining("main.local"))),
             vec![ServerInstall, ServerOn, Library, SiteJoin, OwnJoin]
         );
+        // A lost server's place: restored before the Launcher joins, once.
+        let lost = crate::machine::SiteChoice {
+            mode: crate::machine::SiteMode::Restore,
+            ..Default::default()
+        };
+        assert_eq!(
+            plan_machine(&bare, &want("server", &[], lost.clone())),
+            vec![ServerInstall, ServerOn, Library, Restore, OwnJoin]
+        );
+        let back = have(&["server"], &["presentation"], true);
+        assert!(!plan_machine(&back, &want("server", &[], lost)).contains(&Restore));
         assert_eq!(
             plan_machine(&bare, &want("display", &[], new.clone())),
             vec![ServerOff, MosaicInstall, MosaicOn, MosaicJoin]

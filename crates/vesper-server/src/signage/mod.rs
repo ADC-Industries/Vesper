@@ -726,6 +726,54 @@ impl Signage {
         plan
     }
 
+    /// Experiment ([`crate::shadow`]): the presentations and media every playlist uses.
+    pub fn shadow_uses(&self) -> (Vec<model::PresentationId>, Vec<model::MediaAssetId>) {
+        let (mut p, mut a) = (Vec::new(), Vec::new());
+        for it in lock(&self.store).playlists.iter().flat_map(|l| &l.items) {
+            match &it.content {
+                SignageContent::Slide { presentation, .. } => {
+                    p.extend(presentation.parse().ok().map(model::PresentationId))
+                }
+                SignageContent::Image { asset } | SignageContent::Video { asset, .. } => {
+                    a.extend(asset.parse().ok().map(model::MediaAssetId))
+                }
+                _ => {}
+            }
+        }
+        (p, a)
+    }
+
+    /// Experiment ([`crate::shadow`]): every item of every playlist as built from `data`.
+    pub fn shadow_facts(&self, data: &ShowData) -> std::collections::BTreeMap<String, String> {
+        let store = lock(&self.store).clone();
+        let cache = lock(&self.cache).clone();
+        let wx = wx(&cache, &store.settings, now_ms());
+        let zone = model::Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let mut out = std::collections::BTreeMap::new();
+        for (i, it) in store.playlists.iter().flat_map(|l| &l.items).enumerate() {
+            let r = compose::item(&it.content, data, None, wx.as_ref(), zone, Size::HD);
+            let r = r.map(|(mut s, c)| {
+                compose::stamp(&mut s, "shadow");
+                let v = crate::element_video::video_elements(&s, &data.content.assets);
+                format!(
+                    "{} {c:?} {v:?}",
+                    serde_json::to_string(&s).unwrap_or_default()
+                )
+            });
+            out.insert(format!("signage{i}"), format!("{r:?}"));
+            out.insert(format!("signage{i}/title"), title(it, data, &store));
+        }
+        for ch in &store.channels {
+            let size = data
+                .screens
+                .iter()
+                .find(|s| matches!(&s.kind, ScreenKind::Signage { channel } if *channel == ch.id))
+                .map(|s| s.size);
+            out.insert(format!("signage/{}", ch.name), format!("{size:?}"));
+        }
+        out
+    }
+
     /// The stills of channel `id`'s playlist at `now` for a display box's fallback slideshow
     /// (Mosaic, `docs/MOSAIC-DISPLAY-PLAN.md` §5): every item that can show, built for a whole
     /// screen of `size` without the zones (a clock, countdown or ticker would be stale while

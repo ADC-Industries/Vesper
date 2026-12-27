@@ -1211,11 +1211,11 @@ impl Handler for CodexHandler {
 
     /// IDN's `file_for`: an archived item is brought back by itself and the fetch is told
     /// why it waits (restoring, bucket unreachable) instead of "no such file".
-    fn file(&self, from: &Peer, id: &str) -> Result<Option<PathBuf>, String> {
+    fn file(&self, from: &Peer, id: &str, token: Option<&str>) -> Result<Option<PathBuf>, String> {
         let Some(lib) = self.sh.upgrade().and_then(|sh| sh.library().server()) else {
             return Ok(None);
         };
-        lib.file_for(from, id)
+        lib.file_for(from, id, token)
     }
 
     fn on_push(&self, from: &Peer, offer: &FileInfo) -> Option<Box<dyn FileSink>> {

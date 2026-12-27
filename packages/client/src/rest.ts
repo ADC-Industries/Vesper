@@ -77,6 +77,7 @@ import type {
   PairPending,
   PairResponse,
   PlaylistDetail,
+  PlaylistMedia,
   PlaylistTreeNode,
   Presentation,
   PresentationSummary,
@@ -351,6 +352,10 @@ export class RestClient {
   };
   playlists = () => this.get<PlaylistTreeNode[]>("/playlists");
   playlist = (id: string) => this.get<PlaylistDetail>(`/playlists/${id}`);
+  /** How the media of the playlist's items stand on the server. */
+  playlistMedia = (id: string) => this.get<PlaylistMedia>(`/playlists/${id}/media`);
+  /** The same, after asking for them before the rest of what is still to be copied there. */
+  playlistMediaFirst = (id: string) => this.request<PlaylistMedia>("POST", `/playlists/${id}/media/first`);
   looks = () => this.get<Look[]>("/looks");
   // Looks (crates/protocol/README.md "Looks"): documents with revisions; edits send If-Match.
   look = (id: string) => this.get<LookEntry>(`/looks/${id}`);

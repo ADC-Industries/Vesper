@@ -1545,6 +1545,7 @@ fn site_wire_shapes() {
         error: None,
         api_error: None,
         settings_damaged: false,
+        no_admin_user: false,
         join_mode: JoinMode::CodeOrApproval,
         pairing_open: false,
         site_id: Some("0123456789abcdef".into()),
@@ -1649,12 +1650,15 @@ fn site_wire_shapes() {
     );
     assert!(round_trip(&status).get("apiError").is_none());
     assert!(round_trip(&status).get("settingsDamaged").is_none());
+    assert!(round_trip(&status).get("noAdminUser").is_none());
     let damaged = SiteStatus {
         settings_damaged: true,
+        no_admin_user: true,
         ..status.clone()
     };
     agree("SiteStatus", &damaged);
     assert_eq!(round_trip(&damaged)["settingsDamaged"], true);
+    assert_eq!(round_trip(&damaged)["noAdminUser"], true);
     let without_api = SiteStatus {
         api_port: None,
         api_certificate_sha256: None,
@@ -2150,4 +2154,87 @@ fn remote_access_settings() {
         json!({"machineLink": "yes", "voice": "viaWebsocket", "siteMedia": "no"})
     );
     assert_eq!(v["stunDefault"][0], "stun.example.org:3478");
+}
+
+#[test]
+fn cantor_warnings_wire_shapes() {
+    // Every kind, with all its fields and without the optional ones.
+    let shapes = [
+        (
+            CantorProblem::NotSaved {
+                file: "desk.json".into(),
+                error: "Permission denied".into(),
+            },
+            json!({"kind": "notSaved", "file": "desk.json", "error": "Permission denied"}),
+        ),
+        (
+            CantorProblem::PluginFailed {
+                strip: "channel 3".into(),
+                plugin: Some("Warm Compressor".into()),
+                error: "no plugin".into(),
+            },
+            json!({"kind": "pluginFailed", "strip": "channel 3", "plugin": "Warm Compressor",
+                   "error": "no plugin"}),
+        ),
+        (
+            CantorProblem::PluginFailed {
+                strip: String::new(),
+                plugin: None,
+                error: "no plugin".into(),
+            },
+            json!({"kind": "pluginFailed", "strip": "", "error": "no plugin"}),
+        ),
+        (
+            CantorProblem::RecordingTrouble {
+                recording: "Evening".into(),
+                error: "slow".into(),
+            },
+            json!({"kind": "recordingTrouble", "recording": "Evening", "error": "slow"}),
+        ),
+        (
+            CantorProblem::DiskLow {
+                recording: "Evening".into(),
+                free_bytes: Some(2_800_000_000),
+            },
+            json!({"kind": "diskLow", "recording": "Evening", "freeBytes": 2_800_000_000_u64}),
+        ),
+        (
+            CantorProblem::DiskLow {
+                recording: "Evening".into(),
+                free_bytes: None,
+            },
+            json!({"kind": "diskLow", "recording": "Evening"}),
+        ),
+        (
+            CantorProblem::WaitingForNode { node_here: true },
+            json!({"kind": "waitingForNode", "nodeHere": true}),
+        ),
+    ];
+    for (problem, wire) in shapes {
+        // A kind added later must be added here too.
+        match &problem {
+            CantorProblem::NotSaved { .. }
+            | CantorProblem::PluginFailed { .. }
+            | CantorProblem::RecordingTrouble { .. }
+            | CantorProblem::DiskLow { .. }
+            | CantorProblem::WaitingForNode { .. } => {}
+        }
+        agree("CantorProblem", &problem);
+        assert_eq!(round_trip(&problem), wire);
+    }
+    let stopped = CantorRecordingStopped {
+        id: 4,
+        recording: "Evening".into(),
+        started: true,
+        at_ms: 1_000,
+        why: "full".into(),
+        free_bytes: Some(0),
+        kept_seconds: Some(4.5),
+    };
+    agree("CantorRecordingStopped", &stopped);
+    assert_eq!(
+        round_trip(&stopped),
+        json!({"id": 4, "recording": "Evening", "started": true, "atMs": 1_000, "why": "full",
+               "freeBytes": 0, "keptSeconds": 4.5})
+    );
 }

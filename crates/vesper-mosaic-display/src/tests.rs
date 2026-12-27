@@ -1393,6 +1393,7 @@ mod join {
             found: true,
             locked: false,
             revoked: false,
+            damaged: false,
             joined: true,
             last_active: 0,
             via: vesper_idn_host::SiteVia::Lan,

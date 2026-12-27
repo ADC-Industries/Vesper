@@ -28,11 +28,9 @@
 //!   [`protocol::CANTOR_VESPER_CHANNEL`] and the next (any channel may take them later).
 //! - **Commands** are the engine's own (merge patches), through the allow-list in
 //!   [`commands`]; a snapshot recall without a fade takes the one kept for it. Cantor Live's
-//!   auto-mix, audio follows video (a channel following a camera of this server's Transept),
-//!   starters (the desk kept as a snapshot first; offered on a new desk: the status's
+//!   auto-mix, starters (the desk kept as a snapshot first; offered on a new desk: the status's
 //!   `offerStarters`) and feedback (the status's `feedback`): [`live`]. Cantor Live 3: markers
-//!   in recordings, by hand and by themselves as the show runs ([`markers`]), and the track
-//!   player with its tracks folder and a slide's "Start track" ([`tracks`]); the control
+//!   in recordings, by hand and by themselves as the show runs ([`markers`]); the control
 //!   surfaces, Mackie Control and OSC ([`surfaces`]).
 //! - **Events:** a watcher thread waits on the engine's changes (`Console::wait_change`) and
 //!   sends `cantorChanged` with Vesper's [`CantorStatus`] (the desk's version in it), at most
@@ -47,6 +45,9 @@
 //! - **Falling behind** ([`behind`]): IDN's `behind` events (the desk's typed events,
 //!   `Console::failure_events`) become the status's `behind`, so `cantorChanged` goes once
 //!   when the desk starts being behind and once when it is on time again, never per block.
+//! - **Warnings** ([`alerts`]): a recording that stopped by itself or didn't start (the
+//!   status's `recordingStopped`, until a person puts it aside or a recording runs again), and
+//!   what is wrong on the desk now (`problems`: its files not saved, a failed plugin).
 //! - **Transept** takes the desk's stream bus for the stream while the desk runs, and its
 //!   stream mix strip moves that bus ([`stream`]).
 //! - **The engineer's PC** ([`monitor`]): the headphone bus (PFL, or AFL with the desk's
@@ -73,6 +74,7 @@
 //!   phones' port alike) and gives the phones' port its certificate. Without the Site Manager
 //!   here, the machine's IDN Node's membership stands in.
 
+pub mod alerts;
 pub mod behind;
 pub mod commands;
 pub mod iem_port;
@@ -84,10 +86,10 @@ pub mod recordings;
 pub mod routing;
 pub mod stream;
 pub mod surfaces;
-pub mod tracks;
 pub mod voice;
 
 use crate::lock;
+use idn_common::code::{Code, Refusal, code_of};
 use idn_mixer::{Console, ConsoleConfig};
 use monitor::Phones;
 use protocol::{
@@ -136,6 +138,17 @@ const WATCH_EVERY: Duration = Duration::from_millis(500);
 /// How long a stop waits for the threads to let go of the desk before dropping it anyway.
 const LET_GO: Duration = Duration::from_secs(3);
 
+/// How long after it was last used a desk that started before the machine's IDN Node may be
+/// started again by itself ([`Cantor::look_again`]).
+const IDLE: Duration = Duration::from_secs(600);
+
+/// An output louder than this (dBFS, peak) is sound.
+const SOUND_DB: f32 = -60.0;
+
+/// The status's problem while the desk before still holds the folder.
+const STILL_HELD: &str =
+    "the desk before it is still ending; this one starts by itself in a few seconds";
+
 /// What is kept in [`SETTINGS_FILE`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,9 +194,6 @@ struct Doc {
     /// Vesper's automatic markers are off (they are on by default).
     #[serde(default)]
     auto_markers_off: bool,
-    /// The track player's set list (track folders in order), as the Tracks page keeps it.
-    #[serde(default)]
-    set_list: Vec<String>,
     /// The control surfaces (Mackie Control, OSC); off by default ([`surfaces`]).
     #[serde(default)]
     surfaces: surfaces::SurfacesDoc,
@@ -220,6 +230,9 @@ pub struct Discovery {
     pub server: Option<String>,
     /// This machine's IDN Node, when the server has one.
     pub node: Option<Arc<idn_open_protocol::node::Node>>,
+    /// The machine is to have a Node: with none in `node` it is late, and the desk's outputs
+    /// on the network take no receiver until it is there ([`Cantor::look_again`]).
+    pub node_awaited: bool,
 }
 
 /// Makes a tap of Vesper's program audio bus (`None`: the server is gone).
@@ -238,6 +251,14 @@ struct Desk {
     surfaces: Mutex<surfaces::Running>,
     /// It falling behind real time, as its `behind` events said ([`behind`]).
     behind: Mutex<Option<protocol::CantorBehind>>,
+    /// It started without the machine's IDN Node, which was to be there: it takes the Node's
+    /// encryption as it runs, and the rest of the Node's (the site's clock, inputs from the
+    /// routing matrix) with a new start while nobody uses it ([`Cantor::look_again`]).
+    before_node: bool,
+    /// The Node is there, but the desk couldn't take its encryption yet.
+    node_here: AtomicBool,
+    /// When a person or sound last used it ([`Cantor::look_again`]; `None`: never).
+    used: Mutex<Option<Instant>>,
 }
 
 #[derive(Default)]
@@ -249,10 +270,29 @@ struct Inner {
     sent: Option<CantorStatus>,
     /// A PC's talkback microphone is connected.
     talker: bool,
+    /// The desk is to be started again shortly: its folder is still held by the one before.
+    again: Again,
+    /// The recording that stopped by itself or didn't start ([`alerts`]).
+    stopped: Option<protocol::CantorRecordingStopped>,
+    /// What is wrong on the running desk now, as last looked at ([`Cantor::look_at_problems`]).
+    problems: Vec<protocol::CantorProblem>,
     /// Vesper's own settings' version ([`CantorStatus::config_version`]): grows with every
-    /// change of [`Doc`]. Not kept: it starts at the server's start time in milliseconds, so it
+    /// change of [`Doc`], and of `stopped` and `problems` (so an older read never brings a
+    /// warning back). Not kept: it starts at the server's start time in milliseconds, so it
     /// never goes back across a restart.
     config: u64,
+}
+
+/// What the next look does about a desk whose folder the one before still held
+/// ([`Cantor::look_again`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Again {
+    #[default]
+    No,
+    /// Starts it.
+    Start,
+    /// Takes the restored settings ([`Cantor::reload_restored`]), which start it.
+    Restore,
 }
 
 /// Starts and stops take turns here; `stopped` once the server stops. Lock order: `turn`,
@@ -273,8 +313,6 @@ pub struct Cantor {
     saving: Mutex<()>,
     inner: Mutex<Inner>,
     tap: OnceLock<TapSource>,
-    /// The switcher this server runs, for audio follows video ([`Cantor::set_switcher`]).
-    switcher: OnceLock<live::SwitcherSource>,
     phones: Arc<Phones>,
     /// Held while the phones' allow list is read and pushed to IDN Voice, so two pushes never
     /// cross ([`Cantor::voice_sync`]).
@@ -291,6 +329,8 @@ pub struct Cantor {
     /// The machine's IDN Node the desk last started with (its membership when Cantor has
     /// none of its own).
     node: Mutex<Option<Arc<idn_open_protocol::node::Node>>>,
+    /// The desk last started: while something holds it, so is its folder.
+    last: Mutex<Weak<Console>>,
     /// The phones' port asked for (0: any free one), and the port while it serves.
     phone_port: u16,
     phones_port: Mutex<Option<iem_port::PhonePort>>,
@@ -304,6 +344,13 @@ pub struct Cantor {
     library_rescan: Mutex<Option<Instant>>,
     /// What the automatic markers last marked ([`Cantor::show_cue`]).
     last_cue: Mutex<markers::LastCue>,
+    /// Held while a recording is started, stopped, or closed after it stopped by itself, so
+    /// closing one never ends the next ([`alerts`]). Taken before `inner`.
+    recording: Mutex<()>,
+    /// The file of `Inner::stopped` as it stands ([`alerts::STOPPED_FILE`]).
+    stopped_file: Mutex<alerts::StoppedFile>,
+    /// Tells every client of this server something ([`Cantor::set_notifier`]).
+    notifier: OnceLock<alerts::Notifier>,
 }
 
 /// The one PC talking ([`Cantor::claim_talker`]): let go when dropped, which turns talk
@@ -350,10 +397,10 @@ impl Cantor {
                 config: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64),
+                stopped: alerts::read_stopped(root),
                 ..Inner::default()
             }),
             tap: OnceLock::new(),
-            switcher: OnceLock::new(),
             phones: Arc::new(Phones::default()),
             voice_sync: Mutex::new(()),
             voice_resync: Mutex::new(None),
@@ -361,12 +408,16 @@ impl Cantor {
             talk_to: Mutex::new(voice::TalkTo::default()),
             member: vesper_codex::member::OwnMembership::named(root, MEMBER_DIR, MEMBER_NAME),
             node: Mutex::new(None),
+            last: Mutex::new(Weak::new()),
             phone_port,
             phones_port: Mutex::new(None),
             stopped: AtomicBool::new(false),
             library: Mutex::new(None),
             library_rescan: Mutex::new(None),
             last_cue: Mutex::new(markers::LastCue::default()),
+            recording: Mutex::new(()),
+            stopped_file: Mutex::new(alerts::StoppedFile::default()),
+            notifier: OnceLock::new(),
         }
     }
 
@@ -430,16 +481,6 @@ impl Cantor {
     /// Lends the desk Vesper's program sound (the server's start; once).
     pub fn set_tap(&self, tap: TapSource) {
         let _ = self.tap.set(tap);
-    }
-
-    /// Lends the desk the switcher this server runs (the server's start; once).
-    pub fn set_switcher(&self, s: live::SwitcherSource) {
-        let _ = self.switcher.set(s);
-    }
-
-    /// The switcher this server runs now (`None`: none).
-    fn switcher(&self) -> Option<protocol::CantorSwitcher> {
-        self.switcher.get().and_then(|f| f())
     }
 
     /// Starts the desk if the setting is on (the server's start; blocking).
@@ -538,17 +579,14 @@ impl Cantor {
 
     /// Vesper's status.
     pub fn status(&self) -> CantorStatus {
-        let switcher = self.switcher();
-        let inner = lock(&self.inner);
-        status_of(&inner, switcher)
+        status_of(&lock(&self.inner))
     }
 
     /// The status and the desk's state.
     pub fn state(&self) -> CantorState {
-        let switcher = self.switcher();
         let (status, desk) = {
             let inner = lock(&self.inner);
-            (status_of(&inner, switcher), inner.desk.clone())
+            (status_of(&inner), inner.desk.clone())
         };
         // The clock is the state's own (`samples_run`), so the soundcheck's place and the desk's
         // time agree.
@@ -578,6 +616,13 @@ impl Cantor {
         discovery: &Discovery,
     ) -> Result<CantorState, ApiError> {
         let turn = lock(&self.turn);
+        if lock(&self.inner).again == Again::Restore {
+            // (Saved now, the setting would replace the restored file, not taken yet.)
+            return Err(ApiError::new(
+                ErrorCode::Unavailable,
+                "a restored desk is being put in place: try again in a moment",
+            ));
+        }
         let before = lock(&self.inner).doc.block();
         self.update_doc(|d| {
             d.enabled = enabled;
@@ -603,6 +648,7 @@ impl Cantor {
             let desk = {
                 let mut inner = lock(&self.inner);
                 inner.problem = None;
+                inner.again = Again::No;
                 inner.desk.take()
             };
             shut(desk);
@@ -610,6 +656,103 @@ impl Cantor {
         drop(turn);
         self.publish();
         Ok(self.state())
+    }
+
+    /// A look is wanted ([`Cantor::look_again`]): the desk started before the machine's IDN
+    /// Node, or waits for the desk before it to let go of its folder.
+    pub fn looks_again(&self) -> bool {
+        let inner = lock(&self.inner);
+        inner.again != Again::No || inner.desk.as_ref().is_some_and(|d| d.before_node)
+    }
+
+    /// Looks again at a desk that couldn't start as it should (blocking; every few seconds
+    /// while [`Cantor::looks_again`]). One whose folder the desk before still held is started.
+    /// One that started before the machine's IDN Node was there sends nothing on the network
+    /// (never unencrypted instead; the status's `waitingForNode`) until the Node is there: then
+    /// it takes the Node's encryption as it runs, nothing interrupted. The rest of the Node's
+    /// (the site's clock, inputs from the routing matrix) comes with a new start, made only
+    /// while nobody uses the desk. In use: a recording, the soundcheck, an export, a PC or a
+    /// phone on it, `streaming` (Transept's stream may carry its sound), and [`IDLE`] after
+    /// sound last left it or a person last changed something.
+    pub fn look_again(self: &Arc<Self>, discovery: &Discovery, streaming: bool) {
+        let turn = lock(&self.turn);
+        let (again, desk, enabled) = {
+            let inner = lock(&self.inner);
+            (inner.again, inner.desk.clone(), inner.doc.enabled)
+        };
+        match again {
+            Again::Restore => {
+                drop((desk, turn));
+                return self.reload_restored(discovery);
+            }
+            Again::Start if enabled && desk.is_none() => {
+                self.start_desk(&turn, discovery);
+                drop(turn);
+                return self.publish();
+            }
+            _ => lock(&self.inner).again = Again::No,
+        }
+        let Some(desk) = desk.filter(|d| d.before_node) else {
+            return;
+        };
+        if streaming || self.used_now(&desk) {
+            *lock(&desk.used) = Some(Instant::now());
+        }
+        let idle = lock(&desk.used).is_none_or(|t| t.elapsed() >= IDLE);
+        match &discovery.node {
+            Some(_) if idle => {
+                drop(desk);
+                tracing::info!(
+                    "Cantor: this machine's IDN Node is there: the desk starts again with it (nobody uses it)"
+                );
+                let old = lock(&self.inner).desk.take();
+                shut(old);
+                self.start_desk(&turn, discovery);
+            }
+            Some(node) if desk.console.waits_for_node() => {
+                match desk.console.take_encryption(node.clone()) {
+                    Ok(()) => {
+                        *lock(&self.node) = Some(node.clone());
+                        desk.node_here.store(false, Ordering::Relaxed);
+                        tracing::info!(
+                            "Cantor: this machine's IDN Node is there: the desk's network outputs are open"
+                        );
+                    }
+                    // Tried again at the next look (said once).
+                    Err(e) => {
+                        if !desk.node_here.swap(true, Ordering::Relaxed) {
+                            tracing::warn!(
+                                "Cantor: the desk couldn't take the IDN Node's encryption yet: {e}"
+                            );
+                        }
+                    }
+                }
+            }
+            Some(_) => {}
+            None => desk.node_here.store(false, Ordering::Relaxed),
+        }
+        drop(turn);
+        self.publish();
+    }
+
+    /// Whether somebody or some sound is on `desk` right now ([`Cantor::look_again`]).
+    fn used_now(&self, desk: &Desk) -> bool {
+        if lock(&self.inner).talker || self.phones.listened() {
+            return true;
+        }
+        let state = desk.console.state();
+        let phones = |v: &Value| {
+            v.as_array().is_some_and(|l| !l.is_empty()) || v.as_u64().is_some_and(|n| n > 0)
+        };
+        !state["record"].is_null()
+            || !state["soundcheck"].is_null()
+            || phones(&state["iem"]["phones"])
+            || desk
+                .console
+                .meters_view()
+                .outputs
+                .iter()
+                .any(|o| o.peak > SOUND_DB)
     }
 
     /// Takes [`SETTINGS_FILE`] as a settings restore wrote it (blocking): the desk stopped,
@@ -627,9 +770,19 @@ impl Cantor {
         let desk = {
             let mut inner = lock(&self.inner);
             inner.problem = None;
+            inner.again = Again::No;
             inner.desk.take()
         };
-        shut(desk);
+        let gone = shut(desk);
+        if bundle.is_some() && !(gone && lock(&self.last).strong_count() == 0) {
+            // The old desk saves itself as it ends: the restored files come after that, from
+            // the settings file as the restore wrote it.
+            let mut inner = lock(&self.inner);
+            inner.again = Again::Restore;
+            inner.problem = Some(STILL_HELD.into());
+            drop((inner, turn));
+            return self.publish();
+        }
         if let Some(files) = bundle
             && let Err(e) = self.unbundle(&files)
         {
@@ -661,7 +814,15 @@ impl Cantor {
     /// one said (`command N (cmd): why`, joined by `; `), with the first one's code. `409`
     /// while Cantor is off, `503` while its desk doesn't run.
     pub fn run(&self, cmds: &[CantorCommand]) -> Result<CantorState, ApiError> {
+        // A warning is put aside whether the desk runs or not.
+        if let [c] = cmds
+            && c.cmd == commands::RECORDING_STOPPED_DISMISS
+        {
+            self.dismiss_stopped(commands::stopped_id(&c.body)?);
+            return Ok(self.state());
+        }
         let desk = self.desk()?;
+        *lock(&desk.used) = Some(Instant::now());
         let mut refusals: Vec<ApiError> = Vec::new();
         for (i, c) in cmds.iter().enumerate() {
             if let Err(mut e) = self.run_one(&desk, c) {
@@ -739,6 +900,10 @@ impl Cantor {
                 self.update_doc(|d| std::mem::replace(&mut d.offer_starters, false))?;
                 return Ok(());
             }
+            commands::RECORDING_STOPPED_DISMISS => {
+                self.dismiss_stopped(commands::stopped_id(&c.body)?);
+                return Ok(());
+            }
             commands::WEDGES => {
                 let w = commands::wedges(&c.body)?;
                 self.update_doc(|d| {
@@ -765,9 +930,6 @@ impl Cantor {
                 let on = commands::auto_markers(&c.body)?;
                 self.update_doc(|d| std::mem::replace(&mut d.auto_markers_off, !on) == on)?;
                 return Ok(());
-            }
-            commands::SET_LIST => {
-                return self.set_set_list(tracks::set_list_body(&c.body)?);
             }
             commands::RECALL_DEFAULTS => {
                 let (scope, fade) = commands::recall_defaults(&c.body)?;
@@ -831,26 +993,6 @@ impl Cantor {
                         "a recording is being made: stop the recording before the soundcheck",
                     ));
                 }
-                // The player and a soundcheck are one at a time (IDN).
-                if tracks::player_loaded(&state) {
-                    return Err(ApiError::new(
-                        ErrorCode::Conflict,
-                        "the track player is loaded: unload it (Tracks ▸ Unload) before a soundcheck",
-                    ));
-                }
-            }
-            "player_load"
-                if body
-                    .get("tracks")
-                    .and_then(Value::as_array)
-                    .is_some_and(|t| !t.is_empty()) =>
-            {
-                if !desk.console.state()["soundcheck"].is_null() {
-                    return Err(ApiError::new(
-                        ErrorCode::Conflict,
-                        "a soundcheck plays a recording: end the soundcheck before loading tracks",
-                    ));
-                }
             }
             // Nor a recording during a soundcheck (it would take the recording played back).
             "record_start" => {
@@ -860,6 +1002,12 @@ impl Cantor {
                         "a soundcheck plays a recording: end the soundcheck before recording",
                     ));
                 }
+                return self.record_start(desk, &body);
+            }
+            "record_stop" => {
+                let _recording = lock(&self.recording);
+                desk.console.command(&c.cmd, &body).map_err(refused)?;
+                return Ok(());
             }
             // The desk as a recording started, as a new snapshot (never over one kept: the
             // operator recalls it after a confirm).
@@ -919,17 +1067,6 @@ impl Cantor {
                 self.voice_protect(&desk.console);
                 self.update_doc(|d| std::mem::replace(&mut d.offer_starters, false))?;
                 return Ok(());
-            }
-            // A camera to follow: one of the switcher this server runs, which the desk's
-            // audio follows video is pointed at.
-            "channel" | "channels" => {
-                if let Some(cam) = live::follows(&body) {
-                    if !cam.is_empty() {
-                        let name = live::check_camera(self.switcher().as_ref(), &cam)?;
-                        live::ensure_afv(&desk.console, &name)?;
-                    }
-                    body["follows"] = json!(cam);
-                }
             }
             _ => {}
         }
@@ -1021,12 +1158,14 @@ impl Cantor {
             // Recordings into the Codex's media library while this box hosts it (else the
             // desk's own folder); followed later with `use_library` ([`Cantor::set_library`]).
             library: self.library_root(),
-            // The track player's tracks: a folder each ([`tracks`]).
-            tracks: Some(self.tracks_dir()),
             mdns: Some(discovery.mdns),
             discovery_server: discovery.server.clone(),
             node: discovery.node.clone(),
-            secure: discovery.node.as_ref().map(|n| n.secure_config()),
+            secure: crate::transept::secure_of(
+                discovery.node.as_ref(),
+                discovery.node_awaited,
+                idn_mixer::engine::waiting_config,
+            ),
             // The IEM flow for the musicians' phones, as the engine sets it up: UDP 29224
             // (another free one when taken), multicast too, up to 32 phones; a phone's token
             // asked for even from this machine (nothing here listens without one).
@@ -1037,9 +1176,23 @@ impl Cantor {
             token_check: Some(token_check),
             ..Default::default()
         };
+        let before_node = discovery.node.is_none() && discovery.node_awaited;
+        if before_node {
+            tracing::warn!(
+                "Cantor: this machine's IDN Node isn't there yet: the desk's network outputs take no receiver until it is"
+            );
+        }
         let started = Instant::now();
         let console = match Console::start(cfg) {
             Ok(c) => c,
+            // The desk before is still ending: started once it has.
+            Err(e) if code_of(&e) == Code::InUse => {
+                tracing::warn!("Cantor: the desk didn't start yet: {e}");
+                let mut inner = lock(&self.inner);
+                inner.problem = Some(STILL_HELD.into());
+                inner.again = Again::Start;
+                return;
+            }
             Err(e) => {
                 tracing::warn!("Cantor: the desk didn't start: {e}");
                 lock(&self.inner).problem = Some(format!("the desk didn't start: {e}"));
@@ -1056,7 +1209,11 @@ impl Cantor {
             stop: AtomicBool::new(false),
             surfaces: Mutex::new(surfaces::Running::default()),
             behind: Mutex::new(None),
+            before_node,
+            node_here: AtomicBool::new(false),
+            used: Mutex::new(None),
         });
+        *lock(&self.last) = Arc::downgrade(&desk.console);
         // A new desk (its first start): the starters are offered.
         if !lock(&self.inner).doc.fx_placed
             && let Err(e) = self.update_doc(|d| {
@@ -1069,7 +1226,9 @@ impl Cantor {
         self.place_vesper(&desk.console);
         self.place_talk(&desk.console);
         self.place_fx(&desk.console);
+        plugins_go_on(&desk.console);
         self.voice_protect(&desk.console);
+        live::keep_unoffered_off(&desk.console, &desk.console.settings());
         // Talk never comes back with a desk: one saved talking (a stop while a PC talked) would
         // keep the PA dimmed and the talkback channel open with no one talking.
         if !lock(&self.inner).talker {
@@ -1082,6 +1241,8 @@ impl Cantor {
             let mut inner = lock(&self.inner);
             inner.desk = Some(desk.clone());
             inner.problem = None;
+            inner.again = Again::No;
+            inner.problems.clear();
         }
         let (me, weak, phones) = (
             Arc::downgrade(self),
@@ -1242,10 +1403,9 @@ impl Cantor {
 
     /// Sends `cantorChanged` when the status differs from the last one sent.
     fn publish(&self) {
-        let switcher = self.switcher();
         let now = {
             let mut inner = lock(&self.inner);
-            let now = status_of(&inner, switcher);
+            let now = status_of(&inner);
             if inner.sent.as_ref() == Some(&now) {
                 return;
             }
@@ -1258,7 +1418,7 @@ impl Cantor {
     }
 }
 
-fn status_of(inner: &Inner, switcher: Option<protocol::CantorSwitcher>) -> CantorStatus {
+fn status_of(inner: &Inner) -> CantorStatus {
     CantorStatus {
         enabled: inner.doc.enabled,
         running: inner.desk.is_some(),
@@ -1276,8 +1436,6 @@ fn status_of(inner: &Inner, switcher: Option<protocol::CantorSwitcher>) -> Canto
         config_version: inner.config,
         offer_starters: inner.doc.offer_starters,
         auto_markers: !inner.doc.auto_markers_off,
-        set_list: inner.doc.set_list.clone(),
-        switcher,
         feedback: inner
             .desk
             .as_ref()
@@ -1288,6 +1446,11 @@ fn status_of(inner: &Inner, switcher: Option<protocol::CantorSwitcher>) -> Canto
             .as_ref()
             .and_then(|d| surfaces::osc_count(&d.console)),
         behind: inner.desk.as_ref().and_then(|d| lock(&d.behind).clone()),
+        recording_stopped: inner.stopped.clone(),
+        problems: match inner.desk {
+            Some(_) => inner.problems.clone(),
+            None => Vec::new(),
+        },
     }
 }
 
@@ -1375,9 +1538,10 @@ fn talk_off(console: &Console) {
 
 /// Stops a desk (talk turned off first, so it isn't saved talking): its threads told, waited
 /// for to let go of it (at most [`LET_GO`]), then dropped here (the engine saves the desk on drop), so its files are saved before another
-/// desk starts on them.
-fn shut(desk: Option<Arc<Desk>>) {
-    let Some(desk) = desk else { return };
+/// desk starts on them. `false`: something still holds it, and it ends with that (another desk
+/// is refused its folder until then: [`Again`]).
+fn shut(desk: Option<Arc<Desk>>) -> bool {
+    let Some(desk) = desk else { return true };
     // Not saved talking: the talker's socket may outlive this desk (a stop, Cantor off).
     talk_off(&desk.console);
     desk.stop.store(true, Ordering::SeqCst);
@@ -1389,14 +1553,14 @@ fn shut(desk: Option<Arc<Desk>>) {
     while held(&desk) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    if held(&desk) {
-        // The engine stops and saves when the last holder lets go, maybe after another desk
-        // started on the same folder.
+    let gone = !held(&desk);
+    if !gone {
         tracing::warn!(
             "Cantor: the desk is still in use after {LET_GO:?}; it stops when that ends"
         );
     }
     drop(desk);
+    gone
 }
 
 /// The watcher (a thread per desk): waits for the desk's changes and publishes the status,
@@ -1404,6 +1568,7 @@ fn shut(desk: Option<Arc<Desk>>) {
 fn watch(me: &Weak<Cantor>, desk: &Weak<Desk>, phones: &Phones) {
     let gap = Duration::from_millis(1000 / u64::from(CANTOR_EVENTS_PER_SECOND.max(1)));
     let mut after = 0;
+    let mut looked = None;
     loop {
         let Some(d) = desk.upgrade() else { return };
         if d.stop.load(Ordering::Relaxed) {
@@ -1411,17 +1576,22 @@ fn watch(me: &Weak<Cantor>, desk: &Weak<Desk>, phones: &Phones) {
         }
         let v = d.console.wait_change(after, WATCH_EVERY);
         if v == after {
-            // Nothing changed on the desk: what the status shows beside it (the feedback, the
-            // switcher here) may have.
-            drop(d);
+            // Nothing changed on the desk: what the status shows beside it (the feedback) may
+            // have.
             let Some(me) = me.upgrade() else { return };
+            me.look_at_problems(&d, &mut looked);
+            drop(d);
             me.publish();
             continue;
         }
-        phones.follow(&d.console.settings());
-        drop(d);
+        let settings = d.console.settings();
+        phones.follow(&settings);
+        // A recall or a control surface may have brought it back.
+        live::keep_unoffered_off(&d.console, &settings);
         after = v;
         let Some(me) = me.upgrade() else { return };
+        me.look_at_problems(&d, &mut looked);
+        drop(d);
         me.publish();
         drop(me);
         std::thread::sleep(gap);
@@ -1488,7 +1658,16 @@ fn read_doc(path: &Path) -> (Doc, Option<serde_json::Map<String, Value>>) {
     (doc, bundle)
 }
 
-/// The engine's refusal of a command (a value out of range, a name it doesn't know, …).
+/// The engine's refusal of a command (a value out of range, a name it doesn't know, a disk
+/// away, …), by the code its text carries.
 fn refused(e: String) -> ApiError {
-    ApiError::new(ErrorCode::BadRequest, e)
+    vesper_site::from_idn(Refusal::from(e))
+}
+
+/// A strip goes on with its other plugins while one of them can't be loaded (IDN's default is
+/// the whole strip without its plugins).
+fn plugins_go_on(console: &Console) {
+    if let Err(e) = console.command("desk", &json!({"plugins_run_without_failed": true})) {
+        tracing::warn!("Cantor: a strip's other plugins may not go on without a failed one: {e}");
+    }
 }

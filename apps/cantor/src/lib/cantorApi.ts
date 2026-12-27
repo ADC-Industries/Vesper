@@ -11,9 +11,7 @@ import type {
   CantorMarkerChange,
   CantorPeaks,
   CantorRecordings,
-  CantorTracks,
   PostCantorMarker,
-  PutCantorTrack,
   CantorSurfaces,
   PutCantorSurfaces,
   CantorSources,
@@ -114,23 +112,6 @@ export const changeMarker = (conn: Connection, recording: string, id: number, bo
 
 /** A marker deleted. */
 export const deleteMarker = (conn: Connection, recording: string, id: number) => conn.rest.request<CantorRecordings>("DELETE", `${markersPath(recording)}/${id}`);
-
-// ---- Tracks (`/cantor/tracks`): the track player's backing tracks (Cantor Live 3) ----
-
-const trackPath = (folder: string) => `/cantor/tracks/${encodeURIComponent(folder)}`;
-
-/** The tracks in the desk's tracks folder. */
-export const readTracks = (conn: Connection) => conn.rest.get<CantorTracks>("/cantor/tracks");
-
-/** A stem uploaded into a track's folder (made when new); a stem takes its time (10 minutes). */
-export const uploadStem = (conn: Connection, folder: string, file: string, data: Blob) =>
-  conn.rest.request<CantorTracks>("PUT", `${trackPath(folder)}/files/${encodeURIComponent(file)}`, data, undefined, { timeoutMs: 600_000 });
-
-/** A track's `track.json` written from what the operator entered. */
-export const putTrack = (conn: Connection, folder: string, body: PutCantorTrack) => conn.rest.request<CantorTracks>("PUT", trackPath(folder), body);
-
-/** A track deleted (its whole folder). */
-export const deleteTrack = (conn: Connection, folder: string) => conn.rest.request<CantorTracks>("DELETE", trackPath(folder));
 
 // ---- Control surfaces (`/cantor/surfaces`, admins): Mackie Control and OSC (Cantor Live 3) ----
 

@@ -148,7 +148,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Where a delayed action comes from: what cancels it (see the module docs).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ActionOrigin {
     /// A slide triggered on this layer (slide or announcements).
     Slide(Layer),
@@ -157,9 +157,10 @@ pub enum ActionOrigin {
 }
 
 /// An action waiting for its delay ([`ShowState::pending`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PendingAction {
     /// When it runs.
+    #[serde(with = "crate::mono::instant")]
     pub due: Instant,
     /// The action's ID (for the log).
     pub id: model::ActionId,
@@ -181,7 +182,7 @@ pub fn action_delay(a: &SlideAction) -> Option<Duration> {
 }
 
 /// A live slide.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveSlide {
     /// Presentation.
     pub presentation: PresentationId,
@@ -203,7 +204,7 @@ pub struct LiveSlide {
 }
 
 /// A copy of a live slide that an edit deleted (see [`LiveSlide::detached`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeldSlide {
     /// The slide as it was.
     pub slide: Slide,
@@ -218,7 +219,7 @@ pub struct HeldSlide {
 }
 
 /// A live network source on the video-input layer (see [`crate::live_sources`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LiveVideoInput {
     /// The source received (`HOST (name)` or `ip:port`).
     pub source: String,
@@ -234,7 +235,7 @@ pub struct LiveVideoInput {
 }
 
 /// Live media on a layer (the background, or a foreground video on the slide layer).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LiveMedia {
     /// Asset.
     pub asset: MediaAssetId,
@@ -256,13 +257,14 @@ pub struct LiveMedia {
 }
 
 /// A change of one layer: the transition it plays and when it happened.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LayerChange {
     /// Increases with every change of any layer.
     pub seq: u64,
     /// What to play (already resolved; vendor kinds still need [`Transition::renderable`]).
     pub transition: Transition,
     /// When the change was applied.
+    #[serde(with = "crate::mono::instant")]
     pub at: Instant,
 }
 
@@ -271,7 +273,7 @@ pub struct LayerChange {
 /// `prev` takes one back. A slide with no entry is at step 0. The number of steps is not kept:
 /// it always comes from the slide as it is now (an edit of the live slide's builds counts at
 /// once).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BuildState {
     /// The layer showing the slide.
     pub layer: Layer,
@@ -283,6 +285,7 @@ pub struct BuildState {
     pub step: usize,
     /// When the move to the current step started (`None`: step 0, which starts with the
     /// slide, or a step taken back to whose step had nothing to replay: settled).
+    #[serde(with = "crate::mono::option")]
     pub at: Option<Instant>,
     /// The step was taken back to (`prev`): step `step + 1`'s builds replay in reverse from
     /// `at` (see `model::build::moving_frame`).
@@ -333,12 +336,18 @@ pub struct BuildPlay {
 static CHANGE_SEQ: AtomicU64 = AtomicU64::new(1);
 static PLAY_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Experiment ([`crate::resume`]): numbers go on above everything an earlier run used.
+pub fn numbers_from(n: u64) {
+    PLAY_ID.fetch_max(n, Ordering::Relaxed);
+    CHANGE_SEQ.fetch_max(n, Ordering::Relaxed);
+}
+
 fn next_play_id() -> u64 {
     PLAY_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 /// A message on the messages layer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActiveMessage {
     /// The message.
     pub message: MessageId,
@@ -370,13 +379,14 @@ pub enum TimerOp {
 
 /// What a clear took off a layer, kept so `restoreLayer` can bring it back (see the module
 /// docs, "Restoring a cleared layer").
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Cleared {
     /// The slide layer: its slide (with the held copy of a deleted one) and foreground video.
     Slide {
         /// The slide.
         slide: Option<LiveSlide>,
         /// The held copy, when the slide was deleted while live.
+        #[serde(with = "crate::mono::arc")]
         held: Option<std::sync::Arc<HeldSlide>>,
         /// A foreground video.
         foreground: Option<LiveMedia>,
@@ -386,6 +396,7 @@ pub enum Cleared {
         /// The slide.
         slide: LiveSlide,
         /// The held copy, when the slide was deleted while live.
+        #[serde(with = "crate::mono::arc")]
         held: Option<std::sync::Arc<HeldSlide>>,
     },
     /// The media layer.
@@ -412,7 +423,7 @@ pub const RESTORABLE: [Layer; 7] = [
 ];
 
 /// What is live. Small; cloned by the render thread on every change.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShowState {
     /// Slide layer (`None` = cleared).
     pub slide: Option<LiveSlide>,
@@ -438,8 +449,10 @@ pub struct ShowState {
     /// Test patterns replacing a screen's picture (`setTestPattern`), by screen.
     pub test_patterns: std::collections::BTreeMap<model::ScreenId, model::TestPattern>,
     /// The deleted live slide of the slide layer (while `slide.detached`).
+    #[serde(with = "crate::mono::arc")]
     pub held_slide: Option<std::sync::Arc<HeldSlide>>,
     /// The deleted live slide of the announcements layer.
+    #[serde(with = "crate::mono::arc")]
     pub held_announcement: Option<std::sync::Arc<HeldSlide>>,
     /// A foreground video on the slide layer (hides the slide while it is up).
     pub slide_media: Option<LiveMedia>,
@@ -499,10 +512,21 @@ pub struct ShowState {
     /// Audio inputs turned on, or given a level, by actions and `audioInput` (an input not
     /// listed is off at its document's level).
     pub audio_inputs: HashMap<model::AudioInputId, crate::audio_inputs::LiveInput>,
+    /// Experiment: what `next` triggers, computed by control and sent with the state; the
+    /// receiver's documents may not hold the playlist it was found in.
+    #[serde(default)]
+    pub sent: Option<SentCursor>,
+}
+
+/// Experiment: [`ShowState::sent`].
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SentCursor {
+    /// The slide `next` would trigger.
+    pub next: Option<LiveSlide>,
 }
 
 /// A play that continues another one (see [`ShowState::continues`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Continue {
     /// The play it replaces.
     pub from: u64,
@@ -1319,6 +1343,21 @@ impl ShowState {
         })?;
         // Builds of the live slide first (a look-ahead skips them: it wants the next slide).
         if !self.probe && self.build_step(data, delta) {
+            return Ok(true);
+        }
+        // Experiment: a look-ahead on a received state goes straight to the slide it was sent.
+        if self.probe
+            && let Some(s) = self.sent
+        {
+            let Some(next) = s.next else { return Ok(false) };
+            let Some(p) = data.content.presentation(next.presentation) else {
+                return Ok(false);
+            };
+            let slides = doc_slides(p);
+            if next.index >= slides.len() {
+                return Ok(false);
+            }
+            self.go(data, p, &slides, next.index, next.step, next.playlist, None);
             return Ok(true);
         }
         let slides = doc_slides(p);
@@ -2377,14 +2416,6 @@ impl ShowState {
                 self.effects.push(kind.clone());
                 true
             }
-            // The sound desk's track player (Vesper Cantor): an operator's trigger starts it.
-            ActionKind::CantorTrack { track, .. } => {
-                if track.trim().is_empty() {
-                    return false;
-                }
-                self.effects.push(kind.clone());
-                true
-            }
             ActionKind::Trigger { .. } | ActionKind::Unsupported { .. } | ActionKind::Unknown => {
                 false
             }
@@ -2550,6 +2581,9 @@ impl ShowState {
 
     /// What `next` would trigger (`None` = nothing).
     pub fn cursor(&self, data: &ShowData) -> Option<LiveSlide> {
+        if let Some(s) = self.sent {
+            return s.next;
+        }
         let mut probe = self.clone();
         probe.probe = true;
         match probe.step(data, 1) {

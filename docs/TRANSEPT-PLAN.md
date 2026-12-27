@@ -721,9 +721,9 @@ the wire is in the protocol README, "Transept" ▸ "Previews as IDN media".
 
 - **Server** (`crates/vesper-server/src/transept/media.rs`): the sources are the switcher
   engine's own outputs, named as IDN names them: the program `HOST (Transept)` (announced while
-  there is a scene), the preview bus `HOST (Transept (Preview))` (`preview_output`, on from the
+  there is a scene), the preview bus `HOST (Transept Preview)` (`preview_output`, on from the
   engine's start: the engine has no switch for it at run time) and the multiview
-  `HOST (Transept (Multiview))` (`multiview_output`, turned on by the first client that holds it
+  `HOST (Transept Multiview)` (`multiview_output`, turned on by the first client that holds it
   and off when the last lets go; an engine started meanwhile sends it from its start). The video
   socket carries the request and the answer: `subscribe` with `format: "idn"` → `idnSource`
   (the source's full name and port) or `streamError` (why not); a hold lasts while the stream

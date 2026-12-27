@@ -217,6 +217,10 @@ pub struct Launcher {
     pub(crate) rechosen: std::sync::atomic::AtomicBool,
     /// The code typed for a server joining a site (single use: kept in memory only).
     pub(crate) site_code: Mutex<Option<String>>,
+    /// The backup chosen for the setup ([`crate::restore`]; its passphrase in memory only).
+    pub(crate) restore: Mutex<Option<crate::restore::Chosen>>,
+    /// The Google sign-in its `restore` step waits for.
+    pub(crate) restore_google: Mutex<crate::restore::Google>,
     /// `settings.json` ([`crate::settings`]).
     pub(crate) settings: Mutex<crate::settings::Settings>,
     /// [`crate::settings::Settings::auto_restart`], as the supervisors read it.
@@ -547,6 +551,8 @@ impl Launcher {
             run_applying: std::sync::atomic::AtomicBool::new(false),
             rechosen: std::sync::atomic::AtomicBool::new(false),
             site_code: Mutex::new(None),
+            restore: Mutex::new(None),
+            restore_google: Mutex::default(),
             settings: Mutex::new(settings),
             auto_restart,
             last_check: Mutex::new(None),

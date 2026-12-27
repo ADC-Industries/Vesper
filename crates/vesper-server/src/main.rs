@@ -158,9 +158,9 @@ struct Args {
     /// PowerPoint imports make no slide pictures (what isn't editable is approximated).
     #[arg(long)]
     no_slide_pictures: bool,
-    /// IDN's programs folder: where IDN finds its helper programs (`idn-codec`, `ffmpeg`,
-    /// `ffprobe`). Default: `VESPER_IDN_PROGRAMS`, else the package's `/usr/lib/vesper/idn/bin`
-    /// (Linux), else this program's own folder.
+    /// IDN's programs folder: where IDN finds its helper program (`idn-codec`).
+    /// Default: `VESPER_IDN_PROGRAMS`, else the package's `/usr/lib/vesper/idn/bin` (Linux),
+    /// else this program's own folder.
     #[arg(long, value_name = "DIR")]
     idn_programs: Option<PathBuf>,
 }
@@ -227,6 +227,7 @@ fn ignored_discovery_port(port: &str) -> String {
 }
 
 fn main() -> std::process::ExitCode {
+    vesper_server::mono::mark("main");
     // glibc's malloc for the C libraries (FFmpeg, whisper, drivers): see `heap`. Settings only,
     // no thread: first, so the child processes below (whisper's worker, IDN's helpers) have it
     // too.
@@ -241,6 +242,11 @@ fn main() -> std::process::ExitCode {
     // from here on is `vesper` too (`vesper_idn_host::helpers`). Before anything else of the
     // server: no log, no settings, no GPU in a helper's process.
     if let Some(code) = vesper_idn_host::helpers::run_if_asked("vesper") {
+        return code;
+    }
+    // `vesper --idn-media-worker …` (hidden): IDN's media worker, where `idn-codec` isn't
+    // shipped beside it (`vesper_server::media_worker`).
+    if let Some(code) = vesper_server::media_worker::run_if_asked() {
         return code;
     }
     // `vesper media-convert --config FILE` (hidden): one conversion of media preparation, in a
@@ -295,6 +301,13 @@ async fn run() -> anyhow::Result<()> {
     // IDN's programs folder, before anything of IDN starts (IDN Voice looks for `idn-codec`
     // once, when the site starts); each helper missing is said with what stops working.
     vesper_server::idn_doctor::log_helpers(vesper_idn_host::programs::init(a.idn_programs.clone()));
+    if let Ok(me) = std::env::current_exe()
+        && vesper_server::media_worker::stand_in(me)
+    {
+        tracing::info!(
+            "IDN's media worker is this program (no idn-codec in IDN's programs folder)"
+        );
+    }
     let mut renderer = render::RendererOptions {
         font_dirs: a.fonts.clone(),
         ..render::RendererOptions::default()
@@ -347,6 +360,7 @@ async fn run() -> anyhow::Result<()> {
         vesper_idn_host::MachineNode::keep_every(&node, std::time::Duration::from_secs(1));
         node
     };
+    vesper_server::mono::mark("IDN Node open");
     let config = ServerConfig {
         update_keys,
         // Vesper's releases on GitHub for the site's update channel (off in Site ▸ Updates).

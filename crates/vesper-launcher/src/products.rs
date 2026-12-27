@@ -125,6 +125,9 @@ pub struct RunView {
     pub notes: Vec<String>,
     /// When it last changed.
     pub at: Option<String>,
+    /// The `restore` step waits for this Google sign-in ([`crate::restore`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub google: Option<crate::restore::GoogleAsk>,
 }
 
 /// Names of the server's data folder left out of its backup: caches, spools, the update
@@ -614,6 +617,7 @@ impl Launcher {
                 steps: r.steps,
                 notes: r.notes,
                 at: Some(r.at),
+                google: self.google_ask(),
             },
             None => RunView {
                 state: "idle".into(),
@@ -622,6 +626,7 @@ impl Launcher {
                 steps: Vec::new(),
                 notes: Vec::new(),
                 at: None,
+                google: None,
             },
         }
     }
@@ -1390,6 +1395,116 @@ mod tests {
         }))
         .unwrap();
         Launcher::open(cfg).unwrap()
+    }
+
+    #[test]
+    fn a_restore_waits_for_googles_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = launcher(dir.path());
+        assert!(l.machine_run().google.is_none());
+        assert!(l.google_pasted("http://127.0.0.1:53682/?code=x").is_err());
+        let ask = |l: &Launcher, problem: Option<&str>| loop {
+            match l.google_ask() {
+                Some(a) if !a.busy && a.problem.as_deref() == problem => break a,
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        let page = |path: &str, body: serde_json::Value| match path {
+            "/drive/start" => Ok(serde_json::json!({"url": "https://accounts.google.com/x"})),
+            _ if body["url"] == "bad" => Err("Google said no".to_string()),
+            _ => Ok(body),
+        };
+        let asks = l.clone();
+        let h = std::thread::spawn(move || {
+            // Not signed in, then the wrong account, then the right one.
+            let looks = std::cell::Cell::new(0);
+            let look = || {
+                looks.set(looks.get() + 1);
+                match looks.get() {
+                    1 => Err("sign in first".to_string()),
+                    2 => Err("no backup there".to_string()),
+                    _ => Ok("Booth"),
+                }
+            };
+            asks.google_until(&page, &look, &|| looks.get() == 1)
+        });
+        assert_eq!(ask(&l, None).url, "https://accounts.google.com/x");
+        l.google_pasted("bad").unwrap();
+        ask(&l, Some("Google said no"));
+        l.google_pasted(" http://127.0.0.1:53682/?code=x ").unwrap();
+        ask(&l, Some("no backup there"));
+        l.google_pasted("http://127.0.0.1:53682/?code=y").unwrap();
+        assert!(l.google_pasted("twice").is_err());
+        assert_eq!(h.join().unwrap().unwrap(), "Booth");
+        // A sign-in that can't begin ends the step instead of asking forever.
+        let no = |_: &str, _| Err::<serde_json::Value, _>("no rclone".to_string());
+        let empty = || Err::<(), _>("no".to_string());
+        let r = l.google_until(&no, &empty, &|| true);
+        assert_eq!(r.unwrap_err(), "no rclone");
+        // Cancelled while it waits: it ends.
+        l.cancel_run(true);
+        let r = l.google_until(&page, &empty, &|| true);
+        assert!(r.unwrap_err().contains("stopped"));
+    }
+
+    /// Another choice made while the storage is still being read: what is found for the old one
+    /// isn't brought back.
+    #[test]
+    fn a_choice_changed_during_the_search_restores_nothing() {
+        use std::io::{BufRead, Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let l = launcher(dir.path());
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (seen, chooser) = (asked.clone(), l.clone());
+        std::thread::spawn(move || {
+            for s in server.incoming() {
+                let mut r = std::io::BufReader::new(s.unwrap());
+                let (mut first, mut long) = (String::new(), 0);
+                r.read_line(&mut first).unwrap();
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        long = n.trim().parse().unwrap();
+                    }
+                }
+                r.read_exact(&mut vec![0; long]).unwrap();
+                let what = first.split(" HTTP").next().unwrap().to_string();
+                let body = match what.as_str() {
+                    "GET /api/v1/site" => r#"{"running":true}"#,
+                    "POST /api/v1/server/cloud-restore/look" => {
+                        chooser.rechosen.store(true, Ordering::SeqCst);
+                        r#"{"servers":[{"folder":"f","name":"Booth","newest":9,"backup":true,"site":true,"mediaFiles":0,"mediaBytes":0}]}"#
+                    }
+                    _ => "{}",
+                };
+                seen.lock().unwrap().push(what);
+                let n = body.len();
+                let _ = write!(
+                    r.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n{body}"
+                );
+            }
+        });
+        let want: crate::restore::CloudChoice = serde_json::from_value(serde_json::json!({
+            "place": {"remote": {"kind": "folder", "path": "/backups"}}, "passphrase": "a passphrase",
+        }))
+        .unwrap();
+        let r = crate::restore::cloud_take_place(&l, &base, &want);
+        assert_eq!(r.unwrap_err(), "The restore was stopped.");
+        let asked = asked.lock().unwrap();
+        assert!(asked.iter().any(|a| a.ends_with("/look")), "{asked:?}");
+        assert!(
+            !asked
+                .iter()
+                .any(|a| a == "POST /api/v1/server/cloud-restore"),
+            "{asked:?}"
+        );
     }
 
     /// A tree of files under `root` (`(path, bytes)`).

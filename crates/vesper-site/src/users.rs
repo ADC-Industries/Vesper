@@ -74,7 +74,7 @@ impl Site {
                 action: "set".into(),
                 name: name.into(),
                 role: role.map(|r| idn_role(r).as_str().to_string()),
-                password,
+                password: password.map(idn_site_manager::typed::Secret),
             },
         )
         .map_err(|e| (e, None))?;
@@ -171,8 +171,10 @@ impl Site {
         let r = (|| {
             self.require(actor, Role::Admin)?;
             let h = self.running()?;
-            h.set_password(password)
-                .map_err(|e| api_err(ErrorCode::BadRequest, e.to_string()))
+            h.set_password(password).map_err(|e| match code_of(&e) {
+                Code::Busy => busy(&e.to_string()),
+                _ => api_err(ErrorCode::BadRequest, e.to_string()),
+            })
         })();
         self.audit(
             actor,

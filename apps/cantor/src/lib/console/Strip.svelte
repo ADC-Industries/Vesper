@@ -1,8 +1,7 @@
 <script lang="ts">
   // A channel or DCA strip (CantorConsoleB): the name tile (click: select), the badges (48V,
-  // Gate, Dynamics, FX) and IEM, AUTO (in the auto-mix: lit while the desk's auto-mix is on)
-  // and CAM (follows a camera), the EQ thumbnail, the pan, the fader with its meter and gain
-  // reduction, the level, Mute and Solo. A DCA has its tile, fader and Mute only.
+  // Gate, Dynamics, FX), IEM and AUTO (in the auto-mix: lit while the desk's auto-mix is on),
+  // the EQ thumbnail, the pan, the fader with its meter and gain reduction, the level, Mute and Solo. A DCA has its tile, fader and Mute only.
   import type { ChannelView, DcaView } from "./desk";
   import { dbText } from "./law";
   import Fader from "./Fader.svelte";
@@ -67,7 +66,6 @@
       ? "Not in the auto-mix"
       : `In the auto-mix${channel.automixWeight ? ` (weight ${channel.automixWeight > 0 ? "+" : ""}${channel.automixWeight} dB)` : ""}${automixOn ? "" : ": the auto-mix is off now"}`,
   );
-  let camTip = $derived(channel?.follows ? `Follows ${channel.follows}: open while that camera is on air` : "Follows no camera");
   let tip = $derived(channel ? `${name}${channel.source ? ` · ${channel.source}` : ""}${channel.parked ? " · parked (not on the desk)" : ""}` : dca ? `${name}: ${dca.members.length ? `channels ${dca.members.join(", ")}` : "no channels"}` : name);
 </script>
 
@@ -89,10 +87,7 @@
     {/each}
   </div>
   <span class="iem" class:on={channel?.iem} class:hidden={!channel} title={channel?.iem ? "In the in-ear mixes" : "Not in the in-ear mixes"}>IEM</span>
-  <div class="assist" class:hidden={!channel}>
-    <span class="auto" class:on={channel?.automix && automixOn} class:idle={channel?.automix && !automixOn} title={autoTip} data-testid={channel ? `strip-auto-${channel.n}` : undefined}>AUTO</span>
-    <span class="cam" class:on={!!channel?.follows} title={camTip} data-testid={channel ? `strip-cam-${channel.n}` : undefined}>CAM</span>
-  </div>
+  <span class="auto" class:on={channel?.automix && automixOn} class:idle={channel?.automix && !automixOn} class:hidden={!channel} title={autoTip} data-testid={channel ? `strip-auto-${channel.n}` : undefined}>AUTO</span>
   <button type="button" class="eqbtn" class:hidden={!channel} onclick={onselect} title={channel ? `EQ ${channel.eq.on ? "on" : "off"} · low cut ${channel.eq.hpf > 0 ? `${Math.round(channel.eq.hpf)} Hz` : "off"}` : ""} aria-label={`${name}: EQ`} tabindex={channel ? 0 : -1}>
     {#if channel}<EqThumb eq={channel.eq} hp />{/if}
   </button>
@@ -233,14 +228,9 @@
     color: #fff;
     box-shadow: inset 0 0 0 1px #9a5f1a;
   }
-  .assist {
+  .auto {
     flex: none;
-    display: grid;
-    grid-template-columns: 34px 26px;
-    gap: 2px;
-  }
-  .auto,
-  .cam {
+    width: 62px;
     height: 14px;
     border-radius: 3px;
     display: flex;
@@ -261,11 +251,6 @@
   .auto.idle {
     color: #6fc2ad;
     box-shadow: inset 0 0 0 1px #2f7d6b;
-  }
-  .cam.on {
-    background: #b8364a;
-    color: #fff;
-    box-shadow: inset 0 0 0 1px #b8364a;
   }
   .eqbtn {
     flex: none;

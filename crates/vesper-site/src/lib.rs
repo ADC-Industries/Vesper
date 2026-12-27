@@ -61,6 +61,7 @@
 mod access;
 pub mod api;
 pub mod auth;
+mod auto_hold;
 mod cloud;
 mod devices;
 pub mod events;
@@ -71,6 +72,7 @@ mod lifecycle;
 mod machine_names;
 mod membership;
 mod naming;
+mod storage;
 pub use naming::clean_site_name;
 mod offsite;
 pub use offsite::{OffSiteMachine, offsite_may_reach};
@@ -78,11 +80,13 @@ pub mod pairing;
 mod pcs;
 mod relays;
 pub mod remote;
+pub mod restore;
 pub use relays::is_vesper_box;
 mod users;
 
 use crate::auth::{Access, Client};
 use events::{rfc3339, unix_now};
+use idn_common::code::{Code, Refusal, code_of};
 use idn_open_protocol::trust::token::Scope;
 use idn_open_protocol::trust::{
     self as idn_trust, DeviceRole, Enrollment, EnrollmentConfig, JoinMode as IdnJoinMode,
@@ -271,9 +275,9 @@ struct Stored {
     /// This server joining, or in, another server's site: that site's discovery address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     member: Option<String>,
-    /// Started from a damaged file (its access unknown): until the access is set again, a
-    /// PC nobody signed in on only reads, even with no admin user (fails closed: a site on
-    /// `operatorPcs` normally has no users at all).
+    /// Started from a damaged file (its access unknown): until the access is set again, the
+    /// site is on `users` and the status says so (a site on `operatorPcs` normally has no
+    /// users at all).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     damaged: bool,
     /// The machines whose pairing relay mark was decided on ([`relays`]): marked by this
@@ -283,6 +287,9 @@ struct Stored {
     /// The site's name ([`naming`]; `None`: never set, the server's name is shown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     site_name: Option<String>,
+    /// Storage transfers are not paused by themselves during a service ([`auto_hold`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    auto_pause_off: bool,
 }
 
 fn yes() -> bool {
@@ -324,6 +331,7 @@ impl Default for Stored {
             admin_password_hash: None,
             set_up: false,
             setup_holder: None,
+            auto_pause_off: false,
             pcs: BTreeMap::new(),
             last_seen: BTreeMap::new(),
             member: None,
@@ -341,10 +349,9 @@ impl Default for Stored {
 /// - `operatorPcs`: a PC acts with its own role ([`PcRole`]); a session unlocked with the admin
 ///   password acts as `admin` until it locks.
 /// - `users`: a PC acts as a viewer until someone signs in in the session; then the user's
-///   own role (the PC's role doesn't apply in `users`). Should the site have no admin user
-///   (one removed on another tool), a PC nobody signed in on acts as `admin`, so the site
-///   can't be locked out. After a damaged `site.json` (its access unknown), it only reads
-///   until the access is set again.
+///   own role (the PC's role doesn't apply in `users`). That holds too when the site has no
+///   admin user left (a damaged users' file, or one removed on another tool), and after a
+///   damaged `site.json` (its access unknown): the server machine puts it right.
 ///
 /// At a server of the site that isn't the site's server, keys aren't bound to PCs there (the
 /// site's server keeps the PCs): a key acts as `admin` (`open`), `operator` (`operatorPcs`)
@@ -537,25 +544,46 @@ fn api_err(code: ErrorCode, msg: impl Into<String>) -> ApiError {
     ApiError::new(code, msg)
 }
 
-/// A Site Manager answer's error as an API error (the status from what it says).
-fn from_idn(e: String) -> ApiError {
-    let code = if e.contains("may not") || e.contains("not logged in") {
-        ErrorCode::Forbidden
-    } else if e.starts_with("no pending request")
-        || e.starts_with("no join code")
-        || e.starts_with("no such")
-        || e.starts_with("no user")
-        || e.starts_with("no API key")
-        || e.starts_with("no pairing")
-        || e.starts_with("no key request")
-    {
-        ErrorCode::NotFound
-    } else if e.contains("isn't online") || e.contains("isn't connected") {
-        ErrorCode::Conflict
-    } else {
-        ErrorCode::BadRequest
+/// An IDN refusal (a Site Manager's, a desk's) as an API error, by its code (its text is what
+/// people read).
+pub fn from_idn(e: Refusal) -> ApiError {
+    let code = match e.code {
+        // (Not signed in at the Site Manager: the client's own pairing here is fine, so never
+        // `Unauthorized`, which would tell it to pair again.)
+        Code::NotAllowed | Code::NotSignedIn | Code::NeedsApproval | Code::SiteLocked => {
+            ErrorCode::Forbidden
+        }
+        Code::NotFound => ErrorCode::NotFound,
+        Code::MachineOffline
+        | Code::MachineRefused
+        | Code::Conflict
+        | Code::InUse
+        | Code::InSite
+        | Code::NoSite
+        | Code::Archived => ErrorCode::Conflict,
+        // (`Busy`: a file or the store can't be read or written just now, or too many passwords
+        // are being checked. Nobody changed anything, so never a conflict.)
+        Code::Busy => return busy(&e.text),
+        Code::Timeout | Code::NotRunning | Code::NoLink | Code::OutsideFailed => {
+            ErrorCode::Unavailable
+        }
+        Code::TooMany => ErrorCode::RateLimited,
+        Code::NoRoom => ErrorCode::InsufficientStorage,
+        Code::Internal => ErrorCode::Internal,
+        _ => ErrorCode::BadRequest,
     };
-    ApiError::new(code, e)
+    ApiError::new(code, e.text)
+}
+
+/// Refused only for now: why, and that trying again helps.
+fn busy(why: &str) -> ApiError {
+    let why = why.trim().trim_end_matches('.');
+    let msg = match why {
+        "" => "The server is busy. Try again in a moment.".to_string(),
+        w if w.to_lowercase().contains("again") => format!("{w}."),
+        w => format!("{w}. Try again in a moment."),
+    };
+    api_err(ErrorCode::Unavailable, msg)
 }
 
 fn not_running() -> ApiError {
@@ -704,11 +732,19 @@ pub struct Site {
     relay_code: Mutex<pairing::RelayCode>,
     /// Serializes asking the site for it.
     relay_fetch: Mutex<()>,
+    /// The pause of storage transfers made for a service ([`auto_hold`]).
+    auto_hold: Mutex<auto_hold::AutoHold>,
+    /// The Google sign-in a restore without a recovery file uses ([`restore`]).
+    restore_drive: Mutex<restore::DriveSignIn>,
+    /// The searches of a cloud place begun, counted: a later one takes over ([`Site::restore_found`]).
+    restore_looks: std::sync::atomic::AtomicU64,
     /// Serializes approving relayed pairings typed with the right code.
     coded_approvals: Mutex<()>,
     /// The fingerprints of this box's own services in its site (the Codex,
     /// the Codex's `codex::member`): not "other machines" of the site.
     own_services: Mutex<BTreeSet<String>>,
+    /// This server's own IDN Node ([`Site::note_own_node`]).
+    own_node: Mutex<Option<String>>,
     /// Serializes marking pairing relays ([`relays`]); holds the Vesper boxes approved here
     /// and not enrolled yet (by fingerprint).
     relay_marking: Mutex<BTreeSet<String>>,
@@ -853,8 +889,12 @@ impl Site {
             pairings: Mutex::new(pairing::Pairings::default()),
             relay_code: Mutex::new(pairing::RelayCode::default()),
             relay_fetch: Mutex::new(()),
+            auto_hold: Mutex::default(),
+            restore_drive: Mutex::default(),
+            restore_looks: Default::default(),
             coded_approvals: Mutex::new(()),
             own_services: Mutex::new(BTreeSet::new()),
+            own_node: Mutex::new(None),
             relay_marking: Mutex::new(BTreeSet::new()),
             idn_node: RwLock::new(None),
             host_node: RwLock::new(None),
@@ -942,9 +982,18 @@ fn event_thread(
     }
 }
 
-/// The site has an admin user.
-fn has_admin_user(users: &Users) -> bool {
-    users.list().iter().any(|(_, r)| *r == Role::Admin)
+/// The site has an admin user. An error: the users can't be read just now, so nobody knows.
+fn has_admin_user(users: &Users) -> std::io::Result<bool> {
+    Ok(users.try_list()?.iter().any(|(_, r)| *r == Role::Admin))
+}
+
+/// `409` with `without` while the site has no admin user.
+fn needs_admin_user(users: &Users, without: &str) -> Result<(), ApiError> {
+    match has_admin_user(users) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(api_err(ErrorCode::Conflict, without)),
+        Err(e) => Err(busy(&format!("the site's users can't be read: {e}"))),
+    }
 }
 
 /// `429` for a PC locked out of admin password tries for `left`.
@@ -1109,15 +1158,28 @@ mod tests {
 
     #[test]
     fn idn_errors_map_to_statuses() {
-        let c = |s: &str| from_idn(s.into()).code;
-        assert_eq!(c("an operator may not do this"), ErrorCode::Forbidden);
-        assert_eq!(c("no pending request 7"), ErrorCode::NotFound);
-        assert_eq!(c("no join code 6"), ErrorCode::NotFound);
-        assert_eq!(c("no API key \"ab12\""), ErrorCode::NotFound);
-        assert_eq!(
-            c("that machine isn't online, or doesn't run an IDN Node"),
-            ErrorCode::Conflict
-        );
-        assert_eq!(c("ttl_s: 1 to 43200 (12 hours)"), ErrorCode::BadRequest);
+        for (code, ours) in [
+            (Code::NotAllowed, ErrorCode::Forbidden),
+            (Code::NotSignedIn, ErrorCode::Forbidden),
+            (Code::NotFound, ErrorCode::NotFound),
+            (Code::MachineOffline, ErrorCode::Conflict),
+            (Code::Timeout, ErrorCode::Unavailable),
+            (Code::TooMany, ErrorCode::RateLimited),
+            (Code::NoRoom, ErrorCode::InsufficientStorage),
+            (Code::BadRequest, ErrorCode::BadRequest),
+            (Code::Internal, ErrorCode::Internal),
+        ] {
+            let e = from_idn(code.why("its own words"));
+            assert_eq!((e.code, e.message.as_str()), (ours, "its own words"));
+        }
+        // Busy says to try again, once.
+        for (theirs, said) in [
+            ("its own words", "its own words. Try again in a moment."),
+            ("Busy: try again.", "Busy: try again."),
+            ("", "The server is busy. Try again in a moment."),
+        ] {
+            let e = from_idn(Code::Busy.why(theirs));
+            assert_eq!((e.code, e.message.as_str()), (ErrorCode::Unavailable, said));
+        }
     }
 }

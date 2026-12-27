@@ -45,13 +45,14 @@ pub const FLASH_FOR: Duration = Duration::from_secs(4);
 pub const FLASH_PERIOD: Duration = Duration::from_millis(800);
 
 /// The stage message on screen.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StageMessage {
     /// The text.
     pub text: String,
     /// Shown with `flash`.
     pub flash: bool,
     /// When it was shown (the flash runs from here).
+    #[serde(with = "crate::mono::instant")]
     pub shown_at: Instant,
 }
 

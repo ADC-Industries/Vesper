@@ -4,14 +4,9 @@
 //!   "Presentation: Test Song"; the next item under the same header: only its presentation),
 //!   each near where it happened; then added at a place, renamed, recoloured, moved, deleted;
 //!   refused past the end and for a marker that isn't there; the automatic ones turned off.
-//! - **The track player:** two synthetic stems (a click and a bass tone) uploaded as a folder,
-//!   described (`track.json`), patched onto two channels with the click's channel for the ears
-//!   only: the click plays on its channel but reaches neither the main mix nor an aux (the
-//!   desk outputs carrying them stay silent) while the bass reaches the main mix; a jump waits
-//!   for the bar line, a loop holds the section, a stop fades out and goes back to the start,
-//!   a count-in clicks first, next goes on to the set's next track with no gap; one at a time
-//!   with a soundcheck; a slide's "Start track" loads the set list from that track and counts
-//!   it in.
+//! - **A desk that played tracks** (IDN's track player, not offered): saved with a click patched,
+//!   its channel for the ears only and a track playing, it starts with nothing loaded or playing,
+//!   the channel heard as any other, and the track's files left where they are.
 //! - **Who is on the OSC port** (IDN Beta69): a synthetic UDP OSC sender on an allowed address
 //!   is listed (its port, messages, last address pattern; subscribed with the meters), one on
 //!   an address not allowed is listed as refused and listened to once an admin allows it (a
@@ -21,7 +16,6 @@
 
 use crate::common::*;
 use futures_util::{SinkExt, StreamExt};
-use model::{ActionKind, Presentation, Section, Slide, SlideAction};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -118,9 +112,11 @@ async fn markers_of(addr: SocketAddr, name: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// The desk's place in the recording being made, seconds.
+/// The recording's place now, seconds: its wall time since the start (`running_s`). Not
+/// `seconds`, which is what is in the files so far: with a loaded disk it stands still for up to
+/// about 2 s, while a marker counts the samples handed to the recording.
 async fn recorded_s(addr: SocketAddr) -> f64 {
-    get_json(addr, "/api/v1/cantor").await["desk"]["record"]["seconds"]
+    get_json(addr, "/api/v1/cantor").await["desk"]["record"]["running_s"]
         .as_f64()
         .expect("recording")
 }
@@ -196,6 +192,25 @@ async fn markers_are_dropped_by_hand_and_by_the_show_and_edited() {
     assert_eq!(m["color"], "#ffaa00");
     assert!(m["kind"].is_null(), "{m}");
     assert_placed_between(&m, press_before, press_after);
+    // Edited at once, before its place is in the files: it stays where it was put.
+    let r = http(
+        addr,
+        "PATCH",
+        &format!(
+            "/api/v1/cantor/recordings/{NAME_Q}/markers/{}",
+            m["id"].as_u64().unwrap()
+        ),
+        &[],
+        Some(json!({"color": "#00FFAA"})),
+    )
+    .await;
+    ok(&r, 200, "edited at once");
+    let edited = marker(&markers_of(addr, NAME).await, "Here").clone();
+    assert_eq!(
+        (&edited["color"], &edited["at"]),
+        (&json!("#00ffaa"), &m["at"]),
+        "{edited}"
+    );
     let bad = http(
         addr,
         "POST",
@@ -410,74 +425,13 @@ fn click(secs: f32) -> Vec<u8> {
     wav(secs, |i| if i % 24_000 < 960 { 0.8 } else { 0.0 })
 }
 
-/// A 110 Hz tone at half scale.
-fn bass(secs: f32) -> Vec<u8> {
-    wav(secs, |i| {
-        0.5 * (i as f32 * 110.0 * 2.0 * std::f32::consts::PI / 48_000.0).sin()
-    })
-}
-
-async fn upload(addr: SocketAddr, track: &str, file: &str, bytes: &[u8]) -> Resp {
-    http_bytes(
-        addr,
-        "PUT",
-        &format!(
-            "/api/v1/cantor/tracks/{}/files/{file}",
-            track.replace(' ', "%20")
-        ),
-        &[("content-type", "application/octet-stream")],
-        bytes,
-    )
-    .await
-}
-
-async fn describe(addr: SocketAddr, track: &str) -> Value {
-    let r = http(
-        addr,
-        "PUT",
-        &format!("/api/v1/cantor/tracks/{}", track.replace(' ', "%20")),
-        &[],
-        Some(json!({
-            "name": track, "tempoBpm": 120.0, "timeSignature": [4, 4], "countIn": "desk",
-            "stems": [{"file": "click.wav", "role": "click"}, {"file": "bass.wav", "role": "bass", "name": "Bass"}],
-            "sections": [{"name": "Verse", "at": 0.0}, {"name": "Chorus", "at": 4.0}],
-        })),
-    )
-    .await;
-    ok(&r, 200, "described")
-}
-
-/// The player's state now (null: not loaded).
-async fn player(addr: SocketAddr) -> Value {
-    get_json(addr, "/api/v1/cantor").await["desk"]["player"].clone()
-}
-
-/// Waits (up to `secs`) for the player's state to satisfy `pred`.
-async fn player_until(
-    addr: SocketAddr,
-    secs: f64,
-    what: &str,
-    pred: impl Fn(&Value) -> bool,
-) -> Value {
-    let end = Instant::now() + Duration::from_secs_f64(secs);
-    loop {
-        let p = player(addr).await;
-        if pred(&p) {
-            return p;
-        }
-        assert!(Instant::now() < end, "{what}: {p}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// The loudest peaks (dB) over `secs` of meters frames: channel `ch`'s input, desk outputs 1
-/// and 2.
-async fn loudest(ws: &mut Socket, ch: usize, secs: f64) -> (f64, f64, f64) {
+/// The loudest peaks (dB) over `secs` of meters frames: channel `ch`'s input and desk output 1.
+async fn loudest(ws: &mut Socket, ch: usize, secs: f64) -> (f64, f64) {
     let end = Instant::now() + Duration::from_secs_f64(secs);
-    let (mut c, mut o1, mut o2) = (-200.0f64, -200.0f64, -200.0f64);
+    let (mut c, mut o1) = (-200.0f64, -200.0f64);
     while Instant::now() < end {
         let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
             .await
@@ -490,264 +444,134 @@ async fn loudest(ws: &mut Socket, ch: usize, secs: f64) -> (f64, f64, f64) {
             c = c.max(f64::from(chs.values[(ch - 1) * usize::from(chs.cols)]) / 10.0);
             let out = s.iter().find(|x| x.name == "out").expect("the out section");
             o1 = o1.max(f64::from(out.values[0]) / 10.0);
-            o2 = o2.max(f64::from(out.values[usize::from(out.cols)]) / 10.0);
         }
     }
-    (c, o1, o2)
+    (c, o1)
+}
+
+/// Leaves in `machine` (the server's `machine` folder) a desk that was playing a track when it
+/// stopped: "Song A" (a click), its click patched onto channel 1, which is for the ears only and
+/// has the talkback microphone as its own input.
+fn save_a_desk_that_played(machine: &std::path::Path) {
+    let desk = machine.join("cantor");
+    let track = desk.join("tracks/Song A");
+    std::fs::create_dir_all(&track).unwrap();
+    std::fs::write(track.join("click.wav"), click(8.0)).unwrap();
+    let about = json!({
+        "name": "Song A", "tempo_bpm": 120.0, "time_signature": [4, 4],
+        "stems": [{"file": "click.wav", "role": "click"}],
+        "sections": [{"name": "Verse", "at": 0.0}],
+    });
+    std::fs::write(track.join("track.json"), about.to_string()).unwrap();
+    let console = idn_mixer::Console::start(idn_mixer::ConsoleConfig {
+        name: "Cantor".into(),
+        channels: protocol::CANTOR_CHANNELS,
+        inputs: protocol::CANTOR_INPUTS,
+        rate: Some(protocol::CANTOR_SAMPLE_RATE),
+        state_dir: Some(desk),
+        mdns: Some(false),
+        ..Default::default()
+    })
+    .expect("the desk");
+    for (cmd, body) in [
+        ("player_patch", json!({"role": "click", "channel": 1})),
+        (
+            "channel",
+            json!({"n": 1, "source": protocol::CANTOR_TALKBACK_INPUT, "fader": 0.0,
+                   "mute": false, "iem_only": true}),
+        ),
+        ("bus", json!({"bus": "main", "fader": 0.0, "mute": false})),
+        ("output", json!({"out": 1, "source": "bus:0"})),
+        ("player_load", json!({"tracks": ["Song A"]})),
+        ("player_play", json!({})),
+    ] {
+        console
+            .command(cmd, &body)
+            .unwrap_or_else(|e| panic!("{cmd}: {e}"));
+    }
+    let end = Instant::now() + Duration::from_secs(5);
+    while console.state()["player"]["playing"] != true {
+        assert!(
+            Instant::now() < end,
+            "never played: {}",
+            console.state()["player"]
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(console);
+    std::fs::write(
+        machine.join("cantor.json"),
+        json!({"enabled": true, "vesperPlaced": true, "talkPlaced": true, "fxPlaced": true,
+               "setList": ["Song A"]})
+        .to_string(),
+    )
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_track_player_plays_a_click_for_the_ears_only_and_a_slide_starts_a_track() {
-    let fx = fixture("cantor-live-tracks");
-    // A slide that starts "Song A" (counted in).
-    let mut s = Slide::new();
-    s.actions.push(SlideAction::new(ActionKind::CantorTrack {
-        track: "Song A".into(),
-        count_in: true,
-    }));
-    let mut sec = Section::new("Start");
-    sec.slides = vec![s];
-    let starter = Presentation {
-        library: Some(fx.library.id),
-        sections: vec![sec],
-        ..Presentation::new("Start the band")
-    };
-    write_doc(
-        &fx.dir,
-        "portable",
-        "presentation",
-        &starter.id.0.to_string(),
-        &starter,
-    );
+async fn a_desk_saved_playing_a_track_starts_with_nothing_playing() {
+    let fx = fixture("cantor-live-played");
+    let machine = fx.dir.join("machine");
+    let saved = machine.clone();
+    tokio::task::spawn_blocking(move || save_a_desk_that_played(&saved))
+        .await
+        .unwrap();
     let server = start_server(&fx, true, false).await;
     let addr = server.addr;
-    cantor_on(addr).await;
-
-    // Two stems uploaded (a file that isn't a WAV refused); listed, not described yet.
-    let r = upload(addr, "Song A", "notes.wav", b"not a wave file at all").await;
-    assert_eq!(r.status, 400, "{}", text(&r));
-    let r = upload(addr, "Song A", "click.txt", b"RIFF").await;
-    assert_eq!(r.status, 400, "{}", text(&r));
-    ok(
-        &upload(addr, "Song A", "click.wav", &click(8.0)).await,
-        200,
-        "click",
-    );
-    // A file that isn't a WAV sent over a stem: refused, the stem kept (listed below, and
-    // described with its 8 s).
-    let r = upload(addr, "Song A", "click.wav", b"not a wave file at all").await;
-    assert_eq!(r.status, 400, "{}", text(&r));
-    let l = ok(
-        &upload(addr, "Song A", "bass.wav", &bass(8.0)).await,
-        200,
-        "bass",
-    );
-    let t = &l["tracks"][0];
+    let end = Instant::now() + Duration::from_secs(20);
+    let st = loop {
+        let st = get_json(addr, "/api/v1/cantor").await;
+        if st["status"]["running"] == true {
+            break st;
+        }
+        assert!(Instant::now() < end, "the desk never ran: {st}");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    };
+    let ch = &st["desk"]["settings"]["channels"][0];
     assert_eq!(
-        (t["folder"].as_str(), t["described"].as_bool()),
-        (Some("Song A"), Some(false)),
-        "{l}"
+        (ch["source"].as_u64(), ch["mute"].as_bool()),
+        (Some(protocol::CANTOR_TALKBACK_INPUT as u64), Some(false)),
+        "the saved desk: {ch}"
     );
-    assert_eq!(t["files"], json!(["bass.wav", "click.wav"]), "{t}");
-    let l = describe(addr, "Song A").await;
-    let t = &l["tracks"][0];
-    assert!(t["problem"].is_null(), "{t}");
-    assert_eq!(t["seconds"], 8.0, "{t}");
-    assert_eq!(t["stems"][0]["role"], "click");
-    assert_eq!(t["sections"][1]["name"], "Chorus");
-    // A second track, for next.
-    upload(addr, "Song B", "click.wav", &click(8.0)).await;
-    upload(addr, "Song B", "bass.wav", &bass(8.0)).await;
-    describe(addr, "Song B").await;
+    assert_eq!(ch["iem_only"], false, "heard as any other channel: {ch}");
+    assert!(st["desk"]["player"].is_null(), "{}", st["desk"]["player"]);
 
-    // The click on channel 1 for the ears only, the bass on channel 2; both up on the main
-    // mix and into aux 1; outputs 1 and 2 carry main left and aux 1.
-    let st = get_json(addr, "/api/v1/cantor").await;
-    let aux1 = st["busSources"]["aux:1"][0]
-        .as_str()
-        .unwrap_or("bus:2")
-        .to_string();
-    patch_ok(
-        addr,
-        json!([
-            {"cmd": "player_patch", "body": {"role": "click", "channel": 1}},
-            {"cmd": "player_patch", "body": {"role": "bass", "channel": 2}},
-            {"cmd": "channel", "body": {"n": 1, "iem_only": true, "fader": 0.0, "mute": false, "iem": true,
-                                        "sends": [{"on": true, "level": 0.0}]}},
-            {"cmd": "channel", "body": {"n": 2, "fader": -144.0, "mute": false,
-                                        "sends": [{"on": true, "level": 0.0}]}},
-            {"cmd": "bus", "body": {"bus": "main", "fader": 0.0, "mute": false}},
-            {"cmd": "bus", "body": {"bus": 1, "fader": 0.0, "mute": false}},
-            {"cmd": "output", "body": {"out": 1, "source": "bus:0"}},
-            {"cmd": "output", "body": {"out": 2, "source": aux1}},
-        ]),
-        "patched",
-    )
-    .await;
-    let st = get_json(addr, "/api/v1/cantor").await;
-    assert_eq!(st["desk"]["settings"]["channels"][0]["iem_only"], true);
-
-    patch_ok(
-        addr,
-        json!([{"cmd": "player_load", "body": {"tracks": ["Song A", "Song B"]}}]),
-        "load",
-    )
-    .await;
-    // One at a time with a soundcheck.
-    let r = patch(
-        addr,
-        json!([{"cmd": "soundcheck", "body": {"name": "Anything"}}]),
-    )
-    .await;
-    assert_eq!(r.status, 409, "{}", text(&r));
-    assert!(text(&r).contains("track player"), "{}", text(&r));
-    let p = player(addr).await;
-    assert_eq!(p["track"], "Song A", "{p}");
-    assert_eq!(p["unpatched"], json!([]), "{p}");
-
+    // Silent (the saved click would come every half second), then the channel's own input is
+    // heard in the main mix.
     let (mut meters, _) =
         tokio_tungstenite::connect_async(format!("ws://{addr}/api/v1/cantor/meters"))
             .await
             .expect("the meters socket");
-    patch_ok(addr, json!([{"cmd": "player_play", "body": {}}]), "play").await;
-    // The click reaches its channel, but neither the main mix nor aux 1 (the bass is down).
-    let (c, main, aux) = loudest(&mut meters, 1, 1.5).await;
-    assert!(c > -12.0, "the click on channel 1: {c} dB");
+    let (c, main) = loudest(&mut meters, 1, 1.5).await;
     assert!(
-        main < -60.0 && aux < -60.0,
-        "the click for the ears only: main {main} dB, aux 1 {aux} dB"
+        c < -60.0 && main < -60.0,
+        "nothing plays: channel 1 {c} dB, main {main} dB"
     );
-    // The bass up: it reaches the main mix.
-    patch_ok(
-        addr,
-        json!([{"cmd": "channel", "body": {"n": 2, "fader": 0.0}}]),
-        "bass up",
-    )
-    .await;
-    let (_, main, aux) = loudest(&mut meters, 1, 1.0).await;
+    let stop = Arc::new(AtomicBool::new(false));
+    let feeder = feed_tone(addr, stop.clone());
+    let (c, main) = loudest(&mut meters, 1, 2.0).await;
+    stop.store(true, Ordering::SeqCst);
+    feeder.await.unwrap();
     assert!(
-        main > -30.0 && aux > -30.0,
-        "the bass in main ({main} dB) and aux 1 ({aux} dB)"
+        c > -12.0 && main > -30.0,
+        "the channel's input: {c} dB, main {main} dB"
     );
-    drop(meters);
 
-    // A jump waits for the bar line (2 s bars at 120 bpm, 4/4).
-    player_until(addr, 3.0, "playing", |p| p["playing"] == true).await;
-    patch_ok(
-        addr,
-        json!([{"cmd": "player_jump", "body": {"section": "Chorus"}}]),
-        "jump",
-    )
-    .await;
-    let p = player(addr).await;
-    assert!(
-        p["queued"]["name"] == "Chorus" || p["section"]["name"] == "Chorus",
-        "queued: {p}"
-    );
-    let p = player_until(addr, 3.0, "at the chorus", |p| {
-        p["section"]["name"] == "Chorus"
-    })
-    .await;
-    assert!(p["position_s"].as_f64().unwrap() >= 4.0, "{p}");
-    // The loop holds the chorus past the track's end.
-    patch_ok(
-        addr,
-        json!([{"cmd": "player_loop", "body": {"on": true}}]),
-        "loop",
-    )
-    .await;
-    let p = player(addr).await;
-    assert_eq!(p["looping"]["section"]["name"], "Chorus", "{p}");
-    tokio::time::sleep(Duration::from_millis(4500)).await;
-    let p = player(addr).await;
-    assert_eq!(
-        (p["playing"].as_bool(), p["track"].as_str()),
-        (Some(true), Some("Song A")),
-        "{p}"
-    );
-    assert!(
-        p["position_s"].as_f64().unwrap() >= 4.0,
-        "still in the chorus: {p}"
-    );
-    // A stop fades out (still sounding just after), then back to the start.
-    patch_ok(
-        addr,
-        json!([{"cmd": "player_stop", "body": {"fade_s": 0.6}}]),
-        "stop",
-    )
-    .await;
-    let p = player(addr).await;
-    assert_eq!(p["playing"], true, "fading: {p}");
-    let p = player_until(addr, 2.0, "stopped", |p| p["playing"] == false).await;
-    assert_eq!(p["position_s"], 0.0, "{p}");
-    // A count-in clicks first, then plays.
-    patch_ok(
-        addr,
-        json!([{"cmd": "player_count_in", "body": {"bars": 1}}]),
-        "count in",
-    )
-    .await;
-    let p = player(addr).await;
-    assert_eq!(p["counting_in"], true, "{p}");
-    player_until(addr, 3.5, "after the count-in", |p| {
-        p["counting_in"] == false && p["playing"] == true && p["position_s"].as_f64() > Some(0.1)
-    })
-    .await;
-    // Next: the set's next track at once.
-    patch_ok(addr, json!([{"cmd": "player_next", "body": {}}]), "next").await;
-    let p = player_until(addr, 1.0, "the next track", |p| p["track"] == "Song B").await;
-    assert_eq!(p["playing"], true, "no gap: {p}");
-    let r = patch(addr, json!([{"cmd": "player_next", "body": {}}])).await;
-    assert_eq!(r.status, 400, "the set's last track: {}", text(&r));
-    // A track in the set list can't be deleted; unloaded, it can.
-    let r = http(addr, "DELETE", "/api/v1/cantor/tracks/Song%20B", &[], None).await;
-    assert_eq!(r.status, 409, "{}", text(&r));
-    patch_ok(
-        addr,
-        json!([{"cmd": "player_load", "body": {"tracks": []}}]),
-        "unload",
-    )
-    .await;
-    assert!(player(addr).await.is_null());
-
-    // A slide's "Start track": the set list from "Song A" on, counted in by the desk's click.
-    patch_ok(
-        addr,
-        json!([{"cmd": "set_list", "body": {"tracks": ["Song B", "Song A"]}}]),
-        "set list",
-    )
-    .await;
-    let mut a = Client::connect(addr, "").await;
-    a.ok(json!({"type": "triggerSlide", "presentation": starter.id.0.to_string(), "index": 0}))
-        .await;
-    let p = player_until(addr, 3.0, "started by the slide", |p| {
-        !p.is_null() && p["playing"] == true
-    })
-    .await;
-    assert_eq!(p["track"], "Song A", "{p}");
-    let set: Vec<&str> = p["tracks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["folder"].as_str().unwrap())
-        .collect();
-    assert_eq!(set, ["Song A"], "from that track on: {p}");
-    assert_eq!(p["counting_in"], true, "counted in: {p}");
-    let st = get_json(addr, "/api/v1/cantor").await;
-    assert_eq!(st["status"]["setList"], json!(["Song B", "Song A"]));
-    patch_ok(
-        addr,
-        json!([{"cmd": "player_load", "body": {"tracks": []}}]),
-        "unload again",
-    )
-    .await;
-    let r = http(addr, "DELETE", "/api/v1/cantor/tracks/Song%20B", &[], None).await;
-    let l = ok(&r, 200, "deleted");
-    assert_eq!(l["tracks"].as_array().unwrap().len(), 1, "{l}");
-    // Out of the set list too.
-    let st = get_json(addr, "/api/v1/cantor").await;
-    assert_eq!(st["status"]["setList"], json!(["Song A"]));
+    // Nothing here loads or patches a track, or takes one.
+    for (cmd, body) in [
+        ("player_load", json!({"tracks": ["Song A"]})),
+        ("player_patch", json!({"role": "click", "channel": 1})),
+        ("channel", json!({"n": 1, "iem_only": true})),
+    ] {
+        let r = patch(addr, json!([{"cmd": cmd, "body": body}])).await;
+        assert_eq!(r.status, 400, "{cmd}: {}", text(&r));
+    }
     server.shutdown().await.unwrap();
+    // The files are the user's: left where they are.
+    for file in ["click.wav", "track.json"] {
+        let p = machine.join("cantor/tracks/Song A").join(file);
+        assert!(p.is_file(), "{}", p.display());
+    }
 }
 
 /// Sends one OSC message (IDN's own codec) from `from` to the desk's OSC port on this machine.
