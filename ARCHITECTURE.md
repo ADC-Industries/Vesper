@@ -93,7 +93,6 @@ The server is authoritative. It holds what is live on each layer of each screen,
 - A **screen** is a canvas with a fixed resolution and frame rate, for example Audience 1920×1080@30, Stage 1920×1080@30, or Lower Third key+fill.
 - Each screen is composited from **layers**, bottom to top: video input, media, slide, announcements, props, messages. A **look** decides which layers appear on which screen.
 - Compositing uses **wgpu**, offscreen and GPU-accelerated (Vulkan via Mesa RADV on the reference hardware). Text is laid out with `cosmic-text`. Glyph coverage and the vector text outline are rasterized with swash, then shadow blur and compositing run on the GPU. Blending is in linear light; output frames are premultiplied sRGB RGBA8 (see `crates/render`).
-- **Fonts**: the system's, `<data>/fonts`, and the fonts of the Codex's media library (IDN kind `font`, uploaded like media into its `Fonts` folder). Every box that renders takes the library's fonts in from the library's folder (the Codex box) or its cache, which keeps every font (show boxes, `pin_kinds`); nothing is installed into the operating system. A library face wins over a system face of the same family, weight and style, so every box renders a library font alike. When the library's fonts change, the font database is built again off the render thread and swapped in without a restart (`render::fonts`). `GET /api/v1/fonts/missing` tells, per box, the fonts a presentation or playlist uses that the box lacks (show boxes report theirs to the Codex box at each poll); Oriel marks them before a service.
 - Transitions (cut, dissolve and so on) run on the GPU per layer.
 - **Baseline hardware:** a Ryzen H-series iGPU (e.g. Radeon 680M/780M class). Many boxes will have a dedicated GPU. Without a GPU, wgpu falls back to a software renderer (lavapipe/WARP), which is for CI and testing only.
 
@@ -142,7 +141,7 @@ engine's, in `machine/cantor/`; Vesper keeps the setting and each snapshot's rec
 engine's commands pass through a typed allow-list with the role each needs (operators mix,
 admins set up); `cantorChanged` events follow the engine's changes; meters go out on a binary
 socket. Vesper's program sound is fed into the desk in process (the pair "Vesper", channels
-31–32). Plugins run in IDN's plugin host, a process of its own that is `vesper` itself (`vesper --idn-helper idn-plugin-host`, `docs/PACKAGING.md`). The plan:
+31–32). Plugins run in IDN's `idn-plugin-host`, shipped beside `vesper`. The plan:
 `docs/CANTOR-PLAN.md`.
 
 ### Storage
@@ -188,10 +187,7 @@ data/
                                             clear groups, stage layouts, Transept scenes
                                             and titles
     collections/<id>/history/<kind>/<id>/   earlier versions of presentations and playlists;
-                                            a theme's, macro's or library's last 20 copies
-                                            (themes' and libraries' restorable as versions)
-    bin-sets.json             the bins' record: each collection's, folder's and bin's set
-    trash/ trash.jsonl        deleted documents (30 days), with what a delete moved out
+                                            a theme's or macro's last 20 copies (undo only)
     library/                  the Codex's media library: IDN's site media library (items with
                               lasting IDs and SHA-256s, a folder per collection), served to the
                               site's machines; media assets refer to items as {id, sha256}
@@ -228,23 +224,7 @@ screens and looks): import into a fresh folder. See `docs/CODEX-PLAN.md`.
 Media is uploaded through the API, so control machines never need shared drives. The media files
 themselves are hosted by IDN (owner, 2026-11-22): the Codex box runs IDN's site media library and
 the Codex refers to its items; IDN keeps the files, their SHA-256s, the probes and the trash, and
-the Codex marks the items its documents use so they can't be deleted by accident. An imported PowerPoint
-deck's own file is kept there too (folder `Originals`, IDN kind `document`, attached to the import's
-first new picture with the role `original`), named by the presentation's `originalFile`, marked in
-use like media, never listed as media; Oriel's Library shows it with Download (anyone) and Remove
-(admins).
-
-**Media bins on the library's sets** (`vesper_codex::bin_sets`): each manual bin of each
-collection has a set in this Codex's own media library (the collection a top-level set, a bin
-folder a set, a bin a set holding its items in order), kept from the bins after every write and
-read back when an administrator changes a set in the library's own tools. The sets stay in this
-Codex's library: nothing syncs them or the documents anywhere.
-
-**Between Codexes, content moves only by hand** (owner, 2026-12-19): Library ▸ Send to… and
-Open from… copy picked playlists, presentations or a collection as a Vesper package (with their
-media) from one Codex into another, through the package import's collision rules. There is no
-automatic sync between Codexes, campuses or sites. A folder's or bin's delete that moved its
-contents records what moved where with its trash entry; the restore can put those back.
+the Codex marks the items its documents use so they can't be deleted by accident.
 
 **Show boxes** (`codex::mirror`, `codex::link`): a server that joins a site whose server hosts the
 Codex puts its own Codex to sleep (kept intact; leaving the site wakes it) and shows a copy of one

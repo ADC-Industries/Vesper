@@ -9,49 +9,6 @@ section describes the API as built.
 since then per-document version history and Vesper packages (collection export files and
 playlist packages; see [What's left](#whats-left)).
 
-## Decisions (owner, 2026-12-14/15): the Codex on IDN's Beta65 library
-
-- **Collections stay Vesper's** (documents and rights).
-- **Manual media bins on library sets** owned by holder `vesper-codex` (`vesper_codex::bin_sets`):
-  a collection is one top-level set, bin folders and bins nested sets (audio bins under a set
-  "Audio"), a bin's set its library items in the bin's order. Kept both ways: bin edits write the
-  sets after every write of the Codex; a set changed by someone else (an administrator in the
-  library's tools) is read back into the bin on `set_changed`. A set holds item
-  ids only, each once, so a bin item's own trigger settings, display name and enabled switch, a
-  media used twice and media that aren't library items stay in the bin document, which stays the
-  bin's record for the bin API (unchanged). One-time conversion at the Codex's load, recorded
-  step by step in `codex/bin-sets.json` (safe to run again after a crash); the bin documents
-  stay. Smart bins stay documents. Show boxes read bins as documents (IDN's cache has no sets);
-  each Codex keeps its own sets in its own library (bins travel between Codexes only as
-  documents, in a package: Send to / Open from). Limits:
-  10,000 sets, 16 levels, 50,000 items per set (bin edits past them refused plainly).
-- **Per-file settings travel with the file** as the Codex's data on the library item
-  (`vesper_codex::item_data`, IDN `item_data`, kept under 2 KB).
-- Items' `state` (local / not local; on show boxes the cache's) and `rev` reach clients; a change
-  of an item's data sent with an older `rev` is a `409` with both versions (`LibraryConflict`).
-- **Duplicates are merged only when a person asks** (`vesper_codex::duplicates`, IDN `duplicates`
-  and `merge`): Oriel's Duplicates screen (from the media browser) lists the copies, the library's
-  suggested keeper pre-selected with why (Vesper asks it to prefer the copy Vesper's media use,
-  `prefer_holder: "vesper-codex"`); the person may keep another. Merging is the site's admins'
-  (audited `codex.mergeMedia`), like the Codex's other library-wide removals; the library merges
-  as the Codex's program acting as an operator. A merged id answers as the kept item: assets on it
-  keep playing with no write. A copy on a read-only share, or held by another program, is refused
-  with the library's reason.
-- **A conflict asks the second person** (Oriel): "Load their copy" (nothing of theirs is
-  overwritten) or "Overwrite" (sent against the revision seen, so the library keeps what it
-  replaced); a quiet "Undo" gives that version back, and a media file's "Previous versions" lists
-  them with Restore. Oriel deletes no library items, so there is no in-use delete
-  warning.
-- **No automatic sync between Codexes** (owner, 2026-12-19). Sharing between campuses (Settings
-  ▸ Campuses, a shared place, on-demand storage, pins and "Fetch now"), the collections' content
-  on the library's sets (the richer-sets plan: part sets, publish, read-back, choices, a delete's
-  scope "only here / everywhere") and the two-way sync of a collection were built in December
-  2026 and removed again: content moves between Codexes only by hand, Library ▸ Send to… and
-  Open from… (packages, with the collision dialog). Their record files (`content-sets.json`,
-  `library-sharing.json`, `library-pins.json`, `sync-links.json`, `pre-sets/`) are no longer
-  read; the library sets and content files they left in a Codex's library stay until an
-  administrator removes them.
-
 ## Decisions (owner, 2026-12-05): several Codexes in one site
 
 These replace "One Codex per site" below.
@@ -70,8 +27,24 @@ These replace "One Codex per site" below.
   another Codex into this one), with the package import's collision rules only.
 - **Access**: site members read and write any Codex of the site, by Vesper's role checks for
   library edits.
-- **No sync between Codexes** (owner, 2026-12-19): the optional two-way sync of a collection
-  (built 2026-12-05) was removed; copies are by hand only (Send to, Open from).
+- **Optional two-way sync of a chosen collection** between two Codexes (explicit per
+  collection, unlinkable; deletions as trash; the newer edit wins a conflict, the other kept in
+  history or as a "(conflict)" copy and flagged; offline sides catch up). First version:
+  between a box's own Codex and the site server's (owner, 2026-12-05), linked and run from the
+  box. Built (2026-12-05): the engine (`codex::sync`: the per-document base both sides last
+  agreed on, the plan and its apply through a `SyncSide` per Codex, media assets bringing their
+  file in 2 MiB pieces and pointing at the item there, `codex/sync-links.json`, unit tests);
+  `codex::sync_run`: the box's side (`Local`: the writer with a forced history version before
+  an overwrite, deletes through the REST delete route so they reach the trash, media through
+  the library) and the site server's over the link (`Remote`: `vesper.codex.sync_apply` with
+  JSON ops, `vesper.codex.sync_media` for the files, answered on the site server only, to site
+  members); the routes `GET`/`POST /codex/sync-links`, `DELETE …/{id}`, `POST …/{id}/run`,
+  `POST …/{id}/dismiss`; runs at each poll of the site server when either collection moved on
+  (its push wakes the poll at once; a box back after being away catches up at its first poll,
+  a failed run is retried at every poll); Oriel's sync panel under the Codex switcher (link the
+  active collection with one of the site server's, Sync now, the conflicts with Dismiss,
+  Unlink). Other pairs (two boxes' own Codexes) would only need the box-served kinds to include
+  the sync ones and a remote picked by fingerprint; not offered.
 
 Built (2026-12-05): `codex::site_codexes` (the boxes' choice on the site's server,
 `hello`'s `shows`/`own`/`follow`/`followCodex`, the site's Codexes; a box serving its own Codex
@@ -247,15 +220,7 @@ Devices' per-box picker. See the protocol README's "Several Codexes".
   collection CRUD, the collection trash, emptying the trash, the relink search under roots
   (it reads the Codex box's disks for minutes, past a link request's timeout).
 - **How**: `vesper.codex.write {collection, machine, client {access, id, name}, method, path,
-  query, headers (If-Match, Content-Type, X-Client-Id), body, id, validMs}`. `id` names the
-  write (the client's `Idempotency-Key`, else a new one): the box tries a write whose answer
-  never came once more with the same id, and the Codex answers a repeated id with the first
-  answer, never applying it twice. `validMs` is how long the box will still wait, measured on
-  the box as it sends: relative, never a time of day, so a box whose clock is off still
-  writes. The Codex counts it from the request's arrival on its own monotonic clock, cuts its
-  wait for the writer to it and refuses (`503`) when less than `ANSWER_MARGIN` is left; the
-  transit time isn't counted, and a write that lands after the box gave up is answered to the
-  retry from the id memory. The Codex checks the route is
+  query, headers (If-Match, Content-Type, X-Client-Id), body}`. The Codex checks the route is
   in `FORWARDED` and runs the request through its own router (`tower::oneshot`) with an
   in-process `api::Forwarded` extension: `authenticate` takes the client from it, the change
   log's `by.machine` is the show box, and the content writer acts on the box's collection
@@ -448,8 +413,7 @@ section, capability `codexExport`):
   is not imported), so show boxes that followed the exported Codex resync by index once.
 - **Site restore**: staged through the running Site Manager (`host::Handle::stage_restore`,
   before anything else of the import changes); IDN refuses it when machines other than this one
-  joined the site (this box's own members don't count: the Codex's `join_own_site` membership
-  and the hosted Node named as `Config::host`, IDN Beta64), and at the next start puts it in place before it opens the folder, setting it
+  joined the site, and at the next start puts it in place before it opens the folder, setting it
   aside when it was staged a week ago or a machine joined since. `restartNeeded: true`. At that
   start the Codex's `join_own_site` finds its membership is of the site before, sets it aside
   (`machine/codex-member/old-site-<ID>/`) and joins the restored site anew with the same
@@ -525,7 +489,6 @@ Never work around an IDN gap here: report it to the IDN maintainers.
   thumbs/<sha>-<w>.jpg                 media thumbnails by SHA-256 (cache, 320 px)
   uploads/<uploadId>.part|.json        resumable uploads (uploads/<uploadId>/<name> while imported)
   trash/<entry>.json  trash.jsonl      deleted documents and assets (30 days), the trash's index
-  bin-sets.json                        the bins' sets (each collection's, folder's and bin's)
   collection-trash/<colId>/            deleted collections, intact (no expiry), with deleted.json
   backups/sets/ backups/snapshots/ backups/blobs/<sha256>
   exports/                             scheduled encrypted exports (default folder; M13)

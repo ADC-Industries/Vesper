@@ -1,9 +1,8 @@
 <script lang="ts">
   // The bottom bin's Audio tab, right side: the selected audio bin's or audio playlist's files
   // (click to play on the Audio layer, right-click for Add to / Remove from Playlist, drag a
-  // bin's file onto an audio playlist), shuffle / repeat and a filter. A bin's files are in the
-  // operator's order (the sort button, listSort.ts); a playlist keeps its saved order. The
-  // transport and the Audio layer's volume are in the right column.
+  // bin's file onto an audio playlist), shuffle / repeat and a filter. The transport and the
+  // Audio layer's volume are in the right column.
   import ArrowDown from "lucide-svelte/icons/arrow-down";
   import Music from "lucide-svelte/icons/music";
   import Shuffle from "lucide-svelte/icons/shuffle";
@@ -16,10 +15,6 @@
   import { useLive } from "../../live";
   import type { MenuItem } from "../../shell/menu";
   import { drag } from "../../dnd.svelte";
-  import SortControl from "../../components/SortControl.svelte";
-  import { binTimes, sortBinItems, timeNote } from "../../listSort";
-  import { listSorts } from "../../state/listSorts.svelte";
-  import { binOrder, liveUses } from "../../state/liveUses.svelte";
   import { audioPlaylists, binRows, durationLabel, isPlayingRow, playlistRows, type AudioRow } from "./audio";
 
   const live = useLive();
@@ -31,18 +26,9 @@
 
   let playlists = $derived(audioPlaylists(session.playlistTree));
   let src = $derived(mediaState.audioSource);
-  const used = (asset: string, server: string | null | undefined) => liveUses.at(asset, server);
-  /** "Added 2 Dec" / "Last used 13 Dec" beside a bin's file while sorted by a time. */
-  function when(r: AudioRow): string | null {
-    return src?.kind === "bin" ? timeNote(listSorts.get("audioBin"), binTimes(r, used)) : null;
-  }
   /** The list that belongs to the selection (a stale one is not shown while the next loads). */
   let rows = $derived.by((): AudioRow[] => {
-    // Sorted by "Last used": the order as the bin was opened (binOrder), so a clicked row stays put.
-    if (src?.kind === "bin" && mediaState.audioBin?.id === src.id) {
-      const s = listSorts.get("audioBin");
-      return sortBinItems(binRows(mediaState.audioBin), s, binOrder.of("audioBin", mediaState.audioBin, s));
-    }
+    if (src?.kind === "bin" && mediaState.audioBin?.id === src.id) return binRows(mediaState.audioBin);
     if (src?.kind === "playlist" && mediaState.audioPlaylist?.id === src.id) return playlistRows(mediaState.audioPlaylist, mediaState.audioDurations);
     return [];
   });
@@ -154,7 +140,6 @@
                 {#if !r.online}<CircleAlert size={13} />{:else if r.asset}{label}{/if}
               </span>
               <span class="name">{r.name}</span>
-              {#if when(r)}<span class="dur" data-testid="row-time">{when(r)}</span>{/if}
               {#if r.asset}<span class="dur">{durationLabel(now ? (layerState?.playback.duration ?? r.duration) : r.duration)}</span>{/if}
             </button>
           </li>
@@ -199,7 +184,6 @@
       <ListFilter size={14} />
       <input type="search" placeholder="Filter" bind:value={filter} spellcheck="false" aria-label="Filter audio files" />
     </label>
-    {#if src?.kind === "bin"}<SortControl kind="audioBin" compact />{/if}
   </div>
 </div>
 

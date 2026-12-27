@@ -18,27 +18,13 @@
 //   graphic EQ, the matrix contents screen and a matrix's Contents tab; an aux with Loudness on;
 //   the FX rack: a reverb, its sends to mixes, a delay with tap tempo, a plugin on an FX bus; the
 //   channel window's FX tab with a plugin's parameters), Routing (Inputs; Mixes with a mix sent
-//   to an output and one being added; an output showing a metered aux's LUFS), Phones (the
-//   devices, a device being added with its QR code, the main mix asked first, a mix's levels,
-//   an operator's, nothing set up yet), Recordings (Cantor Live: the list with waveforms, the
-//   desk recording with the time running, a soundcheck playing with a section looped at 0.75×
-//   and a channel kept live, its banner on the Console, the soundcheck's and "Load the desk"'s
-//   confirmations, a server without the media library) and
+//   to an output and one being added; an output showing a metered aux's LUFS) and
 //   Config (each section; layers edited; the block size applied; an operator's), the Snapshot
 //   menu open (an admin's and an
 //   operator's; the delete confirmation), Routing for an
 //   operator (read-only note), the desk not running, Cantor off (admin with Turn on, operator),
 //   not allowed (a viewer; a site with users offers a sign-in), a server without Cantor and
-//   reconnecting. Cantor Live 2: the auto-mix on and a ringing aux on the Console, the
-//   channel window's Auto-mix & camera (with and without a switcher here), the bus editor's
-//   feedback (a ring; notches), the starters for a new desk, chosen, and from the Snapshot menu.
-//   Cantor Live 3: markers (on the list's waveforms, the Marker button and its popover while
-//   recording, the soundcheck's markers panel); Tracks (nothing yet; the library and the set list;
-//   playing with a section, a queued jump and a vamp, the patch with a click for the ears only
-//   and a guide the room would hear; the describe dialog; an operator's; with a soundcheck on);
-//   Config ▸ Control surfaces (off; a Mackie surface and OSC on; who is on the OSC port). The
-//   desk falling behind (the footer's warning while it is; the last time's figures after).
-//   Synthetic data only.
+//   reconnecting. Synthetic data only.
 // - A step that fails prints a "shots: " line (the checks count them) and the run goes on.
 
 import { execSync } from "node:child_process";
@@ -48,8 +34,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { startStub } from "../../oriel/test/stub/server.mjs";
-import { cantorControl, cantorRoutes, newRecordings, newTracks, newVoice, playerOf } from "../test/stub/cantor.mjs";
-import { meterFrame, newDesk } from "../test/stub/cantorDesk.mjs";
+import { cantorControl, cantorRoutes } from "../test/stub/cantor.mjs";
+import { meterFrame } from "../test/stub/cantorDesk.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = resolve(process.argv[2] ?? process.env.CANTOR_SHOTS_DIR ?? join(tmpdir(), "cantor-shots"));
@@ -161,14 +147,14 @@ for (const [w, h] of SIZES) {
 
   stub.setMode("local");
   // An admin with Cantor on: the three pages.
-  for (const p of ["console", "phones", "recordings", "tracks", "config"]) {
+  for (const p of ["console", "routing", "config"]) {
     await open({}, `#${p}`);
     await step(p, () => page.getByTestId(`page-${p}`).waitFor({ timeout: 3000 }));
     await shot(p);
   }
   // Routing: the Mixes tab (endpoints, listeners, delays, levels, the IEM flow), a mix sent to
   // an output, a new output being added.
-  await open({}, "#config/routing", 1000);
+  await open({}, "#routing", 1000);
   await step("routing mixes", async () => {
     await page.getByRole("tab", { name: "Mixes → outputs" }).click();
     await page.getByTestId("routing-mixes").waitFor({ timeout: 3000 });
@@ -218,163 +204,6 @@ for (const [w, h] of SIZES) {
   await open({ role: "operator", access: "operatorPcs" }, "#config", 1000);
   await step("config (operator)", () => page.getByTestId("config-readonly").waitFor({ timeout: 3000 }));
   await shot("config-operator");
-
-  // Phones: a device added (its QR code and pairing code), the main mix asked first, the Keys
-  // mix's levels, an operator (setup read-only), nothing set up yet.
-  await open({}, "#phones", 1000);
-  await step("phones: add a device", async () => {
-    await page.getByTestId("add-device").click();
-    await page.getByTestId("pairing-code").waitFor({ timeout: 3000 });
-    await sleep(200);
-  });
-  await shot("phones-add");
-  await open({}, "#phones", 1000);
-  await step("phones: main mix asks first", async () => {
-    await page.getByTestId("talkback-card").getByLabel("Main mix").check();
-    await page.getByTestId("sends-warning").waitFor({ timeout: 3000 });
-  });
-  await shot("phones-confirm-main");
-  await open({}, "#phones", 1000);
-  await step("phones: the Keys mix", async () => {
-    await page.getByTestId("mixes-card").getByRole("radio", { name: "Keys" }).click();
-    await page.getByTestId("mixes-card").getByText("Listening now: Keys").waitFor({ timeout: 3000 });
-    await page.getByTestId("mixes-card").scrollIntoViewIfNeeded();
-  });
-  await shot("phones-mix-keys");
-  await open({ role: "operator", access: "operatorPcs" }, "#phones", 1000);
-  await step("phones (operator)", () => page.getByTestId("page-phones").waitFor({ timeout: 3000 }));
-  await shot("phones-operator");
-  {
-    const v = newVoice();
-    Object.assign(v, { setUp: false, deskChannel: undefined, source: undefined, devices: [] });
-    await open({ voice: v }, "#phones", 1000);
-  }
-  await step("phones: not set up", () => page.getByTestId("voice-setup").waitFor({ timeout: 3000 }));
-  await shot("phones-setup");
-
-  // Recordings (Cantor Live): recording now (the time running), a soundcheck with a section
-  // looped and a channel kept live (its banner on every page), the confirmations, no library.
-  const recNow = {
-    folder: "Christmas rehearsal", seconds: 1325.4, bytes: 2_036_000_000, tracks: 8, channels: [1, 2, 5, 7, 8, 13, 14, 15], dropped_blocks: 0, error: null,
-    markers: [
-      { id: 1, at: 61.0, name: "Section: Worship", kind: "section", by: "Vesper" },
-      { id: 2, at: 61.5, name: "Song: Morning Hymn", kind: "song", by: "Vesper" },
-      { id: 3, at: 402.2, name: "Song: Rise Up", kind: "song", by: "Vesper" },
-      { id: 4, at: 1290.8, name: "Keys too loud in the bridge", color: "#f5a524", by: "Operator" },
-    ],
-  };
-  await open({ record: recNow }, "#recordings", 1200);
-  await step("recordings: recording", () => page.getByTestId("recording-now").waitFor({ timeout: 3000 }));
-  await shot("recordings-recording");
-  await step("recordings: marker popover", async () => {
-    await page.getByTestId("marker-button").dispatchEvent("pointerdown");
-    await page.getByTestId("marker-popover").waitFor({ timeout: 3000 });
-  });
-  await shot("recordings-marker-popover");
-  const live = Array.from({ length: 32 }, (_, i) => i === 12);
-  const sc = (more = {}) => ({
-    name: "2026-12-13 09.58", playing: true, position: 1834.2, seconds: 4512.4, loop: false, section: { from: 1820, to: 1868.5, speed: 0.75 },
-    inputs: [1, 2, 5, 7, 8, 13, 14, 15], live, tracks: [], ended: false, error: null, underruns: 0, ...more,
-  });
-  await open({ soundcheck: sc() }, "#recordings", 1200);
-  await step("recordings: soundcheck", () => page.getByTestId("soundcheck-card").waitFor({ timeout: 3000 }));
-  await shot("recordings-soundcheck");
-  await open({ soundcheck: sc({ playing: false, section: null }) }, "#console", 1200);
-  await step("soundcheck banner", () => page.getByTestId("soundcheck-banner").waitFor({ timeout: 3000 }));
-  await shot("console-soundcheck-banner");
-  await open({}, "#recordings", 1200);
-  await step("recordings: soundcheck confirm", async () => {
-    await page.getByTestId("recording-Band rehearsal").getByTestId("soundcheck-start").click();
-    await page.getByTestId("soundcheck-confirm").waitFor({ timeout: 3000 });
-  });
-  await shot("recordings-soundcheck-confirm");
-  await step("recordings: soundcheck on", async () => {
-    await page.getByTestId("soundcheck-confirm").click();
-    await page.getByTestId("soundcheck-banner").waitFor({ timeout: 3000 });
-    await page.getByTestId("loop-setup").click();
-    await sleep(300);
-  });
-  await shot("recordings-soundcheck-loop-setup");
-  await open({}, "#recordings", 1200);
-  await step("recordings: load the desk", async () => {
-    await page.getByTestId("recording-Band rehearsal").getByRole("button", { name: "Load the desk…" }).click();
-    await page.getByTestId("load-save").click();
-    await page.getByTestId("load-recall").waitFor({ timeout: 3000 });
-  });
-  await shot("recordings-load-desk-recall");
-  await open({ library: false, recordings: [newRecordings()[2]] }, "#recordings", 1200);
-  await step("recordings: no library", () => page.getByTestId("recordings-list").waitFor({ timeout: 3000 }));
-  await shot("recordings-folder");
-
-  // Tracks (Cantor Live 3): nothing yet; the library and the set list; playing (a section, a
-  // jump queued, a vamp; the patch: the click for the ears only, the guide not yet); the
-  // describe dialog; an operator's; a soundcheck on.
-  const earDesk = () => {
-    const d = newDesk();
-    d.channels[28] = { ...d.channels[28], name: "Click", iem_only: true };
-    d.channels[29] = { ...d.channels[29], name: "Guide", iem_only: false };
-    return d;
-  };
-  const patch = { click: 29, guide: 30, drums: 1, bass: 5, keys: 7, pads: 9 };
-  const playing = (more = {}) =>
-    playerOf({ tracks: newTracks(), playerPatch: patch }, ["Song of Light", "Morning Hymn", "Rise Up"], {
-      playing: true, position_s: 61.2, section: { id: 3, name: "Chorus" }, queued: { id: 6, name: "Bridge" }, looping: { from_s: 50, to_s: 90, section: { id: 3, name: "Chorus" } }, ...more,
-    });
-  await open({ tracks: [], setList: [] }, "#tracks", 1000);
-  await step("tracks: empty", () => page.getByTestId("track-library").waitFor({ timeout: 3000 }));
-  await shot("tracks-empty");
-  await open({}, "#tracks", 1000);
-  await step("tracks: library", () => page.getByTestId("load-set").waitFor({ timeout: 3000 }));
-  await shot("tracks-library");
-  await open({ player: playing(), playerPatch: patch, desk: earDesk() }, "#tracks", 1000);
-  await step("tracks: playing", () => page.getByTestId("player-track").waitFor({ timeout: 3000 }));
-  await shot("tracks-playing");
-  await step("tracks: patch", () => page.getByTestId("ear-warning").scrollIntoViewIfNeeded({ timeout: 3000 }));
-  await shot("tracks-patch");
-  await open({}, "#tracks", 1000);
-  await step("tracks: describe", async () => {
-    await page.getByRole("button", { name: "Describe New song stems" }).click();
-    await page.getByTestId("describe-track").waitFor({ timeout: 3000 });
-  });
-  await shot("tracks-describe");
-  await open({ role: "operator", player: playing({ playing: false, position_s: 0, section: null, queued: null, looping: null, current: 1, track: "Morning Hymn" }), playerPatch: patch, desk: earDesk() }, "#tracks", 1000);
-  await step("tracks: operator", () => page.getByTestId("player-countin").waitFor({ timeout: 3000 }));
-  await shot("tracks-operator");
-  await open({ soundcheck: sc({ playing: false, section: null }) }, "#tracks", 1000);
-  await step("tracks: soundcheck", () => page.getByTestId("tracks-soundcheck").waitFor({ timeout: 3000 }));
-  await shot("tracks-soundcheck");
-
-  // Config ▸ Control surfaces (Cantor Live 3): off; on with a Mackie surface connected and OSC
-  // listening to two tablets; an operator's.
-  await open({}, "#config", 800);
-  await step("config: surfaces", async () => {
-    await page.getByTestId("config-surfaces").click();
-    await page.getByTestId("surfaces-warning").waitFor({ timeout: 3000 });
-  });
-  await shot("config-surfaces-off");
-  await open({ surfaces: { mackie: "X-Touch", osc: { port: 9000, allow: ["192.168.1.40", "192.168.1.41"] } } }, "#config", 800);
-  await step("config: surfaces on", async () => {
-    await page.getByTestId("config-surfaces").click();
-    await page.getByTestId("osc-state").waitFor({ timeout: 3000 });
-  });
-  await shot("config-surfaces-on");
-  // Who is on the OSC port: two tablets (one subscribed with the meters and held back), a
-  // controller refused.
-  const t = Date.now();
-  await open({
-    surfaces: { mackie: "X-Touch", osc: { port: 9000, allow: ["192.168.1.40", "192.168.1.41"] } },
-    oscClients: [
-      { address: "192.168.1.41", port: 9001, firstHeard: t - 900_000, lastHeard: t - 400, agoS: 0.4, messages: 1834, last: "/subscribe", subscriber: true, meters: true, subscribedForS: 8.2, held: true },
-      { address: "192.168.1.40", port: 53122, firstHeard: t - 300_000, lastHeard: t - 12_000, agoS: 12, messages: 46, last: "/ch/3/fader", subscriber: false, meters: false, held: false },
-    ],
-    oscRefused: [{ address: "192.168.1.77", lastHeard: t - 95_000, agoS: 95, messages: 4 }],
-  }, "#config", 800);
-  await step("config: surfaces, who is on OSC", async () => {
-    await page.getByTestId("config-surfaces").click();
-    await page.getByTestId("osc-refused-sender").waitFor({ timeout: 3000 });
-    await page.getByTestId("osc-refused").scrollIntoViewIfNeeded({ timeout: 3000 });
-  });
-  await shot("config-surfaces-osc-people");
 
   // The Console: sends on faders, a solo, a custom layer, the DCAs, the bus tabs, mute groups.
   await open({}, "#console", 1200);
@@ -433,15 +262,6 @@ for (const [w, h] of SIZES) {
     await page.keyboard.press("Escape");
     await sleep(200);
   });
-  // The desk falling behind real time: the footer's quiet warning while it is, then the last
-  // time's figures.
-  const nowMs = Date.now();
-  await open({ behind: { now: true, count: 3, lastMs: 8.4, worstMs: 21.5, totalMs: 940, thresholdMs: 5, sinceMs: nowMs - 4000 } }, "#console", 1000);
-  await step("desk running behind", () => page.getByTestId("status-behind").getByText("Desk running behind — 8.4 ms").waitFor({ timeout: 3000 }));
-  await shot("console-behind");
-  await open({ behind: { now: false, count: 3, lastMs: 12.3, worstMs: 21.5, totalMs: 1290, thresholdMs: 5, sinceMs: nowMs - 600_000, last: { times: 2, lastedMs: 1350, worstMs: 12.3, endedMs: nowMs - 598_000 } } }, "#console", 1000);
-  await step("desk behind, over", () => page.getByTestId("status-behind").getByText("worst 12 ms", { exact: false }).waitFor({ timeout: 3000 }));
-  await shot("console-behind-over");
   // Arrow keys nudge the selected fader.
   await open({}, "#console", 1000);
   await step("keys", async () => {
@@ -632,8 +452,7 @@ for (const [w, h] of SIZES) {
   await shot("bus-loudness");
   await step("routing: a metered aux", async () => {
     await page.getByTestId("bus-window").getByRole("button", { name: "Close" }).click();
-    await page.getByRole("radiogroup", { name: "Pages" }).getByRole("radio", { name: "Config" }).click();
-    await page.getByTestId("config-routing").click();
+    await page.getByRole("radiogroup", { name: "Pages" }).getByRole("radio", { name: "Routing" }).click();
     await page.getByRole("tab", { name: "Mixes → outputs" }).click();
     await page.getByTestId("routing-mixes").waitFor({ timeout: 3000 });
     await page.getByTestId("lufs-Wedges-lufs:1:1").waitFor({ timeout: 3000 });
@@ -651,73 +470,6 @@ for (const [w, h] of SIZES) {
     await sleep(900);
   });
   await shot("bus-loudness-headphones");
-
-  // Cantor Live 2: the auto-mix on with the speech channels in it (AUTO lit) and the pulpit
-  // following its camera (CAM); aux 1 ringing ("Feedback 2.47 kHz"), aux 2 holding notches.
-  const ringing = [
-    { bus: "aux 1", name: "Wedge DS", mode: "detect", rings: [2470], notches: [] },
-    { bus: "aux 2", name: "Wedge SR", mode: "notch", rings: [], notches: [{ hz: 630, depthDb: 9 }, { hz: 3150, depthDb: 12 }] },
-  ];
-  await open({ feedback: ringing }, "#console", 1000);
-  await step("auto-mix and feedback", async () => {
-    await page.getByTestId("layer-in1").click();
-    await page.getByTestId("bus-feedback-aux-1").waitFor({ timeout: 3000 });
-    await page.getByTestId("strip-auto-16").waitFor({ timeout: 3000 });
-    await sleep(500);
-  });
-  await shot("console-automix-feedback");
-  await step("channel window: auto-mix and camera", async () => {
-    await page.getByTestId("strip-ch-16").getByRole("button").first().click();
-    await page.getByTestId("full-channel").click();
-    await page.getByTestId("cw-tab-sends").click();
-    await page.getByTestId("cw-assist").waitFor({ timeout: 3000 });
-    await sleep(500);
-  });
-  await shot("channel-window-automix-camera");
-  // No switcher on this server: the camera control disabled, saying why.
-  await open({ switcher: null }, "#console", 1000);
-  await step("channel window: no switcher", async () => {
-    await page.getByTestId("layer-in1").click();
-    await page.getByTestId("strip-ch-16").getByRole("button").first().click();
-    await page.getByTestId("full-channel").click();
-    await page.getByTestId("cw-tab-sends").click();
-    await page.getByText("this server runs no switcher now").waitFor({ timeout: 3000 });
-    await sleep(400);
-  });
-  await shot("channel-window-no-switcher");
-  // The bus editor's feedback: aux 1 ringing (detect), aux 2 in notch mode with its notches.
-  await open({ feedback: ringing }, "#console", 1000);
-  await step("bus editor: feedback ring", async () => {
-    await page.getByTestId("bus-edit-aux-1").click();
-    await page.getByTestId("bw-feedback-ring").waitFor({ timeout: 3000 });
-    await sleep(500);
-  });
-  await shot("bus-feedback-ring");
-  await step("bus editor: notches", async () => {
-    await page.getByTestId("bus-window").getByRole("button", { name: "Next" }).click();
-    await page.getByTestId("bw-notches").waitFor({ timeout: 3000 });
-    await sleep(400);
-  });
-  await shot("bus-feedback-notches");
-  // A new desk: the starters offered; one chosen shows the confirmation.
-  await open({ offerStarters: true, snapshots: [], activeSnapshot: undefined }, "#console", 1000);
-  await step("starters offered", () => page.getByTestId("starters-dialog").waitFor({ timeout: 3000 }));
-  await shot("starters-new-desk");
-  await step("starter chosen", async () => {
-    await page.getByTestId("starters-dialog").getByRole("radio", { name: /Worship band/ }).click();
-    await page.getByTestId("starters-confirm").waitFor({ timeout: 3000 });
-    await sleep(200);
-  });
-  await shot("starters-confirm");
-  // "Start from…" from the Snapshot menu (an operator may).
-  await open({ role: "operator", access: "operatorPcs" }, "#console");
-  await step("start from", async () => {
-    await page.getByTestId("snapshot-menu").click();
-    await page.getByTestId("start-from").click();
-    await page.getByTestId("starters-dialog").waitFor({ timeout: 3000 });
-    await sleep(200);
-  });
-  await shot("starters-menu");
 
   // The Snapshot menu open.
   await open({}, "#console");
@@ -751,8 +503,8 @@ for (const [w, h] of SIZES) {
   await shot("snapshot-menu-empty");
 
   // An operator on Routing: what admins change, read-only.
-  await open({ role: "operator", access: "operatorPcs" }, "#config/routing");
-  await step("routing (operator)", () => page.getByTestId("routing-readonly").waitFor({ timeout: 3000 }));
+  await open({ role: "operator", access: "operatorPcs" }, "#routing");
+  await step("routing (operator)", () => page.getByText("A site admin changes these").waitFor({ timeout: 3000 }));
   await shot("routing-operator");
 
   // On, but the desk doesn't run.

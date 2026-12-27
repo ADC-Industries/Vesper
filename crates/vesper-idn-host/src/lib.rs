@@ -50,14 +50,6 @@
 //! joins the site with its pairing's enrolment token there (`POST /join`) and carries its
 //! apps over that link (`GET /streams/{service}`). One Node, one site clock, one listener.
 //!
-//! **IDN's programs folder** ([`programs`]): where IDN looks for the helper programs it runs
-//! (`idn-codec`, `ffmpeg`, `ffprobe`, rclone); a program sets it with [`programs::init`] before
-//! anything of IDN starts, and a Node hosted here is given the same folder.
-//!
-//! **IDN's helpers as calls** ([`helpers`]): the helpers IDN starts by name (the desk's plugin
-//! host) are the Vesper program itself, `PROGRAM --idn-helper NAME …`, served first thing in
-//! its `main` ([`helpers::run_if_asked`]); `idn-codec` stays a program of its own.
-//!
 //! The decision runs over [`Backend`], so tests stand in for IDN ([`decide`]).
 //!
 //! Blocking: call from `spawn_blocking` or a thread of its own.
@@ -84,9 +76,6 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-
-pub mod helpers;
-pub mod programs;
 
 /// The Node's state folder inside a program's data folder.
 pub const STATE_DIR: &str = "idn-node";
@@ -424,13 +413,9 @@ impl Idn {
     /// auto-switch given, with the link (`Config::link`: the machine's one link to its site,
     /// [`MachineNode::link`]) and the local API on [`Idn::link_api`] (`Config::local_api`),
     /// so the machine's other programs (the Launcher) use this Node's link rather than
-    /// hosting a second Node. The IDN modules run only as turned on (none by Vesper). IDN's
-    /// programs folder is the process's ([`programs::dir`]).
+    /// hosting a second Node. The IDN modules run only as turned on (none by Vesper).
     pub fn config(&self, place: Place) -> Config {
         let mut cfg = Config::hosted(place);
-        // The process's programs folder (set by `programs::init`, else the program's own):
-        // IDN refuses one that differs from the folder already set.
-        cfg.programs_dir = programs::dir();
         cfg.link = true;
         cfg.local_api = self.link_api;
         if let Some(c) = &self.carrier {
@@ -648,9 +633,6 @@ pub trait HostedNode {
     fn switch_site(&self, which: &str) -> Result<(), String>;
     /// [`Handle::forget_site`].
     fn forget_site(&self, which: &str) -> Result<(), String>;
-    /// [`Handle::set_own_site_manager`]: the Site Manager this program runs beside the Node
-    /// (its folder and its Discovery Server's address; `None`: none).
-    fn set_own_site_manager(&self, sm: Option<(&Path, &str)>);
     /// The Node's notices after place `seq`, and the place to ask from next
     /// ([`host::notices_since`]).
     fn notices_since(&self, seq: u64) -> (Vec<Notice>, u64);
@@ -705,9 +687,6 @@ impl HostedNode for Handle {
     }
     fn forget_site(&self, which: &str) -> Result<(), String> {
         Handle::forget_site(self, which)
-    }
-    fn set_own_site_manager(&self, sm: Option<(&Path, &str)>) {
-        Handle::set_own_site_manager(self, sm)
     }
     fn notices_since(&self, seq: u64) -> (Vec<Notice>, u64) {
         host::notices_since(self.core(), seq)
@@ -935,20 +914,6 @@ impl<B: Backend> MachineNode<B> {
             Inner::Hosted(h) => h.device_spki_hex(),
             _ => None,
         }
-    }
-
-    /// Tells the Node hosted here which Site Manager this program runs beside it
-    /// ([`Handle::set_own_site_manager`]): its folder `dir` and its Discovery Server's address
-    /// `server` (`HOST[:PORT]`), after each start of that Site Manager, which names this Node
-    /// as its host (`idn_site_manager::host::Config::host`, [`MachineNode::host_spki`]). The
-    /// Node is then that site's own: in it with no join code or approval, never counted
-    /// against a restore, and in the restored site after one. `None`: no Site Manager beside
-    /// it (stopped). `Err` unless the Node is hosted here.
-    pub fn set_own_site_manager(&self, sm: Option<(&Path, &str)>) -> Result<(), String> {
-        self.hosted(|h| {
-            h.set_own_site_manager(sm);
-            Ok(())
-        })
     }
 
     /// The machine's link, in-process (hosted here; `None` otherwise: a client of another

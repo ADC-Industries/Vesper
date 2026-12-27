@@ -1011,15 +1011,9 @@ pub fn place(part: &RenderedFrame, (w, h): (u32, u32), (x, y): (u32, u32)) -> Re
     }
 }
 
-/// The flip pair a screen's display joins: a wall tile's ([`wall::pairing`]). A 1×1 wall (a
-/// lone screen kept in step with others, `step:` groups) has no neighbour to flip with, and two
-/// such screens of one group on this box show different feeds: none.
+/// The flip pair a screen's display joins: a wall tile's ([`wall::pairing`]).
 fn tile_pairing(feed: Option<&str>, settings: &BoxScreenSettings) -> Option<Pairing> {
-    let t = settings
-        .mosaic
-        .tile
-        .as_ref()
-        .filter(|t| t.rows * t.columns > 1)?;
+    let t = settings.mosaic.tile.as_ref()?;
     Some(wall::pairing(t, &wall::group(t, feed.unwrap_or(""))))
 }
 
@@ -1164,8 +1158,7 @@ enum Shown {
         show: Show,
         /// The picture's number (picture or hold), the logo's version.
         version: u64,
-        /// Boxed: the settings are far larger than the rest.
-        settings: Box<BoxScreenSettings>,
+        settings: BoxScreenSettings,
         overlays: Overlays,
     },
 }
@@ -1351,7 +1344,7 @@ fn show(
                     Show::Slideshow => still.as_ref().map_or(0, |l| l.version),
                     Show::Black => 0,
                 },
-                settings: Box::new(settings.clone()),
+                settings: settings.clone(),
                 overlays: overlays.clone(),
             },
         };
@@ -1562,37 +1555,6 @@ mod tests {
                 ..Default::default()
             })
         }
-    }
-
-    #[test]
-    fn a_lone_screen_kept_in_step_is_synced_in_its_group_without_a_flip_pair() {
-        let sources = Sources::with_sync(
-            Arc::new(|_: &str| Ok(Box::new(Silent) as Box<dyn PictureSource>)),
-            Arc::new(|_: &str, _: &str| Ok(Box::new(Pictures(5)) as Box<dyn PictureSource>)),
-        );
-        let mut settings = BoxScreenSettings::default();
-        settings.mosaic.tile = Some(MosaicTile {
-            rows: 1,
-            columns: 1,
-            row: 0,
-            column: 0,
-            bezel_mm: [0.0; 2],
-            screen_mm: None,
-            group: Some("step:Front".into()),
-        });
-        // Two screens of the group with different feeds: each its own receiver, both synced
-        // in the group.
-        let left = receiver_for(&sources, Some("STUDIO (Left)"), &settings).unwrap();
-        let right = receiver_for(&sources, Some("STUDIO (Right)"), &settings).unwrap();
-        assert!(!Arc::ptr_eq(&left, &right));
-        assert_eq!(
-            (left.group(), right.group()),
-            (Some("step:Front"), Some("step:Front"))
-        );
-        // No flip pair: two fills of one pair would refuse each other.
-        assert_eq!(tile_pairing(Some("STUDIO (Left)"), &settings), None);
-        settings.mosaic.tile.as_mut().unwrap().columns = 2;
-        assert!(tile_pairing(Some("STUDIO (Left)"), &settings).is_some());
     }
 
     #[test]

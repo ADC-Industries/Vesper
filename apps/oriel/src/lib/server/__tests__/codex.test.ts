@@ -83,36 +83,6 @@ describe("CodexClient requests", () => {
     expect(c.blobUrl("ab12", "mp4")).toBe(`${API}/codex/blobs/ab12.mp4?token=key`);
   });
 
-  it("the media library's items: one, its versions, a restore, duplicates, a merge (lane LIB-UI)", async () => {
-    const calls: Call[] = [];
-    const fetch = fakeFetch(
-      {
-        [`GET ${API}/codex/library/i%201`]: [200, { id: "i 1" }],
-        [`GET ${API}/codex/library/i1/versions`]: [200, { versions: [] }],
-        [`POST ${API}/codex/library/versions/v1/restore`]: [200, { id: "i1" }],
-        [`GET ${API}/codex/library/duplicates`]: [200, { groups: [], unhashed: 2 }],
-        [`POST ${API}/codex/library/merge`]: [200, { merged: ["b"], refused: [] }],
-      },
-      calls,
-    );
-    const c = new CodexClient(new RestClient({ baseUrl: "http://show:5555", token: () => "key", fetch }));
-    await c.libraryItem("i 1");
-    await c.libraryVersions("i1");
-    await c.restoreLibraryVersion("v1", 4);
-    await c.restoreLibraryVersion("v1");
-    expect(await c.libraryDuplicates()).toEqual({ groups: [], unhashed: 2 });
-    expect(await c.mergeLibraryCopies({ keep: "a", drop: ["b"] })).toEqual({ merged: ["b"], refused: [] });
-    expect(calls.map((x) => `${x.method} ${x.url.replace(API, "")}`)).toEqual([
-      "GET /codex/library/i%201",
-      "GET /codex/library/i1/versions",
-      "POST /codex/library/versions/v1/restore",
-      "POST /codex/library/versions/v1/restore",
-      "GET /codex/library/duplicates",
-      "POST /codex/library/merge",
-    ]);
-    expect(calls.map((x) => x.body)).toEqual([undefined, undefined, { rev: 4 }, {}, undefined, { keep: "a", drop: ["b"] }]);
-  });
-
   it("finds an asset's file by SHA-256", () => {
     expect(assetBlob({ name: "Dawn.JPG", location: { type: "library", id: "i", sha256: "aa" } })).toEqual({ sha256: "aa", ext: "jpg" });
     expect(assetBlob({ name: "x", location: { type: "managed", sha256: "bb", extension: "mov" } })).toEqual({ sha256: "bb", ext: "mov" });

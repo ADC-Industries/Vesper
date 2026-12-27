@@ -5,9 +5,7 @@
   // key's filters), the 6-band EQ with low and high cut (drag a point, or a band's gain,
   // frequency and Q; double-click resets a value) and the compressor. Sends & Output: a fader
   // per aux send and the stream with its tap point and pan; Main, Stream, IEM; group, DCA and
-  // mute group membership; Auto-mix & camera: in the auto-mix and its weight, the camera it
-  // follows (audio follows video, a camera of this server's Transept; disabled, saying why,
-  // without one). FX (ChannelFxTab): sends to the effects with their tap points, the
+  // mute group membership. FX (ChannelFxTab): sends to the effects with their tap points, the
   // inserts (noise suppression, de-esser, limiter) and the plugin chain. The header: channel
   // presets, copy / paste / reset, recall safe (admins), previous / next.
   import Popover from "@vesper/ui/Popover.svelte";
@@ -56,8 +54,6 @@
   import Tog from "./Tog.svelte";
   import ChannelFxTab from "./ChannelFxTab.svelte";
   import type { ChannelFx, FxBusView } from "./fx";
-  import type { CantorSwitcher } from "$protocol";
-  import { AUTOMIX_HELP, automixWeightCmd, cameraChoice, channelAutomixCmd, followsCmd } from "./live";
 
   let {
     ch,
@@ -68,8 +64,6 @@
     copied,
     fxBuses = [],
     chFx = null,
-    switcher = null,
-    automixOn = false,
     oncopy,
     onstep,
     onclose,
@@ -87,10 +81,6 @@
     fxBuses?: FxBusView[];
     /** This channel's effects (the FX page). */
     chFx?: ChannelFx | null;
-    /** The switcher this server runs (audio follows video), if any. */
-    switcher?: CantorSwitcher | null;
-    /** The desk's auto-mix is on. */
-    automixOn?: boolean;
     oncopy: () => void;
     onstep: (dir: number) => void;
     onclose: () => void;
@@ -190,9 +180,6 @@
     node.focus();
     return { destroy: () => prev?.focus?.() };
   }
-
-  // Auto-mix & camera.
-  let cam = $derived(cameraChoice(switcher, ch.follows));
 
   // Sends & Output.
   let sendRows = $derived([
@@ -428,44 +415,26 @@
         </div>
       {:else if tab === "sends"}
         <div class="sogrid">
-          <div class="socol">
-            <section class="card" aria-label="Output">
-              <header>
-                <h3>Output</h3>
-                <Tog label="Main" on={c.on("main", ch.main)} onclick={() => c.flip("main", ch.main, (v) => channelCmd(ch.n, { main: v }))} />
-                <Tog label="Stream" on={c.on("stream.on", ch.stream.on)} onclick={() => c.flip("stream.on", ch.stream.on, (v) => streamSendCmd(ch.n, { on: v }))} />
-                <Tog label="IEM" color="#9a5f1a" on={c.on("iem", ch.iem)} onclick={() => c.flip("iem", ch.iem, (v) => channelCmd(ch.n, { iem: v }))} />
-              </header>
-              <Param label={ch.link || ch.pairSecond ? "Balance" : "Pan"} min={-1} max={1} step={0.02} value={c.num("pan", ch.pan)} format={(v) => panText(v).long} reset={0} onchange={(v) => c.patch("pan", { pan: v }, v)} />
-              {#each [{ what: "groups" as const, title: "Group buses", list: names.groups, flags: ch.groups }, { what: "dca" as const, title: "DCAs", list: names.dcas, flags: ch.dca }, { what: "mute_groups" as const, title: "Mute groups", list: names.muteGroups, flags: ch.muteGroups }] as m (m.what)}
-                <div class="member">
-                  <span class="mh">{m.title}</span>
-                  <div class="mlist">
-                    {#each m.list as nm, i (i)}
-                      {@const on = c.on(`${m.what}${i + 1}`, m.flags[i] ?? false)}
-                      <Tog label={nm} {on} onclick={() => c.flip(`${m.what}${i + 1}`, m.flags[i] ?? false, (v) => memberCmd(ch.n, m.what, i + 1, v))} />
-                    {/each}
-                  </div>
+          <section class="card" aria-label="Output">
+            <header>
+              <h3>Output</h3>
+              <Tog label="Main" on={c.on("main", ch.main)} onclick={() => c.flip("main", ch.main, (v) => channelCmd(ch.n, { main: v }))} />
+              <Tog label="Stream" on={c.on("stream.on", ch.stream.on)} onclick={() => c.flip("stream.on", ch.stream.on, (v) => streamSendCmd(ch.n, { on: v }))} />
+              <Tog label="IEM" color="#9a5f1a" on={c.on("iem", ch.iem)} onclick={() => c.flip("iem", ch.iem, (v) => channelCmd(ch.n, { iem: v }))} />
+            </header>
+            <Param label={ch.link || ch.pairSecond ? "Balance" : "Pan"} min={-1} max={1} step={0.02} value={c.num("pan", ch.pan)} format={(v) => panText(v).long} reset={0} onchange={(v) => c.patch("pan", { pan: v }, v)} />
+            {#each [{ what: "groups" as const, title: "Group buses", list: names.groups, flags: ch.groups }, { what: "dca" as const, title: "DCAs", list: names.dcas, flags: ch.dca }, { what: "mute_groups" as const, title: "Mute groups", list: names.muteGroups, flags: ch.muteGroups }] as m (m.what)}
+              <div class="member">
+                <span class="mh">{m.title}</span>
+                <div class="mlist">
+                  {#each m.list as nm, i (i)}
+                    {@const on = c.on(`${m.what}${i + 1}`, m.flags[i] ?? false)}
+                    <Tog label={nm} {on} onclick={() => c.flip(`${m.what}${i + 1}`, m.flags[i] ?? false, (v) => memberCmd(ch.n, m.what, i + 1, v))} />
+                  {/each}
                 </div>
-              {/each}
-            </section>
-            <section class="card" aria-label="Auto-mix and camera" data-testid="cw-assist">
-              <header>
-                <h3>Auto-mix & camera</h3>
-                <Tog label="In the auto-mix" color="#2f7d6b" on={c.on("automix", ch.automix)} testid="cw-automix" onclick={() => c.flip("automix", ch.automix, (v) => channelAutomixCmd(ch.n, v))} />
-              </header>
-              <Param label="Auto-mix weight" min={-12} max={12} step={1} value={c.num("automix_weight", ch.automixWeight)} format={(v) => `${v > 0 ? "+" : ""}${Math.round(v)} dB`} reset={0} onchange={(v) => c.set("automix_weight", automixWeightCmd(ch.n, v), Math.round(v))} />
-              <p class="hint">{AUTOMIX_HELP} A higher weight wins more of the share.{automixOn ? "" : " The desk’s auto-mix is off now (Auto-mix, beside the faders)."}</p>
-              <label>
-                <span>Follows a camera</span>
-                <select value={ch.follows} disabled={cam.disabled} data-testid="cw-follows" onchange={(e) => ctl.send(`ch:${ch.n}:follows`, followsCmd(ch.n, (e.currentTarget as HTMLSelectElement).value))}>
-                  <option value="">No camera</option>
-                  {#each cam.cameras as name (name)}<option value={name}>{name}</option>{/each}
-                </select>
-              </label>
-              <p class="hint" data-testid="cw-follows-note">{cam.note}</p>
-            </section>
-          </div>
+              </div>
+            {/each}
+          </section>
           <section class="card" aria-label="Sends to every mix">
             <header><h3>Sends to every mix</h3></header>
             <div class="sstrips" data-testid="cw-sends">
@@ -790,12 +759,6 @@
     grid-template-columns: minmax(300px, 0.55fr) minmax(0, 2fr);
     gap: 12px;
     align-items: start;
-  }
-  .socol {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    min-width: 0;
   }
   .member {
     display: flex;

@@ -13,7 +13,7 @@ fn session_token() -> String {
 
 impl Site {
     pub(super) fn users(&self) -> Users {
-        Users::new(&self.idn_dir, None)
+        Users::new(&self.idn_dir)
     }
 
     /// Who makes a request (see [`Actor`]). A sign-in session named by the request is

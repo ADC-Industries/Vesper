@@ -210,8 +210,7 @@ reports there from then on; the configuration file's `channel` is used until it 
   site"), and a card per product: state (running, stopped, starting, updating, failed), version,
   "Update available" with **Update to <version>** (the newest one the site's channel has for
   this machine), **Launch**, **Stop** (a product stopped by hand shows "Stopped", not failed:
-  its unit is stopped, or its scheduled task ended and disabled; kept in the manifest, so also
-  after the Launcher or the PC restarts, until it is started again or comes up), and **Logs**.
+  its unit is stopped, or its scheduled task ended and disabled), and **Logs**.
 - **Browser rules of the local API, round 2:** the page is same-origin, so its requests (an
   `Origin` or `Referer` of the API's own address, `Sec-Fetch-Site: same-origin`) are answered;
   anything from another origin is still refused, a change still needs a JSON body, the page
@@ -346,16 +345,6 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   version's health, and otherwise installs the kept package again. The Launcher that starts
   finds its update under way in the manifest and records the helper's outcome
   (`self-update/result.json`). The package's postinst still never restarts the Launcher itself.
-  The helper writes `self-update/started` first and logs to `self-update/helper.log`. Until it
-  restarts the Launcher, the Launcher shows its own product `updating` (Oriel and the window
-  see the update under way); a helper that never starts within two minutes, or doesn't restart
-  it in time (dpkg's lock wait, twice the health timeout and ten minutes), is recorded as a
-  failed update with why, and the update can be started again. *(Bug, 0.5.6 → 0.5.7 started
-  from Oriel on a Windows laptop: the helper's task was made with `schtasks /Create … /TR`,
-  whose tasks start only on AC power, and run with a plain `/Run`, which "attempts" it and
-  says it succeeded; the Launcher then showed itself `running` on 0.5.6 with no outcome, and
-  the update stayed marked under way. The task is now made from Task Scheduler XML, battery
-  allowed, never stopped for it, no time limit, and run with `/Run /I`.)*
 - **Packaging.** Linux: `vesper` (server, depends on `vesper-launcher`), `vesper-launcher` (alone:
   a display box or a control PC; on a desktop its tray too, autostart at log-in via
   `/etc/xdg/autostart`, its libraries recommended; until 0.2.0 the tray was its own
@@ -449,42 +438,6 @@ dependency) and the previous version is put back. Not covered here: the first re
   - `trayAtLogin` (on by default): the tray icon starts at sign-in. Its autostart entry stays
     installed; started from there (`--autostart`) the tray asks the Launcher and quits when
     this is off.
-- **Local control of updates** (the site's setting, Oriel's Site ▸ Updates ▸ Starting updates,
-  on by default; `crates/vesper-launcher/src/local.rs`): on, a person at the PC starts updates
-  here (each card's Update, Update everything, Go back) and `updates` above applies. Off, the
-  window hides them and says in one sentence that the site manages this PC's updates, This PC's
-  "Install updates" is shown disabled with the same sentence and isn't acted on, and the local
-  API refuses an update or a rollback (`403 managedBySite`); Oriel's queued updates (and an
-  admin's update the site's server passes on to its own machine) still run. The Launcher hears
-  the setting with the answer to each report (`LauncherActions.localControl`) and keeps it in
-  `site-updates.json` with the server that said it. A PC in no site is always under local
-  control.
-- **Open** (each installed app with a window: Oriel, Transept, Cantor | Live): the window's card
-  (in the tray app's window) and the flyout's row ask the tray app (`/tray/do/launch?p=`), which
-  starts the program the overview names (`Overview.programs`, from `system.programs`: Linux
-  `/usr/bin/<program>`, Windows `%ProgramFiles%\<app>\<program>.exe`) in the person's session;
-  the apps are single-instance, so one already open comes to the front. The tray app says how it
-  went (`POST /launcher/v1/products/{product}/opened`); a failure shows as a sentence on the row.
-  Disabled, with why, while the app is being updated. A browser on the Launcher's page has no tray
-  app: no Open there.
-- **An app open during its update** (Windows; `crates/vesper-launcher/src/waiting.rs`): Tauri's
-  silent installer can't replace the program of an app open in someone's session (it asks
-  Windows' Restart Manager to end it, which can't from the Launcher's session, and gives up). So
-  before an app's installer runs the Launcher looks for its programs (by its folder). Open in a
-  session with the tray app: the update waits (`needsClose`, "Vesper Oriel is open on <PC>. Close
-  it to update." in the window and Site ▸ Updates) and the PC asks "Vesper Oriel is open. Close it
-  and update now?" (Close and update / Later): Oriel in its own window, the other apps in the
-  Launcher's window, which the tray app brings to the front. Close and update: the app is asked to
-  close (the tray sends its windows the close message; Oriel closes itself), what is left is ended
-  after 20 s, the update runs and the tray app opens the app again (also when the update didn't
-  work: the version before is still there). Later: still waiting, not asked again until the
-  update is started again; closing the app by hand lets it go on (looked for once a minute
-  then; otherwise one listing of the programs per check for every waiting app). Removed while it
-  waits (Remove, or by hand): the waiting update is dropped, nothing is installed. The tray app
-  starts only the program each app's installer puts in place (Program Files\<app>, Linux
-  `/usr/bin/<app>`), for Open and for opening it again alike. Open with
-  nobody to ask (no tray app in its session): its programs are ended and it is installed. On Linux
-  a `.deb` installs under an open app: nothing waits there.
 - **Check for updates now** (`POST /launcher/v1/check`): the site's channel and, without a
   church server, GitHub, at once; `429 tooSoon` within a minute; `Overview.lastCheck`.
 - **The next PC's codes** (Done, after a new site: "Setting up another computer?"):
@@ -510,34 +463,6 @@ dependency) and the previous version is put back. Not covered here: the first re
   first six characters, which anyone who knows the ID could repeat in a request of their own;
   a request made with another machine's ID now gets a code of its own. A server before 0.3.0
   makes none: the Launcher then shows no code.
-
-## Off-site join (a PC away from the site's network)
-
-An admin makes an **off-site join token** in Oriel ▸ Site ▸ Pairing codes (`IDNJ1-…`, one machine
-may ask with it, 1–168 hours, needs remote access's public address; always IDN's token that waits,
-never a plain one). In the Launcher's join step the token goes where the server's address goes
-(pasted, or the text of its QR code); the field says "Off-site join"
-(`crates/vesper-launcher/src/offsite.rs`):
-
-- **It only asks.** The Launcher's own IDN Node joins with the token, from any network, at the
-  addresses the token carries; the join is a request: no certificate, nothing of the site
-  reachable. Refused in plain words: used already, ran out, taken back, the site not reachable
-  (remote access, the router or firewall), not a whole token, a pairing code typed as an address
-  or typed with the token. A failed join keeps nothing; the token is never logged nor written
-  anywhere.
-- Site ▸ Pairings lists it as asking to join from off site, marked with the token's name (from
-  IDN's `join_waiting` event). A person approves it with a role: IDN admits it and it joins within
-  seconds. Denied, its token taken back, or unanswered for an hour (the Launcher keeps asking that
-  long), it is refused: the Launcher stops at once with a plain message and keeps nothing. Cancel
-  stops asking. A restart while asking takes the request up again.
-- **Admitted: onto the link and nothing more**: the site lets such a machine open only its pairing
-  service (`vesper.pairing`: `GET /server`, `POST /pair`, `GET`/`DELETE /pair/{id}`); every other
-  request is refused before it reaches a route, whatever key it shows. The Launcher pairs over it
-  and, approved already, is paired at once with the role chosen (should the site have lost that
-  approval, a restart say, it waits in Pairings "joined off site with token …" with its check code).
-- Paired: the PC's keys as for any PC; its link machine becomes the PC's (`vesper-pc`), its proxy
-  opens the Vesper API, and `site.json` names the proxy as the site's server (`viaLink`).
-- Not on a PC whose IDN Node is a Vesper server's or Mosaic Display's (refused, plainly).
 
 ## Deferred (said so in Oriel where it matters)
 

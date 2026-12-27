@@ -1,12 +1,11 @@
 //! Per-document version history: earlier versions of a collection's presentations and
 //! playlists ([`KINDS`]), kept on the Codex box when the writer replaces them
 //! ([`super::writer::Writer`]), listed and restored (as a new change) over REST
-//! (`/api/v1/codex/history/...`). Themes, macros and libraries (shelves) ([`COPY_KINDS`]) keep
-//! their earlier copies the same way, for undo ([`super::writer::StoredCopies`]: an action
-//! they stored comes back as it was, after a restart too): the last [`COPIES`]`.keep` of
-//! each, every replace counting (one the same as a copy already kept moves that copy up to
-//! now); themes' and libraries' copies are listed and restored as versions too
-//! ([`RESTORE_KINDS`]), macros' are not.
+//! (`/api/v1/codex/history/...`). Themes and macros ([`COPY_KINDS`]) keep their earlier copies
+//! the same way, for undo only ([`super::writer::StoredCopies`]: an action they stored comes
+//! back as it was, after a restart too): the last [`COPIES`]`.keep` of each, every replace
+//! counting (one the same as a copy already kept moves that copy up to now), with no versions
+//! to list or restore.
 //!
 //! ```text
 //! <data>/codex/history.json                        HistorySettings (keep, maxAgeDays,
@@ -24,7 +23,7 @@
 //! trash restores the document with its ID, and its history is there again. The history is
 //! not part of an export, a package or a show box's copy.
 //!
-//! A theme's, macro's or library's copies follow [`COPIES`], not the settings: the last 20, a copy at
+//! A theme's or macro's copies follow [`COPIES`], not the settings: the last 20, a copy at
 //! every replace ([`keep_copy`]); when the document replaced is the same as a copy already
 //! kept, that copy is kept again as of now instead of a second one (so the undo steps walking
 //! back over old copies don't push them out, and a copy counts from the latest replace that
@@ -42,21 +41,9 @@ use std::time::{Duration, SystemTime};
 /// The kinds with a version history (kept by the settings, listed and restored).
 pub const KINDS: &[DocumentKind] = &[DocumentKind::Presentation, DocumentKind::PlaylistNode];
 
-/// The kinds whose earlier copies are kept by [`COPIES`] (for undo); themes' and libraries'
-/// are listed and restored too ([`RESTORE_KINDS`]).
-pub const COPY_KINDS: &[DocumentKind] = &[
-    DocumentKind::Theme,
-    DocumentKind::Macro,
-    DocumentKind::Library,
-];
-
-/// The kinds whose versions (or copies) the history routes list and restore.
-pub const RESTORE_KINDS: &[DocumentKind] = &[
-    DocumentKind::Presentation,
-    DocumentKind::PlaylistNode,
-    DocumentKind::Theme,
-    DocumentKind::Library,
-];
+/// The kinds whose earlier copies are kept for undo only (by [`COPIES`]; no versions listed
+/// or restored).
+pub const COPY_KINDS: &[DocumentKind] = &[DocumentKind::Theme, DocumentKind::Macro];
 
 /// How the copies of the [`COPY_KINDS`] are kept: the last 20, every replace (one the same as a
 /// copy already kept moves that copy up to now: [`keep_copy`]), none older than 90 days (fixed,
@@ -104,9 +91,8 @@ pub struct Stored {
     /// Who replaced it.
     #[serde(default)]
     pub replaced_by: ChangeBy,
-    /// The revision ([`vesper_core::change::revision`]) of `document` without its last-change
-    /// time ([`compared`]), written before it so [`keep_copy`] compares copies without reading
-    /// their documents.
+    /// The document's revision ([`vesper_core::change::revision`] of `document` as JSON), written
+    /// before it so [`keep_copy`] compares copies without reading their documents.
     #[serde(default)]
     pub document_hash: String,
     /// The document as it was stored.
@@ -235,7 +221,7 @@ fn store(
     let stored = Stored {
         saved_at: crate::auth::rfc3339(now, true),
         replaced_by: by.clone(),
-        document_hash: vesper_core::change::revision(&compared(&document)),
+        document_hash: vesper_core::change::revision(&document),
         document,
     };
     let bytes = serde_json::to_vec(&stored).map_err(std::io::Error::other)?;
@@ -249,9 +235,7 @@ fn store(
 /// same: an undo walking back replaces the document with copies it already has, and those must
 /// not push the older copies out; and the copy counts from this replace, for the last 20 and
 /// the 90 days, as a new one would. Copies are compared by their `documentHash` first; only one
-/// with the same hash is read in full. The document's last-change time (`modifiedAt`) doesn't
-/// count: every edit moves it, an undo's too, so an undo's copy would otherwise never be the
-/// same as the one it walks back to. Returns the copy kept.
+/// with the same hash is read in full. Returns the copy kept.
 pub fn keep_copy(
     dir: &Path,
     old: &[u8],
@@ -261,11 +245,10 @@ pub fn keep_copy(
     let Ok(document) = serde_json::from_slice::<Value>(old) else {
         return Ok(None);
     };
-    let content = compared(&document);
-    let hash = vesper_core::change::revision(&content);
+    let hash = vesper_core::change::revision(&document);
     let same = version_paths(dir)
         .into_iter()
-        .find(|p| same_copy(p, &hash, &content));
+        .find(|p| same_copy(p, &hash, &document));
     let id = store(dir, &ids(dir), document, by, now)?;
     if let Some(p) = same {
         match std::fs::remove_file(&p) {
@@ -278,22 +261,9 @@ pub fn keep_copy(
     Ok(Some(id))
 }
 
-/// A document as copies are compared: without its last-change time (`modifiedAt`).
-fn compared(document: &Value) -> std::borrow::Cow<'_, Value> {
-    match document {
-        Value::Object(o) if o.contains_key("modifiedAt") => {
-            let mut o = o.clone();
-            o.remove("modifiedAt");
-            std::borrow::Cow::Owned(Value::Object(o))
-        }
-        _ => std::borrow::Cow::Borrowed(document),
-    }
-}
-
-/// Whether the copy at `path` holds `content` (a document as [`compared`], its revision
-/// `hash`): its stored hash read first (the document skipped, not built), the document compared
-/// only when that matches.
-fn same_copy(path: &Path, hash: &str, content: &Value) -> bool {
+/// Whether the copy at `path` holds `document` (its revision `hash`): its stored hash read
+/// first (the document skipped, not built), the document compared only when that matches.
+fn same_copy(path: &Path, hash: &str, document: &Value) -> bool {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Head {
@@ -304,8 +274,7 @@ fn same_copy(path: &Path, hash: &str, content: &Value) -> bool {
         return false;
     };
     serde_json::from_slice::<Head>(&bytes).is_ok_and(|h| h.document_hash == hash)
-        && serde_json::from_slice::<Stored>(&bytes)
-            .is_ok_and(|s| *compared(&s.document) == *content)
+        && serde_json::from_slice::<Stored>(&bytes).is_ok_and(|s| s.document == *document)
 }
 
 /// Drops the versions beyond `keep` (oldest first) and those older than `maxAgeDays`.
@@ -398,12 +367,6 @@ fn s_size(s: &Stored) -> u64 {
         .unwrap_or(0)
 }
 
-/// When the oldest version kept in `dir` was kept (a document's earliest known time, for the
-/// lists' "Date added" of documents without a creation time of their own).
-pub fn first_kept(dir: &Path) -> Option<SystemTime> {
-    ids(dir).iter().filter_map(|id| version_time(id)).min()
-}
-
 /// The kept versions' files in `dir`, newest first (read one by one with [`document_at`]).
 pub fn version_paths(dir: &Path) -> Vec<PathBuf> {
     ids(dir)
@@ -439,14 +402,14 @@ pub fn read(
     Ok(Some((summary(kind, version, &s, s_size(&s)), s.document)))
 }
 
-/// `400` for a kind the history routes don't list or restore.
+/// `400` for a kind without a history.
 pub fn check_kind(kind: DocumentKind) -> Result<(), ApiError> {
-    if RESTORE_KINDS.contains(&kind) {
+    if KINDS.contains(&kind) {
         Ok(())
     } else {
         Err(ApiError::new(
             ErrorCode::BadRequest,
-            "only presentations, playlists, themes and libraries have a version history",
+            "only presentations and playlists have a version history",
         ))
     }
 }
@@ -509,18 +472,9 @@ mod tests {
     #[test]
     fn theme_and_macro_copies_keep_the_last_20_whatever_the_settings() {
         for kind in COPY_KINDS {
-            // Themes' and libraries' copies are listed and restored (a choice's Undo);
-            // macros' are for undo only.
-            assert_eq!(
-                check_kind(*kind).is_ok(),
-                RESTORE_KINDS.contains(kind),
-                "versions REST for {kind:?}"
-            );
+            assert!(check_kind(*kind).is_err(), "no versions REST for {kind:?}");
             assert!(kept(*kind));
         }
-        assert!(check_kind(DocumentKind::Macro).is_err());
-        assert!(check_kind(DocumentKind::Theme).is_ok());
-        assert!(check_kind(DocumentKind::Library).is_ok());
         assert!(!kept(DocumentKind::Timer));
         let root = std::env::temp_dir().join(format!("codex-copies-{}", uuid::Uuid::new_v4()));
         let col = root.join("collection");
@@ -694,55 +648,6 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&forged).unwrap()).unwrap();
         keep_copy(&theme, &doc("b"), &by, t0 + Duration::from_secs(1)).unwrap();
         assert_eq!(copy_names(&theme), ["b", "a"]);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// Main check #24: the server stamps a theme's `modifiedAt` on every edit, an undo's too; a
-    /// copy differing only in that time is still the same copy (kept again as of now, the count
-    /// unchanged), so an undo walking back doesn't push the older copies out.
-    #[test]
-    fn copies_differing_only_in_their_change_time_are_the_same() {
-        let root = std::env::temp_dir().join(format!("codex-copies-{}", uuid::Uuid::new_v4()));
-        let theme = dir(&root, DocumentKind::Theme, uuid::Uuid::new_v4());
-        let by = ChangeBy::default();
-        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-        let at = |name: &str, when: &str| {
-            serde_json::to_vec(&serde_json::json!({"id": "x", "name": name, "modifiedAt": when}))
-                .unwrap()
-        };
-        keep_copy(&theme, &at("a", "2027-01-15T08:00:00Z"), &by, t0).unwrap();
-        keep_copy(
-            &theme,
-            &at("b", "2027-01-15T08:00:01Z"),
-            &by,
-            t0 + Duration::from_secs(1),
-        )
-        .unwrap();
-        // "a" again, changed later: the same copy, kept again as of now.
-        keep_copy(
-            &theme,
-            &at("a", "2027-01-15T08:00:02Z"),
-            &by,
-            t0 + Duration::from_secs(2),
-        )
-        .unwrap();
-        // (Newest first.)
-        assert_eq!(copy_names(&theme), ["a", "b"]);
-        let newest = version_paths(&theme).remove(0);
-        assert_eq!(
-            document_at(&newest).unwrap()["modifiedAt"],
-            "2027-01-15T08:00:02Z",
-            "the copy kept is the newer one"
-        );
-        // Another name is another copy, whatever the time.
-        keep_copy(
-            &theme,
-            &at("c", "2027-01-15T08:00:02Z"),
-            &by,
-            t0 + Duration::from_secs(3),
-        )
-        .unwrap();
-        assert_eq!(copy_names(&theme), ["c", "a", "b"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

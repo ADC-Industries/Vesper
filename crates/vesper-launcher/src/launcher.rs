@@ -54,14 +54,6 @@ pub struct Installed {
     /// restart, a power cut): the Launcher finishes it ([`Launcher::start_products`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_progress: Option<InProgress>,
-    /// An app's update waiting until the app is closed on this PC ([`crate::waiting`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting: Option<crate::waiting::Waiting>,
-    /// Stopped by hand (Stop): shown `Stopped`, not `Failed`, also after the Launcher or the
-    /// PC restarts (on Windows Stop disables its task, so it stays down), until it is started
-    /// again or comes up.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub held: bool,
 }
 
 /// An update or rollback under way (see [`Installed::in_progress`]).
@@ -72,10 +64,6 @@ pub struct InProgress {
     pub from: Option<String>,
     /// The version being installed.
     pub to: String,
-    /// When it started (RFC 3339): the Launcher's own update says it failed when its helper
-    /// hasn't started or finished in time ([`crate::selfupdate::stalled`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub since: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -94,9 +82,6 @@ pub enum LauncherError {
     Signature(String),
     /// Something failed on this machine.
     Io(String),
-    /// An update a person at this PC started while the site manages its updates
-    /// ([`crate::local`]).
-    ManagedBySite(String),
     /// Leaving the site on the PC whose own Vesper server runs it ([`Launcher::site_here`]):
     /// it would join again by itself (`409 siteRunHere`, with the site named).
     SiteRunHere(protocol::ErrorSite),
@@ -107,10 +92,9 @@ impl std::fmt::Display for LauncherError {
         match self {
             LauncherError::UnknownProduct(p) => write!(f, "this machine doesn't manage {p:?}"),
             LauncherError::SiteRunHere(site) => f.write_str(&protocol::site_run_here_message(site)),
-            LauncherError::Invalid(m)
-            | LauncherError::Signature(m)
-            | LauncherError::Io(m)
-            | LauncherError::ManagedBySite(m) => f.write_str(m),
+            LauncherError::Invalid(m) | LauncherError::Signature(m) | LauncherError::Io(m) => {
+                f.write_str(m)
+            }
         }
     }
 }
@@ -141,7 +125,7 @@ impl std::fmt::Display for AppKeyError {
     }
 }
 
-pub(crate) fn io(e: impl std::fmt::Display) -> LauncherError {
+fn io(e: impl std::fmt::Display) -> LauncherError {
     LauncherError::Io(e.to_string())
 }
 
@@ -179,9 +163,9 @@ pub struct Launcher {
     setup: Mutex<SetupFile>,
     /// `site.json`: the site joined, this machine's Launcher key and the PC's app keys held
     /// for its apps.
-    pub(crate) site: Mutex<Option<SiteKeys>>,
+    site: Mutex<Option<SiteKeys>>,
     /// A join waiting for approval, or why the last one ended (when not joined).
-    pub(crate) joining: Mutex<JoinState>,
+    joining: Mutex<JoinState>,
     /// The PC's link to its site and its local proxy ([`crate::link`]).
     pub(crate) link: crate::link::LinkSlot,
     /// Newer versions the site's channel has for this machine, by product (as of the last
@@ -233,29 +217,7 @@ pub struct Launcher {
     app_key_busy: Mutex<BTreeMap<PcApp, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) auto_tried: Mutex<std::collections::BTreeSet<(String, String)>>,
     pub(crate) auto_night: Mutex<Option<chrono::NaiveDate>>,
-    /// The site's "Local control of updates", as its server last said
-    /// (`site-updates.json`, [`crate::local`]).
-    pub(crate) site_updates: Mutex<crate::local::SiteUpdates>,
-    /// How the last "Open" of each app went, as the tray app said ([`crate::local`]).
-    pub(crate) opened: Mutex<BTreeMap<String, crate::local::Opened>>,
-    /// Apps closed for their update ("Close and update") and updated since: the tray app opens
-    /// them again (`Overview.reopen`), by product, with when they were updated.
-    pub(crate) reopen: Mutex<BTreeMap<String, Instant>>,
-    /// When each app last said it shows its waiting update's question itself.
-    asking: Mutex<BTreeMap<String, Instant>>,
-    /// Whether apps are open, for tests ([`Launcher::set_open_lister`]); else
-    /// [`crate::waiting::probe`]. One call per look, for every app looked for.
-    #[allow(clippy::type_complexity)]
-    open_probe: Mutex<Option<Arc<dyn Fn(&[String]) -> OpenApps + Send + Sync>>>,
-    /// When each app with a waiting update was last looked for ([`crate::waiting::look_every`]).
-    last_look: Mutex<BTreeMap<String, Instant>>,
-    /// How often an app put off with "Later" is looked for ([`crate::waiting::LATER_LOOK`];
-    /// tests shorten it, [`Launcher::set_later_look`]).
-    later_look: Mutex<Duration>,
 }
-
-/// Whether each app is open, by product ([`crate::waiting::probe`]).
-pub type OpenApps = BTreeMap<String, crate::waiting::Open>;
 
 /// The site's update channel as the tray shows it (`GET /launcher/v1/overview`).
 #[derive(Clone, Debug, Serialize)]
@@ -336,17 +298,6 @@ pub struct Overview {
     /// The site this machine is in, when the Vesper server on this PC runs it
     /// ([`Launcher::site_here`]): the window offers no Leave then, and says why.
     pub site_here: Option<protocol::ErrorSite>,
-    /// Whether a person at this PC may start updates here ([`crate::local`]): `false` when the
-    /// site turned "Local control of updates" off.
-    pub local_updates: bool,
-    /// The program of each installed app with a window (Oriel, Transept, Cantor | Live), by
-    /// product: the tray app opens it in the person's session ("Open").
-    pub programs: BTreeMap<String, String>,
-    /// How the last "Open" of each app went, by product (as the tray app said).
-    pub opened: BTreeMap<String, crate::local::Opened>,
-    /// Apps closed for their update ("Close and update") and updated: the tray app opens them
-    /// again in the person's session (and says so: `POST …/opened`).
-    pub reopen: Vec<String>,
     /// The PC's link to its site and the apps' proxy (`GET /launcher/v1/link`): the window
     /// says "Pair this PC again" for a PC paired before the link existed.
     pub link: protocol::LauncherLink,
@@ -369,12 +320,7 @@ fn light(status: &LauncherReport, channel: &ChannelView, setup: &SetupView) -> &
     if states().any(|s| s == S::Failed) || channel.problem.is_some() || join_problem || roles_failed
     {
         "attention"
-    } else if states().any(|s| {
-        matches!(
-            s,
-            S::Updating | S::RollingBack | S::Starting | S::NeedsClose
-        )
-    }) {
+    } else if states().any(|s| matches!(s, S::Updating | S::RollingBack | S::Starting)) {
         "updating"
     } else {
         "ok"
@@ -498,8 +444,7 @@ impl Launcher {
                     p.product.clone(),
                     Runtime {
                         state: ProductState::Stopped,
-                        // Stopped by hand before the Launcher (or the PC) restarted.
-                        held: manifest.products.get(&p.product).is_some_and(|i| i.held),
+                        held: false,
                         restarts: Arc::new(AtomicU32::new(0)),
                         supervisor: None,
                         down_since: None,
@@ -515,8 +460,6 @@ impl Launcher {
         let settings: crate::settings::Settings =
             crate::setup::read(&crate::settings::path(&cfg.state_dir))?.unwrap_or_default();
         let auto_restart = Arc::new(std::sync::atomic::AtomicBool::new(settings.auto_restart));
-        let site_updates: crate::local::SiteUpdates =
-            crate::setup::read(&crate::local::path(&cfg.state_dir))?.unwrap_or_default();
         let l = Arc::new(Launcher {
             cfg,
             added: Mutex::new(added),
@@ -555,13 +498,6 @@ impl Launcher {
             app_key_busy: Mutex::new(BTreeMap::new()),
             auto_tried: Mutex::new(std::collections::BTreeSet::new()),
             auto_night: Mutex::new(None),
-            site_updates: Mutex::new(site_updates),
-            opened: Mutex::new(BTreeMap::new()),
-            reopen: Mutex::new(BTreeMap::new()),
-            asking: Mutex::new(BTreeMap::new()),
-            open_probe: Mutex::new(None),
-            last_look: Mutex::new(BTreeMap::new()),
-            later_look: Mutex::new(crate::waiting::LATER_LOOK),
         });
         for p in &l.products() {
             if matches!(p.install, InstallKind::Deb { .. })
@@ -673,7 +609,6 @@ impl Launcher {
 
     /// Marks `product` stopped on purpose (`held`: shown `Stopped`, not `Failed`) or not.
     pub(crate) fn hold(&self, product: &str, held: bool) {
-        self.keep_held(product, held);
         if let Some(r) = lock(&self.runtimes).get_mut(product) {
             r.held = held;
             if held {
@@ -683,14 +618,6 @@ impl Launcher {
                 r.state = ProductState::Starting;
                 r.down_since = Some(Instant::now());
             }
-        }
-    }
-
-    /// Keeps whether `product` was stopped by hand in the manifest ([`Installed::held`]), so
-    /// it still shows `Stopped` after a restart (written only when it changes).
-    fn keep_held(&self, product: &str, held: bool) {
-        if self.installed(product).held != held {
-            self.set_installed(product, |i| i.held = held);
         }
     }
 
@@ -727,7 +654,7 @@ impl Launcher {
         }
     }
 
-    pub(crate) fn join_state(&self) -> JoinState {
+    fn join_state(&self) -> JoinState {
         match &*lock(&self.site) {
             Some(s) => JoinState::Joined {
                 server: s.server.clone(),
@@ -817,18 +744,6 @@ impl Launcher {
         code: Option<String>,
         site_name: Option<String>,
     ) -> Result<JoinState, LauncherError> {
-        // An off-site join token pasted (or read off its QR code) where the address goes, or
-        // where the code goes: this PC joins the site's link with it first.
-        let token = vesper_link_client::as_join_token(server).or_else(|| {
-            code.as_deref()
-                .filter(|_| server.trim().is_empty())
-                .and_then(vesper_link_client::as_join_token)
-        });
-        if let Some(token) = token {
-            let code = code.filter(|c| vesper_link_client::as_join_token(c).is_none());
-            return self.join_off_site(token, code).await;
-        }
-        crate::offsite::not_a_code(server)?;
         let url = crate::setup::server_url(server).map_err(LauncherError::Invalid)?;
         if lock(&self.site).is_some() {
             return Err(LauncherError::Invalid(
@@ -866,7 +781,7 @@ impl Launcher {
             site_id: who.site_id.unwrap_or_default(),
             site_name,
         };
-        self.took_answer(&url, &who.name, &at, answer, false)?;
+        self.took_answer(&url, &who.name, &at, answer)?;
         if let JoinState::Waiting { .. } = self.join_state() {
             let l = self.clone();
             tokio::spawn(async move { l.wait_for_approval().await });
@@ -882,13 +797,12 @@ impl Launcher {
     }
 
     /// Takes the site's answer to the pairing.
-    pub(crate) fn took_answer(
+    fn took_answer(
         &self,
         url: &str,
         server_name: &str,
         at: &ServerAt,
         a: PairAnswer,
-        via_link: bool,
     ) -> Result<(), LauncherError> {
         match a {
             PairAnswer::Paired(r) => {
@@ -906,9 +820,7 @@ impl Launcher {
                     app_keys: r.app_keys.into_iter().map(|k| (k.app, k.key)).collect(),
                     // The PC joins its site over the link with it ([`crate::link`]); kept
                     // with the keys until used, so a restart before joining still joins.
-                    // (None for a PC on the link already: joined off site.)
-                    link_token: r.link_token.filter(|_| !via_link),
-                    via_link,
+                    link_token: r.link_token,
                 };
                 site.write(&crate::setup::site_path(&self.cfg.state_dir))
                     .map_err(io)?;
@@ -922,17 +834,6 @@ impl Launcher {
             }
             PairAnswer::Waiting(p) => {
                 tracing::info!(server = %url, "joining the site: waiting for an admin's approval");
-                // An off-site join's note that its code wasn't right stays while it waits.
-                let note = match &*lock(&self.joining) {
-                    JoinState::Waiting {
-                        off_site: true,
-                        note: Some(n),
-                        ..
-                    } if via_link && n.starts_with(crate::offsite::CODE_WRONG_NOTE) => {
-                        Some(n.clone())
-                    }
-                    _ => None,
-                };
                 *lock(&self.joining) = JoinState::Waiting {
                     server: url.to_string(),
                     server_name: server_name.to_string(),
@@ -940,9 +841,6 @@ impl Launcher {
                     expires_in_seconds: p.expires_in_seconds,
                     check_code: p.check_code,
                     identity: at.clone(),
-                    off_site: via_link,
-                    asking: false,
-                    note,
                 };
             }
             PairAnswer::No(why) => {
@@ -962,7 +860,6 @@ impl Launcher {
                 server_name,
                 pairing_id,
                 identity,
-                off_site: false,
                 ..
             } = lock(&self.joining).clone()
             else {
@@ -981,7 +878,7 @@ impl Launcher {
             {
                 return;
             }
-            if let Err(e) = self.took_answer(&server, &server_name, &identity, a, false) {
+            if let Err(e) = self.took_answer(&server, &server_name, &identity, a) {
                 tracing::error!("joining the site: {e}");
                 *lock(&self.joining) = JoinState::NotJoined {
                     problem: Some(e.to_string()),
@@ -996,22 +893,13 @@ impl Launcher {
             &mut *lock(&self.joining),
             JoinState::NotJoined { problem: None },
         );
-        // An off-site join not paired yet: its pairing is taken back, then the site's link left
-        // (asking to join still: it stops asking).
-        let off_site = self.off_site_cancelled();
         if let JoinState::Waiting {
             server, pairing_id, ..
         } = prev
-            && !pairing_id.is_empty()
         {
             std::thread::spawn(move || {
-                vesper_client::pairing::withdraw(&vesper_client::Client::new(&server), &pairing_id);
-                if let Some(leave) = off_site {
-                    leave();
-                }
+                vesper_client::pairing::withdraw(&vesper_client::Client::new(&server), &pairing_id)
             });
-        } else if let Some(leave) = off_site {
-            std::thread::spawn(leave);
         }
     }
 
@@ -1340,10 +1228,6 @@ impl Launcher {
             last_check: lock(&self.last_check).clone(),
             site_here: self.site_here(),
             link: self.link_view(),
-            local_updates: self.local_updates(),
-            programs: self.programs(),
-            opened: lock(&self.opened).clone(),
-            reopen: self.to_reopen(),
         }
     }
 
@@ -1388,7 +1272,6 @@ impl Launcher {
         if let Some(r) = lock(&self.runtimes).get_mut(product) {
             r.held = false;
         }
-        self.keep_held(product, false);
         match &p.install {
             InstallKind::Dir { .. } => {
                 let v = self
@@ -1434,18 +1317,10 @@ impl Launcher {
             }
             kind => {
                 let kind = kind.clone();
-                // (Windows: the folder its programs run from, beside its uninstaller.)
-                let dir = matches!(kind, InstallKind::Nsis { .. })
-                    .then(|| self.cfg.system.uninstallers.get(product))
-                    .flatten()
-                    .and_then(|u| u.parent().map(Path::to_path_buf));
-                tokio::task::spawn_blocking(move || {
-                    install::service(&kind, false)?;
-                    dir.map_or(Ok(()), |d| install::end_programs_under(&d))
-                })
-                .await
-                .map_err(io)?
-                .map_err(LauncherError::Io)?;
+                tokio::task::spawn_blocking(move || install::service(&kind, false))
+                    .await
+                    .map_err(io)?
+                    .map_err(LauncherError::Io)?;
             }
         }
         if let Some(r) = lock(&self.runtimes).get_mut(product) {
@@ -1453,7 +1328,6 @@ impl Launcher {
             r.state = ProductState::Stopped;
             r.down_since = None;
         }
-        self.keep_held(product, true);
         tracing::info!("{product}: stopped by hand");
         Ok(())
     }
@@ -1518,12 +1392,11 @@ impl Launcher {
                 "{}: its product file appeared; managed from now on",
                 p.product
             );
-            let held = self.installed(&p.product).held;
             lock(&self.runtimes).insert(
                 p.product.clone(),
                 Runtime {
                     state: ProductState::Stopped,
-                    held,
+                    held: false,
                     restarts: Arc::new(AtomicU32::new(0)),
                     supervisor: None,
                     down_since: None,
@@ -1543,12 +1416,11 @@ impl Launcher {
         next.push(p.clone());
         crate::setup::write(&self.cfg.state_dir.join(ADDED_FILE), &next, false).map_err(io)?;
         *added = next;
-        let held = self.installed(&p.product).held;
         lock(&self.runtimes).insert(
             p.product.clone(),
             Runtime {
                 state: ProductState::Stopped,
-                held,
+                held: false,
                 restarts: Arc::new(AtomicU32::new(0)),
                 supervisor: None,
                 down_since: None,
@@ -1857,13 +1729,6 @@ impl Launcher {
             // Refused before anything is installed when a product it needs isn't at hand.
             self.deb_companions(&p, &package)
                 .map_err(|e| LauncherError::Invalid(format!("{} {version}: {e}", p.name)))?;
-            // An app open on this PC: its update waits until it is closed ([`crate::waiting`]).
-            if p.is_app()
-                && before.version.is_some()
-                && let Some(o) = self.wait_if_open(&p, &before, version).await
-            {
-                return Ok(o);
-            }
         }
         Ok(self
             .install_update(&p, &before, version, Ok(Some(package)))
@@ -1991,10 +1856,7 @@ impl Launcher {
             i.in_progress = Some(InProgress {
                 from,
                 to: version.to_string(),
-                since: Some(now()),
-            });
-            // (An update waiting for the app to close is this one, or one it replaces.)
-            i.waiting = None;
+            })
         });
         self.set_state(product, ProductState::Updating);
         tracing::info!("{product}: installing {version}");
@@ -2135,327 +1997,6 @@ impl Launcher {
                 o
             }
         }
-    }
-
-    /// Whether app `p` is open on this PC ([`Launcher::apps_open`]).
-    async fn app_open(&self, p: &ProductConfig) -> crate::waiting::Open {
-        self.apps_open(std::slice::from_ref(&p.product))
-            .await
-            .remove(&p.product)
-            .unwrap_or(crate::waiting::Open::No)
-    }
-
-    /// Whether each of `products` (apps) is open on this PC: one listing of the running
-    /// programs for all of them ([`crate::waiting::probe`], by their programs' folders).
-    async fn apps_open(&self, products: &[String]) -> OpenApps {
-        if products.is_empty() {
-            return OpenApps::new();
-        }
-        let probe = lock(&self.open_probe).clone();
-        let mut found = match probe {
-            Some(f) => f(products),
-            None => {
-                let programs = &self.cfg.system.programs;
-                let apps: Vec<(String, PathBuf)> = products
-                    .iter()
-                    .filter_map(|p| Some((p.clone(), programs.get(p)?.clone())))
-                    .collect();
-                tokio::task::spawn_blocking(move || crate::waiting::probe(&apps))
-                    .await
-                    .unwrap_or_default()
-            }
-        };
-        // (An app whose program isn't known: not open, as far as the Launcher can tell.)
-        for p in products {
-            found.entry(p.clone()).or_insert(crate::waiting::Open::No);
-        }
-        found
-    }
-
-    /// For tests: whether an app is open, by product, instead of looking at the PC's programs.
-    #[doc(hidden)]
-    pub fn set_open_probe(&self, f: impl Fn(&str) -> crate::waiting::Open + Send + Sync + 'static) {
-        self.set_open_lister(move |ps| ps.iter().map(|p| (p.clone(), f(p))).collect());
-    }
-
-    /// For tests: whether apps are open, one call per look for every app looked for, instead of
-    /// listing the PC's programs.
-    #[doc(hidden)]
-    pub fn set_open_lister(&self, f: impl Fn(&[String]) -> OpenApps + Send + Sync + 'static) {
-        *lock(&self.open_probe) = Some(Arc::new(f));
-    }
-
-    /// Whether the app of a waiting update `w` is to be looked for now
-    /// ([`crate::waiting::look_every`]).
-    fn look_due(&self, product: &str, w: &crate::waiting::Waiting) -> bool {
-        let every = match crate::waiting::look_every(w) {
-            d if d.is_zero() => d,
-            _ => *lock(&self.later_look),
-        };
-        lock(&self.last_look)
-            .get(product)
-            .is_none_or(|t| t.elapsed() >= every)
-    }
-
-    /// For tests: how often an app put off with "Later" is looked for.
-    #[doc(hidden)]
-    pub fn set_later_look(&self, every: Duration) {
-        *lock(&self.later_look) = every;
-    }
-
-    /// Whether app `p` is still installed: the manifest has a version, and dpkg has it (`.deb`)
-    /// or its uninstaller is still there (Windows), as [`app_installed`] has it.
-    async fn app_still_installed(&self, p: &ProductConfig) -> bool {
-        if self.installed(&p.product).version.is_none() {
-            return false;
-        }
-        let (install, dpkg, name) = (p.install.clone(), self.cfg.dpkg.clone(), p.product.clone());
-        let uninstaller = self.cfg.system.uninstallers.get(&p.product).cloned();
-        tokio::task::spawn_blocking(move || {
-            let dpkg_has = matches!(install, InstallKind::Deb { .. })
-                && install::deb_installed_version(&dpkg, &name).is_some();
-            app_installed(&install, dpkg_has, true, uninstaller.map(|f| f.exists()))
-        })
-        .await
-        .unwrap_or(true)
-    }
-
-    /// Ends what is left of app `p` (Windows: every program run from its folder).
-    async fn end_app(&self, p: &ProductConfig) {
-        if lock(&self.open_probe).is_some() {
-            return;
-        }
-        let Some(dir) = self
-            .cfg
-            .system
-            .programs
-            .get(&p.product)
-            .and_then(|f| f.parent())
-            .map(Path::to_path_buf)
-        else {
-            return;
-        };
-        tracing::info!("{}: ending what is left of it for its update", p.name);
-        let r = tokio::task::spawn_blocking(move || install::end_programs_under(&dir)).await;
-        if let Ok(Err(e)) = r {
-            tracing::warn!("{}: {e}", p.name);
-        }
-    }
-
-    /// App `p` is open on this PC with someone to ask: the update to `version` waits until it
-    /// is closed (`needsClose`; asked again when it waited already), and `Waiting` is its
-    /// outcome. Open with nobody to ask: its programs are ended (`None`: install now). Not
-    /// open: `None`.
-    async fn wait_if_open(
-        &self,
-        p: &ProductConfig,
-        before: &Installed,
-        version: &str,
-    ) -> Option<UpdateOutcome> {
-        use crate::waiting::{self, Open};
-        match self.app_open(p).await {
-            Open::No => None,
-            Open::NobodyToAsk => {
-                self.end_app(p).await;
-                None
-            }
-            Open::InSession => {
-                let t = chrono::Utc::now();
-                self.set_installed(&p.product, |i| {
-                    i.waiting = Some(match &i.waiting {
-                        Some(w) if w.to == version => waiting::again(w),
-                        _ => waiting::Waiting::new(version, t),
-                    })
-                });
-                self.set_state(&p.product, ProductState::NeedsClose);
-                let message = waiting::words(&p.name, &self.machine_name());
-                tracing::info!(
-                    "{} {version}: waits until it is closed ({message})",
-                    p.product
-                );
-                Some(UpdateOutcome {
-                    from: before.version.clone(),
-                    to: version.to_string(),
-                    result: UpdateResult::Waiting,
-                    message,
-                    at: now(),
-                })
-            }
-        }
-    }
-
-    /// A check of app `p` whose update waits ([`crate::waiting::step`]): still open, it keeps
-    /// waiting; closed (or ended: asked to close and still open after a while, or open with
-    /// nobody to ask), the update runs, and an app closed for it is opened again
-    /// (`Overview.reopen`). Not while another update runs.
-    /// `open`: whether it is open, when it was looked for at this check (`None`: not now,
-    /// [`crate::waiting::look_every`]).
-    async fn go_on_waiting(&self, p: &ProductConfig, open: Option<crate::waiting::Open>) {
-        use crate::waiting::{self, Step};
-        let Ok(_busy) = self.busy.try_lock() else {
-            return;
-        };
-        let before = self.installed(&p.product);
-        let Some(w) = before.waiting.clone() else {
-            return;
-        };
-        // Removed meanwhile (Remove, or uninstalled by hand): nothing to update any more.
-        if !self.app_still_installed(p).await {
-            tracing::info!(
-                "{}: not installed any more, so its update to {} doesn't wait any more",
-                p.name,
-                w.to
-            );
-            self.set_installed(&p.product, |i| i.waiting = None);
-            self.set_state(&p.product, ProductState::Stopped);
-            return;
-        }
-        // Installed meanwhile (by hand, or a newer one): nothing waits any more.
-        if before
-            .version
-            .as_deref()
-            .is_some_and(|cur| package::compare_versions(&w.to, cur) != std::cmp::Ordering::Greater)
-        {
-            self.set_installed(&p.product, |i| i.waiting = None);
-            self.set_state(&p.product, ProductState::Installed);
-            return;
-        }
-        let Some(open) = open else {
-            self.set_state(&p.product, ProductState::NeedsClose);
-            return;
-        };
-        let step = waiting::step(&w, open, chrono::Utc::now());
-        if step == Step::Wait {
-            self.set_state(&p.product, ProductState::NeedsClose);
-            return;
-        }
-        if step == Step::EndThenInstall {
-            self.end_app(p).await;
-        }
-        tracing::info!("{}: closed, so its update to {} goes on", p.name, w.to);
-        let package = self
-            .verify_stored(&p.product, &w.to)
-            .map(Some)
-            .map_err(|e| e.to_string());
-        let o = self.install_update(p, &before, &w.to, package).await;
-        // Closed for the update ("Close and update"): opened again whatever came of it, the new
-        // version or (failed, rolled back) the one before.
-        if w.reopen && self.installed(&p.product).version.is_some() {
-            if o.result != UpdateResult::Installed {
-                tracing::info!(
-                    "{}: its update to {} didn't work ({:?}); opened again on {}",
-                    p.name,
-                    w.to,
-                    o.result,
-                    self.installed(&p.product).version.unwrap_or_default()
-                );
-            }
-            lock(&self.reopen).insert(p.product.clone(), Instant::now());
-        }
-    }
-
-    /// `product`'s update waiting until it is closed, as the window and the app show it.
-    pub fn waiting(&self, product: &str) -> Result<Option<protocol::WaitingUpdate>, LauncherError> {
-        self.product(product)?;
-        Ok(self
-            .installed(product)
-            .waiting
-            .map(|w| crate::waiting::view(&w, self.asked(product))))
-    }
-
-    /// How long ago app `product` last said it asks itself.
-    fn asked(&self, product: &str) -> Option<Duration> {
-        lock(&self.asking).get(product).map(Instant::elapsed)
-    }
-
-    /// The person's (or the app's) answer to `product`'s waiting update: "Close and update",
-    /// "Later", or the app saying it asks itself. The waiting update after it.
-    pub fn answer_waiting(
-        &self,
-        product: &str,
-        answer: protocol::WaitingAnswer,
-    ) -> Result<protocol::WaitingUpdate, LauncherError> {
-        let p = self.product(product)?;
-        let Some(w) = self.installed(product).waiting else {
-            return Err(LauncherError::Invalid(format!(
-                "no update of {} waits for it to close",
-                p.name
-            )));
-        };
-        if answer == protocol::WaitingAnswer::Asking {
-            lock(&self.asking).insert(product.to_string(), Instant::now());
-            return Ok(crate::waiting::view(&w, self.asked(product)));
-        }
-        lock(&self.asking).remove(product);
-        tracing::info!("{} {}: {answer:?}", p.product, w.to);
-        let t = chrono::Utc::now();
-        let mut after = None;
-        self.set_installed(product, |i| {
-            // (Under the manifest's lock: not brought back once its update started.)
-            if let Some(w) = &i.waiting {
-                let w = crate::waiting::answer(w, answer, t);
-                after = Some(crate::waiting::view(&w, None));
-                i.waiting = Some(w);
-            }
-        });
-        after.ok_or_else(|| {
-            LauncherError::Invalid(format!("{}'s update is under way already", p.name))
-        })
-    }
-
-    /// The apps to open again ([`Launcher::reopen`]): updated in the last two minutes.
-    fn to_reopen(&self) -> Vec<String> {
-        let mut r = lock(&self.reopen);
-        r.retain(|_, at| at.elapsed() < Duration::from_secs(120));
-        r.keys().cloned().collect()
-    }
-
-    /// The Launcher's own update (or rollback) this Launcher started is still under way: it
-    /// shows `updating` while its helper may still install the new version and restart the
-    /// Launcher. When the helper never started, or didn't restart the Launcher in time, or
-    /// finished without restarting it, the outcome is recorded with why (`failed`, or the
-    /// helper's own) and the update can be started again: `false`, checked as usual.
-    fn self_update_waits(&self, p: &ProductConfig) -> bool {
-        let Some(ip) = self.installed(&p.product).in_progress else {
-            return false;
-        };
-        let elapsed = ip
-            .since
-            .as_deref()
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-            .map(|t| {
-                (chrono::Utc::now() - t.with_timezone(&chrono::Utc))
-                    .to_std()
-                    .unwrap_or_default()
-            })
-            .unwrap_or_else(|| self.started.elapsed());
-        let state = &self.cfg.state_dir;
-        let verdict = crate::selfupdate::verdict(
-            elapsed,
-            crate::selfupdate::helper_started(state, &ip.to),
-            crate::selfupdate::read_outcome(state).as_ref(),
-            &ip.to,
-            crate::selfupdate::limits(&self.cfg),
-        );
-        // (Not while the update itself still runs: it holds `busy` until the helper started.)
-        let Some((result, message)) = verdict.filter(|_| self.busy.try_lock().is_ok()) else {
-            self.set_state(&p.product, ProductState::Updating);
-            return true;
-        };
-        tracing::error!("the Launcher's update to {}: {message}", ip.to);
-        let o = UpdateOutcome {
-            from: ip.from.clone(),
-            to: ip.to.clone(),
-            result,
-            message,
-            at: now(),
-        };
-        self.set_installed(&p.product, |i| {
-            i.last_update = Some(o);
-            i.in_progress = None;
-        });
-        self.set_state(&p.product, ProductState::Running);
-        false
     }
 
     /// Finishes the updates and rollbacks a stopped Launcher left under way (the installer
@@ -2673,10 +2214,7 @@ impl Launcher {
             i.in_progress = Some(InProgress {
                 from,
                 to: prev.clone(),
-                since: Some(now()),
-            });
-            // Going back: no newer version waits any more.
-            i.waiting = None;
+            })
         });
         self.set_state(product, ProductState::RollingBack);
         if p.is_self {
@@ -2785,33 +2323,7 @@ impl Launcher {
         // (A few small files, read at every check.)
         self.pick_up_product_files();
         let busy = self.busy.try_lock().is_err();
-        // Apps whose update waits until they are closed: those due looked for in one listing.
-        let due: Vec<String> = self
-            .products()
-            .iter()
-            .filter(|p| !p.is_self)
-            .filter_map(|p| Some((p, self.installed(&p.product).waiting?)))
-            .filter(|(p, w)| self.look_due(&p.product, w))
-            .map(|(p, _)| p.product.clone())
-            .collect();
-        let open = self.apps_open(&due).await;
-        {
-            let mut last = lock(&self.last_look);
-            for p in &due {
-                last.insert(p.clone(), Instant::now());
-            }
-        }
         for p in &self.products() {
-            // The Launcher's own update under way: its helper restarts it (shown updating
-            // until then, not running on the old version), or said in time why not.
-            if p.is_self && self.self_update_waits(p) {
-                continue;
-            }
-            // An app's update waiting until the app is closed: goes on once it is.
-            if !p.is_self && self.installed(&p.product).waiting.is_some() {
-                self.go_on_waiting(p, open.get(&p.product).copied()).await;
-                continue;
-            }
             let state = lock(&self.runtimes).get(&p.product).map(|r| r.state);
             if busy
                 && matches!(
@@ -2887,7 +2399,6 @@ impl Launcher {
                 // (An update started while it was probed.)
                 continue;
             }
-            let came_up = r.held && matches!(found, Found::Service(crate::health::Probe::Up(_)));
             match &found {
                 Found::Service(crate::health::Probe::Up(_)) => {
                     r.down_since = None;
@@ -2910,11 +2421,6 @@ impl Launcher {
                 r.down_since.map(|t| t.elapsed()),
                 grace,
             );
-            drop(rt);
-            // Started outside the Launcher (by hand, a restart of the PC): not held any more.
-            if came_up {
-                self.keep_held(&p.product, false);
-            }
         }
     }
 
@@ -2971,19 +2477,9 @@ impl Launcher {
                     name: p.name.clone(),
                     version: i.version,
                     previous: i.previous,
-                    state: match r.map(|r| r.state).unwrap_or(ProductState::Stopped) {
-                        // Waiting for the app to close (also before the first check after a
-                        // restart of the Launcher).
-                        s @ (ProductState::Updating | ProductState::RollingBack) => s,
-                        _ if i.waiting.is_some() => ProductState::NeedsClose,
-                        s => s,
-                    },
+                    state: r.map(|r| r.state).unwrap_or(ProductState::Stopped),
                     restarts: r.map(|r| r.restarts.load(Ordering::Relaxed)).unwrap_or(0),
                     last_update: i.last_update,
-                    waiting: i
-                        .waiting
-                        .as_ref()
-                        .map(|w| crate::waiting::view(w, self.asked(&p.product))),
                 }
             })
             .collect();

@@ -110,11 +110,6 @@ export interface ChannelDetail {
   muteGroups: boolean[];
   iem: boolean;
   preamp: PreampView | null;
-  /** In the auto-mix, and its weight there (dB, −12 … +12). */
-  automix: boolean;
-  automixWeight: number;
-  /** The camera it follows (audio follows video); "" : none. */
-  follows: string;
 }
 
 type Obj = Record<string, unknown>;
@@ -208,9 +203,6 @@ export function readChannel(desk: unknown, n: number): ChannelDetail | null {
     dca: arr(o.dca).map(bool),
     muteGroups: arr(o.mute_groups).map(bool),
     iem: bool(o.iem),
-    automix: bool(o.automix),
-    automixWeight: num(o.automix_weight, 0),
-    follows: str(o.follows),
     preamp: isObj(arr(obj(desk).preamp)[n - 1]) ? { gainDb: num(pre.gain_db, 0), phantom: bool(pre.phantom), invert: bool(pre.invert) } : null,
   };
 }

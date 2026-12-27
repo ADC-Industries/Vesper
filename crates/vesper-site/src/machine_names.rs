@@ -10,16 +10,12 @@
 //!   ([`protocol::LINK_PC_TAG`]): once the PC joined, and again at every rename of the row
 //!   (`PUT /api/v1/site/pcs/{id}`). Until every such Node took it (the PC not joined yet,
 //!   offline), the name is owed and tried again every [`NAME_RETRY`] for [`NAME_OWED_FOR`].
-//! - **On the trust connection or the link.** The Site Manager sends a Node's settings on the
-//!   LAN trust connection, else on the link (IDN v0.4.29-Beta64+), so a Launcher's own Node
-//!   joined by token alone is named too. `SiteCommand::Node` refuses a key that is no Node
-//!   setting: only `name` is sent ([`name_settings`]).
-//! - **One naming at a time** (`Site::pc_naming`): the tick and a rename never send two names to
-//!   one Node in the wrong order, and an owed name is settled only if it is still the one that
-//!   was sent ([`settle`]): a rename while a name was on its way owes the new name again.
-//! - **Not lost at a restart**: owed names are held in memory only, so at each start of the
-//!   Site Manager every PC whose row name isn't the name the site lists for its machine (or
-//!   whose machine it doesn't list) is owed again ([`Site::owe_unnamed_pcs`]).
+//! - **Only to a Node on the LAN trust connection.** IDN Beta63's Site Manager refuses the
+//!   change for a machine that is on the link alone ("that machine isn't online, or doesn't
+//!   run an IDN Node", though it is online over the link): a Launcher's own Node joined by
+//!   token is such a machine. The name is sent to a Node the site lists with a `trust`
+//!   connection ([`nameable`]); the rest stays owed (asked of IDN: the Vesper IDN queue,
+//!   2026-12-14 "node name of a link-only machine").
 //! - Display boxes, Vesper boxes and the server's own machine are named by their Node (as
 //!   the Site Manager lists them); a token handed to one carries its listed name as a label
 //!   only.
@@ -39,8 +35,6 @@ pub const NAME_OWED_FOR: Duration = Duration::from_secs(24 * 3600);
 pub(crate) struct Owed {
     /// Since when.
     since: Instant,
-    /// Which owing this is (each [`owe`] a new one; `since` alone could tie).
-    seq: u64,
     /// The last try (`None`: none yet).
     tried: Option<Instant>,
 }
@@ -56,6 +50,16 @@ pub(crate) fn pc_nodes(machines: &[link_server::Machine], pc: &str) -> Vec<Strin
         .collect()
 }
 
+/// Of `nodes`, those the Site Manager takes a Node setting for now: online on the LAN trust
+/// connection (`trusted`, from `device_health()`), not on the link alone.
+pub(crate) fn nameable(nodes: &[String], trusted: &BTreeSet<String>) -> Vec<String> {
+    nodes
+        .iter()
+        .filter(|fp| trusted.contains(*fp))
+        .cloned()
+        .collect()
+}
+
 /// The machine settings that set a Node's name (`SiteCommand::Node`'s `name`).
 pub(crate) fn name_settings(name: &str) -> serde_json::Map<String, Value> {
     serde_json::Map::from_iter([("name".to_string(), Value::String(name.to_string()))])
@@ -67,76 +71,25 @@ fn due(o: &Owed, now: Instant) -> bool {
         .is_none_or(|t| now.saturating_duration_since(t) >= NAME_RETRY)
 }
 
-/// Owes `pc`'s name (again): a new owing, not tried yet.
-fn owe(owed: &mut HashMap<String, Owed>, pc: &str, now: Instant) {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    owed.insert(
-        pc.to_string(),
-        Owed {
-            since: now,
-            seq: SEQ.fetch_add(1, Ordering::Relaxed),
-            tried: None,
-        },
-    );
-}
-
-/// `pc`'s name was given (owing `seq`): nothing more owed, unless it was owed again since
-/// (a rename while the name was on its way: the new name is still owed).
-fn settle(owed: &mut HashMap<String, Owed>, pc: &str, seq: u64) {
-    if owed.get(pc).is_some_and(|o| o.seq == seq) {
-        owed.remove(pc);
-    }
-}
-
 impl Site {
     /// Owes PC `pc`'s row name to its machine's Node and tries at once (blocking): after its
     /// pairing's token was minted, and after a rename of the row.
     pub(crate) fn owe_pc_name(&self, pc: &str) {
-        owe(&mut lock(&self.pc_names), pc, Instant::now());
+        lock(&self.pc_names).insert(
+            pc.to_string(),
+            Owed {
+                since: Instant::now(),
+                tried: None,
+            },
+        );
         self.give_pc_names(Some(pc));
-    }
-
-    /// At a start of the Site Manager (`h`): owes again every Launcher PC whose row name the
-    /// site doesn't list for its machine (its Node's name, else as enrolled), or whose machine
-    /// it doesn't list, since owed names are held in memory only. Tried by the next tick.
-    pub(crate) fn owe_unnamed_pcs(&self, h: &host::Handle) {
-        let Some(link) = h.link() else { return };
-        let Ok(machines) = link.machines() else {
-            return;
-        };
-        let listed: HashMap<String, String> = h
-            .device_health()
-            .into_iter()
-            .map(|d| (d.fingerprint, d.name))
-            .collect();
-        let rows: Vec<(String, String)> = lock(&self.state)
-            .stored
-            .pcs
-            .iter()
-            .filter(|(_, p)| p.launcher_key.is_some())
-            .map(|(id, p)| (id.clone(), p.name.clone()))
-            .collect();
-        let now = Instant::now();
-        let mut owed = lock(&self.pc_names);
-        for (pc, name) in rows {
-            let nodes = pc_nodes(&machines, &pc);
-            if !nodes.is_empty()
-                && nodes.iter().any(|fp| listed.get(fp) != Some(&name))
-                && !owed.contains_key(&pc)
-            {
-                owe(&mut owed, &pc, now);
-            }
-        }
     }
 
     /// Tries the owed names (each at most every [`NAME_RETRY`]; `only`: that PC's alone, at
     /// once). Called by the tick (blocking).
     pub(crate) fn give_pc_names(&self, only: Option<&str>) {
-        // One naming at a time: a name read and sent while a rename sends the new one would
-        // otherwise arrive last.
-        let _naming = lock(&self.pc_naming);
         let now = Instant::now();
-        let due: Vec<(String, u64)> = {
+        let due: Vec<String> = {
             let mut owed = lock(&self.pc_names);
             owed.retain(|_, o| now.saturating_duration_since(o.since) < NAME_OWED_FOR);
             owed.iter_mut()
@@ -146,7 +99,7 @@ impl Site {
                 })
                 .map(|(pc, o)| {
                     o.tried = Some(now);
-                    (pc.clone(), o.seq)
+                    pc.clone()
                 })
                 .collect()
         };
@@ -162,7 +115,13 @@ impl Site {
                 return;
             }
         };
-        for (pc, seq) in due {
+        let trusted: BTreeSet<String> = h
+            .device_health()
+            .into_iter()
+            .filter(|d| d.online && d.connections.iter().any(|c| c == "trust"))
+            .map(|d| d.fingerprint)
+            .collect();
+        for pc in due {
             let name = lock(&self.state)
                 .stored
                 .pcs
@@ -170,13 +129,14 @@ impl Site {
                 .map(|p| p.name.clone());
             let Some(name) = name else {
                 // The row went: nothing to name.
-                settle(&mut lock(&self.pc_names), &pc, seq);
+                lock(&self.pc_names).remove(&pc);
                 continue;
             };
             let nodes = pc_nodes(&machines, &pc);
-            // Every Node of the PC told: nothing more owed.
-            if self.name_nodes(&pc, &nodes, &name) {
-                settle(&mut lock(&self.pc_names), &pc, seq);
+            let reach = nameable(&nodes, &trusted);
+            // Every Node of the PC told: nothing more owed. One on the link alone stays owed.
+            if self.name_nodes(&pc, &reach, &name) && reach.len() == nodes.len() {
+                lock(&self.pc_names).remove(&pc);
             }
         }
     }
@@ -260,6 +220,16 @@ mod tests {
         assert!(pc_nodes(&ms, "pc-3").is_empty());
     }
 
+    /// Only a Node on the LAN trust connection is sent the name (IDN Beta63 refuses one on the
+    /// link alone).
+    #[test]
+    fn only_nodes_on_the_trust_connection_are_named() {
+        let nodes = vec!["fp-lan".to_string(), "fp-link".to_string()];
+        let trusted = BTreeSet::from(["fp-lan".to_string(), "fp-other".to_string()]);
+        assert_eq!(nameable(&nodes, &trusted), ["fp-lan"]);
+        assert!(nameable(&nodes, &BTreeSet::new()).is_empty());
+    }
+
     /// The settings change IDN documents for a machine's name (`SiteCommand::Node`).
     #[test]
     fn the_name_is_the_nodes_name_setting() {
@@ -277,40 +247,14 @@ mod tests {
         let now = Instant::now();
         let fresh = Owed {
             since: now,
-            seq: 0,
             tried: None,
         };
         assert!(due(&fresh, now));
         let just = Owed {
             since: now,
-            seq: 0,
             tried: Some(now),
         };
         assert!(!due(&just, now + Duration::from_secs(1)));
         assert!(due(&just, now + NAME_RETRY));
-    }
-
-    /// Bug run 4 X3-4: a rename while the tick was giving the old name owes the new one
-    /// still; the tick settling its own (older) owing doesn't drop it.
-    #[test]
-    fn a_rename_during_the_tick_stays_owed() {
-        let now = Instant::now();
-        let mut owed = HashMap::new();
-        owe(&mut owed, "pc-1", now);
-        // The tick takes it (the old name on its way)...
-        let tick = owed["pc-1"].seq;
-        // ...the row is renamed meanwhile, at the same instant even...
-        owe(&mut owed, "pc-1", now);
-        let rename = owed["pc-1"].seq;
-        assert_ne!(tick, rename);
-        // ...and the tick's name arrives: the new one is still owed.
-        settle(&mut owed, "pc-1", tick);
-        assert!(owed.contains_key("pc-1"), "the renamed name was dropped");
-        // The rename's own try settles it.
-        settle(&mut owed, "pc-1", rename);
-        assert!(owed.is_empty());
-        // Settling a PC never owed is nothing.
-        settle(&mut owed, "pc-2", rename);
-        assert!(owed.is_empty());
     }
 }

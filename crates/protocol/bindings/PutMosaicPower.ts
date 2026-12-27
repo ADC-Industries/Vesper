@@ -2,9 +2,8 @@
 
 /**
  * `POST /api/v1/mosaic/boxes/{machine}/power` and `…/screens/{n}/power` (operators): turns
- * the displays on or off until the next scheduled change; `cec` (a screen, admins): HDMI-CEC
- * for it, IDN's setting: `auto` (the adapter on its connector, else one left over), `off`, or
- * a device (`/dev/cec1`: a USB adapter, or a connector its adapter doesn't name).
+ * the displays on or off until the next scheduled change; `cec` (a screen, admins) uses
+ * HDMI-CEC for it or not.
  */
 export type PutMosaicPower = { 
 /**
@@ -12,6 +11,6 @@ export type PutMosaicPower = {
  */
 on?: boolean, 
 /**
- * HDMI-CEC for this screen: `auto`, `off` or a device (absent: unchanged).
+ * HDMI-CEC for this screen (absent: unchanged).
  */
-cec?: string, };
+cec?: boolean, };

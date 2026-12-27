@@ -455,7 +455,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cantor-idn-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let (tx, _) = tokio::sync::broadcast::channel(4);
-        let c = Cantor::load(&dir, tx, 0);
+        let c = Cantor::load(&dir, tx);
         match c.headphones_idn() {
             CantorHeadphonesMessage::Unavailable { message } => {
                 assert_eq!(message, "Cantor is off")

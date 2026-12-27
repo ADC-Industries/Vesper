@@ -1,18 +1,15 @@
 <script lang="ts">
-  // The header from the owner's design (CantorConsoleB): the mark and the program's name
-  // ("Cantor | Live"), Console / Phones / Recordings / Tracks / Config, the server's name,
-  // the Marker button (while it records) and the Record button (the time running while it records), the Snapshot menu and the connection
-  // badge (click: disconnect), and the window's title ("Cantor | Live — <server>").
+  // The header from the owner's design (CantorConsoleB): the Cantor mark, Console / Routing /
+  // Config, the server's name, the Snapshot menu and the connection badge (click: disconnect),
+  // and the window's title ("Vesper Cantor — <server>").
   import Segmented from "@vesper/ui/Segmented.svelte";
   import StatusDot from "@vesper/ui/StatusDot.svelte";
   import { isTauri } from "@vesper/client";
   import { session } from "./session.svelte";
-  import { APP_FULL_NAME, APP_NAME } from "./config";
+  import { APP_FULL_NAME } from "./config";
   import { PAGES, connectionBadge, windowTitle, type PageId } from "./logic";
   import Mark from "./Mark.svelte";
   import SnapshotMenu from "./SnapshotMenu.svelte";
-  import RecordButton from "./recordings/RecordButton.svelte";
-  import MarkerButton from "./recordings/MarkerButton.svelte";
 
   let { showPages }: { showPages: boolean } = $props();
 
@@ -35,14 +32,13 @@
 </script>
 
 <header class="topbar">
-  <span class="brand"><Mark size={20} /><span class="name">{APP_NAME}</span></span>
+  <span class="brand"><Mark size={20} /><span class="name">Cantor</span></span>
   {#if showPages}
     <Segmented label="Pages" options={pages} value={session.page} onchange={(p: PageId) => session.go(p)} />
   {/if}
   <span class="server" title="The Vesper server">{session.server?.name ?? ""}</span>
   <div class="spacer"></div>
   {#if showPages}
-    {#if session.deskView}<MarkerButton /><RecordButton />{/if}
     <SnapshotMenu />
   {/if}
   <button

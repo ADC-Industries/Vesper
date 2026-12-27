@@ -16,7 +16,6 @@ import type {
   CreateMediaBin,
   DocumentLock,
   MediaBinEdit,
-  DeleteMediaBinFolder,
   MediaBinEditResult,
   PresenceList,
   LiveSourceList,
@@ -175,9 +174,6 @@ export interface RestOptions {
   fetch?: typeof fetch;
 }
 
-/** A delete's query for a folder's or bin's contents (`contents=up|trash|move`, `to=<id>`). */
-export type DeleteParams = Record<string, string>;
-
 export class RestClient {
   readonly baseUrl: string;
   /** Sent as `X-Client-Id` (echoed in `documentChanged`, so a client can skip its own edits). */
@@ -248,9 +244,7 @@ export class RestClient {
     const t = this.token();
     if (t) headers.Authorization = `Bearer ${t}`;
     Object.assign(headers, this.sessionHeader());
-    // A Blob (a file being uploaded) goes as it is; anything else as JSON.
-    const raw = typeof Blob !== "undefined" && body instanceof Blob;
-    if (body !== undefined) headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
+    if (body !== undefined) headers["Content-Type"] = "application/json";
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? this.timeoutMs);
     let res: Response;
@@ -259,7 +253,7 @@ export class RestClient {
       res = await this.fetchImpl(this.url(path, params), {
         method,
         headers,
-        body: body === undefined ? undefined : raw ? (body as Blob) : JSON.stringify(body),
+        body: body === undefined ? undefined : JSON.stringify(body),
         signal: ctrl.signal,
       });
       // The body too: the link can drop (or stall) after the headers came.
@@ -461,16 +455,12 @@ export class RestClient {
   updatePlaylist = (id: string, body: UpdatePlaylistNode) => this.request<DocumentRevision>("PUT", `/playlists/${id}`, body);
   duplicatePlaylist = (id: string, body: DuplicatePlaylist = {}) =>
     this.request<DocumentRevision>("POST", `/playlists/${id}/duplicate`, body);
-  /** `q`: what happens to a folder's contents (`contents`, `to`). */
-  deletePlaylist = (id: string, q: DeleteParams = {}) => this.request<DeletedDocuments>("DELETE", `/playlists/${id}`, undefined, q);
+  deletePlaylist = (id: string) => this.request<DeletedDocuments>("DELETE", `/playlists/${id}`);
   globalGroups = () => this.get<GlobalGroup[]>("/groups");
   // Media bins and global groups (G17): documents of the collection, like playlists.
   createMediaBin = (body: CreateMediaBin) => this.request<DocumentRevision>("POST", "/media-bins", body);
   updateMediaBin = (id: string, body: UpdateMediaBin) => this.request<DocumentRevision>("PUT", `/media-bins/${id}`, body);
-  /** `q`: what happens to the bin's items (`contents`, `to`). */
-  deleteMediaBin = (id: string, q: DeleteParams = {}) => this.request<DeletedDocuments>("DELETE", `/media-bins/${id}`, undefined, q);
-  /** Deletes a bin folder (it exists while a bin is in it): its bins up a level, into the trash, or their items moved. */
-  deleteMediaBinFolder = (body: DeleteMediaBinFolder) => this.request<DeletedDocuments>("POST", "/media-bins/folders/delete", body);
+  deleteMediaBin = (id: string) => this.request<DeletedDocuments>("DELETE", `/media-bins/${id}`);
   editMediaBin = (id: string, body: MediaBinEdit) => this.request<MediaBinEditResult>("POST", `/media-bins/${id}/edits`, body);
   createGlobalGroup = (body: CreateGlobalGroup) => this.request<DocumentRevision>("POST", "/groups", body);
   updateGlobalGroup = (id: string, body: UpdateGlobalGroup) => this.request<DocumentRevision>("PUT", `/groups/${id}`, body);

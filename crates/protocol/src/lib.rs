@@ -12,7 +12,6 @@
 //! - [`edit`]: content editing (presentation / playlist edit ops, library CRUD bodies).
 //! - [`rest`]: REST request / response bodies (documents, pairing, server info).
 //! - [`preview`]: the binary live-preview frame header.
-//! - [`preview_copies`]: preview copies of the Codex's library videos (setting, maker, a copy).
 //! - [`site`]: the site (the embedded IDN Site Manager): joins, devices, users, tokens, audit.
 //! - [`site_access`]: site access and pairing: PCs and their app keys, codes with a role, the
 //!   access setups, the admin password, the set-up flag, the server machine's Launcher.
@@ -47,8 +46,6 @@
 pub mod backup;
 pub mod bindings;
 pub mod cantor;
-pub mod cantor_voice;
-pub mod cloud_backup;
 pub mod codex;
 pub mod command;
 pub mod diag;
@@ -65,7 +62,6 @@ pub mod mosaic_box;
 pub mod package;
 pub mod presence;
 pub mod preview;
-pub mod preview_copies;
 pub mod print;
 pub mod remote;
 pub mod remote_access;
@@ -94,23 +90,13 @@ pub use cantor::{
     CANTOR_AUDIO_CHUNK_MS, CANTOR_AUX_BUSES, CANTOR_BLOCK, CANTOR_BLOCKS, CANTOR_CHANNELS,
     CANTOR_DEFAULT_FADE_S, CANTOR_EVENTS_PER_SECOND, CANTOR_IEM_METER_HZ, CANTOR_INPUTS,
     CANTOR_MAX_COMMANDS, CANTOR_MAX_FADE_S, CANTOR_MAX_LAYER_NAME, CANTOR_MAX_LAYER_STRIPS,
-    CANTOR_MAX_LAYERS, CANTOR_MAX_MARKER_NAME, CANTOR_MAX_OSC_ALLOW, CANTOR_MAX_OUTPUT_DELAY_MS,
-    CANTOR_MAX_PEAK_POINTS, CANTOR_MAX_RECORDING_TITLE, CANTOR_MAX_SECTIONS,
-    CANTOR_MAX_SNAPSHOT_NAME, CANTOR_MAX_SNAPSHOTS, CANTOR_MAX_STEM_BYTES, CANTOR_MAX_STEMS,
-    CANTOR_METERS_PER_SECOND, CANTOR_OSC_PORT, CANTOR_SAMPLE_RATE, CANTOR_TALKBACK_CHANNEL,
-    CANTOR_TALKBACK_INPUT, CANTOR_TALKBACK_MAX_CHUNK, CANTOR_VESPER_CHANNEL, CANTOR_VESPER_INPUT,
-    CantorBehind, CantorBehindEpisode, CantorCommand, CantorCountIn, CantorFeedback,
-    CantorHeadphonesMessage, CantorLayer, CantorLayerStrip, CantorMackie, CantorMarker,
-    CantorMarkerChange, CantorMetersRequest, CantorNotch, CantorOsc, CantorOscClient,
-    CantorOscCount, CantorOscRefused, CantorPeaks, CantorRecallScope, CantorRecording,
-    CantorRecordingPlace, CantorRecordingTrack, CantorRecordings, CantorRoute, CantorSource,
-    CantorSources, CantorState, CantorStatus, CantorSurfaces, CantorSwitcher, CantorTalkReply,
-    CantorTrack, CantorTrackSection, CantorTrackStem, CantorTracks, PatchCantor,
-    PatchCantorRecording, PostCantorMarker, PutCantor, PutCantorOsc, PutCantorSurfaces,
-    PutCantorTrack,
+    CANTOR_MAX_LAYERS, CANTOR_MAX_OUTPUT_DELAY_MS, CANTOR_MAX_SNAPSHOT_NAME, CANTOR_MAX_SNAPSHOTS,
+    CANTOR_METERS_PER_SECOND, CANTOR_SAMPLE_RATE, CANTOR_TALKBACK_CHANNEL, CANTOR_TALKBACK_INPUT,
+    CANTOR_TALKBACK_MAX_CHUNK, CANTOR_VESPER_CHANNEL, CANTOR_VESPER_INPUT, CantorCommand,
+    CantorHeadphonesMessage, CantorLayer, CantorLayerStrip, CantorMetersRequest, CantorRecallScope,
+    CantorRoute, CantorSource, CantorSources, CantorState, CantorStatus, CantorTalkReply,
+    PatchCantor, PutCantor,
 };
-pub use cantor_voice::*;
-pub use cloud_backup::*;
 pub use codex::*;
 pub use command::*;
 pub use diag::{DiagCheck, DiagMark, DiagReport, DiagSection};
@@ -126,7 +112,6 @@ pub use mosaic::*;
 pub use package::*;
 pub use presence::*;
 pub use preview::{PREVIEW_HEADER_LEN, PreviewFrameHeader};
-pub use preview_copies::*;
 pub use print::*;
 pub use remote::*;
 pub use remote_access::*;

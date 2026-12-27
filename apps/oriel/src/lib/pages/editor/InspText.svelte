@@ -14,8 +14,6 @@
   import { cpLength, effectiveParagraph, paragraphAt, plainText, rangeText, styleAt } from "../../edit/text";
   import ColorIn from "./ColorIn.svelte";
   import Num from "./Num.svelte";
-  import { ADD_FONT, FONT_ACCEPT, familyLabel } from "../../edit/fonts";
-  import { addFontsFrom } from "../../edit/addFont";
 
   let { st, el }: { st: EditState; el: Element } = $props();
 
@@ -44,16 +42,6 @@
   }
   function box(label: string, fields: Parameters<typeof textBoxOp>[2]) {
     void st.editText(el, label, () => [textBoxOp(st.slideId!, el.id, fields)]);
-  }
-
-  let fontInput = $state<HTMLInputElement | null>(null);
-  function pickFamily(sel: HTMLSelectElement) {
-    if (sel.value === ADD_FONT) {
-      sel.value = family?.family ?? "__missing";
-      fontInput?.click();
-      return;
-    }
-    setFamily(sel.value);
   }
 
   function setFamily(name: string) {
@@ -102,12 +90,10 @@
 
 <section class="sec">
   <h4>Font</h4>
-  <select class="wide" value={family?.family ?? "__missing"} onchange={(e) => pickFamily(e.currentTarget)} aria-label="Font family" data-field="font-family">
+  <select class="wide" value={family?.family ?? "__missing"} onchange={(e) => setFamily(e.currentTarget.value)} aria-label="Font family" data-field="font-family">
     {#if !family}<option value="__missing" disabled>{cur.fontFamily ?? "?"} (not installed{substitute ? `: renders as ${substitute}` : ""})</option>{/if}
-    {#each families as f (f.family)}<option value={f.family}>{familyLabel(f)}</option>{/each}
-    <option value={ADD_FONT}>Add font…</option>
+    {#each families as f (f.family)}<option value={f.family}>{f.family}</option>{/each}
   </select>
-  <input bind:this={fontInput} type="file" accept={FONT_ACCEPT} multiple hidden onchange={(e) => addFontsFrom(e.currentTarget)} data-testid="add-font-file" />
   <div class="line">
     <select value={cur.fontWeight ?? 400} onchange={(e) => char("Font Weight", { fontWeight: Number(e.currentTarget.value) })} aria-label="Font weight" data-field="font-weight">
       {#each weights.length ? weights : [cur.fontWeight ?? 400] as w (w)}<option value={w}>{weightName(w)}</option>{/each}

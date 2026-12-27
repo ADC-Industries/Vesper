@@ -101,17 +101,14 @@ pub mod communication;
 pub mod config;
 pub mod content;
 pub mod displays;
-pub mod doc_times;
 pub mod edit;
 pub mod element_video;
 pub mod engine;
 pub mod exports;
-pub mod fonts_missing;
 pub mod gateways;
 pub mod heap;
 pub mod idn_doctor;
 pub mod inputs;
-pub mod last_used;
 pub mod link_api;
 pub mod live;
 pub mod live_sound;
@@ -245,10 +242,6 @@ pub struct ServerConfig {
     /// The Vesper Launcher's local API on this machine (`http://127.0.0.1:5556`), which
     /// `/api/v1/server-machine` passes admins' requests on to (tests: a fake Launcher).
     pub launcher_api: String,
-    /// Vesper Cantor's in-ear phones' HTTPS port ([`protocol::CANTOR_PHONE_PORT`], IDN's desk
-    /// network port; 0: any free one, as tests use), opened while Cantor's desk runs (see
-    /// [`cantor::iem_port`]).
-    pub cantor_phone_port: u16,
 }
 
 impl ServerConfig {
@@ -281,7 +274,6 @@ impl ServerConfig {
             captions: captions::CaptionsOptions::default(),
             idn_doctor: None,
             launcher_api: format!("http://{}", vesper_launcher::config::DEFAULT_LISTEN),
-            cantor_phone_port: protocol::CANTOR_PHONE_PORT,
         }
     }
 }
@@ -586,17 +578,8 @@ pub struct Shared {
     /// The renderer's cache sizes, published by the render thread every few seconds
     /// (`/server/stats`).
     pub render_caches: Mutex<Vec<render::CacheSize>>,
-    /// Installed font families and the fallback family (set once the renderer is up, again
-    /// whenever the media library's fonts it takes in change).
+    /// Installed font families and the fallback family (set once the renderer is up).
     pub fonts: Mutex<(Vec<render::FontFamily>, String)>,
-    /// Up with every change of [`Shared::fonts`].
-    pub fonts_generation: AtomicU64,
-    /// The media library's font files on this box, for the renderer and the measurer (set
-    /// by the Codex's media library, [`codex::library::MediaLibrary::set_font_sink`]).
-    pub library_fonts: Arc<render::LibraryFonts>,
-    /// The shown collection's fonts this box lacks, as last worked out
-    /// ([`fonts_missing::collection_missing`]).
-    pub(crate) fonts_missing_memo: Mutex<Option<fonts_missing::Memo>>,
     /// The sans-serif face of printouts' text ([`exports`]), from the renderer's fonts.
     pub print_fonts: exports::PrintFonts,
     /// Slide exports: their spool folder, one at a time.
@@ -641,8 +624,6 @@ pub struct Shared {
     pub live_sources: live_sources::LiveSources,
     /// The box's physical displays (see [`displays`]).
     pub displays: displays::Displays,
-    /// The "Keep in step" groups of IDN outputs and their senders (see [`outputs::StepGroups`]).
-    pub step_groups: Arc<outputs::StepGroups>,
     /// Plays of the audio layer by play ID (kept in step with the show state by the actor).
     pub audios: Mutex<std::collections::HashMap<u64, Arc<sound::LiveAudio>>>,
     /// Who has what open, and the edit locks (see [`presence`]).
@@ -653,8 +634,6 @@ pub struct Shared {
     pub gateways: gateways::Gateways,
     /// CCLI song usage (see [`ccli`]).
     pub ccli: ccli::CcliLog,
-    /// When this server last showed each presentation and playlist live (see [`last_used`]).
-    pub last_used: last_used::LastUsed,
     /// The site's update channel and its Launchers (see [`updates`]).
     pub updates: updates::Updates,
     /// Vesper's releases on GitHub, brought into the update channel (see [`releases`]).
@@ -729,12 +708,6 @@ impl Shared {
             server: live_sources::discovery_server(self),
             node: self.mosaic.machine_node(),
         }
-    }
-
-    /// Cantor's recordings go into the Codex's media library: this box hosts the Codex and its
-    /// library is open ([`cantor::Cantor::set_library`]).
-    pub fn cantor_library(&self) -> bool {
-        self.codex_is_host() && self.library.is_open()
     }
 
     /// This box holds the site's Codex (role `host`).
@@ -1456,12 +1429,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         let nodes = mosaic_nodes.clone();
         Arc::new(move || nodes.host_identity())
     });
-    // ...and told, after each of those starts, that this Site Manager is its own: in the site
-    // with no join code or approval, and in the restored site after a restore.
-    site.report_own_site_manager({
-        let nodes = mosaic_nodes.clone();
-        Arc::new(move |sm| nodes.own_site_manager(sm))
-    });
 
     let mut ropts = config.renderer.clone();
     ropts.font_substitutions = data.font_substitutions.clone();
@@ -1470,18 +1437,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     let font_dir = data.root.join("fonts");
     if font_dir.is_dir() {
         ropts.font_dirs.push(font_dir);
-    }
-    // The media library's fonts on this box: the renderer and the measurer take them in
-    // whenever they change.
-    let library_fonts = render::LibraryFonts::new();
-    ropts.library_fonts = Some(library_fonts.clone());
-    {
-        let lf = library_fonts.clone();
-        library.set_font_sink(Box::new(move |files| {
-            if lf.set(files) {
-                tracing::info!("the media library's fonts on this box changed");
-            }
-        }));
     }
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1522,9 +1477,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         adapter: Mutex::new(None),
         render_caches: Mutex::new(Vec::new()),
         fonts: Mutex::new((Vec::new(), String::new())),
-        fonts_generation: AtomicU64::new(0),
-        library_fonts,
-        fonts_missing_memo: Mutex::new(None),
         print_fonts: exports::PrintFonts::new(ropts.font_dirs.clone(), ropts.system_fonts),
         slide_exports: exports::SlideExports::new(config.data_dir.join("export-spool")),
         font_options: ropts.clone(),
@@ -1542,11 +1494,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         transept_streams,
         transept_sound,
         transept_video: Arc::new(transept_video::VideoHub::new()),
-        cantor: Arc::new(cantor::Cantor::load(
-            &config.data_dir,
-            events.clone(),
-            config.cantor_phone_port,
-        )),
+        cantor: Arc::new(cantor::Cantor::load(&config.data_dir, events.clone())),
         signage: Arc::new(signage::Signage::load(
             &config.data_dir,
             config.open_meteo.clone(),
@@ -1564,7 +1512,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         video_durations: Mutex::new(Default::default()),
         sound: sound::Hub::start(&data.audio_device, config.audio_device.clone()),
         live_sources: live_sources::LiveSources::default(),
-        step_groups: Arc::default(),
         displays: displays::Displays::new(
             config
                 .displays
@@ -1575,7 +1522,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         captions: captions::Hub::with_options(&data.root, config.captions.clone()),
         gateways: gateways::Gateways::load(&config.data_dir),
         ccli: ccli::CcliLog::new(&config.data_dir),
-        last_used: last_used::LastUsed::new(&config.data_dir),
         translate: translate::Translation::new(&data.root, &config.translation),
         launcher_api: config.launcher_api.clone(),
         idn_doctor: idn_doctor::IdnDoctor::new(
@@ -1631,7 +1577,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     let signage_show = show.clone();
     let mirror_show = show.clone();
     let transept_show = show.clone();
-    let bins_show = show.clone();
     let thumbs = Arc::new(thumbs::Thumbnails::new(shared.clone()));
     let (stx, srx) = tokio::sync::watch::channel(false);
     let (media_stop, media_srx) = tokio::sync::watch::channel(false);
@@ -1717,8 +1662,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     {
         let site = shared.site.clone();
         let h = link_api::handler(router.clone(), tokio::runtime::Handle::current());
-        // The pairing routes alone, for machines joined with an off-site join token.
-        let pairing = link_api::pairing_handler(router.clone(), tokio::runtime::Handle::current());
         // The site's Codex to the site's machines over the link (L3b), in-process too.
         let codex = vesper_codex::link_stream::site_service(
             &shared.codex_server(),
@@ -1728,7 +1671,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         let cs = shared.codex_server();
         tokio::task::spawn_blocking(move || {
             site.set_link_api(h);
-            site.set_link_service(protocol::LINK_PAIRING_SERVICE, pairing);
             site.set_link_service(protocol::LINK_CODEX_SERVICE, codex);
             vesper_codex::link_library::apply(&cs);
         })
@@ -1833,8 +1775,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         sh.site.start_up();
         // The Codex joins its own site (at once: the Site Manager runs beside it).
         sh.codex_member.follow(&sh.site, sh.codex_is_host());
-        // So does Cantor's desk while Cantor is on (its phones' tokens and port).
-        sh.cantor.follow_site(&sh.site);
         sh.codex_link
             .follow(&sh.codex_server(), sh.codex_member.enrollment());
     })
@@ -1871,8 +1811,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             let ticked = tokio::task::spawn_blocking(move || {
                 s.site.tick();
                 s.codex_member.follow(&s.site, s.codex_is_host());
-                s.cantor.follow_site(&s.site);
-                s.cantor.set_library(s.cantor_library());
                 s.codex_link
                     .follow(&s.codex_server(), s.codex_member.enrollment());
                 s.adopt.resume(&s.codex_server());
@@ -1914,19 +1852,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     shared.transept_streams.start();
     shared.transept_sound.start(shared.sound.engine.tap());
     shared.transept_sound.set_cantor(&shared.cantor);
-    // Cantor's audio follows video: the switcher this server runs (Transept), while it runs.
-    let weak = Arc::downgrade(&shared);
-    shared.cantor.set_switcher(Arc::new(move || {
-        let sh = weak.upgrade()?;
-        let st = sh.transept.status();
-        if !st.running {
-            return None;
-        }
-        Some(protocol::CantorSwitcher {
-            name: output::idn::full_name(transept::PROGRAM_NAME).ok()?,
-            cameras: st.cameras.into_iter().map(|c| c.camera.name).collect(),
-        })
-    }));
     shared.transept.set_host(Arc::new(TranseptHost(
         Arc::downgrade(&shared),
         transept_show.downgrade(),
@@ -1945,13 +1870,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     let sh = shared.clone();
     tokio::task::spawn_blocking(move || {
         let discovery = sh.cantor_discovery();
-        // Recordings into the Codex's media library while this box hosts it.
-        sh.cantor.set_library(sh.cantor_library());
         sh.cantor.start_saved(&discovery);
     });
-
-    // Cantor's phones: their expiry dates, looked at every second.
-    cantor::voice::start(&shared, stx.subscribe());
 
     // Mosaic: the site's display boxes, read every few seconds (on the site's server).
     mosaic::start(&shared, stx.subscribe());
@@ -2023,21 +1943,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             sh.codex_writer.refresh_marks(&sh.codex_server()).await;
         }
     });
-
-    // Manual media bins on the media library's sets (on the box that hosts the Codex): the
-    // one-time conversion at the first pass, then after writes and the library's set changes.
-    tokio::spawn(codex::bin_sets::run(
-        shared.codex_server(),
-        Arc::new(bins_show.clone()),
-        stx.subscribe(),
-    ));
-    // Media files' settings changed elsewhere (the library's `data_changed`), into what their
-    // assets leave unset.
-    tokio::spawn(codex::item_data::run(
-        shared.codex_server(),
-        Arc::new(bins_show),
-        stx.subscribe(),
-    ));
 
     // Vesper's releases on GitHub, into the site's update channel (when a check is due).
     let sh = shared.clone();

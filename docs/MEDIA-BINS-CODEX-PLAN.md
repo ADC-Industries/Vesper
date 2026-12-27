@@ -132,33 +132,6 @@ its own library). Oriel offers to upload it:
   root) stay as they are (the Codex resolves them through its own roots); a test that drops the
   link mid-file (the resume path is the same `begin` that answers the open upload).
 
-## Bins on the library's sets (as built, 2026-12)
-
-The bin documents above stay the bins' record for the API, and each manual bin is also a set
-in the Codex's own media library (`vesper_codex::bin_sets`, `docs/CODEX-PLAN.md`). Nothing
-syncs these sets between Codexes (owner, 2026-12-19): bins travel only as documents, in a
-package (Send to / Open from).
-
-- **Shape.** A collection's top-level set holds its bin folders and bins as nested sets (audio
-  bins under a set "Audio"); a bin's set holds its library items in the bin's order. Smart bins
-  stay documents only.
-- **Both ways.** Bin edits write the sets after every write of the Codex; a set changed by an
-  administrator in the library's own tools is read back into its bin: its items, order and
-  name. Its place in the tree is the Codex's: a set moved or deleted in the library's tools is
-  put back by the next pass.
-- **A collection in the collection trash** keeps its sets until it is purged.
-- **Contents and Undo.** A bin with items is deleted with `contents=trash` or
-  `contents=move&to=<bin>` (the items keep their IDs in the bin they go into); a bin folder with
-  `up`, `trash` or `move`. The answer's `moved` says what moved from where (the bins moved up
-  with their folders before and after; the items moved, per deleted bin, with the bin they went
-  into) and `trashEntry` names the trash entry; `POST /codex/trash/{entry}/restore
-  {"putBack": true}` brings the bins back and takes the moved items still in the other bin out
-  of it, in one change. A folder moved `up` trashes nothing: its Undo moves the bins back with
-  `PUT /media-bins/{id} {"folder": from}`. JSON in the protocol README ("Undo of a delete that
-  moved contents").
-- **Times.** `MediaBinItem.addedAt` (when an item was put in a bin), `MediaBinItemInfo.addedAt`
-  and `lastUsedAt` (when this server last showed it live), for sorting.
-
 ## What's left
 
 - **Stage 3, G15**: done in batch 9 (above). The original notes: Found

@@ -87,26 +87,26 @@ describe("PC rows", () => {
       ["Launcher", "ok"],
       ["Oriel", "ok"],
       ["Transept", "ok"],
-      ["Cantor | Live", "ok"],
+      ["Cantor", "ok"],
     ]);
     expect(pcApps(pc({ launcher: key, apps: [oriel("inUse"), transept("notInstalled"), cantor("inUse")] })).map((a) => [a.text, a.state])).toEqual([
       ["Launcher", "ok"],
       ["Oriel", "ok"],
       ["Transept not installed yet", "waiting"],
-      ["Cantor | Live", "ok"],
+      ["Cantor", "ok"],
     ]);
     expect(pcApps(pc({ launcher: key, apps: [oriel("notInstalled"), transept("notInstalled"), cantor("notInstalled")] })).map((a) => a.text)).toEqual([
       "Launcher",
       "Oriel not installed yet",
       "Transept not installed yet",
-      "Cantor | Live not installed yet",
+      "Cantor not installed yet",
     ]);
     // A Launcher without a key for an app yet: the app gets one once installed.
     expect(pcApps(pc({ launcher: key, apps: [oriel("inUse")] })).map((a) => a.text)).toEqual([
       "Launcher",
       "Oriel",
       "Transept not installed yet",
-      "Cantor | Live not installed yet",
+      "Cantor not installed yet",
     ]);
     expect(pcApps(pc({ launcher: key, apps: [] })).map((a) => [a.text, a.state])).toEqual([
       ["Launcher", "ok"],

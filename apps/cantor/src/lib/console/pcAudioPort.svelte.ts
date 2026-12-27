@@ -11,7 +11,6 @@
 
 import type { Connection } from "@vesper/client";
 import { pcAudio } from "../pcAudio.svelte";
-import type { TalkTo } from "../cantorApi";
 
 /** Where talk goes while held. */
 export type TalkTarget = "wedges" | "inEars" | "room";
@@ -50,8 +49,6 @@ export interface TalkPort {
   readonly problem: string | null;
   /** Starts talking to `to` (hold); `release` stops. */
   press(to: TalkTarget): void;
-  /** Starts talking into the in-ear mixes these phones listen to now (hold; Phones). */
-  pressPhones(devices: string[]): void;
   release(): void;
 }
 
@@ -99,13 +96,7 @@ class LiveTalk implements TalkPort {
     return pcAudio.mic?.problem ?? pcAudio.mic?.talkError ?? null;
   }
   press(to: TalkTarget) {
-    this.start({ wedges: to === "wedges", inEars: to === "inEars", room: to === "room" });
-  }
-  pressPhones(devices: string[]) {
-    this.start({ wedges: false, inEars: false, room: false, devices: [...devices] });
-  }
-  private start(to: TalkTo) {
-    pcAudio.to = to;
+    pcAudio.to = { wedges: to === "wedges", inEars: to === "inEars", room: to === "room" };
     const mic = pcAudio.mic;
     if (!mic) return;
     this.held = true;

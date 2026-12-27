@@ -5,7 +5,7 @@
 //! site as machines when their Launcher pairs ([`crate::PairResponse::link_token`]) and their
 //! apps reach the server through it. Remote access is what reaches it from off site, and the
 //! **Site Manager owns it** (IDN's remote access setting, idn-site-manager §SM.17.2, kept in
-//! the site's store with its tokens in a file of its own): the forwarded addresses
+//! the site's store with its tokens in a file of its own): the forwarded address
 //! ([`RemoteAccessSettings::quic_public`]), hole punching ([`RemoteAccessSettings::stun`]),
 //! asking the router ([`RemoteAccessSettings::portmap`]), the DDNS updater
 //! ([`DdnsSettings`]), the Cloudflare Tunnel ([`TunnelSettings`], run with `cloudflared`,
@@ -36,103 +36,12 @@ use ts_rs::TS;
 pub const REMOTE_ACCESS_MAX_URLS: usize = 16;
 /// The most STUN servers.
 pub const REMOTE_ACCESS_MAX_STUN: usize = 16;
-/// The most forwarded addresses of the door ([`RemoteAccessSettings::quic_public`], IDN's
-/// limit).
-pub const REMOTE_ACCESS_MAX_QUIC_PUBLIC: usize = 8;
 /// The link service under which the Vesper API is offered to the site's machines: an HTTP
 /// connection over a link stream, answered by the server's own API in-process.
 pub const LINK_API_SERVICE: &str = "vesper.api";
 /// The machine tag a PC enrolled at its Launcher's pairing carries (its value: the PC's row,
 /// `SitePc.id`); only machines with it may open [`LINK_API_SERVICE`].
 pub const LINK_PC_TAG: &str = "vesper-pc";
-/// The machine tag a machine joined with an off-site join token carries ([`OffSiteJoin`]; its
-/// value: who made the token, `admin`): the site lists those tokens by it. The token only lets
-/// the machine ask: it joins once a person approved it in Site ▸ Pairings. Joined, it may open
-/// only [`LINK_PAIRING_SERVICE`], where its Vesper Launcher fetches the keys of that approval
-/// (then it is tagged [`LINK_PC_TAG`] instead, as a PC paired on site).
-pub const LINK_OFFSITE_TAG: &str = "vesper-offsite-join";
-/// The link service a machine joined with an off-site join token ([`LINK_OFFSITE_TAG`]) may
-/// open before it is paired: the Vesper API's pairing routes and nothing else (`GET /server`,
-/// `POST /pair`, `GET` / `DELETE /pair/{pairingId}` under `/api/v1`), so its Vesper Launcher
-/// pairs over the link as on site: approved already when it asked to join, it is paired at
-/// once. Every other request on it is refused (`403`).
-pub const LINK_PAIRING_SERVICE: &str = "vesper.pairing";
-/// An off-site join token's life when none is asked, hours.
-pub const OFFSITE_JOIN_HOURS: u32 = 24;
-/// An off-site join token's longest life, hours (a week).
-pub const OFFSITE_JOIN_HOURS_MAX: u32 = 168;
-
-/// `POST /api/v1/site/off-site-joins` (admins): an IDN join token (`IDNJ1-…`) with which a
-/// machine outside the site's network asks to join the site over the link. It joins only once
-/// a person approves it (Site ▸ Pairings): the token never lets a machine in by itself.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct OffSiteJoinMake {
-    /// The name the machine joins as (its own when absent), at most 64 characters.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub name: Option<String>,
-    /// Its life in hours (1 to [`OFFSITE_JOIN_HOURS_MAX`]; absent: [`OFFSITE_JOIN_HOURS`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub hours: Option<u32>,
-}
-
-/// An off-site join token's state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum OffSiteJoinState {
-    /// Not used yet, still alive: it can be taken back.
-    Waiting,
-    /// A machine asked to join with it and waits for a person's answer (Site ▸ Pairings);
-    /// taking the token back refuses it.
-    Asking,
-    /// The machine that asked with it was approved: it joined (it works once).
-    Used,
-    /// The machine that asked with it was refused (denied, taken back, or its request ran
-    /// out): it stays out.
-    Refused,
-    /// It ran out unused.
-    Expired,
-}
-
-/// An off-site join token as the site lists it (`GET /api/v1/site/off-site-joins`): never the
-/// token itself, which is shown once, when made.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct OffSiteJoin {
-    /// IDN's id of the token (`DELETE …/{id}` takes it back while unused, and refuses the
-    /// machine asking with it).
-    pub id: String,
-    /// The name the machine joins as.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub name: Option<String>,
-    /// When it was made (RFC 3339).
-    pub created_at: String,
-    /// When it ends (RFC 3339).
-    pub expires_at: String,
-    /// Unused, asking, used, refused or expired.
-    pub state: OffSiteJoinState,
-    /// The machine that asked with it (its fingerprint).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub used_by: Option<String>,
-}
-
-/// The answer to [`OffSiteJoinMake`]: the token, this once.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct OffSiteJoinMade {
-    /// The token as the list shows it.
-    pub join: OffSiteJoin,
-    /// `IDNJ1-…`: give it to the machine's person (copy or QR). It carries the site's public
-    /// addresses and a one-time secret; one machine may ask with it, until `join.expiresAt`.
-    pub token: String,
-    /// The token as a QR code (an SVG document), for a phone or a machine with a camera.
-    pub qr_svg: String,
-}
-
 /// The machine tag a machine of the site (a display box, a Vesper server that is a machine
 /// of another server's site) carries once enrolled on the link by the site's server (its value:
 /// the machine's fingerprint in the site's device list); only machines with it may open
@@ -291,13 +200,11 @@ pub struct RemoteAccessSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub portmap_gateway: Option<String>,
-    /// The Site Manager's: the door (UDP 29206) as forwarded by hand on the router, at most
-    /// [`REMOTE_ACCESS_MAX_QUIC_PUBLIC`] addresses in the order machines try them (5 s each:
-    /// the one most machines reach first). Each `host:port`, or `*:port`: the Site Manager's
-    /// own public address as STUN learns it, with that port (a port forwarded on a connection
-    /// whose address changes). Empty: none forwarded by hand.
-    #[serde(default)]
-    pub quic_public: Vec<String>,
+    /// The Site Manager's: the door (UDP 29206) as forwarded by hand on the router,
+    /// `host:port`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub quic_public: Option<String>,
     /// The Site Manager's: STUN servers (`host:port`) for hole punching; empty: no hole
     /// punching ([`RemoteAccess::stun_default`] are IDN's own).
     #[serde(default)]

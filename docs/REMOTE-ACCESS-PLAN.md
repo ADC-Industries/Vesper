@@ -45,8 +45,8 @@ exactly this page, and Vesper's page is now UI over it:
   first, each part at once, a token left out keeping the one there is) and `reach()` (how the
   site is reached now). `GET/PUT /api/v1/site/remote-access` keep their path, roles, `If-Match`
   and audit; `503` without the site's Site Manager or its link.
-- **The Site Manager's** (IDN's saved setting, the one store): the forwarded addresses
-  (`quicPublic`, an ordered list of `host:port` or `*:port`, at most 8), hole punching (`stun`, the list; empty: off; IDN's default servers offered as
+- **The Site Manager's** (IDN's saved setting, the one store): the forwarded address
+  (`quicPublic`), hole punching (`stun`, the list; empty: off; IDN's default servers offered as
   `stunDefault`), asking the router (`portmap`), DDNS (dyndns2 / Cloudflare / DuckDNS), the
   tunnel (quick / token) and site media (`siteMedia`, a switch; its other fields sent back as
   read). Applied at once: no Site Manager restart.
@@ -160,9 +160,9 @@ to the server, so the page knows only installed or not.
   only the label the machine enrolls as (IDN Beta63: every list names a machine by its Node's
   own name): once the PC joined, the server sets its Node's name to the PC's row name
   (`SiteCommand::Node {name}`), and again at every rename of the row
-  (`crates/vesper-site/src/machine_names.rs`). Since IDN Beta64 the Site Manager sends a
-  Node's settings on the trust connection, else on the link, so a Launcher's own Node on the
-  link alone is named too.
+  (`crates/vesper-site/src/machine_names.rs`). IDN Beta63 takes that change only for a Node on
+  the LAN trust connection; a Launcher's own Node on the link alone keeps its host name until
+  IDN answers (asked).
 - **`crates/vesper-link-client`:** `node::LinkNode` (an IDN Node hosted in the process with the
   link and no local API, `auto_site = false`, joined by the token; IDN reconnects and keeps
   the site's newest addresses), `lan_first` (the token's addresses with the server's LAN
@@ -180,8 +180,8 @@ to the server, so the page knows only installed or not.
   `Content-Length`s; IDN's `LinkStream::set_class`); the server moves its side to each
   request's class before answering (`vesper_server::link_api`). A WebSocket or a chunked
   request body ends the tracking (the connection keeps its class). Through the machine's
-  Node's local API the same (IDN Beta64: `GET /streams/{service}?class=…`, and a text message
-  `{"class"}` for each change; `vesper_link_client::local`).
+  Node's local API every stream is normal (its `GET /streams/{service}` takes no class: asked
+  of IDN).
 - **Launcher** (`crates/vesper-launcher/src/link.rs`): takes the pairing's token, starts the
   link Node (`<state>/link-node/`) and joins (the server's address it paired with first), runs
   the proxy and tells the apps where it is: `GET /launcher/v1/link` → `LauncherLink`. Started

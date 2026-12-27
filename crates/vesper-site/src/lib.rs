@@ -61,7 +61,6 @@
 mod access;
 pub mod api;
 pub mod auth;
-mod cloud;
 mod devices;
 pub mod events;
 mod joins;
@@ -72,8 +71,6 @@ mod machine_names;
 mod membership;
 mod naming;
 pub use naming::clean_site_name;
-mod offsite;
-pub use offsite::{OffSiteMachine, offsite_may_reach};
 pub mod pairing;
 mod pcs;
 mod relays;
@@ -157,9 +154,6 @@ pub struct SiteConfig {
     /// A pairing waiting for approval whose client hasn't asked for its answer this long ends
     /// ([`pairing::PAIRING_IDLE`]; a waiting client asks every second or so).
     pub pairing_idle: Duration,
-    /// How long a machine asking off site to join waits for a person's answer before it is
-    /// refused ([`pairing::OFFSITE_ASK_LIFE`]: an hour).
-    pub offsite_ask_life: Duration,
     /// How long the server opens the approval window for its own IDN Node (2 minutes); on a
     /// site whose join mode needs a code, how long the join code it gives its Node lasts
     /// before it takes the code back.
@@ -197,7 +191,6 @@ impl Default for SiteConfig {
             unused_key_sweep: Duration::from_secs(3600),
             start_retry: Duration::from_secs(15),
             pairing_idle: pairing::PAIRING_IDLE,
-            offsite_ask_life: pairing::OFFSITE_ASK_LIFE,
             own_node_window: joins::OWN_NODE_WINDOW,
             own_node_reopen: joins::OWN_NODE_REOPEN,
             link_http: std::net::SocketAddr::from(([0, 0, 0, 0], 8080)),
@@ -401,12 +394,6 @@ pub const SERVER_MACHINE: &str = "server machine";
 pub const CLIENT_TOKEN_PREFIX: &str = "vesper:";
 
 impl Actor {
-    /// A site admin now (what [`Site::require`] lets do admins' things), checked without
-    /// starting an unlocked session's idle time again.
-    pub fn is_admin(&self) -> bool {
-        self.role.is_some_and(|r| r >= Role::Admin)
-    }
-
     /// Who the Site Manager's audit names for a change: the address and the client.
     pub fn caller(&self) -> host::Caller {
         host::Caller {
@@ -718,18 +705,8 @@ pub struct Site {
     /// The IDN Node this server hosts, named to its Site Manager (`host::Config::host`), set by
     /// the server ([`Site::report_host_node`]) and read at every start of the Site Manager.
     host_node: RwLock<Option<HostNodeReport>>,
-    /// Tells that hosted Node which Site Manager runs beside it, set by the server
-    /// ([`Site::report_own_site_manager`]): called after each start of the Site Manager that
-    /// named the Node as its host, and with `None` at its stop.
-    own_site_manager: RwLock<Option<OwnSiteManagerHook>>,
-    /// The hosted Node was told the running Site Manager is its own (IDN's
-    /// `set_own_site_manager`): it is in the site with no code or approval, so the server's own
-    /// join steps for it ([`Site::admit_own_node`]) aren't needed.
-    own_node_told: AtomicBool,
     /// PC rows' names owed to their machines' IDN Nodes, by row ([`machine_names`]).
     pc_names: Mutex<HashMap<String, machine_names::Owed>>,
-    /// Held while PC names are given to Nodes: one naming at a time ([`machine_names`]).
-    pc_naming: Mutex<()>,
     /// Remote access: its settings, tokens and the Vesper API's link handler ([`remote`]).
     remote: Mutex<remote::Remote>,
 }
@@ -743,14 +720,6 @@ pub type IdnNodeReport = Arc<dyn Fn() -> protocol::IdnNodeStatus + Send + Sync>;
 /// `None`: the server hosts no Node (none on the machine, or a client of another program's).
 /// Blocking allowed (read on the thread that starts the Site Manager).
 pub type HostNodeReport = Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>;
-
-/// Tells the IDN Node the server hosts which Site Manager runs beside it (IDN's
-/// `idn_node::host::Handle::set_own_site_manager`): the Site Manager's folder and its Discovery
-/// Server's address (`HOST:PORT`), or `None` once it stopped. `Err`: the Node isn't hosted
-/// here (any more). Blocking allowed (called on the thread that starts or stops the Site
-/// Manager).
-pub type OwnSiteManagerHook =
-    Arc<dyn Fn(Option<(&Path, &str)>) -> Result<(), String> + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -858,10 +827,7 @@ impl Site {
             relay_marking: Mutex::new(BTreeSet::new()),
             idn_node: RwLock::new(None),
             host_node: RwLock::new(None),
-            own_site_manager: RwLock::new(None),
-            own_node_told: AtomicBool::new(false),
             pc_names: Mutex::new(HashMap::new()),
-            pc_naming: Mutex::new(()),
             remote: Mutex::new(remote::Remote::load(&machine)),
         }))
     }

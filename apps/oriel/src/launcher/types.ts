@@ -13,12 +13,6 @@ export interface JoinView {
   expiresInSeconds?: number;
   checkCode?: string | null;
   problem?: string | null;
-  /** Joining off site with an off-site join token: asking to join (`asking`), or admitted and fetching its keys over the site's link. */
-  offSite?: boolean;
-  /** Off site, asking to join: not on the site at all until someone there approves it. */
-  asking?: boolean;
-  /** About this request, for people (a wrong code: waits for approval instead; trying again). */
-  note?: string | null;
 }
 
 /** One product's install or removal (`GET /machine/run`). */
@@ -111,12 +105,6 @@ export interface Overview {
   settings?: Settings;
   lastCheck?: CheckView | null;
   releaseChannel?: ReleaseChannel;
-  /** A person at this PC may start updates (`false`: the site manages them, from Oriel). Absent: yes. */
-  localUpdates?: boolean;
-  /** The program of each installed app with a window (Oriel, Transept, Cantor | Live): the tray app opens it. */
-  programs?: Record<string, string>;
-  /** How the last Open of each app went, as the tray app said. */
-  opened?: Record<string, { at: string; problem?: string | null }>;
 }
 
 /** A role the setup offers (`GET /machine`'s `roles`). */

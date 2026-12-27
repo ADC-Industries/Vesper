@@ -17,8 +17,4 @@ kind: DocumentKind,
 /**
  * The restored documents' IDs (the entry's document first).
  */
-documents: Array<string>, 
-/**
- * With `putBack`: how many playlists and bin items went back where they were.
- */
-putBack?: number, };
+documents: Array<string>, };

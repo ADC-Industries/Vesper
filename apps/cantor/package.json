@@ -1,9 +1,9 @@
 {
   "name": "cantor",
   "private": true,
-  "version": "0.1.7",
+  "version": "0.1.0",
   "type": "module",
-  "description": "Cantor Live (Vesper Cantor), the live sound desk's control app (Svelte 5 frontend, Tauri v2 shell)",
+  "description": "Vesper Cantor, the sound desk's control app (Svelte 5 frontend, Tauri v2 shell)",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

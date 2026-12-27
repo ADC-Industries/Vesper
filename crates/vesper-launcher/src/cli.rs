@@ -272,7 +272,6 @@ fn state_words(p: &ProductStatus) -> &'static str {
         S::RollingBack => "rolling back",
         S::Failed => "failed",
         S::Installed => "installed",
-        S::NeedsClose => "update waiting until it is closed",
         S::Unknown => "unknown",
     }
 }

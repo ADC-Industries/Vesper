@@ -10,19 +10,14 @@ import type {
   Presentation,
   PresentationEditResult,
   PresentationOp,
-  RestoreTrash,
-  TrashRestored,
 } from "$protocol";
-import type { DeleteParams, RestClient } from "@vesper/client";
-import { movedCount, putBackLine } from "../deletes";
+import type { RestClient } from "@vesper/client";
 import { uuid } from "./ids";
 import { UndoStack, type UndoEntry } from "./undo";
 
 export class Editor {
   readonly clientId = uuid();
   readonly undo = new UndoStack();
-  /** Says a line to the operator (an Undo that put back fewer than were moved). */
-  notice: (text: string) => void = () => {};
 
   constructor(private readonly rest: RestClient) {
     rest.clientId = this.clientId;
@@ -96,63 +91,6 @@ export class Editor {
     };
   }
 
-  // ---- deletes that moved contents ("Undo of a delete that moved contents") ------------------
-
-  /** The trash entry back, and what the delete moved out of the folder or bin with it. */
-  private restoreTrash(entry: string, body: RestoreTrash): Promise<TrashRestored> {
-    return this.rest.request<TrashRestored>("POST", `/codex/trash/${encodeURIComponent(entry)}/restore`, body);
-  }
-
-  /** The undo of a delete as its answer allows: a delete that moved contents and has a trash
-   * entry restores that entry with the contents put back (saying so when fewer went back than
-   * moved); a bin folder whose bins went up a level moves each bin back; else `fallback` (a
-   * plain delete: the documents recreated). Redo deletes the same way again. `after` runs after
-   * each step (a list to read again). */
-  private afterDelete(label: string, d: DeletedDocuments, del: () => Promise<DeletedDocuments>, fallback: ((d: DeletedDocuments) => UndoEntry) | null, after: () => void = () => {}): UndoEntry | null {
-    const redo = (): UndoEntry => ({
-      label,
-      run: async () => {
-        const again = await del();
-        after();
-        return this.afterDelete(label, again, del, fallback, after);
-      },
-    });
-    const moved = movedCount(d.moved).n > 0;
-    if (d.trashEntry && (moved || !fallback)) {
-      const entry = d.trashEntry;
-      return {
-        label,
-        run: async () => {
-          const r = await this.restoreTrash(entry, moved ? { putBack: true } : {});
-          after();
-          const line = putBackLine(d.moved, r.putBack);
-          if (line) this.notice(line);
-          return redo();
-        },
-      };
-    }
-    if (d.moved?.bins.length) {
-      const bins = d.moved.bins;
-      return {
-        label,
-        run: async () => {
-          for (const b of bins) await this.rest.updateMediaBin(b.id, { folder: b.from });
-          after();
-          return redo();
-        },
-      };
-    }
-    return fallback?.(d) ?? null;
-  }
-
-  /** Records a media bin's or bin folder's delete already made (`d`: its answer; `del` makes it
-   * again for Redo): its Undo puts the bin back from the trash with any items it moved, or a
-   * folder's bins back into it. Nothing is recorded when the answer allows no Undo. */
-  recordBinDelete(label: string, d: DeletedDocuments, del: () => Promise<DeletedDocuments>, after: () => void): void {
-    const e = this.afterDelete(label, d, del, null, after);
-    if (e) this.undo.push(e);
-  }
-
   private libraryOps(id: string) {
     return {
       del: () => this.rest.deleteLibrary(id),
@@ -167,9 +105,9 @@ export class Editor {
     };
   }
 
-  private playlistOps(id: string, q: DeleteParams = {}) {
+  private playlistOps(id: string) {
     return {
-      del: () => this.rest.deletePlaylist(id, q),
+      del: () => this.rest.deletePlaylist(id),
       create: (doc: unknown) => this.rest.createPlaylist({ document: doc as never }),
     };
   }
@@ -253,14 +191,10 @@ export class Editor {
     return r;
   }
 
-  /** `q`: for a folder with contents, what happens to them (an undo brings the
-   * folder back with the contents moved up or elsewhere that are still where they went). */
-  async deletePlaylist(id: string, folder: boolean, q: DeleteParams = {}): Promise<void> {
-    const o = this.playlistOps(id, q);
-    const label = folder ? "Delete Folder" : "Delete Playlist";
+  async deletePlaylist(id: string, folder: boolean): Promise<void> {
+    const o = this.playlistOps(id);
     const d = await o.del();
-    const e = this.afterDelete(label, d, o.del, (x) => this.recreateEntry(label, x.documents, o.del, o.create));
-    if (e) this.undo.push(e);
+    this.undo.push(this.recreateEntry(folder ? "Delete Folder" : "Delete Playlist", d.documents, o.del, o.create));
   }
 
   private renameEntry(label: string, set: (name: string) => Promise<unknown>, from: string, to: string): UndoEntry {

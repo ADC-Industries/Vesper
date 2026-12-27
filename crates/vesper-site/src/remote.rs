@@ -31,11 +31,9 @@
 //!   with this server's LAN addresses first; a device removed has its link machines revoked
 //!   ([`Site::revoke_machine_link`]).
 //! - **Link services** this server serves in-process ([`Site::set_link_service`]): the Vesper
-//!   API ([`protocol::LINK_API_SERVICE`], machines tagged [`protocol::LINK_PC_TAG`]), its
-//!   pairing routes alone ([`protocol::LINK_PAIRING_SERVICE`], machines tagged
-//!   [`protocol::LINK_OFFSITE_TAG`]: joined with an off-site join token, not paired yet;
-//!   [`crate::offsite`]) and the site's Codex ([`protocol::LINK_CODEX_SERVICE`], machines
-//!   tagged [`protocol::LINK_MACHINE_TAG`]).
+//!   API ([`protocol::LINK_API_SERVICE`], machines tagged [`protocol::LINK_PC_TAG`]) and the
+//!   site's Codex ([`protocol::LINK_CODEX_SERVICE`], machines tagged
+//!   [`protocol::LINK_MACHINE_TAG`]).
 //! - **The Vesper API over the link:** the link service [`protocol::LINK_API_SERVICE`] (machines
 //!   tagged [`protocol::LINK_PC_TAG`] only), a handler the server registers
 //!   ([`Site::set_link_api`]) and serves into its HTTP router in-process (no TCP hop).
@@ -55,9 +53,9 @@ use idn_site_manager::link::server::{
 };
 use protocol::{
     DdnsProvider, DdnsSettings, DdnsState, LINK_API_SERVICE, LINK_CODEX_SERVICE, LINK_MACHINE_TAG,
-    LINK_PC_TAG, LinkedMachine, LinkedVia, OffSiteReach, REMOTE_ACCESS_MAX_QUIC_PUBLIC,
-    REMOTE_ACCESS_MAX_URLS, RemoteAccess, RemoteAccessSettings, RemoteAccessStatus, ServicesReach,
-    SiteMediaSettings, SiteMediaState, TunnelMode, TunnelSettings, TunnelState,
+    LINK_PC_TAG, LinkedMachine, LinkedVia, OffSiteReach, REMOTE_ACCESS_MAX_URLS, RemoteAccess,
+    RemoteAccessSettings, RemoteAccessStatus, ServicesReach, SiteMediaSettings, SiteMediaState,
+    TunnelMode, TunnelSettings, TunnelState,
 };
 use std::net::{Ipv4Addr, SocketAddr};
 
@@ -113,13 +111,6 @@ pub struct LinkPeer {
     /// Its name.
     pub name: String,
 }
-
-/// A request extension the server's handler of [`protocol::LINK_PAIRING_SERVICE`] sets on each
-/// request it lets through: it came over that service, from a machine joined with an off-site
-/// join token ([`crate::offsite`]), whose [`LinkPeer`] it carries too. Only in-process code
-/// sets it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ViaPairingService;
 
 /// How long a PC's enrolment token ([`Site::mint_pc_link_token`]) may wait to be used: its
 /// Launcher uses it as soon as it has the pairing's answer.
@@ -357,54 +348,6 @@ fn checked_start(want: &RemoteAccessSettings) -> Result<LinkStart, ApiError> {
     })
 }
 
-/// Checks the door's forwarded addresses (`quic_public`, the Site Manager's): trimmed, blanks
-/// dropped; at most [`REMOTE_ACCESS_MAX_QUIC_PUBLIC`], each `host:port` (a name, an IPv4
-/// address or `[IPv6]`) or `*:port` (the Site Manager's own public address as STUN learns it),
-/// the port 1–65535, none twice. Their order is kept: machines try them in it.
-fn checked_quic_public(want: &[String]) -> Result<Vec<String>, ApiError> {
-    let list: Vec<String> = want.iter().filter_map(|a| text(Some(a.as_str()))).collect();
-    if list.len() > REMOTE_ACCESS_MAX_QUIC_PUBLIC {
-        return Err(bad(format!(
-            "at most {REMOTE_ACCESS_MAX_QUIC_PUBLIC} forwarded addresses"
-        )));
-    }
-    for (i, a) in list.iter().enumerate() {
-        if let Some(why) = quic_public_problem(a) {
-            return Err(bad(format!("the forwarded address \"{a}\" {why}")));
-        }
-        if list[..i].iter().any(|b| b.eq_ignore_ascii_case(a)) {
-            return Err(bad(format!("the forwarded address \"{a}\" is given twice")));
-        }
-    }
-    Ok(list)
-}
-
-/// What is wrong with one forwarded address (`None`: nothing).
-fn quic_public_problem(a: &str) -> Option<&'static str> {
-    const FORMS: &str = "isn't host:port or *:port";
-    let Some((host, port)) = a.rsplit_once(':') else {
-        return Some(FORMS);
-    };
-    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-        return Some(FORMS);
-    }
-    if !matches!(port.parse::<u32>(), Ok(1..=65535)) {
-        return Some("has a port outside 1–65535");
-    }
-    let host_ok = if host == "*" {
-        true
-    } else if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-        v6.parse::<std::net::Ipv6Addr>().is_ok()
-    } else {
-        !host.is_empty()
-            && host.len() <= 253
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-    };
-    (!host_ok).then_some(FORMS)
-}
-
 /// IDN's name of a DDNS provider (`None`: off).
 fn provider_name(p: DdnsProvider) -> Option<&'static str> {
     match p {
@@ -450,11 +393,7 @@ pub(crate) fn to_idn(s: &RemoteAccessSettings) -> link_server::RemoteAccess {
     };
     let m = &s.site_media;
     link_server::RemoteAccess {
-        quic_public: s
-            .quic_public
-            .iter()
-            .filter_map(|x| text(Some(x.as_str())))
-            .collect(),
+        quic_public: text(s.quic_public.as_deref()),
         stun: s
             .stun
             .iter()
@@ -723,7 +662,7 @@ pub struct MachineAsk<'a> {
 
 /// Runs one of the link's async calls from blocking code (a thread of its own, so it works
 /// from a runtime's blocking thread and from a plain thread alike).
-pub(crate) fn block_on_link<T: Send>(
+fn block_on_link<T: Send>(
     fut: impl std::future::Future<Output = std::io::Result<T>> + Send,
 ) -> std::io::Result<T> {
     std::thread::scope(|s| {
@@ -741,17 +680,6 @@ pub(crate) fn block_on_link<T: Send>(
 impl Site {
     fn remote(&self) -> std::sync::MutexGuard<'_, Remote> {
         lock(&self.remote)
-    }
-
-    /// Where this server reaches IDN Voice's administrators' API (VOICE-CLIENT.md §10) and the
-    /// key it shows there: the link component's HTTP port on loopback (`http://127.0.0.1:PORT/voice`)
-    /// and the link's API key (Voice takes it as the site's program: an administrator named
-    /// `api`). `None` while this server runs no Site Manager or its link doesn't serve HTTP.
-    pub fn voice_admin(&self) -> Option<(String, String)> {
-        let h = self.handle()?;
-        let port = h.link_http()?.port();
-        let key = self.remote().api_key.clone();
-        Some((format!("http://127.0.0.1:{port}/voice"), key))
     }
 
     /// The link component for [`host::Config::link`]: always (the LAN's PCs link to it too),
@@ -775,58 +703,44 @@ impl Site {
             }
         }
         let defaults = link_server::Config::default();
-        let mut link = defaults.link.clone();
-        link.services = vec![
-            Service {
-                name: LINK_API_SERVICE.to_string(),
-                target: Target::Handler,
-                // The PCs enrolled at their Launcher's pairing.
-                tags: vec![LINK_PC_TAG.to_string()],
-            },
-            Service {
-                // A machine joined with an off-site join token, until its Launcher's
-                // pairing is approved: the pairing routes only ([`crate::offsite`]).
-                name: protocol::LINK_PAIRING_SERVICE.to_string(),
-                target: Target::Handler,
-                tags: vec![protocol::LINK_OFFSITE_TAG.to_string()],
-            },
-            Service {
-                name: LINK_CODEX_SERVICE.to_string(),
-                target: Target::Handler,
-                // The site's machines this server enrolled ([`Site::machine_link_token`]).
-                tags: vec![LINK_MACHINE_TAG.to_string()],
-            },
-            Service {
-                // The Codex's media library ([`Site::set_link_hook`]): the same machines.
-                name: protocol::LINK_LIBRARY_SERVICE.to_string(),
-                target: Target::Handler,
-                tags: vec![LINK_MACHINE_TAG.to_string()],
-            },
-        ];
         let server = link_server::Config {
-            door: link_server::Door::Own(self.cfg.link_quic),
-            listen: link_server::Listen {
-                public_urls,
-                ..defaults.listen.clone()
-            },
-            off_site: link_server::OffSite {
-                // The Site Manager's saved setting decides these (§SM.2.6): none given here.
-                quic_public: Vec::new(),
-                stun: Vec::new(),
-                portmap: false,
-                ddns: None,
-                tunnel: None,
-                // Where the Launcher installed it (or the admin's `IDN_CLOUDFLARED`), said to
-                // the Site Manager itself; `None`: IDN looks on the `PATH` and in Program
-                // Files every minute, so a later install needs no restart.
-                cloudflared: find_cloudflared(),
-                portmap_gateway: r
-                    .start
-                    .portmap_gateway
-                    .as_deref()
-                    .and_then(|g| g.parse::<Ipv4Addr>().ok()),
-            },
-            link,
+            quic: Some(self.cfg.link_quic),
+            public_urls,
+            // The Site Manager's saved setting decides these (§SM.2.6): none given here.
+            quic_public: None,
+            stun: Vec::new(),
+            portmap: false,
+            ddns: None,
+            tunnel: None,
+            // Where the Launcher installed it (or the admin's `IDN_CLOUDFLARED`), said to the
+            // Site Manager itself; `None`: IDN looks on the `PATH` and in Program Files every
+            // minute, so a later install needs no restart.
+            cloudflared: find_cloudflared(),
+            portmap_gateway: r
+                .start
+                .portmap_gateway
+                .as_deref()
+                .and_then(|g| g.parse::<Ipv4Addr>().ok()),
+            services: vec![
+                Service {
+                    name: LINK_API_SERVICE.to_string(),
+                    target: Target::Handler,
+                    // The PCs enrolled at their Launcher's pairing.
+                    tags: vec![LINK_PC_TAG.to_string()],
+                },
+                Service {
+                    name: LINK_CODEX_SERVICE.to_string(),
+                    target: Target::Handler,
+                    // The site's machines this server enrolled ([`Site::machine_link_token`]).
+                    tags: vec![LINK_MACHINE_TAG.to_string()],
+                },
+                Service {
+                    // The Codex's media library ([`Site::set_link_hook`]): the same machines.
+                    name: protocol::LINK_LIBRARY_SERVICE.to_string(),
+                    target: Target::Handler,
+                    tags: vec![LINK_MACHINE_TAG.to_string()],
+                },
+            ],
             ..defaults
         };
         Some(host::LinkComponent {
@@ -955,18 +869,6 @@ impl Site {
         }
     }
 
-    /// Runs every hook set with [`Site::set_link_hook`] on the running link: at each start of
-    /// the Site Manager, once its handle is stored (so a hook set during the start, which found
-    /// no handle to run on, is run here; one set after it runs itself).
-    pub(super) fn run_link_hooks(&self) {
-        let Some(h) = self.handle() else { return };
-        let Some(link) = h.link() else { return };
-        let hooks: Vec<LinkHook> = self.remote().hooks.values().cloned().collect();
-        for f in hooks {
-            f(link);
-        }
-    }
-
     /// The handler set with [`Site::set_link_api`].
     pub fn link_api(&self) -> Option<StreamHandler> {
         self.remote().services.get(LINK_API_SERVICE).cloned()
@@ -985,6 +887,10 @@ impl Site {
             .iter()
             .map(|(n, f)| (*n, f.clone()))
             .collect();
+        let hooks: Vec<LinkHook> = self.remote().hooks.values().cloned().collect();
+        for f in hooks {
+            f(link);
+        }
         for (name, f) in services {
             // Bulk for the Codex (documents and media pieces), normal for the API. This is only
             // the default: IDN sends the server's side of each stream in the class its opener
@@ -1340,7 +1246,7 @@ impl Site {
         RemoteAccess {
             settings,
             status,
-            stun_default: link_server::Config::default().off_site.stun,
+            stun_default: link_server::Config::default().stun,
             restarting: false,
         }
     }
@@ -1398,10 +1304,7 @@ impl Site {
                     Some(Box::new(self.remote_access_of(&h, &ra))),
                 );
             }
-            let start = match checked_start(&want).and_then(|s| {
-                checked_quic_public(&want.quic_public)?;
-                Ok(s)
-            }) {
+            let start = match checked_start(&want) {
                 Ok(s) => s,
                 Err(e) => {
                     drop(r);
@@ -1618,11 +1521,7 @@ mod tests {
         RemoteAccessSettings {
             public_urls: vec![" idn://site.example.org:29206 ".into()],
             portmap_gateway: Some("192.168.50.1".into()),
-            quic_public: vec![
-                " site.example.org:29206 ".into(),
-                "  ".into(),
-                "*:29206".into(),
-            ],
+            quic_public: Some(" site.example.org:29206 ".into()),
             stun: vec!["stun.example.org:3478".into(), "  ".into()],
             portmap: true,
             ddns: DdnsSettings {
@@ -1654,11 +1553,7 @@ mod tests {
     #[test]
     fn vesper_settings_map_to_idns() {
         let idn = to_idn(&every_part());
-        assert_eq!(
-            idn.quic_public,
-            vec!["site.example.org:29206".to_string(), "*:29206".to_string()],
-            "trimmed, blanks out, in order"
-        );
+        assert_eq!(idn.quic_public.as_deref(), Some("site.example.org:29206"));
         assert_eq!(idn.stun, vec!["stun.example.org:3478".to_string()]);
         assert!(idn.portmap);
         let d = idn.ddns.as_ref().unwrap();
@@ -1689,11 +1584,11 @@ mod tests {
         let mut s = every_part();
         s.ddns.check_seconds = 0;
         s.tunnel.mode = TunnelMode::Off;
-        s.quic_public = vec!["  ".into()];
+        s.quic_public = Some("  ".into());
         let idn = to_idn(&s);
         assert_eq!(idn.ddns.unwrap().check_s, None);
         assert!(idn.tunnel.is_none());
-        assert!(idn.quic_public.is_empty(), "blank: none");
+        assert_eq!(idn.quic_public, None, "blank: none");
     }
 
     #[test]
@@ -1707,53 +1602,13 @@ mod tests {
     }
 
     #[test]
-    fn forwarded_addresses_are_checked_in_order() {
-        let list = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            checked_quic_public(&list(&[
-                " site.example.org:29206 ",
-                "",
-                "*:40000",
-                "203.0.113.5:29206",
-                "[2001:db8::1]:29206",
-            ]))
-            .unwrap(),
-            list(&[
-                "site.example.org:29206",
-                "*:40000",
-                "203.0.113.5:29206",
-                "[2001:db8::1]:29206"
-            ]),
-            "trimmed, blanks out, the order kept"
-        );
-        assert!(checked_quic_public(&[]).unwrap().is_empty());
-        let err = |v: &[&str]| checked_quic_public(&list(v)).unwrap_err().message;
-        assert!(err(&["site.example.org"]).contains("isn't host:port or *:port"));
-        assert!(err(&["site.example.org:"]).contains("isn't host:port"));
-        assert!(err(&[":29206"]).contains("isn't host:port"));
-        assert!(err(&["site example.org:29206"]).contains("isn't host:port"));
-        assert!(err(&["[not-v6]:29206"]).contains("isn't host:port"));
-        assert!(err(&["*:0"]).contains("outside 1–65535"));
-        assert!(err(&["site.example.org:65536"]).contains("outside 1–65535"));
-        assert!(err(&["site.example.org:29206", "Site.Example.org:29206"]).contains("given twice"));
-        let nine: Vec<String> = (1..=9).map(|i| format!("*:{}", 40000 + i)).collect();
-        assert!(
-            checked_quic_public(&nine)
-                .unwrap_err()
-                .message
-                .contains("at most 8")
-        );
-        assert_eq!(checked_quic_public(&nine[..8]).unwrap().len(), 8);
-    }
-
-    #[test]
     fn idns_setting_maps_back_without_tokens() {
         let start = LinkStart {
             public_urls: vec!["wss://link.example.org/idn/link".into()],
             portmap_gateway: Some("192.168.50.1".into()),
         };
         let idn = link_server::RemoteAccess {
-            quic_public: vec!["site.example.org:29206".into(), "*:40000".into()],
+            quic_public: Some("site.example.org:29206".into()),
             stun: vec!["stun.example.org:3478".into()],
             portmap: true,
             ddns: Some(DdnsAccess {
@@ -1777,10 +1632,7 @@ mod tests {
         let s = from_idn(&idn, &start);
         assert_eq!(s.public_urls, start.public_urls, "Vesper's own part");
         assert_eq!(s.portmap_gateway.as_deref(), Some("192.168.50.1"));
-        assert_eq!(
-            s.quic_public,
-            vec!["site.example.org:29206".to_string(), "*:40000".to_string()]
-        );
+        assert_eq!(s.quic_public.as_deref(), Some("site.example.org:29206"));
         assert_eq!(s.stun, vec!["stun.example.org:3478".to_string()]);
         assert!(s.portmap);
         assert_eq!(s.ddns.provider, DdnsProvider::Duckdns);

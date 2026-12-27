@@ -71,9 +71,4 @@ audioDb: number,
 /**
  * The embedded audio is muted (`setMute` with `target: "output"`).
  */
-audioMuted: boolean, 
-/**
- * The "Keep in step" group whose sender sends it (its binding's `stepGroup`; absent:
- * none, or it isn't running).
- */
-stepGroup?: string, };
+audioMuted: boolean, };

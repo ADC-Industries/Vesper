@@ -14,14 +14,6 @@
 //! Each answer is sent in its request's class (`vesper_link_client::class::class_of`, the same
 //! table the PC's proxy uses): the stream is moved to it as the request arrives, so on a kept
 //! connection a download goes bulk and the next call's answer normal again.
-//!
-//! **The pairing routes alone** ([`pairing_handler`]): machines tagged `vesper-offsite-join`
-//! (joined with an off-site join token, not paired yet, [`protocol::LINK_OFFSITE_TAG`]) may open
-//! only [`protocol::LINK_PAIRING_SERVICE`] (IDN refuses them `vesper.api` by its tag). On it each
-//! request is looked at before the router sees it: one of the pairing routes
-//! ([`crate::site::offsite_may_reach`]: `GET /server`, `POST /pair`, `GET` / `DELETE
-//! /pair/{id}`) goes on, marked [`crate::site::remote::ViaPairingService`]; anything else,
-//! whatever key it shows, is answered `403` here and never reaches a route.
 
 use crate::site::remote::LinkPeer;
 use axum::extract::ConnectInfo;
@@ -52,46 +44,6 @@ pub fn handler(router: axum::Router, rt: tokio::runtime::Handle) -> StreamHandle
             serve(router, inc.stream, peer, |s, c| s.set_class(c)).await;
         });
     })
-}
-
-/// The handler for [`protocol::LINK_PAIRING_SERVICE`]: as [`handler`], with every request
-/// that isn't one of the pairing routes refused before the router ([`pairing_only`]).
-pub fn pairing_handler(router: axum::Router, rt: tokio::runtime::Handle) -> StreamHandler {
-    handler(pairing_only(router), rt)
-}
-
-/// `router` behind a gate that lets through only the pairing routes
-/// ([`crate::site::offsite_may_reach`]), each marked
-/// [`crate::site::remote::ViaPairingService`]; any other request (another route, a web page, a
-/// WebSocket) is answered `403` without reaching `router`.
-pub fn pairing_only(router: axum::Router) -> axum::Router {
-    use axum::response::IntoResponse as _;
-    axum::Router::new().fallback_service(tower::service_fn(
-        move |mut req: axum::extract::Request| {
-            let router = router.clone();
-            async move {
-                let upgrade = req.headers().contains_key(axum::http::header::UPGRADE);
-                if upgrade || !crate::site::offsite_may_reach(req.method().as_str(), req.uri().path())
-                {
-                    tracing::info!(method = %req.method(), path = %req.uri().path(), "refused over the link's pairing service: this machine joined with an off-site join token and isn't paired yet");
-                    let e = protocol::ApiError::new(
-                        protocol::ErrorCode::Forbidden,
-                        "this PC joined the site's link with an off-site join token and isn't paired yet: until a person approves it (Site ▸ Pairings) or it pairs with a code, it reaches the pairing routes only",
-                    );
-                    return Ok::<_, std::convert::Infallible>(
-                        (
-                            axum::http::StatusCode::FORBIDDEN,
-                            axum::Json(serde_json::json!({ "error": e })),
-                        )
-                            .into_response(),
-                    );
-                }
-                req.extensions_mut()
-                    .insert(crate::site::remote::ViaPairingService);
-                router.oneshot(req).await
-            }
-        },
-    ))
 }
 
 /// The most written onto a link stream at a time: a large answer (a media file, a backup)

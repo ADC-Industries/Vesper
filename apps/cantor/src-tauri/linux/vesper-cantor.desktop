@@ -6,8 +6,7 @@ Comment={{comment}}
 Exec={{exec}} %u
 StartupWMClass={{exec}}
 Icon={{icon}}
-Name=Vesper Cantor | Live
-GenericName=Live sound desk
+Name={{name}}
 Terminal=false
 Type=Application
 {{#if mime_type}}

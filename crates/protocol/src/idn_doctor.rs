@@ -79,7 +79,7 @@ pub struct IdnDoctorCheck {
 #[serde(rename_all = "camelCase")]
 pub struct IdnDoctorGroup {
     /// IDN's group id: `network`, `node`, `clock`, `firewall`, `shared_network`, `discovery`,
-    /// `media` or `gpu`; or Vesper's own `helpers` (its helper programs).
+    /// `media` or `gpu`.
     pub id: String,
     /// Its heading.
     pub title: String,
@@ -204,10 +204,6 @@ pub enum NodeUse {
 pub const NODE_NOT_USED: &str =
     "Not used by this machine yet: no IDN Node runs here (not hosted by Vesper, none installed).";
 
-/// The group of IDN's helper programs (Vesper's own, not IDN's doctor's): one check per
-/// helper, `vesper.helper.<name>`, a warning when it is missing, saying what stops working.
-pub const HELPERS_GROUP: &str = "helpers";
-
 /// What a group checks, in plain language (by IDN's group id).
 pub fn about(group: &str) -> &'static str {
     match group {
@@ -227,9 +223,6 @@ pub fn about(group: &str) -> &'static str {
         "discovery" => "Which cameras, screens and senders this machine can see on the network.",
         "media" => "A test connection to a source: pictures, rate and errors.",
         "gpu" => "Which video encoders and decoders this machine's graphics card offers.",
-        HELPERS_GROUP => {
-            "Whether the helper programs Vesper installs for IDN are there: IDN Voice's talkback and in-ear feeds, site media, the library's thumbnails and cloud backup run them."
-        }
         _ => "Other checks.",
     }
 }

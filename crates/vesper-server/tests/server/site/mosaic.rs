@@ -2195,62 +2195,17 @@ async fn box_state(State(f): State<FakeBoxState>, h: HeaderMap) -> Response {
     }
     // Display power (D10): on at start, then as the last `power` for screen 1 (or all) said.
     if fb.capabilities.contains(&"power") {
-        let (mut on, mut cec, mut set) = (true, false, None::<String>);
+        let (mut on, mut cec) = (true, false);
         for (_, p) in fb
             .posts
             .iter()
             .filter(|(c, p)| c == "power" && (p.get("screen").is_none() || p["screen"] == 1))
         {
             on = p["on"].as_bool().unwrap_or(on);
-            if let Some(c) = p["cec"].as_bool() {
-                cec = c;
-                set = p["cecDevice"].as_str().map(str::to_string).filter(|_| c);
-            }
-        }
-        // Its TV (with `tv`): on, and what it was last asked.
-        let asked = fb
-            .posts
-            .iter()
-            .rev()
-            .find(|(c, p)| c == "tv" && p["screen"] == 1)
-            .map(|(_, p)| match (p["input"].as_bool(), p["power"].as_str()) {
-                (Some(true), _) => "input",
-                (_, Some("standby")) => "standby",
-                _ => "on",
-            });
-        let mut tv = (cec && fb.capabilities.contains(&"tv")).then(
-            || json!({"power": "on", "asked": asked, "askedAt": asked.map(|_| 1_800_000_000u64)}),
-        );
-        // Its sound (with `tvVolume`): volume 35, then as its volume and mute keys moved it.
-        if let Some(tv) = tv
-            .as_mut()
-            .filter(|_| fb.capabilities.contains(&"tvVolume"))
-        {
-            let (mut volume, mut muted) = (35i64, false);
-            for (_, p) in fb
-                .posts
-                .iter()
-                .filter(|(c, p)| c == "tv" && p["screen"] == 1)
-            {
-                let steps = p["steps"].as_i64().unwrap_or(1);
-                match p["volume"].as_str() {
-                    Some("up") => volume += steps,
-                    Some("down") => volume -= steps,
-                    _ => {}
-                }
-                match &p["mute"] {
-                    Value::String(t) if t == "toggle" => muted = !muted,
-                    Value::Bool(b) => muted = *b,
-                    _ => {}
-                }
-            }
-            tv["volume"] = json!(volume.clamp(0, 100));
-            tv["muted"] = json!(muted);
+            cec = p["cec"].as_bool().unwrap_or(cec);
         }
         screen["power"] = json!({"on": on, "state": if on { "on" } else { "standby" },
-                                 "cecDevice": set.clone().unwrap_or_else(|| "/dev/cec0".into()),
-                                 "cec": cec, "cecSet": set, "cecDevices": ["/dev/cec0", "/dev/cec1"],
-                                 "tv": tv});
+                                 "cecDevice": "/dev/cec0", "cec": cec});
     }
     axum::Json(json!({"screens": [screen]})).into_response()
 }
@@ -4885,7 +4840,7 @@ async fn a_vesper_boxs_displays_follow_power_commands_and_the_schedule() {
             "POST",
             &format!("{box_path}/screens/1/power"),
             None,
-            Some(json!({"on": true, "cec": "auto"})),
+            Some(json!({"on": true, "cec": true})),
         )
         .await,
         200,
@@ -4906,7 +4861,7 @@ async fn a_vesper_boxs_displays_follow_power_commands_and_the_schedule() {
         "POST",
         &format!("{box_path}/power"),
         None,
-        Some(json!({"cec": "auto"})),
+        Some(json!({"cec": true})),
     )
     .await;
     assert_eq!(r.status, 400, "CEC is per screen: {:?}", r.body);
@@ -4988,283 +4943,6 @@ async fn a_vesper_boxs_displays_follow_power_commands_and_the_schedule() {
     let pw = &kept["boxes"][fp.as_str()]["power"];
     assert_eq!(pw["cec"], json!([1]), "{kept}");
     assert_eq!(pw["screens"]["1"]["on"], true, "{kept}");
-
-    // TV control over HDMI-CEC (lane screens): a box before `tv` is asked to update, for the
-    // TV and for a chosen CEC device.
-    let tv_path = format!("{box_path}/screens/1/tv");
-    let power_path = format!("{box_path}/screens/1/power");
-    let r = call(addr, "POST", &tv_path, None, Some(json!({"power": "on"}))).await;
-    assert_eq!(r.status, 409, "{:?}", String::from_utf8_lossy(&r.body));
-    assert!(String::from_utf8_lossy(&r.body).contains("update this box"));
-    let r = call(
-        addr,
-        "POST",
-        &power_path,
-        None,
-        Some(json!({"cec": "/dev/cec1"})),
-    )
-    .await;
-    assert_eq!(r.status, 409, "{:?}", String::from_utf8_lossy(&r.body));
-    fb.lock().unwrap().capabilities = vec!["power", "cec", "tv", "walls"];
-    until_state(addr, "tv read", |s| {
-        s["boxes"][0]["capabilities"]
-            .as_array()
-            .is_some_and(|c| c.contains(&json!("tv")))
-    })
-    .await;
-    // Asks that contradict, a setting that isn't one: refused here.
-    let r = call(
-        addr,
-        "POST",
-        &tv_path,
-        None,
-        Some(json!({"power": "standby", "input": true})),
-    )
-    .await;
-    assert_eq!(r.status, 400, "{:?}", String::from_utf8_lossy(&r.body));
-    let r = call(
-        addr,
-        "POST",
-        &power_path,
-        None,
-        Some(json!({"cec": "/dev/sda"})),
-    )
-    .await;
-    assert_eq!(r.status, 400, "{:?}", String::from_utf8_lossy(&r.body));
-    // To this input: sent to the box as asked; the TV's state comes back with the screen.
-    ok(
-        &call(addr, "POST", &tv_path, None, Some(json!({"input": true}))).await,
-        200,
-        "TV to this input",
-    );
-    assert_eq!(
-        fake_box_posts(&fb, "tv"),
-        [json!({"screen": 1, "input": true})]
-    );
-    let s = until_state(addr, "the TV's state", |s| {
-        s["boxes"][0]["screens"][0]["power"]["tv"]["asked"] == "input"
-    })
-    .await;
-    let sp = &s["boxes"][0]["screens"][0]["power"];
-    assert_eq!(sp["tv"]["power"], "on", "{s}");
-    assert_eq!(sp["cecDevices"], json!(["/dev/cec0", "/dev/cec1"]), "{s}");
-    assert_eq!(
-        sp["tv"]["volume"],
-        Value::Null,
-        "a box before tvVolume: {s}"
-    );
-
-    // TV volume (IDN Beta69's `tv {volume?, steps?, mute?}`): a box before `tvVolume` is asked
-    // to update; nothing sent.
-    let r = call(addr, "POST", &tv_path, None, Some(json!({"volume": "up"}))).await;
-    assert_eq!(r.status, 409, "{:?}", String::from_utf8_lossy(&r.body));
-    assert!(String::from_utf8_lossy(&r.body).contains("TV volume"));
-    let r = call(
-        addr,
-        "POST",
-        &tv_path,
-        None,
-        Some(json!({"mute": "toggle"})),
-    )
-    .await;
-    assert_eq!(r.status, 409, "{:?}", String::from_utf8_lossy(&r.body));
-    assert_eq!(fake_box_posts(&fb, "tv").len(), 1, "nothing more sent");
-    fb.lock().unwrap().capabilities = vec!["power", "cec", "tv", "tvVolume", "walls"];
-    until_state(addr, "tvVolume read", |s| {
-        s["boxes"][0]["capabilities"]
-            .as_array()
-            .is_some_and(|c| c.contains(&json!("tvVolume")))
-    })
-    .await;
-    // The TV's volume and mute come back with the screen where it says them.
-    let s = until_state(addr, "the TV's volume", |s| {
-        s["boxes"][0]["screens"][0]["power"]["tv"]["volume"] == 35
-    })
-    .await;
-    assert_eq!(s["boxes"][0]["screens"][0]["power"]["tv"]["muted"], false);
-    // Asks the box would refuse are refused here, nothing sent.
-    for bad in [
-        json!({"volume": "up", "steps": 21}),
-        json!({"volume": "up", "steps": 0}),
-        json!({"steps": 3}),
-        json!({"power": "standby", "volume": "down"}),
-        json!({"power": "standby", "mute": true}),
-        json!({"mute": "loud"}),
-        json!({}),
-    ] {
-        let r = call(addr, "POST", &tv_path, None, Some(bad.clone())).await;
-        assert_eq!(
-            r.status,
-            400,
-            "{bad}: {:?}",
-            String::from_utf8_lossy(&r.body)
-        );
-    }
-    assert_eq!(fake_box_posts(&fb, "tv").len(), 1, "nothing more sent");
-    // Up three, then the mute key: sent as asked; the state follows.
-    ok(
-        &call(
-            addr,
-            "POST",
-            &tv_path,
-            None,
-            Some(json!({"volume": "up", "steps": 3})),
-        )
-        .await,
-        200,
-        "volume up",
-    );
-    ok(
-        &call(
-            addr,
-            "POST",
-            &tv_path,
-            None,
-            Some(json!({"mute": "toggle"})),
-        )
-        .await,
-        200,
-        "mute",
-    );
-    assert_eq!(
-        fake_box_posts(&fb, "tv")[1..],
-        [
-            json!({"screen": 1, "volume": "up", "steps": 3}),
-            json!({"screen": 1, "mute": "toggle"})
-        ]
-    );
-    let s = until_state(addr, "the TV's new volume", |s| {
-        s["boxes"][0]["screens"][0]["power"]["tv"]["muted"] == true
-    })
-    .await;
-    assert_eq!(
-        s["boxes"][0]["screens"][0]["power"]["tv"]["volume"], 38,
-        "{s}"
-    );
-    // Audited as power is, with what was asked.
-    let audit = get_json(addr, "/api/v1/site/audit?n=200").await;
-    assert!(
-        audit_has(&audit, "mosaic.tv", |e| e["ok"] == true
-            && e["detail"]["volume"] == "up"
-            && e["detail"]["steps"] == 3),
-        "{audit}"
-    );
-    assert!(
-        audit_has(&audit, "mosaic.tv", |e| e["ok"] == true
-            && e["detail"]["mute"] == "toggle"),
-        "{audit}"
-    );
-    // A chosen device: sent with the screen's power, reported, and kept.
-    ok(
-        &call(
-            addr,
-            "POST",
-            &power_path,
-            None,
-            Some(json!({"cec": "/dev/cec1"})),
-        )
-        .await,
-        200,
-        "a chosen CEC device",
-    );
-    assert_eq!(
-        fake_box_posts(&fb, "power").last().unwrap(),
-        &json!({"screen": 1, "on": true, "cec": true, "cecDevice": "/dev/cec1"})
-    );
-    until_state(addr, "the chosen device", |s| {
-        s["boxes"][0]["screens"][0]["power"]["cecSet"] == "/dev/cec1"
-    })
-    .await;
-    let n = fake_box_posts(&fb, "power").len();
-    tokio::time::sleep(Duration::from_millis(800)).await;
-    assert_eq!(fake_box_posts(&fb, "power").len(), n, "the poll agrees");
-    let kept = std::fs::read_to_string(fx.dir.join("machine").join("mosaic.json")).unwrap();
-    let kept: Value = serde_json::from_str(&kept).unwrap();
-    let pw = &kept["boxes"][fp.as_str()]["power"];
-    assert_eq!(
-        (pw["cec"].clone(), pw["cecDevice"].clone()),
-        (json!([1]), json!({"1": "/dev/cec1"})),
-        "{kept}"
-    );
-    // CEC off for the screen: its TV can't be asked.
-    ok(
-        &call(addr, "POST", &power_path, None, Some(json!({"cec": "off"}))).await,
-        200,
-        "CEC off",
-    );
-    let r = call(addr, "POST", &tv_path, None, Some(json!({"power": "on"}))).await;
-    assert_eq!(r.status, 409, "{:?}", String::from_utf8_lossy(&r.body));
-    assert!(String::from_utf8_lossy(&r.body).contains("HDMI-CEC is off"));
-    let r = call(
-        addr,
-        "POST",
-        &tv_path,
-        None,
-        Some(json!({"volume": "down"})),
-    )
-    .await;
-    assert_eq!(r.status, 409, "{:?}", String::from_utf8_lossy(&r.body));
-    assert!(String::from_utf8_lossy(&r.body).contains("HDMI-CEC is off"));
-    assert_eq!(fake_box_posts(&fb, "tv").len(), 3, "nothing more sent");
-
-    // Keep in step: the screen's group goes to the box as a 1×1 wall in `step:` and the name.
-    let settings_path = format!("{box_path}/screens/1/settings");
-    let r = call(
-        addr,
-        "PUT",
-        &settings_path,
-        None,
-        Some(json!({"fit": "fit", "stepGroup": "x".repeat(49)})),
-    )
-    .await;
-    assert_eq!(r.status, 400, "{:?}", String::from_utf8_lossy(&r.body));
-    ok(
-        &call(
-            addr,
-            "PUT",
-            &settings_path,
-            None,
-            Some(json!({"fit": "fit", "stepGroup": " Front "})),
-        )
-        .await,
-        200,
-        "keep in step",
-    );
-    let p = fake_box_posts(&fb, "settings").last().unwrap().clone();
-    assert_eq!(
-        p["tile"],
-        json!({"rows": 1, "columns": 1, "row": 0, "column": 0, "bezelMm": [0.0, 0.0],
-               "group": "step:Front"}),
-        "{p}"
-    );
-    let s = until_state(addr, "in step", |s| {
-        s["boxes"][0]["screens"][0]["settings"]["tile"]["group"] == "step:Front"
-    })
-    .await;
-    assert_eq!(
-        s["boxes"][0]["screens"][0]["settings"]["stepGroup"], "Front",
-        "{s}"
-    );
-    assert_eq!(
-        s["boxes"][0]["screens"][0].get("wall"),
-        None,
-        "not a wall: {s}"
-    );
-    // Out of step again: the tile goes.
-    ok(
-        &call(
-            addr,
-            "PUT",
-            &settings_path,
-            None,
-            Some(json!({"fit": "fit"})),
-        )
-        .await,
-        200,
-        "out of step",
-    );
-    let p = fake_box_posts(&fb, "settings").last().unwrap().clone();
-    assert!(p["tile"].is_null(), "{p}");
     drop(lobby);
     drop(server);
 }

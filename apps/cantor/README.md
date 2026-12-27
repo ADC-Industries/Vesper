@@ -1,4 +1,4 @@
-# Cantor | Live (Vesper Cantor's live sound desk app)
+# Vesper Cantor (sound desk app)
 
 The control app of Cantor, Vesper's sound desk. The desk's engine (IDN's `idn-mixer`) runs inside
 the Vesper server (`/api/v1/cantor`, `docs/CANTOR-PLAN.md`); this app is a remote control for it,
@@ -6,14 +6,9 @@ in Oriel's look: a Svelte 5 + TypeScript web app on the public API, wrapped in a
 for the desktop. It has its own installers and its own version (0.1.0 to start), and the Vesper
 Launcher installs and updates it as a product, as it does Oriel and Transept.
 
-Names: users see **Cantor | Live** (`src/lib/config.ts`: `APP_NAME` and `APP_FULL_NAME`
-"Cantor | Live", `PRODUCT_NAME` "Vesper Cantor", the family). The identifiers stay: the folder, the
-`/api/v1/cantor` routes, `localStorage` "cantor.", and in `src-tauri/tauri.conf.json`
-`productName` "Vesper Cantor" (Tauri names the `.deb` package, the Windows install folder and
-uninstall key after it: renaming it would break updates), identifier `org.vesper.cantor`, program
-`vesper-cantor`. The window title and the desktop entry's `Name` say "Cantor | Live"; the Windows shortcuts
-(`src-tauri/windows/hooks.nsh`) say "Cantor Live" (a file name can't hold "|").
-"Cantor | Studio" is a future program's name.
+Names: `src/lib/config.ts` (`APP_FULL_NAME` "Vesper Cantor", `APP_NAME` "Cantor");
+`src-tauri/tauri.conf.json` (`productName` "Vesper Cantor", identifier `org.vesper.cantor`,
+program `vesper-cantor`).
 
 ## What it does so far
 
@@ -28,22 +23,12 @@ uninstall key after it: renaming it would break updates), identifier `org.vesper
   that a site admin changes them. A viewer (a site with user accounts and nobody signed in, or a
   viewer user) is told so and may sign in.
 - **The header** from the owner's design (CantorConsoleB): the Cantor mark, Console / Routing /
-  Phones / Recordings / Config (the page is kept in the URL hash), the server's name, the **Snapshot** menu (the
+  Config (the page is kept in the URL hash), the server's name, the **Snapshot** menu (the
   snapshot recalled last on its button; the desk's snapshots listed; recall and the rest come
   with the console) and the connection badge (click: disconnect). The window's title is
-  "Cantor Live — <server>". Cantor off on the server: admins get **Turn on**
+  "Vesper Cantor — <server>". Cantor off on the server: admins get **Turn on**
   (`PUT /api/v1/cantor`), operators a message. A lost connection shows a Reconnecting banner;
   a desk that doesn't run, the server's reason.
-- **Recordings** (`src/lib/recordings/`; operators): the header's **Record** button (Stop with the
-  running time; stopping asks twice), which channels are recorded (all in use by default) and
-  the name; the recordings list (name, date, length, size, tracks, where kept, a waveform from
-  IDN's peaks; "growing" while recorded) with rename (the library title) and delete (confirmed).
-  **Virtual soundcheck**: the room hears a recording instead of the stage; play, pause, stop and
-  scrub on the waveform; a slow section loop (0.5–1.5×, pitch kept); keep a channel live, per
-  channel; a banner under the header on every page while it runs; not while recording.
-  **Load the desk from this recording** saves the desk as it was recorded as a new snapshot and
-  recalls it only on a second confirmation. Recordings go to the Codex's media library as one
-  item of kind `recording` when this server hosts the Codex, else into the desk's own folder.
 - **The status line** at the bottom: how the desk stands, and while it runs its sample rate,
   block size and round trip.
 - **Console** (`src/lib/console/`): the fader layers (Inputs 1–16, 17–32, custom layers, DCAs);
@@ -58,14 +43,6 @@ uninstall key after it: renaming it would break updates), identifier `org.vesper
   channel's rack is a frame until the channel window comes. The **Snapshot** menu recalls (with
   the snapshot's kept fade); admins add, copy, update and delete (with a confirmation).
 - **Routing** and **Config**: empty pages in this build ("coming in this build").
-- **Phones** (`src/lib/devices/`): the musicians' phones over IDN Voice (`/api/v1/cantor/voice…`,
-  protocol README "Cantor ▸ Phones"). Operators add a device (its QR code and pairing code),
-  name it, mute it, hold Talk per phone or Talk to all (this computer's talkback microphone into
-  the in-ear mixes), tick the mixes each phone may use, set a date it stops (archived or deleted
-  then), archive, bring back (a new code) and remove; send the phones' talkback to aux buses, or
-  to the main mix or the stream after a warning; solo it for the headphones; change any in-ear
-  mix's levels and see who listens. Admins also set the talkback channel up (name, latency
-  mode, desk channel). The page reads the phones every 2 s while open.
 
 The shell's decisions are pure functions in `src/lib/logic.ts` (unit tested). It reads
 `GET /api/v1/cantor` (`CantorState`: Vesper's `CantorStatus` and the desk's state) on every

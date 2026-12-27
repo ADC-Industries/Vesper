@@ -615,8 +615,6 @@ impl BoxApi for VesperClient<'_> {
             }
             "power" if self.can(BoxCapability::Power) => self.post_json("power", body),
             "power" => Err(update_needed(self.info, &["display power"]).unwrap_or_default()),
-            "tv" if self.can(BoxCapability::Tv) => self.post_json("tv", body),
-            "tv" => Err(update_needed(self.info, &["TV control"]).unwrap_or_default()),
             other => Err(format!("Vesper Mosaic Display has no {other}")),
         }
     }
@@ -1051,11 +1049,6 @@ pub fn read_settings(v: &Value) -> MosaicScreenSettings {
             }),
             group: wall["group"].as_str().map(str::to_string),
         }),
-        // A lone screen kept in step reports its 1×1 wall in the group `step:NAME`.
-        step_group: wall["group"]
-            .as_str()
-            .and_then(|g| g.strip_prefix(protocol::STEP_PREFIX))
-            .map(str::to_string),
     }
 }
 

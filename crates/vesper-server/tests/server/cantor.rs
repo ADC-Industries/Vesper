@@ -435,7 +435,7 @@ async fn operators_mix_and_admins_set_up() {
         ),
         (
             "PFL/AFL with another desk key",
-            json!([{"cmd": "desk", "body": {"solo_afl": false, "feedback": {"rise_db": 4.0}}}]),
+            json!([{"cmd": "desk", "body": {"solo_afl": false, "automix": true}}]),
         ),
         (
             "the wedges",

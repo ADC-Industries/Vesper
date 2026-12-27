@@ -88,7 +88,7 @@ export function rollingRoleText(c: Pick<SitePairingCode, "role">): string {
 export const PC_APPS: readonly { app: PcApp; name: string }[] = [
   { app: "oriel", name: "Oriel" },
   { app: "transept", name: "Transept" },
-  { app: "cantor", name: "Cantor | Live" },
+  { app: "cantor", name: "Cantor" },
 ];
 
 /** One of a PC's apps and where its key stands. */

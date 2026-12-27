@@ -13,7 +13,7 @@
 //!
 //! | Kind | Request | Answer |
 //! |---|---|---|
-//! | [`HELLO`] | [`HelloRequest`] `{v, collection?, shows?, own?, fonts?}` (a show box's report: its fonts) | [`Hello`]: the Codex's ID, its server's ID and name, the schema versions it reads and writes, every collection with its change-log position |
+//! | [`HELLO`] | [`HelloRequest`] `{v, collection?}` | [`Hello`]: the Codex's ID, its server's ID and name, the schema versions it reads and writes, every collection with its change-log position |
 //! | [`CHANGES`] | [`ChangesRequest`] `{v, collection, since, limit?}` | `CollectionChanges` (the change log after `since`; `resync` below its floor) |
 //! | [`INDEX`] | [`IndexRequest`] `{v, collection}` | [`Index`]: the change-log position, then every document's kind, ID and SHA-256 (the bulk snapshot's list) |
 //! | [`DOCS`] | [`DocsRequest`] `{v, collection, kind, ids}` | [`Docs`]: the documents' files with their SHA-256; `missing` ones aren't there; ids in neither list didn't fit in this answer (ask again) |
@@ -25,6 +25,7 @@
 //! | `adopt`, `adopt_docs`, `adopt_finish`, `upload_begin`, `upload_chunk`, `upload_finish` | a show box uploads its own, dormant collection ([`super::adopt`]) | |
 //! | `presence`, `lock`, `presence_changed` | site-wide presence and edit locks (the server's `codex::site_presence`) | |
 //! | `write`, `search` | a show box's forwarded REST write, or a search beyond its collection ([`super::write_through`]) | the Codex's REST answer; `SearchResults` |
+//! | `sync_apply`, `sync_media` | a box's two-way sync with a collection of the site server's ([`super::sync_run`]) | `SyncAnswer`; a media piece |
 //!
 //! Requests that run async Codex code (backups, restores) are answered from the server's
 //! runtime ([`Link::run`]); errors come back as the `ApiError`'s JSON.
@@ -112,39 +113,6 @@ pub struct HelloRequest {
     /// The box's own Codex (the site lists it as one of its Codexes while the box shows it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own: Option<OwnCodex>,
-    /// A show box's fonts ([`super::library::box_fonts`]): the Codex box lists where the
-    /// library's fonts stand on it and the fonts it lacks (`GET /codex/fonts`, the
-    /// missing-fonts report).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fonts: Option<BoxFonts>,
-}
-
-/// A show box's fonts as it tells the site's Codex at each poll ([`HelloRequest::fonts`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoxFonts {
-    /// Where each font of the library stands on the box, by item id.
-    #[serde(default)]
-    pub items: BTreeMap<String, protocol::LibraryItemState>,
-    /// The fonts the box's collection uses that it has neither from the library nor in its
-    /// system.
-    #[serde(default)]
-    pub missing: Vec<protocol::FontUse>,
-}
-
-/// A box's fonts as the Codex last heard them ([`Link::box_fonts`]).
-#[derive(Clone, Debug)]
-pub struct BoxFontsSeen {
-    /// The box's fingerprint in the site.
-    pub fingerprint: String,
-    /// Its name in the site.
-    pub name: String,
-    /// The collection it follows, as last heard.
-    pub collection: Option<CollectionId>,
-    /// Its fonts.
-    pub fonts: BoxFonts,
-    /// It told them in the last [`MIRROR_TTL`].
-    pub online: bool,
 }
 
 /// A box's own Codex as it tells the site of it ([`HelloRequest::own`]).
@@ -395,8 +363,6 @@ pub struct Link {
     mirrors: Mutex<HashMap<String, MirrorBox>>,
     /// Every box that said hello in the last [`LISTED_FOR`], by fingerprint.
     seen: Mutex<HashMap<String, SeenBox>>,
-    /// Show boxes' fonts as each last told them, by fingerprint: its name, when, the fonts.
-    fonts: Mutex<HashMap<String, (String, Instant, BoxFonts)>>,
     /// Collections changed since the last pushes, with their newest position.
     pending: Mutex<BTreeMap<CollectionId, u64>>,
     wake: Condvar,
@@ -421,9 +387,6 @@ pub struct Link {
     over_link: Mutex<HashMap<String, Instant>>,
     /// The site this server is in (for pushes over its link).
     site: Mutex<Option<Weak<crate::site::Site>>>,
-    /// The show boxes' forwarded writes run lately, by id: each applied once
-    /// ([`write_through::Applied`]).
-    applied: write_through::Applied,
 }
 
 impl Link {
@@ -436,7 +399,6 @@ impl Link {
             boxes_changed: AtomicBool::new(false),
             mirrors: Mutex::new(HashMap::new()),
             seen: Mutex::new(HashMap::new()),
-            fonts: Mutex::new(HashMap::new()),
             pending: Mutex::new(BTreeMap::new()),
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -449,7 +411,6 @@ impl Link {
             box_channel: Mutex::new(None),
             over_link: Mutex::new(HashMap::new()),
             site: Mutex::new(None),
-            applied: write_through::Applied::default(),
         })
     }
 
@@ -664,39 +625,6 @@ impl Link {
                 .to_lowercase()
                 .cmp(&b.1.name.to_lowercase())
                 .then_with(|| a.0.cmp(&b.0))
-        });
-        v
-    }
-
-    /// A show box told its fonts.
-    fn note_fonts(&self, from: &Peer, fonts: BoxFonts) {
-        let mut m = crate::lock(&self.fonts);
-        m.retain(|_, (_, at, _)| at.elapsed() < LISTED_FOR);
-        m.insert(
-            from.fingerprint.clone(),
-            (from.name.clone(), Instant::now(), fonts),
-        );
-    }
-
-    /// The show boxes' fonts as each told them in the last [`LISTED_FOR`], by name.
-    pub fn box_fonts(&self) -> Vec<BoxFontsSeen> {
-        let mirrors = crate::lock(&self.mirrors).clone();
-        let mut v: Vec<BoxFontsSeen> = crate::lock(&self.fonts)
-            .iter()
-            .filter(|(_, (_, at, _))| at.elapsed() < LISTED_FOR)
-            .map(|(fp, (name, at, fonts))| BoxFontsSeen {
-                fingerprint: fp.clone(),
-                name: name.clone(),
-                collection: mirrors.get(fp).map(|b| b.collection),
-                fonts: fonts.clone(),
-                online: at.elapsed() < MIRROR_TTL,
-            })
-            .collect();
-        v.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.fingerprint.cmp(&b.fingerprint))
         });
         v
     }
@@ -942,6 +870,14 @@ impl CodexHandler {
             },
             write_through::SEARCH => self.search(link, payload),
             SITE_CODEXES => Ok(ok(&super::site_codexes::of_site(sh))),
+            super::sync_run::SYNC_APPLY => match self.sh.upgrade() {
+                Some(sh) => Ok(super::sync_run::serve_apply(sh, payload)),
+                None => Err(Reply::Unknown),
+            },
+            super::sync_run::SYNC_MEDIA => match self.sh.upgrade() {
+                Some(sh) => Ok(super::sync_run::serve_media(sh, payload)),
+                None => Err(Reply::Unknown),
+            },
             _ => return Reply::Unknown,
         };
         if link.take_boxes_changed() {
@@ -959,17 +895,12 @@ impl CodexHandler {
 
     /// A show box's forwarded REST write ([`write_through::execute`]).
     fn write(&self, link: &Link, payload: &[u8]) -> Result<Reply, Reply> {
-        // (Its validity counts from now: it has arrived.)
-        let arrived = tokio::time::Instant::now();
         let sh = self.sh.upgrade().ok_or(Reply::Unknown)?;
         let req: write_through::WriteRequest = parse(payload)?;
         let Some((router, _)) = crate::lock(&link.router).clone() else {
             return Err(Reply::Error("the Codex's routes aren't up yet".into()));
         };
-        let me = link.me.upgrade().ok_or(Reply::Unknown)?;
-        Ok(link.run(async move {
-            write_through::execute_once(sh, router, &me.applied, req, arrived).await
-        }))
+        Ok(link.run(write_through::execute(sh, router, req)))
     }
 
     /// A show box's search beyond its own collection.
@@ -1042,9 +973,6 @@ impl CodexHandler {
         let codex = sh.codex();
         if let Some(c) = req.collection.filter(|c| codex.collection(*c).is_some()) {
             link.note_mirror(from, c, None);
-        }
-        if let Some(fonts) = req.fonts.clone() {
-            link.note_fonts(from, fonts);
         }
         // (Only the site's server keeps the boxes' choices; another box serving its own Codex
         // to a box that shows it answers `site`, which that box doesn't read.)
@@ -1209,13 +1137,8 @@ impl Handler for CodexHandler {
         }
     }
 
-    /// IDN's `file_for`: an archived item is brought back by itself and the fetch is told
-    /// why it waits (restoring, bucket unreachable) instead of "no such file".
-    fn file(&self, from: &Peer, id: &str) -> Result<Option<PathBuf>, String> {
-        let Some(lib) = self.sh.upgrade().and_then(|sh| sh.library().server()) else {
-            return Ok(None);
-        };
-        lib.file_for(from, id)
+    fn file(&self, _from: &Peer, id: &str) -> Option<PathBuf> {
+        self.sh.upgrade()?.library().server()?.file(id)
     }
 
     fn on_push(&self, from: &Peer, offer: &FileInfo) -> Option<Box<dyn FileSink>> {

@@ -30,7 +30,7 @@
 //! stays for what is left on glibc.
 //!
 //! **Not IDN's `idn_common::memory::tune()`** (since IDN v0.3.8-Beta18, unchanged in
-//! v0.4.30-Beta65, whose docs/HOSTING.md asks every program hosting IDN's parts to call it; the
+//! v0.4.28-Beta63, whose docs/HOSTING.md asks every program hosting IDN's parts to call it; the
 //! Vesper Launcher and Mosaic Display do): it makes the same two settings (256 KiB, 4 arenas),
 //! but takes its values from its own switches (`IDN_MALLOC_TUNE`, `IDN_MALLOC_MMAP_KB`,
 //! `IDN_MALLOC_ARENAS`) and doesn't leave a setting the environment makes in `GLIBC_TUNABLES`

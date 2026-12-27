@@ -12,11 +12,8 @@
   import { ADMIN_APP } from "./config";
   import TopBar from "./TopBar.svelte";
   import ConsolePage from "./console/ConsolePage.svelte";
+  import RoutingPage from "./routing/RoutingPage.svelte";
   import ConfigPage from "./config/ConfigPage.svelte";
-  import DevicesPage from "./devices/DevicesPage.svelte";
-  import RecordingsPage from "./recordings/RecordingsPage.svelte";
-  import TracksPage from "./tracks/TracksPage.svelte";
-  import SoundcheckBanner from "./recordings/SoundcheckBanner.svelte";
   import StatusLine from "./StatusLine.svelte";
   import Toasts from "./Toasts.svelte";
 
@@ -50,9 +47,6 @@
       <span class="hint">The desk keeps mixing on the server; nothing here changes it until the connection is back.</span>
     </div>
   {/if}
-  {#if view.kind === "on"}
-    <SoundcheckBanner />
-  {/if}
   <div class="body">
     {#if view.kind === "on"}
       {#if view.problem}
@@ -60,12 +54,8 @@
       {/if}
       {#if session.page === "console"}
         <ConsolePage />
-      {:else if session.page === "phones"}
-        <DevicesPage />
-      {:else if session.page === "recordings"}
-        <RecordingsPage />
-      {:else if session.page === "tracks"}
-        <TracksPage />
+      {:else if session.page === "routing"}
+        <RoutingPage {readOnly} />
       {:else}
         <ConfigPage {readOnly} />
       {/if}

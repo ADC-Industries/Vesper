@@ -4,7 +4,6 @@
 // a matrix mix's sources, whether its loudness is metered) read defensively; the commands that change them; and the graphic
 // EQ's and the matrix contents' geometry and words. Pure (unit tested).
 
-import { type FeedbackMode, feedbackMode } from "./live";
 import type { CantorCommand } from "$protocol";
 import type { BusKind, EqBand } from "./desk";
 import { COUNTS, busDefaultName } from "./desk";
@@ -77,8 +76,6 @@ export interface BusDetail {
   /** Its loudness is metered (LUFS): main and the stream bus always, another bus with its
    *  `loudness` on. */
   loudness: boolean;
-  /** What the desk does about feedback on it (`off`, `detect`, `notch`). */
-  feedback: FeedbackMode;
 }
 
 type Obj = Record<string, unknown>;
@@ -188,7 +185,6 @@ export function readBus(desk: unknown, kind: BusKind, index: number): BusDetail 
     geq: hasGeq(kind) ? { on: bool(g.on), gains: GEQ_BANDS.map((_, k) => clamp(num(gains[k], 0), -GEQ_RANGE, GEQ_RANGE)) } : null,
     sources: kind === "matrix" ? readSources(o) : [],
     loudness: alwaysMetered(kind) || o.loudness === true,
-    feedback: feedbackMode(o.feedback, kind),
   };
 }
 

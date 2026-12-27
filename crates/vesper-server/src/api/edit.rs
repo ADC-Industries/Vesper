@@ -12,59 +12,9 @@ pub(super) fn client_header(headers: &HeaderMap) -> Option<String> {
 }
 
 pub(super) async fn content(app: &AppState, op: ContentOp, client: Option<String>) -> Response {
-    respond(
-        crate::codex::server::content(&app.shared, &app.show, op, client, change_by(&app.shared))
-            .await,
-    )
-}
-
-/// A delete's contents from its query: `contents=up|trash|move` and `to=<id>` (a bin's or
-/// folder's contents).
-struct DeleteQuery {
-    pub contents: Option<protocol::DeleteContents>,
-    pub to: Option<String>,
-}
-
-fn delete_query(q: Option<&str>) -> Result<DeleteQuery, Error> {
-    let contents = match query_param(q, "contents").filter(|s| !s.is_empty()) {
-        Some(c) => Some(
-            serde_json::from_value::<protocol::DeleteContents>(serde_json::json!(c)).map_err(
-                |_| {
-                    err(
-                        ErrorCode::BadRequest,
-                        format!("contents {c:?}: say up, trash or move"),
-                    )
-                },
-            )?,
-        ),
-        None => None,
-    };
-    Ok(DeleteQuery {
-        contents,
-        to: query_param(q, "to")
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
-    })
-}
-
-impl DeleteQuery {
-    /// What happens to the contents, `to` read as `what`'s id.
-    fn contents<T: From<uuid::Uuid>>(
-        &self,
-        what: &str,
-    ) -> Result<Option<crate::content::Contents<T>>, Error> {
-        let to = match &self.to {
-            Some(t) => Some(parse_id::<T>(t, what)?),
-            None => None,
-        };
-        Ok(self
-            .contents
-            .map(|how| crate::content::Contents { how, to }))
-    }
-}
-
-fn respond(r: Result<ContentResult, crate::config::ConfigError>) -> Response {
-    match r {
+    match crate::codex::server::content(&app.shared, &app.show, op, client, change_by(&app.shared))
+        .await
+    {
         Ok(ContentResult::PresentationEdit(r)) => with_etag(StatusCode::OK, &r.revision.clone(), r),
         Ok(ContentResult::PlaylistEdit(r)) => with_etag(StatusCode::OK, &r.revision.clone(), r),
         Ok(ContentResult::MediaBinEdit(r)) => with_etag(StatusCode::OK, &r.revision.clone(), r),
@@ -142,7 +92,6 @@ pub(super) async fn update_library(
     .await
 }
 
-/// `DELETE /libraries/{id}`.
 pub(super) async fn delete_library(
     State(app): State<AppState>,
     Path(id): Path<String>,
@@ -240,7 +189,6 @@ pub(super) async fn move_presentation(
     .await
 }
 
-/// `DELETE /presentations/{id}`.
 pub(super) async fn delete_presentation(
     State(app): State<AppState>,
     Path(id): Path<String>,
@@ -337,25 +285,16 @@ pub(super) async fn duplicate_playlist(
     .await
 }
 
-/// `DELETE /playlists/{id}?contents=&to=` (a folder with playlists in it: `contents`
-/// required; `move` puts them into folder `to`, or the top level without one).
 pub(super) async fn delete_playlist(
     State(app): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> Response {
-    let parsed = parse_id::<PlaylistId>(&id, "playlist id").and_then(|id| {
-        Ok((
-            id,
-            delete_query(q.as_deref())?.contents::<PlaylistId>("to")?,
-        ))
-    });
-    match parsed {
-        Ok((id, c)) => {
+    match parse_id::<PlaylistId>(&id, "playlist id") {
+        Ok(id) => {
             content(
                 &app,
-                ContentOp::DeletePlaylist(id, c, if_match(&headers)),
+                ContentOp::DeletePlaylist(id, if_match(&headers)),
                 client_header(&headers),
             )
             .await
@@ -400,25 +339,16 @@ pub(super) async fn update_media_bin(
     .await
 }
 
-/// `DELETE /media-bins/{id}?contents=&to=` (a bin with items: `contents` `trash` or `move`
-/// to bin `to`).
 pub(super) async fn delete_media_bin(
     State(app): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> Response {
-    let parsed = parse_id::<MediaBinId>(&id, "media bin id").and_then(|id| {
-        Ok((
-            id,
-            delete_query(q.as_deref())?.contents::<MediaBinId>("to")?,
-        ))
-    });
-    match parsed {
-        Ok((id, c)) => {
+    match parse_id::<MediaBinId>(&id, "media bin id") {
+        Ok(id) => {
             content(
                 &app,
-                ContentOp::DeleteMediaBin(id, c, if_match(&headers)),
+                ContentOp::DeleteMediaBin(id, if_match(&headers)),
                 client_header(&headers),
             )
             .await
@@ -427,39 +357,24 @@ pub(super) async fn delete_media_bin(
     }
 }
 
-/// `POST /media-bins/folders/delete` ([`protocol::DeleteMediaBinFolder`]).
-pub(super) async fn delete_media_bin_folder(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let b = match parse_body::<protocol::DeleteMediaBinFolder>(&body) {
-        Ok(b) => b,
-        Err(e) => return e.into_response(),
-    };
-    content(
-        &app,
-        ContentOp::DeleteMediaBinFolder(Box::new(b)),
-        client_header(&headers),
-    )
-    .await
-}
-
-/// `POST /media-bins/{id}/edits` ([`protocol::MediaBinEdit`]).
 pub(super) async fn edit_media_bin(
     State(app): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let parsed = parse_id::<MediaBinId>(&id, "media bin id")
-        .and_then(|id| Ok((id, parse_body::<protocol::MediaBinEdit>(&body)?)));
-    let (id, b) = match parsed {
-        Ok(x) => x,
-        Err(e) => return e.into_response(),
-    };
-    let client = b.client_id.clone().or(client_header(&headers));
-    content(&app, ContentOp::EditMediaBin(id, b), client).await
+    content_with(
+        &app,
+        &id,
+        "media bin id",
+        &body,
+        client_header(&headers),
+        |id, b: protocol::MediaBinEdit| {
+            let c = b.client_id.clone();
+            (ContentOp::EditMediaBin(id, b), c)
+        },
+    )
+    .await
 }
 
 pub(super) async fn create_global_group(

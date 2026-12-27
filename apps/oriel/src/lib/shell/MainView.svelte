@@ -31,14 +31,12 @@
   import ContextMenu from "../components/ContextMenu.svelte";
   import ChunkError from "../components/ChunkError.svelte";
   import PromptDialog from "../components/PromptDialog.svelte";
-  import DeleteDialog from "../components/DeleteDialog.svelte";
   import MessageDialog from "../pages/show/MessageDialog.svelte";
   import ChordProDialog from "../components/ChordProDialog.svelte";
   import SongSelectDialog from "../components/SongSelectDialog.svelte";
   import SongSelectDownloadNotice from "../components/SongSelectDownloadNotice.svelte";
   import { songSelectWatch } from "../state/songselectWatch.svelte";
   import { controllers } from "../state/controllers.svelte";
-  import { liveUses } from "../state/liveUses.svelte";
   import ShowPage from "../pages/show/ShowPage.svelte";
   // The slide editor (canvas, inspector panels, transitions) loads on first use too; the
   // Library's song editing shares its chunk.
@@ -67,9 +65,7 @@
     controllers.start();
     const stopEdit = editTargets.install();
     const stopRouting = shell.initRouting();
-    const stopUses = liveUses.start(conn);
     return () => {
-      stopUses();
       stopEdit();
       stopRouting?.();
     };
@@ -164,7 +160,6 @@
   {#if shell.chordPro}{#key shell.chordPro}<ChordProDialog />{/key}{/if}
   {#if shell.songSelect}{#key shell.songSelect}<SongSelectDialog />{/key}{/if}
   {#if shell.prompt}{#key shell.prompt}<PromptDialog />{/key}{/if}
-  {#if shell.deleteAsk}{#key shell.deleteAsk}<DeleteDialog />{/key}{/if}
   {#if shell.contextMenu}{#key shell.contextMenu}<ContextMenu x={shell.contextMenu.x} y={shell.contextMenu.y} items={shell.contextMenu.items} />{/key}{/if}
 </div>
 

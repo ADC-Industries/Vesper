@@ -84,25 +84,17 @@ function statusProducts() {
   for (const [key, product, name] of PRODUCTS) {
     if (!product || !S.installed[key]) continue;
     // (Oriel is an app the Launcher installs but doesn't run: `installed`.)
-    v.push({ product, name, version: "0.2.0", state: ["vesper-oriel", "vesper-transept", "vesper-cantor"].includes(product) ? "installed" : "running", restarts: 0, ...S.product[product] });
+    v.push({ product, name, version: "0.2.0", state: product === "vesper-oriel" ? "installed" : "running", restarts: 0, ...S.product[product] });
   }
-  v.push({ product: "vesper-launcher", name: "Vesper Launcher", version: "0.2.0", state: "running", restarts: 0, ...S.product["vesper-launcher"] });
+  v.push({ product: "vesper-launcher", name: "Vesper Launcher", version: "0.2.0", state: "running", restarts: 0 });
   return v;
 }
 function overview() {
   return {
     status: { machineId: "4f1c2a9e-0000-4000-8000-000000000001", machineName: "Booth PC", launcherVersion: "0.2.0", platform: platform(), roles: [], products: statusProducts(),
       health: { cpus: 8, cpuPercent: 9, memoryTotal: 16e9, memoryAvailable: 9.4e9, diskTotal: 512e9, diskFree: 318e9, gpus: [] } },
-    available: S.available, kinds: { "vesper-oriel": "package", "vesper-transept": "package", "vesper-cantor": "package", vesper: "nsis", "vesper-mosaic-display": "nsis", "vesper-launcher": "self" },
-    hasLog: { "vesper-oriel": false, "vesper-transept": false, "vesper-cantor": false, vesper: true, "vesper-mosaic-display": true, "vesper-launcher": true },
-    // The site's "Local control of updates"; the installed apps' programs (the tray app opens them); how the last Open went.
-    localUpdates: S.local ?? true,
-    programs: Object.fromEntries(
-      [["oriel", "vesper-oriel", "Vesper Oriel"], ["transept", "vesper-transept", "Vesper Transept"], ["cantor", "vesper-cantor", "Vesper Cantor"]]
-        .filter(([k]) => S.installed[k])
-        .map(([, product, folder]) => [product, S.linux ? `/usr/bin/${product}` : `C:\\Program Files\\${folder}\\${product}.exe`]),
-    ),
-    opened: S.opened ?? {},
+    available: S.available, kinds: { "vesper-oriel": "package", vesper: "nsis", "vesper-mosaic-display": "nsis", "vesper-launcher": "self" },
+    hasLog: { "vesper-oriel": false, vesper: true, "vesper-mosaic-display": true, "vesper-launcher": true },
     channel: S.channel,
     setup: { firstRun: S.firstRun, roles: [], availableRoles: [], join: S.join, roleStatus: { applied: [] }, machineName: S.name ?? "BOOTH-PC", defaultMachineName: "BOOTH-PC", machineId: "4f1c2a9e-0000-4000-8000-000000000001", role: S.role, runState: S.run.state },
     github: S.github ?? { direct: false, status: {} }, run: S.run, light: "ok", settings: S.settings, lastCheck: S.lastCheck, siteHere: S.siteHere ?? null,
@@ -151,12 +143,7 @@ async function api(route) {
     const types = { js: "text/javascript", css: "text/css", woff2: "font/woff2", svg: "image/svg+xml" };
     return route.fulfill({ contentType: types[path.split(".").pop()] ?? "application/octet-stream", body: readFileSync(join(UI, path)) });
   }
-  if (path.startsWith("/tray/do/")) {
-    // (The tray app acts on these; Open is noted as the tray app would say it went.)
-    if (path === "/tray/do/launch") S.launched = u.searchParams.get("p");
-    if (path === "/tray/do/close-app") S.closeApp = u.searchParams.get("p");
-    return route.fulfill({ status: 204 });
-  }
+  if (path.startsWith("/tray/do/")) return route.fulfill({ status: 204 });
   if (S.dead) return route.abort();
   const p = path.replace("/launcher/v1", "");
   const m = req.method();
@@ -199,15 +186,6 @@ async function api(route) {
   if (p === "/catalogue") return json({ products: [] });
   if (/\/logs$/.test(p)) return route.fulfill({ contentType: "text/plain", body: ["Vesper 0.2.0 starting", "listening on 0.0.0.0:5555", "output 1 on display 2"].map((l, i) => `2026-11-29T09:0${i}:00Z  INFO ${l}`).join("\n") });
   if (/\/start$|\/stop$/.test(p)) return route.fulfill({ status: 204 });
-  if (/^\/products\/[^/]+\/waiting$/.test(p) && m === "POST") {
-    // An app's update waiting until it is closed: Later or Close and update.
-    const w = S.product[p.split("/")[2]]?.waiting;
-    if (!w) return json({ error: { code: "conflict", message: "no update waits for it to close" } }, 409);
-    const a = req.postDataJSON().answer;
-    if (a === "later") w.later = true;
-    if (a === "closeAndUpdate") Object.assign(w, { closing: true, later: false });
-    return json(w);
-  }
   return json({ error: { code: "notFound", message: "no such route" } }, 404);
 }
 
@@ -349,24 +327,6 @@ try {
   }
   await page.fill("#typed", "booth-server");
   await shot("14-join-typed");
-  // From off site: an off-site join token pasted (synthetic), then asking to join (not on the
-  // site yet), admitted and fetching its keys, and the rare case of an approval the site lost
-  // (on the link, waiting with a check code); refused.
-  await page.fill("#typed", "IDNJ1-AEBAGBAFAYDQQCIKBMGA2DQPCAIREEYUCULBOGAZDINRYHI6D4QCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAE");
-  await shot("14b-join-offsite-token");
-  S.join = { state: "waiting", server: "", serverName: "", expiresInSeconds: 3540, offSite: true, asking: true };
-  await tick();
-  await shot("14c-join-offsite-asking");
-  S.join = { state: "waiting", server: "", serverName: "", expiresInSeconds: 0, offSite: true, note: "The site let this PC in: fetching its keys…" };
-  await tick();
-  await shot("14d-join-offsite-admitted");
-  S.join = { state: "waiting", server: "http://127.0.0.1:5559", serverName: "BOOTH-SERVER", expiresInSeconds: 540, checkCode: "305718", offSite: true };
-  await tick();
-  await shot("14e-join-offsite-approval-lost");
-  S.join = { state: "notJoined", problem: "The site didn't let this PC join (refused by the site's administrator): someone there refused it, the token was taken back, or nobody answered in time. It has stopped asking. Ask the site's administrator for a new one (Oriel › Site › Pairing codes › Off-site join)." };
-  await tick();
-  await shot("14f-join-offsite-refused");
-  S.join = { state: "notJoined" };
 
   // ---- A display box on Linux: finish on the TV, done ----
   await open({ linux: true });
@@ -452,98 +412,6 @@ try {
   await click('[data-act="pc-name-save"]');
   await tick();
   await shot("26c-window-this-pc-saved");
-
-  // ---- Open an app (in the tray app's window), and updates managed by the site ----
-  const keepAvailable = S.available;
-  const keepWhen = S.settings.updates;
-  await page.goto(BASE + "/?in=tray");
-  Object.assign(S.installed, { transept: true });
-  S.available = { "vesper-launcher": "0.2.1" };
-  S.settings.updates = "ask";
-  await page.waitForSelector('[data-act="open-app"]');
-  await tick();
-  await shot("60-window-open-apps");
-  if ((await page.textContent('[data-product="vesper-oriel"] [data-act="open-app"]'))?.trim() !== "Launch") console.error("a closed app's button doesn't say Launch");
-  await click('[data-product="vesper-oriel"] [data-act="open-app"]');
-  await sleep(300);
-  if (S.launched !== "vesper-oriel") console.error("Launch didn't ask the tray app to start Oriel:", S.launched);
-  // The tray app says Oriel is open in this session: "Open" (state and button); Transept closed.
-  await page.evaluate(() => dispatchEvent(new CustomEvent("vesper-open-apps", { detail: ["vesper-oriel"] })));
-  await sleep(300);
-  await shot("60b-window-app-open");
-  for (const [product, state, button] of [["vesper-oriel", "Open", "Open"], ["vesper-transept", "Installed", "Launch"]]) {
-    const card = `[data-product="${product}"]`;
-    if ((await page.textContent(`${card} .state`))?.trim() !== state) console.error(`${product}'s state isn't ${state}:`, await page.textContent(`${card} .state`));
-    if ((await page.textContent(`${card} [data-act="open-app"]`))?.trim() !== button) console.error(`${product}'s button isn't ${button}`);
-  }
-  S.launched = null;
-  await click('[data-product="vesper-oriel"] [data-act="open-app"]');
-  await sleep(300);
-  if (S.launched !== "vesper-oriel") console.error("Open didn't ask the tray app to bring Oriel forward:", S.launched);
-  await page.evaluate(() => dispatchEvent(new CustomEvent("vesper-open-apps", { detail: [] })));
-  // Transept didn't open (the tray app said why); Oriel is being updated (Open waits).
-  S.opened = { "vesper-transept": { at: before(0.2), problem: "it closed as it started (exit code: 1)" } };
-  S.product["vesper-oriel"] = { state: "updating" };
-  await tick();
-  await shot("61-window-open-failed-and-updating");
-  S.opened = {};
-  S.product = {};
-  // The Launcher's own update: shown under way, then why it didn't happen.
-  S.product["vesper-launcher"] = { state: "updating" };
-  await tick();
-  await page.evaluate(() => document.querySelector('[data-product="vesper-launcher"]')?.scrollIntoView({ block: "center" }));
-  await shot("62-window-launcher-updating");
-  S.product["vesper-launcher"] = { lastUpdate: { from: "0.2.0", to: "0.2.1", result: "failed", message: 'the update to 0.2.1 didn\'t start, so nothing changed: Windows didn\'t run its scheduled task "Vesper Launcher Update" (Task Scheduler shows why). Try again.', at: before(1) } };
-  await tick();
-  await page.evaluate(() => document.querySelector('[data-product="vesper-launcher"]')?.scrollIntoView());
-  await shot("63-window-launcher-update-failed");
-  S.product = {};
-  // The site manages this PC's updates: no Update here, one sentence says so.
-  S.local = false;
-  S.available = { "vesper-oriel": "0.2.1", "vesper-launcher": "0.2.1" };
-  await tick();
-  await page.evaluate(() => { const p = document.getElementById("panel"); if (p) p.scrollTop = 0; });
-  await shot("64-window-updates-managed");
-  if (await page.$('[data-act="update-ask"]')) console.error("an Update button while the site manages updates");
-  await click('[data-act="tab"][data-v="pc"]');
-  await sleep(300);
-  await page.waitForSelector('select[data-k="updates"][disabled]');
-  await page.evaluate(() => document.querySelector('[data-testid="updates-managed"]')?.scrollIntoView({ block: "center" }));
-  await shot("65-window-this-pc-updates-managed");
-  S.local = true;
-  // An app's update waits until it is closed (Windows): the window asks (the tray app brings
-  // it to the front); Later leaves a line on the card; Close and update asks the tray app to
-  // close the app.
-  S.available = { "vesper-oriel": "0.2.1" };
-  S.product["vesper-oriel"] = { state: "needsClose", waiting: { to: "0.2.1", since: before(0.2), later: false, closing: false, asking: false } };
-  await click('[data-act="tab"][data-v="products"]');
-  await tick();
-  await page.waitForSelector('[data-testid="waiting-dialog"]');
-  await shot("66-window-update-waiting-ask");
-  await click('[data-act="waiting-later"]');
-  await sleep(300);
-  await tick();
-  if (await page.$('[data-testid="waiting-dialog"]')) console.error("the waiting question stayed after Later");
-  await page.evaluate(() => document.querySelector('[data-product="vesper-oriel"]')?.scrollIntoView({ block: "center" }));
-  await shot("67-window-update-waiting-later");
-  S.product["vesper-oriel"].waiting.later = false;
-  await tick();
-  await page.waitForSelector('[data-testid="waiting-dialog"]');
-  await click('[data-act="waiting-close"]');
-  await sleep(300);
-  if (S.closeApp !== "vesper-oriel") console.error("Close and update didn't ask the tray app to close Oriel:", S.closeApp);
-  await tick();
-  await page.evaluate(() => document.querySelector('[data-product="vesper-oriel"]')?.scrollIntoView({ block: "center" }));
-  await shot("68-window-update-waiting-closing");
-  S.product = {};
-  S.available = keepAvailable;
-  S.settings.updates = keepWhen;
-  delete S.installed.transept;
-  // Back to the window as it was (This PC, outside the tray app).
-  await page.goto(BASE + "/");
-  await page.waitForSelector(".prod");
-  await click('[data-act="tab"][data-v="pc"]');
-  await sleep(300);
   // B27: the sites this PC's IDN Node remembers (read-only), after it came back by itself.
   S.idnSites = {
     program: "Vesper Mosaic Display",
@@ -742,22 +610,6 @@ try {
   fresh();
   Object.assign(S, { role: "operator", firstRun: false, installed: { oriel: true }, join: JOINED, channel: { server: SITE.url, lastReport: "2026-11-29T06:00:00Z", problem: null } });
   await flyout("40-tray-ok");
-  if (!(await tray.$('[data-do="launch:vesper-oriel"]'))) console.error("the flyout's Oriel doesn't open it through the tray app");
-  // Oriel open in this session (the tray app says), Transept closed.
-  S.installed = { oriel: true, transept: true };
-  await flyout("40d-tray-app-open");
-  await tray.evaluate(() => dispatchEvent(new CustomEvent("vesper-open-apps", { detail: ["vesper-oriel"] })));
-  await sleep(300);
-  await flyout_now("40d-tray-app-open");
-  for (const [product, state] of [["vesper-oriel", "Open"], ["vesper-transept", "Installed"]]) {
-    const row = `[data-do="launch:${product}"]`;
-    if ((await tray.textContent(`${row} .state`))?.trim() !== state) console.error(`the flyout's ${product} isn't ${state}:`, await tray.textContent(`${row} .state`));
-  }
-  S.installed = { oriel: true };
-  // Oriel didn't open: the tray app said why.
-  S.opened = { "vesper-oriel": { at: before(0.2), problem: "it didn't start: The system cannot find the file specified. (os error 2)" } };
-  await flyout("40c-tray-open-failed");
-  S.opened = {};
   // A display box (no Oriel): Site settings in the browser, at the site's server.
   S.installed = { display: true };
   await flyout("40b-tray-display-site-in-browser");

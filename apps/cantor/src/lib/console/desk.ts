@@ -4,7 +4,6 @@
 
 import { OFF_DB } from "./law";
 import { busPlace } from "./meters";
-import { type FeedbackMode, type Starter, feedbackMode, readStarters } from "./live";
 
 /** One EQ band as the engine keeps it. */
 export interface EqBand {
@@ -69,12 +68,6 @@ export interface ChannelView {
   source: string;
   /** Recall safe: a snapshot's recall leaves it as it is. */
   safe: boolean;
-  /** In the auto-mix (shares its level with the other open speech microphones). */
-  automix: boolean;
-  /** Its weight in the auto-mix, dB (−12 … +12). */
-  automixWeight: number;
-  /** The camera it follows (audio follows video), by name; "" : none. */
-  follows: string;
 }
 
 /** A bus's kind on the console. */
@@ -102,8 +95,6 @@ export interface BusView {
   effect?: string;
   /** Recall safe: a snapshot's recall leaves it as it is. */
   safe: boolean;
-  /** What the desk does about feedback on it. */
-  feedback: FeedbackMode;
 }
 
 /** A DCA. */
@@ -161,10 +152,6 @@ export interface DeskView {
   dspPercent?: number;
   /** The engine's talkback (the desk's own, not the PC's): on. */
   talkback: boolean;
-  /** The auto-mix is on. */
-  automix: boolean;
-  /** The starters the desk offers. */
-  starters: Starter[];
 }
 
 type Obj = Record<string, unknown>;
@@ -245,7 +232,6 @@ function busOf(kind: BusKind, index: number, v: unknown, places: ReturnType<type
     outputs: p?.outputs ?? [],
     listen: bool(o.listen),
     safe: bool(o.safe),
-    feedback: feedbackMode(o.feedback, kind),
     ...(effect !== undefined ? { effect } : {}),
   };
 }
@@ -331,9 +317,6 @@ export function readDesk(desk: unknown, extraLayers?: unknown): DeskView | null 
       muteGroups: arr(o.mute_groups).map(bool),
       source: sourceText(sourceByInput.get(input)),
       safe: bool(o.safe),
-      automix: bool(o.automix),
-      automixWeight: num(o.automix_weight, 0),
-      follows: str(o.follows),
     };
   });
 
@@ -378,8 +361,6 @@ export function readDesk(desk: unknown, extraLayers?: unknown): DeskView | null 
     iem: { channels: arr(iem.channels).length, phones: arr(iem.phones).length },
     ...(typeof dsp === "number" && Number.isFinite(dsp) ? { dspPercent: dsp } : {}),
     talkback: bool(obj(s.talkback).on),
-    automix: bool(s.automix),
-    starters: readStarters(desk),
   };
 }
 

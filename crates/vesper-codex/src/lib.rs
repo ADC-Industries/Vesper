@@ -32,8 +32,7 @@
 //!   backups/sets/ snapshots/ blobs/      settings backups ([`backups`])
 //!   exports/                             scheduled exports' default folder ([`export`])
 //! <data>/codex-cache/                    a show box's copy of the site's collection and its
-//!                                        media cache ([`mirror`]); `previews/` the preview
-//!                                        copies fetched for a look ([`previews`])
+//!                                        media cache ([`mirror`])
 //! <data>/machine/codex.json              CodexConfig: this box's role (host, dormant, client), its
 //!                                        active collection, the Codex it follows, and its own
 //!                                        Codex's active collection while that is dormant
@@ -74,8 +73,6 @@
 //! - [`history`]: earlier versions of presentations and playlists, listed and restored.
 //!
 //! - [`library`]: the Codex's media library (IDN's), its items' files, "in use" marks, serving.
-//! - [`item_data`]: the Codex's own data on library items (travels with the file).
-//! - [`bin_sets`]: manual media bins on the library's sets (holder `vesper-codex`), both ways.
 //! - [`media_migration`]: the old managed media store moved into the library.
 //! - [`uploads`]: resumable media uploads (SHA-256 checked, taken into the library, deduplicated
 //!   by it).
@@ -105,17 +102,14 @@
 
 pub mod adopt;
 pub mod backups;
-pub mod bin_sets;
 pub mod blobs;
 pub mod collection_trash;
 pub mod collision;
 pub mod data;
 pub mod disk;
-pub mod duplicates;
 pub mod export;
 pub mod history;
 pub mod host;
-pub mod item_data;
 pub mod library;
 pub mod link;
 pub mod link_library;
@@ -127,12 +121,13 @@ pub mod migration;
 pub mod mirror;
 pub mod package;
 pub mod prep;
-pub mod previews;
 pub mod relink;
 pub mod search;
 pub mod site_codexes;
 pub mod storage;
 pub mod store;
+pub mod sync;
+pub mod sync_run;
 pub mod trash;
 pub mod uploads;
 pub mod worker;
@@ -195,9 +190,8 @@ pub struct CodexOptions {
     /// The Codex tells its show boxes about changes at once (default on; off only in tests of
     /// the poll).
     pub push_changes: bool,
-    /// A show box has a network path to its Codex (asks it and looks for its media library on
-    /// the site's network before the site's link; default on; off only in tests of the link
-    /// path, which may also break it later: `Mirror::set_lan_path`).
+    /// A show box looks for its Codex's media library on the site's network before the site's
+    /// link (default on; off only in tests of the link path).
     pub lan_library: bool,
     /// Settings backups: when and how many ([`backups`]).
     pub backups: backups::BackupOptions,

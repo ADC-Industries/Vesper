@@ -31,11 +31,8 @@
 //! the stream to each later request's class as that request starts (IDN's
 //! `LinkStream::set_class`, "sends this side's bytes in `class` from now on"; [`Requests`]
 //! finds where each request starts). The server does the same for its answers
-//! (`vesper_server::link_api`). Heads end where hyper ends them (the first empty line, CRLF
-//! or bare LF; empty lines before a request skipped). A chunked request body ends the
-//! tracking: the connection keeps the class it has. So does a WebSocket upgrade the server
-//! switched (`101`, seen in its answer: [`Requests::answer`]); one it refused leaves the
-//! connection normal, never realtime.
+//! (`vesper_server::link_api`). A WebSocket upgrade, or a chunked request body, ends the
+//! tracking: the connection keeps the class it has.
 
 pub use idn_link::stream::Class;
 
@@ -82,11 +79,6 @@ pub const BULK: &[(&str, &str)] = &[
 /// The class of a connection whose first request is `method` `target` (its path, a query
 /// allowed) with `headers` (names in any case).
 pub fn class_of(method: &str, target: &str, headers: &[(&str, &str)]) -> Class {
-    // Absolute-form (`http://host/path`): its path.
-    let target = match target.split_once("://") {
-        Some((_, rest)) if !target.starts_with('/') => rest.find('/').map_or("/", |i| &rest[i..]),
-        _ => target,
-    };
     let path = target.split(['?', '#']).next().unwrap_or_default();
     let Some(path) = path.strip_prefix(protocol::API_PREFIX) else {
         return Class::Normal;
@@ -110,7 +102,10 @@ pub fn class_of(method: &str, target: &str, headers: &[(&str, &str)]) -> Class {
     {
         return Class::Bulk;
     }
-    if content_length(headers).is_some_and(|l| l.is_ok_and(|l| l > BULK_LENGTH)) {
+    if header("content-length")
+        .and_then(|l| l.parse::<u64>().ok())
+        .is_some_and(|l| l > BULK_LENGTH)
+    {
         return Class::Bulk;
     }
     Class::Normal
@@ -135,25 +130,15 @@ fn matches(pattern: &str, path: &str) -> bool {
 pub struct Head<'a> {
     /// `GET`, `PUT`, …
     pub method: &'a str,
-    /// Its path and query (or, absolute-form, its whole URL).
+    /// Its path and query.
     pub target: &'a str,
     /// Its headers, as sent.
     pub headers: Vec<(&'a str, &'a str)>,
 }
 
-/// Where the first request's head ends in `buf` (just past its empty line), if it has: at
-/// the first empty line, `\r\n` or a bare `\n`, as hyper (httparse) ends it.
+/// Where the first request's head ends in `buf` (just past its `\r\n\r\n`), if it has.
 pub fn head_end(buf: &[u8]) -> Option<usize> {
-    head_end_from(buf, 0)
-}
-
-/// [`head_end`], looking only at line ends from `from` on (what was looked at before had
-/// none): a head that comes a byte at a time is scanned once, not again at each byte.
-fn head_end_from(buf: &[u8], from: usize) -> Option<usize> {
-    (from.max(1)..buf.len())
-        .filter(|&i| buf[i] == b'\n')
-        .find(|&i| buf[i - 1] == b'\n' || (i >= 2 && buf[i - 1] == b'\r' && buf[i - 2] == b'\n'))
-        .map(|i| i + 1)
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
 /// Whether `buf` (a connection's first bytes) may still be the start of an HTTP request: a
@@ -166,13 +151,10 @@ pub fn may_be_head(buf: &[u8]) -> bool {
 /// The head at the start of `buf` (which holds it whole, [`head_end`]); `None`: not HTTP.
 pub fn parse_head(buf: &[u8]) -> Option<Head<'_>> {
     let text = std::str::from_utf8(&buf[..head_end(buf)?]).ok()?;
-    let mut lines = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+    let mut lines = text.split("\r\n");
     let mut first = lines.next()?.split(' ');
     let method = first.next().filter(|m| !m.is_empty())?;
-    // Origin-form (`/path`), or absolute-form (`http://host/path`), as hyper takes them.
-    let target = first
-        .next()
-        .filter(|t| t.starts_with('/') || t.starts_with("http://") || t.starts_with("https://"))?;
+    let target = first.next().filter(|t| t.starts_with('/'))?;
     let headers = lines
         .filter_map(|l| l.split_once(':'))
         .map(|(n, v)| (n.trim(), v.trim()))
@@ -184,37 +166,8 @@ pub fn parse_head(buf: &[u8]) -> Option<Head<'_>> {
     })
 }
 
-/// A head's body length from its `Content-Length` headers, as hyper reads them: several
-/// headers, or a comma list, of one value are that value. `None`: none; `Some(Err)`: not a
-/// length (not digits, or values that differ): hyper refuses the request.
-pub fn content_length(headers: &[(&str, &str)]) -> Option<Result<u64, ()>> {
-    let mut len = None;
-    for (_, v) in headers
-        .iter()
-        .filter(|(n, _)| n.eq_ignore_ascii_case("content-length"))
-    {
-        for part in v.split(',').map(str::trim) {
-            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-                return Some(Err(()));
-            }
-            let Ok(n) = part.parse::<u64>() else {
-                return Some(Err(()));
-            };
-            if len.is_some_and(|l| l != n) {
-                return Some(Err(()));
-            }
-            len = Some(n);
-        }
-    }
-    len.map(Ok)
-}
-
 /// Where each request on an app's connection starts, from the bytes the app sends (heads,
 /// and bodies by their `Content-Length`), and the class of the request they belong to.
-///
-/// A WebSocket upgrade's request keeps its class only if the server switches (`101`, seen in
-/// the answer's first bytes, [`Requests::answer`]): refused, the connection is normal from
-/// then on (no longer tracked), so a refused upgrade can't leave later requests realtime.
 #[derive(Debug)]
 pub struct Requests {
     state: State,
@@ -222,18 +175,14 @@ pub struct Requests {
     class: Class,
     /// A head has been whole (or the tracking ended).
     begun: bool,
-    /// Heads read so far.
-    heads: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     /// A request's head, so far in `head`.
     Head,
     /// This many bytes of a request's body still to come.
     Body(u64),
-    /// An upgrade asked: the answer's first bytes so far (whether it is `101`).
-    Upgrading(Vec<u8>),
     /// No longer tracked (a WebSocket, a chunked body, bytes that aren't HTTP).
     Raw,
 }
@@ -245,7 +194,6 @@ impl Default for Requests {
             head: Vec::new(),
             class: Class::Normal,
             begun: false,
-            heads: 0,
         }
     }
 }
@@ -264,17 +212,9 @@ impl Requests {
     /// Takes the next bytes the app sent.
     pub fn feed(&mut self, mut buf: &[u8]) {
         while !buf.is_empty() {
-            match &self.state {
+            match self.state {
                 State::Raw => return,
-                State::Upgrading(_) => {
-                    // The app goes on before the server answered its upgrade: not a
-                    // WebSocket yet, so nothing realtime.
-                    self.class = Class::Normal;
-                    self.state = State::Raw;
-                    return;
-                }
                 State::Body(n) => {
-                    let n = *n;
                     let k = n.min(buf.len() as u64);
                     buf = &buf[k as usize..];
                     self.state = if n == k {
@@ -284,20 +224,9 @@ impl Requests {
                     };
                 }
                 State::Head => {
-                    if self.head.is_empty() {
-                        // Empty lines before a request are skipped (RFC 9112 §2.2; hyper does).
-                        let skip = buf
-                            .iter()
-                            .take_while(|b| matches!(b, b'\r' | b'\n'))
-                            .count();
-                        buf = &buf[skip..];
-                        if buf.is_empty() {
-                            return;
-                        }
-                    }
                     let before = self.head.len();
                     self.head.extend_from_slice(buf);
-                    let Some(end) = head_end_from(&self.head, before.saturating_sub(2)) else {
+                    let Some(end) = head_end(&self.head) else {
                         if self.head.len() > HEAD_MAX || !may_be_head(&self.head) {
                             self.state = State::Raw;
                             self.head = Vec::new();
@@ -313,28 +242,11 @@ impl Requests {
         }
     }
 
-    /// Takes the next bytes the server answered (only an upgrade's answer is looked at).
-    pub fn answer(&mut self, buf: &[u8]) {
-        let State::Upgrading(seen) = &mut self.state else {
-            return;
-        };
-        seen.extend_from_slice(&buf[..buf.len().min(16)]);
-        // `HTTP/1.1 101 …`
-        if seen.len() < 12 && !seen.contains(&b'\n') {
-            return;
-        }
-        if !(seen.starts_with(b"HTTP/1.") && seen.get(8..12) == Some(&b" 101"[..])) {
-            self.class = Class::Normal;
-        }
-        self.state = State::Raw;
-    }
-
     /// A whole head is at the start of `head`: its class, and what follows it.
     fn started_one(&mut self, end: usize) -> State {
         let Some(h) = parse_head(&self.head[..end]) else {
             return State::Raw;
         };
-        self.heads += 1;
         self.class = class_of(h.method, h.target, &h.headers);
         let header = |name: &str| {
             h.headers
@@ -342,16 +254,14 @@ impl Requests {
                 .find(|(n, _)| n.eq_ignore_ascii_case(name))
                 .map(|(_, v)| *v)
         };
-        if header("transfer-encoding").is_some() {
+        if header("upgrade").is_some() || header("transfer-encoding").is_some() {
             return State::Raw;
         }
-        if header("upgrade").is_some() {
-            return State::Upgrading(Vec::new());
-        }
-        match content_length(&h.headers) {
-            None | Some(Ok(0)) => State::Head,
+        match header("content-length").map(|l| l.parse::<u64>()) {
+            None => State::Head,
+            Some(Ok(0)) => State::Head,
             Some(Ok(n)) => State::Body(n),
-            Some(Err(())) => State::Raw,
+            Some(Err(_)) => State::Raw,
         }
     }
 }
@@ -458,30 +368,6 @@ mod tests {
         assert_eq!(h.headers[2], ("Content-Length", "5"));
         assert_eq!(class_of(h.method, h.target, &h.headers), Class::Bulk);
         assert_eq!(head_end(b"GET / HTTP/1.1\r\nHost: x\r\n"), None);
-        // Bare LF line ends, as hyper takes them.
-        assert_eq!(head_end(b"GET / HTTP/1.1\nHost: x\n\nrest"), Some(24));
-        assert_eq!(head_end(b"GET / HTTP/1.1\r\nHost: x\r\n\nrest"), Some(26));
-        assert_eq!(head_end(b"GET / HTTP/1.1\r\nHost: x\n\r\nrest"), Some(26));
-        let h = parse_head(b"GET /api/v1/media/m/file HTTP/1.1\nHost: x\n\n").unwrap();
-        assert_eq!(h.headers, [("Host", "x")]);
-        assert_eq!(class_of(h.method, h.target, &h.headers), Class::Bulk);
-        // Absolute-form: its path.
-        assert_eq!(
-            class_of("GET", "http://h:1/api/v1/media/m/file", &[]),
-            Class::Bulk
-        );
-        // Content-Length as hyper reads it.
-        assert_eq!(content_length(&[("content-length", "5, 5")]), Some(Ok(5)));
-        assert_eq!(
-            content_length(&[("Content-Length", "5"), ("content-length", "5")]),
-            Some(Ok(5))
-        );
-        assert_eq!(
-            content_length(&[("Content-Length", "5"), ("content-length", "6")]),
-            Some(Err(()))
-        );
-        assert_eq!(content_length(&[("Content-Length", "+5")]), Some(Err(())));
-        assert_eq!(content_length(&[("Content-Type", "x")]), None);
         assert!(may_be_head(b"GE"));
         assert!(may_be_head(b"GET /api"));
         assert!(!may_be_head(b"again"));
@@ -519,42 +405,18 @@ mod tests {
             );
             assert_eq!(r.state, State::Head, "pieces of {piece}");
         }
-        // A WebSocket ends the tracking once the server switched: its frames are never read
-        // as requests.
+        // A WebSocket ends the tracking: its frames are never read as requests.
         let mut r = Requests::default();
-        r.feed(b"GET /api/v1/cantor/meters HTTP/1.1\r\nUpgrade: websocket\r\n\r\n");
+        r.feed(b"GET /api/v1/cantor/meters HTTP/1.1\r\nUpgrade: websocket\r\n\r\nPUT /api/v1/codex/uploads/7 HTTP/1.1\r\n\r\n");
         assert_eq!(r.class(), Class::Realtime);
-        r.answer(b"HTTP/1.1 101 Switching Protocols\r\n");
-        r.feed(b"PUT /api/v1/codex/uploads/7 HTTP/1.1\r\n\r\n");
-        assert_eq!((r.class(), &r.state), (Class::Realtime, &State::Raw));
-        // Refused (a wrong key): normal from then on, never realtime.
-        let mut r = Requests::default();
-        r.feed(b"GET /api/v1/cantor/headphones HTTP/1.1\r\nUpgrade: websocket\r\n\r\n");
-        r.answer(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\n\r\n{}");
-        r.feed(b"PUT /api/v1/codex/uploads/7 HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc");
-        assert_eq!((r.class(), &r.state), (Class::Normal, &State::Raw));
-        // The answer in pieces; the app going on before any answer: normal too.
-        let mut r = Requests::default();
-        r.feed(b"GET /api/v1/ws HTTP/1.1\r\nUpgrade: websocket\r\n\r\n");
-        r.answer(b"HTTP/1.");
-        assert_eq!(r.class(), Class::Realtime);
-        r.answer(b"1 101 Switching");
-        assert_eq!((r.class(), &r.state), (Class::Realtime, &State::Raw));
-        let mut r = Requests::default();
-        r.feed(b"GET /api/v1/ws HTTP/1.1\r\nUpgrade: websocket\r\n\r\n");
-        r.feed(b"GET /api/v1/state HTTP/1.1\r\n\r\n");
-        assert_eq!((r.class(), &r.state), (Class::Normal, &State::Raw));
+        assert_eq!(r.state, State::Raw);
         // A chunked body too; bytes that aren't HTTP start nothing.
         let mut r = Requests::default();
         r.feed(b"PUT /api/v1/codex/uploads/7 HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n");
-        assert_eq!((r.class(), &r.state), (Class::Bulk, &State::Raw));
+        assert_eq!((r.class(), r.state), (Class::Bulk, State::Raw));
         let mut r = Requests::default();
         r.feed(b"again");
         assert!(r.started());
-        assert_eq!((r.class(), &r.state), (Class::Normal, &State::Raw));
+        assert_eq!((r.class(), r.state), (Class::Normal, State::Raw));
     }
 }
-
-#[cfg(test)]
-#[path = "class_fuzz.rs"]
-mod fuzz;

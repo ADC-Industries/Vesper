@@ -2,7 +2,6 @@
   // Site ▸ Pairing codes: the server's rolling code (live) and one-time codes made with a role.
   import { useSite } from "../../site/host";
   import PairingCodes from "./PairingCodes.svelte";
-  import OffSiteJoins from "./OffSiteJoins.svelte";
 
   const { page: sitePage } = useSite();
 
@@ -24,4 +23,3 @@
   oncancel={(c) => void sitePage.cancelCode(c)}
   onexpired={() => void sitePage.loadPairingCodes()}
 />
-{#if canAdmin}<OffSiteJoins />{/if}

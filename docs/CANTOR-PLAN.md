@@ -53,8 +53,8 @@ The protocol is in `crates/protocol/README.md`, "Cantor".
 - `cantorChanged` events from the engine's change notifications, coalesced (at most 10 a second).
 - The meters socket `/api/v1/cantor/meters`: binary frames about 20 a second (channels' and
   buses' peak, RMS and gain reduction, loudness), with a channel's spectrum (RTA) on request.
-- Capability `cantor`. The engine's plugin helper (`idn-plugin-host`) is the server's own
-  program, `vesper --idn-helper idn-plugin-host` (IDN Beta72's helpers as calls).
+- Capability `cantor`. The engine's plugin helper (`idn-plugin-host`) ships beside the server
+  in the Linux package and the Windows installer.
 
 ## Transept on Cantor (done in lane C4)
 
@@ -83,11 +83,9 @@ The protocol is in `crates/protocol/README.md`, "Cantor".
   a time) takes 16-bit PCM at 48 kHz in the same chunk format and feeds it on desk input 62. The
   channel that plays it is the engine's talkback channel: a new desk names channel 30 (or the
   nearest free one below) "Talkback"; the admin picks another with `talkback_channel {n}`.
-- **Talk destinations:** `talk {on, wedges, in_ears, devices, room, dim_db, iem_db, iem_dim_db}`
-  (operators): the wedges are the aux buses an admin marks (`wedges {aux}`, kept in
-  `cantor.json`), the in-ears the desk's own talkback into the in-ear mixes (every mix, or the
-  mixes the phones in `devices` play now: `talkback {to_iem, iem_mixes}`, heard over the
-  musician's mix at `iem_db`, the rest dimmed by `iem_dim_db`; IDN Beta66), the room the main bus with the PA dimmed while talking (no dim when the room isn't chosen).
+- **Talk destinations:** `talk {on, wedges, in_ears, room, dim_db}` (operators): the wedges are
+  the aux buses an admin marks (`wedges {aux}`, kept in `cantor.json`), the in-ears the IEM flow,
+  the room the main bus with the PA dimmed while talking (no dim when the room isn't chosen).
   Hold-to-talk sends `talk` on press and release as text on the talkback socket itself (bug run
   1): in order with the microphone, so a quick tap's on and off never pass each other, and the
   socket gone (the PC off the network) the server turns talk off. `talk` through `PATCH` stays
@@ -98,12 +96,7 @@ The protocol is in `crates/protocol/README.md`, "Cantor".
   talking); the engine's per-mix talkback inputs are gone since IDN Beta50, and so is the
   "Phones talk" channel a new desk used to get on the first of them (lane M1). The IEM mix
   commands go through Vesper (`iem_mix` operators, `iem_mix_add` / `iem_mix_delete` admins); the
-  "my mix" phone app comes later. The desk's in-ear side for the phones' receivers (lane
-  IEM-SERVE, wave 4) is the server's phones' port (`src/cantor/iem_port.rs`; protocol README,
-  "Cantor ▸ Phones"): HTTPS 29215 for an `iem:` token alone (one per phone naming every mix it
-  may use, `iem:a,b,c`), served through the hosted
-  desk's own front (`idn_web::engine::handle_as`, `Console::events_as`), tokens and the port's
-  certificate from the desk's own membership of the site (a member "Cantor" while Cantor is on).
+  "my mix" phone app comes later.
 - **Saving the desk:** since IDN v0.4.9-Beta48 dropping the engine's `Console` finishes a
   recording and saves the desk and the plugins' states. Vesper stops the desk by dropping it, both
   at the server's stop and when Cantor is turned off; it never runs IDN's process-wide shutdown
@@ -156,95 +149,6 @@ The protocol is in `crates/protocol/README.md`, "Cantor".
   (`outputMs` in the status) and the desk's block; the socket path holds 10 ms chunks plus the
   browser's scheduling.
 - Talkback stays on its WebSocket.
-
-## Cantor Live: recording and virtual soundcheck (lane Cantor Live 1)
-
-The program is called **Cantor | Live** wherever users read it (window, app, menus, desktop
-entry, the Launcher's tile, Oriel, releases); only the Windows shortcut files say "Cantor Live"
-(a file name can't hold "|"). The family stays "Vesper Cantor", and "Cantor | Studio" is a
-later program's name only. Identifiers that an installed update depends on stay
-(`productName` "Vesper Cantor", package and program `vesper-cantor`, `org.vesper.cantor`, tags
-`cantor-v*`, `/api/v1/cantor`, `PcApp` `cantor`).
-
-IDN's desk records and plays back; Vesper drives it:
-- **Record:** `record_start {channels?, name?}` / `record_stop` through `PATCH /api/v1/cantor`
-  (operators); IDN's default format (32-bit float). Not while a soundcheck plays (`409`).
-- **Where:** with the Codex hosted on this server, the desk's `ConsoleConfig::library` /
-  `Console::use_library` is the Codex's library folder: a recording is one library item of kind
-  `recording` (in `Recordings/`), never listed by Oriel's media browser (`MEDIA_KINDS`) and never
-  shared between campuses (IDN's library keeps recordings local). Without it, the desk's own
-  folder.
-- **List, rename, delete:** `GET /api/v1/cantor/recordings` joins IDN's `recordings()`, the
-  recording in progress and each folder's facts; rename sets the library item's title; delete
-  is the library's (confirmed in the app; refused while recorded or played back). A recording in
-  the desk's own folder can't be renamed or deleted from Vesper (IDN has no call for it).
-- **Waveforms:** `GET /api/v1/cantor/peaks` from IDN's peaks, all tracks folded.
-- **Virtual soundcheck:** `soundcheck`, `soundcheck_transport`, `soundcheck_live`,
-  `soundcheck_loop` (0.5–1.5×, pitch kept); not while recording (`409`).
-- **Load the desk from a recording:** `snapshot_from_recording` saves a new snapshot (never over
-  one that exists); the app recalls it only on the operator's confirmation.
-- Not in this lane: markers, the track player, the offline desk, exports, mix moves.
-
-## Cantor Live: auto-mix, audio follows video, starters, feedback (lane Cantor Live 2)
-
-All IDN's desk; Vesper offers and guards it (`crates/vesper-server/src/cantor/live.rs`):
-- **Auto-mix (L3):** the desk switch (operators: `desk {automix}`, Tools ▸ Auto-mix) and per
-  channel "in the auto-mix" and its weight (the channel window's Sends & Output); the strip's
-  AUTO badge (lit while the desk's switch is on). Help: speech microphones, not music.
-- **Audio follows video (L4):** a channel follows a camera of the Transept this server runs (the
-  engine's `follows`, the camera's name); Vesper points `afv.switcher` at `HOST (Transept)` as a
-  camera is given. No switcher here: the control is disabled and says so (`409` from the
-  server). The strip's CAM badge.
-- **Starters (L5):** IDN's "Spoken service" and "Worship band", offered on a new desk and from
-  the Snapshot menu ("Start from…"), always after a confirmation that it replaces the layout.
-  IDN keeps no snapshot first, so the server saves "Before <starter>" before applying one.
-- **Feedback:** per bus `off | detect | notch` in the bus editor; a ringing bus's strip shows
-  "Feedback 2.47 kHz" until IDN says `over`; in `notch` the notches (up to six) with "Clear
-  notches". From `CantorStatus.feedback`, looked at every half second.
-
-## Cantor Live: markers and the track player (lane Cantor Live 3)
-
-All IDN's desk; Vesper offers and guards it (`crates/vesper-server/src/cantor/markers.rs`,
-`tracks.rs`):
-- **Markers (L7):** while recording, the Marker button in the header (or the M key) drops one
-  at the moment it was pressed (`record_marker` with `ago_ms`, at most 10 s back), named and
-  coloured after if wanted. Vesper drops markers itself while recording: when the slide layer
-  shows another presentation or playlist item, "Song: / Scripture: / Presentation: <title>"
-  (kind `song` / `scripture` / `presentation`), and "Section: <header>" (kind `section`) when
-  the item sits under another playlist header (the playlist headers are how an operator marks a
-  sermon or a section). `data` carries the presentation and playlist item IDs. The title is the
-  church's own data and stays on the site. An admin setting (`auto_markers`, on by default)
-  turns them off. Recordings: the markers on each waveform; in the soundcheck a Markers panel:
-  go to one, previous/next, add at the playhead, rename, recolour, move, delete.
-- **Track player (L8):** a track is a folder of WAV stems plus IDN's `track.json` (name, tempo,
-  time signature, count-in `own|desk`, stems with roles, sections). IDN's media library has no
-  kind for tracks, so they live in the desk's tracks folder, `machine/cantor/tracks/<track>/`
-  (`ConsoleConfig::tracks`), outside settings backups. The Tracks page uploads a picked folder
-  one stem at a time (`PUT /cantor/tracks/{t}/files/{f}`, RIFF/RF64 WAVE only, 2 GiB a file);
-  a folder with its own `track.json` is described by it (converted in the browser), else the
-  operator describes it (each stem's role guessed from its file name). Vesper keeps the set
-  list (`set_list`); the player loads it (`player_load`). Transport, sections (jump at the bar
-  line or at once), vamp, count-in (the track's own, else the desk's click), stop with a fade,
-  next with no gap: IDN's `player_*`, operators. Where each stem role plays (`player_patch`)
-  and a channel's `iem_only` (the in-ears hear it, never main, groups, aux, FX, stream, matrix
-  or the recordings) are admins'; the page marks in-ear-only channels and warns when a click or
-  guide would reach the room. The player and a soundcheck are one at a time (`409` both ways).
-- **A slide starts a track:** the slide action `cantorTrack {track, countIn}` ("Start Track" in
-  Oriel's Add Action menu): the player loads the set list from that track on (or the track
-  alone when it isn't in the set) and counts it in (1 bar on the desk's click, or the track's
-  own count-in). Only from an operator's trigger; a soundcheck makes it a no (said in the
-  show's problems). Its track must exist when the slide is saved.
-- **Control surfaces (L6):** Config ▸ Control surfaces (admins, `/cantor/surfaces`): a Mackie
-  Control surface by MIDI port name (`idn_mixer::surface::Surface`) and OSC on a UDP port with
-  an allow list of senders (`idn_mixer::osc::Osc`). Off by default, kept in Vesper's settings,
-  started with the desk and dropped before it stops. IDN gives both full control on the LAN
-  with no sign-in (OSC's only guard is the allow list), which the card says plainly. No mapping
-  editor (the desk's own mapping). A Mackie surface that stops answering is opened again when
-  the card reads the surfaces. Who is on the OSC port (IDN Beta69, `Console::osc_clients()`):
-  the card lists the senders connected now (last heard, what each last sent, subscribed,
-  meters, held back) and the refused ones with "Allow this address" (adds it to the allow
-  list). It reads them on opening, when the status's `osc` counts change, and every 10 s while
-  OSC listens.
 
 ## Lanes and waves
 

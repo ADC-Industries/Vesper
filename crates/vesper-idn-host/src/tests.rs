@@ -197,12 +197,6 @@ impl HostedNode for FakeHandle {
         called(format!("forget {which}"));
         Err("refused: the active site".into())
     }
-    fn set_own_site_manager(&self, sm: Option<(&Path, &str)>) {
-        called(format!(
-            "own_site_manager {:?}",
-            sm.map(|(d, s)| (d.display().to_string(), s.to_string()))
-        ));
-    }
     fn notices_since(&self, seq: u64) -> (Vec<Notice>, u64) {
         NOTICES.with(|n| {
             let all = n.borrow();
@@ -471,10 +465,6 @@ fn a_hosted_node_joins_leaves_and_checks_tokens() {
     assert_eq!(n.sites_found()[0].server(), "192.0.2.1:5960");
     // The Node's refusal comes back as it said it.
     assert!(n.leave_site().unwrap_err().contains("locked"));
-    // The Site Manager this program runs beside it.
-    n.set_own_site_manager(Some((Path::new("sm"), "127.0.0.1:5960")))
-        .unwrap();
-    n.set_own_site_manager(None).unwrap();
     assert_eq!(
         calls(),
         [
@@ -483,8 +473,6 @@ fn a_hosted_node_joins_leaves_and_checks_tokens() {
             "join 482913",
             "search",
             "leave",
-            "own_site_manager Some((\"sm\", \"127.0.0.1:5960\"))",
-            "own_site_manager None",
         ]
     );
     n.stop().unwrap();
@@ -507,7 +495,6 @@ fn a_client_cant_change_the_machines_membership() {
     );
     assert!(n.set_site(None).is_err());
     assert!(n.leave_site().is_err());
-    assert!(n.set_own_site_manager(None).is_err());
     assert!(n.token_check("x").is_none());
     assert!(n.sites_found().is_empty());
     n.search_sites();
@@ -689,10 +676,6 @@ fn the_auto_switch_goes_to_the_hosting_config() {
         "the local API for the machine's other programs (the Launcher)"
     );
     assert_eq!(cfg.auto_switch, Some(false));
-    // IDN's programs folder is the process's (set by `programs::init`, else the program's
-    // own): never one IDN would refuse as differing from it.
-    assert_eq!(cfg.programs_dir, crate::programs::dir());
-    assert!(cfg.programs_dir.is_some());
     assert_eq!(cfg.product.as_deref(), Some("vesper"));
     assert_eq!(cfg.product_version.as_deref(), Some("0.5.1"));
     assert_eq!(

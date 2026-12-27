@@ -13,7 +13,6 @@ import { creds } from "./prefs";
 import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";
 import { showView } from "./show.svelte";
-import { binOrder } from "./liveUses.svelte";
 
 class MediaState {
   // The bottom bin's Media tab
@@ -91,8 +90,6 @@ class MediaState {
   }
 
   async selectAudioSource(s: AudioSource) {
-    // Opened (again) by the operator: a "Last used" order is taken afresh.
-    binOrder.thaw("audioBin");
     this.audioSource = s;
     creds.setPref("audioSource", `${s.kind}:${s.id}`);
     await this.loadAudio();
@@ -184,7 +181,6 @@ class MediaState {
   // ---------------------------------------------------------------- media bin
 
   async selectMediaBin(id: string) {
-    binOrder.thaw("binItems");
     this.mediaBinId = id;
     creds.setPref("mediaBin", id);
     await this.loadMediaBin();

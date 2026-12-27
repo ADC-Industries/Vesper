@@ -11,7 +11,7 @@
 // - Snapshots: what a recall takes and its default fade; the recall safes.
 // - Engine: the clock and the block size ("Apply & restart audio").
 
-import type { CantorCommand, CantorLayer, CantorLayerStrip, CantorOscClient, CantorOscCount, CantorRecallScope, CantorSource, CantorSources, CantorSurfaces, PutCantorSurfaces } from "$protocol";
+import type { CantorCommand, CantorLayer, CantorLayerStrip, CantorRecallScope, CantorSource, CantorSources } from "$protocol";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
@@ -20,120 +20,15 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const num = (v: unknown, d: number): number => (typeof v === "number" && Number.isFinite(v) ? v : d);
 const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : d);
 
-export type SectionId = "routing" | "io" | "desk" | "monitoring" | "snapshots" | "surfaces" | "engine";
+export type SectionId = "io" | "desk" | "monitoring" | "snapshots" | "engine";
 
 export const SECTIONS: { id: SectionId; label: string; hint: string }[] = [
-  { id: "routing", label: "Routing", hint: "Where inputs come from and outputs go" },
   { id: "io", label: "Inputs & outputs", hint: "Sources on IDN, named outputs, who listens" },
   { id: "desk", label: "Desk", hint: "Names, colours, custom layers" },
   { id: "monitoring", label: "Monitoring & IEM", hint: "Talkback, wedges, headphones" },
   { id: "snapshots", label: "Snapshots", hint: "Recall scope, fade, safes" },
-  { id: "surfaces", label: "Control surfaces", hint: "Mackie Control faders, OSC tablets" },
-  { id: "engine", label: "Engine", hint: "Clock, block size, the desk on or off" },
+  { id: "engine", label: "Engine", hint: "Clock, block size" },
 ];
-
-/** The section a URL hash names (`#config/routing`), else the first. */
-export function sectionOf(name: string): SectionId {
-  return SECTIONS.find((s) => s.id === name)?.id ?? "routing";
-}
-
-/** Config ▸ Control surfaces' OSC allow list as typed (addresses split by commas, spaces or
- *  lines), and what's wrong with it (null: nothing; the server checks again). OSC has no
- *  password, so it takes at least one address. */
-export function readAllowList(text: string): { allow: string[]; problem: string | null } {
-  const allow = [...new Set(text.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean))];
-  if (allow.length === 0) return { allow, problem: "List at least one address: OSC has no password" };
-  const v4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
-  const bad = allow.find((a) => !v4.test(a) && !(a.includes(":") && /^[0-9a-f:.]+$/i.test(a)));
-  if (bad) return { allow, problem: `“${bad}” isn't an IP address (such as 192.168.1.40)` };
-  if (allow.length > MAX_OSC_ALLOW) return { allow, problem: `At most ${MAX_OSC_ALLOW} addresses` };
-  return { allow, problem: null };
-}
-
-/** An OSC port as typed: 1024–65535, else why not. */
-export function oscPortProblem(port: number): string | null {
-  return Number.isInteger(port) && port >= 1024 && port <= 65535 ? null : "The OSC port is 1024 to 65535";
-}
-
-/** The most addresses an OSC allow list holds (protocol's `CANTOR_MAX_OSC_ALLOW`). */
-export const MAX_OSC_ALLOW = 32;
-
-/** How often Control surfaces reads who is on the OSC port while it shows them (ms); it reads
- *  them at once too when the status's counts change. */
-export const OSC_PEOPLE_EVERY_MS = 10_000;
-
-/** How long ago, in words: "just now", "12 s ago", "3 min ago", "2 h ago". */
-export function agoText(s: number): string {
-  const t = Math.max(0, Math.floor(s));
-  if (t < 2) return "just now";
-  if (t < 60) return `${t} s ago`;
-  if (t < 3600) return `${Math.floor(t / 60)} min ago`;
-  return `${Math.floor(t / 3600)} h ago`;
-}
-
-/** Seconds since a sender was heard, counted on from the read (`agoS` then, `readAt` ms). */
-export const agoNow = (agoS: number, readAt: number, now: number) => agoS + Math.max(0, now - readAt) / 1000;
-
-/** A sender with its port: `192.168.1.40:9001`, `[fe80::1]:9001`. */
-export const senderText = (address: string, port: number) => (address.includes(":") ? `[${address}]:${port}` : `${address}:${port}`);
-
-/** The marks shown beside a connected sender. */
-export function oscMarks(c: Pick<CantorOscClient, "subscriber" | "meters" | "held">): { label: string; hint: string; warn?: boolean }[] {
-  const out: { label: string; hint: string; warn?: boolean }[] = [];
-  if (c.subscriber) out.push({ label: "subscribed", hint: "It gets every change made on the desk" });
-  if (c.meters) out.push({ label: "meters", hint: "It gets the meters too, ten times a second" });
-  if (c.held) out.push({ label: "held back", hint: "It asks for more than the desk sends one address a second: some updates wait", warn: true });
-  return out;
-}
-
-/** "1 message", "12 messages". */
-export const messagesText = (n: number) => `${n} ${n === 1 ? "message" : "messages"}`;
-
-/** The status's OSC counts as one key (Control surfaces reads the list again when it changes):
- *  with the refused senders' key, so a new refused sender changes it even once the count stays
- *  at 16. */
-export const oscCountKey = (c: CantorOscCount | null | undefined) => (c ? `${c.clients}/${c.subscribers}/${c.refused}/${c.refusedKey}` : "");
-
-/** Control surfaces' edit fields, as typed. */
-export interface SurfaceFields {
-  mackieOn: boolean;
-  mackiePort: string;
-  oscOn: boolean;
-  oscPort: number;
-  allowText: string;
-}
-
-/** The edit fields from a read (a Mackie port not set: the first MIDI input that looks like one). */
-export function surfaceFields(v: CantorSurfaces): SurfaceFields {
-  return {
-    mackieOn: !!v.mackie.port,
-    mackiePort: v.mackie.port ?? v.midiInputs.find((p) => /mackie|x-touch|mcu|control/i.test(p)) ?? v.midiInputs[0] ?? "",
-    oscOn: v.osc.on,
-    oscPort: v.osc.port,
-    allowText: v.osc.allow.join(", "),
-  };
-}
-
-/** The fields are as a read wrote them, character for character (nothing typed since; a
- *  half-typed "192.168.1.40, " is a change even though it reads as the same list). */
-export const sameFields = (a: SurfaceFields, b: SurfaceFields) =>
-  a.mackieOn === b.mackieOn && a.mackiePort === b.mackiePort && a.oscOn === b.oscOn && a.oscPort === b.oscPort && a.allowText === b.allowText;
-
-/** `PUT /cantor/surfaces` allowing `address` too: the settings as read with it added to OSC's
- *  allow list, on that read's `rev` (the server refuses it, `409`, if they changed since), else
- *  why it can't. */
-export function allowAddressPut(s: CantorSurfaces, address: string): { put: PutCantorSurfaces } | { problem: string } {
-  if (!s.osc.on) return { problem: "OSC is off" };
-  if (s.osc.allow.includes(address)) return { problem: `${address} is allowed already` };
-  if (s.osc.allow.length >= MAX_OSC_ALLOW) return { problem: `The allow list is full (${MAX_OSC_ALLOW} addresses)` };
-  return {
-    put: {
-      rev: s.rev,
-      ...(s.mackie.port ? { mackie: s.mackie.port } : {}),
-      osc: { port: s.osc.port, allow: [...s.osc.allow, address] },
-    },
-  };
-}
 
 /** The colours a name can take (the console's strip colours), and none. */
 export const COLOURS = ["#3b5ba0", "#2f7d6b", "#8b4fa8", "#b8456b", "#b9772a", "#4a6e8a", "#2e8a86", "#7a5bd6", "#6b6f7a", ""];

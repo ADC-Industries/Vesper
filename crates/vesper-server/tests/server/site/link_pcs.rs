@@ -658,9 +658,11 @@ async fn a_pc_pairing_again_revokes_its_link_machine_from_before() {
 /// Lane N1 A: one name per machine, its IDN Node's own. A Launcher's PC joins with its token
 /// (whose name is only the label it enrolls as) and its Node is named after the PC's row; a
 /// rename of the row renames the Node; the site's lists (devices, linked machines) show it.
-/// The machine is on the link alone: the Site Manager sends its Node settings there (IDN
-/// v0.4.29-Beta64+).
+/// Ignored until IDN answers: Beta63's Site Manager refuses `SiteCommand::Node {name}` for a
+/// machine on the link alone ("that machine isn't online, or doesn't run an IDN Node"); run it
+/// with `--run-ignored all` on a new IDN release.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "IDN Beta63 refuses a Node setting for a machine on the link alone (asked of IDN)"]
 async fn a_pcs_machine_is_named_by_its_row_through_its_node() {
     let fx = fixture("link-pc-names");
     let (server, http_port) = linked_site(&fx).await;

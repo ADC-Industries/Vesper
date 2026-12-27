@@ -58,59 +58,6 @@ struct OpenRequest {
 struct Opened {
     window: Arc<Window>,
     size: Arc<AtomicU64>,
-    target: SurfaceWindow,
-}
-
-/// What a GPU surface is made from: the window with its raw handles, read once on the loop's
-/// thread. On Windows winit answers a window's handle on the event loop's thread only ("the
-/// underlying handle is not available" anywhere else), and the surface is made on the
-/// output's thread, again after a GPU reset; the handles themselves (an `HWND`, an X11
-/// window, a Wayland surface) may be used from any thread to make a surface.
-#[derive(Clone)]
-struct SurfaceWindow {
-    /// Keeps the window, and so the handles, alive as long as any surface made from them.
-    _window: Arc<Window>,
-    window: winit::raw_window_handle::RawWindowHandle,
-    display: winit::raw_window_handle::RawDisplayHandle,
-}
-
-// SAFETY: the raw handles are plain identifiers of a window that `_window` keeps alive; they
-// are only handed to the GPU's surface creation, which every platform here allows off the
-// window's thread.
-unsafe impl Send for SurfaceWindow {}
-// SAFETY: as above; nothing is mutated through them.
-unsafe impl Sync for SurfaceWindow {}
-
-impl SurfaceWindow {
-    /// Reads `window`'s handles; call on the event loop's thread.
-    fn of(window: &Arc<Window>) -> anyhow::Result<SurfaceWindow> {
-        use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-        Ok(SurfaceWindow {
-            window: window.window_handle()?.as_raw(),
-            display: window.display_handle()?.as_raw(),
-            _window: window.clone(),
-        })
-    }
-}
-
-impl winit::raw_window_handle::HasWindowHandle for SurfaceWindow {
-    fn window_handle(
-        &self,
-    ) -> Result<winit::raw_window_handle::WindowHandle<'_>, winit::raw_window_handle::HandleError>
-    {
-        // SAFETY: the handle is of the live window `_window` holds.
-        Ok(unsafe { winit::raw_window_handle::WindowHandle::borrow_raw(self.window) })
-    }
-}
-
-impl winit::raw_window_handle::HasDisplayHandle for SurfaceWindow {
-    fn display_handle(
-        &self,
-    ) -> Result<winit::raw_window_handle::DisplayHandle<'_>, winit::raw_window_handle::HandleError>
-    {
-        // SAFETY: the display outlives the window `_window` holds.
-        Ok(unsafe { winit::raw_window_handle::DisplayHandle::borrow_raw(self.display) })
-    }
 }
 
 enum Cmd {
@@ -249,23 +196,10 @@ fn placement(platform: Platform, fullscreen: bool, monitor: Rect) -> Placement {
 }
 
 /// Whether a window at `win` stays on its monitor `mon` (a pixel of slack for rounding).
-#[cfg(test)]
 fn on_monitor(win: Rect, mon: Rect) -> bool {
     let (wx, wy, ww, wh) = (win.0 as i64, win.1 as i64, win.2 as i64, win.3 as i64);
     let (mx, my, mw, mh) = (mon.0 as i64, mon.1 as i64, mon.2 as i64, mon.3 as i64);
     wx >= mx - 1 && wy >= my - 1 && wx + ww <= mx + mw + 1 && wy + wh <= my + mh + 1
-}
-
-/// Whether a full screen window at `win` covers its monitor `mon`, all of it and no more (a
-/// pixel of slack for rounding). On the monitor but smaller counts as not covering: Windows
-/// shrinks or grows a window that lands on a monitor with another scale (a 1920×1080 window
-/// from a 150 % desktop arrives 1280×720 on a 100 % projector).
-fn covers(win: Rect, mon: Rect) -> bool {
-    let near = |a: i64, b: i64| (a - b).abs() <= 1;
-    near(win.0 as i64, mon.0 as i64)
-        && near(win.1 as i64, mon.1 as i64)
-        && near(win.2 as i64, mon.2 as i64)
-        && near(win.3 as i64, mon.3 as i64)
 }
 
 fn platform(el: &ActiveEventLoop) -> Platform {
@@ -378,7 +312,6 @@ impl App {
         let window = Arc::new(el.create_window(attrs)?);
         window.set_cursor_visible(!plan.hide_pointer);
         show(&window, plan.no_activate);
-        let target = SurfaceWindow::of(&window)?;
         let s = window.inner_size();
         let size = Arc::new(AtomicU64::new(pack((s.width, s.height))));
         self.windows.insert(
@@ -389,20 +322,11 @@ impl App {
                 monitor: req.fullscreen.then_some(req.monitor),
             },
         );
-        // The OS may already have resized it for its monitor's scale while it was made.
-        self.keep_on_monitor(el, window.id());
-        let s = window.inner_size();
-        size.store(pack((s.width, s.height)), Ordering::Release);
-        Ok(Opened {
-            window,
-            size,
-            target,
-        })
+        Ok(Opened { window, size })
     }
 
     /// A full screen window that left its monitor (the OS moves windows off a monitor that
-    /// is unplugged, or rearranges them on a resolution change) or no longer covers it (the
-    /// OS resized it for the monitor's scale) goes back over it, or hides
+    /// is unplugged, or rearranges them on a resolution change) goes back over it, or hides
     /// when the monitor is gone: it never shows on another monitor. Its output is rebuilt
     /// by the next hot-plug poll.
     fn keep_on_monitor(&mut self, el: &ActiveEventLoop, id: WindowId) {
@@ -418,10 +342,10 @@ impl App {
         };
         let at = (pos.x, pos.y, size.width, size.height);
         match find_monitor(el, name) {
-            Some(m) if covers(at, rect_of(&m)) => {}
+            Some(m) if on_monitor(at, rect_of(&m)) => {}
             Some(m) if platform(el) != Platform::Wayland => {
                 let (x, y, mw, mh) = rect_of(&m);
-                tracing::info!(display = %name, "the output window doesn't cover its monitor: putting it back over it");
+                tracing::info!(display = %name, "the output window moved off its monitor: putting it back");
                 w.set_outer_position(PhysicalPosition::new(x, y));
                 let _ = w.request_inner_size(PhysicalSize::new(mw, mh));
             }
@@ -499,25 +423,9 @@ impl ApplicationHandler<Cmd> for App {
                 }
                 self.keep_on_monitor(el, id);
             }
-            WindowEvent::ScaleFactorChanged {
-                mut inner_size_writer,
-                ..
-            } => {
-                // A full screen window is as many pixels as its monitor, whatever the scale:
-                // without this the OS's new size (the old one times the change of scale) is
-                // taken.
-                if let Some(m) = self
-                    .windows
-                    .get(&id)
-                    .and_then(|o| o.monitor.as_deref())
-                    .and_then(|name| find_monitor(el, name))
-                {
-                    let (_, _, w, h) = rect_of(&m);
-                    let _ = inner_size_writer.request_inner_size(PhysicalSize::new(w, h));
-                }
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 self.keep_on_monitor(el, id)
             }
-            WindowEvent::Moved(_) => self.keep_on_monitor(el, id),
             // The window belongs to its output: it closes when the output is removed or
             // changed in Oriel, not from the desktop (no accidental Alt+F4 during a service).
             WindowEvent::CloseRequested => {}
@@ -605,7 +513,7 @@ impl DisplaySource for WindowDisplays {
             e
         };
         let presenter = render::present::WindowPresenter::new(
-            opened.target.clone(),
+            opened.window.clone(),
             unpack(opened.size.load(Ordering::Acquire)),
         )
         .map_err(close)?;
@@ -623,7 +531,6 @@ impl DisplaySource for WindowDisplays {
             name: format!("Display: {}", display.connector),
             presenter: Healing::new(presenter),
             window: opened.window,
-            target: opened.target,
             size: opened.size,
         }))
     }
@@ -699,8 +606,6 @@ struct WindowSink {
     name: String,
     presenter: Healing<render::present::WindowPresenter>,
     window: Arc<Window>,
-    /// What a new surface is made from after a GPU reset.
-    target: SurfaceWindow,
     size: Arc<AtomicU64>,
 }
 
@@ -714,12 +619,12 @@ impl FrameSink for WindowSink {
         let size = unpack(self.size.load(Ordering::Acquire));
         // After a GPU reset, present from the replacement device (the old surface goes
         // first); while that can't be made the output reports failing and it is retried.
-        let (target, name) = (&self.target, &self.name);
+        let (window, name) = (&self.window, &self.name);
         let p = self.presenter.get(
             Instant::now(),
             |p| p.is_lost(),
             || {
-                let p = render::present::WindowPresenter::new(target.clone(), size)?;
+                let p = render::present::WindowPresenter::new(window.clone(), size)?;
                 tracing::warn!(display = %name, adapter = %p.info().adapter, "presenting again after a GPU reset");
                 Ok(p)
             },
@@ -742,7 +647,7 @@ impl Drop for WindowSink {
 
 #[cfg(test)]
 mod tests {
-    use super::{HEAL_FIRST, Healing, Platform, covers, on_monitor, placement};
+    use super::{HEAL_FIRST, Healing, Platform, on_monitor, placement};
     use std::time::{Duration, Instant};
 
     /// D02-2: a presenter lost in a GPU reset whose first re-make fails is made again later
@@ -809,18 +714,6 @@ mod tests {
         // Moved to the operator's monitor (unplugged projector) or spanning both.
         assert!(!on_monitor((0, 0, 1920, 1080), mon));
         assert!(!on_monitor((1000, 0, 1920, 1080), mon));
-    }
-
-    #[test]
-    fn a_full_screen_window_covers_its_monitor_exactly() {
-        let mon = (4720, 522, 1920, 1080);
-        assert!(covers(mon, mon));
-        assert!(covers((4721, 522, 1919, 1081), mon));
-        // On the monitor but resized by the OS for another scale (150 % → 100 %).
-        assert!(!covers((4720, 522, 1280, 720), mon));
-        // Bigger than the monitor (100 % → 150 %), or moved off it.
-        assert!(!covers((4720, 522, 2880, 1620), mon));
-        assert!(!covers((0, 0, 1920, 1080), mon));
     }
 
     #[test]

@@ -2,9 +2,8 @@
 //! Two servers in this test process (A, the site's server with the Codex; B, a show box of A's
 //! site) and an IDN Node the test hosts for B (as B's own would be), joined to A's link with a
 //! machine token for B. B's mirror is told to take the link through that Node
-//! (`Mirror::set_link_source`), and its network path to A is broken (`Mirror::set_lan_path`):
-//! a box that started on the network and lost its path there, its library found there left
-//! open (it must move by itself, without a restart). Synthetic media only.
+//! (`Mirror::set_link_source`), and to stop looking on the network (`set_lan_library`): a box
+//! as if off site. Synthetic media only.
 //!
 //! - A offers its own library over its link (the default) and tells B so in its hello; B,
 //!   not finding it on the network, takes its media over the link (`sync.mediaVia` `link`,
@@ -153,7 +152,7 @@ async fn a_show_box_off_the_network_takes_its_media_over_the_sites_link() {
     requests_through(&t, &node);
 
     // Off the network: over the link (A offers its own library there by default).
-    t.b.shared.mirror.set_lan_path(false);
+    t.b.shared.mirror.set_lan_library(false);
     until("B's media come over the site's link", 60, || async {
         media_via(&t).await == "link"
     })
@@ -198,7 +197,7 @@ async fn a_show_box_off_the_network_takes_its_media_over_the_sites_link() {
     );
 
     // The network back: the library is taken there again at a poll.
-    t.b.shared.mirror.set_lan_path(true);
+    t.b.shared.mirror.set_lan_library(true);
     until("B's media come on the network again", 60, || async {
         media_via(&t).await == "lan"
     })
@@ -222,7 +221,7 @@ async fn a_show_box_off_the_network_gets_new_documents_and_writes_through_over_t
     requests_through(&t, &node);
 
     // Off the network: documents and media over the site's link.
-    t.b.shared.mirror.set_lan_path(false);
+    t.b.shared.mirror.set_lan_library(false);
     until("B asks its Codex over the site's link", 60, || async {
         docs_via(&t).await == "link" && media_via(&t).await == "link"
     })
@@ -264,7 +263,7 @@ async fn a_show_box_off_the_network_gets_new_documents_and_writes_through_over_t
     .await;
 
     // Back on the network: asked there again at a poll.
-    t.b.shared.mirror.set_lan_path(true);
+    t.b.shared.mirror.set_lan_library(true);
     until("B asks its Codex on the network again", 60, || async {
         docs_via(&t).await == "lan"
     })

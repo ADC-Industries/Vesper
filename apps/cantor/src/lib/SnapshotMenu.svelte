@@ -2,8 +2,7 @@
   // The header's Snapshot menu (CantorConsoleB): the snapshot recalled last on its button
   // ("changed" once the desk moved since); the desk's snapshots in a popover. A row recalls
   // its snapshot over its kept fade (operators too). Admins also add one (the desk as it is
-  // now), copy or update the active one, and delete it after the design's confirmation. "Start
-  // from…" (operators) opens the starters with their confirmation (StartersDialog).
+  // now), copy or update the active one, and delete it after the design's confirmation.
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import Plus from "lucide-svelte/icons/plus";
   import Popover from "@vesper/ui/Popover.svelte";
@@ -13,13 +12,11 @@
   import { copyName, deleteCmd, newSnapshotName, recallCmd, saveCmd } from "./console/commands";
   import { snapshotMenu } from "./console/snapshots";
   import { safeNames } from "./console/desk";
-  import StartersDialog from "./console/StartersDialog.svelte";
 
   let open = $state(false);
   /** What a recall leaves as it is (recall safes). */
   let safes = $derived(session.deskView ? safeNames(session.deskView) : []);
   let confirm = $state<string | null>(null);
-  let startersOpen = $state(false);
   let menu = $derived(
     snapshotMenu({
       names: session.deskInfo?.snapshots ?? [],
@@ -105,17 +102,12 @@
         <button type="button" class="add" onclick={add} disabled={!menu.canAdd} title={menu.addTip}>
           <Plus size={14} strokeWidth={2.5} aria-hidden="true" />Add snapshot
         </button>
-        <button type="button" class="from" onclick={() => ((open = false), (startersOpen = true))} disabled={!session.deskView?.starters.length} title="Set the desk up from a starter (Spoken service, Worship band): it replaces the desk’s layout, after a confirmation" data-testid="start-from">Start from…</button>
         <button type="button" class="del" onclick={askDelete} disabled={!menu.admin || !menu.active} title={!menu.admin ? menu.adminTip : menu.active ? `Delete ${menu.active.name}` : "No snapshot is active"}>Delete</button>
       </div>
       {#if !menu.admin}<p class="later">{menu.adminTip}.</p>{/if}
     </Popover>
   {/if}
 </div>
-
-{#if startersOpen}
-  <StartersDialog starters={session.deskView?.starters ?? []} onclose={() => (startersOpen = false)} />
-{/if}
 
 {#if confirm}
   <div class="modal">
@@ -313,19 +305,6 @@
     font-weight: 700;
     cursor: pointer;
   }
-  .from {
-    flex: none;
-    height: 32px;
-    padding: 0 10px;
-    border-radius: 6px;
-    border: 1px solid #3a3d46;
-    background: #22252b;
-    color: var(--text);
-    font-size: 12.5px;
-    font-weight: 700;
-    cursor: pointer;
-  }
-  .from:disabled,
   .add:disabled,
   .del:disabled {
     opacity: 0.45;

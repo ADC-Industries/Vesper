@@ -36,9 +36,6 @@ class Session {
   get deskInfo(): DeskInfo | null {
     return this.cantor?.running ? deskInfo(this.desk) : null;
   }
-  /** When `desk` was last taken (ms, `Date.now()`): running clocks (the recording's time, the
-   *  soundcheck's place) count on from it. */
-  deskReadAt = $state(0);
   /** Where `desk` was read from (null: none yet): an older read never replaces it. */
   private deskMark: StateMark | null = null;
   /** An action's failure, shown where it was asked (Turn on, Sign in). */
@@ -160,24 +157,10 @@ class Session {
     }
   }
 
-  /** Reads the desk's state again (the recording's and the soundcheck's place change without
-   *  the desk's version moving: the Recordings page and the record button poll while they run). */
-  async reread(): Promise<void> {
-    if (this.conn) await this.readCantor(this.conn);
-  }
-
   /** Turns Cantor on in this server (admins: `PUT /api/v1/cantor`). */
   async turnOn(): Promise<void> {
     await this.act(async (conn) => {
       const c = await putCantor(conn, { enabled: true });
-      if (this.conn === conn) this.take(c);
-    });
-  }
-
-  /** Turns Cantor off in this server (admins): the desk stops, its settings are kept. */
-  async turnOff(): Promise<void> {
-    await this.act(async (conn) => {
-      const c = await putCantor(conn, { enabled: false });
       if (this.conn === conn) this.take(c);
     });
   }
@@ -225,7 +208,6 @@ class Session {
     // The status: the newest seen (an event may have brought a newer one than this read).
     if (newerState(this.cantor, c.status)) this.cantor = c.status;
     this.desk = c.desk ?? null;
-    this.deskReadAt = Date.now();
     if (c.busSources) this.busSources = c.busSources;
   }
 

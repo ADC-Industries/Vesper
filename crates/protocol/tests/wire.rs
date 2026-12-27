@@ -288,8 +288,6 @@ fn edit_ops_round_trip_and_match_typescript() {
         "DeletedDocuments",
         &DeletedDocuments {
             kind: model::DocumentKind::Library,
-            moved: None,
-            trash_entry: None,
             documents: vec![],
         },
     );
@@ -409,7 +407,6 @@ fn sample_state() -> ShowState {
                 embed_audio: true,
                 audio_db: -3.0,
                 audio_muted: false,
-                step_group: Some("Front".into()),
             }],
             signage: None,
         }],
@@ -1202,7 +1199,6 @@ fn json_field_names_match_typescript() {
             paired_at: "2026-12-01T10:00:00Z".into(),
             last_seen: Some("2026-12-02T10:00:00Z".into()),
             setup_holder: false,
-            keys_not_renamed: vec!["key-9: the key was revoked".into()],
         },
     );
     let h = AppKeyHandoff {
@@ -1246,18 +1242,12 @@ fn json_field_names_match_typescript() {
         kind: PlaylistNodeType::Folder,
         purpose: None,
         item_count: 0,
-        created_at: Some("2026-09-01T08:00:00Z".into()),
-        modified_at: None,
-        last_used_at: None,
         children: vec![PlaylistTreeNode {
             id: PlaylistId::new(),
             name: "Sunday".into(),
             kind: PlaylistNodeType::Playlist,
             purpose: Some(model::PlaylistPurpose::Service),
             item_count: 2,
-            created_at: Some("2026-09-01T08:00:00Z".into()),
-            modified_at: Some("2026-12-10T19:30:00Z".into()),
-            last_used_at: Some("2026-12-13T10:05:00Z".into()),
             children: vec![],
         }],
     };
@@ -1360,7 +1350,6 @@ fn json_field_names_match_typescript() {
                     italic: false,
                     postscript_name: Some("Carlito-Bold".into()),
                 }],
-                library: true,
             }],
             substitutions: vec![FontSubstitutionInfo {
                 family: Some("Calibri".into()),
@@ -1369,37 +1358,6 @@ fn json_field_names_match_typescript() {
                 installed: true,
             }],
             fallback_family: "DejaVu Sans".into(),
-        },
-    );
-    agree(
-        "MissingFonts",
-        &MissingFonts {
-            boxes: vec![BoxMissingFonts {
-                name: "Lobby box".into(),
-                this_box: false,
-                missing: vec![FontUse {
-                    family: "Made-up Serif".into(),
-                    weight: 700,
-                    italic: true,
-                }],
-            }],
-        },
-    );
-    agree(
-        "LibraryFonts",
-        &LibraryFonts {
-            fonts: vec![LibraryFont {
-                id: "0123456789abcdef".into(),
-                family: "Made-up Serif".into(),
-                style: "Bold".into(),
-                weight: 700,
-                path: "Fonts/MadeUpSerif-Bold.ttf".into(),
-                state: LibraryItemState::Local,
-                boxes: vec![LibraryFontBox {
-                    name: "Lobby box".into(),
-                    state: LibraryItemState::Fetching,
-                }],
-            }],
         },
     );
     agree(
@@ -1418,8 +1376,6 @@ fn json_field_names_match_typescript() {
                 availability: MediaAvailability::Missing,
                 enabled: true,
                 duration: Some(12.5),
-                added_at: Some("2026-01-04T10:00:00Z".into()),
-                last_used_at: None,
             }],
         },
     );
@@ -1687,9 +1643,6 @@ fn site_wire_shapes() {
             launcher: None,
             app_keys: false,
             check_code: None,
-            off_site_join: None,
-            asking_to_join: false,
-            replaces_pc: None,
         },
     );
     agree(
@@ -1705,38 +1658,8 @@ fn site_wire_shapes() {
             launcher: Some("6d6f636b-0000-4000-8000-000000000001".into()),
             app_keys: true,
             check_code: Some("305718".into()),
-            off_site_join: Some("Youth Room PC".into()),
-            asking_to_join: false,
-            replaces_pc: Some("Chapel Box".into()),
         },
     );
-    agree(
-        "PairingRequest",
-        &PairingRequest {
-            id: "j5".into(),
-            client: "Youth Room PC".into(),
-            via: "Main (Vesper)".into(),
-            via_fingerprint: None,
-            address: None,
-            relayed: false,
-            asked_at: "2026-11-20T09:32:00Z".into(),
-            launcher: None,
-            app_keys: false,
-            check_code: None,
-            off_site_join: Some("Youth Room PC".into()),
-            asking_to_join: true,
-            replaces_pc: None,
-        },
-    );
-    for (s, w) in [
-        (OffSiteJoinState::Waiting, "waiting"),
-        (OffSiteJoinState::Asking, "asking"),
-        (OffSiteJoinState::Used, "used"),
-        (OffSiteJoinState::Refused, "refused"),
-        (OffSiteJoinState::Expired, "expired"),
-    ] {
-        assert_eq!(round_trip(&s), json!(w));
-    }
     agree(
         "DenyPairing",
         &DenyPairing {
@@ -1900,67 +1823,8 @@ fn site_wire_shapes() {
             }),
             built_in: true,
             relay: true,
-            connections: vec![DeviceConnection::Lan, DeviceConnection::Link],
+            connections: vec![DeviceConnection::Lan],
             idn_compat: Some(IdnCompat::TooOld),
-            link: Some(DeviceLink {
-                machine: "cd".repeat(32),
-                transport: "quic".into(),
-                rtt_ms: Some(42.5),
-                up_kbps: Some(1200),
-                down_kbps: Some(300),
-                up_loss_pct: Some(0.5),
-                down_loss_pct: Some(0.0),
-                sampled_at: Some("2026-11-20T09:29:55Z".into()),
-                slow: vec!["rtt".into()],
-                slow_since: Some("2026-11-20T09:20:00Z".into()),
-                test: Some(LinkTestResult {
-                    state: LinkTestState::Done,
-                    started_at: "2026-11-20T09:10:00Z".into(),
-                    ended_at: Some("2026-11-20T09:10:08Z".into()),
-                    max_bytes: 16 << 20,
-                    max_ms: 5000,
-                    need_up_kbps: 4000,
-                    need_down_kbps: 4000,
-                    up: Some(LinkTestLeg {
-                        kbps: Some(9400),
-                        bytes: 5_900_000,
-                        ms: 5000,
-                        limited_by: "time".into(),
-                    }),
-                    down: Some(LinkTestLeg {
-                        kbps: Some(48_000),
-                        bytes: 16 << 20,
-                        ms: 2800,
-                        limited_by: "bytes".into(),
-                    }),
-                    enough: Some(true),
-                    error: Some("synthetic".into()),
-                }),
-            }),
-        },
-    );
-    agree(
-        "SiteLinkNeed",
-        &SiteLinkNeed {
-            up_kbps: 4000,
-            down_kbps: 4000,
-            rtt_ms: 500,
-            loss_pct: 5.0,
-        },
-    );
-    agree(
-        "OffSiteJoinMade",
-        &OffSiteJoinMade {
-            join: OffSiteJoin {
-                id: "t1".into(),
-                name: Some("Youth Room PC".into()),
-                created_at: "2026-11-20T09:00:00Z".into(),
-                expires_at: "2026-11-21T09:00:00Z".into(),
-                state: OffSiteJoinState::Used,
-                used_by: Some("ef".repeat(32)),
-            },
-            token: "IDNJ1-synthetic".into(),
-            qr_svg: "<svg/>".into(),
         },
     );
     agree("SetDeviceRelay", &SetDeviceRelay { on: true });
@@ -2081,7 +1945,7 @@ fn remote_access_settings() {
     // Everything off by default (no hole punching without STUN servers); a request without a
     // token keeps the one set.
     let d: RemoteAccessSettings = serde_json::from_value(json!({})).unwrap();
-    assert!(d.stun.is_empty() && !d.portmap && d.quic_public.is_empty());
+    assert!(d.stun.is_empty() && !d.portmap && d.quic_public.is_none());
     assert_eq!(d.ddns.provider, DdnsProvider::Off);
     assert_eq!(d.tunnel.mode, TunnelMode::Off);
     assert!(!d.site_media.on);
@@ -2090,7 +1954,6 @@ fn remote_access_settings() {
         "portmap": true,
         "portmapGateway": "192.0.2.1",
         "stun": ["stun.example.org:3478"],
-        "quicPublic": ["site.example.org:29206", "*:29206"],
         "ddns": {"provider": "duckdns", "hosts": ["example.duckdns.org"], "token": "t0ken"},
         "tunnel": {"mode": "token", "host": "link.example.org"},
         "siteMedia": {"on": true, "limitMbps": 20}
@@ -2104,18 +1967,7 @@ fn remote_access_settings() {
     assert_eq!(v["tunnel"]["mode"], "token");
     assert_eq!(v["portmapGateway"], "192.0.2.1");
     assert_eq!(v["stun"][0], "stun.example.org:3478");
-    assert_eq!(
-        v["quicPublic"],
-        json!(["site.example.org:29206", "*:29206"])
-    );
     assert_eq!(v["siteMedia"]["on"], true);
-    // The forwarded addresses are a list: a single string is refused.
-    assert!(
-        serde_json::from_value::<RemoteAccessSettings>(
-            json!({"quicPublic": "site.example.org:29206"})
-        )
-        .is_err()
-    );
     let status = RemoteAccessStatus {
         running: true,
         cgnat_suspected: true,

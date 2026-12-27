@@ -22,7 +22,7 @@ collections: Array<CollectionStorage>,
  */
 library: LibraryUsage, 
 /**
- * Every media item of the media library.
+ * Every item of the media library.
  */
 media: FileUsage, 
 /**

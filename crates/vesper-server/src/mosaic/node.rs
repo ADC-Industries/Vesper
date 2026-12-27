@@ -58,14 +58,6 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     fn host_identity(&self) -> Option<(String, String)> {
         None
     }
-    /// Tells this machine's own Node, the one this server hosts, which Site Manager this
-    /// server runs beside it (`sm`: its folder and its Discovery Server's address; `None`: it
-    /// stopped), after each start of that Site Manager with the Node as its host
-    /// ([`Nodes::host_identity`]; IDN's `set_own_site_manager`): the Node is then in the site
-    /// with no join code or approval. `Err`: no Node hosted here.
-    fn own_site_manager(&self, _sm: Option<(&std::path::Path, &str)>) -> Result<(), String> {
-        Err("no IDN Node of this server's own".into())
-    }
     /// This machine's own Node, the one this server hosts, joins its site's link with
     /// enrolment token `token` (`docs/REMOTE-ACCESS-PLAN.md`, L3b: the site's server hands it
     /// over while the Node isn't on the link). Blocks until the site answered.
@@ -503,13 +495,6 @@ impl Nodes for IdnNodes {
                 .last_error
                 .unwrap_or_else(|| "the site didn't take the token".into()))
         }
-    }
-
-    fn own_site_manager(&self, sm: Option<(&std::path::Path, &str)>) -> Result<(), String> {
-        self.machine
-            .as_ref()
-            .ok_or("no IDN Node is used on this server")?
-            .set_own_site_manager(sm)
     }
 
     fn join_own_site(&self, site: &Site, code: &str) -> Result<(), String> {

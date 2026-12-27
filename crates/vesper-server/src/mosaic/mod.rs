@@ -178,38 +178,6 @@ struct StoredWall {
 /// The longest sync group a box takes, bytes.
 const GROUP_MAX: usize = 64;
 
-/// The tile a "Keep in step" screen (`stepGroup`, not in a wall) gets on its box: a 1×1 wall
-/// whose sync group is `step:` and the group's name (IDN: different feeds from one sender stay
-/// in step when every screen has the same explicit group; a lone screen uses a 1×1 wall).
-/// `None`: no group.
-pub fn step_tile(s: &MosaicScreenSettings) -> Option<MosaicTile> {
-    let g = s.step_group.as_deref()?.trim();
-    (!g.is_empty()).then(|| MosaicTile {
-        rows: 1,
-        columns: 1,
-        row: 0,
-        column: 0,
-        bezel_mm: [0.0, 0.0],
-        screen_mm: None,
-        group: Some(format!("{}{g}", protocol::STEP_PREFIX)),
-    })
-}
-
-/// A screen's "Keep in step" group as people may give it: trimmed (empty: none), at most
-/// [`model::STEP_GROUP_MAX`] bytes, no control characters.
-pub fn check_step_group(g: Option<&str>) -> Result<Option<String>, String> {
-    let Some(g) = g.map(str::trim).filter(|g| !g.is_empty()) else {
-        return Ok(None);
-    };
-    if g.len() > model::STEP_GROUP_MAX || g.chars().any(char::is_control) {
-        return Err(format!(
-            "stepGroup: at most {} bytes, without control characters",
-            model::STEP_GROUP_MAX
-        ));
-    }
-    Ok(Some(g.to_string()))
-}
-
 impl StoredWall {
     /// Its sync group: one per wall, named after it (cut to [`GROUP_MAX`] bytes for a wall named
     /// before names were limited to fit).
@@ -564,11 +532,7 @@ impl Store {
                 s.tile = Some(w.tile(cell));
                 Some(s)
             }
-            // A lone screen kept in step: a 1×1 wall in its group.
-            None => own.map(|mut s| {
-                s.tile = step_tile(&s);
-                s
-            }),
+            None => own,
         }
     }
 
@@ -2359,9 +2323,7 @@ impl Mosaic {
         }
     }
 
-    /// Lets this server's own hosted IDN Node into the site unless it was told the Site
-    /// Manager beside it is its own ([`Site::own_node_told`]: in the site with no code or
-    /// approval) (its fingerprint from the Node
+    /// Lets this server's own hosted IDN Node into the site (its fingerprint from the Node
     /// itself: its enrollment, else its connection's; [`Site::admit_own_node`], which opens the
     /// approval window for it while it isn't in, or gives it a join code through
     /// [`Nodes::join_own_site`] on a site whose join mode needs one) and approves the join requests of the hosted
@@ -2380,12 +2342,7 @@ impl Mosaic {
             if member {
                 self.nodes.own_site_back(site);
             }
-            // A hosted Node told the Site Manager beside it is its own is in the site without
-            // a code or approval (IDN's `set_own_site_manager`); the server's join steps are
-            // for a Node it couldn't tell so.
-            if !site.own_node_told() {
-                site.admit_own_node(&own, &|code| self.nodes.join_own_site(site, code));
-            }
+            site.admit_own_node(&own, &|code| self.nodes.join_own_site(site, code));
         }
         let mut nodes: Vec<String> = Vec::new();
         let now = unix_now();
@@ -2754,8 +2711,6 @@ impl Mosaic {
             // neither checked nor kept (a screen in a wall keeps its wall's).
             let mut settings = settings;
             settings.tile = None;
-            settings.step_group = check_step_group(settings.step_group.as_deref())
-                .map_err(|e| api(ErrorCode::BadRequest, e))?;
             client::check_settings(&settings).map_err(|e| api(ErrorCode::BadRequest, e))?;
             let sc = s.screen_mut(machine, n);
             sc.settings = Some(settings);
@@ -3737,7 +3692,6 @@ mod tests {
             relay: false,
             connections: vec![],
             idn_compat: None,
-            link: None,
         }
     }
 
@@ -4395,52 +4349,5 @@ mod tests {
         let gone = wall_state(&wall, &[]);
         assert_eq!(gone.status, MosaicScreenStatus::Offline);
         assert!(!gone.synced);
-    }
-
-    #[test]
-    fn a_lone_screen_kept_in_step_gets_a_one_by_one_wall_in_its_group() {
-        let mut s = MosaicScreenSettings {
-            step_group: Some(" Front ".into()),
-            ..Default::default()
-        };
-        let t = step_tile(&s).expect("a tile");
-        assert_eq!((t.rows, t.columns, t.row, t.column), (1, 1, 0, 0));
-        assert_eq!(t.group.as_deref(), Some("step:Front"));
-        assert_eq!(t.bezel_mm, [0.0, 0.0]);
-        // As the box is told it, and as it reads back (the group too).
-        s.tile = Some(t);
-        let body = client::settings_body(2, &s);
-        assert_eq!(
-            body["wall"],
-            serde_json::json!({"rows": 1, "cols": 1, "row": 0, "col": 0,
-                               "bezel_mm": {"h": 0.0, "v": 0.0}, "group": "step:Front"})
-        );
-        let back = client::read_settings(&body);
-        assert_eq!(back.step_group.as_deref(), Some("Front"));
-        assert_eq!(back.tile, s.tile);
-        assert!(client::check_settings(&back).is_ok());
-        // No group, an empty one: no tile.
-        s.step_group = Some("  ".into());
-        assert_eq!(step_tile(&s), None);
-        s.step_group = None;
-        assert_eq!(step_tile(&s), None);
-        // A wall's group isn't a step group.
-        let wall = serde_json::json!({"wall": {"rows": 1, "cols": 2, "row": 0, "col": 1,
-                                               "group": "wall:Side"}});
-        assert_eq!(client::read_settings(&wall).step_group, None);
-    }
-
-    #[test]
-    fn step_groups_are_checked_as_people_give_them() {
-        assert_eq!(check_step_group(None), Ok(None));
-        assert_eq!(check_step_group(Some("   ")), Ok(None));
-        assert_eq!(
-            check_step_group(Some(" Stage left ")),
-            Ok(Some("Stage left".into()))
-        );
-        assert!(check_step_group(Some(&"x".repeat(model::STEP_GROUP_MAX + 1))).is_err());
-        assert!(check_step_group(Some("a\nb")).is_err());
-        // `step:` and the longest name fit IDN's 64-character sync group.
-        assert!(protocol::STEP_PREFIX.len() + model::STEP_GROUP_MAX <= 64);
     }
 }

@@ -50,7 +50,7 @@ pub const PRODUCTS: &[ProductDef] = &[
     ProductDef {
         key: "cantor",
         product: "vesper-cantor",
-        name: "Cantor | Live",
+        name: "Cantor",
         what: "The sound desk: channels, buses, monitors and the stream mix",
     },
     ProductDef {
@@ -893,7 +893,7 @@ mod tests {
         };
         let r = review("operator", have, want, None, &sizes, None);
         assert_eq!(keys(&r.installed), ["transept", "cantor"]);
-        assert_eq!(r.installed[1].name, "Cantor | Live");
+        assert_eq!(r.installed[1].name, "Cantor");
         let with = Have {
             oriel: true,
             cantor: true,

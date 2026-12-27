@@ -87,7 +87,6 @@ mod details;
 mod docs;
 mod edit;
 mod exports;
-pub(crate) use exports::download_headers;
 mod inputs;
 mod library;
 mod looks;
@@ -531,9 +530,6 @@ async fn authenticate(
         || req.method() == Method::OPTIONS
         || (req.method() == Method::GET && path == "/api/v1/server")
         || (req.method() == Method::POST && path == "/api/v1/pair")
-        // A musician's phone: its pairing code, then its own credential (`crate::cantor::voice`).
-        || (req.method() == Method::POST
-            && (path == "/api/v1/cantor/voice/enrol" || path == "/api/v1/cantor/voice/session"))
         || ((req.method() == Method::GET || req.method() == Method::DELETE)
             && path.starts_with("/api/v1/pair/"));
     let launcher = launcher.filter(|_| updates::launcher_route(req.method(), path));
@@ -552,11 +548,18 @@ async fn authenticate(
     // checked): "try again" (`503`), never "pair again" (`401`), so no client drops a good key
     // (a Launcher forgets its app keys on a `401`). `keys_unchecked` first, then the count:
     // a Site Manager seen running there has its count moved already.
-    let unchecked =
-        forwarded.is_none() && launcher.is_none() && key_unchecked(&app, &access, &req, checkers);
+    let unchecked = forwarded.is_none()
+        && matches!(access, Access::Unpaired)
+        && launcher.is_none()
+        && bearer(&req).is_some_and(|t| t.starts_with(idn_open_protocol::trust::token::PREFIX))
+        && (app.shared.site.keys_unchecked() || app.shared.site.key_checkers() != checkers);
     if !public && !access.allowed() && launcher.is_none() {
         if unchecked {
-            return unchecked_answer();
+            return err(
+                ErrorCode::Unavailable,
+                "the site's Site Manager isn't running yet, so this key can't be checked now: try again in a moment",
+            )
+            .into_response();
         }
         return err(
             ErrorCode::Unauthorized,
@@ -575,28 +578,6 @@ async fn authenticate(
     req.extensions_mut().insert(peer);
     let caller = Caller { access, forwarded };
     CALLER.scope(caller, next.run(req)).await
-}
-
-/// Whether `req`, refused (`access`), showed a site key that can't be checked right now: the
-/// site's Site Manager isn't running yet (the server just started, or it restarts), or what
-/// checks keys changed since `checkers` ([`vesper_site::Site::key_checkers`], read before the
-/// key was checked). Such a key is answered "try again" ([`unchecked_answer`], `503`), never
-/// "pair again" (`401`), so no client drops a good key (a Launcher forgets its app keys on a
-/// `401`). `keys_unchecked` first, then the count: a Site Manager seen running there has its
-/// count moved already. Used by every API that takes site keys (`/api/v1`, the compat layer).
-pub(crate) fn key_unchecked(app: &AppState, access: &Access, req: &Request, checkers: u64) -> bool {
-    matches!(access, Access::Unpaired)
-        && bearer(req).is_some_and(|t| t.starts_with(idn_open_protocol::trust::token::PREFIX))
-        && (app.shared.site.keys_unchecked() || app.shared.site.key_checkers() != checkers)
-}
-
-/// The answer to a key that can't be checked right now ([`key_unchecked`]).
-pub(crate) fn unchecked_answer() -> Response {
-    err(
-        ErrorCode::Unavailable,
-        "the site's Site Manager isn't running yet, so this key can't be checked now: try again in a moment",
-    )
-    .into_response()
 }
 
 /// The request showed a site key that can't be checked right now (set by [`authenticate`]):

@@ -17,15 +17,15 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
-/// A stream to the Vesper API: a link stream ([`Classed`]), one through the machine's Node's
-/// local API (`crate::local`), or one with no class (tests).
+/// A stream to the Vesper API: a link stream ([`Classed`]), or one with no class (the
+/// machine's Node's local API, tests).
 pub trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {
     /// Sends this side's bytes in `class` from now on (nothing where the stream has none).
     fn set_class(&self, _class: Class) {}
@@ -211,12 +211,11 @@ fn class_of_code(c: u8) -> Class {
     }
 }
 
-/// The app's side: each request it sends found ([`class::Requests`], shared with [`Onto`],
-/// which shows it the server's answers), its class noted for [`Onto`] before its bytes are
-/// handed on.
+/// The app's side: each request it sends found ([`class::Requests`]), its class noted for
+/// [`Onto`] before its bytes are handed on.
 struct FromApp {
     tcp: TcpStream,
-    requests: Arc<Mutex<class::Requests>>,
+    requests: class::Requests,
     class: Arc<AtomicU8>,
 }
 
@@ -230,16 +229,12 @@ impl AsyncRead for FromApp {
         let before = buf.filled().len();
         let r = Pin::new(&mut me.tcp).poll_read(cx, buf);
         if let Poll::Ready(Ok(())) = r {
-            let mut q = lock(&me.requests);
-            q.feed(&buf.filled()[before..]);
-            me.class.store(class_code(q.class()), Ordering::Relaxed);
+            me.requests.feed(&buf.filled()[before..]);
+            me.class
+                .store(class_code(me.requests.class()), Ordering::Relaxed);
         }
         r
     }
-}
-
-fn lock(m: &Mutex<class::Requests>) -> std::sync::MutexGuard<'_, class::Requests> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl AsyncWrite for FromApp {
@@ -258,11 +253,9 @@ impl AsyncWrite for FromApp {
     }
 }
 
-/// The link's side: moved to the class [`FromApp`] noted before each write onto it; the
-/// server's answers shown to the requests (whether an upgrade was taken).
+/// The link's side: moved to the class [`FromApp`] noted before each write onto it.
 struct Onto {
     link: Box<dyn Duplex>,
-    requests: Arc<Mutex<class::Requests>>,
     class: Arc<AtomicU8>,
     now: u8,
 }
@@ -273,15 +266,7 @@ impl AsyncRead for Onto {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let me = &mut *self;
-        let before = buf.filled().len();
-        let r = Pin::new(&mut me.link).poll_read(cx, buf);
-        if let Poll::Ready(Ok(())) = r {
-            let mut q = lock(&me.requests);
-            q.answer(&buf.filled()[before..]);
-            me.class.store(class_code(q.class()), Ordering::Relaxed);
-        }
-        r
+        Pin::new(&mut self.link).poll_read(cx, buf)
     }
 }
 
@@ -328,15 +313,13 @@ async fn carry(mut tcp: TcpStream, open: Opener, wait: Duration) -> io::Result<(
     };
     link.write_all(&first).await?;
     let noted = Arc::new(AtomicU8::new(class_code(class)));
-    let requests = Arc::new(Mutex::new(requests));
     let mut app = FromApp {
         tcp,
-        requests: requests.clone(),
+        requests,
         class: noted.clone(),
     };
     let mut onto = Onto {
         link,
-        requests,
         class: noted,
         now: class_code(class),
     };
@@ -471,72 +454,6 @@ mod tests {
             [Class::Realtime, Class::Normal, Class::Normal]
         );
         assert_eq!(*moved.lock().unwrap(), [Class::Bulk, Class::Normal]);
-    }
-
-    /// The classes a stream was opened in, or moved to.
-    type Classes = Arc<std::sync::Mutex<Vec<Class>>>;
-
-    /// A server that answers the first request with `first`, then echoes: the opener, the
-    /// classes opened in, those moved to.
-    fn answering(first: &'static [u8]) -> (Opener, Classes, Classes) {
-        let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let moved = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (o, m) = (opened.clone(), moved.clone());
-        let open: Opener = Arc::new(move |class| -> Opening {
-            o.lock().unwrap().push(class);
-            let m = m.clone();
-            Box::pin(async move {
-                let (a, b) = tokio::io::duplex(1 << 16);
-                tokio::spawn(async move {
-                    let (mut r, mut w) = tokio::io::split(b);
-                    let mut head = [0u8; 4096];
-                    let _ = r.read(&mut head).await;
-                    let _ = w.write_all(first).await;
-                    let _ = tokio::io::copy(&mut r, &mut w).await;
-                });
-                Ok(Box::new(Noting(a, m)) as Box<dyn Duplex>)
-            })
-        });
-        (open, opened, moved)
-    }
-
-    /// Bug run 4 X3-2: an upgrade the server refuses leaves the connection normal (an upload
-    /// after it never rides realtime); one it takes stays realtime.
-    #[tokio::test]
-    async fn a_refused_upgrade_leaves_the_connection_normal() {
-        let ws: &[u8] = b"GET /api/v1/cantor/headphones HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
-        let upload: &[u8] =
-            b"PUT /api/v1/codex/uploads/7 HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhi";
-        for (answer, after) in [
-            (
-                b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n".as_slice(),
-                vec![Class::Normal],
-            ),
-            (
-                b"HTTP/1.1 101 Switching Protocols\r\n\r\n".as_slice(),
-                vec![],
-            ),
-        ] {
-            let (open, opened, moved) = answering(answer);
-            let p = Proxy::start(([127, 0, 0, 1], 0).into(), open, WAIT)
-                .await
-                .unwrap();
-            let mut c = TcpStream::connect(p.addr()).await.unwrap();
-            c.write_all(ws).await.unwrap();
-            let mut got = vec![0; answer.len()];
-            c.read_exact(&mut got).await.unwrap();
-            c.write_all(upload).await.unwrap();
-            let mut got = vec![0; upload.len()];
-            c.read_exact(&mut got).await.unwrap();
-            assert_eq!(got, upload);
-            assert_eq!(*opened.lock().unwrap(), [Class::Realtime]);
-            assert_eq!(
-                *moved.lock().unwrap(),
-                after,
-                "after {:?}",
-                String::from_utf8_lossy(answer)
-            );
-        }
     }
 
     #[tokio::test]

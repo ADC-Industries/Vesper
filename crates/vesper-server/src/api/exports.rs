@@ -39,7 +39,7 @@ async fn download_spooled(f: crate::exports::ExportFile) -> Result<Response, Err
     Ok(Response::from_parts(parts, Body::new(body)))
 }
 
-pub(crate) fn download_headers(
+fn download_headers(
     content_type: &'static str,
     name: &str,
 ) -> [(header::HeaderName, HeaderValue); 3] {

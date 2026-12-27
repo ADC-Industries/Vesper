@@ -13,20 +13,17 @@ import type {
   CodexStorage,
   CollectionMedia,
   CollectionSummary,
+  CreateSyncLink,
+  SyncLinkInfo,
+  SyncRun,
   CreateCollection,
   CreateUpload,
   DeletedCollection,
   DocumentKind,
   DocumentUse,
   DormantUpload,
-  LibraryDuplicates,
-  LibraryItem,
   LibraryItems,
-  LibraryVersions,
   LinkLibrary,
-  MergeDuplicates,
-  PreviewCopies,
-  MergeReport,
   MediaAsset,
   MediaMatchReport,
   MediaMatchRequest,
@@ -77,6 +74,16 @@ export class CodexClient {
   setLinkLibrary = (serverId: string | null) => this.rest.request<LinkLibrary>("PUT", "/codex/link-library", { serverId });
   /** Sets the Codex a box shows (the site's admin, on the site's server). */
   setBoxCodex = (fingerprint: string, codex: string) => this.rest.request<BoxCodex[]>("PUT", `/codex/box-codex/${enc(fingerprint)}`, { codex });
+  /** The collections of this Codex synced with the site server's (on a box showing its own). */
+  syncLinks = () => this.rest.get<SyncLinkInfo[]>("/codex/sync-links");
+  /** Syncs a collection of this Codex with one of the site server's (admins). */
+  createSyncLink = (body: CreateSyncLink) => this.rest.request<SyncLinkInfo>("POST", "/codex/sync-links", body);
+  /** Unlinks (nothing changes in either collection; admins). */
+  unlinkSync = (id: string) => this.rest.request<void>("DELETE", `/codex/sync-links/${enc(id)}`);
+  /** A run now. */
+  runSync = (id: string) => this.rest.request<SyncRun>("POST", `/codex/sync-links/${enc(id)}/run`);
+  /** Dismisses a link's conflicts. */
+  dismissSync = (id: string) => this.rest.request<SyncLinkInfo>("POST", `/codex/sync-links/${enc(id)}/dismiss`);
   /** What Open from can pick in a collection: its presentations and playlists. */
   items = (collection: string) => this.rest.get<CollectionItems>(`/codex/collections/${enc(collection)}/items`);
   /** Deleted collections, newest first. */
@@ -150,18 +157,6 @@ export class CodexClient {
     return this.rest.get<LibraryItems>("/codex/library", Object.keys(params).length ? params : undefined);
   };
 
-  /** One item of the media library as it is now ("Load their copy" after a conflict). */
-  libraryItem = (id: string) => this.rest.get<LibraryItem>(`/codex/library/${enc(id)}`);
-  /** What overwrites of an item replaced, newest first ("Previous versions"). */
-  libraryVersions = (id: string) => this.rest.get<LibraryVersions>(`/codex/library/${enc(id)}/versions`);
-  /** Gives an item back what a version had (`rev`: the item's revision seen; a change since is a `409` with `LibraryConflict`). */
-  restoreLibraryVersion = (version: string, rev?: number) =>
-    this.rest.request<LibraryItem>("POST", `/codex/library/versions/${enc(version)}/restore`, rev === undefined ? {} : { rev });
-  /** The media library's copies of the same file, for the Duplicates screen. */
-  libraryDuplicates = () => this.rest.get<LibraryDuplicates>("/codex/library/duplicates");
-  /** Merges copies into the one kept (the site's admins). */
-  mergeLibraryCopies = (body: MergeDuplicates) => this.rest.request<MergeReport>("POST", "/codex/library/merge", body);
-
   /** The documents that use a media asset or a prop ("Used by"). */
   usedBy = (what: "media" | "prop", id: string) => this.rest.get<DocumentUse[]>(`/${what === "media" ? "media" : "props"}/${enc(id)}/used-by`);
 
@@ -177,16 +172,6 @@ export class CodexClient {
   blobThumbnailUrl(sha256: string, ext: string): string {
     return this.rest.url(`/codex/blobs/${sha256}.${ext}/thumbnail`, {}, true);
   }
-
-  /** A library item's preview copy (a small MP4 for looking, with byte ranges; `404` while it has none). */
-  libraryPreviewUrl(id: string): string {
-    return this.rest.url(`/codex/library/${enc(id)}/preview`, {}, true);
-  }
-
-  /** Preview copies: the setting, the maker's state and their space (on a show box: `409 codexElsewhere`). */
-  previewCopies = () => this.rest.get<PreviewCopies>("/codex/previews");
-  /** Turns making preview copies on or off (the site's admins). */
-  setPreviewCopies = (on: boolean) => this.rest.request<PreviewCopies>("PUT", "/codex/previews", { on });
 }
 
 /**

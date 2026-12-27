@@ -50,9 +50,4 @@ renderer?: string,
 /**
  * Why slide pictures couldn't be made, when some were needed.
  */
-rendererProblem?: string, 
-/**
- * Why the `.pptx` itself wasn't kept in the media library (the presentation's
- * `originalFile`), when it wasn't: this box's library isn't open.
- */
-originalProblem?: string, };
+rendererProblem?: string, };

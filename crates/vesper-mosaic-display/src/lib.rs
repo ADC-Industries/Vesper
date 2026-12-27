@@ -326,17 +326,13 @@ impl App {
 
 /// What this version can do beyond one source per screen: video wall tiles, in step across
 /// boxes; keep the site's logo (and other media); play a screen's sound on a sound card;
-/// switch displays off ([`mb::BoxCapability::Cec`] too while the box has a CEC device); ask
-/// its screens' TVs over HDMI-CEC, their power and their volume and mute keys (refused with
-/// why where the box has none: Windows, no adapter).
+/// switch displays off ([`mb::BoxCapability::Cec`] too while the box has a CEC device).
 pub const CAPABILITIES: &[mb::BoxCapability] = &[
     mb::BoxCapability::Walls,
     mb::BoxCapability::Sync,
     mb::BoxCapability::Media,
     mb::BoxCapability::Audio,
     mb::BoxCapability::Power,
-    mb::BoxCapability::Tv,
-    mb::BoxCapability::TvVolume,
 ];
 
 /// The box's name for people (the identify label): the machine's host name.
@@ -421,10 +417,6 @@ impl api::Backend for App {
 
     fn power(&self, p: &BoxPower) -> Result<(), ApiError> {
         self.power.set(&self.screens, p)
-    }
-
-    fn tv(&self, t: &mb::BoxTv) -> Result<(), ApiError> {
-        self.power.tv(&self.screens, t)
     }
 
     fn identify(&self, i: &BoxIdentify) -> Result<(), ApiError> {

@@ -209,21 +209,10 @@ pub struct PresentationSummary {
     pub slide_count: u32,
     /// Slide or announcements layer.
     pub destination: ContentDestination,
-    /// When it was made (RFC 3339): the document's own time, else its file's earliest known
-    /// time (its first kept version, else the file's last write).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub created_at: Option<String>,
-    /// Last change of its content (RFC 3339): the document's own time, else its file's last
-    /// write.
+    /// Last modification (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub modified_at: Option<String>,
-    /// When this server last showed one of its slides live (RFC 3339; this server's own record, not synced;
-    /// omitted when never).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub last_used_at: Option<String>,
     /// Song, scripture, text or media (read off the document, see `Presentation::kind`).
     #[serde(default)]
     pub kind: PresentationKind,
@@ -264,22 +253,6 @@ pub struct PlaylistTreeNode {
     pub purpose: Option<PlaylistPurpose>,
     /// Items (playlists only).
     pub item_count: u32,
-    /// When it was made (RFC 3339): the document's own time, else its file's earliest known
-    /// time (its first kept version, else the file's last write).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub created_at: Option<String>,
-    /// Last change of its name or items (RFC 3339): the document's own time, else its file's last
-    /// write.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub modified_at: Option<String>,
-    /// When this server last showed one of its items live (RFC 3339; a slide or an audio track
-    /// played from it; this server's own record, not synced; omitted when never and for
-    /// folders).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub last_used_at: Option<String>,
     /// Child nodes in order (folders only).
     pub children: Vec<PlaylistTreeNode>,
 }
@@ -347,16 +320,6 @@ pub struct ThemeSummary {
     /// Presentations that follow it (linked themes).
     #[serde(default)]
     pub used_by: u32,
-    /// When it was made (RFC 3339): the document's own time, else its file's earliest known
-    /// time (its first kept version, else the file's last write).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub created_at: Option<String>,
-    /// Last change of its content (RFC 3339): the document's own time, else its file's last
-    /// write.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub modified_at: Option<String>,
 }
 
 /// `GET /api/v1/themes/{id}`: the theme and its revision (also the `ETag`).
@@ -479,15 +442,6 @@ pub struct MediaBinItemInfo {
     pub enabled: bool,
     /// Length of a video or audio file, seconds (`null` = still image or unknown).
     pub duration: Option<f64>,
-    /// When the item was put in the bin (RFC 3339 UTC; absent for items from before this was
-    /// kept): the bin's "Date added" sort.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub added_at: Option<String>,
-    /// When this server last showed its asset live (media, slide-media or audio layer).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub last_used_at: Option<String>,
 }
 
 /// Whether a media file can be found on the server.
@@ -716,9 +670,8 @@ pub struct OutputTransportInfo {
     pub detail: Option<String>,
 }
 
-/// `GET /api/v1/fonts`: the font families the server can render (system fonts,
-/// `<data>/fonts` and the media library's fonts on this box), and the machine's substitution
-/// table. Font pickers offer these families;
+/// `GET /api/v1/fonts`: the font families the server can render (system fonts plus
+/// `<data>/fonts`), and the machine's substitution table. Font pickers offer these families;
 /// anything else renders through a substitution or the fallback family.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -739,53 +692,6 @@ pub struct FontFamilyInfo {
     pub family: String,
     /// Its faces, by weight then upright before italic.
     pub faces: Vec<FontFaceInfo>,
-    /// Some of its faces come from the media library (every render box takes them in; one
-    /// wins over the system's face of the same family and style).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub library: bool,
-}
-
-/// A font a document uses: its family, weight and style ([`MissingFonts`]).
-#[derive(
-    Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct FontUse {
-    /// Family name ("Open Sans").
-    pub family: String,
-    /// CSS weight (400 regular, 700 bold).
-    pub weight: u16,
-    /// Italic.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub italic: bool,
-}
-
-/// One box's fonts missing for a presentation or playlist ([`MissingFonts`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct BoxMissingFonts {
-    /// The box's name ("Lobby box").
-    pub name: String,
-    /// The box answering the request (the others are the show boxes of the site's Codex,
-    /// as each told it at its last poll).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub this_box: bool,
-    /// The fonts it has neither in the media library (on the box) nor in its system: their
-    /// text renders in a substitute or the fallback family there.
-    pub missing: Vec<FontUse>,
-}
-
-/// `GET /api/v1/fonts/missing?presentation=ID` or `?playlist=ID`: per box, the fonts the
-/// presentation (or the playlist's presentations) use that the box lacks. Only boxes with
-/// something missing are listed: empty when every box has every font.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct MissingFonts {
-    /// The boxes lacking fonts, this box first, then by name.
-    pub boxes: Vec<BoxMissingFonts>,
 }
 
 /// One installed face of a family.

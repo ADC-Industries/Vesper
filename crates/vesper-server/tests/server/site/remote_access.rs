@@ -50,7 +50,7 @@ fn with_ddns(token: Option<&str>) -> serde_json::Value {
         ddns["token"] = json!(t);
     }
     json!({
-        "quicPublic": ["site-a.example.invalid:29206", "*:40000"],
+        "quicPublic": "site-a.example.invalid:29206",
         "ddns": ddns,
     })
 }
@@ -84,45 +84,6 @@ async fn the_site_managers_setting_round_trips_and_keeps_its_tokens() {
     )
     .await;
     ok(&bad, 400, "not a link address");
-    // The forwarded addresses are checked here too: a clear 400, nothing set.
-    for (want, says) in [
-        (
-            json!(["site-a.example.invalid"]),
-            "isn't host:port or *:port",
-        ),
-        (json!(["*:0"]), "outside 1–65535"),
-        (
-            json!(["*:40000", "203.0.113.5:29206", "*:40000"]),
-            "given twice",
-        ),
-        (
-            json!(
-                (1..=9)
-                    .map(|i| format!("*:{}", 40000 + i))
-                    .collect::<Vec<_>>()
-            ),
-            "at most 8",
-        ),
-    ] {
-        let r = call(addr, "PUT", PATH, None, Some(json!({"quicPublic": want}))).await;
-        let body = String::from_utf8_lossy(&r.body).to_string();
-        assert_eq!(r.status, 400, "{want}: {body}");
-        assert!(body.contains(says), "{want}: {body}");
-    }
-    let r = call(
-        addr,
-        "PUT",
-        PATH,
-        None,
-        Some(json!({"quicPublic": "site-a.example.invalid:29206"})),
-    )
-    .await;
-    assert!(
-        r.status >= 400 && r.status < 500,
-        "a single string is refused"
-    );
-    let g = get_json_auth(addr, PATH, None).await;
-    assert_eq!(g["settings"]["quicPublic"], json!([]), "nothing set: {g}");
 
     // The Site Manager's part: set at once, the tokens never answered.
     let r = call(addr, "PUT", PATH, None, Some(with_ddns(Some(DDNS_SECRET)))).await;
@@ -135,11 +96,7 @@ async fn the_site_managers_setting_round_trips_and_keeps_its_tokens() {
     assert_eq!(v["settings"]["ddns"]["provider"], "dyndns2", "{v}");
     assert_eq!(v["settings"]["ddns"]["tokenSet"], true);
     assert_eq!(v["settings"]["ddns"]["checkSeconds"], 600);
-    assert_eq!(
-        v["settings"]["quicPublic"],
-        json!(["site-a.example.invalid:29206", "*:40000"]),
-        "the forwarded addresses in their order"
-    );
+    assert_eq!(v["settings"]["quicPublic"], "site-a.example.invalid:29206");
     let rev = r.header("etag").unwrap().trim_matches('"').to_string();
     assert_eq!(v["settings"]["revision"], rev.as_str());
     assert_eq!(
@@ -240,7 +197,7 @@ async fn the_site_managers_setting_round_trips_and_keeps_its_tokens() {
     let r = call(addr, "PUT", PATH, None, Some(json!({}))).await;
     let v = ok(&r, 200, "off");
     assert_eq!(v["settings"]["ddns"]["provider"], "off");
-    assert_eq!(v["settings"]["quicPublic"], json!([]));
+    assert_eq!(v["settings"]["quicPublic"], serde_json::Value::Null);
     assert_eq!(v["restarting"], true, "the addresses went: {v}");
     let v = until_link(addr, |s| s["publicUrls"] == json!([])).await;
     let port = v["status"]["httpPort"].as_u64().unwrap() as u16;
@@ -409,112 +366,4 @@ async fn until_link(
         );
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-}
-
-/// IDN's helper programs built by `packaging/idn-helpers.sh linux-x64`: `VESPER_IDN_PROGRAMS`,
-/// else `target/idn-helpers/linux-x64/bin` (`None` when `idn-codec` isn't there).
-fn built_idn_helpers() -> Option<std::path::PathBuf> {
-    let dir = std::env::var_os(vesper_idn_host::programs::ENV)
-        .filter(|d| !d.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            let target = option_env!("CARGO_TARGET_DIR").map_or_else(
-                || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"),
-                std::path::PathBuf::from,
-            );
-            target.join("idn-helpers/linux-x64/bin")
-        });
-    dir.join(vesper_idn_host::programs::exe_name("idn-codec"))
-        .is_file()
-        .then_some(dir)
-}
-
-/// Site media (the Site Manager's gateway: pictures and sound for machines off site) runs
-/// IDN's `idn-codec` from IDN's programs folder; on a machine without it, the status says so
-/// plainly instead of running.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn site_media_says_when_idn_codec_is_missing() {
-    // The test program's own folder is IDN's programs folder here: no idn-codec in it.
-    let folder = vesper_idn_host::programs::dir().expect("IDN's programs folder");
-    if folder
-        .join(vesper_idn_host::programs::exe_name("idn-codec"))
-        .is_file()
-    {
-        eprintln!("SKIPPED: {} has idn-codec", folder.display());
-        return;
-    }
-    let fx = fixture("remote-access-site-media-missing");
-    let server = start_site(&fx, true).await;
-    let addr = server.addr;
-    let r = call(
-        addr,
-        "PUT",
-        PATH,
-        None,
-        Some(json!({"siteMedia": {"on": true}})),
-    )
-    .await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
-    let v = until_link(addr, |s| {
-        s["siteMedia"]["on"] == true && s["siteMedia"]["error"].is_string()
-    })
-    .await;
-    let m = &v["status"]["siteMedia"];
-    assert_eq!(m["running"], false, "{v}");
-    assert!(
-        m["error"].as_str().unwrap().contains("idn-codec"),
-        "says idn-codec is missing: {v}"
-    );
-    server.shutdown().await.unwrap();
-}
-
-/// With the helpers built (`packaging/idn-helpers.sh linux-x64`) and their folder as IDN's
-/// programs folder (as the package's `/usr/lib/vesper/idn/bin`), site media's gateway is
-/// started from there: it runs, or (here, where the test server hosts no IDN Node, so the
-/// machine has no site identity) it starts and ends saying why in IDN's words, never that
-/// `idn-codec` is missing. Skipped, saying so, when they aren't built. Needs a test process of
-/// its own (nextest): IDN takes the first programs folder a process sets.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn site_media_runs_idn_codec_from_the_programs_folder() {
-    let Some(dir) = built_idn_helpers() else {
-        eprintln!(
-            "SKIPPED: IDN's helpers aren't built (packaging/idn-helpers.sh linux-x64, or {} naming \
-             a folder with idn-codec)",
-            vesper_idn_host::programs::ENV
-        );
-        return;
-    };
-    if !vesper_idn_host::programs::set(&dir) {
-        eprintln!(
-            "SKIPPED: this process has IDN's programs folder set already ({:?}); run it with \
-             cargo nextest (a process per test)",
-            vesper_idn_host::programs::dir()
-        );
-        return;
-    }
-    let fx = fixture("remote-access-site-media");
-    let server = start_site(&fx, true).await;
-    let addr = server.addr;
-    let r = call(
-        addr,
-        "PUT",
-        PATH,
-        None,
-        Some(json!({"siteMedia": {"on": true}})),
-    )
-    .await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
-    let v = until_link(addr, |s| {
-        s["siteMedia"]["running"] == true || s["siteMedia"]["error"].is_string()
-    })
-    .await;
-    let m = &v["status"]["siteMedia"];
-    let error = m["error"].as_str().unwrap_or_default();
-    assert!(
-        m["running"] == true || error.contains("gateway"),
-        "the gateway was started: {v}"
-    );
-    assert!(!error.contains("idn-codec"), "idn-codec was found: {v}");
-    eprintln!("site media: running {}, {error}", m["running"]);
-    server.shutdown().await.unwrap();
 }

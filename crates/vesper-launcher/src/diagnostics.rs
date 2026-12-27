@@ -265,7 +265,6 @@ fn state_words(s: protocol::ProductState) -> &'static str {
         S::RollingBack => "rolling back",
         S::Failed => "not running (it failed to start or stopped by itself)",
         S::Installed => "installed (an app people open; the Launcher doesn't run it)",
-        S::NeedsClose => "installed; its update waits until it is closed on this PC",
         S::Unknown => "unknown state",
     }
 }
@@ -318,10 +317,6 @@ pub async fn run(l: &std::sync::Arc<Launcher>) -> Diagnostics {
                 ),
                 None => (format!("in the site ({server_name}, {server})"), false),
             },
-            crate::setup::JoinState::Waiting { asking: true, .. } => (
-                "asking off site to join: waiting for an admin's approval".into(),
-                false,
-            ),
             crate::setup::JoinState::Waiting { server, .. } => (
                 format!("waiting for an admin's approval at {server}"),
                 false,

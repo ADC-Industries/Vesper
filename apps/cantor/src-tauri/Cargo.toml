@@ -1,10 +1,10 @@
-# Tauri v2 shell of Cantor Live (Vesper Cantor), the live sound desk's control app. Excluded from the
+# Tauri v2 shell of Vesper Cantor, the sound desk's control app. Excluded from the
 # root Cargo workspace because it needs the WebKitGTK system libraries to build (see
 # ../README.md, "Desktop app").
 [package]
 name = "cantor"
-version = "0.1.7"
-description = "Cantor Live (Vesper Cantor), the live sound desk's control app (desktop shell)"
+version = "0.1.0"
+description = "Vesper Cantor, the sound desk's control app (desktop shell)"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 # The Cantor .deb takes its Maintainer field from here.
@@ -29,8 +29,8 @@ tauri-plugin-single-instance = "2"
 # The headphones as IDN media (`phones`): the PC's IDN Node and an IDN input (the same tag as
 # the server's crates), played with IDN's own playback on the chosen output device (ALSA on
 # Linux, WASAPI on Windows; ASIO left out).
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.49-Beta84" }
-idn-audio = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.49-Beta84", default-features = false }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.28-Beta63" }
+idn-audio = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.28-Beta63", default-features = false }
 
 [profile.release]
 codegen-units = 1

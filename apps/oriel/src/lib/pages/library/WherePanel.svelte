@@ -25,6 +25,7 @@
   import DormantOffer from "./DormantOffer.svelte";
   import CollectionPresence from "./CollectionPresence.svelte";
   import CodexSwitcher from "./CodexSwitcher.svelte";
+  import SyncPanel from "./SyncPanel.svelte";
   import { codexes } from "../../state/codexes.svelte";
   import { StatusDot, type IconComponent } from "@vesper/ui";
   import { libraryPage, libraryState, type LibraryView } from "../../state/library.svelte";
@@ -189,6 +190,7 @@
         <span class="muted">Loading…</span>
       {/each}
       <CodexSwitcher readOnly={card.readOnly} />
+      <SyncPanel collection={active ? { id: active.collection.id, name: active.collection.name ?? "Untitled" } : null} readOnly={card.readOnly} />
       <button type="button" class="link" onclick={manage}>Manage collections…</button>
     </div>
   {/if}

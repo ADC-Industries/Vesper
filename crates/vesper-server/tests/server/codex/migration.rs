@@ -230,33 +230,11 @@ async fn an_old_layout_migrates_and_serves_the_same_content() {
     std::fs::remove_dir_all(&fx.dir).ok();
 }
 
-/// Waits (up to a minute) until the first start's one-time conversion is done: every
-/// collection's bins on their sets.
-async fn converted(data: &Path) {
-    use vesper_server::codex::bin_sets;
-    let codex = data.join("codex");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        let bins = bin_sets::Record::load(&codex);
-        if bins.converted && !bins.collections.is_empty() {
-            return;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the conversion never finished: {bins:?}"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_start_is_idempotent() {
     let fx = fixture("codex-twice");
     let server = start_server(&fx, true, false).await;
     let first = served(server.addr, &fx).await;
-    // The one-time conversion at the first start (the bins' sets) done: a stop before then
-    // leaves it to go on at the next start, which is no second start's work.
-    converted(&fx.dir).await;
     server.shutdown().await.unwrap();
     // (The library's own state aside: IDN keeps probing and hashing in the background.)
     let codex_tree = || -> Vec<(String, Vec<u8>)> {
@@ -552,8 +530,6 @@ async fn the_old_media_store_moves_into_the_library_resumably() {
         by: model::ChangeBy::default(),
         document: Some(serde_json::to_value(&doc).unwrap()),
         subtree: Vec::new(),
-        moved: None,
-        moved_count: 0,
         subtree_count: 0,
     };
     let entry_path = d.join(format!("codex/trash/{}.json", entry.id));
@@ -711,22 +687,14 @@ async fn a_library_that_cannot_be_opened_is_reported_and_left_alone() {
         .clone();
     let st = get_json(server.addr, "/api/v1/codex").await;
     assert_eq!(
-        (
-            &st["mediaLibrary"]["available"],
-            &st["mediaLibrary"]["served"]
-        ),
-        (&json!(true), &json!(false)),
+        st["mediaLibrary"],
+        json!({"available": true, "served": false}),
         "{st}"
     );
-    assert!(st["mediaLibrary"].get("problem").is_none(), "{st}");
-    // Open: its preview copies are told (codex::previews).
-    assert!(st["mediaLibrary"]["previews"].is_object(), "{st}");
     server.shutdown().await.unwrap();
-    // The index's snapshot (IDN Beta65: `.library/index.cbor`, records framed with their
-    // length and a CRC-32), made unreadable.
-    let index = fx.dir.join("codex/library/.library/index.cbor");
+    let index = fx.dir.join("codex/library/.library/index.json");
     let good = std::fs::read(&index).unwrap();
-    std::fs::write(&index, b"not an index snapshot").unwrap();
+    std::fs::write(&index, b"{ not json").unwrap();
     let lib_tree = || -> Vec<(String, Vec<u8>)> { tree(&fx.dir.join("codex/library")) };
     let untouched = lib_tree();
 

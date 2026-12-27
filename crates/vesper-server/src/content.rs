@@ -33,21 +33,14 @@ use model::{
 };
 use protocol::{
     ApiError, CreateGlobalGroup, CreateLibrary, CreateMediaBin, CreatePlaylistNode,
-    CreatePresentation, CreateTheme, DeleteContents, DeletedDocuments, DocumentChange,
-    DocumentRevision, DuplicatePlaylist, DuplicatePresentation, DuplicateTheme, EditConflict,
-    EditOps, ErrorCode, MediaBinEdit, MediaBinEditResult, MovePresentation, PlaylistEdit,
-    PlaylistEditResult, PlaylistNodeType, PresentationEdit, PresentationEditResult,
-    UpdateGlobalGroup, UpdateLibrary, UpdateMediaBin, UpdatePlaylistNode, UpdateTheme,
+    CreatePresentation, CreateTheme, DeletedDocuments, DocumentChange, DocumentRevision,
+    DuplicatePlaylist, DuplicatePresentation, DuplicateTheme, EditConflict, EditOps, ErrorCode,
+    MediaBinEdit, MediaBinEditResult, MovePresentation, PlaylistEdit, PlaylistEditResult,
+    PlaylistNodeType, PresentationEdit, PresentationEditResult, UpdateGlobalGroup, UpdateLibrary,
+    UpdateMediaBin, UpdatePlaylistNode, UpdateTheme,
 };
 use serde_json::Value;
 use std::sync::Arc;
-
-/// A manual bin as an edit leaves it, within the media library's limits for its set
-/// (`codex::bin_sets`): refused plainly beyond them.
-fn bin_limits(data: &CollectionContent, b: &MediaBin, new: bool) -> Result<(), ConfigError> {
-    crate::codex::bin_sets::check_bin(b, new, data.library.sets_in_use())
-        .map_err(|e| ApiError::new(ErrorCode::BadRequest, e).into())
-}
 
 /// Longest library / presentation / playlist name, characters.
 pub const MAX_NAME: usize = 200;
@@ -73,17 +66,14 @@ pub enum ContentOp {
     MovePresentation(PresentationId, MovePresentation, Option<String>),
     /// `DELETE /presentations/{id}`.
     DeletePresentation(PresentationId, Option<String>),
-    /// `DELETE /codex/collections/{c}/presentations/{id}/original` (admins): the presentation
-    /// no longer keeps the file it was imported from (`originalFile`).
-    RemoveOriginal(PresentationId),
     /// `POST /playlists`.
     CreatePlaylist(Box<CreatePlaylistNode>),
     /// `PUT /playlists/{id}`.
     UpdatePlaylist(PlaylistId, UpdatePlaylistNode, Option<String>),
     /// `POST /playlists/{id}/duplicate`.
     DuplicatePlaylist(PlaylistId, DuplicatePlaylist),
-    /// `DELETE /playlists/{id}` (a folder with playlists in it: what happens to them).
-    DeletePlaylist(PlaylistId, Option<Contents<PlaylistId>>, Option<String>),
+    /// `DELETE /playlists/{id}`.
+    DeletePlaylist(PlaylistId, Option<String>),
     /// `POST /themes`.
     CreateTheme(Box<CreateTheme>, Size),
     /// `PUT /themes/{id}`.
@@ -98,10 +88,8 @@ pub enum ContentOp {
     CreateMediaBin(Box<CreateMediaBin>),
     /// `PUT /media-bins/{id}`.
     UpdateMediaBin(MediaBinId, UpdateMediaBin, Option<String>),
-    /// `DELETE /media-bins/{id}` (a bin with items: what happens to them).
-    DeleteMediaBin(MediaBinId, Option<Contents<MediaBinId>>, Option<String>),
-    /// `POST /media-bins/folders/delete`.
-    DeleteMediaBinFolder(Box<protocol::DeleteMediaBinFolder>),
+    /// `DELETE /media-bins/{id}`.
+    DeleteMediaBin(MediaBinId, Option<String>),
     /// `POST /media-bins/{id}/edits`.
     EditMediaBin(MediaBinId, MediaBinEdit),
     /// `POST /groups`.
@@ -110,14 +98,6 @@ pub enum ContentOp {
     UpdateGlobalGroup(GlobalGroupId, UpdateGlobalGroup, Option<String>),
     /// `DELETE /groups/{id}`.
     DeleteGlobalGroup(GlobalGroupId, Option<String>),
-}
-
-/// What happens to what a deleted bin or folder holds, and where `move` puts it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Contents<T> {
-    pub how: DeleteContents,
-    /// With `move`: the bin or folder (a folder: `None` the top level).
-    pub to: Option<T>,
 }
 
 /// What happens to the presentations that follow a theme being deleted.
@@ -188,23 +168,6 @@ pub fn copy_name(name: &str) -> String {
         "Copy".to_string()
     } else {
         format!("{base}{SUFFIX}")
-    }
-}
-
-/// The name of a presentation or playlist sent whole (an undo of a delete, an import): a
-/// blank one becomes "Untitled", control characters spaces, and it is cut to [`MAX_NAME`]
-/// characters; creating and renaming by name refuse instead ([`clean_name`]).
-fn whole_name(name: &str) -> String {
-    let t: String = name
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let t: String = t.trim().chars().take(MAX_NAME).collect();
-    let t = t.trim_end();
-    if t.is_empty() {
-        crate::codex::writer::NO_NAME.to_string()
-    } else {
-        t.to_string()
     }
 }
 
@@ -310,15 +273,12 @@ fn free_theme_name(data: &CollectionContent, base: &str) -> String {
 fn theme_changed(
     data: &CollectionContent,
     cur: &Theme,
-    mut t: Theme,
+    t: Theme,
     ops: Option<EditOps>,
     change: &mut ContentChange,
     writes: &mut Vec<DocWrite>,
     events: &mut Vec<ChangeEvent>,
 ) -> Result<ContentResult, ConfigError> {
-    if t != *cur {
-        t.modified_at = Some(now());
-    }
     let r = doc_rev(&t, false);
     if t != *cur {
         let mut themes = (*data.themes).clone();
@@ -513,70 +473,6 @@ fn clean_folder(folder: &[String], field: &str) -> Result<Vec<String>, ConfigErr
     folder.iter().map(|f| clean_name(f, field)).collect()
 }
 
-/// A bin's browser as the bins' lists have it (an unknown one: media).
-fn browser_of(b: model::BinBrowser) -> model::BinBrowser {
-    match b {
-        model::BinBrowser::Audio => model::BinBrowser::Audio,
-        _ => model::BinBrowser::Media,
-    }
-}
-
-/// The bin a delete's `move` puts items into: a manual bin of the same browser, not one of
-/// those going (`going`).
-fn move_target(
-    data: &CollectionContent,
-    to: Option<MediaBinId>,
-    browser: model::BinBrowser,
-    going: impl Fn(&MediaBin) -> bool,
-) -> Result<&MediaBin, ConfigError> {
-    let to =
-        to.ok_or_else(|| ConfigError::from(ApiError::invalid("to", "name the bin they go into")))?;
-    let t = data.media_bins.iter().find(|b| b.id == to).ok_or_else(|| {
-        ConfigError::from(ApiError::invalid(
-            "to",
-            format!("media bin {} not found", to.0),
-        ))
-    })?;
-    if going(t) {
-        return Err(ApiError::invalid("to", "move them to a bin that stays").into());
-    }
-    if browser_of(t.browser) != browser_of(browser) {
-        return Err(ApiError::invalid(
-            "to",
-            "move them to a bin of the same browser (media or audio)",
-        )
-        .into());
-    }
-    if !matches!(t.kind, MediaBinKind::Manual { .. }) {
-        return Err(ApiError::invalid(
-            "to",
-            "a watched folder's items follow the folder: move them to another bin",
-        )
-        .into());
-    }
-    Ok(t)
-}
-
-/// `items` added at the end of bin `target`.
-fn add_items(
-    data: &CollectionContent,
-    target: &MediaBin,
-    items: Vec<model::MediaBinItem>,
-    change: &mut ContentChange,
-    writes: &mut Vec<DocWrite>,
-    events: &mut Vec<ChangeEvent>,
-) -> Result<(), ConfigError> {
-    let mut t = target.clone();
-    if let MediaBinKind::Manual { items: have } = &mut t.kind {
-        have.extend(items);
-    }
-    bin_limits(data, &t, false)?;
-    writes.push(put(&t)?);
-    events.push(event(&t, DocumentChange::Changed, None));
-    change.media_bins.push((t.id, Some(t)));
-    Ok(())
-}
-
 fn media_bin(data: &CollectionContent, id: MediaBinId) -> Result<&MediaBin, ConfigError> {
     data.media_bins
         .iter()
@@ -702,7 +598,6 @@ pub fn plan_with(
                 .ok(),
             })?;
             if node != *cur {
-                node.modified_at = Some(now());
                 writes.push(put(&node)?);
                 events.push(event(
                     &node,
@@ -789,8 +684,6 @@ pub fn plan_with(
             change.libraries.push((id, None));
             ContentResult::Deleted(DeletedDocuments {
                 kind: DocumentKind::Library,
-                moved: None,
-                trash_entry: None,
                 documents: vec![serde_json::to_value(cur).unwrap_or(Value::Null)],
             })
         }
@@ -807,9 +700,6 @@ pub fn plan_with(
                     if let Some(l) = p.library {
                         library_exists(data, l)?;
                     }
-                    // A presentation always has a name (one from before the rule, back from
-                    // the trash, gets one).
-                    p.name = whole_name(&p.name);
                     // New actions are checked; one this presentation stored before (its trash
                     // entry: an undo of its delete) comes back as it was.
                     let stored = crate::showdocs::Stored::of(
@@ -877,23 +767,6 @@ pub fn plan_with(
             change.presentations.push((id, Some(Arc::new(p))));
             r
         }
-        ContentOp::RemoveOriginal(id) => {
-            let cur = presentation(data, id)?;
-            if cur.original_file.is_none() {
-                return Err(err(
-                    ErrorCode::NotFound,
-                    "this presentation keeps no original file",
-                ));
-            }
-            let mut p = cur.clone();
-            p.original_file = None;
-            p.modified_at = Some(now());
-            writes.push(put(&p)?);
-            events.push(event(&p, DocumentChange::Changed, None));
-            let r = doc_rev(&p, false);
-            change.presentations.push((id, Some(Arc::new(p))));
-            r
-        }
         ContentOp::DeletePresentation(id, if_match) => {
             let cur = presentation(data, id)?;
             check_rev(cur, &if_match, "this presentation")?;
@@ -902,8 +775,6 @@ pub fn plan_with(
             change.presentations.push((id, None));
             ContentResult::Deleted(DeletedDocuments {
                 kind: DocumentKind::Presentation,
-                moved: None,
-                trash_entry: None,
                 documents: vec![serde_json::to_value(cur).unwrap_or(Value::Null)],
             })
         }
@@ -918,7 +789,6 @@ pub fn plan_with(
                         ));
                     }
                     check_parent(data, n.parent, Some(n.id))?;
-                    n.name = whole_name(&n.name);
                     n.schema_version = model::SCHEMA_VERSION;
                     (n, false)
                 }
@@ -943,15 +813,11 @@ pub fn plan_with(
                                 items: Vec::new(),
                             }
                         },
-                        created_at: Some(now()),
                         ..PlaylistNode::default()
                     };
                     (n, true)
                 }
             };
-            if node.modified_at.is_none() {
-                node.modified_at = node.created_at.clone();
-            }
             if created {
                 let sibs = siblings(data, node.parent, node.id);
                 let at = match body.after {
@@ -979,9 +845,6 @@ pub fn plan_with(
             let mut n = cur.clone();
             if let Some(name) = &body.name {
                 n.name = clean_name(name, "name")?;
-                if n.name != cur.name {
-                    n.modified_at = Some(now());
-                }
             }
             if let Some(parent) = body.parent {
                 check_parent(data, parent, Some(id))?;
@@ -1031,8 +894,6 @@ pub fn plan_with(
                         })
                         .collect(),
                 },
-                created_at: Some(now()),
-                modified_at: Some(now()),
                 ..PlaylistNode::default()
             };
             let sibs = siblings(data, cur.parent, n.id);
@@ -1070,8 +931,6 @@ pub fn plan_with(
                     let mut t = crate::themes::starter(&name, canvas);
                     let last = data.themes.values().map(|t| t.sort_key.as_str()).max();
                     t.sort_key = sort_key_between(last.filter(|k| !k.is_empty()), None);
-                    t.created_at = Some(now());
-                    t.modified_at = t.created_at.clone();
                     t
                 }
             };
@@ -1100,8 +959,6 @@ pub fn plan_with(
                 Some(n) => clean_name(&n, "name")?,
                 None => free_theme_name(data, &format!("{} copy", cur.name)),
             };
-            t.created_at = Some(now());
-            t.modified_at = t.created_at.clone();
             let last = data.themes.values().map(|t| t.sort_key.as_str()).max();
             t.sort_key = sort_key_between(last.filter(|k| !k.is_empty()), None);
             writes.push(put(&t)?);
@@ -1152,8 +1009,6 @@ pub fn plan_with(
             change.themes.push((id, None));
             ContentResult::Deleted(DeletedDocuments {
                 kind: DocumentKind::Theme,
-                moved: None,
-                trash_entry: None,
                 documents: vec![serde_json::to_value(cur).unwrap_or(Value::Null)],
             })
         }
@@ -1238,7 +1093,6 @@ pub fn plan_with(
                     b.schema_version = model::SCHEMA_VERSION;
                     b.name = clean_name(&b.name, "document.name")?;
                     b.folder = clean_folder(&b.folder, "document.folder")?;
-                    bin_limits(data, &b, true)?;
                     put_bin(
                         b.clone(),
                         Vec::new(),
@@ -1258,7 +1112,6 @@ pub fn plan_with(
                         browser,
                         ..MediaBin::default()
                     };
-                    bin_limits(data, &b, true)?;
                     let sibs = bin_siblings(data, &b.folder, browser, b.id);
                     let ids: Vec<uuid::Uuid> = sibs.iter().map(|s| s.id.0).collect();
                     let at = match body.after {
@@ -1291,7 +1144,6 @@ pub fn plan_with(
             if let Some(folder) = &body.folder {
                 b.folder = clean_folder(folder, "folder")?;
             }
-            bin_limits(data, &b, false)?;
             let mut renumbered = Vec::new();
             if body.folder.is_some() || body.after.is_some() {
                 let sibs = bin_siblings(data, &b.folder, b.browser, id);
@@ -1317,133 +1169,15 @@ pub fn plan_with(
             }
             r
         }
-        ContentOp::DeleteMediaBin(id, contents, if_match) => {
+        ContentOp::DeleteMediaBin(id, if_match) => {
             let cur = media_bin(data, id)?;
             check_rev(cur, &if_match, "this media bin")?;
-            let items = match &cur.kind {
-                MediaBinKind::Manual { items } => items.clone(),
-                // (A watched folder's items follow the folder: nothing to keep.)
-                _ => Vec::new(),
-            };
-            let mut moved = None;
-            if !items.is_empty() {
-                let n = items.len();
-                match contents.map(|c| (c.how, c.to)) {
-                    None => {
-                        return Err(err(
-                            ErrorCode::Conflict,
-                            format!(
-                                "the media bin “{}” holds {n} item{}: delete them with it, or move them to another bin",
-                                cur.name,
-                                if n == 1 { "" } else { "s" }
-                            ),
-                        ));
-                    }
-                    Some((DeleteContents::Up, _)) => {
-                        return Err(ApiError::invalid(
-                            "contents",
-                            "a media bin's items have no level above it: delete them with it, or move them to another bin",
-                        )
-                        .into());
-                    }
-                    Some((DeleteContents::Trash, _)) => {}
-                    Some((DeleteContents::Move, to)) => {
-                        let target = move_target(data, to, cur.browser, |b| b.id == id)?;
-                        moved = Some(model::MovedContents {
-                            items: vec![model::MovedItems {
-                                from: id,
-                                to: target.id,
-                                items: items.iter().map(|i| i.id).collect(),
-                            }],
-                            ..Default::default()
-                        });
-                        add_items(data, target, items, &mut change, &mut writes, &mut events)?;
-                    }
-                }
-            }
             writes.push(DocWrite::delete::<MediaBin>(id.0));
             events.push(removed(DocumentKind::MediaBin, id.0));
             change.media_bins.push((id, None));
             ContentResult::Deleted(DeletedDocuments {
                 kind: DocumentKind::MediaBin,
-                moved,
-                trash_entry: None,
                 documents: vec![serde_json::to_value(cur).unwrap_or(Value::Null)],
-            })
-        }
-        ContentOp::DeleteMediaBinFolder(body) => {
-            let body = *body;
-            let browser = browser_of(body.browser);
-            if body.folder.is_empty() {
-                return Err(ApiError::invalid("folder", "name the folder").into());
-            }
-            let inside = |b: &MediaBin| {
-                browser_of(b.browser) == browser && b.folder.starts_with(&body.folder)
-            };
-            let bins: Vec<&MediaBin> = data.media_bins.iter().filter(|b| inside(b)).collect();
-            if bins.is_empty() {
-                return Err(err(
-                    ErrorCode::NotFound,
-                    format!("no bin folder “{}”", body.folder.join(" / ")),
-                ));
-            }
-            let mut deleted = Vec::new();
-            let mut moved = model::MovedContents::default();
-            match body.contents {
-                DeleteContents::Up => {
-                    // Its bins and folders a level up, where it was.
-                    let at = body.folder.len() - 1;
-                    for b in bins {
-                        let mut n = b.clone();
-                        n.folder.remove(at);
-                        moved.bins.push(model::MovedBin {
-                            id: n.id,
-                            from: b.folder.clone(),
-                            to: n.folder.clone(),
-                        });
-                        writes.push(put(&n)?);
-                        events.push(event(&n, DocumentChange::Changed, None));
-                        change.media_bins.push((n.id, Some(n)));
-                    }
-                }
-                DeleteContents::Trash | DeleteContents::Move => {
-                    if body.contents == DeleteContents::Move {
-                        let target = move_target(data, body.to, browser, inside)?;
-                        for b in &bins {
-                            if let MediaBinKind::Manual { items } = &b.kind
-                                && !items.is_empty()
-                            {
-                                moved.items.push(model::MovedItems {
-                                    from: b.id,
-                                    to: target.id,
-                                    items: items.iter().map(|i| i.id).collect(),
-                                });
-                            }
-                        }
-                        let items: Vec<model::MediaBinItem> = bins
-                            .iter()
-                            .flat_map(|b| match &b.kind {
-                                MediaBinKind::Manual { items } => items.clone(),
-                                _ => Vec::new(),
-                            })
-                            .collect();
-                        add_items(data, target, items, &mut change, &mut writes, &mut events)?;
-                    } else if body.to.is_some() {
-                        return Err(ApiError::invalid("to", "only a move names a bin").into());
-                    }
-                    for b in bins {
-                        writes.push(DocWrite::delete::<MediaBin>(b.id.0));
-                        events.push(removed(DocumentKind::MediaBin, b.id.0));
-                        change.media_bins.push((b.id, None));
-                        deleted.push(serde_json::to_value(b).unwrap_or(Value::Null));
-                    }
-                }
-            }
-            ContentResult::Deleted(DeletedDocuments {
-                kind: DocumentKind::MediaBin,
-                moved: (!moved.is_empty()).then_some(moved),
-                trash_entry: None,
-                documents: deleted,
             })
         }
         ContentOp::EditMediaBin(id, edit) => {
@@ -1475,7 +1209,6 @@ pub fn plan_with(
                 })
                 .ok(),
             })?;
-            bin_limits(data, &b, false)?;
             if b != *cur {
                 writes.push(put(&b)?);
                 events.push(event(&b, DocumentChange::Changed, None));
@@ -1587,92 +1320,15 @@ pub fn plan_with(
             change.global_groups.push((id, None));
             ContentResult::Deleted(DeletedDocuments {
                 kind: DocumentKind::GlobalGroup,
-                moved: None,
-                trash_entry: None,
                 documents: vec![serde_json::to_value(cur).unwrap_or(Value::Null)],
             })
         }
-        ContentOp::DeletePlaylist(id, contents, if_match) => {
+        ContentOp::DeletePlaylist(id, if_match) => {
             let cur = data
                 .playlists
                 .get(&id)
                 .ok_or_else(|| err(ErrorCode::NotFound, format!("playlist {} not found", id.0)))?;
             check_rev(cur, &if_match, "this playlist")?;
-            let mut kids: Vec<&PlaylistNode> = data
-                .playlists
-                .values()
-                .filter(|n| n.parent == Some(id))
-                .collect();
-            kids.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.id.0.cmp(&b.id.0)));
-            let keep_kids = match (kids.is_empty(), contents.map(|c| (c.how, c.to))) {
-                (true, _) | (false, Some((DeleteContents::Trash, None))) => None,
-                (false, None) => {
-                    let n = kids.len();
-                    return Err(err(
-                        ErrorCode::Conflict,
-                        format!(
-                            "the folder “{}” holds {n} playlist{} or folder{}: move them up a level, delete them with it, or move them to another folder",
-                            cur.name,
-                            if n == 1 { "" } else { "s" },
-                            if n == 1 { "" } else { "s" }
-                        ),
-                    ));
-                }
-                (false, Some((DeleteContents::Trash, Some(_)))) => {
-                    return Err(ApiError::invalid("to", "only a move names a folder").into());
-                }
-                (false, Some((DeleteContents::Up, None))) => Some(cur.parent),
-                (false, Some((DeleteContents::Up, Some(_)))) => {
-                    return Err(ApiError::invalid("to", "only a move names a folder").into());
-                }
-                (false, Some((DeleteContents::Move, to))) => {
-                    if to == Some(id) {
-                        return Err(ApiError::invalid("to", "move them to another folder").into());
-                    }
-                    check_parent(data, to, Some(id))?;
-                    Some(to)
-                }
-            };
-            if let Some(parent) = keep_kids {
-                // Its playlists and folders moved out first, at the end of where they go, in
-                // their order; then the folder alone goes.
-                let mut last = data
-                    .playlists
-                    .values()
-                    .filter(|n| n.parent == parent && n.id != id)
-                    .map(|n| n.sort_key.clone())
-                    .max();
-                let mut moved = model::MovedContents::default();
-                for k in kids {
-                    let mut n = k.clone();
-                    moved.playlists.push(model::MovedPlaylist {
-                        id: k.id,
-                        from: id,
-                        sort_key: k.sort_key.clone(),
-                        to: parent,
-                    });
-                    n.parent = parent;
-                    n.sort_key = sort_key_between(last.as_deref(), None);
-                    last = Some(n.sort_key.clone());
-                    writes.push(put(&n)?);
-                    events.push(event(&n, DocumentChange::Changed, None));
-                    change.playlists.push((n.id, Some(n)));
-                }
-                writes.push(DocWrite::delete::<PlaylistNode>(id.0));
-                events.push(removed(DocumentKind::PlaylistNode, id.0));
-                change.playlists.push((id, None));
-                return Ok(ContentPlan {
-                    writes,
-                    events,
-                    change,
-                    result: ContentResult::Deleted(DeletedDocuments {
-                        kind: DocumentKind::PlaylistNode,
-                        moved: Some(moved),
-                        trash_entry: None,
-                        documents: vec![serde_json::to_value(cur).unwrap_or(Value::Null)],
-                    }),
-                });
-            }
             // The subtree, parents first.
             let mut order = vec![cur.clone()];
             let mut i = 0;
@@ -1696,8 +1352,6 @@ pub fn plan_with(
             }
             ContentResult::Deleted(DeletedDocuments {
                 kind: DocumentKind::PlaylistNode,
-                moved: None,
-                trash_entry: None,
                 documents: order
                     .iter()
                     .map(|n| serde_json::to_value(n).unwrap_or(Value::Null))

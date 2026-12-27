@@ -7,10 +7,8 @@
 //!
 //! - `POST /join` `{"token"}`: joins the site with the pairing's enrolment token;
 //! - `GET /status`: the link now;
-//! - `GET /streams/{service}?class=realtime|normal|bulk`: a WebSocket to a site service,
-//!   opened over the link in that class, binary messages carrying the bytes both ways, made a
-//!   byte stream here ([`LocalApi::open`]) for the proxy; a text message `{"class": …}`
-//!   moves the bytes sent after it to another class (IDN v0.4.29-Beta64+).
+//! - `GET /streams/{service}`: a WebSocket to a site service, binary messages carrying the
+//!   bytes both ways, made a byte stream here ([`LocalApi::open`]) for the proxy.
 //!
 //! Blocking: [`LocalApi::enrol`] and [`LocalApi::status`] wait; call them from
 //! `spawn_blocking` or a thread of their own.
@@ -18,15 +16,11 @@
 use crate::node::LinkState;
 use crate::proxy::Duplex;
 use futures_util::{SinkExt as _, StreamExt as _};
-use idn_link::stream::Class;
 use std::io::{self, Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
-use std::pin::Pin;
-use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
-use tokio::sync::mpsc;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest as _};
 
 /// How long one of the API's calls may take (an enrolment waits for the site's answer).
@@ -135,17 +129,11 @@ impl LocalApi {
         serde_json::from_slice(&answer).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
-    /// Opens site service `service` over the Node's link in `class` (`GET
-    /// /streams/{service}?class=…`) as a byte stream: what is written goes as binary messages,
-    /// what comes is read; [`Duplex::set_class`] moves what is written after it to another
-    /// class (a text message `{"class"}`, the bytes' order kept). A refusal before the
-    /// WebSocket opens comes back as the Node gave it (`503`: `NotConnected`).
-    pub async fn open(&self, service: &str, class: Class) -> io::Result<Box<dyn Duplex>> {
-        let url = format!(
-            "ws://{}/streams/{service}?class={}",
-            self.addr,
-            class_name(class)
-        );
+    /// Opens site service `service` over the Node's link (`GET /streams/{service}`) as a byte
+    /// stream: what is written goes as binary messages, what comes is read. A refusal before
+    /// the WebSocket opens comes back as the Node gave it (`503`: `NotConnected`).
+    pub async fn open(&self, service: &str) -> io::Result<Box<dyn Duplex>> {
+        let url = format!("ws://{}/streams/{service}", self.addr);
         let mut req = url.into_client_request().map_err(io::Error::other)?;
         req.headers_mut().insert(
             "Authorization",
@@ -163,97 +151,32 @@ impl LocalApi {
             Err(e) => return Err(io::Error::other(e)),
         };
         let (mine, theirs) = tokio::io::duplex(CHUNK * 2);
-        let (classes, changes) = mpsc::unbounded_channel();
-        tokio::spawn(bridge(ws, theirs, changes));
-        Ok(Box::new(LocalStream {
-            side: mine,
-            classes,
-        }))
+        tokio::spawn(bridge(ws, theirs));
+        Ok(Box::new(mine))
     }
 }
 
-/// The class's name as the Node's local API takes it.
-fn class_name(c: Class) -> &'static str {
-    match c {
-        Class::Realtime => "realtime",
-        Class::Normal => "normal",
-        Class::Bulk => "bulk",
-    }
-}
-
-/// A stream through the Node's local API: its bytes, and its class changes for the bridge.
-struct LocalStream {
-    side: tokio::io::DuplexStream,
-    classes: mpsc::UnboundedSender<Class>,
-}
-
-impl AsyncRead for LocalStream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.side).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for LocalStream {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.side).poll_write(cx, buf)
-    }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.side).poll_flush(cx)
-    }
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.side).poll_shutdown(cx)
-    }
-}
-
-impl Duplex for LocalStream {
-    fn set_class(&self, class: Class) {
-        // The bridge gone: the stream ended, nothing more to send.
-        let _ = self.classes.send(class);
-    }
-}
-
-/// Copies between the WebSocket and the proxy's side until either ends; a class change goes
-/// as a text message `{"class"}` before the bytes read after it.
-async fn bridge<S>(
-    ws: tokio_tungstenite::WebSocketStream<S>,
-    side: tokio::io::DuplexStream,
-    mut classes: mpsc::UnboundedReceiver<Class>,
-) where
+/// Copies between the WebSocket and the proxy's side until either ends.
+async fn bridge<S>(ws: tokio_tungstenite::WebSocketStream<S>, side: tokio::io::DuplexStream)
+where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let (mut tx, mut rx) = ws.split();
     let (mut r, mut w) = tokio::io::split(side);
     let up = async {
         let mut buf = vec![0u8; CHUNK];
-        let mut classes_open = true;
         loop {
-            let msg = tokio::select! {
-                // A class change first: it counts for the bytes read after it.
-                biased;
-                c = classes.recv(), if classes_open => match c {
-                    Some(c) => Message::Text(
-                        serde_json::json!({"class": class_name(c)}).to_string().into(),
-                    ),
-                    None => {
-                        classes_open = false;
-                        continue;
+            match r.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx
+                        .send(Message::Binary(buf[..n].to_vec().into()))
+                        .await
+                        .is_err()
+                    {
+                        break;
                     }
-                },
-                n = r.read(&mut buf) => match n {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => Message::Binary(buf[..n].to_vec().into()),
-                },
-            };
-            if tx.send(msg).await.is_err() {
-                break;
+                }
             }
         }
         let _ = tx.send(Message::Close(None)).await;
@@ -292,8 +215,6 @@ fn state_of(v: &serde_json::Value) -> LinkState {
         transport: text("transport"),
         address: text("address"),
         error: text("last_error"),
-        waiting: text("waiting"),
-        waiting_error: text("waiting_error"),
     }
 }
 
@@ -389,15 +310,8 @@ mod tests {
                 transport: Some("quic".into()),
                 address: Some("192.0.2.10:29206".into()),
                 error: None,
-                waiting: None,
-                waiting_error: None,
             }
         );
-        // A join with a token that waits: asking, then refused.
-        let asking = serde_json::json!({"link": {"enrolled": false, "waiting": "Main"}});
-        assert_eq!(state_of(&asking).waiting.as_deref(), Some("Main"));
-        let refused = serde_json::json!({"link": {"enrolled": false, "waiting_error": "refused"}});
-        assert_eq!(state_of(&refused).waiting_error.as_deref(), Some("refused"));
         // The link not running: nothing enrolled or connected, whatever the Node says.
         let off = serde_json::json!({"state": "enrolled", "connected": true, "link": null});
         assert_eq!(state_of(&off), LinkState::default());

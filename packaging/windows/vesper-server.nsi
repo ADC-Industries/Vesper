@@ -1,8 +1,7 @@
 ; Vesper server for Windows: installer (NSIS, cross-built on Linux by build-server.sh).
 ;
-; Installs vesper.exe, FFmpeg's LGPL DLLs, IDN's helper programs (idn-codec.exe, ffmpeg.exe,
-; ffprobe.exe: the install folder is IDN's programs folder), the browser control UI and the
-; licence texts into Program Files\Vesper, creates the data folder %ProgramData%\Vesper, allows vesper.exe through
+; Installs vesper.exe, FFmpeg's LGPL DLLs, the browser control UI and the licence texts into
+; Program Files\Vesper, creates the data folder %ProgramData%\Vesper, allows vesper.exe through
 ; the Windows firewall, creates the local group "idn" for the IDN Node the server hosts (with the
 ; installing user in it) and registers the scheduled task "Vesper" that runs the server headless
 ; at boot as SYSTEM (vesper-task.ps1), or, with "Show screens on this PC's monitors" (the
@@ -81,10 +80,7 @@ Page custom ScreensPage ScreensLeave
 ; (%ProgramData%\Vesper\logs\install.log): upgrade-steps.nsh.
 !define PRODUCT_NAME "Vesper Server"
 !define PROGRAM "vesper.exe"
-; The plugin host earlier versions installed beside vesper.exe (Vesper Cantor's plugins now run
-; in vesper.exe itself, `vesper.exe --idn-helper idn-plugin-host`): an upgrade moves it aside
-; with the old vesper.exe, so it is deleted with the previous version's files once the upgrade
-; is done (and put back if it fails).
+; Vesper Cantor's plugin host, installed beside it (moved aside and back with it on an upgrade).
 !define HELPER_PROGRAM "idn-plugin-host.exe"
 !define TASK_SCRIPT "vesper-task.ps1"
 !define DATA_DIR "$APPDATA\Vesper"
@@ -220,11 +216,6 @@ Section "Vesper Server" SecMain
     Call StopRunning
     Call MoveOldProgram
     !insertmacro BackUpItem "vesper.ico"
-    !insertmacro BackUpItem "rclone.exe"
-    ; IDN's helper programs (ended with the server by vesper-task.ps1 -Stop).
-    !insertmacro BackUpItem "idn-codec.exe"
-    !insertmacro BackUpItem "ffmpeg.exe"
-    !insertmacro BackUpItem "ffprobe.exe"
     !insertmacro BackUpItem "vesper-task.ps1"
     !insertmacro BackUpItem "ui"
     !insertmacro BackUpItem "scripture"
@@ -234,10 +225,11 @@ Section "Vesper Server" SecMain
     Call InstallLog
   ${EndIf}
 
-  ; vesper.exe, its helpers, FFmpeg's DLLs and IDN's helper programs (idn-codec.exe,
-  ; ffmpeg.exe, ffprobe.exe, which IDN runs from this folder), one checked File each (listed
-  ; by build-server.sh).
+  ; vesper.exe and FFmpeg's DLLs, one checked File each (listed by build-server.sh).
   !include "${STAGE}\program-files.nsh"
+  ; FFmpeg's tools came with batch 16's media preparation; IDN converts in the server now.
+  Delete "$INSTDIR\ffmpeg.exe"
+  Delete "$INSTDIR\ffprobe.exe"
   !insertmacro InstallFile "vesper.ico"
   !insertmacro InstallFile "vesper-task.ps1"
   !insertmacro InstallTree "ui"
@@ -353,8 +345,7 @@ Section "Uninstall"
   Pop $0
 
   Delete "$INSTDIR\vesper.exe"
-  Delete "$INSTDIR\rclone.exe"
-  Delete "$INSTDIR\idn-codec.exe"
+  Delete "$INSTDIR\idn-plugin-host.exe"
   Delete "$INSTDIR\*.dll"
   Delete "$INSTDIR\ffmpeg.exe"
   Delete "$INSTDIR\ffprobe.exe"

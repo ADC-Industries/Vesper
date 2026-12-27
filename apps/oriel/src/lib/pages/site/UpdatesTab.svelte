@@ -6,15 +6,13 @@
   // signature itself and rolls back by itself if the new version doesn't come up healthy.
   // "Add app…" on a machine queues an install of a product it can run (the update channel's,
   // or GitHub's). "Releases from GitHub": the server brings new signed releases into the
-  // channel by itself (its last check, errors, the channel and the off switch). "Local control
-  // of updates": whether a person at a PC may start updates from its Launcher too (on by
-  // default); updates started here run either way.
+  // channel by itself (its last check, errors, the channel and the off switch).
   import { onDestroy, onMount } from "svelte";
   import type { LauncherEntry, LauncherProduct, ReleaseChannel } from "$protocol";
   import { Button, Select, StatusDot, Switch } from "@vesper/ui";
   import { useSite } from "../../site/host";
   import { formatWhen } from "./logic";
-  import { addVersion, broughtIn, byProduct, bytes, failedAdds, githubLine, packageSource, productName, queuedAdds, roleLabel, canAct, healthLine, outcomeText, pendingFor, platformLabel, seenAgo, sourcesText, stateLabel, stateTone, updateFor, waitingText } from "./updates";
+  import { addVersion, broughtIn, byProduct, bytes, failedAdds, githubLine, packageSource, productName, queuedAdds, roleLabel, canAct, healthLine, outcomeText, pendingFor, platformLabel, seenAgo, sourcesText, stateLabel, stateTone, updateFor } from "./updates";
 
   const { updates: updatesPage } = useSite();
 
@@ -154,7 +152,6 @@
                   {#if p.lastUpdate}
                     <span class="st-meta" class:bad={p.lastUpdate.result !== "installed"} title={p.lastUpdate.message}>{outcomeText(p.lastUpdate)} · {formatWhen(p.lastUpdate.at)}</span>
                   {/if}
-                  {#if waitingText(e, p)}<span class="st-meta" data-testid="updates-waiting">{waitingText(e, p)}</span>{/if}
                   {#if p.restarts > 0}<span class="st-meta">Restarted {p.restarts}× after a crash</span>{/if}
                 </span>
               </td>
@@ -185,21 +182,6 @@
         {/each}
       </tbody>
     </table>
-  </div>
-{/if}
-
-{#if updatesPage.settings}
-  {@const on = updatesPage.settings.localControl}
-  <h2 class="st-section">Starting updates</h2>
-  <div class="st-card" data-testid="updates-local">
-    <div class="st-row">
-      <Switch checked={on} label="Local control of updates" showLabel onchange={(v) => void updatesPage.setLocalControl(v)} data-testid="updates-local-control" />
-    </div>
-    <span class="st-meta" data-testid="updates-local-hint">
-      {on
-        ? "On: someone at a PC can also update its apps from that PC's Vesper Launcher, and the PC's own automatic updates work. You can always start updates here."
-        : "Off: updates are started only here. The PCs' Launchers say that the site manages their updates, and their own automatic updates are paused."}
-    </span>
   </div>
 {/if}
 
@@ -353,7 +335,6 @@
     justify-content: space-between;
     gap: 12px;
   }
-  [data-testid="updates-local"],
   [data-testid="updates-github"] {
     display: flex;
     flex-direction: column;

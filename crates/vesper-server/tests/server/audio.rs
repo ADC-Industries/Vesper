@@ -128,7 +128,6 @@ pub(crate) fn video(
                     playback,
                     ..MediaTrigger::new(a.id, MediaLayer::Background)
                 },
-                added_at: None,
             }],
         },
         ..MediaBin::default()
@@ -459,7 +458,6 @@ async fn audio_layer_bins_playlists_levels_and_devices() {
             name: None,
             enabled: true,
             trigger: MediaTrigger::new(a.id, MediaLayer::Audio),
-            added_at: None,
         });
         assets.push(a);
     }
@@ -698,8 +696,8 @@ async fn idn_embedded_audio_matches_the_video() {
         .expect("server starts"),
         Err(_) => start_server(&fx, true, false).await,
     };
-    // No settling wait on a real card either: idn-audio no longer steps its latency ~2 s
-    // after the first start (fixed in idn-audio v0.2.0-Alpha96).
+    // No settling wait on a real card: idn-audio's start-up latency step (reported to the
+    // IDN maintainers, 2026-11-19) shows here until IDN fixes it.
     eprintln!("audio output: {:?}", server.shared.sound.engine.status());
     let mut a = Client::connect(server.addr, "").await;
     let outs = &a.state["screens"][0]["outputs"];
@@ -1333,28 +1331,10 @@ async fn a_video_element_waiting_for_its_file_opens_when_the_library_lists_it() 
     std::fs::rename(&away, &file).unwrap();
     let deadline = Instant::now() + RELISTED;
     while let Err(e) = server.shared.data().content.asset_path(clip.id) {
-        if Instant::now() >= deadline {
-            // What the library says of the item now: its file, and its changes on the feed
-            // the Codex follows (IDN Beta64: a file back with its size and time is the same
-            // item again).
-            let item = match &server.shared.data().content.assets[&clip.id].location {
-                model::AssetLocation::Library { id, .. } => id.clone(),
-                other => panic!("not a library item: {other:?}"),
-            };
-            let srv = server.shared.library.server().expect("the library is open");
-            let feed: Vec<(u64, &str)> = srv
-                .changes(0, Duration::ZERO)
-                .0
-                .into_iter()
-                .filter(|c| c.id == item)
-                .map(|c| (c.seq, c.kind))
-                .collect();
-            panic!(
-                "the library never listed the file again: {e}; the library's file for it: {:?}; \
-                 its changes on the feed: {feed:?}",
-                srv.path_of(&item)
-            );
-        }
+        assert!(
+            Instant::now() < deadline,
+            "the library never listed the file again: {e}"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let play = open_play(&server, slide_id).await;

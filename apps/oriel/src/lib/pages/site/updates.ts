@@ -12,7 +12,6 @@ const STATE: Record<ProductState, string> = {
   rollingBack: "Rolling back",
   failed: "Not running",
   installed: "Installed",
-  needsClose: "Waiting to update",
   unknown: "Unknown state",
 };
 
@@ -24,7 +23,7 @@ export function stateLabel(s: ProductState): string {
 /** The state's status dot: green running, amber busy, red not running, grey stopped or installed (an app people open). */
 export function stateTone(s: ProductState): Status {
   if (s === "running") return "ok";
-  if (s === "starting" || s === "updating" || s === "rollingBack" || s === "needsClose") return "warn";
+  if (s === "starting" || s === "updating" || s === "rollingBack") return "warn";
   if (s === "failed") return "error";
   return "off";
 }
@@ -38,29 +37,16 @@ export function outcomeText(o: UpdateOutcome): string {
   return `${o.to} failed${o.message ? `: ${o.message}` : ""}`;
 }
 
-/**
- * An app's update waiting until the app is closed on its PC, in words ("Vesper Oriel is open on
- * FRONT-PC. Close it to update."; null: none waits). Update again asks on the PC again.
- */
-export function waitingText(e: LauncherEntry, p: LauncherProduct): string | null {
-  const w = p.waiting;
-  if (!w) return null;
-  const name = p.name.startsWith("Vesper") ? p.name : `Vesper ${p.name}`;
-  if (w.closing) return `${w.to}: closing ${name} on ${e.report.machineName} to update`;
-  return `${w.to}: ${name} is open on ${e.report.machineName}. Close it to update.${w.later ? " (Later was chosen there.)" : ""}`;
-}
-
 /** The newer version in the channel for a machine's product, if any. */
 export function updateFor(e: LauncherEntry, product: string): string | null {
   return e.updates.find((u) => u.product === product)?.version ?? null;
 }
 
-/** A queued action for a product, in words ("Update to 1.1.0 queued: its Launcher takes it within 30 seconds"). */
+/** A queued action for a product, in words ("Update to 1.1.0 queued"). */
 export function pendingFor(e: LauncherEntry, product: string): string | null {
   const a = e.pending.find((p: LauncherAction) => p.type !== "unknown" && p.product === product);
   if (!a || a.type === "unknown") return null;
-  const when = ": its Launcher takes it within 30 seconds";
-  return a.type === "update" ? `Update to ${a.version} queued${when}` : a.type === "install" ? `Adding ${a.version} queued${when}` : `Roll back queued${when}`;
+  return a.type === "update" ? `Update to ${a.version} queued` : a.type === "install" ? `Adding ${a.version} queued` : "Roll back queued";
 }
 
 /** A product can be acted on: its machine is online and nothing is queued or running for it. */

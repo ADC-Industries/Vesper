@@ -1,13 +1,12 @@
 <script lang="ts">
   // The Library's media tools (plan 4.2, round 4), under the media column's search: the Import
-  // panel (Import ▸ Media Files…: files or a whole folder, into a chosen manual bin; dropping
-  // files on the column works too; Close puts it away), the All | Missing filter, and for missing files "Find missing files" and "Match a
-  // folder on this computer", and the Duplicates screen. Uploads go to the Codex box (plan 2.5).
+  // panel (files or a whole folder, into a chosen manual bin; dropping files on the column works
+  // too), the All | Missing filter, and for missing files "Find missing files" and "Match a
+  // folder on this computer". Uploads go to the Codex box (plan 2.5).
   import Upload from "lucide-svelte/icons/upload";
   import FolderOpen from "lucide-svelte/icons/folder-open";
   import SearchCheck from "lucide-svelte/icons/search-check";
   import FolderSearch from "lucide-svelte/icons/folder-search";
-  import Copy from "lucide-svelte/icons/copy";
   import { Button, Segmented, Select } from "@vesper/ui";
   import { libraryPage } from "../../state/library.svelte";
   import { flattenBins, mediaState } from "../../state/media.svelte";
@@ -55,8 +54,6 @@
     <div class="line">
       <Button size="sm" variant="primary" icon={Upload} disabled={readOnly} onclick={() => filesEl?.click()}>Choose files…</Button>
       <Button size="sm" variant="secondary" icon={FolderOpen} disabled={readOnly} onclick={() => folderEl?.click()}>Choose a folder…</Button>
-      <span class="grow"></span>
-      <Button size="sm" variant="ghost" onclick={() => (importOpen = false)}>Close</Button>
     </div>
     <p class="hint">Or drop files on this column. Import copies them into the Codex, so every Vesper of the site has them. Big files carry on after a dropped connection.</p>
   </div>
@@ -64,8 +61,6 @@
 
 <div class="show">
   <Segmented size="sm" label="Show" options={filters} bind:value={libraryPage.mediaFilter} />
-  <span class="grow"></span>
-  <Button size="sm" variant="ghost" icon={Copy} title="Files the media library holds more than once" onclick={() => libraryPage.openDuplicates()}>Duplicates…</Button>
 </div>
 {#if libraryPage.mediaFilter === "missing"}
   <div class="actions">
@@ -106,9 +101,6 @@
     align-items: center;
     gap: 8px;
     padding: 0 12px 8px;
-  }
-  .grow {
-    flex: 1;
   }
   .actions {
     display: flex;

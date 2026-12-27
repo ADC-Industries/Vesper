@@ -85,10 +85,6 @@ pub struct Planned {
     pub events: Vec<ChangeEvent>,
     /// Documents it deletes, for the trash (the main one first, then a folder's subtree).
     pub trashed: Option<(DocumentKind, Vec<Value>)>,
-    /// The trash entry's ID for `trashed` (`None`: a new one), told in the delete's answer.
-    pub trash_id: Option<uuid::Uuid>,
-    /// What the delete moved out of the folder or bin, kept with its trash entry.
-    pub moved: Option<model::MovedContents>,
     /// A document it creates with a given ID (a restore or an undo): out of the trash.
     pub recreated: Option<uuid::Uuid>,
     /// Keep the replaced versions in the history even within its interval (a restore).
@@ -103,8 +99,6 @@ impl Planned {
             update,
             events,
             trashed: None,
-            trash_id: None,
-            moved: None,
             recreated: None,
             force_history: false,
         }
@@ -188,11 +182,9 @@ pub fn writable(sh: &Shared) -> Result<(), ApiError> {
 
 tokio::task_local! {
     /// A show box's forwarded write ([`super::write_through::execute`]): by when the route
-    /// must have the writer, or it is refused. The box stops waiting soon after (its validity,
-    /// counted from the request's arrival), and a write it gave up on must not be applied
-    /// later (only the transit isn't seen: its retry then gets the first answer, by id); a long
-    /// job that queued meanwhile (an import, an export) must not slip in ahead and hold the
-    /// write past that.
+    /// must have the writer, or it is refused. The box stops waiting soon after, and a write
+    /// it gave up on must never be applied later; a long job that queued meanwhile (an import,
+    /// an export) must not slip in ahead and hold the write past that.
     pub(crate) static WRITER_DEADLINE: tokio::time::Instant;
 }
 
@@ -418,40 +410,15 @@ impl Writer {
         let mut events = Vec::new();
         let mut change = ContentChange::default();
         let mut revisions = Vec::new();
-        let mut library_assets = Vec::new();
         for mut a in p.assets {
-            let old = content.assets.get(&a.id);
-            // A new library asset, or one relinked to another item: what it leaves unset is
-            // seeded from the item's data (`item_data`: the asset's own values win).
-            if let model::AssetLocation::Library { id, .. } = &a.location
-                && old.is_none_or(|o| o.location != a.location)
-            {
-                let data = sh.library().file_data(id);
-                super::item_data::seed(&mut a, data.as_ref());
-            }
             // The schema version it is written with, kept in memory too (its revision stays
             // the same after a reload).
             if let Ok(v) = serde_json::to_value(&a) {
                 a.schema_version = model::version_for(&v);
             }
-            // Its times, for the media lists' sorting: kept from the stored asset (a plan may
-            // leave them out); made when first written, changed when written.
-            if let Some(o) = old {
-                if a.created_at.is_none() {
-                    a.created_at.clone_from(&o.created_at);
-                }
-                a.modified_at.clone_from(&o.modified_at);
-            }
+            let old = content.assets.get(&a.id);
             if old == Some(&a) {
                 continue;
-            }
-            let now = crate::auth::rfc3339(std::time::SystemTime::now(), true);
-            if a.created_at.is_none() {
-                a.created_at = Some(now.clone());
-            }
-            a.modified_at = Some(now);
-            if matches!(a.location, model::AssetLocation::Library { .. }) {
-                library_assets.push(a.clone());
             }
             let rev = revision(&a);
             writes.push(DocWrite::put(&a).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?);
@@ -491,21 +458,6 @@ impl Writer {
         let planned = Planned::new(writes, CollectionUpdate::Content(change), events);
         self.commit(sh, show, collection, &content, planned, client_id, &by)
             .await?;
-        // The library assets' file settings travel with their files (`item_data`).
-        if !library_assets.is_empty() {
-            let lib = sh.library().clone();
-            let kept = tokio::task::spawn_blocking(move || {
-                for a in &library_assets {
-                    if let Err(e) = super::item_data::keep_settings(&lib, a) {
-                        tracing::warn!(asset = %a.id.0, "Codex: a media file's settings aren't kept with it in the library: {e}");
-                    }
-                }
-            })
-            .await;
-            if let Err(e) = kept {
-                tracing::error!("Codex: keeping media files' settings in the library: {e}");
-            }
-        }
         Ok(revisions)
     }
 
@@ -539,17 +491,9 @@ impl Writer {
             return Ok(());
         }
         // Into the trash first: a document is never deleted without its copy there.
-        let (trash_id, moved) = (planned.trash_id, planned.moved);
-        let entry = planned.trashed.and_then(|(kind, mut docs)| {
-            trash::keep_times(&content.root, kind, &mut docs);
-            let mut e = trash::entry(collection, kind, docs, by, SystemTime::now())?;
-            if let Some(id) = trash_id {
-                e.id = id;
-            }
-            e.moved_count = moved.as_ref().map_or(0, |m| m.count());
-            e.moved = moved.filter(|m| m.count() > 0);
-            Some(e)
-        });
+        let entry = planned
+            .trashed
+            .and_then(|(kind, docs)| trash::entry(collection, kind, docs, by, SystemTime::now()));
         if let Some(e) = &entry {
             let (t, put) = (self.trash_dir(sh), e.clone());
             tokio::task::spawn_blocking(move || t.put(&put))
@@ -590,7 +534,7 @@ impl Writer {
         let (note, nb) = (changes.clone(), by.clone());
         let (hist, force) = (self.history_settings(sh), planned.force_history);
         let (stored, noted) = tokio::task::spawn_blocking(move || {
-            // The versions (and theme, macro and library copies) these writes replace, into the history
+            // The versions (and theme and macro copies) these writes replace, into the history
             // (a failure doesn't stop the write).
             let now = SystemTime::now();
             for w in writes.iter().filter(|w| w.doc.is_some()) {
@@ -683,9 +627,6 @@ impl Writer {
         if trash_changed || media_touched {
             sh.library().marks_due();
         }
-        // Any write may change a bin, a bin's media or a collection's name: the bins' sets
-        // follow (`bin_sets`).
-        sh.library().bins_due();
         Ok(())
     }
 
@@ -874,16 +815,12 @@ impl Writer {
 
     /// `POST /codex/trash/{id}/restore`: recreates the entry's documents (a folder with its
     /// subtree, parents first) with their IDs in the collection they were deleted from, through
-    /// the usual path (validation, log, events), then takes the entry out of the trash. With
-    /// `put_back`, what the delete moved out of the folder or bin ([`model::MovedContents`])
-    /// goes back in the same change, of it what is still where the delete put it
-    /// ([`put_back`]).
+    /// the usual path (validation, log, events), then takes the entry out of the trash.
     pub async fn restore(
         &self,
         sh: &Arc<Shared>,
         show: &dyn Show,
         id: uuid::Uuid,
-        put_back_moved: bool,
         client_id: Option<String>,
         by: ChangeBy,
     ) -> Result<TrashRestored, ConfigError> {
@@ -947,11 +884,6 @@ impl Writer {
             e
         })?;
         planned.recreated = Some(entry.doc_id);
-        let put = match (&entry.moved, put_back_moved) {
-            (Some(moved), true) => Some(put_back(&content, moved, &mut planned)?),
-            (None, true) => Some(0),
-            (_, false) => None,
-        };
         self.commit(sh, show, collection, &content, planned, client_id, &by)
             .await?;
         // (`recreated` took the entry out of the trash.)
@@ -962,7 +894,6 @@ impl Writer {
             collection,
             kind: entry.kind,
             documents: ids,
-            put_back: put,
         })
     }
 
@@ -1049,8 +980,6 @@ impl Writer {
             DocumentKind::Presentation => content
                 .presentation(model::PresentationId(id))
                 .map(revision),
-            DocumentKind::Theme => content.themes.get(&model::ThemeId(id)).map(revision),
-            DocumentKind::Library => content.libraries.get(&model::LibraryId(id)).map(revision),
             _ => content.playlists.get(&model::PlaylistId(id)).map(revision),
         };
         Ok((collection, content, current))
@@ -1105,8 +1034,7 @@ impl Writer {
     /// `POST /codex/history/{kind}/{id}/{version}/restore`: the version becomes the document
     /// again as a new change (validated, logged, `documentChanged`), keeping the version it
     /// replaces first. A presentation keeps its current library and place in it, a playlist
-    /// its current folder and place, a theme its current folder and place, a library (shelf)
-    /// its place.
+    /// its current folder and place.
     #[allow(clippy::too_many_arguments)]
     pub async fn restore_version(
         &self,
@@ -1154,41 +1082,6 @@ impl Writer {
                     DocWrite::put(&p).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
                 let change = ContentChange {
                     presentations: vec![(p.id, Some(Arc::new(p)))],
-                    ..Default::default()
-                };
-                (write, change, rev)
-            }
-            DocumentKind::Theme => {
-                let cur = content
-                    .themes
-                    .get(&model::ThemeId(id))
-                    .ok_or_else(|| err(ErrorCode::NotFound, "no such theme"))?;
-                let mut t: model::Theme = decode(document)?;
-                t.id = cur.id;
-                t.folder = cur.folder.clone();
-                t.sort_key = cur.sort_key.clone();
-                let rev = revision(&t);
-                let write =
-                    DocWrite::put(&t).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
-                let change = ContentChange {
-                    themes: vec![(t.id, Some(t))],
-                    ..Default::default()
-                };
-                (write, change, rev)
-            }
-            DocumentKind::Library => {
-                let cur = content
-                    .libraries
-                    .get(&model::LibraryId(id))
-                    .ok_or_else(|| err(ErrorCode::NotFound, "no such library"))?;
-                let mut l: model::Library = decode(document)?;
-                l.id = cur.id;
-                l.sort_key = cur.sort_key.clone();
-                let rev = revision(&l);
-                let write =
-                    DocWrite::put(&l).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
-                let change = ContentChange {
-                    libraries: vec![(l.id, Some(l))],
                     ..Default::default()
                 };
                 (write, change, rev)
@@ -1318,9 +1211,6 @@ impl Writer {
                         continue;
                     }
                 }
-            }
-            if let Some(n) = name_given(kind, &mut v) {
-                notes.push(n);
             }
             let skip = |out: &mut protocol::PackageImported, reason: String| {
                 out.skipped.push(protocol::PackageSkipped {
@@ -1707,38 +1597,6 @@ impl Writer {
         }
     }
 
-    /// Deletes media library item `item` into the library's trash, by `by`, unless a document
-    /// of the Codex still names it ([`super::storage::references`]: another presentation's
-    /// original file, a media asset, a document in a trash): an admin removed a presentation's
-    /// original file. Whether it went (`false` too when the library no longer has it). Holds
-    /// the writer meanwhile, so no write names it in between.
-    pub async fn delete_unused_item(
-        &self,
-        sh: &Arc<Shared>,
-        item: &str,
-        by: &str,
-    ) -> Result<bool, String> {
-        let _w = self.lock.lock().await;
-        let entries = self.trash_entries(sh).await;
-        let (s, item, by) = (sh.clone(), item.to_string(), by.to_string());
-        let r = tokio::task::spawn_blocking(move || {
-            if super::storage::references(&s, &entries)
-                .all()
-                .contains(&item)
-                || s.library().catalog_item(&item).is_none()
-            {
-                return Ok(false);
-            }
-            s.library().delete_item(&item, &by).map(|()| true)
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        if matches!(r, Ok(true)) {
-            sh.library().marks_due();
-        }
-        r
-    }
-
     /// `POST /codex/collections`: a new, empty collection.
     pub async fn create_collection(
         &self,
@@ -1941,9 +1799,6 @@ impl Writer {
         next.deleted.retain(|d| d.collection.id != id);
         sh.set_codex(Arc::new(next));
         sh.library().marks_due();
-        // Restored: its sets (kept while it was in the trash) are its own again; purged: they
-        // go (`bin_sets`).
-        sh.library().bins_due();
         tracing::info!(collection = %id, "Codex: collection restored");
         codex_changed(
             sh,
@@ -2009,9 +1864,6 @@ impl Writer {
         next.deleted.retain(|d| d.collection.id != id);
         sh.set_codex(Arc::new(next));
         sh.library().marks_due();
-        // Restored: its sets (kept while it was in the trash) are its own again; purged: they
-        // go (`bin_sets`).
-        sh.library().bins_due();
         tracing::info!(collection = %id, items = items.len(), "Codex: collection deleted for good");
         codex_changed(
             sh,
@@ -2269,39 +2121,6 @@ fn dir_bytes(dir: &Path) -> u64 {
         .sum()
 }
 
-/// The name a presentation or playlist gets when it arrives without one.
-pub const NO_NAME: &str = "Untitled";
-
-/// A presentation or playlist always has a name (owner, 2026-12-17): creating and renaming
-/// refuse a blank one, and a document that arrives whole without one (an import, a package,
-/// another Codex) is named [`NO_NAME`]; one longer than [`MAX_NAME`] characters is cut to
-/// that. What was changed, in words (`None`: nothing, or another kind of document).
-pub fn name_given(kind: DocumentKind, doc: &mut Value) -> Option<String> {
-    if !matches!(
-        kind,
-        DocumentKind::Presentation | DocumentKind::PlaylistNode
-    ) {
-        return None;
-    }
-    let obj = doc.as_object_mut()?;
-    let name = obj.get("name").and_then(Value::as_str).unwrap_or_default();
-    let clean: String = name
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let t = clean.trim();
-    if t.is_empty() {
-        obj.insert("name".into(), Value::String(NO_NAME.into()));
-        return Some(format!("it had no name: named \"{NO_NAME}\""));
-    }
-    if t.chars().count() > MAX_NAME {
-        let cut: String = t.chars().take(MAX_NAME).collect();
-        obj.insert("name".into(), Value::String(cut.trim_end().to_string()));
-        return Some(format!("its name was cut to {MAX_NAME} characters"));
-    }
-    None
-}
-
 /// A collection's documents, per kind.
 pub fn counts(c: &CollectionContent) -> CollectionCounts {
     let n = |x: usize| x as u32;
@@ -2349,7 +2168,6 @@ pub fn status(sh: &Shared) -> CodexStatus {
             available: sh.library().is_open(),
             problem: sh.library().problem(),
             served: sh.library().is_open() && sh.codex_link().serving(),
-            previews: crate::previews::status(sh),
         },
         sync: sh.mirror().status(sh),
         dormant_collection: codex
@@ -2855,82 +2673,6 @@ fn tidied(
 
 /// The plan of a restore: the documents recreated in order (parents first), each validated
 /// against the content as the ones before it left it.
-/// A trash restore's put-back ([`Writer::restore`]): what the delete moved out of the folder or
-/// bin goes back, into `planned` (the restore's change), of it only what is still where the
-/// delete put it. A playlist or folder still in the folder it was moved to goes back into the
-/// restored folder at its place; items still in the bin they were moved into leave it (the
-/// restored bin holds them again). (Bins a bin folder's delete moved up are not in the trash:
-/// the delete's answer names them.) Answers how many went back.
-fn put_back(
-    content: &CollectionContent,
-    moved: &model::MovedContents,
-    planned: &mut Planned,
-) -> Result<u32, ConfigError> {
-    let CollectionUpdate::Content(change) = &mut planned.update else {
-        return Ok(0);
-    };
-    let mut n = 0u32;
-    for m in &moved.playlists {
-        let Some(cur) = content.playlists.get(&m.id) else {
-            continue;
-        };
-        if cur.parent != m.to {
-            continue;
-        }
-        let mut p = cur.clone();
-        p.parent = Some(m.from);
-        p.sort_key = m.sort_key.clone();
-        planned
-            .writes
-            .push(DocWrite::put(&p).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?);
-        planned.events.push(ChangeEvent {
-            kind: DocumentKind::PlaylistNode,
-            id: p.id.0,
-            change: DocumentChange::Changed,
-            revision: Some(revision(&p)),
-            ops: None,
-        });
-        change.playlists.push((p.id, Some(p)));
-        n += 1;
-    }
-    // The items out of each bin they went into (one write per bin).
-    let mut bins: Vec<model::MediaBin> = Vec::new();
-    for m in &moved.items {
-        let at = match bins.iter().position(|b| b.id == m.to) {
-            Some(i) => i,
-            None => match content.media_bins.iter().find(|b| b.id == m.to) {
-                Some(b) => {
-                    bins.push(b.clone());
-                    bins.len() - 1
-                }
-                None => continue,
-            },
-        };
-        if let model::MediaBinKind::Manual { items } = &mut bins[at].kind {
-            let before = items.len();
-            items.retain(|i| !m.items.contains(&i.id));
-            n += (before - items.len()) as u32;
-        }
-    }
-    for b in bins {
-        if content.media_bins.contains(&b) {
-            continue;
-        }
-        planned
-            .writes
-            .push(DocWrite::put(&b).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?);
-        planned.events.push(ChangeEvent {
-            kind: DocumentKind::MediaBin,
-            id: b.id.0,
-            change: DocumentChange::Changed,
-            revision: Some(revision(&b)),
-            ops: None,
-        });
-        change.media_bins.push((b.id, Some(b)));
-    }
-    Ok(n)
-}
-
 fn restore_plan(
     sh: &Shared,
     content: &CollectionContent,
@@ -3023,28 +2765,6 @@ fn restore_plan(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_presentation_or_playlist_without_a_name_gets_one() {
-        use serde_json::json;
-        for kind in [DocumentKind::Presentation, DocumentKind::PlaylistNode] {
-            for blank in [json!({}), json!({"name": ""}), json!({"name": "  \t "})] {
-                let mut v = blank;
-                assert!(name_given(kind, &mut v).is_some(), "{kind:?}");
-                assert_eq!(v["name"], NO_NAME);
-            }
-            let mut v = json!({"name": "Sunday set"});
-            assert_eq!(name_given(kind, &mut v), None);
-            assert_eq!(v["name"], "Sunday set");
-            let mut v = json!({"name": "x".repeat(MAX_NAME + 40)});
-            assert!(name_given(kind, &mut v).is_some());
-            assert_eq!(v["name"].as_str().unwrap().chars().count(), MAX_NAME);
-        }
-        // Other kinds are left as they are.
-        let mut v = json!({"name": ""});
-        assert_eq!(name_given(DocumentKind::Theme, &mut v), None);
-        assert_eq!(v["name"], "");
-    }
-
     /// E04-3: a forwarded write that reaches the writer after its deadline is refused, even
     /// with the writer free; before the deadline it gets it.
     #[tokio::test]
@@ -3078,8 +2798,6 @@ mod tests {
             by: ChangeBy::default(),
             document: None,
             subtree: Vec::new(),
-            moved: None,
-            moved_count: 0,
             subtree_count: 0,
         };
         let index = [

@@ -140,9 +140,6 @@ impl Server for Shared {
     fn open_codex_stream(&self, bulk: bool) -> vesper_codex::link_stream::LinkOpening {
         self.mosaic.open_codex_stream(bulk)
     }
-    fn fonts_missing(&self) -> Vec<protocol::FontUse> {
-        crate::fonts_missing::collection_missing(self)
-    }
 }
 
 impl Show for ShowHandle {
@@ -279,22 +276,15 @@ pub async fn content(
             ContentOp::CreateGlobalGroup(b) => b.document.as_ref().map(|d| d.id.0),
             _ => None,
         };
-        let mut plan = crate::content::plan_with(content, op, &|k, id| copies.of(k, id))?;
+        let plan = crate::content::plan_with(content, op, &|k, id| copies.of(k, id))?;
         let mut planned = Planned::new(
             plan.writes,
             CollectionUpdate::Content(plan.change),
             plan.events,
         );
         planned.recreated = recreated;
-        if let ContentResult::Deleted(d) = &mut plan.result
-            && !d.documents.is_empty()
-        {
-            // The trash entry's ID and what moved out, told in the answer (the undo).
-            let entry = uuid::Uuid::new_v4();
+        if let ContentResult::Deleted(d) = &plan.result {
             planned.trashed = Some((d.kind, d.documents.clone()));
-            planned.trash_id = Some(entry);
-            planned.moved = d.moved.clone();
-            d.trash_entry = Some(entry.to_string());
         }
         Ok((planned, plan.result))
     };

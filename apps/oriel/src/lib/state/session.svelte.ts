@@ -36,7 +36,6 @@ import { Editor } from "../edit/editor";
 import { uuid } from "../edit/ids";
 import { openFailure } from "../edit/open";
 import type { UndoState } from "../edit/undo";
-import type { SaveStatus } from "../edit/queue";
 import { APP_NAME, CLIENT_NAME } from "../config";
 import { changes } from "./events";
 import { creds } from "./prefs";
@@ -53,8 +52,6 @@ import { timersState } from "./timers.svelte";
 import { presence } from "./presence.svelte";
 import { sourcesState } from "./sources.svelte";
 import { audioInputsState } from "./audioInputs.svelte";
-import { mediaAway } from "./mediaAway.svelte";
-import { deleteQuery, findTreeNode as findNode, folderTargets, holdsText } from "../deletes";
 
 export type View = "connect" | "main";
 
@@ -173,8 +170,6 @@ class Session {
   renaming = $state<Renaming | null>(null);
   /** Set by the Reflow editor: sends waiting typing (undo waits for it). */
   reflowFlush: (() => Promise<void>) | null = null;
-  /** Set by the Reflow editor: whether its typing is saved. */
-  reflowStatus: (() => SaveStatus) | null = null;
 
   private unsubs: (() => void)[] = [];
   private openSeq = 0;
@@ -303,7 +298,6 @@ class Session {
     const conn = new Connection({ baseUrl, clientName: CLIENT_NAME, appName: APP_NAME, token, session: () => windowSessions.get(info.id) });
     this.conn = conn;
     const editor = new Editor(conn.rest);
-    editor.notice = (text) => conn.pushNotice("info", text, "undo:putBack");
     this.editor = editor;
     // The slide or announcement triggered last (live moves on into announcement items too).
     const latest = new LatestLive();
@@ -328,7 +322,6 @@ class Session {
       presence.attach(),
       sourcesState.attach(),
       audioInputsState.attach(),
-      mediaAway.attach(),
       conn.status.subscribe((s) => {
         // The site removed this computer (its key revoked; the socket closed with 4003).
         if (s.phase === "revoked") queueMicrotask(() => this.conn === conn && void this.link.keyRevoked());
@@ -576,11 +569,10 @@ class Session {
     }
   }
 
-  /** Opens a presentation in the grid (does not trigger anything). `quiet`: no notices. */
-  async openPresentation(id: string, playlistItem: PlaylistItemRef | null = null, opts: { quiet?: boolean } = {}) {
+  /** Opens a presentation in the grid (does not trigger anything). */
+  async openPresentation(id: string, playlistItem: PlaylistItemRef | null = null, quiet = false) {
     const conn = this.conn;
     if (!conn) return;
-    const quiet = !!opts.quiet;
     const seq = ++this.openSeq;
     if (this.open?.prop) this.propBefore = null;
     showView.selectedPresentationId = playlistItem ? null : id;
@@ -652,7 +644,7 @@ class Session {
       }
     }
     // Quiet: the live slide may belong to a presentation deleted while it was on screen.
-    await this.openPresentation(slide.presentation, slide.playlist, { quiet: true });
+    await this.openPresentation(slide.presentation, slide.playlist, true);
   }
 
   private lastLivePresentation: string | null = null;
@@ -725,20 +717,6 @@ class Session {
       conn.pushNotice("error", `${what} failed: ${errorText(err)}`);
       return null;
     }
-  }
-
-  /**
-   * Sends the Reflow editor's waiting typing (waiting up to `ms`) and says whether all of it is
-   * saved: "offline", "locked" or "conflict" keep it waiting, "saving" took longer than `ms`.
-   * Before Oriel closes itself (Close and update).
-   */
-  async saveEdits(ms = 5_000): Promise<SaveStatus> {
-    const flush = this.reflowFlush;
-    if (!flush) return "saved";
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([flush().catch(() => {}), new Promise<void>((r) => (timer = setTimeout(r, ms)))]);
-    clearTimeout(timer);
-    return this.reflowStatus?.() ?? "saved";
   }
 
   async undo() {
@@ -857,18 +835,10 @@ class Session {
     await this.edit("Duplicate", (e) => e.duplicatePresentation(id));
   }
 
-  /** Deletes a playlist or folder. A folder holding anything asks what happens to it (up a
-   * level, the trash with it, or into another folder). */
   async deletePlaylist(id: string, name: string, folder: boolean) {
-    const node = folder ? findNode(this.playlistTree, id) : null;
-    const kids = node?.children ?? [];
-    const a = await shell.askDelete({
-      title: folder ? "Delete Folder" : "Delete Playlist",
-      message: folder ? `Delete the folder “${name}”?` : `Delete the playlist “${name}”?`,
-      ...(kids.length ? { contents: { holder: "playlistFolder" as const, what: `It holds ${holdsText(kids)}.`, targets: folderTargets(this.playlistTree, id) } } : {}),
-    });
-    if (!a) return;
-    await this.edit("Delete", (e) => e.deletePlaylist(id, folder, deleteQuery(a)));
+    const msg = folder ? `Delete the folder “${name}” and everything in it?` : `Delete the playlist “${name}”?`;
+    if (!(await shell.confirm(folder ? "Delete Folder" : "Delete Playlist", msg))) return;
+    await this.edit("Delete", (e) => e.deletePlaylist(id, folder));
     if (this.playlistId === id) {
       this.playlistId = null;
       this.playlist = null;

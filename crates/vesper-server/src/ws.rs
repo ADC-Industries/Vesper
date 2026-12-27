@@ -14,9 +14,6 @@
 //! and none of the operator's live meters (`audioLevels`, `timerTick`): `hello`, the events
 //! (`siteChanged`, `codexChanged`, notices, …) and the replies only.
 //!
-//! A `siteEvent` goes to a client that isn't a site admin (as it is at that moment) without
-//! the cloud backup's error texts ([`crate::site::events::for_non_admins`]).
-//!
 //! The writer pings every [`AppState::ws_ping`]; a client the reader hears nothing from (not
 //! even a pong) for three of those has gone away (Wi-Fi lost, laptop asleep) and is dropped,
 //! with its previews.
@@ -75,9 +72,7 @@ pub async fn handler(
         user: actor.signed_in.then_some(actor.user).flatten(),
         computer: None,
     };
-    ws.on_upgrade(move |socket| {
-        connection(app, socket, declared, access, peer, token, who, events_only)
-    })
+    ws.on_upgrade(move |socket| connection(app, socket, declared, access, token, who, events_only))
 }
 
 /// A paired client's key (`Authorization: Bearer` or `?token=`), to check again while its
@@ -123,13 +118,11 @@ fn incompatible(v: u32) -> ApiError {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn connection(
     app: AppState,
     socket: WebSocket,
     declared: Option<u32>,
     access: Access,
-    peer: std::net::IpAddr,
     token: Option<String>,
     mut who: crate::presence::Who,
     events_only: bool,
@@ -154,14 +147,7 @@ async fn connection(
     tracing::debug!(?access, "WebSocket connected");
     let (out_tx, out_rx) = mpsc::channel::<Out>(64);
     let (prev_tx, prev_rx) = mpsc::channel::<Bytes>(4);
-    let writer = tokio::spawn(writer(
-        app.clone(),
-        sink,
-        out_rx,
-        prev_rx,
-        events_only,
-        (access.clone(), peer),
-    ));
+    let writer = tokio::spawn(writer(app.clone(), sink, out_rx, prev_rx, events_only));
     let mut previews: HashMap<ScreenId, JoinHandle<()>> = HashMap::new();
     let mut shutdown = app.shutdown.clone();
     let mut recheck = tokio::time::interval(RECHECK);
@@ -402,7 +388,6 @@ async fn writer(
     mut out: mpsc::Receiver<Out>,
     mut previews: mpsc::Receiver<Bytes>,
     events_only: bool,
-    (access, peer): (Access, std::net::IpAddr),
 ) {
     let mut state = app.show.subscribe();
     let mut events = app.shared.events.subscribe();
@@ -480,17 +465,7 @@ async fn writer(
                 {
                     continue
                 }
-                // The cloud backup's error texts go to site admins only, as the client is now.
-                Ok(m) => match &*m {
-                    ServerMessage::SiteEvent { event }
-                        if !app.shared.site.actor_now(&access, peer).is_admin() =>
-                    {
-                        text(&ServerMessage::SiteEvent {
-                            event: crate::site::events::for_non_admins(event),
-                        })
-                    }
-                    _ => text(&m),
-                },
+                Ok(m) => text(&m),
                 Err(broadcast::error::RecvError::Lagged(n)) => text(&ServerMessage::Notice {
                     level: NoticeLevel::Warning,
                     message: format!("{n} events were dropped because this client is slow; refetch documents"),

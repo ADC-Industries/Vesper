@@ -123,15 +123,12 @@ pub type LinkOpening =
 /// on the link (documents, packages), else as a normal call.
 pub type LinkStreams = Arc<dyn Fn(bool) -> LinkOpening + Send + Sync>;
 
-/// The request kinds sent in bulk over the link (documents, packages, media pieces); the rest
-/// are small. Every kind is listed with its class in this module's tests, so a new one can't be
-/// left out unnoticed.
+/// The request kinds sent in bulk over the link (documents, packages); the rest are small.
 pub const BULK_KINDS: &[&str] = &[
     super::link::DOCS,
     super::link::INDEX,
     super::backups::remote::BACKUP_OFFER,
     super::backups::remote::RESTORE_BEGIN,
-    super::adopt::ADOPT_DOCS,
     super::adopt::UPLOAD_CHUNK,
 ];
 
@@ -410,72 +407,6 @@ mod tests {
             "enrolled for a device: the device"
         );
         assert_eq!(device_by_tags(&t(&[(protocol::LINK_PC_TAG, "pc-1")])), None);
-    }
-
-    /// Every request kind of the Codex's link and its class over the site's link (bulk: what
-    /// carries documents, packages or media; normal: the rest). A kind found in the crate's
-    /// source but missing here fails, so a new kind gets a class on purpose.
-    #[test]
-    fn every_request_kind_has_its_class() {
-        use super::super::{adopt, backups::remote, link, write_through};
-        let classes: &[(&str, bool)] = &[
-            (link::HELLO, false),
-            (link::CHANGES, false),
-            (link::INDEX, true),
-            (link::DOCS, true),
-            (link::CHANGED, false),
-            (link::RESTORE_QUEUED, false),
-            (link::FOLLOW_CHANGED, false),
-            (link::PRESENCE, false),
-            (link::LOCK, false),
-            (link::PRESENCE_CHANGED, false),
-            (link::SITE_CODEXES, false),
-            (remote::BACKUP_OFFER, true),
-            (remote::PENDING_RESTORE, false),
-            (remote::RESTORE_BEGIN, true),
-            (remote::RESTORE_RESULT, false),
-            (write_through::WRITE, false),
-            (write_through::SEARCH, false),
-            (adopt::ADOPT, false),
-            (adopt::ADOPT_DOCS, true),
-            (adopt::ADOPT_FINISH, false),
-            (adopt::UPLOAD_BEGIN, false),
-            (adopt::UPLOAD_CHUNK, true),
-            (adopt::UPLOAD_FINISH, false),
-        ];
-        for (kind, bulk) in classes {
-            assert_eq!(BULK_KINDS.contains(kind), *bulk, "{kind}");
-        }
-        for k in BULK_KINDS {
-            assert!(classes.iter().any(|(c, _)| c == k), "{k} has no class here");
-        }
-        // Every `vesper.codex.<kind>` literal in the crate's request modules is listed.
-        let sources = [
-            include_str!("link.rs"),
-            include_str!("adopt.rs"),
-            include_str!("backups/remote.rs"),
-            include_str!("write_through.rs"),
-            include_str!("site_codexes.rs"),
-            include_str!("link_library.rs"),
-        ];
-        // (Not request kinds: the link hook's name.)
-        let not_kinds = [super::super::link_library::HOOK];
-        for src in sources {
-            for (i, _) in src.match_indices("\"vesper.codex.") {
-                let rest = &src[i + 1..];
-                let kind: String = rest
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_')
-                    .collect();
-                if kind == "vesper.codex." || not_kinds.contains(&kind.as_str()) {
-                    continue;
-                }
-                assert!(
-                    classes.iter().any(|(c, _)| *c == kind),
-                    "request kind {kind} has no class in this test (bulk or normal over the link?)"
-                );
-            }
-        }
     }
 
     #[tokio::test]

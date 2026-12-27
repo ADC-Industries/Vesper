@@ -8,9 +8,7 @@
   // dynamics (the six-band EQ as the channel's, the compressor and the limiter with their gain
   // reduction), Graphic EQ (the main, aux, matrix and headphone buses: 31 bands), for a
   // matrix mix, Contents (what goes into it), and for an FX bus, Effect (its rack: FxRack).
-  // Previous / Next step through every bus. Feedback (EQ & dynamics, every bus but the headphones): off,
-  // detect or notch, the ring heard now ("Feedback 2.47 kHz"), the notches placed (up to six)
-  // and "Clear notches", with plain help.
+  // Previous / Next step through every bus.
   import type { BusKind } from "./desk";
   import { busCmd, busCode, busDest } from "./commands";
   import { BAND_COLORS, EQ_SHOWN, type Ctl, bandShapes, compPath, freqText, gainText, thresholdX } from "./channel";
@@ -28,8 +26,6 @@
   import type { FxBusView, FxReturnTo } from "./fx";
   import Param from "./Param.svelte";
   import Tog from "./Tog.svelte";
-  import type { CantorFeedback } from "$protocol";
-  import { FEEDBACK_HELP, FEEDBACK_MODES, type FeedbackMode, feedbackClearCmd, feedbackModeCmd, feedbackWarning, hzText } from "./live";
 
   type Tab = "eq" | "geq" | "contents" | "fx";
 
@@ -44,7 +40,6 @@
     fx = null,
     fxReturn = null,
     wedges = [],
-    feedback = null,
     onmatrix,
     tab = $bindable("eq"),
     onstep,
@@ -68,8 +63,6 @@
     fxReturn?: FxReturnTo | null;
     /** The aux buses (from 1) Config marks as wedges (an FX return's sends name them so). */
     wedges?: number[];
-    /** Its feedback now (rings, notches), when it rings or holds notches. */
-    feedback?: CantorFeedback | null;
     /** Opens the matrix contents screen. */
     onmatrix?: () => void;
     tab?: Tab;
@@ -142,14 +135,6 @@
     if (await ctl.run("Resetting the integrated loudness", [loudnessResetCmd()])) deskMeters.forgetIntegrated();
   }
   const resetTip = "Starts every integrated reading again: the main mix's, the stream bus's and every metered bus's (the desk has one reset for all)";
-
-  // Feedback: the mode (a switch held while on its way) and what the desk hears now.
-  const FB_VALUES: FeedbackMode[] = ["off", "detect", "notch"];
-  let fbMode = $derived(FB_VALUES[Math.round(val("feedback", FB_VALUES.indexOf(bus.feedback)))] ?? bus.feedback);
-  let ring = $derived(feedbackWarning(feedback));
-  async function clearNotches() {
-    await ctl.run(`Clearing ${bus.name}’s notches`, [feedbackClearCmd(bus.kind, bus.index)]);
-  }
 
   const dbf = (v: number) => `${Math.round(v * 10) / 10} dB`;
   const ms = (v: number) => `${Math.round(v * 10) / 10} ms`;
@@ -250,7 +235,7 @@
               <button type="button" class="btn lreset" title={resetTip} onclick={() => void resetIntegrated()} data-testid="bw-loudness-reset">Reset integrated</button>
               <p class="lnote">Resets every integrated reading on the desk, not only this bus's.</p>
             {:else}
-              <p class="lnote">Off: switch on to see its LUFS here and on Config ▸ Routing's outputs.</p>
+              <p class="lnote">Off: switch on to see its LUFS here and on Routing's outputs.</p>
             {/if}
           </div>
         {/if}
@@ -326,30 +311,6 @@
                   <span class="grtrack" aria-hidden="true">{#if grRow !== null}<span class="grbar" use:meterBar={{ key: `busgr:${grRow}`, look: "grWidth" }}></span>{/if}</span>
                 </div>
               </section>
-              {#if bus.kind !== "headphones"}
-                <section class="card fbbox" aria-label="Feedback" data-testid="bw-feedback">
-                  <header><h3>Feedback</h3></header>
-                  <div class="fbmodes" role="radiogroup" aria-label={`${bus.name}: feedback`}>
-                    {#each FEEDBACK_MODES as m (m.id)}
-                      <button type="button" role="radio" class:on={fbMode === m.id} aria-checked={fbMode === m.id} onclick={() => ctl.send(k("feedback"), feedbackModeCmd(bus.kind, bus.index, m.id), FB_VALUES.indexOf(m.id))}>{m.label}</button>
-                    {/each}
-                  </div>
-                  {#if ring}
-                    <p class="fbring" role="alert" data-testid="bw-feedback-ring">{ring}{feedback && feedback.rings.length > 1 ? ` (and ${feedback.rings.slice(1).map(hzText).join(", ")})` : ""}</p>
-                  {/if}
-                  {#if feedback?.notches.length}
-                    <ul class="notches" aria-label="Notches placed" data-testid="bw-notches">
-                      {#each feedback.notches as n, i (i)}
-                        <li><span>{hzText(n.hz)}</span><span class="nd">−{n.depthDb} dB</span></li>
-                      {/each}
-                    </ul>
-                    <button type="button" class="btn lreset" onclick={() => void clearNotches()} data-testid="bw-clear-notches">Clear notches</button>
-                  {:else if fbMode === "notch"}
-                    <p class="lnote">No notches placed.</p>
-                  {/if}
-                  <p class="lnote">{FEEDBACK_HELP[fbMode]}</p>
-                </section>
-              {/if}
             </div>
           </div>
         {:else if shownTab === "fx" && fx && fxReturn}
@@ -745,56 +706,5 @@
     margin: 0;
     color: var(--text-label);
     font-size: 13px;
-  }
-  .fbmodes {
-    max-width: 320px;
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 2px;
-    padding: 2px;
-    border-radius: 6px;
-    background: #0f1014;
-    border: 1px solid var(--line);
-  }
-  .fbmodes button {
-    padding: 4px 0;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--text-label);
-    cursor: pointer;
-    font-size: 12px;
-    font-weight: 700;
-  }
-  .fbmodes button.on {
-    background: #2f2a55;
-    color: #fff;
-  }
-  .fbring {
-    margin: 0;
-    padding: 4px 8px;
-    border-radius: 5px;
-    background: #c5343a;
-    color: #fff;
-    font-size: 12.5px;
-    font-weight: 800;
-  }
-  .notches {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    font-size: 12px;
-    color: #e4b56a;
-    font-variant-numeric: tabular-nums;
-  }
-  .notches li {
-    display: flex;
-    justify-content: space-between;
-  }
-  .nd {
-    color: #8a8e9a;
   }
 </style>

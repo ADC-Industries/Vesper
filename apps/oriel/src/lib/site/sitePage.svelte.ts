@@ -13,8 +13,6 @@
 
 import type {
   BackupSetSummary,
-  CloudBackup,
-  CloudBackupPut,
   CodexBox,
   CodexExportStatus,
   CodexStatus,
@@ -35,9 +33,6 @@ import type {
   SiteApiKey,
   SiteAuditEntry,
   SiteDevice,
-  SiteLinkNeed,
-  OffSiteJoin,
-  OffSiteJoinMade,
   SiteEvent,
   SiteMembership,
   SiteSession,
@@ -69,12 +64,6 @@ export class SitePageState {
   tab = $state<SiteTab>("devices");
   status = $state.raw<SiteStatus | null>(null);
   devices = $state.raw<SiteDevice[]>([]);
-  /** What the site needs of a machine's link (null: the site's link doesn't run here). */
-  linkNeed = $state.raw<SiteLinkNeed | null>(null);
-  /** Off-site join tokens (admins), and the one just made: its token is shown this once and
-   *  kept only here, until the admin closes it. */
-  offSiteJoins = $state.raw<OffSiteJoin[]>([]);
-  madeOffSite = $state.raw<OffSiteJoinMade | null>(null);
   joinRequests = $state.raw<JoinRequestInfo[]>([]);
   pairings = $state.raw<PairingRequest[]>([]);
   joinCode = $state.raw<JoinCodeInfo | null>(null);
@@ -103,8 +92,6 @@ export class SitePageState {
   storage = $state.raw<CodexStorage | null>(null);
   /** Remote access (the site's server only; read by every PC, changed by admins). */
   remoteAccess = $state.raw<RemoteAccess | null>(null);
-  /** Cloud backup (the site's server only; admins only: null, its refusal in `problems`). */
-  cloudBackup = $state.raw<CloudBackup | null>(null);
   /** Why a list couldn't be read (by list), shown in its place. */
   problems = $state<Record<string, string>>({});
   /** The Codex box the Codex's routes go to (a show box's side connection), or null. */
@@ -152,9 +139,6 @@ export class SitePageState {
   reset() {
     this.status = null;
     this.devices = [];
-    this.linkNeed = null;
-    this.offSiteJoins = [];
-    this.madeOffSite = null;
     this.joinRequests = [];
     this.pairings = [];
     this.joinCode = null;
@@ -175,7 +159,6 @@ export class SitePageState {
     this.scheduled = [];
     this.storage = null;
     this.remoteAccess = null;
-    this.cloudBackup = null;
     this.linkRestart = null;
     this.problems = {};
     this.link?.reset();
@@ -208,7 +191,6 @@ export class SitePageState {
       this.loadExport(),
       this.loadStorage(),
       this.loadRemoteAccess(),
-      this.loadCloudBackup(),
     ]);
   }
 
@@ -280,7 +262,6 @@ export class SitePageState {
     if (!s) return;
     await Promise.all([
       this.read("codes", s.pairingCode(), (v) => (this.pairingCode = v)),
-      this.read("offSiteJoins", s.offSiteJoins(), (v) => (this.offSiteJoins = v)),
       this.read("mintedCodes", s.pairingCodes(), (v) => {
         this.mintedCodes = v;
         if (this.newCodeId !== null && !v.some((c) => c.id === this.newCodeId)) this.newCodeId = null;
@@ -288,23 +269,7 @@ export class SitePageState {
     ]);
     this.codesAt = Date.now();
   }
-  loadDevices = () =>
-    Promise.all([
-      this.read("devices", this.client()?.devices(), (v) => (this.devices = v)),
-      this.loadLinkNeed(),
-    ]);
-  /** The site's need of a link; quietly none where the site's link doesn't run. */
-  async loadLinkNeed() {
-    const s = this.client();
-    if (!s) return;
-    const conn = this.host.rest();
-    try {
-      const v = await s.linkNeed();
-      if (this.host.rest() === conn) this.linkNeed = v;
-    } catch {
-      if (this.host.rest() === conn) this.linkNeed = null;
-    }
-  }
+  loadDevices = () => this.read("devices", this.client()?.devices(), (v) => (this.devices = v));
   loadJoin = () =>
     Promise.all([
       this.read("joinRequests", this.client()?.joinRequests(), (v) => (this.joinRequests = v)),
@@ -345,20 +310,9 @@ export class SitePageState {
 
   /** Remote access: only the site's server has it (elsewhere nothing is read). */
   loadRemoteAccess = async () => {
-    const restart = this.linkRestart;
-    if (this.status && !this.status.running) {
-      // The Site Manager isn't running: a restart that started it again is a read that
-      // fails, so after RESTART_MAX_MS the tab shows the state and its error (bug run 4).
-      if (restart) {
-        this.linkRestart = afterRestartRead(restart, false, Date.now());
-        if (!this.linkRestart) {
-          const why = this.status.error ? `: ${this.status.error}` : "";
-          this.problems = { ...this.problems, remoteAccess: `The site's Site Manager didn't start again${why}` };
-        }
-      }
-      return;
-    }
+    if (this.status && !this.status.running) return;
     const p = this.client()?.remoteAccess();
+    const restart = this.linkRestart;
     if (!restart || !p) return this.read("remoteAccess", p, (v) => (this.remoteAccess = v));
     // The site's link restarting (a change of the public addresses or the router): a read that
     // fails is the restart itself, shown as "Restarting…", never as a problem.
@@ -382,57 +336,6 @@ export class SitePageState {
     // Over without a working read (it didn't come back): read again, showing why.
     if (!ok && !this.linkRestart) void this.loadRemoteAccess();
   };
-
-  /** Cloud backup: only the site's server has it, and only admins read it. */
-  loadCloudBackup = async () => {
-    if (this.status && !this.status.running) return;
-    return this.read("cloudBackup", this.client()?.cloudBackup(), (v) => (this.cloudBackup = v));
-  };
-
-  /** Applies the cloud backup setting (admins). True when applied. */
-  async saveCloudBackup(body: CloudBackupPut): Promise<boolean> {
-    const s = this.client();
-    if (!s) return false;
-    const r = await this.admin("Saving cloud backup", () => s.putCloudBackup(body));
-    if (r) this.cloudBackup = r;
-    else void this.loadCloudBackup();
-    return !!r;
-  }
-
-  /** "Back up now" (admins). */
-  async cloudBackupNow(): Promise<boolean> {
-    const s = this.client();
-    if (!s) return false;
-    const r = await this.admin("Starting the backup", () => s.cloudBackupNow());
-    if (r) this.cloudBackup = r;
-    return !!r;
-  }
-
-  /** "Test my backup" (admins): every copy, or one machine's, read back. True when started. */
-  async cloudBackupVerify(machine?: string): Promise<boolean> {
-    const s = this.client();
-    if (!s) return false;
-    const r = await this.admin("Starting the check", () => s.cloudBackupVerify(machine ? { machine } : {}));
-    if (r) this.cloudBackup = r;
-    return !!r;
-  }
-
-  /** Google Drive's sign-in, step 1: Google's page (admins), or null. */
-  async cloudDriveStart(): Promise<string | null> {
-    const s = this.client();
-    if (!s) return null;
-    const r = await this.admin("Opening Google's sign-in", () => s.cloudDriveStart({}));
-    return r?.url ?? null;
-  }
-
-  /** Step 2: the address the browser ended on (admins). True when signed in. */
-  async cloudDriveFinish(url: string): Promise<boolean> {
-    const s = this.client();
-    if (!s) return false;
-    const r = await this.admin("Signing in to Google Drive", () => s.cloudDriveFinish({ url: url.trim() }));
-    if (r) this.cloudBackup = r;
-    return !!r;
-  }
 
   /** A restart of the site's link that the last remote access change started, until a read
    *  shows it back (`RemoteAccess.restarting`; [`afterRestartRead`]). */
@@ -474,13 +377,9 @@ export class SitePageState {
     if (parts.includes("devices")) void this.loadDevices();
     if (parts.includes("joinRequests") || parts.includes("pairings")) void this.loadJoin();
     if (parts.includes("pairings")) void this.loadPcs();
-    if (parts.includes("joinCodes")) {
-      void this.loadJoinCode();
-      void this.read("offSiteJoins", this.client()?.offSiteJoins(), (v) => (this.offSiteJoins = v));
-    }
+    if (parts.includes("joinCodes")) void this.loadJoinCode();
     if (parts.includes("apiKeys") || parts.includes("users")) void this.loadSecurity();
     if (parts.includes("remoteAccess")) void this.loadRemoteAccess();
-    if (parts.includes("cloudBackup")) void this.loadCloudBackup();
   }
 
   /** A `siteEvent`: "Recently" gets it at once (no refetch). */
@@ -629,8 +528,6 @@ export class SitePageState {
   }
 
   async lock() {
-    // A new off-site join token is shown only until then: never again after an unlock.
-    this.madeOffSite = null;
     const s = this.client();
     if (!s) return;
     const id = this.host.serverId();
@@ -685,38 +582,11 @@ export class SitePageState {
     await this.loadPairingCodes();
   }
 
-  /** Makes an off-site join token; it is shown once (`madeOffSite`). */
-  async makeOffSiteJoin(name: string, hours: number) {
-    const s = this.client();
-    if (!s) return;
-    const made = await this.admin("Making an off-site join token", () => s.makeOffSiteJoin({ name: name.trim() || undefined, hours }));
-    if (made) this.madeOffSite = made;
-    void this.read("offSiteJoins", s.offSiteJoins(), (v) => (this.offSiteJoins = v));
-  }
-
-  /** Takes an unused off-site join token back. */
-  revokeOffSiteJoin = (j: OffSiteJoin) =>
-    this.act("Taking the off-site join token back", (s) => s.revokeOffSiteJoin(j.id), async () => {
-      if (this.madeOffSite?.join.id === j.id) this.madeOffSite = null;
-      const s = this.client();
-      await this.read("offSiteJoins", s?.offSiteJoins(), (v) => (this.offSiteJoins = v));
-    });
-
   /** Takes a one-time code back. */
   cancelCode = (c: SitePairingCode) => (c.id === undefined ? Promise.resolve(false) : this.act("Taking the code back", (s) => s.cancelPairingCode(c.id as number), () => this.loadPairingCodes()));
 
-  /** Renames a PC (its keys with it) or changes its role. A key the server couldn't rename
-   *  keeps its old name: a warning says so (the PC is renamed anyway). */
-  putPc = (pc: SitePc, body: PutPc, what: string) =>
-    this.act(
-      what,
-      async (s) => {
-        const out = await s.putPc(pc.id, body);
-        const kept = out.keysNotRenamed ?? [];
-        if (kept.length) this.notice("warning", keysKeptText(out.name, kept), "site:pcKeys");
-      },
-      () => Promise.all([this.loadPcs(), this.loadStatus(), this.loadSecurity()]),
-    );
+  /** Renames a PC or changes its role. */
+  putPc = (pc: SitePc, body: PutPc, what: string) => this.act(what, (s) => s.putPc(pc.id, body), () => Promise.all([this.loadPcs(), this.loadStatus()]));
 
   /** Removes a PC (the caller confirmed): every key of it is revoked. */
   removePc = (pc: SitePc) => this.act(`Removing ${pc.name}`, (s) => s.removePc(pc.id), () => Promise.all([this.loadPcs(), this.loadSecurity()]));
@@ -785,10 +655,4 @@ export class SitePageState {
 
   /** Takes the setup over from the PC that held it (admins). */
   takeOverSetup = () => this.act("Taking over the setup", async (s) => (this.status = await s.takeOverSetup()));
-}
-
-/** The warning after a PC's rename when some of its keys kept their old names. */
-export function keysKeptText(name: string, kept: string[]): string {
-  const n = kept.length;
-  return `${name} is renamed, but ${n === 1 ? "one of its keys keeps" : `${n} of its keys keep`} the old name (${kept.join("; ")}). The keys go on working.`;
 }

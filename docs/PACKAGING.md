@@ -22,24 +22,19 @@ Vesper's installs an IDN Node. The `vesper-idn-node` package and the Launcher's 
 more (no display box was ever set up with them, so there is no migration), and old
 `vesper-idn-node` packages in a site's update channel are listed as "IDN Node (retired)".
 
-**No IDN components either** (IDN v0.4.40-Beta75). Since 0.4 IDN ships no installers, packages or
+**No IDN components either** (IDN v0.4.28-Beta63). Since 0.4 IDN ships no installers, packages or
 UI of its own: a release's assets are components for the installers of the applications that
 carry IDN (`idn-{linux,windows}-x64-VER-TAG.zip`, laid out as IDN's `docs/LINUX-COMPONENTS.md`
 and `docs/WINDOWS-COMPONENTS.md` say). Vesper ships none of them: the server and Vesper Mosaic
 Display compile in the Node (`idn_node::host`) and the server the Site Manager
-(`idn-site-manager`), captions, OMT and FFmpeg's adapter, so only a few of IDN's helper programs
-run beside them (below).
+(`idn-site-manager`), captions, OMT and FFmpeg's adapter, so no IDN program runs beside them.
 What the zips would add isn't used: `idn-session` (a desktop session's helper: its services,
-notices and remote support's screen), the Node's service programs (`idn-aoip`,
+notices and remote support's screen), the Node's service programs (`idn-aoip`, `idn-codec`,
 `idn-display`, …; they run only when a machine's settings turn them on), the Virtual Audio and
 Display drivers, the plug-ins, and `idn-release` (a build machine's tool for signing releases the
 Site Manager delivers; Vesper delivers its own). Nothing new in `Depends:`: the zip's `idn-node`
 needs `libodbc2` for its SQL module, but Vesper builds the Node without IDN's `odbc` feature on
-Linux (Windows' `odbc32.dll` is part of the system). The exceptions are a few of IDN's helper
-programs, built or fetched by Vesper's own scripts ([IDN's helper programs](#idns-helper-programs-idn-codec-ffmpeg-ffprobe)):
-`idn-codec`, FFmpeg's `ffmpeg` and `ffprobe`, and rclone. The helpers IDN starts by name (the
-desk's plugin host) are no programs of their own: `vesper` carries them
-([IDN's helpers in vesper](#idns-helpers-in-vesper-itself)). A Node hosted by Vesper is carried by it
+Linux (Windows' `odbc32.dll` is part of the system). A Node hosted by Vesper is carried by it
 (`host::Config::product`: `vesper`, `vesper-mosaic-display`, with the program's version and the
 automation key's public half): the Site Manager shows the carrier, and a release it offers is
 refused (logged; Vesper's own updater installs updates). Nothing registers a carrier with
@@ -79,9 +74,7 @@ What it installs:
 | Path | What |
 |---|---|
 | `/usr/bin/vesper` | the server |
-| `/usr/lib/vesper/rclone` | rclone v1.76.1, unchanged, for cloud backup ([below](#cloud-backup-rclone)); the service finds it by `IDN_RCLONE`; licence in `/usr/share/doc/vesper/RCLONE-NOTICE.txt` |
-| `/usr/lib/vesper/idn/bin/` | IDN's programs folder ([below](#idns-helper-programs-idn-codec-ffmpeg-ffprobe)): `idn-codec` (built from the pinned IDN release), FFmpeg's `ffmpeg` and `ffprobe` (unchanged) |
-| `/usr/lib/vesper/idn/lib/` | their FFmpeg: BtbN's LGPL-only shared FFmpeg 8.1, unchanged, under its sonames (only IDN's helpers use it; the server uses Ubuntu's); `FFMPEG-NOTICE.txt` and `FFMPEG-LICENSE.txt` in `/usr/share/doc/vesper/` |
+| `/usr/bin/idn-plugin-host` | Vesper Cantor's plugin helper (IDN's program, built from the pinned IDN release): the desk's CLAP/VST3 plugins run in it, so a crashing plugin takes only itself down; the desk looks for it beside `vesper` |
 | `/usr/share/vesper/ui/` | Oriel's web build, served to browsers at `http://<box>:5555/` |
 | `/usr/share/vesper/scripture/` | the bundled Bible translations (`*.vbible`, [below](#bible-translations)); sources in `/usr/share/doc/vesper/SCRIPTURE-SOURCES.txt` |
 | `/usr/lib/systemd/system/vesper.service` | the service (below), enabled and started on install |
@@ -159,15 +152,6 @@ server starts, but it is ignored with a warning in the log: remove it. A site th
 off 5959 with it is on 5959 after the upgrade, and the machines that joined it at the old port join
 it again by its host alone.
 
-**Vesper Cantor's in-ear phones** (while Cantor is on): the musicians' phones reach the server
-on 29215/tcp (HTTPS, the phones' port: the desk's in-ear side for an `iem:<mix>` token alone,
-IDN's desk network port; its certificate the site's) and take the audio on 29224/udp (IDN's
-in-ear flow, unicast; another free port when taken, which the desk names to the phone) and on
-the multicast group's 29253/udp. Their talkback goes through IDN Voice (the Site Manager's port
-+ 1, 29203/tcp). A firewall that limits ports opens 29215/tcp and 29224/udp to the stage's
-Wi-Fi; nothing needs forwarding. On Windows the installer's "Vesper Server" rule (the program)
-already covers them.
-
 **Remote access** (machines and apps off site; protocol README, "Remote access"): only two ports
 need to reach the site's server from outside, UDP 29206 (the site's one door: the machines' link,
 IDN Voice and site media; forwarded on the router, asked of it, or hole punched) and the link's
@@ -221,141 +205,6 @@ service starts by itself (Mesa's software renderer, no GPU there), serves the UI
 /api/v1/server` on 5555 and hosts the machine's IDN Node (`idnNode.mode` hosted, its socket in
 `/run/idn-node`), the Launcher installs signed packages from its local API and has no IDN Node
 product, and `apt purge` keeps `/var/lib/vesper`.
-
-## Cloud backup: rclone
-
-Cloud backup (Oriel's Site ▸ Cloud backup) is IDN's: the Site Manager and each machine's Node
-copy with **rclone v1.76.1**, and IDN runs only that exact file (it checks its SHA-256 against
-the pins in `idn_cloud::PINNED`). The server packages ship it unchanged:
-
-- `packaging/fetch-rclone.sh linux-amd64|windows-amd64` downloads the release zip from
-  `downloads.rclone.org`, checks it against rclone's `SHA256SUMS`, unpacks the program, checks it
-  against IDN's pin (Linux `61cf690c…2192`, Windows `a85e45ea…80c7`) and puts it in
-  `packaging/downloads/rclone-<platform>/` (ignored by git; never commit it). Any mismatch
-  stops the build. `build-deb.sh` and `windows/build-server.sh` call it every time; a file already there that
-  matches the pin is used as it is (no download). Other platforms (arm64) have no pin here and
-  aren't packaged.
-- **Where:** IDN looks at `IDN_RCLONE`, else beside the program (`rclone`/`rclone.exe` in the
-  programs folder). Windows: `rclone.exe` beside `vesper.exe`. Linux: `/usr/lib/vesper/rclone`
-  (not `/usr/bin`, where Ubuntu's own `rclone` package would clash), named by
-  `Environment=IDN_RCLONE=/usr/lib/vesper/rclone` in `vesper.service` and
-  `vesper-display.service`; running `vesper` by hand, set it yourself.
-- **Licence:** MIT, `packaging/RCLONE-NOTICE.txt` (installed as
-  `/usr/share/doc/vesper/RCLONE-NOTICE.txt`, `licenses\RCLONE-NOTICE.txt` and in
-  `LICENSES.txt`), named in `COPYRIGHT`.
-- **A folder remote on Linux:** the service runs with `ProtectSystem=strict`, so a folder outside
-  `/var/lib/vesper` (a NAS mount) is read-only to it. Allow it with a drop-in
-  (`systemctl edit vesper`: `[Service]` `ReadWritePaths=/mnt/backup`).
-- **Tests:** the server's cloud backup tests that copy (`site::cloud_backup`, ignored) need it:
-  `IDN_RCLONE=<path to rclone v1.76.1> cargo nextest run -p vesper-server --test server
-  --run-ignored all site::cloud_backup`.
-- **Alerts and "Test my backup"** use the same rclone: a copy that fails or hasn't finished for
-  the days set (default 2) shows in red / amber on Site ▸ Cloud backup and as a dot on its tab;
-  "Test my backup" reads every copy back from the remote without restoring it, every byte at the
-  speed cap, so on a large library it takes as long as a download (some storage providers charge
-  for what is read back). Its report lists files missing, different or unreadable.
-- The Launcher's and Mosaic Display's packages don't carry it: a PC's or display box's Node
-  usually holds nothing to copy, and one that does says "backup program not installed".
-
-## IDN's helper programs: idn-codec, ffmpeg, ffprobe
-
-Some of IDN's parts in the server run one of IDN's own programs instead of running in its
-process (IDN's `docs/HOSTING.md`, "IDN's programs beside yours"), and IDN looks for them **only in
-its programs folder**, never on the `PATH`:
-
-| Program | Run by | Without it |
-|---|---|---|
-| `idn-codec` | IDN Voice (a channel as a source: the phones' talkback into the desk; its in-ear feeds) and the Site Manager's site media (machines off site) | Voice says "needs idn-codec on this machine" for those channels; site media doesn't run (Site ▸ Remote access shows why) |
-| `ffmpeg`, `ffprobe` | IDN's library (details, thumbnails, preview copies, where IDN Data looks at it) and the offline desk's MP3, Opus and FLAC exports | files listed without details or thumbnails; those exports refused |
-
-**The programs folder** is set by the server before anything of IDN starts
-(`vesper_idn_host::programs::init`, which calls IDN's `idn_common::paths::set_programs_dir`, and
-the hosted Node gets the same folder): `--idn-programs DIR`, else `VESPER_IDN_PROGRAMS`, else
-`/usr/lib/vesper/idn/bin` when the program's prefix has it (the Linux package; looked for on
-Linux only, so a Windows install at a drive's top folder never looks in a `C:\lib\…` any user
-can make), else the program's own folder (the Windows install folder, a development build's
-`target/<profile>/`).
-The log says the folder and each helper missing at start, and the IDN doctor (Site ▸ IDN
-checks, `GET /api/v1/diagnostics/idn`) has a group "Helper programs": one check per helper
-(`idn-codec`, `ffmpeg`, `ffprobe`, rclone), a warning naming what
-stops working when one is missing.
-
-**FFmpeg for the helpers: bundled, on Linux too** (owner, 2026-12-15). An exception to Vesper's
-rule that Linux uses the system FFmpeg, for IDN's helpers alone: the server keeps Ubuntu's
-FFmpeg. They carry **BtbN's LGPL-only shared FFmpeg 8.1** (the same month-end autobuild as the
-Windows server's, and the family IDN's own components carry):
-
-- `packaging/linux/fetch-ffmpeg.sh` downloads `linux64-lgpl-shared-8.1`, pinned by URL and
-  SHA-256, into `packaging/downloads/ffmpeg-linux64/` (ignored by git; never commit it), and
-  refuses a build configured with `--enable-gpl`. Windows: `packaging/windows/fetch-ffmpeg.sh`
-  (the server's FFmpeg, already shipped). Move both pins together.
-- `packaging/idn-helpers.sh linux-x64|windows-x64` builds `idn-codec` from the **pinned IDN
-  release** (the checkout cargo made for Vesper's `Cargo.lock`, found with `cargo metadata`; IDN's
-  own `Cargo.lock`; IDN's documented command, `-p idn-ffmpeg --features gpu,sound`, the
-  package's one program) against that FFmpeg (`FFMPEG_DIR`), in its own target folder
-  `$CARGO_TARGET_DIR/idn-helpers-build` (another lock and another FFmpeg than the workspace's:
-  nothing of the server is rebuilt), and stages it with FFmpeg's own `ffmpeg` and `ffprobe`
-  (never built here: unchanged from the same build) in `$CARGO_TARGET_DIR/idn-helpers/<platform>/`.
-  On Linux `idn-codec` gets the run path `$ORIGIN/../lib` (IDN's layout: `bin/` and `lib/` side by
-  side, `docs/LINUX-COMPONENTS.md`; BtbN's `ffmpeg` and `ffprobe` have it already), and the script
-  checks that every program finds all its libraries and takes FFmpeg only from `lib/`.
-  `build-deb.sh` and `windows/build-server.sh` run it (`--no-build` with theirs).
-- Why not IDN's release zip: it carries the same programs, but 212 MB of other IDN programs
-  with them, and no FFmpeg headers to build against; building `idn-codec` from the tag Vesper
-  pins, against exactly the FFmpeg it ships with, keeps it in step with the IDN compiled into
-  the server.
-
-**Where:** Linux: `/usr/lib/vesper/idn/bin/{idn-codec,ffmpeg,ffprobe}` and FFmpeg's seven
-libraries in `/usr/lib/vesper/idn/lib/` (`libavcodec.so.62`, `libavdevice.so.62`,
-`libavfilter.so.11`, `libavformat.so.62`, `libavutil.so.60`, `libswresample.so.6`,
-`libswscale.so.9`). Their `Depends` are what `dpkg-shlibdeps` finds beyond those (it maps the
-FFmpeg sonames to Ubuntu's packages, so those names are left out). Windows: `idn-codec.exe`,
-`ffmpeg.exe` and `ffprobe.exe` beside `vesper.exe`: the install folder is IDN's programs
-folder there, and they use the FFmpeg DLLs already beside it (nothing twice).
-
-**Sizes** (uncompressed, Linux): `idn-codec` 28 MB (stripped), `ffmpeg` 0.5 MB, `ffprobe`
-0.2 MB, FFmpeg's libraries 178 MB: 198 MB more installed, about 65 MB more in the xz-compressed
-`.deb`. On Windows the three programs only (the DLLs were there already).
-
-**Licences:** `idn-codec` is IDN's (MIT OR Apache-2.0, like the IDN compiled into the server);
-FFmpeg LGPL (this build LGPL-3.0), unmodified, linked dynamically and replaceable:
-`packaging/linux/FFMPEG-NOTICE.txt` (which build, its source, the offer to provide it) and
-BtbN's `LICENSE.txt` as `/usr/share/doc/vesper/FFMPEG-NOTICE.txt` and `FFMPEG-LICENSE.txt`;
-on Windows `licenses\FFMPEG-NOTICE.txt` (now naming the helpers) and `FFMPEG-LICENSE.txt`.
-
-**Tests:** `vesper-idn-host`'s unit tests (`programs::`: the folder's rule, which helpers are
-found where), the doctor's (`idn_doctor::tests`), and `site::remote_access::site_media_*` in the
-server's tests: without `idn-codec` site media says so; with the helpers built
-(`packaging/idn-helpers.sh linux-x64`, or `VESPER_IDN_PROGRAMS` naming their folder) its gateway
-runs (skipped, saying so, when they aren't built; needs nextest's process per test).
-`packaging/linux/smoke-test.sh` checks the installed helpers and their libraries.
-
-**Not carried yet:** IDN's `idn` program (the offline desk on a machine: next release). The
-offline desk's plugin host is `vesper` already, like the live desk's.
-
-## IDN's helpers in vesper itself
-
-Since IDN v0.4.37-Beta72 a host program can carry IDN's helpers in its own executable (IDN's
-`docs/HOSTING.md` §6, "Helpers in your own executable"): every helper `NAME` IDN starts is then
-the host program again, `vesper --idn-helper NAME ARGS…`, always in a process of its own. The
-server does this first thing in `main` (`vesper_idn_host::helpers::run_if_asked`, right after the
-captions worker), so a helper's process sets up nothing of the server (no log, no settings, no
-GPU), and every helper it starts in turn is `vesper` too.
-
-| Helper | Started by | In |
-|---|---|---|
-| `idn-plugin-host` | Vesper Cantor's desk (its CLAP/VST3 plugins: a crashing plugin takes only that process down; the desk plays that sound dry and starts it again) | `vesper` (`vesper-idn-host`'s feature `plugin-host`) |
-
-Nothing else is carried: Vesper Mosaic Display and the Launcher start no helper, and the Nodes
-Vesper hosts run no IDN module and are no machine service, so IDN's `idn`, `idn-node`,
-`idn-session`, `idn-switcher`, `idn-display` and `idn-aoip` are never started (`vesper
---idn-helper` with one of those names, or any other, says so and exits 2). `idn-codec` stays a
-program of its own in IDN's programs folder ([above](#idns-helper-programs-idn-codec-ffmpeg-ffprobe)).
-The packages no longer install `idn-plugin-host`: dpkg removes `/usr/bin/idn-plugin-host` on the
-upgrade, and the Windows installer moves an earlier `idn-plugin-host.exe` aside with the old
-`vesper.exe` and deletes it with the previous version's files. Tests: the server's
-`idn_helpers::` (a name not carried, the plugin host starting as `vesper`), and
-`packaging/linux/smoke-test.sh`.
 
 ## Bible translations
 
@@ -504,12 +353,11 @@ downloads BtbN's `win64-lgpl-shared-8.1` build, pinned by URL and SHA-256 (a mon
 which that project keeps for about two years), into `packaging/downloads/ffmpeg-win64/`, and
 refuses a build configured with `--enable-gpl`. The server links its import libraries
 (`FFMPEG_DIR`) and the installer ships its DLLs (avcodec, avformat, avutil, swresample, swscale,
-avdevice, avfilter). Its `ffmpeg.exe` and `ffprobe.exe` are shipped for IDN's helpers only
-([IDN's helper programs](#idns-helper-programs-idn-codec-ffmpeg-ffprobe), with `idn-codec.exe`):
-the server itself runs no FFmpeg tool, since IDN Beta14 media preparation probes and converts
-through IDN's FFmpeg adapter on these DLLs (`docs/MEDIA-PREP-PLAN.md`; a conversion runs as a
-child process of `vesper.exe` itself, `vesper media-convert`, in a lower priority class and
-without a console window). On Linux
+avdevice, avfilter). Not its `ffmpeg.exe` and `ffprobe.exe`: since IDN Beta14, media preparation
+probes and converts through IDN's FFmpeg adapter on these DLLs (`docs/MEDIA-PREP-PLAN.md`; a
+conversion runs as a child process of `vesper.exe` itself, `vesper media-convert`, in a lower
+priority class and without a console window: nothing more to ship), and the installer deletes the
+copies batch 16 put there. On Linux
 the `vesper` package no longer recommends Ubuntu's `ffmpeg` package either; nothing in the server
 runs an FFmpeg tool (the `--preview` development option still opens `ffplay`). Conversions encode
 H.264 on the GPU (NVENC, AMF, Quick Sync) or with OpenH264 on the CPU where the build has it.
@@ -528,10 +376,10 @@ and the CPU encoders are unaffected.
 
 **What the installer does** (`vesper-server-<version>-setup.exe`, NSIS, needs administrator):
 
-- installs `vesper.exe` (also IDN's helpers: [IDN's helpers in vesper](#idns-helpers-in-vesper-itself); an earlier version's `idn-plugin-host.exe` is moved aside with the old `vesper.exe` on an upgrade and deleted with it), `rclone.exe` (cloud backup, [below](#cloud-backup-rclone); moved aside and back on an upgrade too), IDN's helper programs `idn-codec.exe`, `ffmpeg.exe` and `ffprobe.exe` ([above](#idns-helper-programs-idn-codec-ffmpeg-ffprobe); moved aside and back on an upgrade too), FFmpeg's DLLs, the browser UI (`ui\`), the Bible translations
+- installs `vesper.exe`, `idn-plugin-host.exe` (Vesper Cantor's plugin helper, beside it; moved aside and back with it on an upgrade), FFmpeg's DLLs, the browser UI (`ui\`), the Bible translations
   (`scripture\`), `vesper-task.ps1` and the
   licence texts (`licenses\`: Vesper's, FFmpeg's LGPL and a notice naming the build, its source
-  and the offer to provide it, rclone's MIT notice) into `C:\Program Files\Vesper`;
+  and the offer to provide it) into `C:\Program Files\Vesper`;
 - creates the data folder `%ProgramData%\Vesper` (and `logs\`), readable and writable only
   by SYSTEM, Administrators and (with screens on this PC's monitors) the task's user: the
   SYSTEM task must not pick up files other users drop there, and the folder holds the site's
@@ -560,9 +408,8 @@ Mosaic Display's installer). Over an installed `vesper.exe` the installer:
 
 1. stops the server with **its own** `vesper-task.ps1` (extracted to its temporary folder, `-Stop
    -Dir <install folder>`), never the installed one: it disables and ends the task, ends every
-   program run from the install folder (the server's `vesper.exe` first, then helpers such as
-   Vesper Cantor's plugin host, `vesper.exe --idn-helper idn-plugin-host`, which can outlive a
-   killed server) and **waits** up to 30 s for
+   program run from the install folder (`vesper.exe` first, then helpers such as Vesper Cantor's
+   `idn-plugin-host.exe`, which can outlive a killed `vesper.exe`) and **waits** up to 30 s for
    them to exit (`-Stop` exits 1 when one still runs; uninstalling does the same). Up to 0.5.2 the script didn't wait, and a silent NSIS `File` that can't
    overwrite a file in use skips it (its Abort/Retry/Ignore box defaults to Ignore) and carries
    on: the installer exited 0 with the old `vesper.exe`, and the Launcher found the old version
@@ -673,15 +520,9 @@ packaging/cantor/build.sh linux      # .deb + .AppImage (needs the WebKitGTK dev
 packaging/cantor/build.sh windows    # NSIS installer, cross-built (MinGW-w64 + nsis)
 ```
 
-The sound desk's control app (`apps/cantor`), built as Transept is. Users see it as **Cantor
-Live** (window title, the app's name, the desktop entry's `Name`, the Windows Start menu and
-desktop shortcuts, the Launcher's tile, release names); the family stays "Vesper Cantor". The
-bundler's product name stays "Vesper Cantor" on purpose, with identifier `org.vesper.cantor` and
-program `vesper-cantor`: Tauri derives the `.deb` package name (`vesper-cantor`, which the
-Launcher looks for), the Windows install folder, the uninstall key and the upgrade check from
-it, so changing it would break updates. The installer's hooks (`src-tauri/windows/hooks.nsh`)
-rename the Start menu and desktop shortcuts to "Vesper Cantor Live.lnk"; Apps & features keeps the
-product name. Its own version (0.1.0 to start). The Linux `.deb` depends on WebKitGTK (added by Tauri's bundler) and on GStreamer's
+The sound desk's control app (`apps/cantor`), built as Transept is. Product name "Vesper
+Cantor", identifier `org.vesper.cantor`, program `vesper-cantor`, its own version (0.1.0 to
+start). The Linux `.deb` depends on WebKitGTK (added by Tauri's bundler) and on GStreamer's
 `gstreamer1.0-plugins-base` and `gstreamer1.0-plugins-good` (WebKitGTK plays and records sound
 with them: the engineer's headphones and talkback). The Windows installer installs per machine
 (`C:\Program Files\Vesper Cantor`) and carries `WebView2Loader.dll` beside `vesper-cantor.exe`
@@ -787,12 +628,6 @@ PowerPoint import (any real deck with a chart or a table in it):
     chart / table now show as pictures in their places (the report: "drawn from the slide's
     picture", pictures by LibreOffice), and the slides' text is still editable. Also with the
     server running as SYSTEM (the default install) and with nobody logged in.
-20. IDN's helpers in `vesper.exe` (an upgrade from a version that had `idn-plugin-host.exe`):
-    the install folder has no `idn-plugin-host.exe` afterwards. Vesper Cantor | Live ▸ a
-    channel's plugins ▸ Rescan, with a CLAP or VST3 plugin installed: it is listed, and Task
-    Manager (Details, the "Command line" column) shows a second `vesper.exe` with
-    `--idn-helper idn-plugin-host`; no console window opens, headless or with screens on this
-    PC's monitors. Ending that process: the channel plays on dry and the plugin is back shortly.
 
 Oriel (`Vesper Oriel_<version>_x64-setup.exe`):
 
@@ -1092,20 +927,13 @@ uploading the release's files (the package and its `.minisig`) in Site ▸ Updat
 - IDN Open Protocol (compatible with NDI®): MIT OR Apache-2.0, compiled in. NDI® is a registered
   trademark of Vizrt NDI AB; neither this project nor the library is affiliated with or endorsed
   by Vizrt.
-- FFmpeg: LGPL. On Linux the server's is Ubuntu's, a dependency we don't ship; IDN's helper
-  programs carry BtbN's unmodified LGPL-only shared libraries and `ffmpeg`/`ffprobe` in
-  `/usr/lib/vesper/idn/`, with `/usr/share/doc/vesper/FFMPEG-LICENSE.txt` and
-  `FFMPEG-NOTICE.txt`. On Windows we ship its unmodified LGPL-only DLLs (and, for IDN's helpers,
-  `ffmpeg.exe` and `ffprobe.exe`), linked dynamically and replaceable, with the LGPL text
+- FFmpeg: LGPL. On Linux it is Ubuntu's, a dependency we don't ship. On Windows we ship its
+  unmodified LGPL-only DLLs, linked dynamically and replaceable, with the LGPL text
   (`licenses\FFMPEG-LICENSE.txt`) and `licenses\FFMPEG-NOTICE.txt` (which build, where its source
   is, the offer to provide it). No GPL or non-free FFmpeg components are shipped.
-- `idn-codec` (IDN's helper program, built from the pinned IDN release): MIT OR Apache-2.0
-  (© ADC Industries), shipped as its own program; FFmpeg dynamically.
 - Oriel's controller support: `hidapi` (MIT), `midir` (MIT), `ab_glyph` (Apache-2.0), `wuff`
   (MIT) and `image` (MIT OR Apache-2.0), compiled in; key labels are drawn in Inter (SIL Open
   Font License, the font Oriel's web build already ships).
-- rclone v1.76.1 (cloud backup): MIT (© Nick Craig-Wood), shipped unchanged as its own program
-  beside the server, with `RCLONE-NOTICE.txt` ([Cloud backup: rclone](#cloud-backup-rclone)).
 - mimalloc (the server's Rust allocator, cargo feature `mimalloc`, off by default; only in builds that turn it on): MIT
   (© Microsoft Corporation), its C source compiled in statically on Linux and Windows by the
   `mimalloc` crate (MIT); no runtime file, nothing for the installers to ship besides the

@@ -62,11 +62,6 @@ pub enum ProductState {
     /// An app the Launcher installs but doesn't run (Vesper Oriel): installed, opened by
     /// people from the Start menu or the app menu. Never `Failed` or `Starting`.
     Installed,
-    /// An app's update waits until the app is closed on its PC (Windows: its installer can't
-    /// replace the program of an app open in someone's session). The PC asks whoever uses it
-    /// ([`LauncherProduct::waiting`], [`WaitingUpdate`]); the update goes on once the app is
-    /// closed.
-    NeedsClose,
     /// A state of a newer Launcher this version doesn't know ("Unknown state"): the rest of
     /// its report still counts.
     #[serde(other)]
@@ -84,9 +79,6 @@ pub enum UpdateResult {
     /// It failed before anything changed (bad signature, wrong platform, download), or the
     /// rollback failed too.
     Failed,
-    /// The update waits until the app is closed on the PC ([`ProductState::NeedsClose`]):
-    /// nothing changed yet; its outcome comes when it ran.
-    Waiting,
     /// An outcome of a newer Launcher this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -136,56 +128,6 @@ pub struct LauncherProduct {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_update: Option<UpdateOutcome>,
-    /// An update waiting until the app is closed on the PC ([`ProductState::NeedsClose`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub waiting: Option<WaitingUpdate>,
-}
-
-/// An app's update that waits until the app is closed on its PC ([`ProductState::NeedsClose`]).
-/// The PC asks the person using it ("Vesper Oriel is open. Close it and update now?"): the app
-/// itself when it can ask (Vesper Oriel, [`WaitingUpdate::asking`]), else the Launcher's tray
-/// window. Closed by hand, or "Close and update", the update goes on and the app opens again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct WaitingUpdate {
-    /// The version waiting.
-    pub to: String,
-    /// Since when (RFC 3339 UTC).
-    pub since: String,
-    /// "Later" was chosen: not asked again until the update is started again; closing the app
-    /// still lets it go on.
-    #[serde(default)]
-    pub later: bool,
-    /// "Close and update" was chosen: the app is being closed (ended after a short while if it
-    /// stays open), then the update runs and the app opens again.
-    #[serde(default)]
-    pub closing: bool,
-    /// The app itself is asking right now (Vesper Oriel shows the question in its own window),
-    /// so the tray doesn't ask a second time.
-    #[serde(default)]
-    pub asking: bool,
-}
-
-/// An answer to a waiting update on the PC (`POST /launcher/v1/products/{product}/waiting`,
-/// from a program on the PC: the tray, or the app itself).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum WaitingAnswer {
-    /// The app shows the question itself (said again every few seconds while it does).
-    Asking,
-    /// Close the app and update now.
-    CloseAndUpdate,
-    /// Not now: asked again only when the update is started again.
-    Later,
-}
-
-/// The body of `POST /launcher/v1/products/{product}/waiting`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WaitingAnswerBody {
-    /// The answer.
-    pub answer: WaitingAnswer,
 }
 
 /// A machine's health numbers.
@@ -323,32 +265,6 @@ pub struct LauncherActions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub github: Option<ChannelGithub>,
-    /// The site's "Local control of updates" ([`UpdateSettings::local_control`]): `false`, a
-    /// person at the PC can't start updates from its Launcher (its window, its own automatic
-    /// updates, its local API), and updates are started from Oriel only. Absent: on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub local_control: Option<bool>,
-}
-
-/// The site's update settings (the server's `GET`/`PUT /api/v1/updates/settings`, Oriel's
-/// Site ▸ Updates).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateSettings {
-    /// "Local control of updates" (on by default): a person at a PC may start updates from its
-    /// Vesper Launcher (Update, Update everything, Go back, its "Install updates" setting).
-    /// Off: only updates started in Oriel's Site ▸ Updates run there. A PC in no site is always
-    /// under local control.
-    pub local_control: bool,
-}
-
-impl Default for UpdateSettings {
-    fn default() -> Self {
-        UpdateSettings {
-            local_control: true,
-        }
-    }
 }
 
 /// How the site's server checks GitHub for Vesper's releases, as a Launcher's report answer

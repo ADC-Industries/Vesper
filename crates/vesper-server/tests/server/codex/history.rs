@@ -193,20 +193,9 @@ async fn the_trash_restores_documents_with_their_ids() {
         .to_string();
     assert_eq!(get_json(addr, "/api/v1/codex/trash").await, json!([]));
 
-    // A presentation: deleted, listed in the trash, restored with its ID and content, and the
-    // times its list showed (the fixture's documents have none of their own: their files'
-    // stood in, and the trash keeps them in the document).
+    // A presentation: deleted, listed in the trash, restored with its ID and content.
     let song = fx.song.id.0.to_string();
     let before = get_json(addr, &format!("/api/v1/presentations/{song}")).await;
-    let summary = |list: &Value| {
-        list.as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["id"] == song.as_str())
-            .cloned()
-            .unwrap()
-    };
-    let listed_before = summary(&get_json(addr, "/api/v1/presentations").await);
     ok(
         &call(
             addr,
@@ -257,15 +246,7 @@ async fn the_trash_restores_documents_with_their_ids() {
         json!({"collection": main, "kind": "presentation", "documents": [song]})
     );
     let after = get_json(addr, &format!("/api/v1/presentations/{song}")).await;
-    let mut expected = before.clone();
-    expected["createdAt"] = listed_before["createdAt"].clone();
-    expected["modifiedAt"] = listed_before["modifiedAt"].clone();
-    assert_eq!(after, expected, "the same document, with its ID and times");
-    assert_eq!(
-        summary(&get_json(addr, "/api/v1/presentations").await),
-        listed_before,
-        "listed as before"
-    );
+    assert_eq!(after, before, "the same document, with its ID");
     assert_eq!(get_json(addr, "/api/v1/codex/trash").await, json!([]));
     assert!(!fx.dir.join(format!("codex/trash/{entry}.json")).exists());
     assert_eq!(
@@ -295,13 +276,7 @@ async fn the_trash_restores_documents_with_their_ids() {
     let tree_before = get_json(addr, "/api/v1/playlists").await;
     let playlist_before = get_json(addr, &format!("/api/v1/playlists/{}", fx.playlist.id.0)).await;
     ok(
-        &call(
-            addr,
-            "DELETE",
-            &format!("/api/v1/playlists/{folder}?contents=trash"),
-            None,
-        )
-        .await,
+        &call(addr, "DELETE", &format!("/api/v1/playlists/{folder}"), None).await,
         200,
         "delete the folder",
     );

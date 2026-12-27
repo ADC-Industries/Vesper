@@ -144,8 +144,6 @@ export class LauncherState {
   reset = $state({ password: "", again: "", busy: false, error: "", done: false });
   /** Ticks every second while a code counts down (its minutes). */
   now = $state(Date.now());
-  /** The apps open in this session, as the tray app last said (`null`: it said nothing). */
-  openApps = $state.raw<string[] | null>(null);
 
   /** This PC's products, through the shared machine state. */
   readonly products: MachineState;
@@ -519,7 +517,7 @@ export class LauncherState {
 
   /** Done: closes the setup (`oriel`: and starts Oriel). */
   async finish(oriel: boolean): Promise<void> {
-    if (oriel) this.openApp("vesper-oriel");
+    if (oriel) await this.api.call("POST", "/products/vesper-oriel/start", {}).catch(() => {});
     await this.api.call("PUT", "/setup", { done: true });
     this.view = "main";
     this.wz = null;
@@ -528,33 +526,8 @@ export class LauncherState {
   }
 
   async openOriel(): Promise<void> {
-    if (!this.inTray) {
-      this.say("Open Oriel from the Start menu or the app menu.");
-      return;
-    }
-    this.openApp("vesper-oriel");
-    this.say("Opening Oriel.");
-  }
-
-  /**
-   * Launch / Open on an app's card: the tray app starts it in this person's session (the service
-   * can't; one already open comes to the front) and tells the service how it went (`ov.opened`,
-   * shown on the card). Only in the tray app's window: a browser has no tray app to ask.
-   */
-  openApp(product: string): void {
-    if (!this.inTray || typeof location === "undefined") return;
-    location.href = "/tray/do/launch?p=" + encodeURIComponent(product);
-  }
-
-  /**
-   * The answer to an app's update waiting until the app is closed (the window's question): "Close
-   * and update" (in the tray app's window the tray app then asks the app to close, as a person
-   * would; the Launcher ends what is left after a short while, updates it and has it opened again)
-   * or "Later" (not asked again until the update is started again).
-   */
-  async answerWaiting(product: string, answer: "closeAndUpdate" | "later"): Promise<void> {
-    await this.api.call("POST", `/products/${encodeURIComponent(product)}/waiting`, { answer });
-    if (answer === "closeAndUpdate" && this.inTray && typeof location !== "undefined") location.href = "/tray/do/close-app?p=" + encodeURIComponent(product);
+    await this.api.call("POST", "/products/vesper-oriel/start", {});
+    this.say("Starting Oriel.");
   }
 
   /** "From a file": each installer with its .minisig, checked and stored by the Launcher. */

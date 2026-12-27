@@ -1,4 +1,4 @@
-//! Desktop shell of Cantor Live (Vesper Cantor), the live sound desk's control app. The UI is the web
+//! Desktop shell of Vesper Cantor, the sound desk's control app. The UI is the web
 //! frontend in `../src`; this shell only adds what a browser can't do: finding Vesper servers on
 //! the LAN over mDNS (the connect screen's list), and asking this machine's Vesper Launcher for
 //! the PC's Cantor key (`launcher`), which the Launcher's local API gives programs on the
@@ -80,5 +80,5 @@ pub fn run() {
             phones::phones_close
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Cantor Live");
+        .expect("error while running Vesper Cantor");
 }

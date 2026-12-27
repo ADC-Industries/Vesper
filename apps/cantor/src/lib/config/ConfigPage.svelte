@@ -14,13 +14,9 @@
   import Select from "@vesper/ui/Select.svelte";
   import Switch from "@vesper/ui/Switch.svelte";
   import Segmented from "@vesper/ui/Segmented.svelte";
-  import Dialog from "@vesper/ui/Dialog.svelte";
   import { session } from "../session.svelte";
   import { toasts } from "../toasts.svelte";
   import { readSources } from "../cantorApi";
-  import SurfacesCard from "./SurfacesCard.svelte";
-  import RoutingPage from "../routing/RoutingPage.svelte";
-  import { sectionFromHash } from "../logic";
   import { PHONES_DEVICE_KEY, PHONES_OUTPUT_KEY, pcAudio, phonesDevice } from "../pcAudio.svelte";
   import { tauriPhonesBackend } from "../phonesBackend";
   import { safeNames } from "../console/desk";
@@ -32,7 +28,6 @@
     MAX_NAME,
     NAME_FAMILIES,
     SECTIONS,
-    sectionOf,
     addSourceCmd,
     auxNames,
     blockText,
@@ -63,25 +58,7 @@
 
   let { readOnly = false }: { readOnly?: boolean } = $props();
 
-  let section = $state<SectionId>(sectionOf(typeof location !== "undefined" ? sectionFromHash(location.hash) : ""));
-  /** Goes to a section (kept in the URL hash, so a reload stays there). */
-  function goSection(id: SectionId) {
-    section = id;
-    if (typeof location !== "undefined") history.replaceState(null, "", `#config/${id}`);
-  }
-  let turningOff = $state(false);
-  async function turnOff() {
-    turningOff = false;
-    if (readOnly) return;
-    busy = true;
-    try {
-      await session.turnOff();
-    } catch (e) {
-      toasts.error("The desk didn't turn off", e);
-    } finally {
-      busy = false;
-    }
-  }
+  let section = $state<SectionId>("io");
   let busy = $state(false);
   let status = $derived(session.cantor);
   let desk = $derived(session.desk);
@@ -261,7 +238,7 @@
 <section class="page" data-testid="page-config" aria-label="Config">
   <nav class="side" aria-label="Config sections">
     {#each SECTIONS as s (s.id)}
-      <button type="button" class="sec" class:on={section === s.id} aria-current={section === s.id ? "page" : undefined} data-testid={`config-${s.id}`} onclick={() => goSection(s.id)}>
+      <button type="button" class="sec" class:on={section === s.id} aria-current={section === s.id ? "page" : undefined} data-testid={`config-${s.id}`} onclick={() => (section = s.id)}>
         <span class="l">{s.label}</span>
         <span class="h">{s.hint}</span>
       </button>
@@ -269,9 +246,6 @@
     {#if readOnly}<p class="ro" data-testid="config-readonly">A site admin changes these; operators see them.</p>{/if}
   </nav>
 
-  {#if section === "routing"}
-    <div class="routing"><RoutingPage {readOnly} /></div>
-  {:else}
   <div class="content">
     {#if section === "io"}
       <h2>Inputs & outputs</h2>
@@ -516,11 +490,9 @@
             <p class="meta">This computer plays the headphones on its default output (choosing another isn't possible here).</p>
           {/if}
           <h3><Radio size={15} /> In-ear flow</h3>
-          <p class="meta">Channels marked IEM (Config ▸ Routing ▸ Inputs) go to the musicians' phones and wired listeners as one flow; each musician mixes their own. {(desk as { iem?: { phones?: unknown[] } } | null)?.iem?.phones?.length ?? 0} phones listening now.</p>
+          <p class="meta">Channels marked IEM (Routing ▸ Inputs) go to the musicians' phones and wired listeners as one flow; each musician mixes their own. {(desk as { iem?: { phones?: unknown[] } } | null)?.iem?.phones?.length ?? 0} phones listening now.</p>
         </div>
       </div>
-    {:else if section === "surfaces"}
-      <SurfacesCard {readOnly} />
     {:else if section === "snapshots"}
       <h2>Snapshots</h2>
       <div class="cols">
@@ -605,28 +577,10 @@
           </div>
           <p class="meta">The desk stops for a moment while it starts again: do it outside a service.</p>
         </div>
-        <div class="card">
-          <h3>Sound desk</h3>
-          <p class="meta">The desk runs inside this Vesper server. Turned off, it stops mixing: everything that plays through it goes silent. Its channels, routing and snapshots are kept for when it is turned on again.</p>
-          <div class="addrow end">
-            <Button size="sm" variant="danger" disabled={readOnly || busy} onclick={() => (turningOff = true)} data-testid="desk-off">Turn the desk off…</Button>
-          </div>
-        </div>
       </div>
     {/if}
   </div>
-  {/if}
 </section>
-
-{#if turningOff}
-  <Dialog title="Turn the sound desk off?" onclose={() => (turningOff = false)} width={440}>
-    <p>The desk on {session.server?.name ?? "this server"} stops now: everything that plays through it goes silent for everyone. Its settings are kept, and an admin can turn it on again from this app.</p>
-    {#snippet footer()}
-      <Button onclick={() => (turningOff = false)}>Cancel</Button>
-      <Button variant="danger" onclick={() => void turnOff()} data-testid="desk-off-confirm">Turn off</Button>
-    {/snippet}
-  </Dialog>
-{/if}
 
 <style>
   .page {
@@ -675,13 +629,6 @@
     margin: 12px 10px 0;
     font-size: var(--fs-sm);
     color: var(--text-label);
-  }
-  .routing {
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
   }
   .content {
     flex: 1;

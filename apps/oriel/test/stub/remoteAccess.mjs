@@ -13,7 +13,6 @@ const mediaOff = () => ({ on: false, running: false });
 const offSettings = () => ({
   publicUrls: [],
   portmap: false,
-  quicPublic: [],
   stun: [],
   ddns: { provider: "off", hosts: [], ipv6: false, checkSeconds: 300, tokenSet: false },
   tunnel: { mode: "off", tokenSet: false },
@@ -67,30 +66,6 @@ export const PRESETS = {
       machines: machines(),
     },
   }),
-  // Forwarded by hand at two addresses, in the order machines try them: the DDNS name, then the
-  // site's own public address as STUN learns it (a home connection whose address changes).
-  forwarded: () => ({
-    settings: {
-      ...offSettings(),
-      publicUrls: ["idn://grace-chapel-test.duckdns.org:29206"],
-      quicPublic: ["grace-chapel-test.duckdns.org:29206", "*:29206"],
-      stun: [...STUN_DEFAULT],
-      ddns: { provider: "duckdns", hosts: ["grace-chapel-test.duckdns.org"], ipv6: false, checkSeconds: 300, tokenSet: true },
-    },
-    status: {
-      running: true,
-      httpPort: 8080,
-      publicUrls: ["idn://grace-chapel-test.duckdns.org:29206"],
-      publicIp: "203.0.113.57",
-      punched: "203.0.113.57:29206",
-      cgnatSuspected: false,
-      services: { machineLink: "yes", voice: "yes", siteMedia: "no" },
-      siteMedia: mediaOff(),
-      ddns: { provider: "duckdns", hosts: ["grace-chapel-test.duckdns.org"], address: "203.0.113.57", updatedMs: minAgo(7), checkedMs: minAgo(2) },
-      cloudflaredInstalled: false,
-      machines: machines(),
-    },
-  }),
   cgnat: () => ({
     settings: { ...offSettings(), portmap: true, stun: [...STUN_DEFAULT] },
     status: {
@@ -133,9 +108,6 @@ export const PRESETS = {
 let state = PRESETS.off();
 let rev = 1;
 
-/** Whether remote access has a public address now (off-site joins need one). */
-export const remotePublic = () => state.status.publicUrls.length > 0;
-
 export function remoteReset(preset = "off") {
   state = (PRESETS[preset] ?? PRESETS.off)();
   rev += 1;
@@ -149,7 +121,7 @@ const sameList = (a = [], b = []) => a.length === b.length && a.every((x, i) => 
 const restartsLink = (before, after) => !sameList(before.publicUrls, after.publicUrls) || (before.portmapGateway ?? "") !== (after.portmapGateway ?? "");
 
 /** Something reaches the site from outside (any part set). */
-const offSite = (s) => s.publicUrls.length > 0 || (s.quicPublic ?? []).length > 0 || s.stun.length > 0 || s.portmap || s.ddns.provider !== "off" || s.tunnel.mode !== "off" || s.siteMedia.on;
+const offSite = (s) => s.publicUrls.length > 0 || !!s.quicPublic || s.stun.length > 0 || s.portmap || s.ddns.provider !== "off" || s.tunnel.mode !== "off" || s.siteMedia.on;
 
 /** Handles `/site/remote-access` (admin writes are checked by the caller). */
 export function remoteRoute(req, res, { json, apiError, readBody, push }) {

@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use protocol::mosaic_box::{
     BoxFeed, BoxIdentify, BoxInfo, BoxLink, BoxLinkState, BoxMediaList, BoxPower, BoxSettings,
-    BoxSlideshow, BoxSlideshows, BoxState, BoxTestPattern, BoxTv, ThumbnailQuery,
+    BoxSlideshow, BoxSlideshows, BoxState, BoxTestPattern, ThumbnailQuery,
 };
 use protocol::{ApiError, ErrorCode};
 use std::sync::Arc;
@@ -77,11 +77,6 @@ pub trait Backend: Send + Sync + 'static {
     /// `POST power` (blocking: HDMI-CEC waits for the TV).
     fn power(&self, _p: &BoxPower) -> Result<(), ApiError> {
         Err(not_yet("display power"))
-    }
-    /// `POST tv` (blocking: the TV takes up to a second to answer): asks a screen's TV over
-    /// HDMI-CEC.
-    fn tv(&self, _t: &BoxTv) -> Result<(), ApiError> {
-        Err(not_yet("TV control"))
     }
     /// `GET slideshow`: the screens' fallback slideshows and the stills the box has.
     fn slideshows(&self) -> Result<BoxSlideshows, ApiError> {
@@ -336,20 +331,6 @@ async fn post_power(
     Ok(axum::Json(st))
 }
 
-async fn post_tv(
-    State(b): State<Shared>,
-    body: Result<axum::Json<BoxTv>, JsonRejection>,
-) -> Result<axum::Json<serde_json::Value>, Failure> {
-    let axum::Json(t) = body.map_err(bad_body)?;
-    let screen = t.screen;
-    tokio::task::spawn_blocking(move || b.tv(&t))
-        .await
-        .map_err(|e| Failure(ApiError::new(ErrorCode::Internal, e.to_string())))??;
-    Ok(axum::Json(
-        serde_json::json!({"screen": screen, "asked": true}),
-    ))
-}
-
 async fn get_thumbnail(
     State(b): State<Shared>,
     q: Result<Query<ThumbnailQuery>, QueryRejection>,
@@ -516,7 +497,6 @@ pub fn network_router(backend: Shared, tokens: Arc<dyn Tokens>) -> Router {
         .route("/api/v1/identify", post(post_identify))
         .route("/api/v1/test_pattern", post(post_test_pattern))
         .route("/api/v1/power", post(post_power))
-        .route("/api/v1/tv", post(post_tv))
         .route("/api/v1/link", post(post_link).get(get_link))
         .route(
             "/api/v1/media/{name}",
@@ -549,7 +529,6 @@ pub fn loopback_router(backend: Shared, secret: Arc<str>) -> Router {
         .route("/api/v1/identify", any(read_only))
         .route("/api/v1/test_pattern", any(read_only))
         .route("/api/v1/power", any(read_only))
-        .route("/api/v1/tv", any(read_only))
         .route("/api/v1/link", any(read_only))
         .route("/api/v1/media/{name}", any(read_only))
         .route("/api/v1/slideshow", post(read_only))

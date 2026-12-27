@@ -63,26 +63,6 @@ pub fn server_host(server_url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_string())
 }
 
-/// The text form's prefix of an IDN enrolment token (an off-site join token, a pairing's link
-/// token): `IDNJ1-…`.
-pub const JOIN_TOKEN_PREFIX: &str = "IDNJ1-";
-
-/// `text` as an IDN enrolment token, if it is meant as one: it starts with
-/// [`JOIN_TOKEN_PREFIX`] (any case, after spaces), as pasted or read off its QR code. Spaces
-/// and line breaks inside are dropped. Whether it is a whole token is [`join_token_urls`]'s.
-pub fn as_join_token(text: &str) -> Option<String> {
-    let t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let head = t.get(..JOIN_TOKEN_PREFIX.len())?;
-    head.eq_ignore_ascii_case(JOIN_TOKEN_PREFIX)
-        .then(|| format!("{JOIN_TOKEN_PREFIX}{}", &t[JOIN_TOKEN_PREFIX.len()..]))
-}
-
-/// The addresses enrolment token `token` carries (where the site's Site Manager is), read
-/// without using it. `InvalidData` / `InvalidInput`: not a whole token (cut short, mistyped).
-pub fn join_token_urls(token: &str) -> io::Result<Vec<String>> {
-    Ok(idn_link::token::Token::decode(token)?.urls)
-}
-
 /// Enrolment token `token` (`IDNJ1-…`) with `first` put before its own addresses (those
 /// already in it move up, not twice). The token's proof doesn't cover its addresses, so the
 /// site takes it as minted.
@@ -134,37 +114,6 @@ mod tests {
         assert_eq!(back.secret, t.secret, "the same token otherwise");
         assert_eq!(back.id, t.id);
         assert!(lan_first("not a token", &urls).is_err());
-    }
-
-    #[test]
-    fn a_join_token_is_recognised_as_pasted() {
-        let t = idn_link::token::Token::new(
-            &"cd".repeat(32),
-            vec!["idn://site.example.org:29206".into()],
-        )
-        .unwrap()
-        .encode();
-        assert_eq!(as_join_token(&t).as_deref(), Some(t.as_str()));
-        // Spaces, line breaks and the prefix's case as a QR reader or an e-mail gives them.
-        let (head, tail) = t.split_at(20);
-        let pasted = format!(
-            "  {}\n{} ",
-            head.to_lowercase().replacen("idnj1-", "idnj1- ", 1),
-            tail
-        );
-        let back = as_join_token(&pasted).unwrap();
-        assert!(back.starts_with(JOIN_TOKEN_PREFIX));
-        assert_eq!(
-            join_token_urls(&back).unwrap(),
-            ["idn://site.example.org:29206"]
-        );
-        // Not meant as one: an address, a pairing code.
-        for not in ["192.168.1.20", "482 913", "IDNJ", ""] {
-            assert_eq!(as_join_token(not), None, "{not}");
-        }
-        // Meant as one but not whole: refused when read.
-        assert!(join_token_urls(&t[..t.len() - 9]).is_err());
-        assert!(join_token_urls("IDNJ1-NOTATOKEN").is_err());
     }
 
     #[test]

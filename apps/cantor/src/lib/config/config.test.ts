@@ -1,20 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { CantorSurfaces } from "$protocol";
 import {
   addSourceCmd,
-  agoNow,
-  agoText,
-  allowAddressPut,
-  messagesText,
-  oscCountKey,
-  oscMarks,
-  senderText,
   auxNames,
   blockText,
-  oscPortProblem,
-  readAllowList,
-  sameFields,
-  surfaceFields,
   clockCmd,
   clockDevices,
   fedInputs,
@@ -206,89 +194,5 @@ describe("monitoring, snapshots and the engine", () => {
     expect(clockCmd("device", "STAGE (Stage box)")).toEqual({ cmd: "desk", body: { clock: "device", clock_device: "STAGE (Stage box)" } });
     expect(clockCmd("device")).toBeNull();
     expect(blockText(64)).toBe("64 samples · 1.33 ms");
-  });
-});
-
-describe("control surfaces", () => {
-  it("reads the OSC allow list and checks the port", () => {
-    expect(readAllowList("")).toEqual({ allow: [], problem: "List at least one address: OSC has no password" });
-    expect(readAllowList(" , ").problem).toMatch(/at least one address/);
-    expect(readAllowList(" 192.168.1.40, 192.168.1.41\n192.168.1.40 fe80::1 ")).toEqual({ allow: ["192.168.1.40", "192.168.1.41", "fe80::1"], problem: null });
-    expect(readAllowList("192.168.1.40, tablet.local").problem).toMatch(/tablet\.local.*isn't an IP address/);
-    expect(readAllowList("192.168.1.300").problem).toMatch(/isn't an IP address/);
-    expect(readAllowList(Array.from({ length: 33 }, (_, i) => `10.0.0.${i + 1}`).join(",")).problem).toBe("At most 32 addresses");
-    expect(oscPortProblem(9000)).toBeNull();
-    expect(oscPortProblem(80)).toMatch(/1024 to 65535/);
-    expect(oscPortProblem(70000)).toMatch(/1024 to 65535/);
-    expect(oscPortProblem(9000.5)).toMatch(/1024 to 65535/);
-  });
-});
-
-describe("who is on the OSC port", () => {
-  const surfaces = (allow: string[], over: Partial<CantorSurfaces["osc"]> = {}): CantorSurfaces => ({
-    rev: 7,
-    mackie: { port: "X-Touch", connected: true },
-    osc: { on: true, port: 9000, allow, listening: 9000, clients: [], refused: [], ...over },
-    midiInputs: [],
-    midiOutputs: [],
-    running: true,
-  });
-
-  it("says how long ago, counting on from the read", () => {
-    expect(agoText(0.4)).toBe("just now");
-    expect(agoText(12.7)).toBe("12 s ago");
-    expect(agoText(59.9)).toBe("59 s ago");
-    expect(agoText(185)).toBe("3 min ago");
-    expect(agoText(7300)).toBe("2 h ago");
-    expect(agoText(-3)).toBe("just now");
-    expect(agoNow(2, 1000, 11_000)).toBe(12);
-    expect(agoNow(2, 1000, 500)).toBe(2);
-  });
-
-  it("names a sender and its marks", () => {
-    expect(senderText("192.168.1.40", 9001)).toBe("192.168.1.40:9001");
-    expect(senderText("fe80::1", 9001)).toBe("[fe80::1]:9001");
-    expect(oscMarks({ subscriber: false, meters: false, held: false })).toEqual([]);
-    expect(oscMarks({ subscriber: true, meters: true, held: true }).map((m) => m.label)).toEqual(["subscribed", "meters", "held back"]);
-    expect(oscMarks({ subscriber: true, meters: false, held: true }).find((m) => m.label === "held back")?.warn).toBe(true);
-    expect(messagesText(1)).toBe("1 message");
-    expect(messagesText(12)).toBe("12 messages");
-  });
-
-  it("keys the status's counts", () => {
-    expect(oscCountKey(undefined)).toBe("");
-    expect(oscCountKey(null)).toBe("");
-    expect(oscCountKey({ clients: 2, subscribers: 1, refused: 0, refusedKey: 0 })).toBe("2/1/0/0");
-    expect(oscCountKey({ clients: 2, subscribers: 1, refused: 1, refusedKey: 5 })).not.toBe(oscCountKey({ clients: 2, subscribers: 1, refused: 0, refusedKey: 0 }));
-    // IDN keeps 16 refused senders: a new one changes the key though the count stays 16.
-    expect(oscCountKey({ clients: 0, subscribers: 0, refused: 16, refusedKey: 11 })).not.toBe(oscCountKey({ clients: 0, subscribers: 0, refused: 16, refusedKey: 12 }));
-  });
-
-  it("allows a refused address by adding it to the saved allow list", () => {
-    // On the read's rev: the server refuses it (409) if the surfaces changed since.
-    expect(allowAddressPut(surfaces(["192.168.1.40"]), "192.168.1.77")).toEqual({
-      put: { rev: 7, mackie: "X-Touch", osc: { port: 9000, allow: ["192.168.1.40", "192.168.1.77"] } },
-    });
-    const noMackie = { ...surfaces(["192.168.1.40"]), mackie: { connected: false } };
-    expect(allowAddressPut(noMackie, "192.168.1.77")).toEqual({ put: { rev: 7, osc: { port: 9000, allow: ["192.168.1.40", "192.168.1.77"] } } });
-    expect(allowAddressPut(surfaces(["192.168.1.40"]), "192.168.1.40")).toEqual({ problem: "192.168.1.40 is allowed already" });
-    expect(allowAddressPut(surfaces(["192.168.1.40"], { on: false }), "192.168.1.77")).toEqual({ problem: "OSC is off" });
-    const full = Array.from({ length: 32 }, (_, i) => `10.0.0.${i + 1}`);
-    expect(allowAddressPut(surfaces(full), "192.168.1.77")).toEqual({ problem: "The allow list is full (32 addresses)" });
-  });
-
-  it("takes a new read into the edit fields only while nothing was typed", () => {
-    const read = surfaces(["192.168.1.40"]);
-    const f = surfaceFields(read);
-    expect(f).toEqual({ mackieOn: true, mackiePort: "X-Touch", oscOn: true, oscPort: 9000, allowText: "192.168.1.40" });
-    expect(sameFields(f, surfaceFields(read))).toBe(true);
-    // Half-typed: the same list once read, but typed since, so a refresh keeps it.
-    expect(sameFields({ ...f, allowText: "192.168.1.40, " }, f)).toBe(false);
-    expect(sameFields({ ...f, mackiePort: "X-Tou" }, f)).toBe(false);
-    expect(sameFields({ ...f, oscPort: 900 }, f)).toBe(false);
-    expect(sameFields({ ...f, oscOn: false }, f)).toBe(false);
-    // No Mackie port set: the first MIDI input that looks like one.
-    const off = { ...read, mackie: { connected: false }, midiInputs: ["Midi Through Port-0", "X-Touch One"] };
-    expect(surfaceFields(off)).toMatchObject({ mackieOn: false, mackiePort: "X-Touch One" });
   });
 });

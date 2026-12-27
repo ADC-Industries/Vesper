@@ -43,9 +43,4 @@ by: ChangeBy,
 /**
  * Documents deleted and restored with it (a folder's sub-folders and playlists).
  */
-subtree: number, 
-/**
- * Playlists and bin items its delete moved out of it (`up` or `move`): a restore with
- * `putBack` returns those still where the delete put them (absent: none).
- */
-moved?: number, };
+subtree: number, };

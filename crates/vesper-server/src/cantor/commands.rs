@@ -5,39 +5,19 @@
 //!   inserts and their plugins), DCAs, mute groups, talkback, clearing solos, snapshot
 //!   recalls, copying, resetting and presets of a channel, the preamps, the loudness reset,
 //!   asking a device to identify itself, PFL/AFL (`desk` with `solo_afl` alone) and the
-//!   musicians' IEM mixes' levels (`iem_mix`); and (Cantor Live) recording and the virtual
-//!   soundcheck: `record_start` / `record_stop`, `soundcheck` (refused while recording:
-//!   [`super::Cantor`]), its transport, `soundcheck_live` and `soundcheck_loop`, the desk as a
-//!   recording started saved as a new snapshot (`snapshot_from_recording`, never over one the
-//!   desk keeps) and a recording's waveform data made (`peaks_make`); and (Cantor Live 2) the
-//!   auto-mix's switch (`desk` with `automix` alone; a channel's `automix`, `automix_weight`),
-//!   a channel following a camera (`follows`: [`super::Cantor`] checks the camera against the
-//!   switcher this server runs and points the desk's `afv` at it), a bus's feedback mode
-//!   (`feedback` on a bus strip), `feedback_clear`, and a starter (`starter`: the app asks
-//!   first; [`super::Cantor`] keeps the desk as it was as a snapshot before).
+//!   musicians' IEM mixes' levels (`iem_mix`).
 //! - **Admins** set up: routing (a channel's inputs and link, the output patch, routes, the
 //!   receiver's latency, endpoints, switchers' outputs and feeds), the desk's settings (`desk`:
 //!   the clock among them), recall safes, saving, deleting and ordering snapshots and their
-//!   fades, the feedback detector's thresholds (`desk` `feedback`), audio follows video's level
-//!   off air and fade (`desk` `afv` with `off`, `fade`; its switcher and switch are Vesper's), a plugin rescan, the talkback microphone's channel (`talkback` with
+//!   fades, starters, a plugin rescan, the talkback microphone's channel (`talkback` with
 //!   `channel`) and adding or deleting IEM mixes.
-//!   Cantor Live 3: the track player's transport (`player_load`, `player_play`, `player_pause`,
-//!   `player_stop`, `player_next`, `player_jump`, `player_loop`, `player_count_in`; a
-//!   `player_load` refused while a soundcheck plays, a soundcheck while the player is loaded:
-//!   [`super::Cantor`]).
-//! - **Admins** also: the player patch (`player_patch`: a stem role onto a channel) and a
-//!   channel for the ears only (`channel {iem_only}`).
-//! - **Never** through `PATCH`: the markers (their own routes, [`super::markers`]), the
-//!   desk's lock, user buttons, offline desks, exports and mix moves (not in Cantor Live yet),
-//!   moving recordings between
-//!   places, the channel count and restart (Vesper owns the engine's shape and life), the round-trip test,
+//! - **Never** through Vesper: the desk's lock, user buttons, recording and soundcheck, the
+//!   channel count and restart (Vesper owns the engine's shape and life), the round-trip test,
 //!   the IEM mixes (Vesper Cantor's monitoring lane) and plugin windows (the server is
 //!   headless).
 //!
 //! Vesper's own commands: [`SNAPSHOT_FADE`] `{name, fade_s}` (admins), a snapshot's recall
-//! fade kept by Vesper (`snapshot_save` takes an optional `fade_s` too); [`TALK`] and
-//! [`STARTERS_DISMISS`] and [`SET_LIST`] (the Tracks page's set list, `{tracks}`) (operators);
-//! [`AUTO_MARKERS`] (`{on}`, admins: Vesper's automatic markers in recordings);
+//! fade kept by Vesper (`snapshot_save` takes an optional `fade_s` too); [`TALK`] (operators);
 //! and Config's setup (admins): [`WEDGES`], [`TALKBACK_CHANNEL`], [`LAYERS`] (the custom
 //! fader layers) and [`RECALL_DEFAULTS`] (what a recall takes, and the fade, when it names
 //! none).
@@ -55,23 +35,6 @@ use serde_json::{Value, json};
 /// Vesper's own command: a snapshot's recall fade (`{name, fade_s}`; `fade_s` null: the
 /// default again).
 pub const SNAPSHOT_FADE: &str = "snapshot_fade";
-
-/// Vesper's own command: the starters offered for a new desk put aside (`{}`): the desk is set
-/// up by hand.
-pub const STARTERS_DISMISS: &str = "starters_dismiss";
-
-/// Vesper's own command: the automatic markers on or off (`{on}`).
-pub const AUTO_MARKERS: &str = "auto_markers";
-
-/// Vesper's own command: the Tracks page's set list (`{tracks: [folder, …]}`, the whole list).
-pub const SET_LIST: &str = "set_list";
-
-/// [`AUTO_MARKERS`]'s body: `on`.
-pub fn auto_markers(body: &Value) -> Result<bool, ApiError> {
-    body.get("on")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| ApiError::invalid("on", "on: true or false"))
-}
 
 /// Vesper's own command: talkback on or off and where it goes ([`Talk`]).
 pub const TALK: &str = "talk";
@@ -206,27 +169,8 @@ pub fn scope_body(scope: &CantorRecallScope) -> Value {
     json!({"channels": scope.channels, "buses": scope.buses, "outputs": scope.outputs})
 }
 
-/// The `desk` keys an operator may set (PFL/AFL, the auto-mix's switch).
-const OPERATOR_DESK_KEYS: &[&str] = &["solo_afl", "automix"];
-
-/// `desk`'s `afv`: its `switcher` and `on` are Vesper's (the switcher this server runs, set when
-/// a channel is given a camera to follow); only the level off air and the fade are taken.
-fn check_afv(cmd: &str, body: &Value) -> Result<(), ApiError> {
-    if cmd != "desk" {
-        return Ok(());
-    }
-    if let Some(afv) = body.get("afv").and_then(Value::as_object)
-        && let Some(k) = afv.keys().find(|k| !["off", "fade"].contains(&k.as_str()))
-    {
-        return Err(invalid(
-            cmd,
-            &format!(
-                "afv: `{k}` is Vesper's (the switcher is the one this server runs); give a channel a camera to follow with `follows`"
-            ),
-        ));
-    }
-    Ok(())
-}
+/// The `desk` keys an operator may set (PFL/AFL).
+const OPERATOR_DESK_KEYS: &[&str] = &["solo_afl"];
 
 /// The `talkback` keys that are setup (admins).
 const ADMIN_TALKBACK_KEYS: &[&str] = &["channel"];
@@ -239,17 +183,8 @@ pub struct Talk {
     pub on: Option<bool>,
     /// Into the wedges (the aux buses [`WEDGES`] names; the other aux buses not).
     pub wedges: Option<bool>,
-    /// Into every in-ear mix (the desk's talkback to the phones: [`super::Cantor::talk_reach`]).
+    /// Into the in-ears (the IEM flow).
     pub in_ears: Option<bool>,
-    /// Into the in-ear mixes these phones (their ids) listen to now (the whole list; empty:
-    /// none).
-    pub devices: Option<Vec<String>>,
-    /// The talk's level on the phones it reaches, dB (−40 to +10; the engine's `iem_db`):
-    /// over the musician's own mix, whatever they set.
-    pub iem_db: Option<f32>,
-    /// The rest of a reached phone's mix turned down this much while the talk is heard, dB
-    /// (−40 to 0; the engine's `iem_dim_db`).
-    pub iem_dim_db: Option<f32>,
     /// Into the room (the main bus).
     pub room: Option<bool>,
     /// The PA turned down this much while talking, dB (−40 to 0; 0: not). Only while
@@ -275,12 +210,8 @@ impl Talk {
         if let Some(room) = self.room {
             p.insert("main".into(), json!(room));
         }
-        // Which in-ear mixes it reaches (`to_iem`, `iem_mixes`): [`super::Cantor::talk_reach`].
-        if let Some(d) = self.iem_db {
-            p.insert("iem_db".into(), json!(d));
-        }
-        if let Some(d) = self.iem_dim_db {
-            p.insert("iem_dim_db".into(), json!(d));
+        if let Some(iem) = self.in_ears {
+            p.insert("to_iem".into(), json!(iem));
         }
         let dim = match self.room {
             Some(false) => Some(0.0),
@@ -305,31 +236,6 @@ pub fn talk(body: &Value) -> Result<Talk, ApiError> {
         && !(d.is_finite() && (-40.0..=0.0).contains(&d))
     {
         return Err(ApiError::invalid("dim_db", "the PA dim is −40 to 0 dB"));
-    }
-    if let Some(d) = t.iem_db
-        && !(d.is_finite() && (-40.0..=10.0).contains(&d))
-    {
-        return Err(ApiError::invalid(
-            "iem_db",
-            "the talk's level on the phones is −40 to +10 dB",
-        ));
-    }
-    if let Some(d) = t.iem_dim_db
-        && !(d.is_finite() && (-40.0..=0.0).contains(&d))
-    {
-        return Err(ApiError::invalid(
-            "iem_dim_db",
-            "the phones' mix dim is −40 to 0 dB",
-        ));
-    }
-    if t.devices
-        .as_ref()
-        .is_some_and(|d| d.len() > protocol::CANTOR_VOICE_MAX_DEVICES)
-    {
-        return Err(ApiError::invalid(
-            "devices",
-            format!("at most {} phones", protocol::CANTOR_VOICE_MAX_DEVICES),
-        ));
     }
     Ok(t)
 }
@@ -384,15 +290,13 @@ pub fn talkback_channel(body: &Value) -> Result<usize, ApiError> {
 
 /// A command's lists of ids, checked before the engine sees them: at most as many as there
 /// are, each once (`channels`' `n`, an endpoint's `outputs`, `snapshot_order`'s `names`,
-/// `route`'s channels, the channels `record_start` records).
+/// `route`'s channels).
 fn check_lists(cmd: &str, body: &Value) -> Result<(), ApiError> {
     let (key, max, what) = match cmd {
         "channels" => ("n", CANTOR_CHANNELS, "channels"),
-        "record_start" => ("channels", CANTOR_CHANNELS, "channels"),
         "endpoint_add" | "endpoint" => ("outputs", DESK_OUTPUTS, "desk outputs"),
         "snapshot_order" => ("names", CANTOR_MAX_SNAPSHOTS, "snapshots"),
         "route" => ("changes", CANTOR_INPUTS, "channels"),
-        "player_load" => ("tracks", super::tracks::MAX_SET, "tracks"),
         _ => return Ok(()),
     };
     let Some(list) = body.get(key).and_then(Value::as_array) else {
@@ -470,9 +374,7 @@ fn check_loudness(cmd: &str, body: &Value) -> Result<(), ApiError> {
 }
 
 /// A channel's keys that are routing or recall setup (admins).
-const ADMIN_CHANNEL_KEYS: &[&str] = &[
-    "source", "input_b", "use_b", "failover", "link", "safe", "iem_only",
-];
+const ADMIN_CHANNEL_KEYS: &[&str] = &["source", "input_b", "use_b", "failover", "link", "safe"];
 
 /// A bus's keys that are recall setup (admins).
 const ADMIN_BUS_KEYS: &[&str] = &["safe"];
@@ -506,18 +408,8 @@ pub fn needed(cmd: &str, body: &Value) -> Result<SiteRole, ApiError> {
             recall_defaults(body)?;
             return Ok(SiteRole::Admin);
         }
-        STARTERS_DISMISS => return Ok(SiteRole::Operator),
-        AUTO_MARKERS => {
-            auto_markers(body)?;
-            return Ok(SiteRole::Admin);
-        }
-        SET_LIST => {
-            super::tracks::set_list_body(body)?;
-            return Ok(SiteRole::Operator);
-        }
         _ => {}
     }
-    check_afv(cmd, body)?;
     check_lists(cmd, body)?;
     check_places(cmd, body)?;
     check_loudness(cmd, body)?;
@@ -558,25 +450,7 @@ pub fn needed(cmd: &str, body: &Value) -> Result<SiteRole, ApiError> {
         | C::Preamp { .. }
         | C::IdentifyInput { .. }
         | C::IdentifyReceiver { .. }
-        | C::IemMix { .. }
-        | C::RecordStart { .. }
-        | C::RecordStop { .. }
-        | C::Soundcheck { .. }
-        | C::SoundcheckTransport(..)
-        | C::SoundcheckLive { .. }
-        | C::SoundcheckLoop { .. }
-        | C::SnapshotFromRecording { .. }
-        | C::PeaksMake { .. }
-        | C::FeedbackClear { .. }
-        | C::Starter { .. }
-        | C::PlayerLoad { .. }
-        | C::PlayerPlay { .. }
-        | C::PlayerPause { .. }
-        | C::PlayerStop { .. }
-        | C::PlayerNext { .. }
-        | C::PlayerJump { .. }
-        | C::PlayerLoop { .. }
-        | C::PlayerCountIn { .. } => SiteRole::Operator,
+        | C::IemMix { .. } => SiteRole::Operator,
         C::Desk { .. }
         | C::Output { .. }
         | C::Route { .. }
@@ -590,10 +464,10 @@ pub fn needed(cmd: &str, body: &Value) -> Result<SiteRole, ApiError> {
         | C::SwitcherFeed { .. }
         | C::SwitcherInputs { .. }
         | C::SwitcherInput { .. }
+        | C::Starter { .. }
         | C::PluginsScan { .. }
         | C::IemMixAdd { .. }
-        | C::IemMixDelete { .. }
-        | C::PlayerPatch { .. } => SiteRole::Admin,
+        | C::IemMixDelete { .. } => SiteRole::Admin,
         _ => return Err(invalid(cmd, "not a command Vesper Cantor takes")),
     })
 }
@@ -793,95 +667,18 @@ mod tests {
         assert!(needed(WEDGES, &json!({})).is_err());
         assert!(needed(TALKBACK_CHANNEL, &json!({"n": 33})).is_err());
         assert_eq!(wedges(&json!({"aux": [3, 1, 3]})).unwrap(), vec![1, 3]);
-        // Cantor Live: recording and the virtual soundcheck are the operators'.
-        op("record_start", json!({}));
-        op(
-            "record_start",
-            json!({"channels": [1, 2, 5], "name": "Rehearsal"}),
-        );
-        op("record_stop", json!({}));
-        op("soundcheck", json!({"name": "Rehearsal"}));
-        op("soundcheck", json!({}));
-        op("soundcheck_transport", json!({"action": "play"}));
-        op(
-            "soundcheck_transport",
-            json!({"action": "locate", "seconds": 12.5}),
-        );
-        op("soundcheck_live", json!({"n": 3, "live": true}));
-        op(
-            "soundcheck_loop",
-            json!({"from": 10.0, "to": 20.0, "speed": 0.5, "on": true}),
-        );
-        op(
-            "snapshot_from_recording",
-            json!({"recording": "Rehearsal", "name": "As rehearsed"}),
-        );
-        op("peaks_make", json!({"recording": "Rehearsal"}));
-        // Cantor Live 2: the auto-mix, a camera followed, feedback and starters are the
-        // operators'; the detector's thresholds and afv's level and fade the admins'.
-        op("desk", json!({"automix": true}));
-        op(
-            "channel",
-            json!({"n": 3, "automix": true, "automix_weight": 3.0}),
-        );
-        op("channel", json!({"n": 3, "follows": "Cam 1"}));
-        op("channel", json!({"n": 3, "follows": ""}));
-        op("bus", json!({"bus": 2, "feedback": "notch"}));
-        op("bus", json!({"bus": "main", "feedback": "detect"}));
-        op("feedback_clear", json!({}));
-        op("feedback_clear", json!({"bus": 2}));
-        op("starter", json!({"name": "Worship band"}));
-        op(STARTERS_DISMISS, json!({}));
-        admin(
-            "desk",
-            json!({"automix": true, "solo_afl": true, "clock": "own"}),
-        );
-        admin("desk", json!({"feedback": {"notch_db": 6.0}}));
-        admin("desk", json!({"afv": {"off": -20.0, "fade": 300.0}}));
-        for afv in [
-            json!({"afv": {"switcher": "OTHER (Switcher)"}}),
-            json!({"afv": {"on": false}}),
-        ] {
-            let e = needed("desk", &afv).unwrap_err();
-            assert!(e.message.contains("is Vesper's"), "{afv}: {}", e.message);
-        }
         for (cmd, body) in [
             ("lock", json!({"on": true})),
             ("restart", json!({})),
+            ("record_stop", json!({})),
             ("channel_count", json!({"n": 16})),
-            ("record_marker", json!({"name": "Here"})),
-            ("recording_move", json!({"recording": "R", "to": "folder"})),
-            ("marker_add", json!({"recording": "R", "at": 1.0})),
-            ("render", json!({"what": "main", "format": "wav"})),
+            ("record_start", json!({})),
             ("plugin_window", json!({"channel": 1, "index": 0})),
             ("no_such_command", json!({})),
         ] {
             let e = needed(cmd, &body).unwrap_err();
             assert_eq!(e.code, protocol::ErrorCode::BadRequest, "{cmd}: {e:?}");
         }
-        // Cantor Live 3: the track player's transport is an operator's; its patch and the
-        // channels for the ears only an admin's; the set list an operator's, the automatic
-        // markers' switch an admin's.
-        op("player_load", json!({"tracks": ["Song A", "Song B"]}));
-        op("player_load", json!({"tracks": []}));
-        op(
-            "player_play",
-            json!({"track": "Song B", "section": "Chorus"}),
-        );
-        op("player_pause", json!({}));
-        op("player_stop", json!({"fade_s": 2.0}));
-        op("player_next", json!({}));
-        op("player_jump", json!({"section": "Bridge", "now": false}));
-        op("player_loop", json!({"section": "Chorus", "on": true}));
-        op("player_count_in", json!({"bars": 2}));
-        admin("player_patch", json!({"role": "click", "channel": 2}));
-        admin("channel", json!({"n": 2, "iem_only": true}));
-        op(SET_LIST, json!({"tracks": ["Song A"]}));
-        admin(AUTO_MARKERS, json!({"on": false}));
-        assert!(needed(AUTO_MARKERS, &json!({})).is_err());
-        assert!(needed(SET_LIST, &json!({"tracks": ["a/b"]})).is_err());
-        let many: Vec<String> = (0..65).map(|i| format!("T{i}")).collect();
-        assert!(needed("player_load", &json!({ "tracks": many })).is_err());
         assert!(needed(SNAPSHOT_FADE, &json!({"name": "x", "fade_s": 11})).is_err());
         assert!(needed(SNAPSHOT_FADE, &json!({"name": " "})).is_err());
         assert_eq!(
@@ -1122,22 +919,13 @@ mod tests {
     #[test]
     fn talk_goes_to_the_wedges_the_room_and_the_in_ears() {
         let t = talk(
-            &json!({"on": true, "wedges": true, "room": false, "in_ears": true, "dim_db": -12, "iem_db": -3, "iem_dim_db": -15}),
+            &json!({"on": true, "wedges": true, "room": false, "in_ears": true, "dim_db": -12}),
         )
         .unwrap();
         let p = t.engine_patch(&[2, 5]);
         assert_eq!(p["on"], true);
         assert_eq!(p["main"], false);
-        assert!(
-            p.get("to_iem").is_none(),
-            "the in-ears go by the phones' mixes"
-        );
-        assert_eq!(
-            (&p["iem_db"], &p["iem_dim_db"]),
-            (&json!(-3.0), &json!(-15.0))
-        );
-        assert!(talk(&json!({"iem_db": 11})).is_err());
-        assert!(talk(&json!({"iem_dim_db": 1})).is_err());
+        assert_eq!(p["to_iem"], true);
         // Not into the room: no dim, whatever was asked (the engine keeps its dim).
         assert_eq!(p["dim_main"], 0.0);
         let aux = p["aux"].as_array().unwrap();
@@ -1158,18 +946,6 @@ mod tests {
             (&json!(true), &json!(-12.0))
         );
         idn_mixer::engine::typed::parse("talkback", &room).unwrap();
-        // What Cantor adds for the in-ears, as the engine takes it (every mix, `"all"`, isn't
-        // checked here: the typed parser refuses it while the JSON command takes it; queued).
-        for reach in [
-            json!({"to_iem": true, "iem_mixes": ["drums", "keys"]}),
-            json!({"to_iem": false}),
-        ] {
-            let mut q = p.clone();
-            q.as_object_mut()
-                .unwrap()
-                .extend(reach.as_object().unwrap().clone());
-            idn_mixer::engine::typed::parse("talkback", &q).unwrap();
-        }
         // Off: only `on` changes; wedges off: every aux off.
         assert_eq!(
             talk(&json!({"on": false})).unwrap().engine_patch(&[2]),

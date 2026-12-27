@@ -27,27 +27,21 @@
 //! [`admin_status`]. Remote access (the link component, its settings and tokens, the Vesper API
 //! over a link stream): [`remote_access`]. PCs on the site's link (a Launcher's enrolment token, the
 //! local proxy, HTTP and WebSocket over it, a dropped link, a removed PC): [`link_pcs`]. The IDN
-//! stream class each of a PC's proxied connections is opened in: [`link_classes`]. Cloud backup
-//! (the Site Manager's, through Vesper's admin-only layer; a folder remote): [`cloud_backup`].
+//! stream class each of a PC's proxied connections is opened in: [`link_classes`].
 
 mod access;
 mod admin_status;
 mod bugrun3_w1;
-mod cloud_backup;
 mod codex_member;
 mod hardening;
 mod idn_doctor;
 mod idn_node;
 pub(crate) mod keys;
 mod link_classes;
-mod link_hooks;
 mod link_latency;
 mod link_pcs;
-mod link_speed;
 mod mosaic;
 mod naming;
-mod off_site_join;
-mod off_site_launcher;
 mod relays;
 mod remote_access;
 

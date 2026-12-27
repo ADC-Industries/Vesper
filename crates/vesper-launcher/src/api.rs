@@ -19,15 +19,15 @@
 //! | `GET  /` | the Launcher's window (products, the setup): `launcher.html` of the UI folder ([`crate::Config::ui_folder`]: Oriel's web build's Launcher entry, `apps/oriel/src/launcher/`), or a short page saying it isn't installed |
 //! | `GET  /tray` | the tray icon's flyout (status, alert, the apps, Open / Check for updates / Check this PC / Quit): the same page, which shows the flyout at this path |
 //! | `GET  /assets/{file}` | the page's scripts, styles and fonts, from the UI folder's `assets/` |
-//! | `GET  /tray/do/{action}` | `204`: the flyout's buttons navigate here; the tray app acts on the navigation instead (`open`, `diagnostics`, `hide`, `quit`, `size?h=`, `open-url?u=`: Site settings, from the window too; `launch?p=PRODUCT`: Open an app, from the window too) |
-//! | `GET  /launcher/v1/overview` | `Overview`: the status, newer versions in the site's channel, the channel (`channel.lastReached`: when a report last reached the site's server; `channel.github`: how that server checks GitHub, `{enabled, lastCheck?, intervalHours}`, as its report answer said), the setup; `localUpdates`: a person here may start updates (the site's "Local control of updates", [`crate::local`]); `programs`: the program of each installed app with a window, by product; `opened`: how its last Open went, `{at, problem?}` |
+//! | `GET  /tray/do/{action}` | `204`: the flyout's buttons navigate here; the tray app acts on the navigation instead (`open`, `diagnostics`, `hide`, `quit`, `size?h=`, `open-url?u=`: Site settings, from the window too) |
+//! | `GET  /launcher/v1/overview` | `Overview`: the status, newer versions in the site's channel, the channel (`channel.lastReached`: when a report last reached the site's server; `channel.github`: how that server checks GitHub, `{enabled, lastCheck?, intervalHours}`, as its report answer said), the setup |
 //! | `GET  /launcher/v1/setup` | `SetupView`: first run, roles (chosen, offered), joining the site |
 //! | `PUT  /launcher/v1/setup` | `{roles?, done?, machineName?}` → `SetupView` (`machineName`: the name for this PC, 1 to 60 characters; `null`: the host name again) |
 //! | `GET  /launcher/v1/settings`, `PUT …` | `Settings` `{autoRestart, updates: ask\|nightly\|asSoon, trayAtLogin, releaseChannel?: stable\|beta}`; `PUT` takes the ones to change ([`crate::settings`]) |
 //! | `POST /launcher/v1/check` | check for updates now (the site's channel; GitHub without a church server) → `CheckView` `{at, source, problem?, found}`; `429 tooSoon` (with `last`) within a minute of the last |
 //! | `GET  /launcher/v1/pairing-code` | `SitePairingCode` `{code, role, kind, expiresInSeconds}`: a code for the next PC to join this site with, from the Vesper server on this PC (which answers it to its own machine only); `409` without a server here |
 //! | `POST /launcher/v1/site-join-code` | `JoinCodeInfo` `{id, code: "482 913", expiresInSeconds, …}` (`201`): a site join code for the next PC when it is another server, made by the Vesper server on this PC (`POST /api/v1/site/join-code`, as the server machine: loopback is the site's administrator there unless the server runs with `--no-trust-localhost`); earlier codes made there are taken back. `409` without a server here, or when the server refuses |
-//! | `POST /launcher/v1/setup/join` | `{server, code?, siteName?}`: join the site (its code, or an admin's approval; `siteName`: the site search's name for it, kept for Oriel's hand-over) → `SetupView`; `server` an off-site join token (`IDNJ1-…`, [`crate::offsite`]): onto the site's link with it, then the same pairing over the link (`join.offSite`, `join.note`); `{onTv: true}`: a display box finishes on the TV (not joined here) |
+//! | `POST /launcher/v1/setup/join` | `{server, code?, siteName?}`: join the site (its code, or an admin's approval; `siteName`: the site search's name for it, kept for Oriel's hand-over) → `SetupView`; `{onTv: true}`: a display box finishes on the TV (not joined here) |
 //! | `GET  /launcher/v1/setup/servers` | the Vesper servers on the network (mDNS, 1.5 s): as `sites` |
 //! | `DELETE /launcher/v1/setup/join` | take a waiting join back, or leave the site (as `POST /launcher/v1/leave`) → `SetupView` |
 //! | `GET  /launcher/v1/site` | `LauncherSiteInfo` `{siteId, siteName, serverName, serverId, server, address, pcId, role?, launcherKey, appKeys: [{app, keyId}], joinedAt, lastReached?}`: the site this machine is in, as the Launcher holds it (key ids only, never the keys); `404 notFound` when it isn't in one |
@@ -36,10 +36,9 @@
 //! | `GET  /launcher/v1/app-key/{app}` | `AppKeyHandoff` `{app, siteId, siteName, serverId, baseUrl, pcId, key: {token, keyId}}`: the PC's key for `app` (`oriel`, `transept`, `cantor`) the Launcher holds, for that app on this PC. None held yet (the app is newer than the join): made now, as `…/reissue` makes it. `404 notFound` for another app, or when this PC isn't in a site or is a display box; `409`, `503` as `…/reissue` when one had to be made |
 //! | `POST /launcher/v1/app-key/{app}/reissue` | `{}` → `AppKeyHandoff`: a new key for `app` from the site's server (the one before is revoked), stored and handed over; `404` as above, `409 conflict` refused (the PC was removed: join again), `503 unavailable` the site's server can't be reached or can't make one now |
 //! | `POST /launcher/v1/products/{product}/start`, `…/stop` | Launch, Stop (body `{}`) → `204` |
-//! | `POST /launcher/v1/products/{product}/opened` | `{problem?}` → `204`: how the tray app's Open of an app went (programs only, not a web page) |
 //! | `POST /launcher/v1/products/{product}/uninstall` | `{}` → `202 {}`: uninstall it and stop managing it (the Vesper server, Oriel, Vesper Mosaic Display); it runs after the answer, the run's progress shows how it goes. `404` unknown product, `409` not installed or not one the Launcher uninstalls, `403` the Vesper server (`vesper`) from anything but a program on this PC itself |
 //! | `GET  /launcher/v1/status` | `LauncherReport`: products, versions, states, health |
-//! | `POST /launcher/v1/actions` | `LauncherAction` (update: from the store, else downloaded from the site's channel, else from GitHub; rollback; install: "Add app") → `UpdateOutcome`; an update or rollback `403 managedBySite` when the site turned "Local control of updates" off, unless the site's server on this PC passes on an admin's action ([`SITE_ACTION_HEADER`]) |
+//! | `POST /launcher/v1/actions` | `LauncherAction` (update: from the store, else downloaded from the site's channel, else from GitHub; rollback; install: "Add app") → `UpdateOutcome` |
 //! | `GET  /launcher/v1/catalogue` | `Catalogue`: the products this machine can add, from the site's channel and GitHub |
 //! | `POST /launcher/v1/packages?file=NAME` | a package as the body, its `.minisig` base64 in `X-Vesper-Signature` → stored after verification: `{product, version, platform, keyId}` (a product this machine doesn't manage yet is managed from then on, as "Add app" does, so the setup can install it "from a file") |
 //! | `GET  /launcher/v1/products/{product}/logs?lines=200` | its log, as text |
@@ -116,11 +115,6 @@ pub fn router(l: Arc<Launcher>) -> Router {
         .route("/launcher/v1/products/{product}/start", post(start))
         .route("/launcher/v1/products/{product}/stop", post(stop))
         .route("/launcher/v1/products/{product}/uninstall", post(uninstall))
-        .route("/launcher/v1/products/{product}/opened", post(opened))
-        .route(
-            "/launcher/v1/products/{product}/waiting",
-            get(waiting).post(answer_waiting),
-        )
         .route(
             "/launcher/v1/admin-password/reset",
             post(reset_admin_password),
@@ -171,7 +165,6 @@ fn launcher_error(e: LauncherError) -> Response {
         LauncherError::Invalid(_) => (StatusCode::CONFLICT, "conflict"),
         LauncherError::Signature(_) => (StatusCode::UNPROCESSABLE_ENTITY, "badSignature"),
         LauncherError::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
-        LauncherError::ManagedBySite(_) => (StatusCode::FORBIDDEN, "managedBySite"),
     };
     error(s, c, &e.to_string())
 }
@@ -774,105 +767,13 @@ async fn status(State(l): State<Arc<Launcher>>) -> Response {
     }
 }
 
-/// Marks a request to `POST /launcher/v1/actions` as an admin's action from Oriel, passed on by
-/// the site's server on this PC (`/server-machine/actions`): it runs even when the site turned
-/// "Local control of updates" off. Not taken from a web page.
-pub const SITE_ACTION_HEADER: &str = "x-vesper-site-action";
-
-async fn action(State(l): State<Arc<Launcher>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn action(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
     let a: LauncherAction = match serde_json::from_slice(&body) {
         Ok(a) => a,
         Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
     };
-    // An update or a rollback started on this PC (the window, a program): only under local
-    // control. (Oriel's queued updates come with the report's answer and always run.)
-    let from_site = headers.contains_key(SITE_ACTION_HEADER) && !from_a_browser(&headers);
-    if matches!(
-        a,
-        LauncherAction::Update { .. } | LauncherAction::Rollback { .. }
-    ) && !from_site
-        && let Err(e) = l.local_update_allowed()
-    {
-        return launcher_error(e);
-    }
     match detached(async move { crate::channel::run_action(&l, &a).await }).await {
         Ok(o) => axum::Json(o).into_response(),
-        Err(e) => launcher_error(e),
-    }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct OpenedBody {
-    #[serde(default)]
-    problem: Option<String>,
-}
-
-/// `POST /launcher/v1/products/{product}/opened` (the tray app, after "Open": `{problem?}`):
-/// how it went, for the window and the flyout (`Overview.opened`). Not from a web page.
-async fn opened(
-    State(l): State<Arc<Launcher>>,
-    Path(product): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if from_a_browser(&headers) {
-        return error(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "only the tray app says how opening an app went",
-        );
-    }
-    let b: OpenedBody = match serde_json::from_slice(&body) {
-        Ok(b) => b,
-        Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
-    };
-    let problem = b
-        .problem
-        .map(|p| p.chars().take(500).collect::<String>())
-        .filter(|p| !p.trim().is_empty());
-    match l.note_opened(&product, problem) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => launcher_error(e),
-    }
-}
-
-/// `GET /launcher/v1/products/{product}/waiting`: its update waiting until it is closed
-/// (`protocol::WaitingUpdate`), else `404 notWaiting`.
-async fn waiting(State(l): State<Arc<Launcher>>, Path(product): Path<String>) -> Response {
-    match l.waiting(&product) {
-        Ok(Some(w)) => axum::Json(w).into_response(),
-        Ok(None) => error(
-            StatusCode::NOT_FOUND,
-            "notWaiting",
-            "no update waits for it to close",
-        ),
-        Err(e) => launcher_error(e),
-    }
-}
-
-/// `POST /launcher/v1/products/{product}/waiting` (`protocol::WaitingAnswerBody`): "Close and
-/// update", "Later", or the app saying it asks itself; the waiting update after it. From a
-/// program on this PC (the tray app, the app itself) or the Launcher's own window only.
-async fn answer_waiting(
-    State(l): State<Arc<Launcher>>,
-    Path(product): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if from_a_browser(&headers) && !from_own_page(&headers) {
-        return error(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "a waiting update is answered on this PC only",
-        );
-    }
-    let b: protocol::WaitingAnswerBody = match serde_json::from_slice(&body) {
-        Ok(b) => b,
-        Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
-    };
-    match l.answer_waiting(&product, b.answer) {
-        Ok(w) => axum::Json(w).into_response(),
         Err(e) => launcher_error(e),
     }
 }

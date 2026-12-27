@@ -40,15 +40,6 @@ pub struct LinkState {
     /// Its last error.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Joined with a token that waits (IDN's `Status::waiting`): the site has this machine's
-    /// request and nobody admitted it yet (the site's name, when it gave one). It asks again by
-    /// itself; `None` once joined, refused or given up.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub waiting: Option<String>,
-    /// Why a join with a token that waits ended without joining (refused, or its request ran
-    /// out: IDN's `Status::waiting_error`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub waiting_error: Option<String>,
 }
 
 /// The PC's link: a Node hosted here with its link, or the machine's Node another program
@@ -172,9 +163,7 @@ impl LinkNode {
 
     /// Joins the site with enrolment token `token` (`IDNJ1-…`; [`crate::lan_first`] puts the
     /// server's LAN address first). Blocks until the site answered, waiting up to `wait` for
-    /// the link to have started. With a token that waits (an off-site join's) the answer is
-    /// only that the site has the request: the state's [`LinkState::waiting`] is set, nothing
-    /// is enrolled, and IDN asks again by itself until an administrator admits or refuses it.
+    /// the link to have started.
     pub fn enrol(&self, token: &str, wait: std::time::Duration) -> io::Result<LinkState> {
         let until = std::time::Instant::now() + wait;
         loop {
@@ -213,8 +202,6 @@ impl LinkNode {
                 transport: s.transport.map(str::to_owned),
                 address: s.address,
                 error: s.last_error,
-                waiting: s.waiting,
-                waiting_error: s.waiting_error,
             }),
             Via::Machine(api) => api.status(),
         };
@@ -229,32 +216,24 @@ impl LinkNode {
     /// moved to each later request's ([`crate::class`]); the server sends its side in the
     /// same class (IDN's `serve_streams`: "unless the opener asked for another"; then per
     /// request, `vesper_server::link_api`). Through the machine's Node another program hosts,
-    /// the same: its local API's `GET /streams/{service}?class=` and a `{"class"}` message for
-    /// each change ([`LocalApi::open`]).
+    /// every stream is normal: its local API's `GET /streams/{service}` takes no class.
     pub fn opener(&self) -> Opener {
-        self.opener_for(protocol::LINK_API_SERVICE)
-    }
-
-    /// As [`LinkNode::opener`], to site service `service`: [`protocol::LINK_PAIRING_SERVICE`]
-    /// for a PC that joined with an off-site join token and isn't paired yet (the site lets
-    /// it open nothing else).
-    pub fn opener_for(&self, service: &'static str) -> Opener {
         match &self.via {
             Via::Hosted { link, .. } => {
                 let link = link.clone();
                 Arc::new(move |class| -> crate::proxy::Opening {
                     let link = link.clone();
                     Box::pin(async move {
-                        let s = link.open_stream(service, class).await?;
+                        let s = link.open_stream(protocol::LINK_API_SERVICE, class).await?;
                         Ok(Box::new(Classed::new(s, |s, c| s.set_class(c))) as Box<dyn Duplex>)
                     })
                 })
             }
             Via::Machine(api) => {
                 let api = api.clone();
-                Arc::new(move |class| -> crate::proxy::Opening {
+                Arc::new(move |_class| -> crate::proxy::Opening {
                     let api = api.clone();
-                    Box::pin(async move { api.open(service, class).await })
+                    Box::pin(async move { api.open(protocol::LINK_API_SERVICE).await })
                 })
             }
         }
@@ -283,7 +262,7 @@ impl LinkNode {
                     .await?;
                 Ok(Box::new(Classed::new(s, |s, c| s.set_class(c))) as Box<dyn Duplex>)
             }
-            Via::Machine(api) => api.open(service, idn_link::stream::Class::Bulk).await,
+            Via::Machine(api) => api.open(service).await,
         }
     }
 

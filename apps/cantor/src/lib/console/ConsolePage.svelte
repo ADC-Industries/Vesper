@@ -56,17 +56,8 @@
   import BusWindow from "./BusWindow.svelte";
   import MatrixWindow from "./MatrixWindow.svelte";
   import { fxReturnTo, readChannelFx, readFxBus, readFxBuses } from "./fx";
-  import { AUTOMIX_HELP, automixCmd, feedbackFor } from "./live";
-  import StartersDialog from "./StartersDialog.svelte";
 
   let desk = $derived(session.deskView);
-  // Cantor Live 2: the auto-mix's switch as shown, the feedback and the switcher from Vesper's
-  // status, and a new desk's starters (offered once a session, until applied or put aside).
-  let automixOn = $derived(desk ? shownOn("desk:automix", desk.automix) : false);
-  let amCount = $derived(desk ? desk.channels.filter((c) => c.automix).length : 0);
-  let fbList = $derived(session.cantor?.feedback ?? []);
-  let starterLater = $state(false);
-  let offerStarters = $derived(!!session.cantor?.offerStarters && !starterLater && !!desk?.starters.length);
 
   let layerId = $state("in1");
   let selected = $state<string | null>(null);
@@ -356,9 +347,6 @@
         <h2 class="h">{safeMode ? "Recall safes: click a name to keep it as it is when a snapshot is recalled" : sendsTo ? `Channel faders are sends to ${sendsTo}` : `${layer?.title ?? ""} · main mix`}</h2>
         {#if sendsTo}<button type="button" class="btn small" onclick={() => (mix = { kind: "main" })}>Back to the main mix</button>{/if}
         <div class="grow"></div>
-        {#if !safeMode}
-          <button type="button" class="btn small automix" class:amon={automixOn} aria-pressed={automixOn} title={`${AUTOMIX_HELP} ${amCount ? `In it: ${amCount} channel${amCount === 1 ? "" : "s"} (each channel's window, Sends & Output).` : "No channel is in it yet: add them in each channel's window (Sends & Output)."}`} onclick={() => send("desk:automix", automixCmd(!automixOn), automixOn ? 0 : 1)} data-testid="automix">Auto-mix {automixOn ? "on" : "off"} · {amCount} ch</button>
-        {/if}
         {#if admin}
           <button type="button" class="btn small" class:safeon={safeMode} aria-pressed={safeMode} onclick={() => (safeMode = !safeMode)} title="Choose the channels and buses a snapshot's recall leaves as they are" data-testid="safes-mode">{safeMode ? "Done" : "Recall safes"}</button>
         {/if}
@@ -412,7 +400,6 @@
                 muted={channelMuted(c)}
                 selected={selKey === stripKey(s)}
                 {sendsTo}
-                {automixOn}
                 {safeMode}
                 onselect={() => (selected = stripKey(s))}
                 onsafe={() => toggleSafe(c)}
@@ -455,7 +442,6 @@
             bus={busShown(b)}
             color={b.kind === "aux" ? "#247a76" : b.kind === "group" ? "#3b5ba0" : b.kind === "fx" ? "#b8456b" : "#7a5bd6"}
             onFaders={!!m && sameMix(mix, m)}
-            feedback={feedbackFor(fbList, b.kind, b.index)}
             {safeMode}
             onsafe={() => toggleBusSafe(b)}
             onlevel={(db) => setBus(b, db)}
@@ -465,13 +451,12 @@
           />
         {/each}
         <div class="grow"></div>
-        <BusStrip bus={busShown(desk.main)} color="#7a6be0" wide feedback={feedbackFor(fbList, "main", 1)} {safeMode} onsafe={() => toggleBusSafe(desk!.main)} onlevel={(db) => setBus(desk!.main, db)} onmute={() => toggleBusMute(desk!.main)} oneditor={() => openEditor("main", 1)} />
+        <BusStrip bus={busShown(desk.main)} color="#7a6be0" wide {safeMode} onsafe={() => toggleBusSafe(desk!.main)} onlevel={(db) => setBus(desk!.main, db)} onmute={() => toggleBusMute(desk!.main)} oneditor={() => openEditor("main", 1)} />
         <BusStrip
           bus={busShown(desk.stream)}
           color="#6e5ce6"
           wide
           onFaders={mix.kind === "stream"}
-          feedback={feedbackFor(fbList, "stream", 1)}
           {safeMode}
           onsafe={() => toggleBusSafe(desk!.stream)}
           onlevel={(db) => setBus(desk!.stream, db)}
@@ -492,8 +477,6 @@
       {copied}
       {fxBuses}
       {chFx}
-      switcher={session.cantor?.switcher ?? null}
-      {automixOn}
       oncopy={() => detail && (copied = { n: detail.n, name: detail.name })}
       onstep={stepWindow}
       onclose={() => (openCh = null)}
@@ -511,7 +494,6 @@
       fx={fxDetail}
       {fxReturn}
       wedges={session.cantor?.wedges ?? []}
-      feedback={feedbackFor(fbList, busDetail.kind, busDetail.index)}
       onmatrix={() => ((openBus = null), (matrixOpen = true))}
       bind:tab={busWinTab}
       onstep={stepEditor}
@@ -519,9 +501,6 @@
     />
   {:else if matrixOpen && busNames}
     <MatrixWindow {matrices} names={busNames} {ctl} onopen={(i) => openEditor("matrix", i, "contents")} onclose={() => (matrixOpen = false)} />
-  {/if}
-  {#if offerStarters && desk}
-    <StartersDialog starters={desk.starters} fresh onclose={() => (starterLater = true)} />
   {/if}
 {/if}
 
@@ -655,11 +634,6 @@
   }
   .banner.sends {
     background: #12292a;
-  }
-  .automix.amon {
-    background: #2f7d6b;
-    border-color: #4fb39a;
-    color: #fff;
   }
   .banner.safes {
     background: #2a2010;

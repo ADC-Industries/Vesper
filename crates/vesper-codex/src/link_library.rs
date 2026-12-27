@@ -83,8 +83,7 @@ pub fn load(sh: &Shared) -> Setting {
 
 /// The boxes showing their own Codex the site's server heard from: (fingerprint, Codex).
 fn own_codex_boxes(sh: &Shared) -> Vec<(ShownCodex, bool)> {
-    let boxes: Vec<(ShownCodex, bool)> = sh
-        .codex_link()
+    sh.codex_link()
         .seen_boxes()
         .into_iter()
         .filter_map(|(fp, b)| {
@@ -105,31 +104,6 @@ fn own_codex_boxes(sh: &Shared) -> Vec<(ShownCodex, bool)> {
                 online,
             ))
         })
-        .collect();
-    unclaimed(boxes)
-}
-
-/// A box says itself which Codex is its own (its hello): a server ID that more than one box
-/// claims is left out altogether (one of them is wrong, and the relay must not go to it).
-fn unclaimed(boxes: Vec<(ShownCodex, bool)>) -> Vec<(ShownCodex, bool)> {
-    let twice: std::collections::BTreeSet<String> = boxes
-        .iter()
-        .filter(|(a, _)| {
-            boxes
-                .iter()
-                .any(|(b, _)| b.server_id == a.server_id && b.fingerprint != a.fingerprint)
-        })
-        .map(|(a, _)| a.server_id.clone())
-        .collect();
-    if !twice.is_empty() {
-        tracing::warn!(
-            "more than one box says a Codex is its own ({}): none of them carries the site's media library",
-            twice.iter().cloned().collect::<Vec<_>>().join(", ")
-        );
-    }
-    boxes
-        .into_iter()
-        .filter(|(b, _)| !twice.contains(&b.server_id))
         .collect()
 }
 
@@ -150,11 +124,9 @@ pub fn effective(sh: &Shared) -> (Option<Served>, Option<String>) {
             ),
         },
         Some(c) => {
-            // The box the admin chose: the same Codex on the same box (a box that says
-            // another's Codex is its own doesn't take its place).
-            let away = !own_codex_boxes(sh).iter().any(|(b, online)| {
-                b.server_id == c.server_id && b.fingerprint == c.fingerprint && *online
-            });
+            let away = !own_codex_boxes(sh)
+                .iter()
+                .any(|(b, online)| b.server_id == c.server_id && *online);
             let problem = away.then(|| {
                 format!(
                     "{} isn't heard from now: machines off site can't reach its media library",
@@ -171,11 +143,7 @@ pub fn effective(sh: &Shared) -> (Option<Served>, Option<String>) {
             if own.is_some() {
                 return (own, None);
             }
-            // Only boxes heard from now: one that is gone isn't picked silently.
-            let boxes: Vec<_> = own_codex_boxes(sh)
-                .into_iter()
-                .filter(|(_, online)| *online)
-                .collect();
+            let boxes = own_codex_boxes(sh);
             match boxes.as_slice() {
                 [(b, _)] => (Some(Served::Box(b.clone())), None),
                 _ => (
@@ -284,41 +252,26 @@ pub fn set(sh: &Shared, server_id: Option<&str>) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Whether link machine (`fingerprint`, `tags`) is box `fp`'s own Node: the machine with that
-/// very fingerprint, one enrolled on that box's own word ([`LINK_BOX_TAG`]`=<fp>`), or one this
-/// server enrolled for it ([`protocol::LINK_MACHINE_TAG`]`=<fp>` and NO box tag). Never a
-/// machine that ANOTHER box's word names as `fp` (`vesper-machine=<fp>, vesper-box=<other>`):
-/// a box naming another box as its Node gets nothing of that box's (its pushes, the library
-/// relay).
-fn is_box_machine(
-    fingerprint: &str,
-    tags: &std::collections::BTreeMap<String, String>,
-    fp: &str,
-) -> bool {
-    if fingerprint == fp {
-        return true;
-    }
-    match tags.get(LINK_BOX_TAG) {
-        Some(by) => by == fp,
-        None => tags
-            .get(protocol::LINK_MACHINE_TAG)
-            .is_some_and(|t| t == fp),
-    }
-}
-
-/// The link machine of the box `fp` (its Node, on the site's link), as [`is_box_machine`]
-/// says; a connected one first, then the one with its very fingerprint, then by fingerprint
-/// (the same choice every time). `None`: not on the link (yet).
+/// The link machine of the box `fp` (its Node, on the site's link): one enrolled on the box's
+/// word ([`LINK_BOX_TAG`]) or for it ([`protocol::LINK_MACHINE_TAG`]), or with its very
+/// fingerprint; a connected one first. `None`: not on the link (yet).
 pub fn machine_of_box(link: &SiteManager, fp: &str) -> Option<String> {
     let machines = link.machines().ok()?;
     machines
         .iter()
         .filter(|m| !m.revoked && !m.left)
-        .filter(|m| is_box_machine(&m.fingerprint, &m.tags, fp))
-        .max_by(|a, b| {
-            (a.online.is_some(), a.fingerprint == fp)
-                .cmp(&(b.online.is_some(), b.fingerprint == fp))
-                .then_with(|| b.fingerprint.cmp(&a.fingerprint))
+        .filter(|m| {
+            m.fingerprint == fp
+                || m.tags.get(LINK_BOX_TAG).is_some_and(|t| t == fp)
+                || m.tags
+                    .get(protocol::LINK_MACHINE_TAG)
+                    .is_some_and(|t| t == fp)
+        })
+        .max_by_key(|m| {
+            (
+                m.online.is_some(),
+                m.tags.get(LINK_BOX_TAG).is_some_and(|t| t == fp),
+            )
         })
         .map(|m| m.fingerprint.clone())
 }
@@ -406,55 +359,6 @@ pub fn apply(sh: &Shared) {
 
 #[cfg(test)]
 mod tests {
-
-    use super::{LINK_BOX_TAG, ShownCodex, is_box_machine, unclaimed};
-
-    fn tags(p: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
-        p.iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    /// Bug run 4 (X2-1): a box that names ANOTHER box as "its Node" gets a link machine tagged
-    /// `vesper-machine=<that box>, vesper-box=<itself>`; that machine is never the other box's
-    /// (its pushes and the library relay don't go there).
-    #[test]
-    fn a_machine_on_another_boxs_word_is_never_that_boxs() {
-        use protocol::LINK_MACHINE_TAG as M;
-        // The box's own Node, by fingerprint, on its own word, or enrolled by this server.
-        assert!(is_box_machine("fp-b", &tags(&[]), "fp-b"));
-        assert!(is_box_machine(
-            "fp-node",
-            &tags(&[(M, "fp-node"), (LINK_BOX_TAG, "fp-b")]),
-            "fp-b"
-        ));
-        assert!(is_box_machine("fp-node", &tags(&[(M, "fp-b")]), "fp-b"));
-        // On box E's word: E's, not B's.
-        let liar = tags(&[(M, "fp-b"), (LINK_BOX_TAG, "fp-e")]);
-        assert!(!is_box_machine("fp-evil", &liar, "fp-b"));
-        assert!(is_box_machine("fp-evil", &liar, "fp-e"));
-        assert!(!is_box_machine("fp-other", &tags(&[]), "fp-b"));
-    }
-
-    /// Bug run 4 (X2-5): a Codex two boxes both call their own is nobody's.
-    #[test]
-    fn a_codex_two_boxes_claim_is_left_out() {
-        let b = |id: &str, fp: &str| {
-            (
-                ShownCodex {
-                    server_id: id.into(),
-                    fingerprint: fp.into(),
-                    name: String::new(),
-                },
-                true,
-            )
-        };
-        let left = unclaimed(vec![b("v", "fp-v"), b("v", "fp-e"), b("w", "fp-w")]);
-        assert_eq!(left.len(), 1);
-        assert_eq!(left[0].0.fingerprint, "fp-w");
-        assert_eq!(unclaimed(vec![b("v", "fp-v")]).len(), 1);
-    }
-
     #[test]
     fn the_library_service_is_idns() {
         assert_eq!(

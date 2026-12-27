@@ -138,12 +138,6 @@ pub trait Server: Send + Sync + 'static {
             ))
         })
     }
-    /// The fonts the shown collection's documents use that this box has neither among the
-    /// media library's fonts here nor in its system (a show box tells the site's Codex at each
-    /// poll, [`super::library::box_fonts`]).
-    fn fonts_missing(&self) -> Vec<protocol::FontUse> {
-        Vec::new()
-    }
     /// Serves `library` to the site over this machine's link (its IDN Node's, hosted by this
     /// server): a box showing its own Codex, for a site whose library over the link is its.
     /// Blocking.
@@ -269,9 +263,6 @@ impl<T: Server + ?Sized> Server for Arc<T> {
     }
     fn open_codex_stream(&self, bulk: bool) -> super::link_stream::LinkOpening {
         (**self).open_codex_stream(bulk)
-    }
-    fn fonts_missing(&self) -> Vec<protocol::FontUse> {
-        (**self).fonts_missing()
     }
 }
 

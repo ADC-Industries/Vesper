@@ -775,8 +775,6 @@ fn the_box_says_what_it_is() {
             BoxCapability::Media,
             BoxCapability::Audio,
             BoxCapability::Power,
-            BoxCapability::Tv,
-            BoxCapability::TvVolume,
         ],
         "the slideshow comes later; CEC only with a CEC device"
     );
@@ -1334,10 +1332,6 @@ mod join {
         fn leave_site(&self) -> Result<(), String> {
             self.0.borrow_mut().calls.push("leave".into());
             Ok(())
-        }
-        fn set_own_site_manager(&self, _sm: Option<(&std::path::Path, &str)>) {
-            // A display box runs no Site Manager of its own.
-            self.0.borrow_mut().calls.push("own_site_manager".into());
         }
         fn sites_found(&self) -> Vec<SiteInfo> {
             self.0.borrow().found.clone()
@@ -2854,30 +2848,21 @@ mod diagnostics {
 
 mod power {
     use super::*;
-    use crate::power::{Cec, CecAdapter, Power, TvAudio};
+    use crate::power::{Cec, CecAdapter, Power};
     use protocol::DiagMark;
     use protocol::diag::BOX_SECTION;
-    use protocol::mosaic::{MosaicPowerState, MosaicTvAsk, MosaicTvPower};
+    use protocol::mosaic::MosaicPowerState;
     use protocol::mosaic_box::{BoxCapability, BoxPower};
     use std::sync::mpsc;
 
-    /// A CEC adapter that notes what it was asked; its TV answers `tv`, and its sound `audio`
-    /// (`None`: a TV that doesn't say; its keys still work). Sound asks are counted in
-    /// `audio_asks`, not noted in `calls`.
+    /// A CEC adapter that notes what it was asked; its TV answers `tv`.
     #[derive(Default)]
     struct FakeCec {
         adapters: Mutex<Vec<CecAdapter>>,
         calls: Mutex<Vec<String>>,
-        tv: Mutex<Option<MosaicTvPower>>,
-        audio: Mutex<Option<TvAudio>>,
-        audio_asks: Mutex<u32>,
+        tv: Mutex<Option<MosaicPowerState>>,
         /// The next standby says it started, then waits to be let go (a slow TV).
         gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-        /// Its power asks get no answer, whatever it is (a TV that doesn't say).
-        silent: Mutex<bool>,
-        /// Coming on: this many more power asks say so, then it says on (`None`: it stays
-        /// coming on).
-        on_after: Mutex<Option<u32>>,
     }
 
     impl Cec for FakeCec {
@@ -2886,12 +2871,7 @@ mod power {
         }
         fn wake(&self, path: &str) -> anyhow::Result<()> {
             self.calls.lock().unwrap().push(format!("wake {path}"));
-            *self.tv.lock().unwrap() = Some(MosaicTvPower::On);
-            Ok(())
-        }
-        fn input(&self, path: &str) -> anyhow::Result<()> {
-            self.calls.lock().unwrap().push(format!("input {path}"));
-            *self.tv.lock().unwrap() = Some(MosaicTvPower::TurningOn);
+            *self.tv.lock().unwrap() = Some(MosaicPowerState::On);
             Ok(())
         }
         fn standby(&self, path: &str) -> anyhow::Result<()> {
@@ -2901,62 +2881,12 @@ mod power {
                 go.recv_timeout(Duration::from_secs(10)).unwrap();
             }
             self.calls.lock().unwrap().push(format!("standby {path}"));
-            *self.tv.lock().unwrap() = Some(MosaicTvPower::Standby);
+            *self.tv.lock().unwrap() = Some(MosaicPowerState::Standby);
             Ok(())
         }
-        fn power_status(&self, path: &str) -> anyhow::Result<MosaicTvPower> {
+        fn power_status(&self, path: &str) -> anyhow::Result<MosaicPowerState> {
             self.calls.lock().unwrap().push(format!("status {path}"));
-            if *self.silent.lock().unwrap() {
-                anyhow::bail!("the TV didn't answer");
-            }
-            let mut tv = self.tv.lock().unwrap();
-            if *tv == Some(MosaicTvPower::TurningOn)
-                && let Some(n) = self.on_after.lock().unwrap().as_mut()
-            {
-                if *n == 0 {
-                    *tv = Some(MosaicTvPower::On);
-                } else {
-                    *n -= 1;
-                }
-            }
-            (*tv).ok_or_else(|| anyhow::anyhow!("the TV didn't answer"))
-        }
-        fn volume(&self, path: &str, up: bool, steps: u8) -> anyhow::Result<()> {
-            let dir = if up { "up" } else { "down" };
-            self.calls
-                .lock()
-                .unwrap()
-                .push(format!("volume {dir} {steps} {path}"));
-            if let Some(a) = self.audio.lock().unwrap().as_mut() {
-                let v = i32::from(a.volume.unwrap_or(0));
-                let v = if up {
-                    v + i32::from(steps)
-                } else {
-                    v - i32::from(steps)
-                };
-                a.volume = Some(v.clamp(0, 100) as u8);
-            }
-            Ok(())
-        }
-        fn mute_key(&self, path: &str) -> anyhow::Result<()> {
-            self.calls.lock().unwrap().push(format!("mute {path}"));
-            if let Some(a) = self.audio.lock().unwrap().as_mut() {
-                a.muted = !a.muted;
-            }
-            Ok(())
-        }
-        fn mute_set(&self, path: &str, muted: bool) -> anyhow::Result<()> {
-            let to = if muted { "on" } else { "off" };
-            self.calls.lock().unwrap().push(format!("mute {to} {path}"));
-            if let Some(a) = self.audio.lock().unwrap().as_mut() {
-                a.muted = muted;
-            }
-            Ok(())
-        }
-        fn audio_status(&self, _path: &str) -> anyhow::Result<TvAudio> {
-            *self.audio_asks.lock().unwrap() += 1;
-            (*self.audio.lock().unwrap())
-                .ok_or_else(|| anyhow::anyhow!("the TV doesn't say its volume"))
+            (*self.tv.lock().unwrap()).ok_or_else(|| anyhow::anyhow!("the TV didn't answer"))
         }
     }
 
@@ -3036,7 +2966,6 @@ mod power {
             screen: Some(1),
             on: false,
             cec: None,
-            cec_device: None,
         })
         .unwrap();
         assert!(fake.shown("HDMI-A-1").power_off);
@@ -3052,7 +2981,6 @@ mod power {
                 screen: None,
                 on: true,
                 cec: None,
-                cec_device: None,
             })
             .unwrap();
         }
@@ -3071,7 +2999,6 @@ mod power {
             screen: None,
             on: false,
             cec: None,
-            cec_device: None,
         })
         .unwrap();
         assert_eq!(hold.0.lock().unwrap().last(), Some(&"release"));
@@ -3081,7 +3008,6 @@ mod power {
                 screen: Some(9),
                 on: false,
                 cec: None,
-                cec_device: None,
             })
             .unwrap_err();
         assert_eq!(e.code, ErrorCode::NotFound);
@@ -3116,7 +3042,6 @@ mod power {
             screen: Some(2),
             on: false,
             cec: None,
-            cec_device: None,
         })
         .unwrap();
         assert!(cec.calls.lock().unwrap().is_empty());
@@ -3126,7 +3051,6 @@ mod power {
             screen: Some(2),
             on: false,
             cec: Some(true),
-            cec_device: None,
         })
         .unwrap();
         assert_eq!(
@@ -3141,7 +3065,7 @@ mod power {
         );
 
         // Someone switches the TV on with its remote: the next ask says so.
-        *cec.tv.lock().unwrap() = Some(MosaicTvPower::On);
+        *cec.tv.lock().unwrap() = Some(MosaicPowerState::On);
         app.power.ask_tvs(&app.screens, true);
         assert_eq!(power_of(&app.state(), 2).state, MosaicPowerState::On);
         // Asked again only after a while.
@@ -3155,7 +3079,6 @@ mod power {
             screen: None,
             on: true,
             cec: None,
-            cec_device: None,
         })
         .unwrap();
         assert_eq!(cec.calls.lock().unwrap()[0], "wake /dev/cec0");
@@ -3188,7 +3111,6 @@ mod power {
                 screen: Some(2),
                 on: false,
                 cec: Some(true),
-                cec_device: None,
             })
             .unwrap()
         });
@@ -3224,7 +3146,6 @@ mod power {
             screen: Some(1),
             on: false,
             cec: Some(true),
-            cec_device: None,
         })
         .unwrap();
         assert!(fake.shown("HDMI-A-1").power_off);
@@ -3307,519 +3228,6 @@ mod power {
         .await;
         assert_eq!(s, StatusCode::FORBIDDEN);
         assert!(fake.shown("HDMI-A-2").power_off);
-    }
-
-    fn tv(app: &App, screen: u32, body: serde_json::Value) -> Result<(), protocol::ApiError> {
-        let mut b = body;
-        b["screen"] = json!(screen);
-        api::Backend::tv(app, &serde_json::from_value(b).unwrap())
-    }
-
-    #[test]
-    fn a_screens_tv_is_asked_on_off_and_to_this_input() {
-        let cec = Arc::new(FakeCec::default());
-        *cec.adapters.lock().unwrap() = vec![
-            CecAdapter {
-                path: "/dev/cec0".into(),
-                connector: Some((1, 80)),
-            },
-            CecAdapter {
-                path: "/dev/cec1".into(),
-                connector: None,
-            },
-        ];
-        *cec.tv.lock().unwrap() = Some(MosaicTvPower::Standby);
-        let (app, _fake) = app("power-tv", cec.clone());
-        // CEC off for the screen (the default): refused, nothing sent.
-        let e = tv(&app, 2, json!({"power": "on"})).unwrap_err();
-        assert!(e.message.contains("HDMI-CEC is off"), "{}", e.message);
-        assert!(cec.calls.lock().unwrap().is_empty());
-        let p = power_of(&app.state(), 2);
-        assert_eq!(p.tv, None, "no TV view while CEC isn't used");
-        assert_eq!(p.cec_devices, ["/dev/cec0", "/dev/cec1"]);
-
-        app.power(&BoxPower {
-            screen: Some(2),
-            on: true,
-            cec: Some(true),
-            cec_device: None,
-        })
-        .unwrap();
-        cec.calls.lock().unwrap().clear();
-        // Contradicting or empty asks are refused.
-        assert!(tv(&app, 2, json!({"power": "standby", "input": true})).is_err());
-        assert!(tv(&app, 2, json!({})).is_err());
-        assert!(tv(&app, 9, json!({"input": true})).is_err());
-        // To this input: one touch play on its adapter, then its power asked.
-        tv(&app, 2, json!({"input": true})).unwrap();
-        assert_eq!(
-            *cec.calls.lock().unwrap(),
-            ["input /dev/cec0", "status /dev/cec0"]
-        );
-        let t = power_of(&app.state(), 2).tv.expect("its TV");
-        assert_eq!(t.power, Some(MosaicTvPower::TurningOn));
-        assert_eq!(t.asked, Some(MosaicTvAsk::Input));
-        assert!(t.asked_at.is_some());
-        // The `tv` event: on, from on its way; kept with when.
-        *cec.tv.lock().unwrap() = Some(MosaicTvPower::On);
-        app.power.ask_tvs(&app.screens, true);
-        let t = power_of(&app.state(), 2).tv.unwrap();
-        assert_eq!(
-            (t.power, t.was),
-            (Some(MosaicTvPower::On), Some(MosaicTvPower::TurningOn))
-        );
-        assert!(t.changed_at.is_some());
-        assert_eq!(power_of(&app.state(), 2).state, MosaicPowerState::On);
-        // Standby.
-        cec.calls.lock().unwrap().clear();
-        tv(&app, 2, json!({"power": "standby"})).unwrap();
-        assert_eq!(cec.calls.lock().unwrap()[0], "standby /dev/cec0");
-        assert_eq!(
-            power_of(&app.state(), 2).tv.unwrap().asked,
-            Some(MosaicTvAsk::Standby)
-        );
-        // A TV that doesn't answer: kept as no answer, with why.
-        *cec.tv.lock().unwrap() = None;
-        app.power.ask_tvs(&app.screens, true);
-        let t = power_of(&app.state(), 2).tv.unwrap();
-        assert_eq!(t.power, None);
-        assert!(t.error.unwrap().contains("didn't answer"));
-    }
-
-    /// IDN Beta69's TV volume: the remote's volume and mute keys through `POST tv`; the TV's
-    /// volume and mute in the state where it says them.
-    #[test]
-    fn a_screens_tv_takes_volume_and_mute_keys() {
-        let cec = Arc::new(FakeCec::default());
-        *cec.adapters.lock().unwrap() = vec![CecAdapter {
-            path: "/dev/cec0".into(),
-            connector: Some((1, 80)),
-        }];
-        *cec.tv.lock().unwrap() = Some(MosaicTvPower::On);
-        *cec.audio.lock().unwrap() = Some(TvAudio {
-            volume: Some(30),
-            muted: false,
-        });
-        let (app, _fake) = app("power-tv-volume", cec.clone());
-        assert!(app.info().capabilities.contains(&BoxCapability::TvVolume));
-        // CEC off for the screen: refused, no key pressed.
-        let e = tv(&app, 2, json!({"volume": "up"})).unwrap_err();
-        assert!(e.message.contains("HDMI-CEC is off"), "{}", e.message);
-        app.power(&BoxPower {
-            screen: Some(2),
-            on: true,
-            cec: Some(true),
-            cec_device: None,
-        })
-        .unwrap();
-        // Asked with its power: the TV's sound is in the state.
-        let t = power_of(&app.state(), 2).tv.expect("its TV");
-        assert_eq!((t.volume, t.muted), (Some(30), Some(false)));
-        cec.calls.lock().unwrap().clear();
-
-        // Up three: three key presses (one call), then its power and sound asked.
-        tv(&app, 2, json!({"volume": "up", "steps": 3})).unwrap();
-        assert_eq!(
-            *cec.calls.lock().unwrap(),
-            ["volume up 3 /dev/cec0", "status /dev/cec0"]
-        );
-        assert_eq!(power_of(&app.state(), 2).tv.unwrap().volume, Some(33));
-        // Down once by default.
-        cec.calls.lock().unwrap().clear();
-        tv(&app, 2, json!({"volume": "down"})).unwrap();
-        assert_eq!(cec.calls.lock().unwrap()[0], "volume down 1 /dev/cec0");
-        assert_eq!(power_of(&app.state(), 2).tv.unwrap().volume, Some(32));
-        // Steps out of range, standby with keys, steps alone: refused, nothing pressed.
-        cec.calls.lock().unwrap().clear();
-        for bad in [
-            json!({"volume": "up", "steps": 21}),
-            json!({"volume": "up", "steps": 0}),
-            json!({"power": "standby", "volume": "down"}),
-            json!({"power": "standby", "mute": "toggle"}),
-            json!({"steps": 2}),
-        ] {
-            let e = tv(&app, 2, bad.clone()).unwrap_err();
-            assert_eq!(e.code, ErrorCode::BadRequest, "{bad}");
-        }
-        assert!(cec.calls.lock().unwrap().is_empty());
-
-        // Mute toggle: the mute key, whatever it is.
-        tv(&app, 2, json!({"mute": "toggle"})).unwrap();
-        assert_eq!(cec.calls.lock().unwrap()[0], "mute /dev/cec0");
-        assert_eq!(power_of(&app.state(), 2).tv.unwrap().muted, Some(true));
-        // Mute true while muted: asked first, no key pressed.
-        cec.calls.lock().unwrap().clear();
-        tv(&app, 2, json!({"mute": true})).unwrap();
-        assert!(
-            !cec.calls
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|c| c.starts_with("mute")),
-            "already muted: {:?}",
-            cec.calls.lock().unwrap()
-        );
-        // Mute false: the key, once.
-        tv(&app, 2, json!({"mute": false})).unwrap();
-        assert_eq!(
-            cec.calls
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|c| c.starts_with("mute"))
-                .count(),
-            1
-        );
-        assert_eq!(power_of(&app.state(), 2).tv.unwrap().muted, Some(false));
-        // Power, volume and mute in one ask: in that order.
-        cec.calls.lock().unwrap().clear();
-        tv(
-            &app,
-            2,
-            json!({"power": "on", "volume": "up", "mute": "toggle"}),
-        )
-        .unwrap();
-        // (The keys after on wait for the TV to say it is on: here at once.)
-        assert_eq!(
-            *cec.calls.lock().unwrap(),
-            [
-                "wake /dev/cec0",
-                "status /dev/cec0",
-                "volume up 1 /dev/cec0",
-                "mute /dev/cec0",
-                "status /dev/cec0"
-            ]
-        );
-
-        // A TV that doesn't say its sound: no volume or mute in the state, the keys still
-        // go; mute true or false (bug run 7) presses the keys that set it either way.
-        *cec.audio.lock().unwrap() = None;
-        app.power.ask_tvs(&app.screens, true);
-        let t = power_of(&app.state(), 2).tv.unwrap();
-        assert_eq!((t.volume, t.muted), (None, None));
-        assert_eq!(t.power, Some(MosaicTvPower::On), "its power still says");
-        cec.calls.lock().unwrap().clear();
-        let asks = *cec.audio_asks.lock().unwrap();
-        tv(&app, 2, json!({"volume": "up"})).unwrap();
-        assert_eq!(
-            *cec.audio_asks.lock().unwrap(),
-            asks + 1,
-            "asked again once after a key press"
-        );
-        tv(&app, 2, json!({"mute": "toggle"})).unwrap();
-        tv(&app, 2, json!({"mute": true})).unwrap();
-        tv(&app, 2, json!({"mute": false})).unwrap();
-        assert_eq!(
-            *cec.audio_asks.lock().unwrap(),
-            asks + 1,
-            "then not again for a while"
-        );
-        assert_eq!(
-            cec.calls
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|c| !c.starts_with("status"))
-                .cloned()
-                .collect::<Vec<_>>(),
-            [
-                "volume up 1 /dev/cec0",
-                "mute /dev/cec0",
-                "mute on /dev/cec0",
-                "mute off /dev/cec0"
-            ]
-        );
-
-        // A TV that doesn't answer its power isn't asked its sound.
-        *cec.tv.lock().unwrap() = None;
-        let asks = *cec.audio_asks.lock().unwrap();
-        app.power.ask_tvs(&app.screens, true);
-        assert_eq!(*cec.audio_asks.lock().unwrap(), asks);
-    }
-
-    #[test]
-    fn a_box_without_cec_refuses_tv_volume_with_why() {
-        let (app, _fake) = app("power-tv-volume-none", Arc::new(FakeCec::default()));
-        app.power(&BoxPower {
-            screen: Some(1),
-            on: true,
-            cec: Some(true),
-            cec_device: None,
-        })
-        .unwrap();
-        let e = tv(&app, 1, json!({"volume": "down"})).unwrap_err();
-        assert_eq!(e.message, crate::power::NO_CEC);
-        let e = tv(&app, 1, json!({"mute": "toggle"})).unwrap_err();
-        assert_eq!(e.message, crate::power::NO_CEC);
-    }
-
-    /// Bug run 7 (4): a TV whose sound isn't said is asked it again only now and then (each
-    /// ask can take a second), and once after a key press; a TV in standby isn't asked it.
-    #[test]
-    fn a_tv_that_doesnt_say_its_sound_is_asked_it_only_now_and_then() {
-        use crate::power::{AUDIO_ASK_QUIET, audio_due};
-        use std::time::Instant;
-        let now = Instant::now();
-        assert!(audio_due(None, false), "said, or not asked yet");
-        assert!(!audio_due(Some((now, false)), false));
-        assert!(
-            audio_due(Some((now, false)), true),
-            "once after a key press"
-        );
-        assert!(!audio_due(Some((now, true)), true), "only once");
-        if let Some(long_ago) = now.checked_sub(AUDIO_ASK_QUIET + Duration::from_secs(1)) {
-            assert!(
-                audio_due(Some((long_ago, true)), false),
-                "again after a while"
-            );
-        }
-
-        let cec = Arc::new(FakeCec::default());
-        *cec.adapters.lock().unwrap() = vec![CecAdapter {
-            path: "/dev/cec0".into(),
-            connector: Some((1, 80)),
-        }];
-        *cec.tv.lock().unwrap() = Some(MosaicTvPower::On);
-        let (app, _fake) = app("power-tv-quiet", cec.clone());
-        app.power(&BoxPower {
-            screen: Some(2),
-            on: true,
-            cec: Some(true),
-            cec_device: None,
-        })
-        .unwrap();
-        let asks = || *cec.audio_asks.lock().unwrap();
-        assert_eq!(asks(), 1, "asked with its power");
-        // The hot-plug round and switches ask its power, not its sound, again.
-        let status = || {
-            cec.calls
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|c| c.starts_with("status"))
-                .count()
-        };
-        let before = status();
-        for _ in 0..3 {
-            app.power.ask_tvs(&app.screens, true);
-        }
-        assert_eq!(status(), before + 3);
-        assert_eq!(asks(), 1);
-        app.power(&BoxPower {
-            screen: None,
-            on: true,
-            cec: None,
-            cec_device: None,
-        })
-        .unwrap();
-        assert_eq!(asks(), 1);
-
-        // It says it after all (its own speakers play now): the next key press finds it,
-        // and from then it is asked with its power each time.
-        *cec.audio.lock().unwrap() = Some(TvAudio {
-            volume: Some(12),
-            muted: false,
-        });
-        tv(&app, 2, json!({"volume": "up"})).unwrap();
-        assert_eq!(asks(), 2);
-        assert_eq!(power_of(&app.state(), 2).tv.unwrap().volume, Some(13));
-        app.power.ask_tvs(&app.screens, true);
-        assert_eq!(asks(), 3);
-
-        // In standby: its power only; no sound in the state.
-        tv(&app, 2, json!({"power": "standby"})).unwrap();
-        assert_eq!(asks(), 3);
-        let t = power_of(&app.state(), 2).tv.unwrap();
-        assert_eq!(
-            (t.power, t.volume, t.muted),
-            (Some(MosaicTvPower::Standby), None, None)
-        );
-    }
-
-    /// [`app`] whose box waits `within` for a TV asked on to say so before its keys.
-    fn app_waiting(name: &str, cec: Arc<FakeCec>, within: Duration) -> Arc<App> {
-        let (app, fake) = app(name, cec.clone());
-        Arc::new(App {
-            link_join: Default::default(),
-            power: Power::with_tv_on_within(fake.clone(), cec, within),
-            media: app.media.clone(),
-            screens: app.screens.clone(),
-            identity: Arc::new(FakeIdentity(Some("fp-0123"))),
-            machine: "machine-a".into(),
-            problem: None,
-            diag: no_idn_diag(),
-            slideshows: None,
-        })
-    }
-
-    /// Bug run 7 (5): keys for a TV in standby are refused (it is asked again first: someone
-    /// may have switched it on with its remote); keys after on wait for it to say it is on,
-    /// and aren't sent when it doesn't in time. A TV that doesn't answer gets them as before.
-    #[test]
-    fn keys_wait_for_the_tv_to_be_on() {
-        let cec = Arc::new(FakeCec::default());
-        *cec.adapters.lock().unwrap() = vec![CecAdapter {
-            path: "/dev/cec0".into(),
-            connector: Some((1, 80)),
-        }];
-        *cec.tv.lock().unwrap() = Some(MosaicTvPower::On);
-        let app = app_waiting("power-tv-keys-on", cec.clone(), Duration::from_secs(1));
-        app.power(&BoxPower {
-            screen: Some(2),
-            on: true,
-            cec: Some(true),
-            cec_device: None,
-        })
-        .unwrap();
-        let calls = || std::mem::take(&mut *cec.calls.lock().unwrap());
-        tv(&app, 2, json!({"power": "standby"})).unwrap();
-        calls();
-
-        // In standby: asked again, refused, no key pressed.
-        let e = tv(&app, 2, json!({"volume": "up"})).unwrap_err();
-        assert_eq!(e.code, ErrorCode::BadRequest);
-        assert!(e.message.contains("turn it on first"), "{}", e.message);
-        let e = tv(&app, 2, json!({"mute": "toggle"})).unwrap_err();
-        assert!(e.message.contains("turn it on first"), "{}", e.message);
-        assert_eq!(calls(), ["status /dev/cec0", "status /dev/cec0"]);
-
-        // Switched on with its remote since: the keys go.
-        *cec.tv.lock().unwrap() = Some(MosaicTvPower::On);
-        tv(&app, 2, json!({"volume": "up"})).unwrap();
-        assert_eq!(
-            calls(),
-            [
-                "status /dev/cec0",
-                "volume up 1 /dev/cec0",
-                "status /dev/cec0"
-            ]
-        );
-
-        // To this input with a key: it stays coming on, so the key isn't sent.
-        tv(&app, 2, json!({"power": "standby"})).unwrap();
-        calls();
-        let e = tv(&app, 2, json!({"input": true, "volume": "up"})).unwrap_err();
-        assert!(e.message.contains("were not sent"), "{}", e.message);
-        let c = calls();
-        assert_eq!(c[0], "input /dev/cec0");
-        assert!(!c.iter().any(|c| c.starts_with("volume")), "{c:?}");
-        let t = power_of(&app.state(), 2).tv.unwrap();
-        assert_eq!(
-            (t.power, t.asked),
-            (Some(MosaicTvPower::TurningOn), Some(MosaicTvAsk::Input)),
-            "what it said is kept"
-        );
-
-        // Coming on, then on: the key once it says so.
-        tv(&app, 2, json!({"power": "standby"})).unwrap();
-        calls();
-        *cec.on_after.lock().unwrap() = Some(1);
-        tv(&app, 2, json!({"input": true, "volume": "up", "steps": 2})).unwrap();
-        assert_eq!(
-            calls(),
-            [
-                "input /dev/cec0",
-                "status /dev/cec0",
-                "status /dev/cec0",
-                "volume up 2 /dev/cec0",
-                "status /dev/cec0"
-            ]
-        );
-
-        // A TV that doesn't answer its power: not waited for, the keys go as before.
-        *cec.silent.lock().unwrap() = true;
-        tv(&app, 2, json!({"power": "on", "volume": "down"})).unwrap();
-        assert_eq!(
-            calls(),
-            [
-                "wake /dev/cec0",
-                "status /dev/cec0",
-                "volume down 1 /dev/cec0",
-                "status /dev/cec0"
-            ]
-        );
-        // Nor refused for standby when it doesn't say.
-        tv(&app, 2, json!({"mute": "toggle"})).unwrap();
-        assert_eq!(calls(), ["mute /dev/cec0", "status /dev/cec0"]);
-    }
-
-    #[test]
-    fn a_chosen_cec_device_wins_over_the_connectors() {
-        let cec = Arc::new(FakeCec::default());
-        *cec.adapters.lock().unwrap() = vec![
-            CecAdapter {
-                path: "/dev/cec0".into(),
-                connector: Some((1, 80)),
-            },
-            CecAdapter {
-                path: "/dev/cec1".into(),
-                connector: None,
-            },
-        ];
-        let (app, _fake) = app("power-tv-device", cec.clone());
-        // Screen 2 told to use the USB adapter: its own goes unused, screen 1 gets none.
-        app.power(&BoxPower {
-            screen: Some(2),
-            on: true,
-            cec: Some(true),
-            cec_device: Some("/dev/cec1".into()),
-        })
-        .unwrap();
-        let st = app.state();
-        let p2 = power_of(&st, 2);
-        assert_eq!(
-            (p2.cec_device.as_deref(), p2.cec_set.as_deref()),
-            (Some("/dev/cec1"), Some("/dev/cec1"))
-        );
-        assert_eq!(power_of(&st, 1).cec_device, None, "/dev/cec1 is taken");
-        cec.calls.lock().unwrap().clear();
-        tv(&app, 2, json!({"power": "on"})).unwrap();
-        assert_eq!(cec.calls.lock().unwrap()[0], "wake /dev/cec1");
-        // Back to auto: its own adapter again.
-        app.power(&BoxPower {
-            screen: Some(2),
-            on: true,
-            cec: Some(true),
-            cec_device: None,
-        })
-        .unwrap();
-        let p2 = power_of(&app.state(), 2);
-        assert_eq!(
-            (p2.cec_device.as_deref(), p2.cec_set),
-            (Some("/dev/cec0"), None)
-        );
-    }
-
-    #[test]
-    fn a_box_without_cec_says_why_its_tvs_cant_be_asked() {
-        let (app, _fake) = app("power-tv-none", Arc::new(FakeCec::default()));
-        app.power(&BoxPower {
-            screen: Some(1),
-            on: true,
-            cec: Some(true),
-            cec_device: None,
-        })
-        .unwrap();
-        let e = tv(&app, 1, json!({"power": "on"})).unwrap_err();
-        assert_eq!(e.message, crate::power::NO_CEC);
-        assert!(app.info().capabilities.contains(&BoxCapability::Tv));
-        assert!(!app.info().capabilities.contains(&BoxCapability::Cec));
-    }
-
-    #[tokio::test]
-    async fn tv_goes_over_https_with_a_token_never_on_loopback() {
-        let (app, _fake) = app("power-tv-api", Arc::new(FakeCec::default()));
-        let r = api::network_router(app.clone(), Arc::new(FakeTokens));
-        let body = Some(json!({"screen": 1, "power": "on"}));
-        let (s, _, _) = call(&r, "POST", "/api/v1/tv", None, body.clone()).await;
-        assert_eq!(s, StatusCode::UNAUTHORIZED);
-        // CEC off for it: refused with why.
-        let (s, _, b) = call(&r, "POST", "/api/v1/tv", Some("good"), body.clone()).await;
-        assert_eq!(s, StatusCode::BAD_REQUEST);
-        assert!(String::from_utf8_lossy(&b).contains("HDMI-CEC is off"));
-        let lo = api::loopback_router(app.clone(), "s3cret".into());
-        let (s, _, _) = call(&lo, "POST", "/api/v1/tv", None, body).await;
-        assert_eq!(s, StatusCode::FORBIDDEN);
     }
 }
 

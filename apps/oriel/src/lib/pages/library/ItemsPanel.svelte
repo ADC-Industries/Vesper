@@ -1,9 +1,7 @@
 <script lang="ts">
   // The Library's "what" column (the board's second part): the folder's items as a sortable
   // table with a filter / search box (Codex search: this collection or all collections) and an
-  // A–Z rail when sorted by title; media as a tile grid; Recently deleted with Restore. The
-  // order is the operator's own (the sort button or a column header, listSort.ts, remembered on
-  // this PC per list); the order the server keeps is never used.
+  // A–Z rail when sorted by title; media as a tile grid; Recently deleted with Restore.
   // Click selects; double-click or Enter adds a song to the toolbar's playlist. Round 4: media
   // Import, the Missing filter and relinking (MediaTools), the storage line, uploads in progress
   // (UploadsTray), the all-collections view (CollectionsList), and while a song is in Edit its
@@ -17,20 +15,13 @@
   import type { SnippetPart } from "$protocol";
   import type { Connection } from "@vesper/client";
   import { CodexClient, assetBlob } from "../../server/codex";
-  import { Button, Segmented, Select } from "@vesper/ui";
-  import SortControl from "../../components/SortControl.svelte";
-  import { pickField, sortList, timeNote, timeValue, type ListKind } from "../../listSort";
-  import { liveUses } from "../../state/liveUses.svelte";
-  import { listSorts } from "../../state/listSorts.svelte";
+  import { Button, Segmented, nextSort, sortRows, type SortValue, Select } from "@vesper/ui";
   import { libraryPage, libraryState, type SearchScope } from "../../state/library.svelte";
   import { session } from "../../state/session.svelte";
   import { mediaPrep } from "../../state/mediaPrep.svelte";
   import { prepBadge } from "./prep";
-  import { RAIL, daysLeft, formatBytes, formatDuration, importsHere, matchesFilter, mediaKind, plural, railIndex, railTarget, shortTime } from "./logic";
-  import MenuButton from "../../shell/MenuButton.svelte";
-  import { importItems } from "../../shell/orielMenu";
-  import { importMenuContext } from "../../shell/importMenu.svelte";
-  import { packages } from "../../state/packages.svelte";
+  import { shell } from "../../state/shell.svelte";
+  import { RAIL, compareTitles, daysLeft, formatBytes, formatDuration, matchesFilter, mediaKind, plural, railIndex, railTarget, shortTime } from "./logic";
   import Plus from "lucide-svelte/icons/plus";
   import MediaTools from "./MediaTools.svelte";
   import UploadsTray from "./UploadsTray.svelte";
@@ -45,7 +36,6 @@
   import { binDrag } from "./binDrag.svelte";
   import { editTarget, type EditTarget } from "../../shell/editTargets.svelte";
   import { listClipboard } from "../../edit/listClipboard.svelte";
-  import { itemBadge } from "./libraryItems";
 
   let { conn, readOnly }: { conn: Connection; readOnly: boolean } = $props();
 
@@ -59,12 +49,6 @@
     c4?: string;
     /** Songs only: the kind's dot colour (song, scripture, text, media). */
     dot?: string;
-    /** When it was made, last changed and (songs) last shown by this server (ms since the
-     * epoch; sorting), and the same as the server sent them (the row's note when sorted so). */
-    added?: number;
-    changed?: number;
-    lastUsed?: number;
-    times?: { added?: string | null; changed?: string | null; lastUsed?: string | null };
     note: SnippetPart[] | null;
     /** Another collection's (a search over every collection): it can't be added here. */
     collectionName: string | null;
@@ -105,10 +89,6 @@
           c3: p.copyrightYear ?? "",
           c4: p.library ? (shelfName.get(p.library) ?? "") : "",
           dot: KIND_DOT[p.kind ?? "text"],
-          added: timeValue(p.createdAt),
-          changed: timeValue(p.modifiedAt),
-          lastUsed: timeValue(liveUses.at(p.id, p.lastUsedAt)),
-          times: { added: p.createdAt, changed: p.modifiedAt, lastUsed: liveUses.at(p.id, p.lastUsedAt) },
           note: noteOf(p.id),
           collectionName: null,
         }));
@@ -121,104 +101,57 @@
     if (view.kind === "themes") {
       return libraryPage.themes
         .filter((t) => visible(t.id, t.name))
-        .map((t) => ({
-          id: t.id,
-          title: t.name,
-          c2: String(t.slides.length),
-          c3: t.usedBy ?? 0,
-          added: timeValue(t.createdAt),
-          changed: timeValue(t.modifiedAt),
-          times: { added: t.createdAt, changed: t.modifiedAt },
-          note: null,
-          collectionName: null,
-        }));
+        .map((t) => ({ id: t.id, title: t.name, c2: String(t.slides.length), c3: t.usedBy ?? 0, note: null, collectionName: null }));
     }
     if (view.kind === "props") {
       return libraryPage.props
         .filter((p) => visible(p.id, p.name ?? ""))
-        .map((p) => ({
-          id: p.id,
-          title: p.name ?? "Untitled prop",
-          c2: "Props layer",
-          c3: "",
-          added: timeValue(p.createdAt),
-          changed: timeValue(p.modifiedAt),
-          times: { added: p.createdAt, changed: p.modifiedAt },
-          note: null,
-          collectionName: null,
-        }));
+        .map((p) => ({ id: p.id, title: p.name ?? "Untitled prop", c2: "Props layer", c3: "", note: null, collectionName: null }));
     }
     return [];
   });
 
-  /** The table's columns; `field` is the sort field a header click picks (none: not sortable). */
-  let heads = $derived<{ key: string; label: string; field?: string }[]>(
+  let heads = $derived(
     view.kind === "themes"
       ? [
-          { key: "title", label: "Theme", field: "name" },
-          { key: "c2", label: "Slides", field: "slides" },
-          { key: "c3", label: "Used by", field: "usedBy" },
+          { key: "title", label: "Theme" },
+          { key: "c2", label: "Slides" },
+          { key: "c3", label: "Used by" },
         ]
       : view.kind === "props"
         ? [
-            { key: "title", label: "Prop", field: "name" },
+            { key: "title", label: "Prop" },
             { key: "c2", label: "Layer" },
             { key: "c3", label: "" },
           ]
         : [
-            { key: "title", label: "Title", field: "name" },
-            { key: "c2", label: "Author", field: "author" },
-            { key: "c3", label: "Year", field: "year" },
-            { key: "c4", label: "Shelf", field: "shelf" },
+            { key: "title", label: "Title" },
+            { key: "c2", label: "Author" },
+            { key: "c3", label: "Year" },
+            { key: "c4", label: "Shelf" },
           ],
   );
 
-  /** The list whose sort the table uses (each remembers its own). */
-  let tableKind = $derived<ListKind>(view.kind === "themes" ? "themes" : view.kind === "props" ? "props" : "songs");
-  let tableSort = $derived(listSorts.get(tableKind));
-  let sorted = $derived(
-    sortList(rows, tableSort, {
-      name: (r) => r.title,
-      id: (r) => `${r.id}${r.collectionName ?? ""}`,
-      author: (r) => r.c2,
-      year: (r) => r.c3,
-      shelf: (r) => r.c4,
-      added: (r) => r.added,
-      changed: (r) => r.changed,
-      lastUsed: (r) => r.lastUsed,
-      slides: (r) => Number(r.c2),
-      usedBy: (r) => r.c3,
-    }),
-  );
-  function sortBy(field: string) {
-    listSorts.set(tableKind, pickField(tableKind, tableSort, field));
-  }
+  let sorted = $derived.by(() => {
+    const s = libraryPage.sort;
+    if (!s) return rows;
+    if (s.key === "title") {
+      const out = [...rows].sort((a, b) => compareTitles(a.title, b.title));
+      return s.dir === "asc" ? out : out.reverse();
+    }
+    return sortRows(rows, (r) => (r[s.key as "c2" | "c3" | "c4"] ?? "") as SortValue, s.dir);
+  });
 
-  let rail = $derived(tableSort.field === "name" && view.kind === "songs" && sorted.length > 12 ? railIndex(sorted, (r) => r.title) : null);
+  let rail = $derived(libraryPage.sort?.key === "title" && view.kind === "songs" && sorted.length > 12 ? railIndex(sorted, (r) => r.title) : null);
 
   let missing = $derived(view.kind === "media" ? libraryPage.media.filter((m) => mediaKind(m.asset) === view.media && m.availability === "missing").length : 0);
   let media = $derived(
     view.kind === "media"
-      ? sortList(
-          libraryPage.media.filter(
-            (m) => mediaKind(m.asset) === view.media && visible(m.asset.id, m.asset.name ?? "") && (libraryPage.mediaFilter === "all" || m.availability === "missing"),
-          ),
-          listSorts.get("media"),
-          {
-            name: (m) => m.asset.name ?? "",
-            id: (m) => m.asset.id,
-            length: (m) => m.asset.probe?.duration ?? undefined,
-            added: (m) => timeValue(m.createdAt),
-            changed: (m) => timeValue(m.modifiedAt),
-            lastUsed: (m) => timeValue(liveUses.at(m.asset.id, m.lastUsedAt)),
-          },
-        )
+      ? libraryPage.media
+          .filter((m) => mediaKind(m.asset) === view.media && visible(m.asset.id, m.asset.name ?? "") && (libraryPage.mediaFilter === "all" || m.availability === "missing"))
+          .sort((a, b) => compareTitles(a.asset.name ?? "", b.asset.name ?? ""))
       : [],
   );
-  /** "Added 2 Dec" / "Last used 13 Dec" under a file while the media are sorted by a time. */
-  function mediaWhen(m: (typeof media)[number]): string | null {
-    return timeNote(listSorts.get("media"), { added: m.createdAt, changed: m.modifiedAt, lastUsed: liveUses.at(m.asset.id, m.lastUsedAt) });
-  }
 
   /** A bin, media playlist or the groups (G17): their own content. */
   let binView = $derived(view.kind === "bin" || view.kind === "mediaPlaylist" || view.kind === "groups");
@@ -277,9 +210,6 @@
     binView ? binCount : view.kind === "media" ? media.length : view.kind === "trash" ? libraryPage.trash.length : view.kind === "collections" ? libraryPage.collections.length : rows.length,
   );
   let importOpen = $state(false);
-  // The Import button's items: the Oriel menu's Import pane's, from the same source.
-  let connStatus = $derived(conn.status);
-  let importMenu = $derived(importItems(importMenuContext($connStatus.phase === "online")));
   // Import ▸ Media Files… (and the media bin's import buttons) open the Import panel.
   $effect(() => {
     if (libraryPage.importPending && view.kind === "media") {
@@ -355,7 +285,7 @@
 
   function jump(letter: string) {
     if (!rail) return;
-    const at = railTarget(rail, letter, tableSort.dir === "desc");
+    const at = railTarget(rail, letter, libraryPage.sort?.dir === "desc");
     const r = at === null ? null : sorted[at];
     if (!r) return;
     select(r.id);
@@ -392,6 +322,8 @@
       <Button size="sm" variant="ghost" onclick={() => libraryPage.endEdit()}>Done</Button>
     {:else if view.kind === "songs"}
       <Button size="sm" variant="outline" disabled={readOnly} onclick={() => session.newPresentation()}>+ New song</Button>
+      <Button size="sm" variant="ghost" disabled={readOnly} title="A song with chords from a ChordPro file or pasted text" onclick={() => shell.appAction("importChordPro")} data-testid="import-chordpro">Import ChordPro…</Button>
+      <Button size="sm" variant="ghost" disabled={readOnly} title="Songs downloaded from CCLI SongSelect (lyrics .txt, ChordPro, .usr) or pasted SongSelect lyrics" onclick={() => shell.appAction("importSongSelect")} data-testid="import-songselect">Import SongSelect…</Button>
     {:else if view.kind === "themes"}
       <Button size="sm" variant="outline" disabled={readOnly || libraryPage.busy} onclick={() => libraryPage.createTheme()}>+ New theme</Button>
     {:else if view.kind === "media"}
@@ -399,6 +331,7 @@
         <Select label="Bin or media playlist that Add uses" options={addTargets} bind:value={addTarget} style="width: 150px" />
         <Button size="sm" variant="ghost" disabled={readOnly || binsPage.busy || !addTarget || !libraryPage.selected} title="Adds the selected file to the chosen bin or media playlist" onclick={addSelected}>Add</Button>
       {/if}
+      <Button size="sm" variant="outline" disabled={readOnly} aria-expanded={importOpen} onclick={() => (importOpen = !importOpen)}>+ Import</Button>
     {:else if view.kind === "groups"}
       <Button size="sm" variant="outline" disabled={readOnly || binsPage.busy} onclick={() => binsPage.createGroup()}>+ New group</Button>
     {:else if view.kind === "collections"}
@@ -406,23 +339,16 @@
     {:else if view.kind === "trash"}
       <Button size="sm" variant="outline" disabled={!libraryPage.trash.length || readOnly} onclick={() => libraryPage.emptyTrash()}>Empty trash</Button>
     {/if}
-    {#if !editing && importsHere(view.kind)}
-      <!-- The one import control: the Oriel menu's Import items (importItems), last in the head. -->
-      <MenuButton label="Import" items={importMenu} title="Import songs, slides, media or a library" testid="library-import" testidPrefix="import" onopen={() => void packages.loadRules()} />
-    {/if}
   </div>
 
   {#if view.kind !== "trash" && view.kind !== "collections" && !binView && !editing}
     <div class="search">
-      <div class="frow">
-        <label class="field">
-          <Search size={15} strokeWidth={1.8} aria-hidden="true" />
-          {#key libraryState.searchFocus}
-            <input type="search" placeholder={placeholder} bind:value={libraryPage.query} spellcheck="false" aria-label={placeholder} {@attach focusSearch} />
-          {/key}
-        </label>
-        <SortControl kind={view.kind === "media" ? "media" : tableKind} />
-      </div>
+      <label class="field">
+        <Search size={15} strokeWidth={1.8} aria-hidden="true" />
+        {#key libraryState.searchFocus}
+          <input type="search" placeholder={placeholder} bind:value={libraryPage.query} spellcheck="false" aria-label={placeholder} {@attach focusSearch} />
+        {/key}
+      </label>
       {#if q}
         <div class="scope">
           <Segmented size="sm" label="Search in" options={scopes} bind:value={libraryPage.scope} />
@@ -456,16 +382,13 @@
             <span class="thumb">
               <!-- A missing file has no thumbnail (404): no broken-image icon. -->
               {#if m.availability !== "missing"}<img src={thumb(m)} alt="" loading="lazy" draggable="false" />{/if}
-              {#if itemBadge(m)}
-                {@const st = itemBadge(m)!}
-                <span class="badge" class:warn={st.warn} title={st.long} data-testid="item-state">{st.text}</span>
+              {#if m.availability !== "online"}<span class="badge warn">{m.availability === "missing" ? "MISSING" : "COPYING"}</span>
               {:else if prepBadge(mediaPrep.jobFor(m.asset.id), m.asset)}
                 {@const b = prepBadge(mediaPrep.jobFor(m.asset.id), m.asset)!}
                 <span class="badge" class:warn={b.warn} data-testid="prep-badge">{b.text}</span>
               {:else if m.asset.probe?.duration}<span class="badge">{formatDuration(m.asset.probe.duration)}</span>{/if}
             </span>
             <span class="tname">{(m.asset.name ?? "").replace(/\.[^.]+$/, "")}</span>
-            {#if mediaWhen(m)}<span class="tsub" data-testid="row-time">{mediaWhen(m)}</span>{/if}
             <span class="tsub">{m.asset.probe?.width ? `${m.asset.probe.width}×${m.asset.probe.height}` : ""}{m.asset.name?.match(/\.([^.]+)$/) ? ` · ${m.asset.name.match(/\.([^.]+)$/)![1]!.toUpperCase()}` : ""}</span>
           </button>
         {:else}
@@ -475,8 +398,8 @@
               : libraryPage.mediaFilter === "missing"
                 ? "Nothing is missing here."
                 : view.media === "image"
-                  ? "No images in this collection yet. Use Import ▸ Media Files… or drop files here."
-                  : "No videos in this collection yet. Use Import ▸ Media Files… or drop files here."}
+                  ? "No images in this collection yet. Use + Import or drop files here."
+                  : "No videos in this collection yet. Use + Import or drop files here."}
           </p>
         {/each}
       </div>
@@ -485,7 +408,7 @@
       <div class="storage" class:low={storageLine.low} title={storageLine.detail}>
         <span class="sl">Codex storage</span>
         <span class="sv">{storageLine.main}</span>
-        <span class="sd" data-testid="storage-line">{storageLine.detail}</span>
+        <span class="sd">{storageLine.detail}</span>
       </div>
     {/if}
   {:else if view.kind === "trash"}
@@ -507,16 +430,13 @@
     <div class="table" class:four={heads.length > 3}>
       <div class="thead" role="row">
         {#each heads as h (h.key)}
-          {#if h.field}
-            {@const f = h.field}
-            <button type="button" class="th" role="columnheader" aria-sort={tableSort.field === f ? (tableSort.dir === "asc" ? "ascending" : "descending") : "none"} onclick={() => sortBy(f)}>
+          {#if h.label}
+            <button type="button" class="th" role="columnheader" aria-sort={libraryPage.sort?.key === h.key ? (libraryPage.sort.dir === "asc" ? "ascending" : "descending") : "none"} onclick={() => (libraryPage.sort = nextSort(libraryPage.sort, h.key))}>
               {h.label}
-              {#if tableSort.field === f}
-                {#if tableSort.dir === "asc"}<ArrowUp size={12} strokeWidth={2} aria-hidden="true" />{:else}<ArrowDown size={12} strokeWidth={2} aria-hidden="true" />{/if}
+              {#if libraryPage.sort?.key === h.key}
+                {#if libraryPage.sort.dir === "asc"}<ArrowUp size={12} strokeWidth={2} aria-hidden="true" />{:else}<ArrowDown size={12} strokeWidth={2} aria-hidden="true" />{/if}
               {/if}
             </button>
-          {:else if h.label}
-            <span class="th" role="columnheader">{h.label}</span>
           {:else}<span></span>{/if}
         {/each}
       </div>
@@ -541,10 +461,6 @@
                 {#if !r.collectionName}
                   {@const lk = presence.lockedBy(view.kind === "themes" ? "theme" : view.kind === "props" ? "prop" : "presentation", r.id)}
                   {#if lk}<span class="editing" data-editing-note>{personLabel(lk)} is editing</span>{/if}
-                {/if}
-                {#if !r.note && r.times}
-                  {@const when = timeNote(tableSort, r.times)}
-                  {#if when}<span class="note" data-testid="row-time">{when}</span>{/if}
                 {/if}
                 {#if r.note}<span class="note">{#each r.note as part, j (j)}{#if part.mark}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}</span>{/if}
               </span>
@@ -666,14 +582,7 @@
     gap: 6px;
     padding: 0 12px 8px;
   }
-  .frow {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
   .field {
-    flex: 1;
-    min-width: 0;
     display: flex;
     align-items: center;
     gap: 6px;

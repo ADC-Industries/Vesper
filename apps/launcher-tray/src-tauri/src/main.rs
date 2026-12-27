@@ -11,32 +11,13 @@
 //! (the flyout, under the top bar by the pointer), "Open Vesper Launcher" and "Quit".
 //!
 //! The flyout's buttons navigate to `/tray/do/<action>` (`open`, `diagnostics`, `hide`, `quit`,
-//! `size?h=`, `open-url?u=`, `launch?p=`); the tray acts on those navigations and stops them, so
-//! its pages need no Tauri commands. `launch?p=<product>` (Open, in the flyout and the window)
-//! starts an installed app (Oriel, Transept, Cantor | Live) in the person's session, which the
-//! service can't: the program the service's overview names for it (`programs`, never one from
-//! the link), and only when that is the program the app's installer puts in place (its Program
-//! Files folder; `/usr/bin/<app>` on Linux: [`launch_target`]), and says how it went to the service (`POST /launcher/v1/products/{p}/opened`). The
-//! apps are single-instance: one already running comes to the front (the tray first lets it take
-//! the foreground on Windows). While the flyout or the window is showing, the tray tells their
-//! pages which apps are open in this session ([`tell_open_apps`]: every two seconds, when either
-//! is shown and after a Launch or Open), from a process list read in-process (Linux: `/proc`;
-//! Windows: the process snapshot, this Windows session's only) matched against the apps' own
-//! programs; the pages then say "Open" for those and their button opens the window. `open-url` (Site settings, from the flyout or the window) opens the
+//! `size?h=`, `open-url?u=`); the tray acts on those navigations and stops them, so its pages
+//! need no Tauri commands. `open-url` (Site settings, from the flyout or the window) opens the
 //! site's settings on the desktop with the system's opener: the service runs as SYSTEM/root and
 //! can't, so the tray, in the person's session, does. It opens only Oriel's `vesper-oriel://site`
 //! and `vesper-oriel://open` links and the server's web control (`http(s)://<server>:<port>/…`),
 //! at the server on this PC or the site's server this PC is joined to ([`open_target`]). The
 //! window's page is loaded with `?in=tray` so that it sends its links here.
-//!
-//! An app's update that waits until the app is closed (Windows: `needsClose`, the overview's
-//! `status.products[].waiting`): the tray brings its window to the front, whose page asks
-//! "Vesper Oriel is open. Close it and update now?" ([`to_ask`]; not when the app asks itself,
-//! nor after "Later"). "Close and update" there tells the service and navigates to
-//! `/tray/do/close-app?p=<product>`: the tray asks the app to close as a person would (its
-//! windows get the close message, so it can save; the service ends what is left after a short
-//! while). Once updated, the service lists the app in `reopen` and the tray opens it again
-//! ([`launch_product`]).
 //!
 //! It talks only to the local Launcher service (loopback), as a program on the machine: it
 //! asks `GET /launcher/v1/overview` every two seconds. The page in the window is the
@@ -140,416 +121,6 @@ fn overview(addr: SocketAddr) -> Option<serde_json::Value> {
         .nth(1)
         .filter(|c| *c == "200")
         .and_then(|_| serde_json::from_str(body).ok())
-}
-
-/// `POST path` with a JSON `body` to the service, as a program on this machine: whether it
-/// answered 2xx.
-fn post_json(addr: SocketAddr, path: &str, body: &str) -> bool {
-    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
-        return false;
-    };
-    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    if write!(
-        s,
-        "POST {path} HTTP/1.0\r\nHost: {addr}\r\nUser-Agent: vesper-launcher-tray\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-    .is_err()
-    {
-        return false;
-    }
-    let mut b = Vec::new();
-    let _ = s.read_to_end(&mut b);
-    String::from_utf8_lossy(&b)
-        .split_whitespace()
-        .nth(1)
-        .is_some_and(|c| c.starts_with('2'))
-}
-
-/// Where `product`'s installer puts its program (`windows`: under `program_files`, the 64-bit
-/// Program Files folder, in the app's own folder; Linux: `/usr/bin`), for the apps the tray
-/// opens: Vesper Oriel, Vesper Transept, Vesper Cantor | Live. `None`: no app the tray knows.
-fn known_program_in(
-    product: &str,
-    windows: bool,
-    program_files: &std::path::Path,
-) -> Option<std::path::PathBuf> {
-    // (Cantor | Live's installer keeps the product name "Vesper Cantor".)
-    let folder = match product {
-        "vesper-oriel" => "Vesper Oriel",
-        "vesper-transept" => "Vesper Transept",
-        "vesper-cantor" => "Vesper Cantor",
-        _ => return None,
-    };
-    Some(if windows {
-        program_files.join(folder).join(format!("{product}.exe"))
-    } else {
-        std::path::PathBuf::from("/usr/bin").join(product)
-    })
-}
-
-/// This PC's 64-bit Program Files folder (Windows).
-fn program_files() -> std::path::PathBuf {
-    std::env::var_os("ProgramW6432")
-        .or_else(|| std::env::var_os("ProgramFiles"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files"))
-}
-
-/// [`known_program_in`] on this PC.
-fn known_program(product: &str) -> Option<std::path::PathBuf> {
-    known_program_in(product, cfg!(windows), &program_files())
-}
-
-/// Whether `a` and `b` name the same program file (`windows`: case and `/` or `\` aside).
-fn same_program(a: &std::path::Path, b: &std::path::Path, windows: bool) -> bool {
-    if windows {
-        let norm = |p: &std::path::Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
-        norm(a) == norm(b)
-    } else {
-        a == b
-    }
-}
-
-/// The apps the tray opens and tells apart as open ([`known_program_in`]).
-const APPS: [&str; 3] = ["vesper-oriel", "vesper-transept", "vesper-cantor"];
-
-/// Which of the apps are open: those whose own program ([`known_program_in`]: the installer's,
-/// never another copy of it) is among `running` (the programs running in this session).
-fn open_apps_in(
-    running: &[std::path::PathBuf],
-    windows: bool,
-    program_files: &std::path::Path,
-) -> Vec<&'static str> {
-    APPS.into_iter()
-        .filter(|app| {
-            known_program_in(app, windows, program_files)
-                .is_some_and(|known| running.iter().any(|r| same_program(r, &known, windows)))
-        })
-        .collect()
-}
-
-/// A program's path as `/proc/<pid>/exe` names it: a program file replaced while it runs (an
-/// update) reads "<path> (deleted)", and is still that app.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn live_path(link: std::path::PathBuf) -> std::path::PathBuf {
-    match link.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
-        Some(s) => std::path::PathBuf::from(s),
-        None => link,
-    }
-}
-
-/// The programs running in this person's session whose file name is one of `names` (Linux:
-/// this user's, the only ones whose program `/proc` shows; no other process is started).
-#[cfg(target_os = "linux")]
-fn session_programs(names: &[std::ffi::OsString]) -> Vec<std::path::PathBuf> {
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    dir.flatten()
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
-        })
-        .filter_map(|e| std::fs::read_link(e.path().join("exe")).ok())
-        .map(live_path)
-        .filter(|p| p.file_name().is_some_and(|n| names.iter().any(|x| x == n)))
-        .collect()
-}
-
-/// The programs running in this person's session (Windows: the process list's, in this
-/// Windows session) whose file name is one of `names` (case aside), read in-process.
-#[cfg(windows)]
-fn session_programs(names: &[std::ffi::OsString]) -> Vec<std::path::PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-        TH32CS_SNAPPROCESS,
-    };
-    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    let names: Vec<String> = names
-        .iter()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .collect();
-    let mut found = Vec::new();
-    // SAFETY: plain Win32 calls with owned buffers of the sizes passed; every handle opened
-    // here is closed here.
-    unsafe {
-        let mut mine = 0u32;
-        if ProcessIdToSessionId(GetCurrentProcessId(), &mut mine) == 0 {
-            return found;
-        }
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
-            return found;
-        }
-        let mut e: PROCESSENTRY32W = std::mem::zeroed();
-        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut more = Process32FirstW(snap, &mut e) != 0;
-        while more {
-            let len = e
-                .szExeFile
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(e.szExeFile.len());
-            let exe = String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase();
-            let mut session = u32::MAX;
-            if names.contains(&exe)
-                && ProcessIdToSessionId(e.th32ProcessID, &mut session) != 0
-                && session == mine
-            {
-                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID);
-                if !h.is_null() {
-                    let mut buf = [0u16; 1024];
-                    let mut size = buf.len() as u32;
-                    if QueryFullProcessImageNameW(
-                        h,
-                        PROCESS_NAME_WIN32,
-                        buf.as_mut_ptr(),
-                        &mut size,
-                    ) != 0
-                    {
-                        found.push(std::path::PathBuf::from(std::ffi::OsString::from_wide(
-                            &buf[..size as usize],
-                        )));
-                    }
-                    CloseHandle(h);
-                }
-            }
-            more = Process32NextW(snap, &mut e) != 0;
-        }
-        CloseHandle(snap);
-    }
-    found
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn session_programs(_names: &[std::ffi::OsString]) -> Vec<std::path::PathBuf> {
-    Vec::new()
-}
-
-/// The apps open in this session ([`open_apps_in`] over [`session_programs`]).
-fn open_apps() -> Vec<&'static str> {
-    let names: Vec<std::ffi::OsString> = APPS
-        .iter()
-        .filter_map(|a| known_program(a)?.file_name().map(|n| n.to_os_string()))
-        .collect();
-    open_apps_in(&session_programs(&names), cfg!(windows), &program_files())
-}
-
-/// Whether a window is showing (not hidden, not minimised).
-fn showing(w: &tauri::WebviewWindow) -> bool {
-    w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)
-}
-
-/// Tells the pages which apps are open in this session (their state reads "Open" and their
-/// button "Open": `window.vesperOpenApps` and the event `vesper-open-apps`), while the flyout
-/// or the window is showing (`always`: also when not, right after it was asked to show). The
-/// list is read in-process ([`open_apps`]); nothing is started for it.
-fn tell_open_apps(app: &AppHandle, always: bool) {
-    let windows: Vec<_> = ["flyout", "main"]
-        .into_iter()
-        .filter_map(|l| app.get_webview_window(l))
-        .collect();
-    if !always && !windows.iter().any(showing) {
-        return;
-    }
-    let list = serde_json::to_string(&open_apps()).unwrap_or_else(|_| "[]".into());
-    let js = format!(
-        "window.vesperOpenApps={list};window.dispatchEvent(new CustomEvent('vesper-open-apps',{{detail:{list}}}));"
-    );
-    for w in windows {
-        let _ = w.eval(&js);
-    }
-}
-
-/// Lets an app already open bring its window to the front when it is opened again (Windows
-/// gives the foreground only to a program the person is using, or one it allows; the apps are
-/// single-instance: a second start hands over to the open one, which comes to the front).
-fn let_apps_come_forward() {
-    #[cfg(windows)]
-    // SAFETY: a plain Win32 call without pointers.
-    unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
-            windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
-        );
-    }
-}
-
-/// The program to start for `product`'s Open (and its reopening after an update), from the
-/// service's overview (`programs`, only installed apps whose program is there), or why not in
-/// plain words. Only the program the app's installer puts in place ([`known_program`]) is
-/// started: an answer on the service's port naming any other file is refused.
-fn launch_target(
-    overview: Option<&serde_json::Value>,
-    product: &str,
-) -> Result<std::path::PathBuf, String> {
-    let Some(o) = overview else {
-        return Err("the Vesper Launcher service isn't answering".into());
-    };
-    let ok_id = !product.is_empty()
-        && product
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    let program = o["programs"][product].as_str().filter(|_| ok_id);
-    let Some(program) = program else {
-        return Err("it isn't installed on this PC".into());
-    };
-    let path = std::path::PathBuf::from(program);
-    if !path.is_absolute() {
-        return Err(format!("its program {program} isn't a full path"));
-    }
-    let Some(known) = known_program(product) else {
-        return Err(format!("{product} isn't an app the tray opens"));
-    };
-    if !same_program(&path, &known, cfg!(windows)) {
-        return Err(format!(
-            "refused to start {program}: the tray starts only {}",
-            known.display()
-        ));
-    }
-    Ok(known)
-}
-
-/// The `p` of a `/tray/do/…?p=<product>` navigation.
-fn product_of(action: &Url) -> Option<String> {
-    action
-        .query_pairs()
-        .find(|(k, _)| k == "p")
-        .map(|(_, v)| v.into_owned())
-}
-
-/// `/tray/do/launch?p=<product>`: [`launch_product`].
-fn launch(action: &Url) {
-    if let Some(product) = product_of(action) {
-        launch_product(&product);
-    }
-}
-
-/// Starts the app in this session and tells the service how it went (it shows a failure on the
-/// app's row).
-fn launch_product(product: &str) {
-    let addr = api_addr();
-    let problem = launch_target(overview(addr).as_ref(), product).and_then(|exe| {
-        let mut c = std::process::Command::new(&exe);
-        if let Some(dir) = exe.parent() {
-            c.current_dir(dir);
-        }
-        let mut child = c
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| format!("it didn't start: {e}"))?;
-        // An app that stops at once with an error didn't open (one already running passes
-        // the request to it and ends with 0).
-        let until = Instant::now() + Duration::from_secs(3);
-        loop {
-            match child.try_wait() {
-                Ok(Some(st)) if !st.success() => {
-                    return Err(format!("it closed as it started ({st})"));
-                }
-                Ok(Some(_)) => return Ok(()),
-                Ok(None) if Instant::now() < until => {
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-                _ => break,
-            }
-        }
-        // (Waited for so that it leaves no zombie behind.)
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok(())
-    });
-    let problem = problem.err();
-    if let Some(p) = &problem {
-        log(&format!("couldn't open {product}: {p}"));
-    }
-    let body = serde_json::json!({ "problem": problem }).to_string();
-    let path: String = format!(
-        "/launcher/v1/products/{}/opened",
-        product
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-            .collect::<String>()
-    );
-    if !post_json(addr, &path, &body) {
-        log(&format!(
-            "couldn't tell the service how opening {product} went"
-        ));
-    }
-}
-
-/// The apps whose waiting update the window asks about, from the service's overview
-/// (`(product, version)`): waiting, not put off ("Later"), not closing already, and not asked by
-/// the app itself.
-fn to_ask(o: &serde_json::Value) -> Vec<(String, String)> {
-    o["status"]["products"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| {
-            let w = &p["waiting"];
-            let quiet = ["later", "closing", "asking"]
-                .iter()
-                .any(|k| w[*k].as_bool() == Some(true));
-            let item = (
-                p["product"].as_str()?.to_string(),
-                w["to"].as_str()?.to_string(),
-            );
-            (!quiet).then_some(item)
-        })
-        .collect()
-}
-
-/// How long a waiting update waits before the tray asks (the app may ask itself first).
-const ASK_AFTER: Duration = Duration::from_secs(8);
-
-/// The program file's name of `product`, from the service's overview (`programs`).
-fn program_name(o: &serde_json::Value, product: &str) -> Option<String> {
-    let exe = launch_target(Some(o), product).ok()?;
-    Some(exe.file_name()?.to_string_lossy().into_owned())
-}
-
-/// `/tray/do/close-app?p=<product>` ("Close and update"): asks the app to close as a person
-/// would (Windows: its windows get the close message; `taskkill` without `/F`), so it can save.
-/// The service ends what is left of it after a short while.
-fn close_app(action: &Url) {
-    let Some(product) = product_of(action) else {
-        return;
-    };
-    let Some(name) = overview(api_addr()).and_then(|o| program_name(&o, &product)) else {
-        log(&format!(
-            "couldn't close {product}: the service doesn't name its program"
-        ));
-        return;
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW.
-        let r = std::process::Command::new("taskkill")
-            .args(["/IM", &name])
-            .creation_flags(0x0800_0000)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        if let Err(e) = r {
-            log(&format!("couldn't ask {name} to close: {e}"));
-        }
-    }
-    #[cfg(not(windows))]
-    log(&format!(
-        "not closing {name}: an app's update waits for it to close on Windows only"
-    ));
 }
 
 /// Whether the tray stays when started at sign-in, from the service's overview: not when its
@@ -745,8 +316,6 @@ fn show(app: &AppHandle) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
-        let app = app.clone();
-        std::thread::spawn(move || tell_open_apps(&app, true));
     }
 }
 
@@ -826,8 +395,6 @@ fn toggle_flyout(app: &AppHandle, rect: Option<tauri::Rect>) {
     place_flyout(app, rect);
     let _ = w.show();
     let _ = w.set_focus();
-    let app = app.clone();
-    std::thread::spawn(move || tell_open_apps(&app, true));
 }
 
 /// What a flyout button asked for (`/tray/do/<action>`).
@@ -853,13 +420,6 @@ fn flyout_action(app: &AppHandle, url: &Url) {
         "open-url" => {
             hide();
             open_url(url);
-        }
-        "launch" => {
-            // (While the flyout still has the focus.)
-            let_apps_come_forward();
-            hide();
-            launch(url);
-            tell_open_apps(app, false);
         }
         "quit" => app.exit(0),
         "size" => {
@@ -896,12 +456,6 @@ fn watch(app: AppHandle) {
     let mut on_page = false;
     let mut fly_on_page = false;
     let mut opened = false;
-    // Waiting updates: when each was first seen to ask about, and those asked about.
-    let mut waiting_seen: std::collections::HashMap<(String, String), Instant> =
-        std::collections::HashMap::new();
-    let mut asked: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
-    // Apps opened again after their update, and when.
-    let mut reopened: std::collections::HashMap<String, Instant> = std::collections::HashMap::new();
     loop {
         let o = overview(addr);
         let light = o
@@ -929,39 +483,6 @@ fn watch(app: AppHandle) {
                 opened = true;
                 show(&app);
             }
-            // An app's update waits until it is closed: the window asks (once per update; again
-            // when it is started again after "Later").
-            let ask = to_ask(o);
-            waiting_seen.retain(|k, _| ask.contains(k));
-            asked.retain(|k| ask.contains(k));
-            for k in ask {
-                let since = *waiting_seen.entry(k.clone()).or_insert_with(Instant::now);
-                if since.elapsed() >= ASK_AFTER && asked.insert(k.clone()) {
-                    log(&format!(
-                        "asking to close {} for its update to {}",
-                        k.0, k.1
-                    ));
-                    if on_page {
-                        show(&app);
-                    }
-                }
-            }
-            // Updated after "Close and update": opened again.
-            reopened.retain(|_, t| t.elapsed() < Duration::from_secs(60));
-            for p in o["reopen"].as_array().into_iter().flatten() {
-                let Some(p) = p.as_str().map(str::to_string) else {
-                    continue;
-                };
-                if !reopened.contains_key(&p) {
-                    reopened.insert(p.clone(), Instant::now());
-                    log(&format!("opening {p} again after its update"));
-                    std::thread::spawn(move || launch_product(&p));
-                }
-            }
-        }
-        // The apps open in this session, for the pages, while one of them is showing.
-        if on_page {
-            tell_open_apps(&app, false);
         }
         std::thread::sleep(Duration::from_secs(2));
     }
@@ -993,39 +514,17 @@ fn main() {
             }));
             // The window: the service's page (its own fallback page until the service answers).
             // Site settings there navigates to `/tray/do/open-url`: opened here, not loaded.
-            let main_handle = app.handle().clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Vesper Launcher")
                 .inner_size(440.0, 640.0)
                 .min_inner_size(380.0, 480.0)
                 .center()
                 .visible(false)
-                .on_navigation(move |url| {
+                .on_navigation(|url| {
                     if url.path() == "/tray/do/open-url" {
                         if from_service(url) {
                             let url = url.clone();
                             std::thread::spawn(move || open_url(&url));
-                        }
-                        return false;
-                    }
-                    // Launch or Open an app (its card's button): started here, in the person's
-                    // session (one already open comes to the front).
-                    if url.path() == "/tray/do/launch" {
-                        if from_service(url) {
-                            let_apps_come_forward();
-                            let (h, url) = (main_handle.clone(), url.clone());
-                            std::thread::spawn(move || {
-                                launch(&url);
-                                tell_open_apps(&h, false);
-                            });
-                        }
-                        return false;
-                    }
-                    // "Close and update": the app asked to close, in the person's session.
-                    if url.path() == "/tray/do/close-app" {
-                        if from_service(url) {
-                            let url = url.clone();
-                            std::thread::spawn(move || close_app(&url));
                         }
                         return false;
                     }
@@ -1039,11 +538,6 @@ fn main() {
                 .title("Vesper Launcher")
                 .inner_size(FLY_W, 300.0)
                 .decorations(false)
-                // No window shadow: on Windows it puts a white border (and Windows 11's
-                // rounded frame) around a borderless window. The page draws its own border;
-                // the window behind it is the page's colour, not white, while it loads.
-                .shadow(false)
-                .background_color(tauri::window::Color(0x1a, 0x1c, 0x21, 0xff))
                 .always_on_top(true)
                 .skip_taskbar(true)
                 .resizable(false)
@@ -1195,135 +689,5 @@ mod tests {
         // Without a site, only this PC's server.
         assert!(!alone("http://192.0.2.10:5555/#/site"));
         assert!(!alone("vesper-oriel://site?server=192.0.2.10%3A5555"));
-    }
-
-    #[test]
-    fn a_waiting_update_is_asked_about_unless_put_off_closing_or_asked_by_the_app() {
-        let o = serde_json::json!({"status": {"products": [
-            {"product": "vesper-oriel", "waiting": {"to": "0.5.8", "since": "2026-12-18T10:00:00Z"}},
-            {"product": "vesper-transept", "waiting": {"to": "0.1.4", "since": "x", "later": true}},
-            {"product": "vesper-cantor", "waiting": {"to": "0.1.4", "since": "x", "closing": true}},
-            {"product": "vesper-x", "waiting": {"to": "1.0.0", "since": "x", "asking": true}},
-            {"product": "vesper"}
-        ]}});
-        assert_eq!(
-            to_ask(&o),
-            [("vesper-oriel".to_string(), "0.5.8".to_string())]
-        );
-        assert!(to_ask(&serde_json::json!({})).is_empty());
-        let exe = known_program("vesper-oriel").unwrap();
-        let o = serde_json::json!({"programs": {"vesper-oriel": exe}});
-        assert_eq!(
-            program_name(&o, "vesper-oriel"),
-            Some(exe.file_name().unwrap().to_string_lossy().into_owned())
-        );
-        assert_eq!(program_name(&o, "vesper-cantor"), None);
-    }
-
-    #[test]
-    fn open_starts_only_the_program_the_service_names() {
-        let exe = known_program("vesper-oriel").unwrap();
-        let o = serde_json::json!({"programs": {"vesper-oriel": exe, "odd": "vesper"}});
-        assert_eq!(launch_target(Some(&o), "vesper-oriel").unwrap(), exe);
-        assert!(launch_target(Some(&o), "vesper-transept")
-            .unwrap_err()
-            .contains("isn't installed"));
-        assert!(launch_target(Some(&o), "../etc").is_err());
-        assert!(launch_target(Some(&o), "odd").is_err(), "not a full path");
-        assert!(launch_target(None, "vesper-oriel")
-            .unwrap_err()
-            .contains("isn't answering"));
-    }
-
-    /// Bug run 8 L5: Open and the reopening after an update start only the program the app's
-    /// installer puts in place, whatever path an answer on the service's port names.
-    #[test]
-    fn only_the_apps_own_programs_are_started() {
-        let pf = std::path::Path::new(r"C:\Program Files");
-        assert_eq!(
-            known_program_in("vesper-cantor", true, pf).unwrap(),
-            pf.join("Vesper Cantor").join("vesper-cantor.exe")
-        );
-        assert_eq!(
-            known_program_in("vesper-transept", false, pf).unwrap(),
-            std::path::PathBuf::from("/usr/bin/vesper-transept")
-        );
-        assert_eq!(known_program_in("vesper", true, pf), None);
-        let w = |s: &str| std::path::PathBuf::from(s);
-        assert!(same_program(
-            &w(r"c:\program files\VESPER ORIEL\vesper-oriel.exe"),
-            &w(r"C:\Program Files\Vesper Oriel\vesper-oriel.exe"),
-            true
-        ));
-        assert!(same_program(
-            &w("C:/Program Files/Vesper Oriel/vesper-oriel.exe"),
-            &w(r"C:\Program Files\Vesper Oriel\vesper-oriel.exe"),
-            true
-        ));
-        assert!(!same_program(
-            &w(r"C:\Users\x\AppData\vesper-oriel.exe"),
-            &w(r"C:\Program Files\Vesper Oriel\vesper-oriel.exe"),
-            true
-        ));
-        // Anything else the overview names is refused, with why.
-        let own = known_program("vesper-oriel").unwrap();
-        let evil = if cfg!(windows) {
-            r"C:\Users\Public\evil.exe"
-        } else {
-            "/tmp/evil"
-        };
-        let o = serde_json::json!({"programs": {"vesper-oriel": evil, "vesper-x": evil}, "reopen": ["vesper-oriel"]});
-        let e = launch_target(Some(&o), "vesper-oriel").unwrap_err();
-        assert!(e.starts_with(&format!("refused to start {evil}")), "{e}");
-        assert!(launch_target(Some(&o), "vesper-x")
-            .unwrap_err()
-            .contains("isn't an app the tray opens"));
-        let o = serde_json::json!({"programs": {"vesper-oriel": own}});
-        assert_eq!(launch_target(Some(&o), "vesper-oriel").unwrap(), own);
-    }
-
-    #[test]
-    fn an_app_is_open_only_when_its_own_program_runs() {
-        let w = |s: &str| std::path::PathBuf::from(s);
-        let pf = std::path::Path::new(r"C:\Program Files");
-        // Windows: the installer's program, case and `/` or `\` aside.
-        let running = [
-            w(r"C:\Windows\explorer.exe"),
-            w(r"c:\PROGRAM FILES\vesper oriel\VESPER-ORIEL.EXE"),
-            w("C:/Program Files/Vesper Cantor/vesper-cantor.exe"),
-        ];
-        assert_eq!(
-            open_apps_in(&running, true, pf),
-            ["vesper-oriel", "vesper-cantor"]
-        );
-        // Another copy of an app's program, a look-alike name or another folder: not the app.
-        let others = [
-            w(r"C:\Users\Ann\Downloads\vesper-oriel.exe"),
-            w(r"C:\Program Files\Vesper Oriel\vesper-oriel.exe.old"),
-            w(r"C:\Program Files\Vesper Transept\vesper-oriel.exe"),
-            w(r"D:\Program Files\Vesper Transept\vesper-transept.exe"),
-        ];
-        assert!(open_apps_in(&others, true, pf).is_empty());
-        assert!(open_apps_in(&[], true, pf).is_empty());
-        // Linux: exactly /usr/bin/<app>, case and all.
-        let running = [w("/usr/bin/vesper-transept"), w("/usr/bin/bash")];
-        assert_eq!(open_apps_in(&running, false, pf), ["vesper-transept"]);
-        let others = [
-            w("/USR/BIN/vesper-transept"),
-            w("/usr/bin/Vesper-Oriel"),
-            w("/home/ann/vesper-oriel"),
-            w("/usr/local/bin/vesper-cantor"),
-            w("/usr/bin/vesper-oriel-old"),
-        ];
-        assert!(open_apps_in(&others, false, pf).is_empty());
-        // A program replaced by an update while it runs is still that app.
-        assert_eq!(
-            live_path(w("/usr/bin/vesper-oriel (deleted)")),
-            w("/usr/bin/vesper-oriel")
-        );
-        assert_eq!(
-            live_path(w("/usr/bin/vesper-oriel")),
-            w("/usr/bin/vesper-oriel")
-        );
     }
 }

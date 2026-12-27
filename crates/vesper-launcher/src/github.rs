@@ -545,10 +545,10 @@ mod tests {
             template("vesper-oriel", "windows-x86_64").unwrap().install,
             InstallKind::Nsis { task: None, .. }
         ));
-        // Cantor | Live (Vesper Cantor's live program): an app, as Oriel.
+        // Vesper Cantor: an app, as Oriel.
         let p = template("vesper-cantor", "linux-x86_64").unwrap();
         assert!(matches!(&p.install, InstallKind::Deb { units } if units.is_empty()));
-        assert_eq!(p.name, "Vesper Cantor | Live");
+        assert_eq!(p.name, "Vesper Cantor");
         assert!(p.is_app());
         assert!(matches!(
             template("vesper-cantor", "windows-x86_64").unwrap().install,

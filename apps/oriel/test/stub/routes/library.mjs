@@ -24,14 +24,6 @@
 //                                          `GET /codex` says `dormantCollection`; `POST
 //                                          /codex/dormant/upload` starts an upload that stays
 //                                          half way until {"dormantFinish": true}
-//   {"relinkConflict": true|false}        a relink to a library item (not an overwrite) answers
-//                                          `409` with `LibraryConflict` (lane LIB-UI)
-//   {"restoreConflict": true|false}       a version's restore with `rev` answers that `409` too
-//   {"duplicates": "some"|"none"}         `GET /codex/library/duplicates`: two files with copies
-//                                          (one on a read-only share), or none
-// Lane LIB-UI: Booth A's media carry library item states ("Soft Bokeh" not on this box,
-// "Meadow Haze" fetching), `GET /codex/library/{id}[/versions]`, a version's restore, the
-// duplicates and the merge.
 // The content is shared by every stub in the process (one Codex); the role is per stub.
 
 import { createHash } from "node:crypto";
@@ -195,29 +187,10 @@ function makeMedia(collection, list) {
       revision: hash.slice(0, 16),
       availability: availability ?? "online",
       ...(availability === "missing" ? { problem: "The file isn't in the media library any more" } : {}),
-      // Made-up list times (the media lists' "Date added", "Date changed" and "Last used").
-      ...mediaTimes(i),
       colours: [c1, c2, i],
     };
   });
 }
-
-/** Synthetic times for the `i`th file: added some days apart, changed later for every third,
- *  last shown live here for every other. */
-function mediaTimes(i, added) {
-  const day = 86_400_000;
-  const base = Date.parse("2026-12-16T10:00:00Z");
-  const at = (t) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
-  const createdAt = added ?? at(base - (i * 7 + 3) * day);
-  return {
-    createdAt,
-    modifiedAt: i % 3 === 0 ? at(Date.parse(createdAt) + 2 * day) : createdAt,
-    ...(i % 2 === 0 ? { lastUsedAt: at(base - i * day) } : {}),
-  };
-}
-
-/** Booth A's media whose library item isn't simply here: [state, availability]. */
-const LIB_STATES = { "Soft Bokeh": ["notLocal", "missing"], "Meadow Haze": ["fetching", "copying"] };
 
 function boothAMedia(fx) {
   const out = [];
@@ -238,10 +211,7 @@ function boothAMedia(fx) {
           probe: { width: 1920, height: 1080, ...(it.duration ? { duration: it.duration, codec: "h264" } : {}) },
         },
         revision: hash.slice(0, 16),
-        availability: LIB_STATES[it.name]?.[1] ?? it.availability,
-        ...mediaTimes(out.length, it.addedAt),
-        ...(it.lastUsedAt ? { lastUsedAt: it.lastUsedAt } : {}),
-        library: { id: uuid(`item:${hash}`), state: LIB_STATES[it.name]?.[0] ?? (it.availability === "missing" ? "missing" : "local"), rev: 7 },
+        availability: it.availability,
         colours: ["#1E2A55", "#5B8DEF", out.length],
       });
     }
@@ -431,11 +401,6 @@ export default function libraryRoutes(ctx) {
   /** This stub's part: normal, a show box, or the box holding the Codex. */
   let role = { role: "normal" };
   let uploadDelay = 0;
-  /** Lane LIB-UI: conflicts on and the duplicates shown. */
-  let relinkConflict = false;
-  let restoreConflict = false;
-  let dupMode = "some";
-  let dupMerged = new Set();
   /** G15: this show box's own, dormant collection and its upload (null: none). */
   let dormant = null;
   const DORMANT_ID = uuid("collection:dormant:own");
@@ -664,46 +629,6 @@ export default function libraryRoutes(ctx) {
     delete g.stale;
     return { presentation: id, slideCount: song.doc.sections.reduce((n, s) => n + s.slides.length, 0), changed: true };
   };
-  // ---- lane LIB-UI: the media library's items
-  const libItem = (id, path, rev) => ({ id, path, title: path.split("/").pop().replace(/\.[^.]+$/, ""), kind: path.endsWith(".mp4") ? "video" : "picture", size: 2_400_000, sha256: sha(`lib:${id}`), state: "local", rev });
-  const conflictOf = (item, sentRev, theirsData, mine) => ({ item, sentRev, theirs: libItem(item, "Motion/Welcome Loop.mp4", sentRev + 2), theirsData, mine });
-  const duplicatesNow = () => {
-    if (dupMode === "none") return { groups: [], unhashed: 0 };
-    const booth = codex.content[BOOTH_A]?.media ?? [];
-    const pick = (name) => booth.find((x) => x.asset.name?.startsWith(name));
-    const dusk = pick("Blue Dawn");
-    const clouds = pick("Slow Clouds");
-    const groups = [];
-    if (dusk) {
-      const id = dusk.asset.location.id;
-      groups.push({
-        sha256: dusk.asset.location.sha256,
-        suggest: id,
-        suggestWhy: "Vesper's media use this copy.",
-        copies: [
-          { id, path: "Booth A/Blue Dawn.jpg", kind: "picture", size: 2_400_000, added: 1_764_000_000, used: 1_765_700_000, holders: ["vesper-codex"], writable: true, uses: [{ collection: BOOTH_A, name: "Booth A", bins: ["Backgrounds"] }] },
-          { id: uuid("dup:dawn:2"), path: "Imports/Blue Dawn (1).jpg", kind: "picture", size: 2_400_000, added: 1_765_000_000, used: 0, holders: [], writable: true, uses: [] },
-          { id: uuid("dup:dawn:3"), path: "@nas/Backgrounds/Blue Dawn.jpg", kind: "picture", size: 2_400_000, added: 1_765_100_000, used: 0, holders: [], writable: false, uses: [] },
-        ],
-      });
-    }
-    if (clouds) {
-      groups.push({
-        sha256: clouds.asset.location.sha256,
-        suggest: uuid("dup:clouds:2"),
-        suggestWhy: "The media library's pick (none of the copies is in use).",
-        copies: [
-          { id: uuid("dup:clouds:2"), path: "Motion/Slow Clouds.mp4", kind: "video", size: 48_000_000, added: 1_763_000_000, used: 0, holders: [], writable: true, uses: [] },
-          { id: uuid("dup:clouds:3"), path: "Old imports/Slow Clouds copy.mp4", kind: "video", size: 48_000_000, added: 1_764_500_000, used: 0, holders: [], writable: true, uses: [] },
-        ],
-      });
-    }
-    const left = groups
-      .map((g) => ({ ...g, copies: g.copies.filter((c) => !dupMerged.has(c.id)) }))
-      .filter((g) => g.copies.length > 1);
-    return { groups: left, unhashed: 3 };
-  };
-
   return function handle(req, res, { path, parts, query }) {
     const m = req.method;
     const w = Math.min(1920, Math.max(16, Number(query.get("w")) || 320));
@@ -713,14 +638,6 @@ export default function libraryRoutes(ctx) {
         if (b.reset) codex = initialCodex(fx);
         if (b.role) role = { role: b.role, codexBox: b.codexBox ?? null, reachable: b.reachable, name: b.name, offSite: b.offSite === true };
         if (typeof b.uploadDelay === "number") uploadDelay = b.uploadDelay;
-        if (typeof b.relinkConflict === "boolean") relinkConflict = b.relinkConflict;
-        if (typeof b.restoreConflict === "boolean") restoreConflict = b.restoreConflict;
-        if (b.duplicates) dupMode = b.duplicates;
-        if (b.reset) {
-          relinkConflict = restoreConflict = false;
-          dupMode = "some";
-          dupMerged = new Set();
-        }
         if (b.reset || b.role === "normal") dormant = null;
         if (b.dormant === true) dormant = dormantIdle();
         if (b.dormant === false) dormant = null;
@@ -893,11 +810,6 @@ export default function libraryRoutes(ctx) {
           if (parts[5] === "relink") {
             const a = c.media.find((x) => x.asset.id === parts[4]);
             if (!a) return apiError(res, 404, "notFound", "There is no such media asset");
-            if (relinkConflict && b.type === "library" && !b.overwrite)
-              return json(res, 409, {
-                error: { code: "conflict", message: "the media item was changed elsewhere meanwhile: load it again, or send the change again to overwrite" },
-                current: conflictOf(b.id, b.rev ?? 3, { relink: { name: "Welcome Loop (Chapel)" }, trimIn: 2, trimOut: 14 }, { relink: { name: a.asset.name } }),
-              });
             const src = c.media.find((x) => x.asset.location?.type === "library" && x.asset.location.id === b.id);
             a.availability = "online";
             a.asset.status = "online";
@@ -982,50 +894,6 @@ export default function libraryRoutes(ctx) {
           uploads: { files: 0, bytes: 0 },
         }), true;
       }
-      // Lane LIB-UI: duplicates, merging, an item, its versions, a restore, a choice.
-      if (path === "/codex/library/duplicates" && m === "GET") {
-        if (role.role === "showBox") return elsewhere(res), true;
-        return json(res, 200, duplicatesNow()), true;
-      }
-      if (path === "/codex/library/merge" && m === "POST") {
-        if (role.role === "showBox") return elsewhere(res), true;
-        readBody(req, (b) => {
-          const all = duplicatesNow().groups.flatMap((g) => g.copies);
-          const merged = [];
-          const refused = [];
-          for (const id of b.drop ?? []) {
-            const cp = all.find((x) => x.id === id);
-            if (!cp) refused.push({ id, why: "no such item" });
-            else if (!cp.writable) refused.push({ id, why: "the folder it is in (nas) is read-only to the library" });
-            else merged.push(id), dupMerged.add(id);
-          }
-          json(res, 200, { merged, refused });
-        });
-        return true;
-      }
-      if (parts[1] === "library" && parts[2] === "versions" && parts[4] === "restore" && m === "POST") {
-        readBody(req, (b) => {
-          if (restoreConflict && b.rev !== undefined)
-            return json(res, 409, {
-              error: { code: "conflict", message: "the media item was changed elsewhere meanwhile: load it again, or send the change again to overwrite" },
-              current: conflictOf(uuid("item:versions"), b.rev, { relink: { name: "Warm Glow" }, gainDb: -3 }, null),
-            });
-          json(res, 200, libItem(uuid("item:versions"), "Backgrounds/Warm Glow.jpg", 12));
-        });
-        return true;
-      }
-      if (parts[1] === "library" && parts.length === 4 && parts[3] === "versions" && m === "GET") {
-        const now = Math.floor(Date.now() / 1000);
-        return json(res, 200, {
-          versions: [
-            { id: uuid(`ver:${parts[2]}:2`), of: parts[2], at: now - 1800, by: "BOOTH (sam)", was: { data: { "vesper-codex": { relink: { name: "Warm Glow" }, trimIn: 1.5, trimOut: 12 } } } },
-            { id: uuid(`ver:${parts[2]}:1`), of: parts[2], at: now - 3 * 86400, by: "", was: { data: { "vesper-codex": { relink: { name: "Warm Glow (old)" }, gainDb: -2 } } } },
-          ],
-        }), true;
-      }
-      if (parts[1] === "library" && parts.length === 3 && parts[2] !== "duplicates" && m === "GET") {
-        return json(res, 200, libItem(parts[2], "Backgrounds/Welcome Loop.mp4", 8)), true;
-      }
       // The media library's items (every collection's library files, once each).
       if (path === "/codex/library" && m === "GET") {
         if (role.role === "showBox") return elsewhere(res), true;
@@ -1039,7 +907,7 @@ export default function libraryRoutes(ctx) {
             const k = x.asset.kind === "video" ? "video" : x.asset.kind === "audio" ? "sound" : "picture";
             const folder = k === "video" ? "Motion" : "Backgrounds";
             const name = x.asset.name ?? "";
-            seen.set(loc.id, { id: loc.id, path: `${folder}/${name}`, title: name.replace(/\.[^.]+$/, ""), kind: k, size: k === "video" ? 48_000_000 : 2_400_000, sha256: loc.sha256, state: "local", rev: 3 });
+            seen.set(loc.id, { id: loc.id, path: `${folder}/${name}`, title: name.replace(/\.[^.]+$/, ""), kind: k, size: k === "video" ? 48_000_000 : 2_400_000, sha256: loc.sha256 });
           }
         const items = [...seen.values()]
           .filter((i) => (!kind || i.kind === kind) && q.every((w) => `${i.path} ${i.title}`.toLowerCase().includes(w)))

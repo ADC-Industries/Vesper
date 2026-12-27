@@ -51,11 +51,6 @@ pub struct SiteKeys {
     /// restarted before joining still joins. Removed once used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_token: Option<String>,
-    /// The PC joined the site's link off site, with an off-site join token, before it paired:
-    /// it reaches the site's server only over the link, so [`SiteKeys::server`] is the Launcher's
-    /// local proxy (`http://127.0.0.1:<port>`), kept up to date when its port changes.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub via_link: bool,
 }
 
 impl SiteKeys {
@@ -144,7 +139,6 @@ mod tests {
             key_id: "k-launcher".into(),
             joined_at: "2026-12-01T10:00:00Z".into(),
             link_token: None,
-            via_link: false,
             app_keys: [
                 (
                     PcApp::Oriel,

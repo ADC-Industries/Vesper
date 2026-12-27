@@ -1346,20 +1346,6 @@
                               }}
                             />
                           </label>
-                          <label><span>Keep in step:</span>
-                            <input
-                              data-testid="output-step-group"
-                              placeholder="No group"
-                              maxlength="48"
-                              title="Outputs with the same group name are sent together, frame by frame. Display boxes whose screens have the same group show them in step (within one refresh, no genlock)."
-                              value={o.doc.stepGroup ?? ""}
-                              onchange={(e) => {
-                                const g = e.currentTarget.value.trim();
-                                if (g) o.doc.stepGroup = g;
-                                else delete o.doc.stepGroup;
-                              }}
-                            />
-                          </label>
                         {/if}
                         {#if kind !== "placeholder"}
                         <label><span>Mode:</span>

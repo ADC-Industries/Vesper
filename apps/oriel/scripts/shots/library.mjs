@@ -82,31 +82,35 @@ export default async function ({ page, stub, openPage, shot, settle, step }) {
     await settle(300);
   });
 
+  // Two-way sync (stub routes/packages.mjs): this server's Codex as a box's own in Hall's
+  // site; the collections card offers syncing the active collection with one of Hall's, then
+  // shows the link with the conflict its run flagged.
+  await step("sync with the site server", async () => {
+    const sync = (b) => fetch(`${stub.url}/api/v1/__stub/sync`, { method: "POST", body: JSON.stringify(b) });
+    await sync({ ownBox: true, reset: true });
+    await openPage("Timers");
+    await openPage("Library");
+    if (!(await page.getByTestId("codex-switcher").isVisible())) await where.locator(".collection").click();
+    await page.getByTestId("sync-start").click({ timeout: 8000 });
+    await page.getByTestId("sync-panel").locator("select").waitFor({ timeout: 8000 });
+    await page.getByTestId("sync-panel").scrollIntoViewIfNeeded();
+    await settle(300);
+    await shot("page-library-sync-pick");
+    await page.getByTestId("sync-panel").getByRole("button", { name: "Sync", exact: true }).click();
+    await page.getByTestId("sync-conflicts").waitFor({ timeout: 8000 });
+    await page.getByTestId("sync-panel").scrollIntoViewIfNeeded();
+    await settle(300);
+    await shot("page-library-sync-linked");
+    await sync({ ownBox: false, reset: true });
+    await openPage("Timers");
+    await openPage("Library");
+    await settle(300);
+  });
+
   await step("a song", async () => {
     await row("Lantern Road").click();
     await settle(1000);
     await shot("page-library-song");
-  });
-
-  await step("import menu (songs), next to the Oriel menu's Import pane", async () => {
-    // The Library's one Import button: the Oriel menu's Import items, drawn as its pane.
-    await page.getByTestId("library-import").click();
-    await settle(250);
-    await page.getByTestId("import-chordpro").waitFor();
-    await shot("page-library-import-menu-songs");
-    // Keys: ↓ highlights the first row, Esc closes (back to the button).
-    await page.keyboard.press("ArrowDown");
-    await settle(150);
-    await shot("page-library-import-menu-keys");
-    await page.keyboard.press("Escape");
-    await settle(200);
-    await page.locator(".oriel .logo").click();
-    await settle(200);
-    await page.locator('[data-cat="3"]').hover();
-    await settle(200);
-    await shot("oriel-menu-import");
-    await page.keyboard.press("Escape");
-    await settle(200);
   });
 
   await step("search", async () => {
@@ -199,11 +203,8 @@ export default async function ({ page, stub, openPage, shot, settle, step }) {
     await node("Images").click();
     await settle(300);
     await ctl(stub.url, { uploadDelay: 2500 });
-    await page.getByTestId("library-import").click();
-    await settle(250);
-    await shot("page-library-import-menu-media");
-    await page.getByTestId("import-media-files").click();
-    await settle(300);
+    await page.locator(".what").getByRole("button", { name: "+ Import" }).click();
+    await settle(200);
     await shot("page-library-import");
     const mb = 1024 * 1024;
     // Playwright takes at most 50 MB of file buffers per call.

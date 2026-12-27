@@ -218,11 +218,6 @@ pub fn message_entry(m: &Message) -> MessageEntry {
     }
 }
 
-/// Now, as the documents' times (RFC 3339 UTC).
-fn now() -> String {
-    crate::auth::rfc3339(std::time::SystemTime::now(), true)
-}
-
 /// A prop with its revision.
 pub fn prop_entry(p: &Prop) -> PropEntry {
     PropEntry {
@@ -763,9 +758,6 @@ pub fn check_action(a: &model::SlideAction) -> Result<(), String> {
         } if t.is_empty() || t.len() > 128 => {
             return Err("a stream target ID is 1–128 characters".into());
         }
-        ActionKind::CantorTrack { track, .. } if !track.is_empty() => {
-            crate::cantor::tracks::check_folder(track).map_err(|e| e.message)?;
-        }
         _ => {}
     }
     Ok(())
@@ -1179,13 +1171,6 @@ pub fn plan(
                     }
                     let mut p: Prop = decode(m, id, "prop")?;
                     p.name = p.name.trim().to_string();
-                    // A new prop is made now; one back from the trash (an undo) keeps its times.
-                    if p.created_at.is_none() {
-                        p.created_at = Some(now());
-                    }
-                    if p.modified_at.is_none() {
-                        p.modified_at = p.created_at.clone();
-                    }
                     validate_prop(&p)?;
                     writes.push(put(&p)?);
                     changes.push((
@@ -1395,12 +1380,8 @@ pub fn plan(
                     m.remove("fromSlide");
                     let mut p: Prop = decode(m, id, "prop")?;
                     p.name = p.name.trim().to_string();
-                    // Its times are the server's: kept, and changed now when it changes.
-                    p.created_at = props[i].created_at.clone();
-                    p.modified_at = props[i].modified_at.clone();
                     validate_prop(&p)?;
                     if p != props[i] {
-                        p.modified_at = Some(now());
                         writes.push(put(&p)?);
                         changes.push((
                             DocumentKind::Prop,
@@ -1589,7 +1570,6 @@ pub fn plan(
             }
             validate_prop(&p)?;
             if p != cur {
-                p.modified_at = Some(now());
                 writes.push(put(&p)?);
                 changes.push((
                     DocumentKind::Prop,
@@ -1795,9 +1775,6 @@ mod tests {
             panic!()
         };
         assert_eq!(p.prop.size, model::Size::HD);
-        // A new prop is made now (the lists' date sorts).
-        assert!(p.prop.created_at.is_some());
-        assert_eq!(p.prop.modified_at, p.prop.created_at);
         // Prop edits go through the one-slide wrapper; slide ops are refused.
         let d = d.with_show_docs(None, ok.props, None, None);
         let slide = p.prop.slide.id;
@@ -1836,9 +1813,6 @@ mod tests {
         let new = &ok.props.as_ref().unwrap()[0];
         assert_eq!(new.name, "Logo 2");
         assert_eq!(new.slide.elements.len(), 1);
-        // An edit changes it now, and keeps when it was made.
-        assert_eq!(new.created_at, p.prop.created_at);
-        assert!(new.modified_at.is_some());
         let DocResult::PropEdit(r) = ok.result else {
             panic!()
         };

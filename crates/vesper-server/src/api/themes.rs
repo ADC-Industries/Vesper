@@ -27,31 +27,20 @@ async fn themes(State(app): State<AppState>) -> ApiResult<Vec<ThemeSummary>> {
         .content
         .themes
         .values()
-        .map(|t| {
-            let times = crate::doc_times::times(
-                &d.content.root,
-                model::DocumentKind::Theme,
-                t.id.0,
-                t.created_at.as_deref(),
-                t.modified_at.as_deref(),
-            );
-            ThemeSummary {
-                id: t.id,
-                name: t.name.clone(),
-                canvas_size: t.canvas_size,
-                slides: t
-                    .slides
-                    .iter()
-                    .map(|s| TemplateSlideSummary {
-                        id: s.id,
-                        name: s.name.clone(),
-                        slide: s.slide.id,
-                    })
-                    .collect(),
-                used_by: counts.get(&t.id).copied().unwrap_or(0),
-                created_at: times.created,
-                modified_at: times.modified,
-            }
+        .map(|t| ThemeSummary {
+            id: t.id,
+            name: t.name.clone(),
+            canvas_size: t.canvas_size,
+            slides: t
+                .slides
+                .iter()
+                .map(|s| TemplateSlideSummary {
+                    id: s.id,
+                    name: s.name.clone(),
+                    slide: s.slide.id,
+                })
+                .collect(),
+            used_by: counts.get(&t.id).copied().unwrap_or(0),
         })
         .collect();
     out.sort_by(|a, b| {
@@ -168,7 +157,7 @@ async fn remove(
     })();
     match r {
         Ok((id, opts)) => {
-            super::edit::content(
+            content(
                 &app,
                 ContentOp::DeleteTheme(id, opts, if_match(&headers)),
                 client_header(&headers),

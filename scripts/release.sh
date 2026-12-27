@@ -15,7 +15,7 @@
 #
 # One release line per product on one repository, told apart by the tag's prefix:
 # server-v<version>, oriel-v<version>, transept-v<version> (Vesper Transept, the livestream
-# switcher app), cantor-v<version> (Vesper Cantor | Live, the live sound desk app), launcher-v<version>, mosaic-display-v<version> (Vesper Mosaic Display, the
+# switcher app), cantor-v<version> (Vesper Cantor, the sound desk app), launcher-v<version>, mosaic-display-v<version> (Vesper Mosaic Display, the
 # display box program: a .deb and a Windows installer). (The idn-node-v
 # line of earlier releases is retired: the server hosts the machine's IDN Node since 0.2.0.)
 #
@@ -36,7 +36,6 @@
 #                         only its path is passed to minisign, nothing here reads it
 #   MINISIGN              the minisign program (default: ~/.local/bin/minisign, else on PATH)
 #   VESPER_PACKAGES_DIR   where the packages are (default packaging/out; with --no-build)
-#   VESPER_RELEASE_NOTE   a sentence or two added to the release's notes on GitHub
 #
 # The tag is made by GitHub on the repository's default branch: publish the code first.
 set -euo pipefail
@@ -102,7 +101,7 @@ case "$product" in
   mosaic-display) name="Vesper Mosaic Display"; want="$(cargo_version vesper-mosaic-display)" ;;
   oriel) name="Vesper Oriel"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/oriel/src-tauri/tauri.conf.json" | head -n1)" ;;
   transept) name="Vesper Transept"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/transept/src-tauri/tauri.conf.json" | head -n1)" ;;
-  cantor) name="Vesper Cantor | Live"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/cantor/src-tauri/tauri.conf.json" | head -n1)" ;;
+  cantor) name="Vesper Cantor"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/cantor/src-tauri/tauri.conf.json" | head -n1)" ;;
   *) usage ;;
 esac
 [[ "$version" == "$want" ]] \
@@ -258,8 +257,6 @@ notes="$name $version."
 # (On Linux the Launcher's package carries its tray since 0.2.0's separate vesper-launcher-tray
 # package, which installing it replaces: said once in the Launcher's notes.)
 [[ $product == launcher ]] && notes+=" On Linux, vesper-launcher carries the tray (no vesper-launcher-tray package any more: installing vesper-launcher replaces it)."
-# What this release brings, in a sentence or two, from the one who publishes it.
-[[ -n "${VESPER_RELEASE_NOTE:-}" ]] && notes+=" $VESPER_RELEASE_NOTE"
 notes+=" Every file is signed with the Vesper release key (minisign; \`.minisig\` beside it, public key in packaging/keys/vesper-automation.pub); manifest.json lists each file's platform, size and SHA-256."
 cmd=(gh release create "$tag" --repo "$repo" --title "$title" --notes "$notes")
 [[ $beta == 1 ]] && cmd+=(--prerelease)

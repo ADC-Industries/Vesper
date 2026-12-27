@@ -42,10 +42,8 @@
 //! site's network first; not found there, and the site's link carrying the shown Codex's
 //! library (the site's [`link::Hello::link_library`], kept in [`LINK_OWNER_FILE`]), the box
 //! takes it over its Node's link (`Server::library_over_link`) with the same cache
-//! (`sync.mediaVia` `link`, and [`MEDIA_OVER_LINK`] in the status). Media follow the
-//! documents' way: onto the link at a poll whose documents went over it (the network path
-//! lost after the start), back on the network at a poll once found there; at most one move a
-//! poll, never while a file is copied, one cache folder either way. A box showing another Codex than the
+//! (`sync.mediaVia` `link`, and [`MEDIA_OVER_LINK`] in the status). Back on the network at a
+//! poll once found there (never while a file is copied). A box showing another Codex than the
 //! link's stays on the network and says so ([`MEDIA_LAN_ONLY`]).
 //!
 //! **Requests over the site's link** ([`Way`]): the documents, writes, searches, settings
@@ -135,9 +133,6 @@ pub type LinkSource = Arc<dyn Fn(Duration) -> std::io::Result<Library> + Send + 
 #[derive(Clone)]
 pub struct Way {
     channel: Arc<Channel>,
-    /// The site's network path works ([`Mirror::set_lan_path`]): off, requests on the channel
-    /// fail at once (as they would, after their wait).
-    lan: bool,
     /// Over the site's link: the site's Codex's fingerprint, what opens the streams, and the
     /// runtime they run on.
     link: Option<(String, LinkStreams, tokio::runtime::Handle)>,
@@ -148,7 +143,6 @@ impl Way {
     pub fn lan(channel: Arc<Channel>) -> Way {
         Way {
             channel,
-            lan: true,
             link: None,
         }
     }
@@ -175,10 +169,6 @@ impl Way {
             Some((fp, open, rt)) if fp == codex => {
                 super::link_stream::request_over(open, rt, kind, payload, timeout)
             }
-            _ if !self.lan => Err(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "the site's network path is off",
-            )),
             _ => self.channel.request(codex, kind, payload, timeout),
         }
     }
@@ -278,10 +268,6 @@ struct Linked {
     content: Option<String>,
     /// The media cache of that Codex's library.
     cache: Option<Arc<Cache>>,
-    /// The library the cache copies from (its fonts are listed from it).
-    cache_lib: Option<Arc<Library>>,
-    /// The library's fonts as last listed, and when (asked at each poll).
-    font_list: Option<Vec<idn_library::Item>>,
     /// That Codex's last [`link::HELLO`] answer.
     hello: Option<Hello>,
     /// No new search before this.
@@ -293,8 +279,6 @@ struct Linked {
     failed_hellos: u32,
     /// The items pinned last.
     pins: BTreeSet<String>,
-    /// The pins were set on the cache open now.
-    pins_set: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -337,8 +321,8 @@ pub struct Mirror {
     /// Whose library the site's link carries (server ID), as last heard (`None`: not read from
     /// [`LINK_OWNER_FILE`] yet).
     link_owner: Mutex<Option<Option<String>>>,
-    /// The site's network path works ([`super::CodexOptions::lan_library`],
-    /// [`Mirror::set_lan_path`]).
+    /// The library is looked for on the site's network ([`super::CodexOptions::lan_library`],
+    /// [`Mirror::set_lan_library`]).
     lan_library: AtomicBool,
 }
 
@@ -374,6 +358,7 @@ impl Handler for MirrorHandler {
         // (Changes come from the Codex this box shows; the rest from the site's.)
         let sender = {
             let l = crate::lock(&m.linked);
+            // (A box showing its own syncs collections with the site's: changes of those.)
             if kind == link::CHANGED {
                 l.content.clone().or_else(|| l.codex.clone())
             } else {
@@ -404,11 +389,8 @@ impl Handler for MirrorHandler {
         Reply::Ok(b"{}".to_vec())
     }
 
-    fn file(&self, from: &Peer, id: &str) -> Result<Option<std::path::PathBuf>, String> {
-        match self.served() {
-            Some(h) => h.file(from, id),
-            None => Ok(None),
-        }
+    fn file(&self, from: &Peer, id: &str) -> Option<std::path::PathBuf> {
+        self.served()?.file(from, id)
     }
 
     fn on_push(
@@ -460,13 +442,21 @@ impl Mirror {
         self.lan_library.load(Ordering::Relaxed)
     }
 
-    /// The site's network path to the Codex works, or not (tests: a box as if behind a firewall
-    /// or off site). Off, the box's requests on the network fail and nothing is looked for
-    /// there; what it has open stays as it would (the media library found on the network, its
-    /// cache): the box moves to the site's link at its next poll by itself, as it moves back once
-    /// the path is on again.
-    pub fn set_lan_path(&self, on: bool) {
+    /// Asks the Codex and looks for its media library on the site's network, or not (tests: a
+    /// box as if it were off site). Off: the library and media cache it has go, and the Codex
+    /// is asked again at once (over the site's link).
+    pub fn set_lan_library(&self, on: bool) {
         self.lan_library.store(on, Ordering::Relaxed);
+        if !on {
+            let mut l = crate::lock(&self.linked);
+            l.site_lib = None;
+            l.site_lib_fp = None;
+            l.site_via_link = false;
+            l.content = None;
+            l.cache = None;
+            l.media_link = false;
+            l.polled = None;
+        }
         self.poke();
     }
 
@@ -508,7 +498,6 @@ impl Mirror {
             .or_else(|| tokio::runtime::Handle::try_current().ok());
         Way {
             channel,
-            lan: self.lan(),
             link: over_link
                 .then_some(rt)
                 .flatten()
@@ -727,41 +716,19 @@ impl Mirror {
         }
     }
 
-    /// Forwards a REST request to the site's Codex (write-through; blocking): its answer. A
-    /// write whose answer never came (cut on the way, no answer in time) is tried once more
-    /// with the same id, the other way to the site's Codex when it has two (the Codex answers
-    /// a repeat with its first answer: never applied twice).
+    /// Forwards a REST request to the site's Codex (write-through; blocking): its answer.
     pub fn forward(
         &self,
         req: &super::write_through::WriteRequest,
     ) -> Result<super::write_through::WriteAnswer, protocol::ApiError> {
-        use super::write_through::{TIMEOUT, WRITE, valid_for};
-        let (way, codex) = self.content_link()?;
-        let first = request_api(&way, &codex, WRITE, req, TIMEOUT);
-        let why = match first {
-            Err(Unanswered(why)) => why,
-            other => return other.map_err(AskError::into_api),
-        };
-        tracing::info!(
-            write = %req.id,
-            "Codex: a forwarded write got no answer ({why}): tried once more"
-        );
-        let site = crate::lock(&self.linked).codex.clone();
-        let again_way = match site {
-            // (The site's Codex: the other way, the network or its link.)
-            Some(site) if site == codex => {
-                let other = self.way_for(way.channel().clone(), &site, !way.over_link());
-                if other.over_link() == way.over_link() {
-                    way
-                } else {
-                    other
-                }
-            }
-            _ => way,
-        };
-        let mut again = req.clone();
-        again.valid_ms = valid_for(RETRY_WRITE);
-        request_api(&again_way, &codex, WRITE, &again, RETRY_WRITE).map_err(AskError::into_api)
+        let (channel, codex) = self.content_link()?;
+        ask_api(
+            &channel,
+            &codex,
+            super::write_through::WRITE,
+            req,
+            super::write_through::TIMEOUT,
+        )
     }
 
     /// A search beyond this box's collection, asked of the site's Codex (blocking).
@@ -862,12 +829,6 @@ impl Mirror {
     /// The items pinned now.
     pub fn pins(&self) -> BTreeSet<String> {
         crate::lock(&self.linked).pins.clone()
-    }
-
-    /// The library this box's media cache copies from (the Codex's), while reached: preview
-    /// copies are fetched from it ([`super::previews`]).
-    pub fn cache_library(&self) -> Option<Arc<Library>> {
-        crate::lock(&self.linked).cache_lib.clone()
     }
 
     /// `GET /codex`'s `sync`: on a show box (or one finding its site's Codex).
@@ -1261,30 +1222,6 @@ fn local_files(dir: &Path) -> HashMap<(String, uuid::Uuid), String> {
     out
 }
 
-/// How long a forwarded write's second try may take ([`Mirror::forward`]).
-const RETRY_WRITE: Duration = Duration::from_secs(15);
-
-/// Why [`request_api`] failed.
-enum AskError {
-    /// The Codex answered with this error (or the request wasn't sent).
-    Answered(protocol::ApiError),
-    /// No answer came (it may have been applied).
-    Unanswered(String),
-}
-use AskError::{Answered, Unanswered};
-
-impl AskError {
-    fn into_api(self) -> protocol::ApiError {
-        match self {
-            Answered(e) => e,
-            Unanswered(e) => protocol::ApiError::new(
-                protocol::ErrorCode::Unavailable,
-                format!("the site's Codex can't be reached from this box now: {e}"),
-            ),
-        }
-    }
-}
-
 /// A request to the Codex and its answer, its errors as `ApiError`s (the Codex's own, or
 /// `unavailable` when it can't be reached).
 pub(crate) fn ask_api<T: serde::de::DeserializeOwned>(
@@ -1294,46 +1231,37 @@ pub(crate) fn ask_api<T: serde::de::DeserializeOwned>(
     body: &impl Serialize,
     timeout: Duration,
 ) -> Result<T, protocol::ApiError> {
-    request_api(channel, codex, kind, body, timeout).map_err(AskError::into_api)
-}
-
-/// [`ask_api`], telling an answer that never came from the Codex's own errors.
-fn request_api<T: serde::de::DeserializeOwned>(
-    channel: &Way,
-    codex: &str,
-    kind: &str,
-    body: &impl Serialize,
-    timeout: Duration,
-) -> Result<T, AskError> {
     use protocol::{ApiError, ErrorCode};
-    let payload = serde_json::to_vec(body)
-        .map_err(|e| Answered(ApiError::new(ErrorCode::Internal, e.to_string())))?;
+    let payload =
+        serde_json::to_vec(body).map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
     if payload.len() > idn_open_protocol::channel::MAX_PAYLOAD {
-        return Err(Answered(ApiError::new(
+        return Err(ApiError::new(
             ErrorCode::BadRequest,
             format!(
                 "too large to send to the site's Codex ({} bytes; at most {})",
                 payload.len(),
                 idn_open_protocol::channel::MAX_PAYLOAD
             ),
-        )));
+        ));
     }
-    let unavailable = |m: String| Answered(ApiError::new(ErrorCode::Unavailable, m));
+    let unavailable = |m: String| ApiError::new(ErrorCode::Unavailable, m);
     match channel.request(codex, kind, &payload, timeout) {
         Ok(Reply::Ok(b)) => serde_json::from_slice(&b).map_err(|e| {
-            Answered(ApiError::new(
+            ApiError::new(
                 ErrorCode::Internal,
                 format!("{kind}: unreadable answer from the site's Codex: {e}"),
-            ))
+            )
         }),
-        Ok(Reply::Error(e)) => Err(Answered(super::backups::remote::error_of(kind, &e))),
+        Ok(Reply::Error(e)) => Err(super::backups::remote::error_of(kind, &e)),
         Ok(Reply::Refused) => Err(unavailable(format!(
             "the site's Codex refused this box ({kind}): is it still a machine of the site?"
         ))),
         Ok(Reply::Unknown) => Err(unavailable(format!(
             "the site's Codex doesn't answer {kind} (an older server?)"
         ))),
-        Err(e) => Err(Unanswered(e.to_string())),
+        Err(e) => Err(unavailable(format!(
+            "the site's Codex can't be reached from this box now: {e}"
+        ))),
     }
 }
 
@@ -1376,12 +1304,11 @@ fn cache_status(c: &Cache, pinned: u32) -> CodexCacheStatus {
     };
     for st in c.states().values() {
         match st {
-            ItemState::Local(_) => s.cached += 1,
+            ItemState::Cached(_) => s.cached += 1,
             ItemState::Fetching { .. } | ItemState::Waiting => s.copying += 1,
             ItemState::Missing => s.missing += 1,
             ItemState::Failed(_) => s.failed += 1,
-            // Not here and neither pinned nor wanted: nothing the box keeps.
-            ItemState::NotLocal => {}
+            ItemState::NotKept => {}
         }
     }
     (s.bytes, s.cap_bytes) = c.usage();
@@ -1475,7 +1402,7 @@ fn run(me: Weak<Mirror>, sh: Weak<Shared>) {
 
 impl Mirror {
     /// The show actor and the server's runtime (once started).
-    pub fn show(&self) -> Option<(Arc<dyn Show>, tokio::runtime::Handle)> {
+    pub(crate) fn show(&self) -> Option<(Arc<dyn Show>, tokio::runtime::Handle)> {
         crate::lock(&self.show).clone()
     }
 
@@ -1543,45 +1470,7 @@ impl Mirror {
             self.poll(sh, &channel, true);
         }
         self.pin(sh);
-        self.fonts(sh, due);
         self.announce(sh);
-    }
-
-    /// The library's fonts on this show box: listed from the Codex's library at each poll
-    /// (`list`), their files as far as the cache has them (every step: a font copied here is
-    /// taken in within a second).
-    fn fonts(&self, sh: &Shared, list: bool) {
-        if sh.codex().config.role != CodexRole::Client {
-            return;
-        }
-        let (cache, lib, listed) = {
-            let l = crate::lock(&self.linked);
-            (l.cache.clone(), l.cache_lib.clone(), l.font_list.clone())
-        };
-        let (Some(cache), Some(lib)) = (cache, lib) else {
-            return;
-        };
-        let listed = match listed {
-            Some(items) if !list => items,
-            _ => match lib.fonts(None, None) {
-                Ok(items) => {
-                    crate::lock(&self.linked).font_list = Some(items.clone());
-                    items
-                }
-                Err(e) => {
-                    tracing::debug!("Codex mirror: listing the library's fonts: {e}");
-                    match listed {
-                        Some(items) => items,
-                        None => return,
-                    }
-                }
-            },
-        };
-        let fonts = super::library::font_items(listed, |it| match cache.state(&it.id) {
-            ItemState::Local(p) => (protocol::LibraryItemState::Local, Some(p)),
-            s => (super::library::cache_state(&s), None),
-        });
-        sh.library().set_fonts(fonts);
     }
 
     fn start_channel(&self, member: &Arc<Enrollment>) -> std::io::Result<Arc<Channel>> {
@@ -1683,7 +1572,6 @@ impl Mirror {
         if l.content.as_deref() == l.codex.as_deref() {
             l.content = None;
             l.cache = None;
-            l.cache_lib = None;
             l.media_link = false;
         }
         l.codex = Some(codex_fp.to_string());
@@ -1694,11 +1582,10 @@ impl Mirror {
     }
 
     /// While the media come over the site's link (at each poll, never while a file is being
-    /// copied): the library found on the site's network again (looked for when `look`: the
-    /// documents came on the network) → taken there from now on (the media cache opens again
-    /// on it, its copies kept); the link no longer carrying the shown Codex's library → the
-    /// cache over it goes.
-    fn lan_again(&self, sh: &Shared, channel: &Arc<Channel>, look: bool) {
+    /// copied): the library found on the site's network again → taken there from now on (the
+    /// media cache opens again on it, its copies kept); the link no longer carrying the shown
+    /// Codex's library → the cache over it goes.
+    fn lan_again(&self, sh: &Shared, channel: &Arc<Channel>) {
         let (content, site, busy) = {
             let l = crate::lock(&self.linked);
             if !l.media_link {
@@ -1723,7 +1610,7 @@ impl Mirror {
             self.drop_link_media();
             return;
         }
-        if busy || !look || !self.lan() {
+        if busy || !self.lan() {
             return;
         }
         if let Ok(lib) = Library::find_on_via(channel.clone(), &fp, LAN_AGAIN) {
@@ -1736,47 +1623,11 @@ impl Mirror {
         }
     }
 
-    /// While the documents of the site's Codex come over the site's link and its media still on
-    /// the site's network (their path there broken or flapping): the media too over the link
-    /// when it carries that Codex's library (at a poll, never while a file is being copied; the
-    /// same cache folder, its copies kept: [`Self::ensure_content`] opens it again on the
-    /// library over the link). Another box's own Codex keeps to the network.
-    fn link_again(&self, sh: &Shared) {
-        let (fp, busy) = {
-            let l = crate::lock(&self.linked);
-            if l.media_link || l.cache.is_none() || l.content.is_none() || l.content != l.codex {
-                return;
-            }
-            let busy = l.cache.as_ref().is_some_and(|c| {
-                c.states()
-                    .values()
-                    .any(|s| matches!(s, ItemState::Fetching { .. }))
-            });
-            (l.content.clone().unwrap_or_default(), busy)
-        };
-        let Some(server_id) = sh.codex().config.codex.clone().map(|c| c.server_id) else {
-            return;
-        };
-        if busy || !self.link_carries(sh, &server_id) {
-            return;
-        }
-        match self.link_library(sh) {
-            Ok(lib) => {
-                tracing::info!(codex = %fp, "Codex mirror: the site's Codex answers over the site's link only: its media come that way too");
-                self.adopt_over_link(&fp, Arc::new(lib));
-            }
-            Err(e) => {
-                tracing::debug!("Codex mirror: the library over the site's link: {e}");
-            }
-        }
-    }
-
     /// The media cache over the site's link goes (opened again by [`Self::ensure_content`]).
     fn drop_link_media(&self) {
         let mut l = crate::lock(&self.linked);
         l.content = None;
         l.cache = None;
-        l.cache_lib = None;
         l.media_link = false;
         if l.site_via_link {
             l.site_lib = None;
@@ -1795,7 +1646,6 @@ impl Mirror {
             // (The site's was shown: its cache opens again on the library found now.)
             l.content = None;
             l.cache = None;
-            l.cache_lib = None;
             l.media_link = false;
         }
         l.site_lib_fp = Some(codex_fp.clone());
@@ -1871,9 +1721,16 @@ impl Mirror {
             &codex_fp,
             &HelloRequest {
                 v: link::VERSION,
-                // (The site's Codex pushes changes of the collection this box copies of it.)
-                collection: following.filter(|_| config.follow == model::CodexFollow::Site),
-                fonts: super::library::box_fonts(sh),
+                // (The site's Codex pushes changes of the collection this box copies of it, or
+                // of the one it syncs with.)
+                collection: following
+                    .filter(|_| config.follow == model::CodexFollow::Site)
+                    .or_else(|| {
+                        let site = config.codex.as_ref()?;
+                        showing_own
+                            .then(|| super::sync_run::followed(&**sh, &site.server_id))
+                            .flatten()
+                    }),
                 shows,
                 own: Some(own),
             },
@@ -1906,15 +1763,7 @@ impl Mirror {
         };
         crate::lock(&self.linked).failed_hellos = 0;
         self.set_link_owner(sh, hello.link_library.clone());
-        // Media follow the documents' way, at most one move a poll (a flapping network moves
-        // them once per poll at most): onto the link when the documents went there, back on
-        // the network when they came back.
-        if way.over_link() {
-            self.lan_again(sh, lan, false);
-            self.link_again(sh);
-        } else {
-            self.lan_again(sh, lan, true);
-        }
+        self.lan_again(sh, lan);
         let channel = &way;
         let link = CodexLink {
             server_id: hello.server_id.clone(),
@@ -1965,6 +1814,8 @@ impl Mirror {
             if restores {
                 self.take_restore(sh, channel, &codex_fp);
             }
+            // The collections synced with the site's (any that moved on).
+            super::sync_run::run_due(sh, channel, &codex_fp, &hello, false);
             return;
         }
         if restores && follow == model::CodexFollow::Other {
@@ -1977,24 +1828,22 @@ impl Mirror {
             Some(c) => {
                 let name = self.shown_name(&c.server_id);
                 match self.ensure_content(sh, lan, &c.fingerprint) {
-                    Ok(()) => {
-                        match ask::<Hello>(
-                            channel,
-                            &c.fingerprint,
-                            link::HELLO,
-                            &HelloRequest {
-                                v: link::VERSION,
-                                collection: following.filter(|_| !switched),
-                                ..HelloRequest::default()
-                            },
-                        ) {
-                            Ok(h) => Some((c.fingerprint.clone(), h)),
-                            Err(e) => {
-                                self.away(&name, &e.to_string());
-                                None
-                            }
+                    Ok(()) => match ask::<Hello>(
+                        channel,
+                        &c.fingerprint,
+                        link::HELLO,
+                        &HelloRequest {
+                            v: link::VERSION,
+                            collection: following.filter(|_| !switched),
+                            ..HelloRequest::default()
+                        },
+                    ) {
+                        Ok(h) => Some((c.fingerprint.clone(), h)),
+                        Err(e) => {
+                            self.away(&name, &e.to_string());
+                            None
                         }
-                    }
+                    },
                     Err(e) => {
                         self.away(&name, &e);
                         None
@@ -2133,7 +1982,6 @@ impl Mirror {
         if l.content.is_some() {
             l.content = None;
             l.cache = None;
-            l.cache_lib = None;
             l.hello = None;
         }
     }
@@ -2204,28 +2052,18 @@ impl Mirror {
                 .cache_media()
                 .with_file_name(format!("media-{}", &fp[..fp.len().min(16)]))
         };
-        let cache = Cache::open(&dir, self.options.cache_bytes, lib.clone())
+        let cache = Cache::open(&dir, self.options.cache_bytes, lib)
             .map_err(|e| format!("the media cache didn't open: {e}"))?;
         tracing::info!(codex = %fp, dir = %dir.display(), "Codex mirror: the Codex shown found; media cache open");
-        // Every font of the library is kept here, new ones included: every box renders them.
-        if let Err(e) = cache.pin_kinds(
-            super::library::HOLDER,
-            &[super::library::FONT_KIND.to_string()],
-        ) {
-            tracing::warn!("Codex mirror: the library's fonts can't be kept on this box: {e}");
-        }
         {
             let mut l = crate::lock(&self.linked);
             l.content = Some(fp.to_string());
             l.cache = Some(cache.clone());
-            l.cache_lib = Some(lib);
-            l.font_list = None;
             l.media_link = over_link;
             if over_link {
                 l.media_note = None;
             }
             l.pins.clear();
-            l.pins_set = false;
         }
         if sh.codex().config.role == CodexRole::Client {
             sh.library().set_remote(Some(cache));
@@ -2529,12 +2367,9 @@ impl Mirror {
         });
     }
 
-    /// Pins the items the shown collection's playlists and bins use (when they changed), as
-    /// holder `vesper-codex` ([`super::library::HOLDER`]). (Pins of the holder `""` an
-    /// earlier release made are let go of.)
+    /// Pins the items the shown collection's playlists and bins use (when they changed).
     fn pin(&self, sh: &Shared) {
-        let config = sh.codex().config.clone();
-        if config.role != CodexRole::Client {
+        if sh.codex().config.role != CodexRole::Client {
             return;
         }
         let Some(cache) = crate::lock(&self.linked).cache.clone() else {
@@ -2542,18 +2377,13 @@ impl Mirror {
         };
         let items = scheduled_items(&sh.data().content);
         let mut l = crate::lock(&self.linked);
-        if l.pins == items && l.pins_set {
+        if l.pins == items {
             return;
         }
         let ids: Vec<String> = items.iter().cloned().collect();
-        if let Err(e) = cache.pins(super::library::HOLDER, "set", &ids) {
-            tracing::warn!("Codex mirror: the scheduled media aren't pinned: {e}");
-            return;
-        }
-        let _ = cache.pins("", "set", &[]);
+        cache.pin(&ids);
         tracing::debug!(items = ids.len(), "Codex mirror: scheduled media pinned");
         l.pins = items;
-        l.pins_set = true;
     }
 
     /// `codexChanged` (status) when the status changed meaningfully (not on every byte).

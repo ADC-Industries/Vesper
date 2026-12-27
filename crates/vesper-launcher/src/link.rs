@@ -33,18 +33,10 @@
 //! - **The proxy's port** is [`protocol::LINK_PROXY_PORT`] when free (any free one
 //!   otherwise), so an app's connection through it comes back after a Launcher restart.
 //!
-//! - **Joined off site first** ([`crate::offsite`]): a PC asking to join with an off-site join
-//!   token holds a Node that is on no site yet ([`LinkSlot::asking`]); admitted, it runs a
-//!   link whose proxy opens only the site's pairing
-//!   service ([`protocol::LINK_PAIRING_SERVICE`]; [`PcLink::pairing_only`]) and is not offered
-//!   to the apps; once paired, the same Node's proxy opens the Vesper API, and the keys' file
-//!   names the proxy as the site's server ([`vesper_client::SiteKeys::via_link`]).
-//!
 //! [`run`] does all of it, looking every [`LOOK_EVERY`].
 
 use crate::launcher::Launcher;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use vesper_link_client::local::LocalApi;
@@ -60,82 +52,26 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// The running link: the Node and its proxy.
 pub struct PcLink {
-    pub(crate) node: Arc<LinkNode>,
-    pub(crate) proxy: Proxy,
-    /// Joined off site and not paired yet: the proxy opens the site's pairing service only
-    /// ([`crate::offsite`]), and the apps aren't given it.
-    pub(crate) pairing_only: bool,
+    node: Arc<LinkNode>,
+    proxy: Proxy,
 }
 
 /// In the link's folder: the PC joined through the machine's Node (no Node of its own).
 const ON_MACHINE_NODE: &str = "machine-node";
-/// In the link's folder: the PC joins the site with an off-site join token and isn't paired
-/// yet ([`crate::offsite`]; never the token): `asking <unix seconds>` while it asks to join
-/// (since when), empty once admitted. Removed once it is paired.
-pub(crate) const OFF_SITE: &str = "off-site-join";
 
 /// What the Launcher keeps of the link (the pairing's token is in the keys' file).
 #[derive(Default)]
 pub struct LinkSlot {
     /// The link while it runs.
     pub(crate) running: Mutex<Option<PcLink>>,
-    /// An off-site join asking to join ([`crate::offsite`]): its Node, on no site yet (no
-    /// proxy, nothing of the site reachable) until an administrator there admits it.
-    pub(crate) asking: Mutex<Option<Arc<LinkNode>>>,
     /// Why it couldn't start, last.
     pub(crate) error: Mutex<Option<String>>,
     /// When it last failed to start, and the pairing's token it tried (`None`: none; another
     /// token is tried at once).
     pub(crate) failed: Mutex<Option<(std::time::Instant, Option<String>)>>,
-    /// The off-site join's pairing loop now ([`crate::offsite`]): a loop whose number this no
-    /// longer is stops (cancelled, left, joined again).
-    pub(crate) off_site_gen: std::sync::atomic::AtomicU64,
-    /// An off-site join is getting onto the link now: nothing else starts a Node meanwhile.
-    pub(crate) off_site_busy: std::sync::atomic::AtomicBool,
-    /// Leaves of the link under way ([`Leaving`]): no Node starts in the link's folder until
-    /// they are done (each removes that folder when it ends).
-    pub(crate) leaving: Arc<AtomicUsize>,
 }
 
-impl LinkSlot {
-    /// A leave of the link is under way ([`Leaving`]).
-    pub(crate) fn leaving(&self) -> bool {
-        self.leaving.load(Ordering::SeqCst) > 0
-    }
-
-    /// A leave of the link starts: counted until the returned mark is dropped. Made while the
-    /// running link is taken (under its lock), so whoever sees no link sees the leave.
-    pub(crate) fn leave_starts(&self) -> Leaving {
-        self.leaving.fetch_add(1, Ordering::SeqCst);
-        Leaving(self.leaving.clone())
-    }
-}
-
-/// One leave of the site's link under way (its Node leaving and stopping, the link's folder
-/// being removed, on a thread): counted in [`LinkSlot::leaving`] until dropped. A Node started
-/// in that folder meanwhile would have its state removed under it.
-pub(crate) struct Leaving(Arc<AtomicUsize>);
-
-impl Drop for Leaving {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Waits (blocking) until no leave of the link is under way (`leaving`), at most `within`:
-/// `false` if one still is.
-pub(crate) fn wait_left(leaving: &AtomicUsize, within: Duration) -> bool {
-    let until = std::time::Instant::now() + within;
-    while leaving.load(Ordering::SeqCst) > 0 {
-        if std::time::Instant::now() >= until {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    true
-}
-
-pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -186,18 +122,6 @@ impl Launcher {
             })
             .unwrap_or_default();
         let view = match lock(&self.link.running).as_ref() {
-            // Joined off site, not paired: nothing of the server's for the apps yet.
-            Some(l) if l.pairing_only => {
-                let s = l.node.state();
-                protocol::LauncherLink {
-                    enrolled: s.enrolled,
-                    connected: s.connected,
-                    transport: s.transport,
-                    address: s.address,
-                    error: s.error.or(error),
-                    ..Default::default()
-                }
-            }
             Some(l) => {
                 let s = l.node.state();
                 protocol::LauncherLink {
@@ -235,10 +159,9 @@ impl Launcher {
             None => (None, None),
         };
         // A product installed or removed since: the link moves to the machine's one Node.
-        // (Not an off-site join waiting to be paired: its pairing loop owns it.)
-        let wrong = lock(&self.link.running).as_ref().is_some_and(|l| {
-            !l.pairing_only && l.node.machine_api().is_some() != machine.is_some()
-        });
+        let wrong = lock(&self.link.running)
+            .as_ref()
+            .is_some_and(|l| l.node.machine_api().is_some() != machine.is_some());
         if wrong {
             self.link_drop(false).await;
             tracing::warn!(
@@ -246,36 +169,10 @@ impl Launcher {
             );
         }
         let running = lock(&self.link.running).is_some();
-        let pairing_only = lock(&self.link.running)
-            .as_ref()
-            .is_some_and(|l| l.pairing_only);
-        // A leave of the link under way (read after the link: one taken meanwhile is seen):
-        // no Node starts in its folder until it is done; the next look goes on.
-        if self.link.leaving() {
-            return;
-        }
-        let asking = lock(&self.link.asking).is_some();
         match site {
-            // An off-site join waiting to be paired: its pairing loop owns the link.
-            None if pairing_only => {}
-            // An off-site join asking to join: its own loop owns the Node.
-            None if asking => {}
             None if running => {
                 self.link_drop(true).await;
                 tracing::info!("the PC's link: left with the site");
-            }
-            // Joined off site before a restart, not paired yet: on the link again, asking.
-            None if !self
-                .link
-                .off_site_busy
-                .load(std::sync::atomic::Ordering::SeqCst)
-                && crate::offsite::waiting_to_pair(&self.link_dir()) =>
-            {
-                self.off_site_resume().await;
-            }
-            // Paired after joining off site: the same link, now to the Vesper API.
-            Some(_) if pairing_only => {
-                self.off_site_paired().await;
             }
             // A new pairing's token while a link runs: that link is the old pairing's.
             Some(site) if running && site.link_token.is_some() => {
@@ -398,14 +295,7 @@ impl Launcher {
                 match p {
                     Ok(p) => {
                         *lock(&self.link.error) = None;
-                        if site.via_link {
-                            self.via_link_server(&p.url());
-                        }
-                        *lock(&self.link.running) = Some(PcLink {
-                            node,
-                            proxy: p,
-                            pairing_only: false,
-                        });
+                        *lock(&self.link.running) = Some(PcLink { node, proxy: p });
                     }
                     Err(e) => {
                         tracing::warn!("the PC's link: its proxy didn't start: {e}");
@@ -421,34 +311,10 @@ impl Launcher {
 }
 
 impl Launcher {
-    /// A PC joined off site ([`vesper_client::SiteKeys::via_link`]) reaches its server through
-    /// the proxy at `url`: the keys' file says so when the proxy's port changed (taken).
-    pub(crate) fn via_link_server(&self, url: &str) {
-        let mut g = lock(&self.site);
-        let Some(s) = g.as_mut().filter(|s| s.via_link && s.server != url) else {
-            return;
-        };
-        let mut next = s.clone();
-        next.server = url.to_string();
-        match next.write(&crate::setup::site_path(&self.config().state_dir)) {
-            Ok(()) => {
-                tracing::info!(proxy = %url, "the PC's link: the site's server is reached through the proxy here");
-                *s = next;
-            }
-            Err(e) => {
-                tracing::warn!("the PC's link: noting the proxy's address in the keys' file: {e}")
-            }
-        }
-    }
-
     /// Stops the running link and removes its Node's state; `leave`: leaves the site first
     /// (the machine left it; a new pairing's link replaces an old one without).
-    pub(crate) async fn link_drop(&self, leave: bool) {
-        let (l, leaving) = {
-            let mut running = lock(&self.link.running);
-            let leaving = running.is_some().then(|| self.link.leave_starts());
-            (running.take(), leaving)
-        };
+    async fn link_drop(&self, leave: bool) {
+        let l = lock(&self.link.running).take();
         let dir = self.link_dir();
         let Some(l) = l else { return };
         drop(l.proxy);
@@ -461,7 +327,6 @@ impl Launcher {
                 let _ = n.stop();
             }
             let _ = std::fs::remove_dir_all(&dir);
-            drop(leaving);
         })
         .await;
     }
@@ -540,30 +405,6 @@ mod tests {
     use super::*;
     use protocol::{PairedKey, PcApp};
 
-    #[test]
-    fn a_leave_under_way_holds_new_nodes_back_until_it_ends() {
-        let slot = LinkSlot::default();
-        assert!(!slot.leaving());
-        assert!(wait_left(&slot.leaving, Duration::ZERO));
-        let a = slot.leave_starts();
-        let b = slot.leave_starts();
-        assert!(slot.leaving());
-        assert!(
-            !wait_left(&slot.leaving, Duration::from_millis(100)),
-            "not while one is under way"
-        );
-        drop(a);
-        assert!(slot.leaving(), "the other still is");
-        // Ended on another thread (as a cancelled join's leave is): the wait sees it.
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            drop(b);
-        });
-        assert!(wait_left(&slot.leaving, Duration::from_secs(10)));
-        assert!(!slot.leaving());
-        t.join().unwrap();
-    }
-
     fn keys() -> vesper_client::SiteKeys {
         vesper_client::SiteKeys {
             server: "http://192.0.2.10:5555".into(),
@@ -585,7 +426,6 @@ mod tests {
             )]
             .into(),
             link_token: None,
-            via_link: false,
         }
     }
 

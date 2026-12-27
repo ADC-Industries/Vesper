@@ -19,9 +19,6 @@
   import { useLive } from "../../live";
   import { RESTART_AFTER, formatTime, fraction, positionAt, seekTarget, stepAction } from "./transport";
   import { audioTransport, binRows, dbToFader, faderToDb, formatDb, playlistRows, roundDb, throttle } from "./audio";
-  import { sortBinItems } from "../../listSort";
-  import { listSorts } from "../../state/listSorts.svelte";
-  import { binOrder } from "../../state/liveUses.svelte";
 
   const live = useLive();
   const transport = live.transport;
@@ -88,11 +85,10 @@
   }
 
   /** Videos of the bin shown in the Media tab (what Previous / Next step through). */
-  // A "Last used" order stays as the bin was opened (binOrder): Next doesn't ping-pong.
-  let binVideos = $derived(sortBinItems(mediaState.mediaBin?.items ?? [], listSorts.get("binItems"), binOrder.of("binItems", mediaState.mediaBin, listSorts.get("binItems"))).filter((i) => i.kind === "video" && i.enabled && i.availability !== "missing").map((i) => i.asset));
+  let binVideos = $derived((mediaState.mediaBin?.items ?? []).filter((i) => i.kind === "video" && i.enabled && i.availability !== "missing").map((i) => i.asset));
   /** Tracks of the Audio tab's bin (a playlist steps on the server). */
   let binTracks = $derived.by(() => {
-    if (mediaState.audioSource?.kind === "bin" && mediaState.audioBin) return sortBinItems(binRows(mediaState.audioBin), listSorts.get("audioBin"), binOrder.of("audioBin", mediaState.audioBin, listSorts.get("audioBin"))).flatMap((r) => (r.asset && r.online ? [r.asset] : []));
+    if (mediaState.audioSource?.kind === "bin" && mediaState.audioBin) return binRows(mediaState.audioBin).flatMap((r) => (r.asset && r.online ? [r.asset] : []));
     if (mediaState.audioPlaylist) return playlistRows(mediaState.audioPlaylist, mediaState.audioDurations).flatMap((r) => (r.asset ? [r.asset] : []));
     return [];
   });

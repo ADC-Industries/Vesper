@@ -5,7 +5,6 @@
 import type { Color, MessageEntry } from "$protocol";
 import type { AppActionId } from "../shell/shortcuts";
 import type { MenuItem } from "../shell/menu";
-import type { ContentsHolder, DeleteAnswer } from "../deletes";
 import { isMode, parseRoute, routeAvailable, routeHash, type Mode, type PageId, type Route } from "../shell/pages";
 import { HEADER_COLORS, session } from "./session.svelte";
 import { libraryState } from "./library.svelte";
@@ -26,22 +25,6 @@ export interface PromptRequest {
   confirm: string;
   danger?: boolean;
   resolve: (r: { value: string; color?: Color } | null) => void;
-}
-
-/** A delete's question (see DeleteDialog): what happens to a folder's or bin's contents. */
-export interface DeleteAsk {
-  title: string;
-  /** Today's confirmation text ("Delete “Sunday”?"). */
-  message: string;
-  /** The contents question, when it holds anything. */
-  contents?: {
-    holder: ContentsHolder;
-    /** "It holds 3 playlists." */
-    what: string;
-    /** The move picker's choices (another bin, or a folder; `""` = the top level). */
-    targets: { value: string; label: string }[];
-  };
-  resolve: (a: DeleteAnswer | null) => void;
 }
 
 /** What the export / print dialog does: slides as a PDF or images, the order of service, print. */
@@ -85,8 +68,6 @@ class Shell {
   pageEditing = $state(false);
   contextMenu = $state.raw<{ x: number; y: number; items: MenuItem[] } | null>(null);
   prompt = $state.raw<PromptRequest | null>(null);
-  /** The delete question (`askDelete`). */
-  deleteAsk = $state.raw<DeleteAsk | null>(null);
   /** The message editor dialog (null entry: a new message). */
   messageEditor = $state.raw<{ entry: MessageEntry | null } | null>(null);
   /** The ChordPro dialog (batch 16): import a song, or add a ChordPro file's chords to one. */
@@ -220,11 +201,6 @@ class Shell {
       this.prompt = null;
       p.resolve(null);
     }
-    if (this.deleteAsk) {
-      const d = this.deleteAsk;
-      this.deleteAsk = null;
-      d.resolve(null);
-    }
   }
 
   setMode(m: Mode) {
@@ -260,11 +236,6 @@ class Shell {
       this.prompt = null;
       p.resolve(null);
     }
-    if (this.deleteAsk) {
-      const d = this.deleteAsk;
-      this.deleteAsk = null;
-      d.resolve(null);
-    }
     return true;
   }
 
@@ -292,7 +263,6 @@ class Shell {
       this.songSelect !== null ||
       this.popover !== null ||
       this.prompt !== null ||
-      this.deleteAsk !== null ||
       this.contextMenu !== null
     );
   }
@@ -371,18 +341,6 @@ class Shell {
 
   async confirm(title: string, message: string, confirm = "Delete", danger = true): Promise<boolean> {
     return !!(await this.ask({ kind: "confirm", title, message, confirm, danger }));
-  }
-
-  /**
-   * Asks before a delete. Nothing inside: the plain confirmation. Otherwise one dialog asks
-   * what happens to the contents. Null when cancelled.
-   */
-  async askDelete(req: Omit<DeleteAsk, "resolve">): Promise<DeleteAnswer | null> {
-    if (!req.contents) return (await this.confirm(req.title, req.message)) ? {} : null;
-    this.contextMenu = null;
-    this.popover = null;
-    this.deleteAsk?.resolve(null);
-    return new Promise((resolve) => (this.deleteAsk = { ...req, resolve }));
   }
 
   async askHeader(title: string, name = "", color?: Color): Promise<{ name: string; color: Color } | null> {
