@@ -379,12 +379,13 @@ upgrade, and the Windows installer moves an earlier `idn-plugin-host.exe` aside 
 ## Bible translations
 
 The server ships public-domain Bible translations so the Bible page works offline on every box.
-`scripts/fetch-scripture.sh` downloads them, each **pinned by URL and SHA-256**, into
+`scripts/fetch-scripture.sh` downloads them, each text **pinned by URL and SHA-256** (the text's, not its zip's), into
 `target/scripture-download/` and converts them (`vesper-scripture-convert`, in
 `crates/vesper-scripture`) into Vesper's translation format in `$CARGO_TARGET_DIR/scripture/`
 (default `target/scripture/`), with `SOURCES.txt` recording each source and licence. Neither
 folder is committed. Both package scripts run it when they build (or take
-`VESPER_SCRIPTURE_DIR`), and refuse to package without at least one translation.
+`VESPER_SCRIPTURE_DIR`), and stop when one is missing (`SCRIPTURE_ALLOW_MISSING=1` goes on
+without it, with at least one).
 
 | ID | Translation | Source | Licence |
 |---|---|---|---|
