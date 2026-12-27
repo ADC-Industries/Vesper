@@ -3,9 +3,9 @@ import { followLink, parseLink, type LinkTarget } from "./link";
 
 describe("parseLink", () => {
   it("reads a page link in its usual forms", () => {
-    for (const url of ["vesper-oriel://site", "vesper-oriel://site/", "VESPER-ORIEL://Site", "vesper-oriel:site", "vesper-oriel:///site", " vesper-oriel://site "])
-      expect(parseLink(url), url).toEqual({ route: "site", server: null });
-    expect(parseLink("vesper-oriel://library")).toEqual({ route: "library", server: null });
+    for (const url of ["vesper-oriel://library", "vesper-oriel://library/", "VESPER-ORIEL://Library", "vesper-oriel:library", "vesper-oriel:///library", " vesper-oriel://library "])
+      expect(parseLink(url), url).toEqual({ route: "library", server: null });
+    expect(parseLink("vesper-oriel://screens")).toEqual({ route: "screens", server: null });
     expect(parseLink("vesper-oriel://settings")).toEqual({ route: "settings", server: null });
   });
 
@@ -15,15 +15,16 @@ describe("parseLink", () => {
   });
 
   it("takes the server to connect to", () => {
-    expect(parseLink("vesper-oriel://site?server=127.0.0.1:5555")).toEqual({ route: "site", server: "127.0.0.1:5555" });
-    expect(parseLink("vesper-oriel://site/?server=192.0.2.7")).toEqual({ route: "site", server: "192.0.2.7" });
+    expect(parseLink("vesper-oriel://library?server=127.0.0.1:5555")).toEqual({ route: "library", server: "127.0.0.1:5555" });
+    expect(parseLink("vesper-oriel://library/?server=192.0.2.7")).toEqual({ route: "library", server: "192.0.2.7" });
   });
 
   it("ignores other schemes and unknown pages", () => {
     expect(parseLink("https://example.com/site")).toBeNull();
     expect(parseLink("vesper-orielx://site")).toBeNull();
     expect(parseLink("vesper-oriel://nowhere")).toBeNull();
-    expect(parseLink("vesper-oriel://site/devices")).toBeNull();
+    expect(parseLink("vesper-oriel://site")).toBeNull();
+    expect(parseLink("vesper-oriel://library/songs")).toBeNull();
     expect(parseLink("not a link")).toBeNull();
   });
 });
@@ -42,26 +43,26 @@ describe("followLink", () => {
 
   it("connected: opens the page", async () => {
     const { t, log } = target(true);
-    expect(await followLink("vesper-oriel://site", t)).toBe(true);
-    expect(log).toEqual(["hash #/site"]);
+    expect(await followLink("vesper-oriel://library", t)).toBe(true);
+    expect(log).toEqual(["hash #/library"]);
   });
 
   it("not connected: the page, then the server on this PC", async () => {
     const { t, log } = target(false);
-    await followLink("vesper-oriel://site", t);
-    expect(log).toEqual(["hash #/site", "connect 127.0.0.1:5555"]);
+    await followLink("vesper-oriel://library", t);
+    expect(log).toEqual(["hash #/library", "connect 127.0.0.1:5555"]);
   });
 
   it("not connected, with a server: that server", async () => {
     const { t, log } = target(false);
-    await followLink("vesper-oriel://site?server=192.0.2.7:5555", t);
-    expect(log).toEqual(["hash #/site", "connect 192.0.2.7:5555"]);
+    await followLink("vesper-oriel://library?server=192.0.2.7:5555", t);
+    expect(log).toEqual(["hash #/library", "connect 192.0.2.7:5555"]);
   });
 
   it("while connecting or pairing: only the page (opened once connected)", async () => {
     const { t, log } = target(false, true);
-    await followLink("vesper-oriel://site", t);
-    expect(log).toEqual(["hash #/site"]);
+    await followLink("vesper-oriel://library", t);
+    expect(log).toEqual(["hash #/library"]);
   });
 
   it("open and unknown links change nothing", async () => {

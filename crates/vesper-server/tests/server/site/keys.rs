@@ -556,7 +556,8 @@ async fn a_box_whose_site_has_other_machines_refuses_to_join() {
     assert_eq!(body["site"]["siteName"], site_name, "{body}");
     let msg = e["message"].as_str().unwrap();
     assert!(
-        msg.contains("no other server's site to leave") && msg.contains("Site ▸ Security"),
+        msg.contains("no other server's site to leave")
+            && msg.contains("Vesper Site Manager ▸ Security"),
         "{msg}"
     );
     drop(one);
@@ -1310,6 +1311,7 @@ async fn pairing_keys_never_used_are_revoked_after_a_day() {
         states,
         [
             ("oriel", "notInstalled"),
+            ("site-manager", "notInstalled"),
             ("transept", "notInstalled"),
             ("cantor", "notInstalled")
         ],

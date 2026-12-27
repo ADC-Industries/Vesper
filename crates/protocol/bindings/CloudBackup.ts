@@ -3,6 +3,7 @@ import type { CloudBackupSettings } from "./CloudBackupSettings";
 import type { CloudMachine } from "./CloudMachine";
 import type { CloudProgram } from "./CloudProgram";
 import type { CloudVerify } from "./CloudVerify";
+import type { SiteBackups } from "./SiteBackups";
 
 /**
  * `GET /api/v1/site/cloud-backup` (admins), and the answer to its changes.
@@ -17,11 +18,13 @@ settings: CloudBackupSettings,
  */
 program: CloudProgram, 
 /**
- * The sign-in can't be opened on this server (a site backup restored onto another
- * machine): why. Set the remote again; meanwhile "Back up now" and every change but
- * turning the backup off are refused.
+ * The location set can't be used (removed, or its sign-in can't be read here): why.
  */
-signInError?: string, 
+locationError?: string, 
+/**
+ * The site's scheduled backups, which the `site` copy sends on.
+ */
+siteBackups: SiteBackups, 
 /**
  * The last "Back up now" (Unix seconds).
  */

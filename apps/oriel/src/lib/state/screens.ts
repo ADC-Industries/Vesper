@@ -109,7 +109,7 @@ export function screenRole(s: Screen): "audience" | "stage" | "signage" {
 }
 
 /** Operator screens (Configure Screens): signage channels' screens are made and kept by their
- * channel (Site ▸ Signage), never configured here (H02-7). */
+ * channel (the Signage page), never configured here (H02-7). */
 export function operatorScreens<T extends Screen>(screens: T[]): T[] {
   return screens.filter((s) => screenRole(s) !== "signage");
 }

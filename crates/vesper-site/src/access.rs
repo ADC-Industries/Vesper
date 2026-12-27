@@ -61,7 +61,7 @@ impl Site {
         actor.client = c.name.clone();
         actor.client_id = Some(c.id.clone());
         let idle = self.cfg.unlock_idle;
-        let (level, damaged, pc, session) = {
+        let (level, pc, session) = {
             let mut st = lock(&self.state);
             let pc = pcs::pc_of(&st.stored, &c.id);
             let session = match (&c.session, &pc) {
@@ -82,7 +82,7 @@ impl Site {
                 }
                 _ => None,
             };
-            (st.stored.access, st.stored.damaged, pc, session)
+            (st.stored.access, pc, session)
         };
         actor.access = level;
         let pc_role = pc.as_ref().map(|(_, p)| pcs_role(p));
@@ -107,10 +107,9 @@ impl Site {
                 }
             },
             AccessSetup::Users => {
-                let users = self.users();
                 let signed = session.and_then(|(token, s)| {
                     let u = s.user?;
-                    users.role(&u).map(|r| (token, u, r))
+                    self.users().role(&u).map(|r| (token, u, r))
                 });
                 match signed {
                     Some((token, u, r)) => {
@@ -120,10 +119,8 @@ impl Site {
                         actor.signed_in = true;
                         actor.session = Some(token);
                     }
-                    // After a damaged site.json, fail closed (the access may have been
-                    // `operatorPcs`).
-                    None if damaged => actor.role = Some(Role::Viewer),
-                    None if !has_admin_user(&users) => (actor.user, actor.role) = admin(),
+                    // Also with no admin user left (a damaged users' file, or removed on
+                    // another tool): the server machine puts that right (`noAdminUser`).
                     None => actor.role = Some(Role::Viewer),
                 }
             }
@@ -240,10 +237,18 @@ impl Site {
                 "too many sign-in attempts; wait a minute",
             ));
         }
-        let verified = (user != idn_users::ADMIN)
-            .then(|| self.users().verify(user, password, None))
-            .flatten();
         let detail = json!({"user": user});
+        let verified = if user == idn_users::ADMIN {
+            None
+        } else {
+            // The users can't be read just now: nothing is known about the password.
+            self.users().verify(user, password, None).map_err(|e| {
+                let why = format!("the users can't be read: {e}");
+                self.audit(actor, "sign_in", &detail, Some(&why));
+                tracing::warn!("a sign-in couldn't be checked: {why}");
+                busy("The sign-in couldn't be checked just now")
+            })?
+        };
         let Some((name, role)) = verified else {
             self.audit(actor, "sign_in", &detail, Some("wrong user or password"));
             return Err(api_err(ErrorCode::Unauthorized, "wrong user or password"));
@@ -608,6 +613,8 @@ impl Site {
         idn_node.admission_problem = self.own_node_problem();
         let setup = self.setup_state(actor);
         let h = self.handle();
+        let no_admin_user = actor.access == AccessSetup::Users
+            && matches!(has_admin_user(&self.users()), Ok(false));
         let st = lock(&self.state);
         let settings = self.settings_of(&st);
         let api = h.as_ref().and_then(|h| h.api());
@@ -631,6 +638,7 @@ impl Site {
                 None
             },
             settings_damaged: st.stored.damaged,
+            no_admin_user,
             join_mode: st.stored.join_mode,
             pairing_open: h.as_ref().is_some_and(|h| h.authority().pairing_open()),
             site_id: h.as_ref().map(|h| h.authority().site_id()),
@@ -733,14 +741,13 @@ impl Site {
                     None,
                 );
             }
-            if want.access == AccessSetup::Users && !has_admin_user(&self.users()) {
-                return fail(
-                    api_err(
-                        ErrorCode::Conflict,
-                        "access \"users\" needs an admin user: add a user with the role admin first",
-                    ),
-                    None,
-                );
+            if want.access == AccessSetup::Users
+                && let Err(e) = needs_admin_user(
+                    &self.users(),
+                    "access \"users\" needs an admin user: add a user with the role admin first",
+                )
+            {
+                return fail(e, None);
             }
         }
         if want.enabled != current.enabled {

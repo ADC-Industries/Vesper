@@ -73,12 +73,12 @@ pub fn site_discovery_address(typed: &str) -> Result<String, String> {
 pub fn leave_elsewhere_message(server: &str) -> String {
     format!(
         "this server isn't the site's server: leave through the site's server (the machine at \
-         {server}), or an admin removes this PC in Site ▸ PCs there"
+         {server}), or an admin removes this PC in Vesper Site Manager ▸ PCs there"
     )
 }
 
 /// A `409 siteRunHere` in plain words: the site's server runs on this machine, so there is no
-/// other server's site to leave, and what to do instead (Site ▸ Security's "Join that site",
+/// other server's site to leave, and what to do instead (Vesper Site Manager ▸ Security's "Join that site",
 /// once the site's other machines are gone). The same sentence everywhere: the server's answer
 /// to `POST /api/v1/site/leave`, the Launcher's refusal to leave (its window, `vesper-launcher
 /// leave`), and Oriel's `siteRunHereText` (`apps/oriel/src/lib/state/siteRunHere.ts`, which
@@ -86,7 +86,7 @@ pub fn leave_elsewhere_message(server: &str) -> String {
 pub fn site_run_here_message(site: &crate::ErrorSite) -> String {
     format!(
         "{} runs the site “{}” itself, so there is no other server's site to leave. To make it \
-         part of another server's site, use “Join that site” under This server on Site ▸ \
+         part of another server's site, use “Join that site” under This server on Vesper Site Manager ▸ \
          Security (this site's other machines leave or are removed first).",
         site.server_name, site.site_name
     )
@@ -182,7 +182,7 @@ pub struct SiteStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub error: Option<String>,
-    /// Why the running Site Manager serves no API (its admin panel), e.g. its port taken by
+    /// Why the running Site Manager serves no API, e.g. its port taken by
     /// another program; no other port is tried. Its discovery server and the site's authority
     /// run, but what needs the API (pairing a client, API keys, changes run as a user) answers
     /// errors. Only while running; gone at the next start with the API.
@@ -190,12 +190,18 @@ pub struct SiteStatus {
     #[ts(optional)]
     pub api_error: Option<String>,
     /// The site settings (`site.json`) were damaged at start: this server started with access
-    /// `users` and counts the site as set up, and a PC nobody signed in on only reads (even
-    /// with no admin user) until an admin sets the access again (`PUT /api/v1/site/settings`, from
-    /// the server machine or signed in as an admin), which clears it.
+    /// `users` and counts the site as set up, and a PC nobody signed in on only reads until an
+    /// admin sets the access again (`PUT /api/v1/site/settings`, from the server machine or
+    /// signed in as an admin), which clears it.
     #[ts(optional, as = "Option<bool>")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub settings_damaged: bool,
+    /// The access is `users` and the site has no admin user (its users' file was damaged, or
+    /// the last one was removed on another tool): paired PCs only read until an admin user is
+    /// added on the server machine.
+    #[ts(optional, as = "Option<bool>")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_admin_user: bool,
     /// How machines join.
     pub join_mode: JoinMode,
     /// The approval window is open: machines without a code may ask now.
@@ -1181,7 +1187,8 @@ pub enum SiteEventName {
     /// A machine asks to join (`requestId`; refetch the join requests).
     JoinRequested,
     /// A join request left the list (`requestId`): withdrawn (the machine stopped asking, the
-    /// window closed) or answered (a `device_joined` or `join_denied` says which).
+    /// window closed), answered (a `device_joined` or `join_denied` says which), or approved
+    /// with the approval not saved (no `device_joined` then: it isn't in the site).
     JoinCancelled,
     /// A machine joined the site (approved, or by code).
     DeviceJoined,
@@ -1195,6 +1202,9 @@ pub enum SiteEventName {
     JoinRefused,
     /// A machine approved by code withdrew: its person didn't confirm the code on it.
     JoinWithdrawn,
+    /// A machine was approved, but the site couldn't keep it (`detail.reason`: its disk): it
+    /// isn't in the site and may ask again.
+    JoinFailed,
     /// A machine was removed from the site.
     DeviceRevoked,
     /// A join code was issued.
@@ -1214,8 +1224,8 @@ pub enum SiteEventName {
     AlreadyInSite,
     /// (A machine) the Site Manager can't be reached.
     SiteManagerUnreachable,
-    /// (A machine) it was removed from its site.
-    Revoked,
+    /// (A machine) it was removed from its site (`detail.over`: let in again).
+    SiteRevoked,
     /// (A machine) two Site Managers claim the network.
     TwoSites,
     /// A client asks to pair and waits for approval (`detail.pairing`: its id in
@@ -1256,7 +1266,7 @@ pub enum SiteEventLevel {
 pub struct SiteEvent {
     /// Its name: a [`SiteEventName`], or a newer one.
     #[ts(
-        type = "\"join_requested\" | \"join_cancelled\" | \"device_joined\" | \"device_online\" | \"device_offline\" | \"join_denied\" | \"join_refused\" | \"join_withdrawn\" | \"device_revoked\" | \"join_code_issued\" | \"join_code_used\" | \"join_code_wrong\" | \"join_code_burned\" | \"join_code_expired\" | \"join_code_cancelled\" | \"already_in_site\" | \"site_manager_unreachable\" | \"revoked\" | \"two_sites\" | \"key_requested\" | \"key_request_cancelled\" | \"device_left\" | \"join_waiting\" | \"join_waiting_ended\" | (string & {})"
+        type = "\"join_requested\" | \"join_cancelled\" | \"device_joined\" | \"device_online\" | \"device_offline\" | \"join_denied\" | \"join_refused\" | \"join_withdrawn\" | \"join_failed\" | \"device_revoked\" | \"join_code_issued\" | \"join_code_used\" | \"join_code_wrong\" | \"join_code_burned\" | \"join_code_expired\" | \"join_code_cancelled\" | \"already_in_site\" | \"site_manager_unreachable\" | \"site_revoked\" | \"two_sites\" | \"key_requested\" | \"key_request_cancelled\" | \"device_left\" | \"join_waiting\" | \"join_waiting_ended\" | (string & {})"
     )]
     pub name: String,
     /// Level.
@@ -1327,9 +1337,12 @@ pub enum SitePart {
     PairingCodes,
     /// `GET /api/v1/site/remote-access`: its settings changed, or the link started or stopped.
     RemoteAccess,
-    /// `GET /api/v1/site/cloud-backup`: its settings changed, or a "Back up now" or a Google
-    /// Drive sign-in was made (its status moves on its own: read it again while shown).
+    /// `GET /api/v1/site/cloud-backup`: its settings changed, or a "Back up now" was
+    /// made (its status moves on its own: read it again while shown).
     CloudBackup,
+    /// `GET /api/v1/site/storage`: a storage location or the hold on transfers changed, or a
+    /// location stopped or started working.
+    Storage,
 }
 
 /// A client's pairing waiting for a site admin's approval (`GET /api/v1/site/pairings`):
@@ -1457,7 +1470,7 @@ mod tests {
             site_run_here_message(&site),
             "BOX-1 runs the site “Test Site” itself, so there is no other server's site to \
              leave. To make it part of another server's site, use “Join that site” under This \
-             server on Site ▸ Security (this site's other machines leave or are removed first)."
+             server on Vesper Site Manager ▸ Security (this site's other machines leave or are removed first)."
         );
     }
 
@@ -1516,7 +1529,7 @@ mod tests {
         let decl = <SiteEvent as TS>::decl(&cfg);
         let names = <SiteEventName as TS>::decl(&cfg);
         let listed: Vec<&str> = names.split('"').skip(1).step_by(2).collect();
-        assert_eq!(listed.len(), 24, "{names}");
+        assert_eq!(listed.len(), 25, "{names}");
         for n in listed {
             assert!(
                 decl.contains(&format!("\"{n}\"")),

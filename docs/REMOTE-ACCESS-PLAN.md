@@ -30,7 +30,7 @@ site"). The wire format is in `crates/protocol/README.md`, "Remote access".
    same step.
 5. `cloudflared` is not bundled: the Launcher installs it as a dependency when the Cloudflare
    tunnel is turned on and keeps it updated (official Cloudflare builds, verified).
-6. The settings live in the site server's settings (Oriel: Site ▸ Remote access, site server
+6. The settings live in the site server's settings (Vesper Site Manager ▸ Remote access, site server
    only).
 
 ## R4: remote access on the Site Manager's host API (done)
@@ -74,7 +74,7 @@ exactly this page, and Vesper's page is now UI over it:
   on Windows). Which Windows folder IDN means, and whether a tunnel set through the API takes
   `IDN_CLOUDFLARED`, is asked of IDN; until answered the Windows install stays where it was.
 - **Firewall:** UDP 29206 (the door) and the link's HTTP port only (`docs/PACKAGING.md`).
-- Oriel: Site ▸ Remote access keeps its look; the master switch is gone; a "From outside" block
+- Vesper Site Manager ▸ Remote access keeps its look; the master switch is gone; a "From outside" block
   says each service's reach in plain words ("On the fast path", "Only over HTTPS, slower",
   "Not from off site"); a Site media card; Apply says whether it restarts the link.
 
@@ -111,7 +111,7 @@ exactly this page, and Vesper's page is now UI over it:
 
 ### R2 Oriel (done)
 
-Site ▸ Remote access (`apps/oriel/src/lib/pages/site/RemoteAccessTab.svelte`, its logic in
+Vesper Site Manager ▸ Remote access (`apps/site-manager/src/lib/pages/site/RemoteAccessTab.svelte`, its logic in
 `remoteAccess.ts`), shown on the site's server only (its Site Manager runs there):
 
 - Every paired PC reads it (`GET` needs only a paired PC; never a token); admins change it, others
@@ -208,7 +208,7 @@ to the server, so the page knows only installed or not.
   unpaired) never takes the machine's Node out of its site: that is its program's. A server
   or display installed after the PC paired moves the link to the machine's Node at the
   Launcher's next look; that Node joins with the next pairing's token (beta: no migration).
-- **A PC row that goes because its keys were revoked elsewhere** (Site ▸ API keys, the
+- **A PC row that goes because its keys were revoked elsewhere** (Vesper Site Manager ▸ PCs, the
   unused-key sweep, a pairing whose answer reached no one) revokes its link machine, as
   Remove does (`Site::prune_pcs`).
 - Tests: `site::link_pcs::a_launcher_beside_a_vesper_program_links_through_the_machines_one_node`
@@ -400,7 +400,7 @@ A show box whose site's Codex doesn't answer on the LAN asks it over the link.
   the rest. Each poll tries the LAN first again (3 s) and goes back once it answers; a request
   already sent finishes on its way; a refresh right after a write stays on the way it has.
   Another box's own Codex is reached on the LAN only. Status: `sync.docsVia` (`lan`/`link`),
-  beside `mediaVia`; Oriel's Site ▸ Codex says both in words.
+  beside `mediaVia`; Vesper Site Manager ▸ Codex says both in words.
 - **Who the box is** on the site's server: a stream comes from a link machine; the site's
   server maps it to the device by the tags it gave it (`vesper-box=<box>`, else
   `vesper-machine=<device>`, `link_stream::device_of`), so presence, backups, write-through
@@ -428,7 +428,7 @@ there (`serve_library_on(Some(machine))`, that machine's `LinkHandle::serve_libr
   service `site.library` (`protocol::LINK_LIBRARY_SERVICE`) is for machines tagged
   `vesper-machine` only. A box showing its own Codex serves its library on its own Node's link
   every minute.
-- **Setting** (Site ▸ Codex ▸ Media off site, admin, `GET`/`PUT /api/v1/codex/link-library`,
+- **Setting** (Vesper Site Manager ▸ Codex ▸ Media off site, admin, `GET`/`PUT /api/v1/codex/link-library`,
   `codex/link-library.json`): "The site's media library is on: this server | <box>", by the
   Codex's server ID (so one or several libraries both fit later). Default: this server when
   its library is open, else the one box showing its own Codex when there is exactly one.
@@ -466,7 +466,7 @@ there (`serve_library_on(Some(machine))`, that machine's `LinkHandle::serve_libr
 - **The token survives a Launcher restart**: kept in the keys' file (`site.json`,
   `SiteKeys.linkToken`, owner only) until the PC has joined with it; a new pairing's token
   replaces a running link.
-- **Oriel Site ▸ Remote access**: the status says the site's link runs (LAN and, with remote
+- **Vesper Site Manager ▸ Remote access**: the status says the site's link runs (LAN and, with remote
   access on, from outside), its port, and the machines and PCs linked, with remote access on or
   off; Apply says every PC, app and machine reconnects.
 - Kept direct: servers that aren't the Launcher's site server (another site's, a show box of

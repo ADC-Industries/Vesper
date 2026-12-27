@@ -83,7 +83,7 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a pull request.
 
 | Path | Contents |
 |---|---|
-| `crates/` | The Rust workspace: the server (`vesper-server`, split into `vesper-core` ← `vesper-site` ← `vesper-codex` ← `vesper-server`), data model (`model`), protocol types and TypeScript bindings (`protocol`), renderer (`render`), media decoding (`media`), audio bus (`audio`), outputs (`output`), importers (`pro-import`, `pptx-import`, `rtf`), scripture (`vesper-scripture`), translation (`vesper-translate`), the Launcher (`vesper-launcher`) and a soak-test harness (`vesper-soak`) |
+| `crates/` | The Rust workspace: the server (`vesper-server`, split into `vesper-core` ← `vesper-site` ← `vesper-codex` ← `vesper-server`, and Cantor's desk, `vesper-desk`), data model (`model`), protocol types and TypeScript bindings (`protocol`), renderer (`render`), media decoding (`media`), audio bus (`audio`), outputs (`output`), importers (`pro-import`, `pptx-import`, `rtf`), scripture (`vesper-scripture`), translation (`vesper-translate`), the Launcher (`vesper-launcher`) and a soak-test harness (`vesper-soak`) |
 | `apps/` | Desktop apps: Vesper Oriel (`control`) and the Launcher tray (`launcher-tray`) |
 | `integrations/` | Third-party integrations: a Bitfocus Companion module (`companion`) |
 | `packaging/` | Linux `.deb` and Windows installer scripts, systemd units, the public release-signing keys (`keys/`) |

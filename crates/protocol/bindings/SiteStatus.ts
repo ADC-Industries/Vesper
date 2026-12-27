@@ -35,7 +35,7 @@ running: boolean,
  */
 error?: string, 
 /**
- * Why the running Site Manager serves no API (its admin panel), e.g. its port taken by
+ * Why the running Site Manager serves no API, e.g. its port taken by
  * another program; no other port is tried. Its discovery server and the site's authority
  * run, but what needs the API (pairing a client, API keys, changes run as a user) answers
  * errors. Only while running; gone at the next start with the API.
@@ -43,11 +43,17 @@ error?: string,
 apiError?: string, 
 /**
  * The site settings (`site.json`) were damaged at start: this server started with access
- * `users` and counts the site as set up, and a PC nobody signed in on only reads (even
- * with no admin user) until an admin sets the access again (`PUT /api/v1/site/settings`, from
- * the server machine or signed in as an admin), which clears it.
+ * `users` and counts the site as set up, and a PC nobody signed in on only reads until an
+ * admin sets the access again (`PUT /api/v1/site/settings`, from the server machine or
+ * signed in as an admin), which clears it.
  */
 settingsDamaged?: boolean, 
+/**
+ * The access is `users` and the site has no admin user (its users' file was damaged, or
+ * the last one was removed on another tool): paired PCs only read until an admin user is
+ * added on the server machine.
+ */
+noAdminUser?: boolean, 
 /**
  * How machines join.
  */

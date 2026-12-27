@@ -23,6 +23,12 @@ siteCa: string,
  */
 siteCaFingerprint: string, 
 /**
+ * The fingerprint of the desk's own certificate in the site (64 hex digits): the receiver
+ * takes this machine alone (`machine` in its configuration), not any other of the site
+ * that answers in its place.
+ */
+machine: string, 
+/**
  * The desk's UDP port for the in-ear audio (unicast; the receiver reads it from the
  * desk too).
  */

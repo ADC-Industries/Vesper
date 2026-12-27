@@ -38,7 +38,7 @@
   import PackageRules from "./PackageRules.svelte";
   // Settings ▸ Bible loads with the Bible page's chunk.
   const bibleSettings = () => import("../bible/BibleSettings.svelte");
-  import { formatWhen } from "../site/logic";
+  import { formatWhen } from "@vesper/client/site";
   import ChunkError from "../../components/ChunkError.svelte";
 
   const SECTIONS = [

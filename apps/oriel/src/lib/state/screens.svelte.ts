@@ -3,6 +3,7 @@
 // screen-configuration logic is in `screens.ts` (unit tested).
 
 import type { Screen } from "$protocol";
+import type { ScreensTab } from "../pages/screens/tabs";
 import { operatorScreens } from "./screens";
 
 /** What the Screens tab offers the page toolbar. */
@@ -28,8 +29,11 @@ class ScreensState {
   /** The Screens tab's staged changes, for the page toolbar's Apply / Revert (set while the
    * Screens tab is mounted). */
   editor = $state.raw<ScreensEditor | null>(null);
-  /** The Screens & Looks page's tab. */
-  tab = $state<"screens" | "looks">("screens");
+  /** Shows a screen on the Screens tab (from its display on Displays); unapplied changes to
+   * another screen are asked about first. Set while the page is open. */
+  openScreen: ((id: string) => void) | null = null;
+  /** The Screens page's tab. */
+  tab = $state<ScreensTab>("screens");
 
   setScreens(all: Screen[]) {
     // Signage channels' screens are never operator screens (previewed, configured), H02-7.

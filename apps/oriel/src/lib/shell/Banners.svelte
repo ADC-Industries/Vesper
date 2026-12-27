@@ -2,10 +2,12 @@
   // The connection banners under the header (docs/ORIEL-REDESIGN-PLAN.md 3.4): red while the
   // server can't be reached (attempt count, Retry now), green for 3.5 s once it is back.
   // Commands are never queued (a slide must not fire late), so the banner says they wait.
+  // A site that isn't set up yet: a quiet line saying where to finish it.
   import { onDestroy } from "svelte";
   import Alert from "lucide-svelte/icons/triangle-alert";
   import type { Connection } from "@vesper/client";
   import { session } from "../state/session.svelte";
+  import { siteState } from "../state/site.svelte";
 
   let { conn }: { conn: Connection } = $props();
   // svelte-ignore state_referenced_locally
@@ -55,6 +57,12 @@
     <span class="dot" aria-hidden="true"></span>Reconnected — everything is back in sync.
   </div>
 {/if}
+{#if siteState.notSetUp && !offline}
+  <div class="banner setup" role="status" data-testid="site-not-set-up">
+    <strong>This site isn't set up yet.</strong>
+    <span class="detail">Finish the setup in Vesper Site Manager.</span>
+  </div>
+{/if}
 
 <style>
   .banner {
@@ -71,6 +79,13 @@
   .off {
     background: var(--danger-bg);
     color: var(--text-strong);
+  }
+  .setup {
+    padding: 6px 14px;
+    background: var(--surface-raised);
+    border-bottom: 1px solid var(--line);
+    color: var(--text-strong);
+    font-size: 12.5px;
   }
   .ok {
     gap: 8px;

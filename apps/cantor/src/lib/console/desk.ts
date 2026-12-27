@@ -73,8 +73,6 @@ export interface ChannelView {
   automix: boolean;
   /** Its weight in the auto-mix, dB (−12 … +12). */
   automixWeight: number;
-  /** The camera it follows (audio follows video), by name; "" : none. */
-  follows: string;
 }
 
 /** A bus's kind on the console. */
@@ -333,7 +331,6 @@ export function readDesk(desk: unknown, extraLayers?: unknown): DeskView | null 
       safe: bool(o.safe),
       automix: bool(o.automix),
       automixWeight: num(o.automix_weight, 0),
-      follows: str(o.follows),
     };
   });
 

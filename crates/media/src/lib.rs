@@ -110,9 +110,8 @@ pub fn set_decode_mode(mode: DecodeMode) {
 
 /// The effective process-wide decode mode.
 pub fn decode_mode() -> DecodeMode {
-    if env_var("VESPER_VIDEO_DECODE", "STAGE_VIDEO_DECODE")
-        .map(|v| v.eq_ignore_ascii_case("software") || v.eq_ignore_ascii_case("sw"))
-        .unwrap_or(false)
+    if std::env::var("VESPER_VIDEO_DECODE")
+        .is_ok_and(|v| v.eq_ignore_ascii_case("software") || v.eq_ignore_ascii_case("sw"))
     {
         return DecodeMode::Software;
     }
@@ -122,34 +121,15 @@ pub fn decode_mode() -> DecodeMode {
     }
 }
 
-/// Reads the environment variable `name`, or, when it is unset, its deprecated pre-rename
-/// spelling `legacy` (logging a deprecation warning once per variable).
-/// TODO: drop the legacy `STAGE_*` names one release after the rename to Vesper.
-pub(crate) fn env_var(name: &'static str, legacy: &'static str) -> Option<String> {
-    if let Ok(v) = std::env::var(name) {
-        return Some(v);
-    }
-    let v = std::env::var(legacy).ok()?;
-    static WARNED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
-    if !warned.contains(&legacy) {
-        warned.push(legacy);
-        log::warn!("{legacy} is deprecated and will be removed in the next release; use {name}");
-    }
-    Some(v)
-}
-
 /// The machine's FFmpeg as IDN found it, probed once per process (a fraction of a second).
 /// `VESPER_VAAPI_DEVICE` names the VA-API render node (else IDN's default or
 /// `IDN_VAAPI_DEVICE`).
 pub(crate) fn ffmpeg() -> &'static Ffmpeg {
     static FF: OnceLock<Ffmpeg> = OnceLock::new();
-    FF.get_or_init(
-        || match env_var("VESPER_VAAPI_DEVICE", "STAGE_VAAPI_DEVICE") {
-            Some(dev) => Ffmpeg::probe_device(Some(&dev)),
-            None => Ffmpeg::probe(),
-        },
-    )
+    FF.get_or_init(|| match std::env::var("VESPER_VAAPI_DEVICE") {
+        Ok(dev) => Ffmpeg::probe_device(Some(&dev)),
+        Err(_) => Ffmpeg::probe(),
+    })
 }
 
 /// The machine's FFmpeg as probed once per process (its encoders: [`Ffmpeg::encoders`],
@@ -211,23 +191,4 @@ pub fn hardware_available() -> bool {
 /// The GPU decoder in use (`VA-API`), if any.
 pub fn hardware_decoder() -> Option<String> {
     capabilities().hardware.clone()
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn env_var_prefers_new_name_and_falls_back_to_legacy() {
-        const NEW: &str = "VESPER_TEST_ENV_FALLBACK";
-        const OLD: &str = "STAGE_TEST_ENV_FALLBACK";
-        // SAFETY: these variables are unique to this test; nothing else reads or writes them.
-        unsafe {
-            std::env::remove_var(NEW);
-            std::env::remove_var(OLD);
-        }
-        assert_eq!(super::env_var(NEW, OLD), None);
-        unsafe { std::env::set_var(OLD, "old") };
-        assert_eq!(super::env_var(NEW, OLD).as_deref(), Some("old"));
-        unsafe { std::env::set_var(NEW, "new") };
-        assert_eq!(super::env_var(NEW, OLD).as_deref(), Some("new"));
-    }
 }

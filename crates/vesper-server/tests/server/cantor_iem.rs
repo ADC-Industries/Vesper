@@ -123,6 +123,7 @@ async fn receiver(
             Trust::from_file_bytes(s["desk"]["siteCa"].as_str().unwrap().as_bytes())
                 .expect("the site CA"),
         ),
+        machine: Some(s["desk"]["machine"].as_str().expect("the desk's").into()),
         transport,
         ..RxConfig::default()
     };
@@ -504,6 +505,8 @@ async fn a_phone_follows_its_mix_and_hears_a_level_change_made_in_cantor() {
         "{d}"
     );
     assert_eq!(d["siteCaFingerprint"].as_str().unwrap().len(), 64, "{d}");
+    assert_eq!(d["machine"].as_str().unwrap().len(), 64, "{d}");
+    assert_ne!(d["machine"], d["siteCaFingerprint"], "{d}");
     assert!(d["udpPort"].as_u64().is_some(), "{d}");
 
     let tone = Tone::start(addr).await;

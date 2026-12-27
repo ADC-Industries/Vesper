@@ -1,4 +1,4 @@
-// The web admin panel's stub routes (see server.mjs's header for the interface): the site
+// The server machine's stub routes, for Vesper Site Manager (see server.mjs's header for the interface): the site
 // server's own machine as its Vesper Launcher reports it (`GET /server-machine`, the "Booth A"
 // machine of routes/updates.mjs), its actions (`POST /server-machine/actions`: uninstalling the
 // Vesper server only from the server machine itself, `{"local": true}` in routes/site.mjs), and

@@ -34,8 +34,6 @@ export interface OrielMenuContext {
   mediaVisible: boolean;
   /** The Edit menu's Cut … Select All on the focused view (`editTargets`). */
   edit: { can: (cmd: EditCommand) => boolean; run: (cmd: EditCommand) => void };
-  /** The server has the update channel (Site ▸ Updates, with the Launcher). */
-  updates: boolean;
   /** Why this user may not back up the Codex / import Codex export files (the Codex's package
    *  settings and the user's site role), or null. */
   packageRefusal?: { backup: string | null; import: string | null };
@@ -61,8 +59,6 @@ export interface OrielMenuContext {
     importSlides: () => void;
     /** Import ▸ Media Files…: the Library's media import. */
     importMedia: () => void;
-    /** Settings ▸ Check for Updates…: Site ▸ Updates. */
-    checkUpdates: () => void;
     /** Vesper packages: Back Up Codex…, Package Playlist…, Import ▸ Codex Export File…. */
     packages: (what: "collection" | "playlist" | "import") => void;
     /** File ▸ Send to…: the open playlist to another Vesper's Codex. */
@@ -206,8 +202,8 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
         page("bible", "Bible"),
         page("library", "Library"),
         page("timers", "Timers"),
-        page("screens", "Screens & Looks"),
-        page("site", "Site Management"),
+        page("screens", "Screens"),
+        page("signage", "Signage"),
         sep,
         app("media-bin", "Media Bin", "toggleMediaBin", { checked: c.mediaVisible }),
         app("larger", "Larger Thumbnails", "thumbLarger"),
@@ -254,7 +250,7 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
       label: "Settings",
       items: [
         item("s-general", "General…", { shortcut: shortcutLabel("settings", c.desktop), run: () => c.act.settings("General") }),
-        page("screens", "Screens & Looks…"),
+        page("screens", "Screens…"),
         item("s-audio", "Audio…", { run: () => c.act.settings("Audio") }),
         item("s-captions", "Captions…", { run: () => c.act.settings("Captions") }),
         item("s-keyboard", "Keyboard Shortcuts…", { run: c.act.shortcuts }),
@@ -264,12 +260,6 @@ export function orielMenu(c: OrielMenuContext): MenuDef[] {
         later("s-labels", "Slide Labels…"),
         item("s-ccli", "Licenses (CCLI)…", { run: () => c.act.settings("Ccli") }),
         item("s-packages", "Backup & Import…", { title: "Who may back up the Codex and import Codex export files", run: () => c.act.settings("Packages") }),
-        sep,
-        item("updates", "Check for Updates…", {
-          disabled: !c.updates || !c.available("site"),
-          title: c.updates && c.available("site") ? "Site ▸ Updates" : "Updates come through the Vesper Launcher: this server has no update channel",
-          run: c.act.checkUpdates,
-        }),
       ],
     },
     {

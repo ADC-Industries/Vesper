@@ -8,7 +8,7 @@ import type { AppActionId } from "./shortcuts";
 export type Mode = "show" | "edit" | "reflow";
 
 /** Full-screen pages besides Show (the header's page buttons, and Settings). */
-export type PageId = "bible" | "library" | "timers" | "screens" | "site" | "settings";
+export type PageId = "bible" | "library" | "timers" | "screens" | "signage" | "settings";
 
 /** Where the operator is: a mode of the Show page, or another page. One URL hash each. */
 export type Route = Mode | PageId;
@@ -53,19 +53,19 @@ export const PAGES: PageDef[] = [
   {
     id: "screens",
     label: "Screens",
-    title: "Screens & Looks",
+    title: "Screens",
     action: "pageScreens",
     capability: "screenConfig",
     missing: "This server can't configure its screens from Oriel",
     closeLabel: "Done",
   },
   {
-    id: "site",
-    label: "Site",
-    title: "Site management",
-    action: "pageSite",
-    capability: "site",
-    missing: "This server isn't part of a site",
+    id: "signage",
+    label: "Signage",
+    title: "Signage",
+    action: "pageSignage",
+    capability: "signage",
+    missing: "This server has no signage (update the server)",
     closeLabel: "Close",
   },
   { id: "settings", label: "Settings", title: "Settings", action: "settings", closeLabel: "Close", menuOnly: true },

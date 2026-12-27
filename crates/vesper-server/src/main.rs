@@ -6,15 +6,20 @@
 //!        [--no-bindings] [--software] [--software-decode] [--fonts <dir>]...
 //!        [--ui-dir <dir>] [--scripture-dir <dir>] [--audio-device <name>]
 //!        [--no-site-manager] [--site-api-port 29202]
-//!        [--codex-channel-port <port>] [--codex-cache-gib 32]
+//!        [--codex-channel-port <port>] [--codex-cache-gib 32] [--one-process]
 //! ```
+//!
+//! The server is several programs (`docs/PROGRAMS-PLAN.md`, crate `vesper_programs`), all of
+//! this binary: `vesper` starts them, starts one that crashed again, and stops them in order.
+//! `--role node` hosts the machine's IDN Node; `--role control` is everything else. Only
+//! `vesper` starts those. `--one-process` does it all in one, for a debugger.
 //!
 //! The control API (REST + WebSocket under `/api/v1/`) is documented in
 //! `crates/protocol/README.md`. Remote clients pair with the 6-digit code the server logs.
 //!
 //! On Windows `--data` defaults to `%ProgramData%\Vesper`.
 //!
-//! Logs go to stderr (or `--log-file`); set `RUST_LOG` (e.g. `RUST_LOG=vesper_server=debug,info`) to change the level.
+//! Logs go to stderr (or `--log-file`), each line with its program's name; set `RUST_LOG` (e.g. `RUST_LOG=vesper_server=debug,info`) to change the level.
 //! Stops cleanly on Ctrl-C / SIGTERM.
 // Proving wgpu's types `Send` and `Sync` (idn-switcher's GPU compositor is built into the
 // server) goes deeper than the default limit of 128.
@@ -27,10 +32,23 @@ use clap::Parser;
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use vesper_idn_host::MachineNode;
+use vesper_programs::{Duty, Role, starter};
 use vesper_server::outputs::DevOutputs;
+use vesper_server::programs::{self, OwnNode, RemoteNode};
 use vesper_server::{ServerConfig, start};
+
+/// How long the control program waits at its start for the node program to say how the
+/// machine's Node is.
+const NODE_WAIT: Duration = Duration::from_secs(10);
+/// How long each program may take to stop.
+const CONTROL_STOPS: Duration = Duration::from_secs(20);
+const NODE_STOPS: Duration = Duration::from_secs(8);
 
 /// `--displays`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -97,7 +115,8 @@ struct Args {
     #[arg(long, value_name = "DIR")]
     fonts: Vec<PathBuf>,
     /// Built control UI to serve at http://<server>:5555/ (default: apps/oriel/dist under
-    /// the working directory, when it exists).
+    /// the working directory, when it exists). Vesper Site Manager, served at /admin/, is its
+    /// `admin` folder; without one, apps/site-manager/dist under the working directory.
     #[arg(long, value_name = "DIR")]
     ui_dir: Option<PathBuf>,
     /// The bundled Bible translations (`*.vbible`). Default: `scripture` next to the UI dir
@@ -158,11 +177,22 @@ struct Args {
     /// PowerPoint imports make no slide pictures (what isn't editable is approximated).
     #[arg(long)]
     no_slide_pictures: bool,
-    /// IDN's programs folder: where IDN finds its helper programs (`idn-codec`, `ffmpeg`,
-    /// `ffprobe`). Default: `VESPER_IDN_PROGRAMS`, else the package's `/usr/lib/vesper/idn/bin`
-    /// (Linux), else this program's own folder.
+    /// IDN's programs folder: where IDN finds its helper program (`idn-codec`).
+    /// Default: `VESPER_IDN_PROGRAMS`, else the package's `/usr/lib/vesper/idn/bin` (Linux),
+    /// else this program's own folder.
     #[arg(long, value_name = "DIR")]
     idn_programs: Option<PathBuf>,
+    /// Run the whole server in this one process (for a debugger): a crash anywhere ends it all,
+    /// and nothing starts it again.
+    #[arg(long)]
+    one_process: bool,
+    /// Which of the server's programs this process is; only `vesper` itself gives it.
+    #[arg(long, value_name = "ROLE", hide = true, conflicts_with = "one_process")]
+    role: Option<Role>,
+    /// The IDN Node's endpoint instead of the machine's (tests beside a machine's real Node;
+    /// with `IDN_NODE` set to the same, for the programs that look for it).
+    #[arg(long, value_name = "PATH", hide = true)]
+    idn_node_endpoint: Option<String>,
 }
 
 async fn shutdown_signal() {
@@ -201,20 +231,6 @@ fn default_data_dir() -> PathBuf {
     }
 }
 
-/// Opens `--log-file` for a new run: the last run's log becomes `<file>.old`.
-fn open_log_file(path: &std::path::Path) -> anyhow::Result<std::fs::File> {
-    use anyhow::Context as _;
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    }
-    if path.exists() {
-        let mut old = path.as_os_str().to_owned();
-        old.push(".old");
-        let _ = std::fs::rename(path, old);
-    }
-    std::fs::File::create(path).with_context(|| format!("opening the log file {}", path.display()))
-}
-
 /// The warning for 0.2.0's `--site-discovery-port`, which no longer moves anything.
 fn ignored_discovery_port(port: &str) -> String {
     format!(
@@ -243,6 +259,11 @@ fn main() -> std::process::ExitCode {
     if let Some(code) = vesper_idn_host::helpers::run_if_asked("vesper") {
         return code;
     }
+    // `vesper --idn-media-worker …` (hidden): IDN's media worker, where `idn-codec` isn't
+    // shipped beside it (`vesper_server::media_worker`).
+    if let Some(code) = vesper_server::media_worker::run_if_asked() {
+        return code;
+    }
     // `vesper media-convert --config FILE` (hidden): one conversion of media preparation, in a
     // child process the server starts (see `vesper_codex::prep::child`).
     let mut args = std::env::args_os().skip(1);
@@ -255,7 +276,13 @@ fn main() -> std::process::ExitCode {
     }
     // Before any thread exists (setting the environment is unsafe once threads run).
     vesper_server::vulkan_encode_off();
-    match run() {
+    let a = Args::parse();
+    let done = if a.role.is_none() && !a.one_process {
+        start_programs(&a)
+    } else {
+        run(a)
+    };
+    match done {
         Ok(()) => std::process::ExitCode::SUCCESS,
         // As `main` returning the error would say it.
         Err(e) => {
@@ -265,14 +292,80 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// `vesper` as the service runs it: the server's programs, until a stop.
+fn start_programs(a: &Args) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let log: Box<dyn std::io::Write + Send> = match &a.log_file {
+        Some(path) => Box::new(
+            starter::open_log_file(path)
+                .with_context(|| format!("opening the log file {}", path.display()))?,
+        ),
+        None => Box::new(std::io::stderr()),
+    };
+    let own: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let plan = |role: Role, step, time_to_stop, hears_log| {
+        let mut args = own.clone();
+        args.extend([vesper_programs::ROLE_FLAG.into(), role.as_str().into()]);
+        starter::Plan {
+            role,
+            args,
+            step,
+            time_to_stop,
+            hears_log,
+        }
+    };
+    let s = starter::Starter::new(starter::Options {
+        program: None,
+        // Control stops first, while the Node it uses is still there.
+        plans: vec![
+            plan(Role::Node, 1, NODE_STOPS, false),
+            plan(Role::Control, 0, CONTROL_STOPS, true),
+        ],
+        version: vesper_server::VERSION.into(),
+        waits: starter::Waits::default(),
+        log,
+    })
+    .context("starting the server's programs")?;
+    if let Err(e) = starter::stop_on_signals(s.handle()) {
+        // (A signal then ends the starter at once, and its programs themselves.)
+        eprintln!("no signals can be heard: {e}");
+    }
+    s.run();
+    Ok(())
+}
+
+/// Resolves when this process is to stop.
+async fn stopped(duty: Option<&Duty>) {
+    match duty {
+        Some(d) => tokio::select! {
+            _ = d.stopped() => tracing::info!("told to stop"),
+            _ = shutdown_signal() => {}
+        },
+        None => shutdown_signal().await,
+    }
+}
+
+/// One of the server's programs, or all of it (`--one-process`).
 #[tokio::main]
-async fn run() -> anyhow::Result<()> {
-    let a = Args::parse();
+async fn run(a: Args) -> anyhow::Result<()> {
+    let duty = match a.role {
+        // First: the starter's words, before anything reads standard input or is started.
+        Some(_) => Some(Duty::take_up(|line| {
+            vesper_server::log_tail::global().push(format!("{line}\n").as_bytes());
+        })?),
+        None => None,
+    };
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,wgpu_core=warn,wgpu_hal=warn,naga=warn".into());
-    match &a.log_file {
-        Some(path) => {
-            let file = open_log_file(path)?;
+    match (a.role, &a.log_file) {
+        // (The starter writes the log, in one place, with the program's name on each line.)
+        (Some(role), _) => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(move || vesper_server::log_tail::Named(std::io::stderr(), role.as_str()))
+            .with_ansi(false)
+            .init(),
+        (None, Some(path)) => {
+            let file = starter::open_log_file(path)?;
             // (A copy is kept in memory for `GET /api/v1/server/log`, see `log_tail`.)
             tracing_subscriber::fmt()
                 .with_env_filter(filter)
@@ -280,12 +373,85 @@ async fn run() -> anyhow::Result<()> {
                 .with_ansi(false)
                 .init();
         }
-        None => tracing_subscriber::fmt()
+        (None, None) => tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_writer(|| vesper_server::log_tail::Tee(std::io::stderr()))
             .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
             .init(),
     }
+    if let Some(d) = &duty
+        && d.version() != vesper_server::VERSION
+    {
+        anyhow::bail!(
+            "this is Vesper {}, started by {}: restart the server",
+            vesper_server::VERSION,
+            d.version()
+        );
+    }
+    match (duty, a.role) {
+        (Some(duty), Some(Role::Node)) => node(a, duty).await,
+        (duty, _) => control(a, duty).await,
+    }
+}
+
+/// How this server opens the machine's IDN Node.
+fn node_options(a: &Args) -> vesper_idn_host::Options {
+    let data_dir = a.data.clone().unwrap_or_else(default_data_dir);
+    // Managed by Vesper in the Site Manager; never switching sites by itself.
+    let mut opts = vesper_server::mosaic::node::host_options(data_dir, a.idn_node);
+    if a.idn_node_endpoint.is_some() {
+        opts.endpoint = a.idn_node_endpoint.clone();
+        // (The machine's one local API is its real Node's.)
+        opts.link_api = None;
+    }
+    opts
+}
+
+/// The machine's IDN Node, hosted in this process or a client of one already running (blocking:
+/// a hosted Node is up when it returns).
+async fn open_node(a: &Args) -> anyhow::Result<Arc<MachineNode>> {
+    let opts = node_options(a);
+    let node = Arc::new(tokio::task::spawn_blocking(move || MachineNode::open(opts)).await?);
+    // A client of another program's Node: its auto-switch held again soon after that Node
+    // restarts, its notices read about every second.
+    MachineNode::keep_every(&node, Duration::from_secs(1));
+    Ok(node)
+}
+
+async fn stop_node(node: Arc<MachineNode>) -> anyhow::Result<()> {
+    if let Err(e) = tokio::task::spawn_blocking(move || node.stop()).await? {
+        tracing::warn!("the hosted IDN Node didn't stop cleanly: {e}");
+    }
+    Ok(())
+}
+
+/// IDN's media worker, where `idn-codec` isn't shipped beside this program.
+fn media_worker_stands_in() -> bool {
+    std::env::current_exe().is_ok_and(vesper_server::media_worker::stand_in)
+}
+
+/// The node program: the machine's IDN Node and nothing else.
+async fn node(a: Args, duty: Duty) -> anyhow::Result<()> {
+    vesper_idn_host::programs::init(a.idn_programs.clone());
+    media_worker_stands_in();
+    let node = open_node(&a).await?;
+    let n = node.clone();
+    let service = tokio::task::spawn_blocking(move || programs::node::NodeService::new(n)).await?;
+    let listener = duty.listen()?;
+    duty.ready(Some(listener.address()));
+    let done = tokio::select! {
+        r = listener.serve(service.routes(), std::future::pending()) => {
+            Err(anyhow::anyhow!("the private connection ended: {r:?}"))
+        }
+        why = service.run() => Err(anyhow::anyhow!("the IDN Node ended by itself: {why}")),
+        _ = stopped(Some(&duty)) => Ok(()),
+    };
+    stop_node(node).await?;
+    done
+}
+
+/// The control program (or the whole server, without a `duty`).
+async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
     if let Some(port) = &a.site_discovery_port {
         tracing::warn!("{}", ignored_discovery_port(port));
     }
@@ -295,6 +461,11 @@ async fn run() -> anyhow::Result<()> {
     // IDN's programs folder, before anything of IDN starts (IDN Voice looks for `idn-codec`
     // once, when the site starts); each helper missing is said with what stops working.
     vesper_server::idn_doctor::log_helpers(vesper_idn_host::programs::init(a.idn_programs.clone()));
+    if media_worker_stands_in() {
+        tracing::info!(
+            "IDN's media worker is this program (no idn-codec in IDN's programs folder)"
+        );
+    }
     let mut renderer = render::RendererOptions {
         font_dirs: a.fonts.clone(),
         ..render::RendererOptions::default()
@@ -315,6 +486,13 @@ async fn run() -> anyhow::Result<()> {
         let d = PathBuf::from("apps/oriel/dist");
         d.join("index.html").is_file().then_some(d)
     });
+    // Vesper Site Manager's browser build: in the UI's `admin` folder (the packages), else a
+    // development build beside it.
+    let site_manager_ui = ui_dir
+        .iter()
+        .map(|d| d.join("admin"))
+        .chain([PathBuf::from("apps/site-manager/dist")])
+        .find(|d| d.join("index.html").is_file());
     let scripture_dir = a.scripture_dir.clone().or_else(|| {
         let next_to_ui = ui_dir
             .as_ref()
@@ -333,23 +511,36 @@ async fn run() -> anyhow::Result<()> {
                 .map_err(|e| anyhow::anyhow!("can't read the update key {}: {e}", f.display()))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let data_dir = a.data.unwrap_or_else(default_data_dir);
-    // The machine's IDN Node: hosted here, or a client of one already running (blocking: a
-    // hosted Node is up when it returns).
-    let idn_node = {
-        // Managed by Vesper in the Site Manager; never switching sites by itself.
-        let opts = vesper_server::mosaic::node::host_options(data_dir.clone(), a.idn_node);
-        let node = std::sync::Arc::new(
-            tokio::task::spawn_blocking(move || vesper_idn_host::MachineNode::open(opts)).await?,
-        );
-        // A client of another program's Node: its auto-switch held again soon after that Node
-        // restarts, its notices read about every second.
-        vesper_idn_host::MachineNode::keep_every(&node, std::time::Duration::from_secs(1));
-        node
+    let data_dir = a.data.clone().unwrap_or_else(default_data_dir);
+    // The machine's IDN Node: the node program's, else hosted here.
+    let (remote, hosted) = match &duty {
+        Some(d) => (
+            Some(RemoteNode::follow(
+                d.client(Role::Node),
+                &data_dir,
+                a.idn_node,
+            )),
+            None,
+        ),
+        None => (None, Some(open_node(&a).await?)),
+    };
+    if let Some(n) = &remote {
+        // (The site's Site Manager is started with the Node's key.)
+        tokio::select! {
+            there = n.there(NODE_WAIT) => if !there {
+                tracing::warn!("the node program isn't there yet: starting without it");
+            },
+            _ = stopped(duty.as_ref()) => return Ok(()),
+        }
+    }
+    let own_node: Arc<dyn OwnNode> = match (&remote, &hosted) {
+        (Some(n), _) => n.clone(),
+        (None, Some(n)) => n.clone(),
+        (None, None) => unreachable!("one or the other"),
     };
     let config = ServerConfig {
         update_keys,
-        // Vesper's releases on GitHub for the site's update channel (off in Site ▸ Updates).
+        // Vesper's releases on GitHub for the site's update channel (off in Vesper Site Manager ▸ Updates).
         github_api: Some(vesper_releases::github::DEFAULT_API.to_string()),
         github_tick: std::time::Duration::from_secs(60),
         // Signage's weather and place search (Open-Meteo; no key).
@@ -376,6 +567,7 @@ async fn run() -> anyhow::Result<()> {
             }
         },
         ui_dir: ui_dir.clone(),
+        site_manager_ui,
         ws_ping: std::time::Duration::from_secs(20),
         mosaic_poll: vesper_server::mosaic::DEFAULT_POLL,
         // Machine translation: OPUS-MT from its publisher, the real engine.
@@ -393,8 +585,9 @@ async fn run() -> anyhow::Result<()> {
         // This machine's IDN Node (which Node is this Vesper's; the site's server's routers
         // and logo push): the one hosted here, or the one already running it is a client of.
         mosaic_nodes: Some(std::sync::Arc::new(
-            vesper_server::mosaic::IdnNodes::hosting(idn_node.clone()),
+            vesper_server::mosaic::IdnNodes::hosting(own_node),
         )),
+        programs: duty.as_ref().map(|d| d.programs()),
         audio_device: a.audio_device,
         scripture_dir,
         // YouVersion Platform: the project's app key, when the release build compiled one in
@@ -429,16 +622,29 @@ async fn run() -> anyhow::Result<()> {
             ..Default::default()
         },
     };
-    let server = start(config).await?;
+    let server = tokio::select! {
+        s = start(config) => s?,
+        // (Half started: nothing to finish, and its threads aren't waited for.)
+        _ = stopped(duty.as_ref()) => {
+            drop(duty);
+            std::process::exit(0)
+        }
+    };
     // Freed heap goes back to the system (glibc; see `heap`).
     #[cfg(feature = "mimalloc")]
     vesper_server::heap::rust_on_mimalloc();
     vesper_server::heap::start_trimmer();
-    shutdown_signal().await;
+    if let Some(n) = &remote {
+        n.started();
+    }
+    if let Some(d) = &duty {
+        d.ready(None);
+    }
+    stopped(duty.as_ref()).await;
     server.shutdown().await?;
-    // The hosted Node last (its routers and the site link go with it); a client's is left.
-    if let Err(e) = tokio::task::spawn_blocking(move || idn_node.stop()).await? {
-        tracing::warn!("the hosted IDN Node didn't stop cleanly: {e}");
+    // A Node hosted here last (its routers and the site link go with it); a client's is left.
+    if let Some(n) = hosted {
+        stop_node(n).await?;
     }
     Ok(())
 }
@@ -447,6 +653,23 @@ async fn run() -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    /// Only `vesper` gives a role; it isn't in `--help`, and one process has none.
+    #[test]
+    fn the_roles_are_for_vesper_itself() {
+        let args = |more: &[&str]| {
+            let mut v = vec!["vesper", "--data", "/var/lib/vesper"];
+            v.extend(more);
+            Args::try_parse_from(v)
+        };
+        let a = args(&["--log-file", "x.log", "--role", "node"]).unwrap();
+        assert_eq!(a.role, Some(Role::Node));
+        assert!(args(&["--role", "desktop"]).is_err());
+        assert!(args(&["--role", "node", "--one-process"]).is_err());
+        let help = Args::command().render_long_help().to_string();
+        assert!(!help.contains("--role") && !help.contains("--idn-node-endpoint"));
+        assert!(help.contains("--one-process"), "{help}");
+    }
 
     /// R11 B6-1: 0.2.0's `--site-discovery-port` still parses (an upgraded server whose
     /// `VESPER_ARGS` has it starts) and is ignored, hidden from `--help`.

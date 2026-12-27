@@ -31,6 +31,12 @@ running: boolean,
  */
 problem?: string, 
 /**
+ * The engine runs, but this machine's IDN Node wasn't there when it started: its outputs
+ * on the network take no receiver (they would be unencrypted) until it is; then they open
+ * by themselves. Recordings and streams go on.
+ */
+waitingForNode: boolean, 
+/**
  * While the engine runs: the name part of its program output (`Transept`, offered as
  * `HOST (Transept)` once announced).
  */

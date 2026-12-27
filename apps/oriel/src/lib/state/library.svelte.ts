@@ -3,11 +3,11 @@
 // Library page's own state (`libraryPage`): its view of the tree, the active collection's songs,
 // media, themes, props and trash, the search, the collection switch and the side connection to
 // the Codex box; and round 4's managing and editing: uploads, missing media and relinking, the
-// storage line, the all-collections view with the collection trash, and a song in Edit.
+// storage line, the all-collections view, and a song in Edit.
 
 import type { LibrarySummary, PresentationSummary } from "$protocol";
 import type { CodexBox, CollectionMedia, CollectionSummary, PlaylistTreeNode, PropEntry, SearchHit, ThemeSummary, TrashItem } from "$protocol";
-import type { CodexStorage, Color, DeletedCollection, MediaMatchReport, PlaylistItemRef, RelinkTarget } from "$protocol";
+import type { CodexStorage, MediaMatchReport, PlaylistItemRef, RelinkTarget } from "$protocol";
 import type { DuplicateGroup, LibraryConflict, LibraryDuplicates, LibraryVersion, MergeReport } from "$protocol";
 import type { OriginalRemoved, PresentationOriginal } from "$protocol";
 import { originalPath } from "../pages/library/originals";
@@ -19,7 +19,7 @@ import { EditState } from "../edit/editState.svelte";
 import { UploadQueue, type Hasher, type UploadRequest, type UploadTransport, type UploadView } from "../pages/library/upload";
 import { fontAdded } from "../edit/fonts";
 import { hashBlob } from "../pages/library/sha256";
-import { CodexBoxError, CodexBoxLink, boxName } from "../server/codexBox";
+import { CodexBoxError, CodexBoxLink, boxName } from "@vesper/client/site";
 import { changes } from "./events";
 import { shell } from "./shell.svelte";
 import { sitePage, siteState } from "./site.svelte";
@@ -102,7 +102,7 @@ export type LibraryView =
   | { kind: "themes" }
   | { kind: "props" }
   | { kind: "trash" }
-  /** Every collection of the Codex and the collection trash ("Manage collections"). */
+  /** Every collection of the Codex ("All collections…"). */
   | { kind: "collections" };
 
 /** The search scope: this collection, or every collection of the Codex. */
@@ -167,7 +167,6 @@ class LibraryPageState {
   /** Media: every file, or only the missing ones. */
   mediaFilter = $state<"all" | "missing">("all");
   storage = $state.raw<CodexStorage | null>(null);
-  deletedCollections = $state.raw<DeletedCollection[]>([]);
   uploads = $state.raw<UploadView[]>([]);
   /** The manual media bin new uploads go into (null: none). */
   importBin = $state<string | null>(null);
@@ -255,10 +254,11 @@ class LibraryPageState {
     void this.load();
     const offs = [
       changes.on("codexChanged", (e) => {
-        if (e.parts.includes("collections")) void this.loadCollections().then(() => this.loadDeletedCollections());
-        else if (e.parts.includes("collectionTrash")) void this.loadDeletedCollections();
+        if (e.parts.includes("collections")) void this.loadCollections();
         if (e.parts.includes("trash")) void this.loadTrash();
         if (e.parts.includes("media") && (!e.collection || e.collection === this.loadedCollection)) void this.loadMedia();
+        // New media may fill the disk (the status line): the figures again, at most once a minute.
+        if (e.parts.includes("media") && Date.now() - this.storageRead > 60_000) void this.loadStorage();
         if (e.parts.includes("status")) void siteState.loadCodex().then(() => this.followCollection());
       }),
       changes.on("documentChanged", (e) => {
@@ -296,7 +296,6 @@ class LibraryPageState {
       this.loadProps(),
       this.loadTrash(),
       this.loadStorage(),
-      this.loadDeletedCollections(),
     ]);
     if (session.conn === conn) this.loading = false;
     if (!this.target || !flatPlaylists(session.playlistTree).some((p) => p.id === this.target)) {
@@ -347,13 +346,12 @@ class LibraryPageState {
     if (v) this.trash = v;
   }
 
+  private storageRead = 0;
+
   async loadStorage() {
+    this.storageRead = Date.now();
     const v = await this.quiet("the storage figures", this.codex?.storage());
     if (v) this.storage = v;
-  }
-  async loadDeletedCollections() {
-    const v = await this.quiet("the collection trash", this.codex?.collectionTrash());
-    if (v) this.deletedCollections = v;
   }
 
   /** Set to open the media column's Import panel (Import ▸ Media Files…, the media bin's
@@ -866,7 +864,7 @@ class LibraryPageState {
     this.importFiles(uploads.map(({ mt, f }) => ({ file: f.file, ...(f.relativePath ? { relativePath: f.relativePath } : {}), replaces: mt.asset })));
   }
 
-  // ---------------------------------------------------------------- collections (admins)
+  // ------------------------------- a new collection (looking after them: Vesper Site Manager)
 
   /** Runs a collection admin action (through the Codex box on a show box), then reloads. */
   private async admin<T>(what: string, fn: (codex: CodexClient) => Promise<T>): Promise<T | undefined> {
@@ -875,7 +873,7 @@ class LibraryPageState {
     this.busy = true;
     try {
       const v = await this.sideLink().run(conn.rest, (rest) => fn(new CodexClient(rest)));
-      await Promise.all([this.loadCollections(), this.loadDeletedCollections(), this.loadStorage()]);
+      await this.loadCollections();
       return v;
     } catch (e) {
       if (!(e instanceof CodexBoxError && e.reason !== "unknown")) this.fail(e, what);
@@ -890,70 +888,6 @@ class LibraryPageState {
     if (!name) return;
     const c = await this.admin(`Creating “${name}”`, (x) => x.createCollection({ name }));
     if (c) this.selected = c.collection.id;
-  }
-
-  private collectionEdits: Promise<unknown> = Promise.resolve();
-
-  /** Changes a collection's name, description or colour; false when it failed. One after the
-   * other, each with the revision the one before left (a rename, then a colour clicked at once,
-   * would otherwise send the same, stale, revision twice). */
-  updateCollection(c: CollectionSummary, patch: { name?: string; description?: string | null; color?: Color | null }, what: string): Promise<boolean> {
-    const job = this.collectionEdits.then(async () => {
-      const now = this.collections.find((x) => x.collection.id === c.collection.id) ?? c;
-      return (await this.admin(what, (x) => x.updateCollection(c.collection.id, patch, now.revision))) !== undefined;
-    });
-    this.collectionEdits = job.catch(() => {});
-    return job;
-  }
-
-  async deleteCollection(c: CollectionSummary) {
-    const name = c.collection.name ?? "this collection";
-    if (c.active) {
-      session.conn?.pushNotice("info", `${name} is shown on this box. Show another collection first, then delete it.`, "collection:delete");
-      return;
-    }
-    const ok = await shell.confirm(
-      `Delete ${name}`,
-      `${name} goes to the collection trash with its songs, media links and playlists. It stays there until an admin restores it or deletes it for good.`,
-      "Move to collection trash",
-      true,
-    );
-    if (!ok) return;
-    const done = await this.admin(`Deleting ${name}`, (x) => x.deleteCollection(c.collection.id, c.revision).then(() => true));
-    if (done) this.selected = `trash:${c.collection.id}`;
-  }
-
-  async restoreCollection(d: DeletedCollection) {
-    const name = d.collection.name ?? "the collection";
-    const c = await this.admin(`Restoring ${name}`, (x) => x.restoreCollection(d.collection.id));
-    if (c) {
-      session.conn?.pushNotice("info", `${name} is back.`, `collection:${d.collection.id}`);
-      this.selected = c.collection.id;
-    }
-  }
-
-  /** Deletes a collection for good, after two confirmations, the second naming it. */
-  async purgeCollection(d: DeletedCollection) {
-    const name = d.collection.name ?? "Untitled";
-    const first = await shell.confirm(
-      "Delete for good",
-      `Delete ${name} for good? Its documents, its change log and its deleted items go. This can't be undone.`,
-      "Continue",
-      true,
-    );
-    if (!first) return;
-    const second = await shell.confirm(
-      `Delete “${name}” for good`,
-      `Last check: “${name}” and its ${d.counts.presentations === 1 ? "1 song" : `${d.counts.presentations} songs`} will be gone for good. Media files stay in the media library.`,
-      `Delete “${name}” for good`,
-      true,
-    );
-    if (!second) return;
-    const done = await this.admin(`Deleting ${name} for good`, (x) => x.purgeCollection(d.collection.id, d.revision).then(() => true));
-    if (done) {
-      session.conn?.pushNotice("info", `${name} was deleted for good.`, `collection:${d.collection.id}`);
-      this.selected = null;
-    }
   }
 
   // ---------------------------------------------------------------- themes (linked)
@@ -1120,7 +1054,6 @@ class LibraryPageState {
     this.hits = null;
     this.selected = null;
     this.storage = null;
-    this.deletedCollections = [];
     this.relinkFor = null;
     this.relinkReport = null;
     this.duplicatesOpen = false;

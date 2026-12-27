@@ -44,6 +44,14 @@ uninstall key after it: renaming it would break updates), identifier `org.vesper
   **Load the desk from this recording** saves the desk as it was recorded as a new snapshot and
   recalls it only on a second confirmation. Recordings go to the Codex's media library as one
   item of kind `recording` when this server hosts the Codex, else into the desk's own folder.
+- **Warnings** (`src/lib/alerts/`), under the header on every page, never over the faders: a
+  recording that stopped by itself or didn't start (which, since when, why, what was kept and what
+  to do; until **Dismiss** or until a recording runs again; the server keeps it, so every window
+  and one opened later shows the same), the desk's changes not being saved, the disk for
+  recordings almost full while one runs (what is left, in space and time), a recording that goes
+  on with part of it maybe not on the disk, and plugins that don't work, with their channel or bus
+  (which plays without them, and without all its plugins when one can't be loaded; these four go by themselves
+  once it is over).
 - **The status line** at the bottom: how the desk stands, and while it runs its sample rate,
   block size and round trip.
 - **Console** (`src/lib/console/`): the fader layers (Inputs 1–16, 17–32, custom layers, DCAs);
@@ -83,7 +91,8 @@ npm run dev                 # http://localhost:5175, /api proxied to VESPER_SERV
 npm run check               # svelte-check (+ the shared packages')
 npx vitest run              # unit tests
 npm run build               # dist/
-npm run shots               # screenshots against Oriel's stub server (test/stub/cantor.mjs adds Cantor's routes)
+npm run shots               # screenshots against Oriel's stub server (test/stub/cantor.mjs adds Cantor's routes;
+                            # SHOTS_PICTURES=failed keeps only failed steps' pictures)
 ```
 
 ## Desktop app

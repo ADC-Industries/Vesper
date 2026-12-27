@@ -109,7 +109,7 @@ program audio, and sends everything out over IDN. It also hosts site-wide module
 
 The operator's control surface. Volunteers build services, run slides, edit content, trigger
 media and timers, configure screens and watch live previews. It is purely a remote control for
-Vesper, and it also carries the site management views. Its layout follows the owner's design
+Vesper. Its layout follows the owner's design
 canvas (redesign plan: `docs/ORIEL-REDESIGN-PLAN.md`): one compact header over full-screen
 pages, a dark violet-accented palette and Inter everywhere.
 
@@ -125,14 +125,13 @@ pages, a dark violet-accented palette and Inter everywhere.
   search, uploads with resume, missing media and relink, storage, the item and collection
   trashes; songs viewed and edited in place.
 - **Slide editor and Reflow** as full pages (typed lyrics, slide breaks, groups, live thumbnails).
-- **Timers, Screens & Looks** as full pages. A look's Theme row sets each screen's theme, a
+- **Timers, Screens and Signage** as full pages. A look's Theme row sets each screen's theme, a
   stage screen's too (its stage layout, made and edited from that picker); the stage message is
   on the Show page's Stage tab.
-- **Site page:** devices (health, problems, version; identify, restart, logs, remove), join
-  requests and Oriel computers waiting for approval, the site code and join mode, the Codex
-  (storage, a manual encrypted export, nightly exports, importing an export), settings backups
-  and restores (queued ones for show boxes), and Security (access level, unlock, users, paired
-  computers, audit, this server's membership of another site). Updates come with the Launcher.
+- **Administration isn't here:** the site's machines, PCs, users, backups and updates are
+  [Vesper Site Manager](#vesper-site-manager)'s. Oriel says so where it meets one of them, and a
+  line under the header while the site isn't set up yet. An admin's action in Oriel still asks for
+  the admin password or a sign-in.
 - **Settings page:** General (Oriel's own preferences, backed up to the Codex a few seconds after
   they change, with "Restore my Oriel settings"), Audio, Network & IDN, Keyboard, About.
 - **Bible:**
@@ -146,7 +145,7 @@ pages, a dark violet-accented palette and Inter everywhere.
 **UI requirements**
 - **Header (every page):** the Oriel menu (File, Edit, View, Import, Export, Settings, Help; no
   Open or Save: the server saves every edit), Show / Edit / Reflow, the page buttons Bible ·
-  Library · Stage · Timers · Screens · Site, the Look picker, "?" and the connection pill.
+  Library · Timers · Screens · Signage, the Look picker, "?" and the connection pill.
   Every page but Show has a toolbar row with its name, its controls and Done or Close.
 - **Slides:**
   - The live slide has an amber outline and a LIVE badge.
@@ -177,6 +176,22 @@ pages, a dark violet-accented palette and Inter everywhere.
 - Windows installer, plus a browser fallback.
 
 ---
+
+## Vesper Site Manager
+
+The app of whoever looks after the site: a desktop app, and the same pages in a browser at
+`http://<server>/admin/` (one version of the pages; the desktop-only parts are hidden there).
+
+- **Site:** an overview (what needs attention, each with a button to its page), first-time setup,
+  devices (health, version; identify, restart, logs, link test, remove; a display machine's
+  address, program and diagnostics), PCs waiting and paired, pairing codes, join requests, users,
+  security (name, access, admin password, audit, membership of another site).
+- **Library:** the Codex (storage, exports, which Vesper shows which Codex), collections (new,
+  rename, colour, description, delete, restore, size on disk), settings backups, cloud backup.
+- **System:** updates, remote access, the server machine, outputs, storage/GPU/network, logs.
+
+It never runs a service: slides, screens and signage are Oriel's. The Launcher installs it by
+default on a PC with the server; other PCs can add it.
 
 ## Vesper Launcher
 
@@ -337,7 +352,7 @@ IDN Node with its display service switched on.
 - **Channels:** site-wide named channels ("Main", "Lobby"), each pointing at a source; a screen
   follows a channel, and changing the channel's source moves every screen following it.
 - Identify, test patterns, health monitoring (online, what
-  each screen shows, the box's own health in Site ▸ Devices).
+  each screen shows, the box's own health in Vesper Site Manager ▸ Devices).
 - Fallback when the feed goes: the last picture, then the site's logo after a few seconds (the
   default), or black; each box keeps its feeds and settings, so it keeps
   showing while the site's server is down.
@@ -346,7 +361,7 @@ IDN Node with its display service switched on.
   adapter for PCs without), `docs/MOSAIC-DISPLAY-PLAN.md` "Display power, as built".
 
 **UI requirements** (inside Oriel; the box itself has no UI)
-- **Displays view** (Site ▸ Displays): a grid of all displays with a live thumbnail, name,
+- **Displays view** (Screens ▸ Displays): a grid of all displays with a live thumbnail, name,
   source/channel and status; click to assign a source or channel; per-screen settings.
 - **Channels list:** create, rename, set the source, delete.
 - **Wall designer:** drag displays into a grid (outputs of one box or separate boxes alike), set

@@ -10,7 +10,7 @@
 //!   `nightly` (by itself between 2:00 and 3:00 at night, this PC's time) or `asSoon` (as soon
 //!   as found). Each version is tried by itself once; one that fails is left for a person.
 //!   When the site turned "Local control of updates" off ([`crate::local`]), this setting does
-//!   nothing: updates are started from Oriel.
+//!   nothing: updates are started from Vesper Site Manager.
 //! - **`trayAtLogin`** (on by default): the tray icon starts when someone signs in. Its
 //!   autostart entry stays installed (Windows: the installer's `Run` value; Linux: the
 //!   package's XDG autostart file); started from there (`--autostart`) the tray asks the
@@ -21,9 +21,14 @@
 //!   release's packages start on `beta`); applied to the next check at once. Going back to
 //!   stable never downgrades: only versions newer than the installed one are offered. A PC in a
 //!   site takes what the site's update channel has (the server's own GitHub setting, Oriel ›
-//!   Site › Updates, decides what comes into it); this setting applies when the Launcher
+//!   Vesper Site Manager › Updates, decides what comes into it); this setting applies when the Launcher
 //!   checks GitHub itself (no church server, or none reached for a day), to "Add app" and to
 //!   the installs from the internet.
+//!
+//! - An app a newer Launcher ticks for a PC with the server (Vesper Site Manager on a PC set up
+//!   before it) follows `updates` too: installed by itself at night or as soon as found, never
+//!   with `ask` or when the site manages this PC's updates (then someone adds it: Add or remove
+//!   products, or "Add app" in Vesper Site Manager; [`Launcher::app_by_itself_due`]).
 //!
 //! Also here: the name for this PC ([`clean_machine_name`]).
 
@@ -319,6 +324,18 @@ impl Launcher {
         CheckNow::Checked(lock(&self.last_check).clone().expect("noted just now"))
     }
 
+    /// Whether an app nobody asked for on this PC (a newer Launcher ticks it for a server) may
+    /// be installed by itself now: by the same rule as updates, so never while they are held.
+    pub(crate) fn app_by_itself_due(&self) -> bool {
+        use chrono::Timelike;
+        let when = lock(&self.settings).updates;
+        if when == UpdateWhen::Ask || !self.local_updates() {
+            return false;
+        }
+        let now = chrono::Local::now().naive_local();
+        auto_update_due(when, now.hour(), now.date(), *lock(&self.apps_night))
+    }
+
     /// Installs the updates found by themselves when the setting says so and it is time
     /// ([`auto_update_due`]); in the report loop's background.
     pub async fn auto_update(self: &Arc<Self>) {
@@ -389,7 +406,7 @@ impl Launcher {
     /// code (and takes back the earlier ones made there). Authorised as the server machine:
     /// the server takes a request from its own machine (loopback, not from a web page) as the
     /// site's administrator, whatever the site's access level, unless it was started with
-    /// `--no-trust-localhost`; then it refuses (`401`), and the code is made in Oriel › Site
+    /// `--no-trust-localhost`; then it refuses (`401`), and the code is made in Vesper Site Manager
     /// (New code) instead. The Launcher's API answers only programs on this PC.
     pub async fn next_server_code(&self) -> Result<protocol::JoinCodeInfo, LauncherError> {
         self.ask_local_server("POST", "/site/join-code", "site join code")

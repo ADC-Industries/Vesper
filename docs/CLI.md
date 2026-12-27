@@ -17,9 +17,9 @@ the same machine.
 
 | Command | What it does |
 |---|---|
-| `vesper-launcher join [CODE]` | Joins this machine to a site, for a headless box or server. `CODE` is the pairing code shown in Oriel ▸ Site or by `site create`; without one, an admin approves the machine in Oriel ▸ Site ▸ PCs. |
-| `vesper-launcher leave` | Leaves the machine's site: the site's server removes this PC (its keys revoked there), this machine forgets its keys (the Launcher's and the app keys it holds), and what needs a site stops (a display box's Vesper Mosaic Display, set up again once the machine joins a site). Asks first on a terminal. A site's server that can't be reached is said so: the machine leaves all the same, and an admin removes the PC in Oriel ▸ Site ▸ PCs. Not in a site: a join waiting for approval is taken back. On the PC whose own Vesper server runs the site it refuses and says why (the site keeps running there and the PC would join it again by itself). |
-| `vesper-launcher status` | The site this machine is in (or none, or a join waiting for approval), its role, the Launcher's version, and each product's version and state (running, stopped, installed, not installed, …). |
+| `vesper-launcher join [CODE]` | Joins this machine to a site, for a headless box or server. `CODE` is the pairing code shown in Vesper Site Manager or by `site create`; without one, an admin approves the machine in Vesper Site Manager ▸ PCs. |
+| `vesper-launcher leave` | Leaves the machine's site: the site's server removes this PC (its keys revoked there), this machine forgets its keys (the Launcher's and the app keys it holds), and what needs a site stops (a display box's Vesper Mosaic Display, set up again once the machine joins a site). Asks first on a terminal. A site's server that can't be reached is said so: the machine leaves all the same, and an admin removes the PC in Vesper Site Manager ▸ PCs. Not in a site: a join waiting for approval is taken back. On the PC whose own Vesper server runs the site it refuses and says why (the site keeps running there and the PC would join it again by itself). |
+| `vesper-launcher status` | The site this machine is in (or none, or a join waiting for approval), its role, the Launcher's version, and each product's version and state (running, stopped, installed, not installed, …). On a server also the address of the site's pages for a web browser (`/admin/`), and a note for each app that couldn't be installed yet. |
 | `vesper-launcher site info` | The site this machine is in: its name, the site's server and address (`host:port`), this PC's id and role, which keys it holds (Launcher, Oriel; by key id), when it joined and when the Launcher last reached the server. |
 | `vesper-launcher site create` | On a headless server: names this server's new site, then prints the first PC's pairing code, its role (Admin until the site is set up, then Operator) and how to use it. Run it again to see the current code. |
 | `vesper-launcher admin-password reset` | Sets a new admin password on the Vesper server on this machine (only the server machine may reset it). Asked twice without echo on a terminal; in a script, read as one line from standard input. |
@@ -35,7 +35,7 @@ the same machine.
 | | `--api <ADDRESS>` | The Launcher service's local API [127.0.0.1:5556] |
 | `leave` | `--yes`, `-y` | Don't ask first (required in a script) |
 | | `--api <ADDRESS>` | The Launcher service's local API [127.0.0.1:5556] |
-| `status` | `--json` | Print only JSON: `{site, join, role, roleName, launcherVersion, products: [{product, name, installed, version, state}]}` (`site` as `site info --json`'s, or `null`) |
+| `status` | `--json` | Print only JSON: `{site, join, role, roleName, launcherVersion, products: [{product, name, installed, version, state}], adminUrl, notes}` (`site` as `site info --json`'s, or `null`) |
 | | `--api <ADDRESS>` | The Launcher service's local API [127.0.0.1:5556] |
 | `site info` | `--all` | Also every other site seen on the network (mDNS): each one's name, server and address |
 | | `--json` | Print only JSON: `{site, others?, problem?}` (`site`: `{siteId, siteName, serverName, serverId, server, address, pcId, role?, launcherKey, appKeys: [{app, keyId}], joinedAt, lastReached?}` or `null`; `others` with `--all`: `[{name, server, address}]`) |
@@ -129,7 +129,15 @@ Oriel is a desktop app with no commands. It takes one kind of argument, a link:
 
 | Argument | What it does |
 |---|---|
-| `vesper-oriel://site?server=<host:port>` | Opens Oriel on that server's Site page (the Launcher's "Site settings" uses this). A second start hands the link to the running Oriel. |
+| `vesper-oriel://<page>?server=<host:port>` | Opens Oriel on that page (`library`, `screens`, …) at that server; `open` only brings it to the front. A second start hands the link to the running Oriel. |
+
+## Vesper Site Manager: `vesper-site-manager`
+
+A desktop app with no commands. It takes one kind of argument, a link:
+
+| Argument | What it does |
+|---|---|
+| `vesper-site-manager://open?server=<host:port>` | Opens Site Manager at that server (the Launcher's "Site settings" uses this). `pcs`, `devices`, `updates`… instead of `open` name a page. A second start hands the link to the running app. |
 
 ## Vesper Launcher tray
 

@@ -217,6 +217,10 @@ pub struct Launcher {
     pub(crate) rechosen: std::sync::atomic::AtomicBool,
     /// The code typed for a server joining a site (single use: kept in memory only).
     pub(crate) site_code: Mutex<Option<String>>,
+    /// The backup chosen for the setup ([`crate::restore`]; its passphrase in memory only).
+    pub(crate) restore: Mutex<Option<crate::restore::Chosen>>,
+    /// The Google sign-in its `restore` step waits for.
+    pub(crate) restore_google: Mutex<crate::restore::Google>,
     /// `settings.json` ([`crate::settings`]).
     pub(crate) settings: Mutex<crate::settings::Settings>,
     /// [`crate::settings::Settings::auto_restart`], as the supervisors read it.
@@ -233,6 +237,10 @@ pub struct Launcher {
     app_key_busy: Mutex<BTreeMap<PcApp, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) auto_tried: Mutex<std::collections::BTreeSet<(String, String)>>,
     pub(crate) auto_night: Mutex<Option<chrono::NaiveDate>>,
+    /// Apps a server goes without: when they are tried again, and the night they last were
+    /// (those installed only when updates are).
+    pub(crate) apps_retry: Mutex<Option<Instant>>,
+    pub(crate) apps_night: Mutex<Option<chrono::NaiveDate>>,
     /// The site's "Local control of updates", as its server last said
     /// (`site-updates.json`, [`crate::local`]).
     pub(crate) site_updates: Mutex<crate::local::SiteUpdates>,
@@ -327,6 +335,10 @@ pub struct Overview {
     /// The change of what this PC does: each product's install or removal
     /// (`GET /launcher/v1/machine/run`).
     pub run: crate::products::RunView,
+    /// The site's pages on the Vesper server here, for any web browser
+    /// (`http://<this PC>:5555/admin/`; `None`: no server here).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admin_url: Option<String>,
     /// The Launcher's settings ([`crate::settings`]).
     pub settings: crate::settings::Settings,
     /// Which releases on GitHub this PC takes, and where that comes from.
@@ -547,6 +559,8 @@ impl Launcher {
             run_applying: std::sync::atomic::AtomicBool::new(false),
             rechosen: std::sync::atomic::AtomicBool::new(false),
             site_code: Mutex::new(None),
+            restore: Mutex::new(None),
+            restore_google: Mutex::default(),
             settings: Mutex::new(settings),
             auto_restart,
             last_check: Mutex::new(None),
@@ -555,6 +569,8 @@ impl Launcher {
             app_key_busy: Mutex::new(BTreeMap::new()),
             auto_tried: Mutex::new(std::collections::BTreeSet::new()),
             auto_night: Mutex::new(None),
+            apps_retry: Mutex::new(None),
+            apps_night: Mutex::new(None),
             site_updates: Mutex::new(site_updates),
             opened: Mutex::new(BTreeMap::new()),
             reopen: Mutex::new(BTreeMap::new()),
@@ -1016,7 +1032,7 @@ impl Launcher {
     }
 
     /// Leaves the site here: forgets its keys, the Launcher's and the app keys it held (an
-    /// admin removes the PC in Site ▸ PCs; a new join replaces them). A waiting join is taken
+    /// admin removes the PC in Vesper Site Manager ▸ PCs; a new join replaces them). A waiting join is taken
     /// back.
     pub fn leave(&self) -> Result<(), LauncherError> {
         self.cancel_join();
@@ -1336,6 +1352,7 @@ impl Launcher {
                 .view(&self.cfg.github, self.release_channel(), direct),
             release_channel: self.release_channel_view(),
             run: self.machine_run(),
+            admin_url: self.admin_url(),
             settings: lock(&self.settings).clone(),
             last_check: lock(&self.last_check).clone(),
             site_here: self.site_here(),

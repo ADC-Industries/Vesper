@@ -1972,6 +1972,7 @@ mod tests {
             sent_kbps: 0,
             lag_ms: 0,
             via: None,
+            start: None,
         };
         let first = ingest(&st(State::Connecting, 0), false);
         assert_eq!(first.state, TranseptStreamState::Connecting);

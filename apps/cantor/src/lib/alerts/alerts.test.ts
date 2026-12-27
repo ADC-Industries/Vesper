@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import type { DeskView } from "../console/desk";
+import { alertsOf, leftText, stripText, whenText } from "./alerts";
+
+const at = new Date(2026, 11, 20, 10, 42).getTime();
+const stopped = { id: 5, recording: "Evening", started: true, atMs: at, why: "No space left on device (os error 28)", freeBytes: 12_000_000, keptSeconds: 754 };
+const desk = {
+  channels: [{ name: "Ch 1" }, { name: "Kick" }, { name: "Lead vocal" }],
+  aux: [{ name: "Drummer" }],
+  groups: [],
+  matrix: [],
+  fx: [{ name: "FX 1" }],
+} as unknown as DeskView;
+
+describe("a recording that stopped by itself", () => {
+  it("says which, since when, why, what was kept and what to do", () => {
+    const [a, ...rest] = alertsOf({ recordingStopped: stopped, problems: [] }, null, at + 1000);
+    expect(rest).toEqual([]);
+    expect(a).toMatchObject({ key: "stopped", level: "error", dismiss: 5 });
+    expect(a!.title).toBe(`Recording STOPPED at ${whenText(at, at)}`);
+    expect(a!.text).toBe("The recording “Evening” stopped by itself. About the first 12:34 was kept. The server's disk is full (12.0 MB free): free some space, then press Record again.");
+    expect(a!.detail).toContain("No space left on device");
+  });
+
+  it("doesn't call a disk with room full, and says when it is gone", () => {
+    const text = (more: object) => alertsOf({ recordingStopped: { ...stopped, ...more }, problems: [] }, null)[0]!.text;
+    expect(text({ freeBytes: 80e9 })).toContain("Check the server's disk for recordings, then press Record again.");
+    expect(text({ freeBytes: undefined })).toContain("can't be reached: check that its disk is connected");
+    expect(text({ keptSeconds: undefined })).not.toContain("kept");
+    expect(text({ keptSeconds: 0 })).toContain("Little or nothing of it was kept.");
+  });
+
+  it("says one that never started, also without a name", () => {
+    const [a] = alertsOf({ recordingStopped: { ...stopped, started: false, recording: "", keptSeconds: undefined }, problems: [] }, null, at);
+    expect(a!.title).toContain("Recording did NOT start");
+    expect(a!.text).toMatch(/^The recording couldn't start\. /);
+  });
+
+  it("names the day once it isn't today", () => {
+    expect(whenText(at, at + 86_400_000)).toContain("20");
+    expect(whenText(at, at + 86_400_000)).not.toBe(whenText(at, at));
+  });
+});
+
+describe("what is wrong now", () => {
+  it("is nothing without a status or a problem", () => {
+    expect(alertsOf(null, null)).toEqual([]);
+    expect(alertsOf({ problems: [] }, null)).toEqual([]);
+  });
+
+  it("comes worst first, one banner a kind", () => {
+    const list = alertsOf(
+      {
+        recordingStopped: { ...stopped, freeBytes: 80e9 },
+        problems: [
+          { kind: "pluginFailed", strip: "channel 3", plugin: "Warm Comp", error: "no plugin" },
+          { kind: "recordingTrouble", recording: "Late", error: "slow" },
+          { kind: "diskLow", recording: "Late", freeBytes: 2_800_000_000 },
+          { kind: "notSaved", file: "desk.json", error: "Permission denied" },
+          { kind: "notSaved", file: "snapshots.json", error: "Permission denied" },
+        ],
+      },
+      desk,
+    );
+    expect(list.map((a) => a.key)).toEqual(["stopped", "saved", "disk", "trouble", "plugins"]);
+    expect(list.filter((a) => a.dismiss !== undefined).map((a) => a.key)).toEqual(["stopped"]);
+    expect(list[1]!.detail).toBe("desk.json: Permission denied\nsnapshots.json: Permission denied");
+    expect(list[4]!.text).toBe("“Warm Comp” on channel 3 (Lead vocal). That channel plays without it, and maybe without its other plugins too.");
+  });
+
+  it("says that the network outputs wait for the server's IDN Node", () => {
+    const text = (nodeHere: boolean) => alertsOf({ problems: [{ kind: "waitingForNode", nodeHere }] }, desk)[0]!;
+    expect(text(false)).toMatchObject({ key: "node", level: "error" });
+    expect(text(false).text).toContain("nothing is sent unencrypted");
+    expect(text(true).text).toContain("tries again every few seconds");
+    // Before what is less urgent than silence.
+    const list = alertsOf({ problems: [{ kind: "notSaved", file: "desk.json", error: "x" }, { kind: "waitingForNode", nodeHere: false }] }, desk);
+    expect(list.map((a) => a.key)).toEqual(["node", "saved"]);
+  });
+
+  it("names a few plugins and counts the rest", () => {
+    const p = (strip: string, plugin?: string) => ({ kind: "pluginFailed" as const, strip, ...(plugin ? { plugin } : {}), error: "x" });
+    const text = (...l: ReturnType<typeof p>[]) => alertsOf({ problems: l }, desk)[0]!.text;
+    expect(text(p("aux 1", "A"), p("fx 1", "B"), p("main", "C"), p("group 2", "D"), p("matrix 1", "E"))).toBe(
+      "“A” on aux 1 (Drummer), “B” on FX 1, “C” on the main mix and 2 more. The sound goes on there without them, and maybe without the other plugins there too.",
+    );
+    expect(text(p("aux 1", "A"))).toBe("“A” on aux 1 (Drummer). That bus plays without it, and maybe without its other plugins too.");
+    expect(text(p(""))).toBe("The desk's plugins. The sound goes on without them.");
+    expect(text(p("channel 2"))).toBe("The plugins on channel 2 (Kick). The sound goes on without them.");
+  });
+
+  it("shows a strip it doesn't know as the desk names it", () => {
+    expect(stripText("stream", desk)).toBe("stream");
+    expect(stripText("channel 1", null)).toBe("channel 1");
+  });
+});
+
+describe("the disk getting full while a recording runs", () => {
+  const low = { kind: "diskLow" as const, recording: "Evening", freeBytes: 2_800_000_000 };
+
+  it("says what is at risk, how long it lasts and what to do", () => {
+    const [a] = alertsOf({ problems: [low] }, null, at, 384_000);
+    expect(a).toMatchObject({ key: "disk", level: "warning" });
+    expect(a!.dismiss).toBeUndefined();
+    expect(a!.text).toBe("The recording “Evening” will stop when it is full. 2.8 GB left, about 2 h 1 min at this rate. Free some space on the server now.");
+    expect(alertsOf({ problems: [low] }, null, at)[0]!.text).toContain("2.8 GB left. Free some space");
+    expect(alertsOf({ problems: [{ ...low, freeBytes: 0 }] }, null, at, 384_000)[0]!.text).toContain("left, less than a minute at this rate.");
+    expect(alertsOf({ problems: [{ kind: "diskLow", recording: "Evening" }] }, null, at, 384_000)[0]!.text).toBe(
+      "The recording “Evening” will stop when it is full. Free some space on the server now.",
+    );
+  });
+
+  it("gives way to a recording that stopped on the same full disk", () => {
+    const keys = (s: object) => alertsOf({ recordingStopped: { ...stopped, ...s }, problems: [low] }, null).map((a) => a.key);
+    expect(keys({})).toEqual(["stopped"]);
+    expect(keys({ recording: "Other" })).toEqual(["stopped"]);
+    expect(keys({ recording: "Other", freeBytes: 80e9 })).toEqual(["stopped", "disk"]);
+  });
+
+  it("rounds the time left down", () => {
+    expect([59, 60, 3599, 3600, 7859].map(leftText)).toEqual(["less than a minute", "1 min", "59 min", "1 h", "2 h 10 min"]);
+  });
+});

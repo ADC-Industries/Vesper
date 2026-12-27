@@ -1,5 +1,5 @@
 //! The site's update channel (on the site's Vesper server, `/api/v1/updates/…`): the Launcher
-//! reports its status there and gets back the actions queued for it in Oriel, and downloads
+//! reports its status there and gets back the actions queued for it in Vesper Site Manager, and downloads
 //! the packages it is told to install. A pull: the machine needs no inbound port.
 
 use crate::config::ChannelConfig;

@@ -1,7 +1,7 @@
 //! A PC joins off site with an off-site join token through its Vesper Launcher (the real
 //! Launcher, a state folder of its own, on loopback: the token's addresses with the server's
 //! own put first, as `off_site_join` does). **The token only lets it ask**: the PC is listed in
-//! Site ▸ Pairings as asking to join (the token's name, no check code), and it is no machine of
+//! Vesper Site Manager ▸ PCs as asking to join (the token's name, no check code), and it is no machine of
 //! the site (no link, no proxy, nothing reachable) until a person approves it, looked at past
 //! IDN's next askings. Approved, it joins the site's link and its Launcher is paired at once with
 //! the role chosen (no second approval): an ordinary linked PC (its keys, the Vesper API over its
@@ -108,7 +108,7 @@ async fn ask(l: &Arc<Launcher>, joined: &str) -> Value {
     st
 }
 
-/// The request of the machine asking with token `id` in Site ▸ Pairings: its `j<n>` and the
+/// The request of the machine asking with token `id` in Vesper Site Manager ▸ PCs: its `j<n>` and the
 /// machine's fingerprint (the token's `usedBy`).
 async fn asking_of(addr: SocketAddr, id: &str, name: &str) -> (String, String) {
     let deadline = Instant::now() + Duration::from_secs(20);

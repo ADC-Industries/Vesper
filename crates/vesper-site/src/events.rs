@@ -3,9 +3,9 @@
 //! protocol's [`SiteEvent`]s, and which parts of the state each one changes ([`SitePart`],
 //! for `siteChanged`).
 //!
-//! Names are the Site Manager's push channel's (`join_requested`, `device_revoked`,
-//! `join_code_wrong`, `key_requested`, `device_left`, …; the machines' own, such as
-//! `two_sites`, pass through). Some come from this server, for what it does itself:
+//! Names are Vesper's own ([`SiteEventName`]: `join_requested`, `device_revoked`,
+//! `join_code_wrong`, `key_requested`, `device_left`, …); any other event of the Site
+//! Manager's, and the machines' own, such as `two_sites`, pass through under IDN's name. Some come from this server, for what it does itself:
 //! `join_code_issued` and `join_code_cancelled` (a code issued or taken back through this API),
 //! and `key_requested` / `key_request_cancelled` for pairings waiting at this server.
 //! A relayed `key_requested` says in `detail.codeOk` whether the client typed the pairing
@@ -16,6 +16,27 @@ use idn_site_manager::host::{SiteEvent as Idn, SiteEventEntry};
 use protocol::{SiteEvent, SiteEventLevel, SiteEventName, SitePart};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+
+/// One event of the Site Manager's: when (Unix seconds), its level, its text for people and
+/// what it is.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub at: u64,
+    pub level: String,
+    pub text: String,
+    pub event: Idn,
+}
+
+impl From<SiteEventEntry> for Entry {
+    fn from(e: SiteEventEntry) -> Self {
+        Entry {
+            at: e.at,
+            level: e.level,
+            text: e.text,
+            event: e.event,
+        }
+    }
+}
 
 /// Unix seconds now.
 pub fn unix_now() -> u64 {
@@ -61,6 +82,7 @@ pub fn name_str(n: SiteEventName) -> &'static str {
         SiteEventName::JoinDenied => "join_denied",
         SiteEventName::JoinRefused => "join_refused",
         SiteEventName::JoinWithdrawn => "join_withdrawn",
+        SiteEventName::JoinFailed => "join_failed",
         SiteEventName::DeviceRevoked => "device_revoked",
         SiteEventName::JoinCodeIssued => "join_code_issued",
         SiteEventName::JoinCodeUsed => "join_code_used",
@@ -70,7 +92,7 @@ pub fn name_str(n: SiteEventName) -> &'static str {
         SiteEventName::JoinCodeCancelled => "join_code_cancelled",
         SiteEventName::AlreadyInSite => "already_in_site",
         SiteEventName::SiteManagerUnreachable => "site_manager_unreachable",
-        SiteEventName::Revoked => "revoked",
+        SiteEventName::SiteRevoked => "site_revoked",
         SiteEventName::TwoSites => "two_sites",
         SiteEventName::KeyRequested => "key_requested",
         SiteEventName::KeyRequestCancelled => "key_request_cancelled",
@@ -90,7 +112,7 @@ pub fn level(s: &str) -> SiteEventLevel {
 }
 
 /// A relayed pairing typed with the right code (its IDN id), to approve at once.
-pub fn coded_key_request(entry: &SiteEventEntry) -> Option<u64> {
+pub fn coded_key_request(entry: &Entry) -> Option<u64> {
     match &entry.event {
         Idn::KeyRequested {
             id, code_ok: true, ..
@@ -100,7 +122,7 @@ pub fn coded_key_request(entry: &SiteEventEntry) -> Option<u64> {
 }
 
 /// A Site Manager event as the protocol's, and the parts of the state it changes.
-pub fn convert(entry: &SiteEventEntry) -> (SiteEvent, BTreeSet<SitePart>) {
+pub fn convert(entry: &Entry) -> (SiteEvent, BTreeSet<SitePart>) {
     use SiteEventName as N;
     use SitePart as P;
     // Every field the event carries, as the detail (the tag left out).
@@ -154,12 +176,28 @@ pub fn convert(entry: &SiteEventEntry) -> (SiteEvent, BTreeSet<SitePart>) {
             fingerprint,
             name,
             kind,
+            method,
         } => {
             machine(&mut e, fingerprint, name);
-            detail = json!({"kind": kind});
+            detail = json!({"kind": kind, "method": method});
             (
                 name_str(N::DeviceJoined).into(),
                 &[P::Devices, P::JoinRequests],
+            )
+        }
+        // Approved, but the site couldn't keep it (its disk): not in the site; it may ask again.
+        Idn::JoinFailed {
+            id,
+            fingerprint,
+            name,
+            reason,
+        } => {
+            machine(&mut e, fingerprint, name);
+            e.request_id = Some(*id);
+            detail = json!({"reason": reason});
+            (
+                name_str(N::JoinFailed).into(),
+                &[P::JoinRequests, P::Devices],
             )
         }
         Idn::JoinDenied { fingerprint, name } => {
@@ -281,6 +319,9 @@ pub fn convert(entry: &SiteEventEntry) -> (SiteEvent, BTreeSet<SitePart>) {
             let parts: &[SitePart] =
                 if name.starts_with("cloud_backup") || name == "site_backup_failed" {
                     &[P::CloudBackup]
+                } else if name.starts_with("storage_location_") {
+                    // A location stopped working, or works again (`over`): what uses it with it.
+                    &[P::Storage, P::CloudBackup]
                 } else if name.starts_with("site_link_") || e.fingerprint.is_some() {
                     // `site_link_slow` / `site_link_tested` (a link's speed): the devices.
                     &[P::Devices]
@@ -308,12 +349,17 @@ pub const CLOUD_ERROR_ADMINS_ONLY: &str = "see the cloud backup's error as an ad
 /// event as it is.
 pub fn for_non_admins(e: &SiteEvent) -> SiteEvent {
     let mut e = e.clone();
-    if !e.name.starts_with("cloud_backup") {
+    if !e.name.starts_with("cloud_backup") && !e.name.starts_with("storage_location_") {
         return e;
     }
     let masked = mask_errors(&mut e.detail);
     let what = match e.name.as_str() {
         "cloud_backup_failed" => Some("A cloud backup copy failed"),
+        "storage_location_failed" if e.detail["over"] == true => {
+            e.text = "A storage location works again".into();
+            return e;
+        }
+        "storage_location_failed" => Some("A storage location doesn't work"),
         "cloud_backup_verify_failed" => Some("A cloud backup read-back check failed"),
         _ if masked => Some("A cloud backup problem"),
         _ => None,
@@ -359,7 +405,7 @@ fn mask_errors(v: &mut Value) -> bool {
 }
 
 /// The join code an event ends (used, expired, burned).
-pub fn code_ended(entry: &SiteEventEntry) -> Option<u64> {
+pub fn code_ended(entry: &Entry) -> Option<u64> {
     match entry.event {
         Idn::CodeUsed { id, .. } | Idn::CodeExpired { id } | Idn::CodeBurned { id, .. } => Some(id),
         _ => None,
@@ -369,7 +415,7 @@ pub fn code_ended(entry: &SiteEventEntry) -> Option<u64> {
 /// A machine asking to join with a token of the kind that waits: the token's id, the
 /// machine's fingerprint, its name and the token's tags.
 pub fn join_waiting(
-    entry: &SiteEventEntry,
+    entry: &Entry,
 ) -> Option<(
     &str,
     &str,
@@ -388,7 +434,7 @@ pub fn join_waiting(
 }
 
 /// The token of a waiting join that ended (admitted or refused).
-pub fn join_waiting_ended(entry: &SiteEventEntry) -> Option<&str> {
+pub fn join_waiting_ended(entry: &Entry) -> Option<&str> {
     match &entry.event {
         Idn::JoinWaitingEnded { token, .. } => Some(token.as_str()),
         _ => None,
@@ -396,14 +442,14 @@ pub fn join_waiting_ended(entry: &SiteEventEntry) -> Option<&str> {
 }
 
 /// A machine joined the site (approved, by code or by the passphrase).
-pub fn joined(entry: &SiteEventEntry) -> bool {
+pub fn joined(entry: &Entry) -> bool {
     matches!(entry.event, Idn::DeviceJoined { .. })
 }
 
 /// The device an event saw connected to the site (joined, came online, went offline): its
 /// last-seen time is now. A device that joined and left again before any online event still
 /// gets one.
-pub fn seen(entry: &SiteEventEntry) -> Option<&str> {
+pub fn seen(entry: &Entry) -> Option<&str> {
     match &entry.event {
         Idn::DeviceJoined { fingerprint, .. } => Some(fingerprint),
         _ => online(entry).map(|(fp, _)| fp),
@@ -411,7 +457,7 @@ pub fn seen(entry: &SiteEventEntry) -> Option<&str> {
 }
 
 /// The device an event says came online (`Some(true)`) or went offline (`Some(false)`).
-pub fn online(entry: &SiteEventEntry) -> Option<(&str, bool)> {
+pub fn online(entry: &Entry) -> Option<(&str, bool)> {
     match &entry.event {
         Idn::DeviceOnline { fingerprint, .. } => Some((fingerprint, true)),
         Idn::DeviceOffline { fingerprint, .. } => Some((fingerprint, false)),
@@ -448,6 +494,17 @@ mod tests {
         assert_eq!(seen.detail["error"], CLOUD_ERROR_ADMINS_ONLY);
         assert_eq!(seen.detail["job"], "library", "the rest stays");
         assert_eq!(seen.name, "cloud_backup_failed", "the fact of it stays");
+
+        // A storage location's outage: the same.
+        let outage = SiteEvent {
+            name: "storage_location_failed".into(),
+            text: "Offsite: secret-ish words from the remote".into(),
+            detail: json!({"name": "Offsite", "error": "secret-ish words from the remote"}),
+            ..ours(SiteEventName::KeyRequested, String::new())
+        };
+        let seen = for_non_admins(&outage);
+        assert!(!serde_json::to_string(&seen).unwrap().contains("secret-ish"));
+        assert_eq!(seen.detail["name"], "Offsite");
 
         // The read-back check's: nested errors too; an empty or absent one stays as it is.
         let verify = SiteEvent {
@@ -489,9 +546,8 @@ mod tests {
         assert_eq!(for_non_admins(&other), other);
     }
 
-    fn entry(event: Idn) -> SiteEventEntry {
-        SiteEventEntry {
-            seq: 1,
+    fn entry(event: Idn) -> Entry {
+        Entry {
             at: 1_790_000_000,
             level: "warning".into(),
             text: "something".into(),
@@ -505,6 +561,7 @@ mod tests {
             fingerprint: "ab".into(),
             name: "BOX".into(),
             kind: "output".into(),
+            method: "code".into(),
         });
         assert_eq!(seen(&joined), Some("ab"));
         assert_eq!(online(&joined), None, "joining isn't coming online");
@@ -562,6 +619,17 @@ mod tests {
         assert_eq!(parts, [SitePart::JoinCodes].into());
         assert_eq!(code_ended(&wrong), None);
 
+        // Approved but not kept: the request is over, the machine isn't in the site.
+        let (e, parts) = convert(&entry(Idn::JoinFailed {
+            id: 9,
+            fingerprint: "ab".into(),
+            name: "BOX".into(),
+            reason: "No space left on device".into(),
+        }));
+        assert_eq!((e.name.as_str(), e.request_id), ("join_failed", Some(9)));
+        assert_eq!(e.detail, json!({"reason": "No space left on device"}));
+        assert_eq!(parts, [SitePart::JoinRequests, SitePart::Devices].into());
+
         let removed = entry(Idn::DeviceRemoved {
             fingerprint: "cd".into(),
             name: "Stage".into(),
@@ -604,6 +672,20 @@ mod tests {
         }));
         assert_eq!(e.name, "site_backup_failed");
         assert_eq!(parts, [SitePart::CloudBackup].into());
+
+        let (_, parts) = convert(&entry(Idn::Other {
+            name: "storage_location_failed".into(),
+            fields: json!({"id": "loc-1", "name": "Offsite", "error": "refused"}),
+        }));
+        assert_eq!(parts, [SitePart::Storage, SitePart::CloudBackup].into());
+        // The end of it is the same event with `over`: said as such, without the error's words.
+        let (e, _) = convert(&entry(Idn::Other {
+            name: "storage_location_failed".into(),
+            fields: json!({"id": "loc-1", "error": "refused", "over": true}),
+        }));
+        let seen = for_non_admins(&e);
+        assert_eq!(seen.text, "A storage location works again");
+        assert_eq!(seen.detail["error"], CLOUD_ERROR_ADMINS_ONLY);
 
         let (e, parts) = convert(&entry(Idn::KeyRequested {
             id: 3,

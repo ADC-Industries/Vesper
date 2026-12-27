@@ -15,6 +15,8 @@
   let title = $derived(
     wz.manage
       ? "The changes are made"
+      : L.isServerRole(role) && st.siteMode() === "restore"
+        ? (wz.backupInfo?.serverName || site || "Your server") + " is back"
       : L.isServerRole(role) && st.siteMode() === "new"
         ? (site || "Your site") + " is ready"
         : wz.joinedBy === "tv"
@@ -23,20 +25,26 @@
             ? "This PC has joined " + site
             : "This PC is set up",
   );
+  let later = $derived(new Set((st.ov?.run?.products ?? []).filter((p) => p.phase === "later").map((p) => p.key)));
+  let admin = $derived(L.isServerRole(role) ? st.machine?.adminUrl : undefined);
   type Row = [string, string, [string, () => void] | null, string];
   let rows = $derived.by<Row[]>(() => {
     const out: Row[] = Object.entries(t)
       .filter(([, on]) => on)
       .map(([k]) => {
         const p = st.machine?.products?.find((x) => x.key === k);
+        if (later.has(k)) return [p?.name ?? k, "Not installed yet. The Launcher tries again by itself, and the server runs without it.", null, "work"];
         return [p?.name ?? k, L.howToOpen(k, { linux, role, site, library: st.library() }), k === "oriel" ? ["Open Oriel", () => void st.act(() => st.openOriel())] : null, "ok"];
       });
+    // No Site Manager app here (a server without a desktop, or not yet): its pages in a browser.
+    if (admin && (!t["site-manager"] || later.has("site-manager")))
+      out.push(["Vesper Site Manager in a web browser", `Open ${admin} on any computer in the site to look after its PCs, backups and updates.`, null, "info"]);
     if (role === "display")
       out.push([
         "No keyboard or mouse needed from here",
         wz.joinedBy === "tv"
-          ? "Unplug them, put the box behind the TV and switch it on. The TV shows a join code; someone approves it in Oriel › Site if the codes match."
-          : "Unplug them and put the box behind the TV. If it ever loses the site, the TV shows a join code to approve in Oriel › Site.",
+          ? "Unplug them, put the box behind the TV and switch it on. The TV shows a join code; someone approves it in Vesper Site Manager if the codes match."
+          : "Unplug them and put the box behind the TV. If it ever loses the site, the TV shows a join code to approve in Vesper Site Manager.",
         null,
         "info",
       ]);
@@ -69,6 +77,15 @@
     <p class="p">{wz.manage ? "" : L.doneLine(st.answers().conn) + " "}Here is what runs on it and how to open it.</p>
   </div>
 </div>
+{#if !wz.manage && L.isServerRole(role) && st.siteMode() === "restore"}
+  <div class="card col" style="padding:10px 12px;gap:3px">
+    <span style="font-weight:700">{wz.backupFrom === "cloud" ? "Your media is on its way" : "Next: bring back your media"}</span>
+    <span class="hint" style="line-height:1.45"
+      >{#if wz.backupFrom === "cloud"}Pictures, videos and sounds are being copied back from your storage. Open the playlist you need in Oriel: its items come first, and each shows how far it is. Then check
+        your screens: this PC's displays may have other names.{:else}Pictures, videos and sounds weren't in the backup. Copy them back from your media backup, then check your screens in Oriel: this PC's displays may have other names.{/if}</span
+    >
+  </div>
+{/if}
 {#if newSite}
   <div class="card col nextpc" style="gap:10px;padding:12px">
     <div class="row" style="gap:14px;flex-wrap:nowrap">
@@ -76,8 +93,8 @@
         ><span style="font-weight:700">Setting up another computer?</span>
         <span style="font-size:12.5px;color:var(--label);line-height:1.45"
           >{next?.error
-            ? "No code yet: " + next.error + " Get one in Oriel › Site."
-            : `Install the Launcher on it, choose its job, and type this code when it asks. ${mins ? `The code works for ${mins} more minute${mins === 1 ? "" : "s"}` : "The code works for 10 minutes"}; get a new one any time in Oriel › Site.`}</span
+            ? "No code yet: " + next.error + " Get one in Vesper Site Manager."
+            : `Install the Launcher on it, choose its job, and type this code when it asks. ${mins ? `The code works for ${mins} more minute${mins === 1 ? "" : "s"}` : "The code works for 10 minutes"}; get a new one any time in Vesper Site Manager.`}</span
         ></span
       >
       {#if code}<span class="midcode" aria-label="Pairing code {L.digitsLabel(code)}">{code}</span>
@@ -92,7 +109,7 @@
         <span class="col grow" style="gap:2px"
           ><span style="font-weight:700">Site join code for another server</span>
           <span style="font-size:12.5px;color:var(--label);line-height:1.45">
-            {#if ns.error}No code: {String(ns.error).replace(/\.$/, "")}. Make one in Oriel › Site instead: <strong style="color:var(--text)">New code</strong>, at the top right.
+            {#if ns.error}No code: {String(ns.error).replace(/\.$/, "")}. Make one in Vesper Site Manager instead: <strong style="color:var(--text)">New code</strong>, at the top right.
             {:else if ns.loading}Asking the server on this PC…
             {:else if nsCode}On the new server, choose “Join an existing site” and type this code. It works once, for {nsLeft} more minute{nsLeft === 1 ? "" : "s"}; making another takes this one
               back.

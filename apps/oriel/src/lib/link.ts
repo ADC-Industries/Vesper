@@ -4,13 +4,13 @@
 // Oriel with the link, or hands it to the Oriel already running (it comes to the front):
 //
 //   vesper-oriel://open                     Oriel to the front, nothing else
-//   vesper-oriel://site                     the Site page (any page: library, screens, settings…)
-//   vesper-oriel://site?server=<address>    the same, at that server (e.g. 127.0.0.1:5555)
+//   vesper-oriel://library                  the Library (any page: bible, screens, settings…)
+//   vesper-oriel://library?server=<address>    the same, at that server (e.g. 127.0.0.1:5555)
 //
 // Not connected yet, a page link connects (to `server`, else the server on this PC) and opens
 // the page once connected; when that server doesn't answer, the connect screen shows and the page
 // opens after the operator connects. Browser build: the page's URL hash, e.g.
-// `http://<server>:5555/#/site`.
+// `http://<server>:5555/#/library`.
 
 import { LOCAL_ADDRESS } from "@vesper/client";
 import { parseRoute, routeHash, type Route } from "./shell/pages";

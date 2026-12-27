@@ -219,7 +219,7 @@ impl Remote {
         if !old.is_empty() {
             tracing::info!(
                 files = ?old,
-                "remote access: Vesper's own remote access files are deleted: the site's Site Manager keeps remote access now (set it again on Site > Remote access)"
+                "remote access: Vesper's own remote access files are deleted: the site's Site Manager keeps remote access now (set it again in Vesper Site Manager > Remote access)"
             );
         }
         let mut b = [0u8; 32];
@@ -327,16 +327,9 @@ fn checked_start(want: &RemoteAccessSettings) -> Result<LinkStart, ApiError> {
         )));
     }
     for (i, u) in urls.iter().enumerate() {
-        let rest = ["idn://", "wss://", "ws://"]
-            .iter()
-            .find_map(|p| u.strip_prefix(p));
-        let ok = rest.is_some_and(|r| {
-            let host = r.split('/').next().unwrap_or("");
-            !host.is_empty() && !r.contains(char::is_whitespace)
-        }) && u.len() <= 512;
-        if !ok {
+        if let Err(why) = idn_link::transport::check_url(u) {
             return Err(bad(format!(
-                "\"{u}\" isn't a link address: idn://host:29206 or wss://host/idn/link"
+                "\"{u}\" isn't a link address ({why}): idn://host:29206 or wss://host/idn/link"
             )));
         }
         if urls[..i].contains(u) {
@@ -469,6 +462,7 @@ pub(crate) fn to_idn(s: &RemoteAccessSettings) -> link_server::RemoteAccess {
             groups: text(m.groups.as_deref()),
             sound: text(m.sound.as_deref()),
         },
+        tokens_error: None,
     }
 }
 
@@ -544,7 +538,8 @@ fn reached(r: link_server::Reached) -> OffSiteReach {
     match r {
         link_server::Reached::Yes => OffSiteReach::Yes,
         link_server::Reached::ViaWebsocket => OffSiteReach::ViaWebsocket,
-        link_server::Reached::No => OffSiteReach::No,
+        // (A way newer than this server: not known to reach it.)
+        _ => OffSiteReach::No,
     }
 }
 
@@ -588,10 +583,25 @@ fn status_of_reach(out: &mut RemoteAccessStatus, reach: &link_server::Reach) {
     };
 }
 
+/// IDN can't read the saved DDNS and tunnel tokens now (`why`): said at what is on and so
+/// doesn't run.
+fn tokens_unread(status: &mut RemoteAccessStatus, settings: &RemoteAccessSettings, why: &str) {
+    let why = format!("its saved token can't be read: {why}");
+    if settings.ddns.provider != DdnsProvider::Off {
+        let d = status.ddns.get_or_insert_default();
+        d.error.get_or_insert_with(|| why.clone());
+    }
+    if settings.tunnel.mode == TunnelMode::Token {
+        let t = status.tunnel.get_or_insert_default();
+        t.error.get_or_insert(why);
+    }
+}
+
 /// How IDN's refusal of a setting answers.
 fn idn_refused(e: std::io::Error) -> ApiError {
     use std::io::ErrorKind as K;
     match e.kind() {
+        _ if code_of(&e) == Code::Busy => busy(&e.to_string()),
         K::InvalidInput | K::InvalidData => bad(e.to_string()),
         K::NotConnected => api_err(
             ErrorCode::Unavailable,
@@ -1336,7 +1346,10 @@ impl Site {
 
     fn remote_access_of(&self, h: &host::Handle, ra: &link_server::RemoteAccess) -> RemoteAccess {
         let settings = with_revision(from_idn(ra, &self.remote().start));
-        let status = self.link_status(h);
+        let mut status = self.link_status(h);
+        if let Some(e) = &ra.tokens_error {
+            tokens_unread(&mut status, &settings, e);
+        }
         RemoteAccess {
             settings,
             status,
@@ -1747,6 +1760,24 @@ mod tests {
     }
 
     #[test]
+    fn what_cant_be_read_now_is_said() {
+        let e = idn_refused(Code::Busy.io("the settings can't be read"));
+        assert_eq!(e.code, ErrorCode::Unavailable, "{}", e.message);
+        assert!(e.message.ends_with("Try again in a moment."));
+
+        let mut on = RemoteAccessSettings::default();
+        let mut st = RemoteAccessStatus::default();
+        tokens_unread(&mut st, &on, "a disk error");
+        assert_eq!(st, RemoteAccessStatus::default(), "nothing is on");
+        on.ddns.provider = DdnsProvider::Duckdns;
+        on.tunnel.mode = TunnelMode::Token;
+        tokens_unread(&mut st, &on, "a disk error");
+        let said = Some("its saved token can't be read: a disk error".to_string());
+        assert_eq!(st.ddns.unwrap().error, said);
+        assert_eq!(st.tunnel.unwrap().error, said);
+    }
+
+    #[test]
     fn idns_setting_maps_back_without_tokens() {
         let start = LinkStart {
             public_urls: vec!["wss://link.example.org/idn/link".into()],
@@ -1773,6 +1804,7 @@ mod tests {
                 on: true,
                 ..Default::default()
             },
+            ..Default::default()
         };
         let s = from_idn(&idn, &start);
         assert_eq!(s.public_urls, start.public_urls, "Vesper's own part");
@@ -1891,21 +1923,18 @@ mod tests {
 
     #[test]
     fn the_status_from_idns_reach() {
-        let reach = link_server::Reach {
-            learned_v4: Some("8.8.4.4:40000".parse().unwrap()),
-            mapped: Some("8.8.4.4:29206".into()),
-            mapped_until_ms: 0,
-            services: link_server::Services {
-                machine_link: link_server::Reached::Yes,
-                voice: link_server::Reached::ViaWebsocket,
-                site_media: link_server::Reached::No,
-            },
-            site_media: link_server::SiteMediaReach {
-                on: true,
-                running: false,
-                error: Some("no idn-codec here".into()),
-            },
-            ..Default::default()
+        let mut reach = link_server::Reach::default();
+        reach.learned_v4 = Some("8.8.4.4:40000".parse().unwrap());
+        reach.mapped = Some("8.8.4.4:29206".into());
+        reach.services = link_server::Services {
+            machine_link: link_server::Reached::Yes,
+            voice: link_server::Reached::ViaWebsocket,
+            site_media: link_server::Reached::No,
+        };
+        reach.site_media = link_server::SiteMediaReach {
+            on: true,
+            running: false,
+            error: Some("no idn-codec here".into()),
         };
         let mut out = RemoteAccessStatus::default();
         status_of_reach(&mut out, &reach);

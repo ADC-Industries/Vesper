@@ -1,5 +1,5 @@
 //! Several Codexes in one site (owner, 2026-12-05): every Vesper server keeps its own Codex;
-//! each box is set on the site's server (Site ▸ Devices) to show any Codex of the site: the
+//! each box is set on the site's server (Vesper Site Manager ▸ Devices) to show any Codex of the site: the
 //! site server's (the default for a newly joined box), its own, or another box's own; the
 //! site's Codexes are listed for Oriel; Open from copies picked items from one Codex into
 //! another with the package import's rules. Two or three servers in this test process (A, the

@@ -4,9 +4,9 @@
 //! Some of IDN's parts in the server run one of IDN's own programs rather than run in the
 //! process (IDN's `docs/HOSTING.md`, "IDN's programs beside yours"): IDN Voice's channels as
 //! sources (`voice-out`, the phones' talkback into the desk) and its in-ear feeds, and the Site
-//! Manager's site media, run `idn-codec`; IDN's library (details, thumbnails, preview copies)
-//! and the offline desk's MP3, Opus and FLAC exports run FFmpeg's `ffmpeg` and `ffprobe`. IDN
-//! looks for them in **its programs folder only** (not the `PATH`): the folder a host sets
+//! Manager's site media, run `idn-codec`, and so do IDN's library (details, thumbnails, preview
+//! copies) and the offline desk's MP3, Opus and FLAC exports (IDN's media worker; a server
+//! without it does that work itself, `vesper_server::media_worker`). IDN looks for it in **its programs folder only** (not the `PATH`): the folder a host sets
 //! (`idn_common::paths::set_programs_dir`, once per process), else the folder of the process's
 //! executable. IDN Voice looks once, when it starts, so the folder is set before anything of
 //! IDN starts: [`init`], first thing in the server's `main`.
@@ -19,8 +19,8 @@
 //!    `/usr/lib/vesper/idn/lib`, the layout IDN's Linux programs expect). Never on Windows:
 //!    an install at a drive's top folder (`C:\Vesper\vesper.exe`) would have the service,
 //!    running as SYSTEM, look in `C:\lib\vesper\idn\bin`, a folder any user can make;
-//! 3. else the program's own folder: the Windows install folder (`idn-codec.exe`, `ffmpeg.exe`
-//!    and `ffprobe.exe` beside `vesper.exe` and the FFmpeg DLLs they share with it), and a
+//! 3. else the program's own folder: the Windows install folder (`idn-codec.exe` beside
+//!    `vesper.exe` and the FFmpeg DLLs they share), and a
 //!    development build's `target/<profile>/`.
 //!
 //! [`check`] says which helpers are there and what stops working without each, for the IDN
@@ -67,17 +67,6 @@ pub const HELPERS: &[Helper] = &[
                   doesn't run",
     },
     Helper {
-        name: "ffmpeg",
-        place: Place::Programs,
-        without: "IDN's library makes no thumbnails or preview copies, and the offline desk \
-                  can't export MP3, Opus or FLAC",
-    },
-    Helper {
-        name: "ffprobe",
-        place: Place::Programs,
-        without: "IDN's library lists files without their details (length, size, codecs)",
-    },
-    Helper {
         name: "rclone",
         place: Place::Rclone,
         without: "cloud backup can't copy anything",
@@ -122,8 +111,8 @@ pub fn init(chosen: Option<PathBuf>) -> Option<PathBuf> {
     dir()
 }
 
-/// Sets IDN's programs folder to `dir` (`false` when the process had one already: IDN keeps
-/// the first).
+/// Sets IDN's programs folder to `dir` (`false` when the process has another one already: IDN
+/// keeps the first).
 pub fn set(dir: &Path) -> bool {
     idn_common::paths::set_programs_dir(dir.to_path_buf())
 }
@@ -219,7 +208,6 @@ mod tests {
         std::fs::create_dir_all(&programs).unwrap();
         std::fs::write(programs.join(exe_name("idn-codec")), b"").unwrap();
         std::fs::write(programs.join(exe_name("rclone")), b"").unwrap();
-        std::fs::write(programs.join(exe_name("ffprobe")), b"").unwrap();
         // The plugin host is no program to look for any more: the server carries it.
         std::fs::write(programs.join(exe_name("idn-plugin-host")), b"").unwrap();
 
@@ -230,9 +218,6 @@ mod tests {
             by("idn-codec").path,
             Some(programs.join(exe_name("idn-codec")))
         );
-        assert_eq!(by("ffmpeg").path, None);
-        assert!(by("ffmpeg").helper.without.contains("thumbnails"));
-        assert!(by("ffprobe").path.is_some());
         assert_eq!(by("rclone").path, Some(programs.join(exe_name("rclone"))));
         assert!(got.iter().all(|f| f.helper.name != "idn-plugin-host"));
 

@@ -1,4 +1,4 @@
-// Shots of Site ▸ Signage (docs/SIGNAGE-PLAN.md; see scripts/shots.mjs for `ctx`) on the stub's
+// Shots of the Signage page (docs/SIGNAGE-PLAN.md; see scripts/shots.mjs for `ctx`) on the stub's
 // synthetic site (test/stub/routes/signage.mjs): the channels with their pictures, now/next and
 // health, the Lobby's layout and week calendar (a slot past midnight, the now line), a slot
 // picked, a slot made by dragging down a day, the playlist editor, the feeds with a preview and
@@ -9,23 +9,26 @@
 const ctl = (url, body) => fetch(`${url}/api/v1/__stub/signage`, { method: "POST", body: JSON.stringify(body) });
 
 export default async function ({ page, openPage, settle, shot, step, stub }) {
+  const tab = async (name) => {
+    await page.getByRole("radio", { name, exact: true }).click();
+    await settle(200);
+  };
   await ctl(stub.url, { reset: true });
   try {
-    await openPage("Site");
+    await openPage("Signage");
     await settle(300);
-    await step("site signage", async () => {
-      await page.getByTestId("site-tab-signage").click();
+    await step("signage", async () => {
       await page.getByTestId("signage-channels").waitFor({ timeout: 5000 });
       await page.getByTestId("signage-calendar").waitFor({ timeout: 5000 });
       await settle(600);
-      await shot("site-signage");
+      await shot("signage");
     });
-    await step("site signage: a slot", async () => {
+    await step("signage: a slot", async () => {
       await page.getByTestId("signage-calendar").scrollIntoViewIfNeeded();
       await page.getByTestId("signage-block").first().click();
       await page.getByTestId("signage-slot").waitFor({ timeout: 5000 });
       await settle(300);
-      await shot("site-signage-calendar");
+      await shot("signage-calendar");
       // Drag down Tuesday from about 06:00 to 09:00: a new slot.
       const col = page.getByTestId("signage-day").nth(1);
       const box = await col.boundingBox();
@@ -38,22 +41,24 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       }
       await page.getByTestId("signage-block").nth(5).waitFor({ timeout: 5000 });
       await settle(400);
-      await shot("site-signage-slot-made");
+      await shot("signage-slot-made");
     });
-    await step("site signage: playlists", async () => {
+    await step("signage: playlists", async () => {
+      await tab("Playlists");
       const p = page.getByTestId("signage-playlists");
       await p.scrollIntoViewIfNeeded();
       await p.getByTestId("signage-item").first().waitFor({ timeout: 5000 });
       await settle(300);
-      await shot("site-signage-playlists");
+      await shot("signage-playlists");
       // The Sunday playlist's video plays its sound: its switch is on.
       await p.getByRole("button", { name: /Sunday morning/ }).click();
       await settle(300);
       const sound = p.getByTestId("signage-item-sound");
       if ((await sound.count()) !== 1 || !(await sound.isChecked())) throw new Error("the video item's Play sound switch is not shown on");
-      await shot("site-signage-playlist-sound");
+      await shot("signage-playlist-sound");
     });
-    await step("site signage: feeds and settings", async () => {
+    await step("signage: feeds and settings", async () => {
+      await tab("Feeds & weather");
       const f = page.getByTestId("signage-feeds");
       await f.scrollIntoViewIfNeeded();
       await f.getByRole("button", { name: "Add feed" }).click();
@@ -66,10 +71,10 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await form.getByLabel("When column").selectOption("Date");
       await page.getByTestId("signage-settings").scrollIntoViewIfNeeded();
       await settle(300);
-      await shot("site-signage-feeds");
+      await shot("signage-feeds");
       await form.getByRole("button", { name: "Cancel" }).click();
     });
-    await step("site signage: weather", async () => {
+    await step("signage: weather", async () => {
       const w = page.getByTestId("signage-settings");
       await w.scrollIntoViewIfNeeded();
       await page.getByTestId("signage-weather-now").waitFor({ timeout: 5000 });
@@ -80,13 +85,13 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await page.getByTestId("signage-places").waitFor({ timeout: 5000 });
       await w.evaluate((el) => el.scrollIntoView({ block: "end" }));
       await settle(300);
-      await shot("site-signage-weather-places");
+      await shot("signage-weather-places");
       await page.getByRole("option", { name: /Riverton, Example State/ }).click();
       await page.getByTestId("signage-place").filter({ hasText: "Riverton" }).waitFor({ timeout: 5000 });
       await page.getByTestId("signage-weather").getByText(/Updated just now/).waitFor({ timeout: 5000 });
       await w.evaluate((el) => el.scrollIntoView({ block: "end" }));
       await settle(300);
-      await shot("site-signage-weather");
+      await shot("signage-weather");
       // The unit is only what its setting says: °F by default, °C when picked (and kept).
       const unit = page.getByTestId("signage-unit");
       if (!/Temperature unit/.test((await unit.textContent()) ?? "")) throw new Error("the Temperature unit setting isn't labelled");
@@ -94,40 +99,40 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await unit.getByRole("radio", { name: /°C/ }).click();
       await page.getByTestId("signage-weather-now").getByText(/°C/).waitFor({ timeout: 5000 });
       await settle(300);
-      await shot("site-signage-weather-celsius");
+      await shot("signage-weather-celsius");
       await unit.getByRole("radio", { name: /°F/ }).click();
       await page.getByTestId("signage-weather-now").getByText(/°F/).waitFor({ timeout: 5000 });
     });
-    await step("site signage: override", async () => {
+    await step("signage: override", async () => {
       await page.getByTestId("signage-override").click();
       const d = page.getByTestId("signage-override-dialog");
       await d.waitFor({ timeout: 5000 });
       await d.getByRole("textbox").fill("Severe weather: please move to the hallways away from windows");
-      await page.getByRole("button", { name: "Override…" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Override…" }).click();
       await page.getByTestId("signage-override-go").waitFor({ timeout: 5000 });
       await settle(200);
-      await shot("site-signage-override-confirm");
+      await shot("signage-override-confirm");
       await page.getByTestId("signage-override-go").click();
       await page.getByTestId("signage-override-on").waitFor({ timeout: 5000 });
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.getByTestId("signage-override-on").scrollIntoViewIfNeeded();
       await settle(800);
-      await shot("site-signage-override-on");
+      await shot("signage-override-on");
       await page.getByTestId("signage-override-clear").click();
       await page.getByTestId("signage-override-on").waitFor({ state: "detached", timeout: 5000 });
     });
-    await step("site displays: signage sources", async () => {
-      await page.getByTestId("site-tab-displays").click();
-      await page.getByTestId("mosaic-grid").waitFor({ timeout: 5000 });
+    await step("displays: signage sources", async () => {
+      await openPage("Screens");
+      await tab("Displays");
+      await page.getByTestId("display-grid").waitFor({ timeout: 5000 });
       await page.getByTestId("mosaic-tile").first().click();
       const feed = page.getByTestId("mosaic-feed");
       await feed.waitFor({ timeout: 5000 });
       await feed.locator("option", { hasText: "Signage: Lobby" }).waitFor({ state: "attached", timeout: 5000 });
       await settle(200);
-      await shot("site-displays-signage-sources");
+      await shot("displays-signage-sources");
     });
-    await page.getByTestId("site-tab-devices").click();
-    await settle(200);
+    await tab("Screens");
   } finally {
     await ctl(stub.url, { reset: true });
   }

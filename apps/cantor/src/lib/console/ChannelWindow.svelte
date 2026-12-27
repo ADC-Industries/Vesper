@@ -5,11 +5,9 @@
   // key's filters), the 6-band EQ with low and high cut (drag a point, or a band's gain,
   // frequency and Q; double-click resets a value) and the compressor. Sends & Output: a fader
   // per aux send and the stream with its tap point and pan; Main, Stream, IEM; group, DCA and
-  // mute group membership; Auto-mix & camera: in the auto-mix and its weight, the camera it
-  // follows (audio follows video, a camera of this server's Transept; disabled, saying why,
-  // without one). FX (ChannelFxTab): sends to the effects with their tap points, the
-  // inserts (noise suppression, de-esser, limiter) and the plugin chain. The header: channel
-  // presets, copy / paste / reset, recall safe (admins), previous / next.
+  // mute group membership; Auto-mix: in the auto-mix and its weight. FX (ChannelFxTab): sends
+  // to the effects with their tap points, the inserts (noise suppression, de-esser, limiter)
+  // and the plugin chain. The header: channel presets, copy / paste / reset, recall safe (admins), previous / next.
   import Popover from "@vesper/ui/Popover.svelte";
   import type { CantorCommand } from "$protocol";
   import { channelCmd } from "./commands";
@@ -56,8 +54,7 @@
   import Tog from "./Tog.svelte";
   import ChannelFxTab from "./ChannelFxTab.svelte";
   import type { ChannelFx, FxBusView } from "./fx";
-  import type { CantorSwitcher } from "$protocol";
-  import { AUTOMIX_HELP, automixWeightCmd, cameraChoice, channelAutomixCmd, followsCmd } from "./live";
+  import { AUTOMIX_HELP, automixWeightCmd, channelAutomixCmd } from "./live";
 
   let {
     ch,
@@ -68,7 +65,6 @@
     copied,
     fxBuses = [],
     chFx = null,
-    switcher = null,
     automixOn = false,
     oncopy,
     onstep,
@@ -87,8 +83,6 @@
     fxBuses?: FxBusView[];
     /** This channel's effects (the FX page). */
     chFx?: ChannelFx | null;
-    /** The switcher this server runs (audio follows video), if any. */
-    switcher?: CantorSwitcher | null;
     /** The desk's auto-mix is on. */
     automixOn?: boolean;
     oncopy: () => void;
@@ -190,9 +184,6 @@
     node.focus();
     return { destroy: () => prev?.focus?.() };
   }
-
-  // Auto-mix & camera.
-  let cam = $derived(cameraChoice(switcher, ch.follows));
 
   // Sends & Output.
   let sendRows = $derived([
@@ -449,21 +440,13 @@
                 </div>
               {/each}
             </section>
-            <section class="card" aria-label="Auto-mix and camera" data-testid="cw-assist">
+            <section class="card" aria-label="Auto-mix" data-testid="cw-automix-card">
               <header>
-                <h3>Auto-mix & camera</h3>
+                <h3>Auto-mix</h3>
                 <Tog label="In the auto-mix" color="#2f7d6b" on={c.on("automix", ch.automix)} testid="cw-automix" onclick={() => c.flip("automix", ch.automix, (v) => channelAutomixCmd(ch.n, v))} />
               </header>
               <Param label="Auto-mix weight" min={-12} max={12} step={1} value={c.num("automix_weight", ch.automixWeight)} format={(v) => `${v > 0 ? "+" : ""}${Math.round(v)} dB`} reset={0} onchange={(v) => c.set("automix_weight", automixWeightCmd(ch.n, v), Math.round(v))} />
               <p class="hint">{AUTOMIX_HELP} A higher weight wins more of the share.{automixOn ? "" : " The desk’s auto-mix is off now (Auto-mix, beside the faders)."}</p>
-              <label>
-                <span>Follows a camera</span>
-                <select value={ch.follows} disabled={cam.disabled} data-testid="cw-follows" onchange={(e) => ctl.send(`ch:${ch.n}:follows`, followsCmd(ch.n, (e.currentTarget as HTMLSelectElement).value))}>
-                  <option value="">No camera</option>
-                  {#each cam.cameras as name (name)}<option value={name}>{name}</option>{/each}
-                </select>
-              </label>
-              <p class="hint" data-testid="cw-follows-note">{cam.note}</p>
             </section>
           </div>
           <section class="card" aria-label="Sends to every mix">

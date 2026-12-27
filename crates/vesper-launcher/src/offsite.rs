@@ -1,5 +1,5 @@
 //! Off-site join: a PC that can't come to the site's network first (another campus, a home
-//! office) joins with an **off-site join token** an admin made in Oriel ▸ Site ▸ Pairing codes
+//! office) joins with an **off-site join token** an admin made in Vesper Site Manager ▸ Pairing codes
 //! (`IDNJ1-…`, it carries the site's public addresses).
 //!
 //! 1. **The join step takes it** where the server's address goes (or the code): pasted, or the
@@ -12,7 +12,7 @@
 //!    addresses the token carries. The site makes these tokens as IDN's kind that waits: the
 //!    join is a request, the Node gets no certificate and nothing of the site, and IDN asks
 //!    again by itself every 10 s ([`vesper_link_client::node::LinkState::waiting`]). The PC is
-//!    listed in Site ▸ Pairings as asking to join, marked with the token's name. A failed join
+//!    listed in Vesper Site Manager ▸ PCs as asking to join, marked with the token's name. A failed join
 //!    keeps nothing (the Node's folder is removed); the reason is put in plain words
 //!    ([`enrol_problem`]).
 //! 3. **Answered at the site**: approved, IDN admits it and it joins at its next asking (this
@@ -44,6 +44,7 @@
 use crate::launcher::{Launcher, LauncherError, io};
 use crate::link::{OFF_SITE, PcLink, lock};
 use crate::setup::{JoinState, ServerAt};
+use idn_common::code::{Code, code_of};
 use std::io::ErrorKind as K;
 use std::path::Path;
 use std::sync::Arc;
@@ -74,14 +75,13 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 const LOST_AFTER: Duration = Duration::from_secs(60);
 
 /// Said when a pairing code is typed with an off-site join token.
-pub const CODE_NOT_USED: &str = "From off site this PC asks to join, and someone at the site approves it in Oriel (Site › Pairings): a pairing code can't be used. Choose \"Ask to join\" and paste the token again.";
+pub const CODE_NOT_USED: &str = "From off site this PC asks to join, and someone at the site approves it in Vesper Site Manager › PCs: a pairing code can't be used. Choose \"Ask to join\" and paste the token again.";
 
 /// The note of an off-site join whose pairing code wasn't right (it waits for an approval).
 pub const CODE_WRONG_NOTE: &str = "The pairing code wasn't right";
 
 /// Where to make a new token, said in each refusal.
-const NEW_TOKEN: &str =
-    "Ask the site's administrator for a new one (Oriel › Site › Pairing codes › Off-site join).";
+const NEW_TOKEN: &str = "Ask the site's administrator for a new one (Vesper Site Manager › Pairing codes › Off-site join).";
 
 /// The Node joined with an off-site join token and wasn't paired yet (`dir`: the link's
 /// folder): taken up again after a restart.
@@ -181,26 +181,31 @@ pub fn not_a_token(token: &str) -> Result<Vec<String>, LauncherError> {
     }
 }
 
-/// The site's refusal of a join (or the network's failure), in plain words: `kind` and
-/// `message` IDN's, `urls` the addresses the token carries. Never carries the token.
-pub fn enrol_problem(kind: K, message: &str, urls: &[String]) -> String {
-    let m = message.to_ascii_lowercase();
-    if m.contains("already used") || m.contains("used already") || m.contains("was used") {
-        return format!(
-            "This off-site join token was used already: a token works once. {NEW_TOKEN}"
-        );
+/// The site's refusal of a join (or the network's failure), in plain words: `e` IDN's (its
+/// code says which refusal), `urls` the addresses the token carries. Never carries the token.
+pub fn enrol_problem(e: &std::io::Error, urls: &[String]) -> String {
+    match code_of(e) {
+        Code::CodeUsed => {
+            return format!(
+                "This off-site join token was used already: a token works once. {NEW_TOKEN}"
+            );
+        }
+        Code::CodeExpired => {
+            return format!(
+                "This off-site join token ran out: it lasts only as long as was chosen when it was made. {NEW_TOKEN}"
+            );
+        }
+        Code::CodeRevoked => {
+            return format!(
+                "This off-site join token was taken back by the site's administrator. {NEW_TOKEN}"
+            );
+        }
+        Code::Busy => {
+            return "The site's server is busy just now. Try the same token again in a moment: it wasn't used.".into();
+        }
+        _ => {}
     }
-    if m.contains("expired") || m.contains("ran out") {
-        return format!(
-            "This off-site join token ran out: it lasts only as long as was chosen when it was made. {NEW_TOKEN}"
-        );
-    }
-    if m.contains("revoked") || m.contains("withdrawn") || m.contains("taken back") {
-        return format!(
-            "This off-site join token was taken back by the site's administrator. {NEW_TOKEN}"
-        );
-    }
-    match kind {
+    match e.kind() {
         K::NotConnected
         | K::TimedOut
         | K::ConnectionRefused
@@ -210,7 +215,7 @@ pub fn enrol_problem(kind: K, message: &str, urls: &[String]) -> String {
         | K::HostUnreachable
         | K::NetworkUnreachable
         | K::NetworkDown => format!(
-            "The site can't be reached at the address in the token ({}). Check that remote access is set up at the site (Oriel › Site › Remote access: its public address, and the router or firewall letting UDP port {} in), and that this PC is on the internet. Then try the same token again: it wasn't used.",
+            "The site can't be reached at the address in the token ({}). Check that remote access is set up at the site (Vesper Site Manager › Remote access: its public address, and the router or firewall letting UDP port {} in), and that this PC is on the internet. Then try the same token again: it wasn't used.",
             urls.join(", "),
             protocol::LINK_QUIC_PORT
         ),
@@ -220,7 +225,7 @@ pub fn enrol_problem(kind: K, message: &str, urls: &[String]) -> String {
         K::InvalidInput | K::InvalidData => {
             "That isn't an off-site join token for this site: it may be another kind of code. Copy the off-site join token (IDNJ1-…) again, or scan its QR code.".into()
         }
-        _ => format!("This PC couldn't join the site's link: {message}"),
+        _ => format!("This PC couldn't join the site's link: {e}"),
     }
 }
 
@@ -294,10 +299,7 @@ impl Launcher {
                     // Nothing is kept that could join again: the Node's folder goes.
                     let _ = node.stop();
                     let _ = std::fs::remove_dir_all(&dir);
-                    return Err(std::io::Error::new(
-                        e.kind(),
-                        enrol_problem(e.kind(), &e.to_string(), &urls),
-                    ));
+                    return Err(std::io::Error::new(e.kind(), enrol_problem(&e, &urls)));
                 }
             };
             drop(token);
@@ -905,10 +907,12 @@ mod tests {
     #[test]
     fn each_failure_is_said_in_plain_words() {
         let urls = ["idn://site.example.invalid:29206".to_string()];
-        let p = |k, m: &str| enrol_problem(k, m, &urls);
-        assert!(p(K::PermissionDenied, "token already used").contains("used already"));
-        assert!(p(K::PermissionDenied, "the token expired").contains("ran out"));
-        assert!(p(K::PermissionDenied, "token revoked").contains("taken back"));
+        let p = |k: K, m: &str| enrol_problem(&std::io::Error::new(k, m), &urls);
+        let coded = |c: Code| enrol_problem(&c.io("no"), &urls);
+        assert!(coded(Code::CodeUsed).contains("used already: a token works once"));
+        assert!(coded(Code::CodeExpired).contains("token ran out"));
+        assert!(coded(Code::CodeRevoked).contains("was taken back by"));
+        assert!(coded(Code::Busy).contains("Try the same token again"));
         // A refusal IDN doesn't say more about: all three, and where to get a new one.
         for k in [K::PermissionDenied, K::NotFound] {
             let t = p(k, "refused");

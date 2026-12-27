@@ -406,6 +406,7 @@ async fn a_launcher_beside_a_vesper_program_links_through_the_machines_one_node(
         carrier: None,
         auto_switch: Some(false),
         link_api: Some(api_addr),
+        endpoint: None,
     };
     let endpoint = std::env::temp_dir()
         .join(format!("vesper-l3-{}.sock", std::process::id()))
@@ -552,7 +553,7 @@ async fn a_pc_row_pruned_for_its_revoked_keys_revokes_its_link_machine() {
         .unwrap()
         .to_string();
 
-    // Every key of the row revoked in Site ▸ API keys: the row goes, and its machine.
+    // Every key of the row revoked in Vesper Site Manager ▸ Security: the row goes, and its machine.
     for k in &keys {
         let r = call(
             addr,
@@ -712,7 +713,7 @@ async fn a_pcs_machine_is_named_by_its_row_through_its_node() {
         })
         .await;
     }
-    // Renamed in Site ▸ PCs: the Node's name follows, in every list of the site.
+    // Renamed in Vesper Site Manager ▸ PCs: the Node's name follows, in every list of the site.
     let r = call(
         addr,
         "PUT",
@@ -730,7 +731,7 @@ async fn a_pcs_machine_is_named_by_its_row_through_its_node() {
             let settings = serde_json::Map::from_iter([("name".to_string(), json!("Vestry Desk"))]);
             let cmd = idn_site_manager::typed::SiteCommand::Node {
                 fingerprint: fp,
-                settings,
+                settings: idn_site_manager::typed::Settings(settings),
             };
             let h = site.handle().expect("the site's Site Manager runs");
             h.run(idn_site_manager::users::ADMIN, &cmd)

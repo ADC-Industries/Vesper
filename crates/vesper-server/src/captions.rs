@@ -1284,11 +1284,7 @@ mod tests {
     #[test]
     fn a_stopped_worker_ends_within_a_second() {
         let name = "large-v3-turbo";
-        let (_, size, _) = idn_captions::MODEL_PINS
-            .iter()
-            .find(|(n, _, _)| *n == name)
-            .copied()
-            .expect("a pinned model");
+        let size = idn_captions::model_pin(name).expect("a pinned model").size;
         let dir = std::env::temp_dir().join(format!("vesper-captions-stop-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(idn_captions::model_file(name).unwrap());

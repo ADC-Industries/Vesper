@@ -11,7 +11,7 @@
 //! and a Node the server should host but doesn't is a problem with the reason
 //! ([`MachineNode::Failed`]).
 //!
-//! IDN's helper programs (`vesper_idn_host::programs`: `idn-codec`, `ffmpeg`, `ffprobe`,
+//! IDN's helper programs (`vesper_idn_host::programs`: `idn-codec`,
 //! rclone; the desk's plugin host is the server itself, `vesper_idn_host::helpers`) are
 //! Vesper's own group of checks, [`HELPERS_GROUP`]: each
 //! one missing is a warning saying plainly what stops working without it ([`add_helpers`]).
@@ -339,16 +339,16 @@ mod tests {
             codec.explanation
         );
         assert_eq!(codec.fix.as_deref(), Some(HELPER_FIX));
-        let ffmpeg = g
+        let rclone = g
             .checks
             .iter()
-            .find(|c| c.id == "vesper.helper.ffmpeg")
+            .find(|c| c.id == "vesper.helper.rclone")
             .unwrap();
-        assert_eq!(ffmpeg.status, IdnCheckStatus::Ok);
+        assert_eq!(rclone.status, IdnCheckStatus::Ok);
         assert!(
-            ffmpeg.explanation.contains("/x/ffmpeg"),
+            rclone.explanation.contains("/x/rclone"),
             "{}",
-            ffmpeg.explanation
+            rclone.explanation
         );
         assert_eq!(r.warnings, 1, "{}", r.to_text());
     }

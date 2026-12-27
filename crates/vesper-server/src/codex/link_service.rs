@@ -13,6 +13,7 @@
 //! ([`vesper_codex::link_library::apply`]).
 
 use crate::Shared;
+use crate::mosaic::node::{LinkIncoming, LinkService};
 use idn_open_protocol::channel::Peer;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -75,27 +76,19 @@ pub fn start(sh: &Arc<Shared>) {
 
 /// The handler for the streams the site opens to this machine's service (tests give it to a
 /// Node of their own).
-pub fn handler(
-    weak: Weak<Shared>,
-    rt: tokio::runtime::Handle,
-) -> Arc<dyn Fn(vesper_idn_host::LinkIncoming) + Send + Sync> {
-    Arc::new(move |inc: vesper_idn_host::LinkIncoming| {
+pub fn handler(weak: Weak<Shared>, rt: tokio::runtime::Handle) -> LinkService {
+    Arc::new(move |inc: LinkIncoming| {
         let Some(sh) = weak.upgrade() else { return };
         let mirror = sh.mirror.clone();
-        let Some(from) = peer_of(inc.from_machine(), mirror.site_codex()) else {
+        let Some(from) = peer_of(inc.from, mirror.site_codex()) else {
             tracing::debug!("Codex over the link: a stream before the site's Codex is known");
             return;
         };
         let on = rt.clone();
         rt.spawn(async move {
             let machine = from.fingerprint.clone();
-            if let Err(e) = vesper_codex::link_stream::serve(
-                Box::pin(inc.stream),
-                from,
-                mirror.link_handler(),
-                on,
-            )
-            .await
+            if let Err(e) =
+                vesper_codex::link_stream::serve(inc.stream, from, mirror.link_handler(), on).await
             {
                 tracing::debug!(%machine, "the Codex over this machine's link: {e}");
             }

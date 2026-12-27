@@ -322,7 +322,7 @@ While Vesper Cantor's desk runs on the same server, the stream is **mixed in Can
 is the desk's stream bus, and the Switcher's Stream mix strip shows "Mixed in Cantor", a fader
 per desk channel (its send into the stream bus) and the stream bus as the master. When the desk
 stops, Transept's own mix (above) is back at once; the switch is a 100 ms crossfade, nothing
-restarts. Server: `src/cantor/stream.rs` (the desk's buses tapped, the strip's view and moves)
+restarts. Server: `crates/vesper-desk/src/stream.rs` (the desk's buses tapped, the strip's view and moves)
 and `src/transept_sound.rs` (the queue and the crossfade, the vertical gateways); API in the
 protocol README, "Stream mix" ▸ "Mixed in Cantor"; the plan in `docs/CANTOR-PLAN.md`.
 
@@ -721,9 +721,9 @@ the wire is in the protocol README, "Transept" ▸ "Previews as IDN media".
 
 - **Server** (`crates/vesper-server/src/transept/media.rs`): the sources are the switcher
   engine's own outputs, named as IDN names them: the program `HOST (Transept)` (announced while
-  there is a scene), the preview bus `HOST (Transept (Preview))` (`preview_output`, on from the
+  there is a scene), the preview bus `HOST (Transept Preview)` (`preview_output`, on from the
   engine's start: the engine has no switch for it at run time) and the multiview
-  `HOST (Transept (Multiview))` (`multiview_output`, turned on by the first client that holds it
+  `HOST (Transept Multiview)` (`multiview_output`, turned on by the first client that holds it
   and off when the last lets go; an engine started meanwhile sends it from its start). The video
   socket carries the request and the answer: `subscribe` with `format: "idn"` → `idnSource`
   (the source's full name and port) or `streamError` (why not); a hold lasts while the stream

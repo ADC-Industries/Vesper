@@ -45,6 +45,7 @@
 //! | `GET  /api/v1/diagnostics/idn` | IDN's network checks on this machine (operator) |
 //! | `GET/PUT /api/v1/captions/config`, `POST /api/v1/captions/lines`, `GET /api/v1/captions/models` | live captions ([`crate::captions`]) |
 //! | `GET  /api/v1/server/details` | this Vesper's version, OS, CPU, GPU, uptime and products (G9) |
+//! | `GET  /api/v1/server/programs` | the server's programs and how each does ([`crate::programs`]) |
 //! | `GET  /api/v1/server/stats` | health counters: frame pacing per screen, video decoders, process memory, threads, files (soak) |
 //! | `GET/POST /api/v1/macros`, `GET/PUT/DELETE /api/v1/macros/{id}` | macros of the active collection, with revisions (`If-Match`; [`crate::showdocs`]); `triggerMacro` runs one |
 //! | `GET/PUT /api/v1/remote-compat` | the Remote API compatibility layer: on/off, port, listening ([`crate::remote_compat`]) |
@@ -75,9 +76,9 @@
 //! `/api/v1` answers CORS requests from any origin (the packaged desktop app's pages come from
 //! `tauri://localhost`); preflight `OPTIONS` requests need no token. Everything outside `/api`
 //! is the built control UI ([`crate::ServerConfig::ui_dir`]) with a single-page-app fallback
-//! to `index.html`, except under the other pages' prefixes ([`UI_PAGES`]: `/admin` and its
-//! client routes get `admin.html`, the web admin panel); it needs no token either (the UI pairs
-//! itself).
+//! to `index.html`, except `/admin/`, which is Vesper Site Manager's own build
+//! ([`crate::ServerConfig::site_manager_ui`]); neither needs a token (the apps pair
+//! themselves).
 
 // Each area keeps its own routes (`routes()`), merged by [`router`].
 mod cantor;
@@ -150,7 +151,8 @@ use model::{
 use protocol::{
     ApiError, Command, CommandResponse, ErrorCode, LibrarySummary, MediaAssetInfo, MediaBinDetail,
     MediaBinItemInfo, MediaBinNode, MediaBinNodeType, PairRequest, PlaylistDetail,
-    PlaylistItemDetail, PlaylistNodeType, PlaylistTreeNode, PresentationSummary, ServerInfo,
+    PlaylistItemDetail, PlaylistMedia, PlaylistNodeType, PlaylistTreeNode, PresentationSummary,
+    ServerInfo,
 };
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -174,6 +176,8 @@ pub struct AppState {
     pub shutdown: tokio::sync::watch::Receiver<bool>,
     /// Built control UI served at `/` (`None` = not served).
     pub ui_dir: Option<std::path::PathBuf>,
+    /// Built Vesper Site Manager served at `/admin/` (`None` = not served).
+    pub site_manager_ui: Option<std::path::PathBuf>,
     /// Limits concurrent media thumbnail decodes.
     pub media_thumbs: Arc<tokio::sync::Semaphore>,
     /// The Codex's media worker (probes, stored thumbnails).
@@ -278,7 +282,7 @@ pub fn router(app: AppState) -> Router {
             header::HeaderName::from_static("x-client-id"),
             // A session of the site (an unlock, a sign-in): its token.
             header::HeaderName::from_static(protocol::SESSION_HEADER),
-            // Site ▸ Updates: a package's signature (`POST /updates/packages`).
+            // Vesper Site Manager ▸ Updates: a package's signature (`POST /updates/packages`).
             header::HeaderName::from_static(vesper_launcher::api::SIGNATURE_HEADER),
         ])
         // (Content-Disposition and the note: an export's file name and what it holds.)
@@ -315,6 +319,7 @@ pub fn router(app: AppState) -> Router {
         .merge(vesper_scripture::api::routes::<AppState>())
         .merge(crate::site::api::routes::<AppState>())
         .merge(crate::codex::api::routes())
+        .merge(crate::cloud_restore::routes())
         .merge(updates::routes())
         .merge(server_machine::routes())
         .merge(machine::routes())
@@ -323,7 +328,7 @@ pub fn router(app: AppState) -> Router {
         .merge(reports::routes())
         .merge(chordpro::routes())
         .merge(translate::routes())
-        .merge(cantor::routes())
+        .merge(cantor::routes(&app))
         .merge(transept::routes())
         .merge(transept_streams::routes())
         .merge(transept_sound::routes())
@@ -353,38 +358,56 @@ pub fn router(app: AppState) -> Router {
         .with_state(app)
 }
 
-/// The control UI's pages besides Oriel's own (`index.html`), each a separate entry of the same
-/// build: a path at or under the prefix that names no file gets that page.
-const UI_PAGES: &[(&str, &str)] = &[("/admin", "admin.html")];
+/// Where Vesper Site Manager's browser build is served. Its pages are in the URL's hash, so a path
+/// under it is always one of the build's files.
+const SITE_MANAGER_PATH: &str = "/admin";
 
-/// The page a UI path that names no file falls back to (see [`UI_PAGES`]).
-fn ui_page(path: &str) -> &'static str {
-    UI_PAGES
-        .iter()
-        .find(|(prefix, _)| {
-            path.strip_prefix(prefix)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        })
-        .map_or("index.html", |(_, page)| page)
-}
-
-/// Everything outside `/api/v1`: the control UI (single-page apps: unknown paths get
-/// `index.html`, or another page under its prefix, [`ui_page`]), or a JSON 404 for
-/// `/api/...` and when no UI is configured.
+/// Everything outside `/api/v1`: Vesper Site Manager under `/admin/`, the control UI (a
+/// single-page app: unknown paths get `index.html`), or a JSON 404 for `/api/...` and where the
+/// app isn't there.
 async fn ui_or_not_found(State(app): State<AppState>, req: Request) -> Response {
     let path = req.uri().path();
     let api = path == "/api" || path.starts_with("/api/");
+    if api || !matches!(*req.method(), Method::GET | Method::HEAD) {
+        return not_found_route(req).await.into_response();
+    }
+    if let Some(rest) = path.strip_prefix(SITE_MANAGER_PATH)
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
+        return match &app.site_manager_ui {
+            // (Its files are named relative to the page: it needs the slash.)
+            Some(_) if rest.is_empty() => {
+                axum::response::Redirect::permanent("/admin/").into_response()
+            }
+            Some(dir) => {
+                let rest = rest.to_owned();
+                site_manager_file(dir, &rest, req).await
+            }
+            None => not_found_route(req).await.into_response(),
+        };
+    }
     match &app.ui_dir {
-        Some(dir) if !api && matches!(*req.method(), Method::GET | Method::HEAD) => {
-            let page = ui_page(path);
+        Some(dir) => {
             let serve = tower_http::services::ServeDir::new(dir)
-                .fallback(tower_http::services::ServeFile::new(dir.join(page)));
+                .fallback(tower_http::services::ServeFile::new(dir.join("index.html")));
             match serve.oneshot(req).await {
                 Ok(r) => r.map(Body::new),
                 Err(e) => err(ErrorCode::Internal, e.to_string()).into_response(),
             }
         }
-        _ => not_found_route(req).await.into_response(),
+        None => not_found_route(req).await.into_response(),
+    }
+}
+
+/// `path` (with its leading `/`) of Vesper Site Manager's build in `dir`.
+async fn site_manager_file(dir: &std::path::Path, path: &str, mut req: Request) -> Response {
+    match path.parse() {
+        Ok(uri) => *req.uri_mut() = uri,
+        Err(_) => return not_found_route(req).await.into_response(),
+    }
+    match tower_http::services::ServeDir::new(dir).oneshot(req).await {
+        Ok(r) => r.map(Body::new),
+        Err(e) => err(ErrorCode::Internal, e.to_string()).into_response(),
     }
 }
 

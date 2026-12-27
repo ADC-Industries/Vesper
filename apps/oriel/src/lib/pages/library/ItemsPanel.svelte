@@ -26,7 +26,7 @@
   import { session } from "../../state/session.svelte";
   import { mediaPrep } from "../../state/mediaPrep.svelte";
   import { prepBadge } from "./prep";
-  import { RAIL, daysLeft, formatBytes, formatDuration, importsHere, matchesFilter, mediaKind, plural, railIndex, railTarget, shortTime } from "./logic";
+  import { RAIL, daysLeft, formatBytes, formatDuration, importsHere, matchesFilter, mediaKind, plural, railIndex, railTarget, shortTime, storageLow } from "./logic";
   import MenuButton from "../../shell/MenuButton.svelte";
   import { importItems } from "../../shell/orielMenu";
   import { importMenuContext } from "../../shell/importMenu.svelte";
@@ -295,7 +295,7 @@
     return {
       main: `${formatBytes(st.disk.available)} free of ${formatBytes(st.disk.total)}`,
       detail: `Media library ${formatBytes(st.library.bytes)} in ${plural(st.library.items, "file")}${mine ? ` · this collection uses ${formatBytes(mine.mediaBytes)}` : ""}`,
-      low: st.disk.available < st.disk.keepFree * 1.5,
+      low: storageLow(st.disk),
     };
   });
 

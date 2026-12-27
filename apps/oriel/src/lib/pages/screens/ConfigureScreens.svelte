@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The Screens tab of the Screens & Looks page (plan 4.8): the Audience and Stage lists with
+  // The Screens tab of the Screens page (plan 4.8): the Audience and Stage lists with
   // on / off switches, screen cards (EDITED, TEST), identify, test patterns, and the selected
   // screen's editor (name, colour, arrangement, role, a stage screen's mask, size, rate, alpha,
   // outputs with Hardware / Color / Corner Pin / Alpha Key tabs). Changes are staged and go live
@@ -226,7 +226,7 @@
         .catch(() => seq === loadSeq && (loadedDisplays = []));
       rebuild = rebuildWanted;
       rebuildWanted = false;
-      // Signage channels' screens belong to their channels (Site ▸ Signage), H02-7.
+      // Signage channels' screens belong to their channels (the Signage page), H02-7.
       entries = operatorScreens(s);
       outputEntries = o;
       transports = t;
@@ -303,6 +303,8 @@
       return false;
     }
     if (!dirty) return true;
+    // The question shows on this tab (another may be open).
+    screensState.tab = "screens";
     guarded(close);
     return false;
   }
@@ -327,10 +329,18 @@
     if (escape()) e.preventDefault();
   }
 
+  /** Displays ▸ Set up in Screens. */
+  function openScreen(id: string) {
+    screensState.tab = "screens";
+    if (entries.some((e) => e.id === id)) pick(id);
+  }
+
   $effect(() => {
     screensState.guard = mayClose;
     screensState.escape = escape;
+    screensState.openScreen = openScreen;
     return () => {
+      if (screensState.openScreen === openScreen) screensState.openScreen = null;
       if (screensState.guard === mayClose) screensState.guard = null;
       if (screensState.escape === escape) screensState.escape = null;
     };

@@ -29,6 +29,7 @@ mkdirSync(OUT, { recursive: true });
 const MB = 1 << 20;
 const PRODUCTS = [
   ["oriel", "vesper-oriel", "Oriel", "The control app volunteers use during services", 310],
+  ["site-manager", "vesper-site-manager", "Site Manager", "Looks after the site: PCs, machines, backups and updates", 120],
   ["transept", "vesper-transept", "Transept", "The livestream switcher: cameras, scenes and the stream", 320],
   ["cantor", "vesper-cantor", "Cantor", "The sound desk: channels, buses, monitors and the stream mix", 300],
   ["server", "vesper", "Vesper server", "Sends slides, lyrics and media to your screens", 540],
@@ -36,9 +37,9 @@ const PRODUCTS = [
   ["display", "vesper-mosaic-display", "Mosaic Display", "Shows the screens your site sends to this box", 180],
 ];
 const ROLE_DEFS = [
-  ["both", "Both on this PC", "The server and Oriel together. For a church running everything from one computer.", ["oriel", "server"]],
+  ["both", "Both on this PC", "The server and Oriel together. For a church running everything from one computer.", ["oriel", "site-manager", "server"]],
   ["operator", "Operator station", "Volunteers run services here with Oriel. The server is another PC.", ["oriel"]],
-  ["server", "Server", "Sends the slides and video to your screens. Can live in a rack or closet with no one at it.", ["server"]],
+  ["server", "Server", "Sends the slides and video to your screens. Can live in a rack or closet with no one at it.", ["site-manager", "server"]],
   ["display", "Display box", "A small PC behind a TV or projector that shows what the site sends it.", ["display"]],
 ];
 const SITE = { name: "BOOTH-SERVER", site: "Example Church", url: "http://192.0.2.10:5555", host: "192.0.2.10", version: "0.2.0" };
@@ -52,9 +53,9 @@ const SITE_GITHUB = () => ({ enabled: true, lastCheck: before(125), intervalHour
 
 let S;
 // `noDisplay`: a PC where the Launcher can't set up a display box (no Mosaic Display package).
-function fresh({ linux = false, noDisplay = false } = {}) {
+function fresh({ linux = false, noDisplay = false, noDesktop = false } = {}) {
   S = {
-    linux, noDisplay, role: null, roleChosen: false, firstRun: true, installed: {}, products: {}, site: { mode: "new" }, library: null,
+    linux, noDisplay, noDesktop, role: null, roleChosen: false, firstRun: true, installed: {}, products: {}, site: { mode: "new" }, library: null,
     sites: [SITE], join: { state: "notJoined" }, run: { state: "idle", target: [], products: [], steps: [], notes: [], at: null },
     available: {}, channel: { server: null, lastReport: null, problem: null }, product: {}, dead: false,
     name: null, settings: { autoRestart: true, updates: "ask", trayAtLogin: true }, lastCheck: null,
@@ -62,21 +63,24 @@ function fresh({ linux = false, noDisplay = false } = {}) {
 }
 const platform = () => (S.linux ? "linux-x86_64" : "windows-x86_64");
 const NAMES = Object.fromEntries(ROLE_DEFS.map((r) => [r[0], r[1]]));
+// A server without a desktop gets no Site Manager by itself.
+const roleDefs = () => (S.noDesktop ? ROLE_DEFS.map(([id, n, d, p]) => [id, n, d, p.filter((k) => k !== "site-manager")]) : ROLE_DEFS);
 function machine() {
   return {
     platform: platform(), role: S.role, roleChosen: S.roleChosen,
-    roles: ROLE_DEFS.map(([id, name, description, products]) => {
+    roles: roleDefs().map(([id, name, description, products]) => {
       const available = id !== "display" || !S.noDisplay;
       return { id, name, description, available, note: available ? "Installs " + products.map((k) => PRODUCTS.find((p) => p[0] === k)[2]).join(" and ") + " by default" : "Not available on this kind of PC yet.", products };
     }),
     laterRoles: [{ id: "mixer", name: "Audio mixer" }, { id: "switcher", name: "Video switcher" }, { id: "intercom", name: "Intercom station" }],
     products: PRODUCTS.map(([key, product, name, what]) => {
-      const def = ROLE_DEFS.find((r) => r[0] === S.role)?.[3] ?? [];
+      const def = roleDefs().find((r) => r[0] === S.role)?.[3] ?? [];
       const available = key !== "display" || !S.noDisplay;
       return { key, ...(product ? { product } : {}), name, what, wanted: S.products[key] ?? def.includes(key), default: def.includes(key), installed: !!S.installed[key], ...(S.installed[key] ? { version: "0.2.0" } : {}), available, ...(available ? {} : { note: "Not available on this kind of PC yet." }) };
     }),
     site: S.site, library: S.library, source: "auto", join: S.join, run: S.run,
     ...(S.idnSites ? { idnSites: S.idnSites } : {}),
+    desktop: !S.noDesktop, ...(S.installed.server ? { adminUrl: "http://booth-server:5555/admin/" } : {}),
   };
 }
 function statusProducts() {
@@ -84,7 +88,7 @@ function statusProducts() {
   for (const [key, product, name] of PRODUCTS) {
     if (!product || !S.installed[key]) continue;
     // (Oriel is an app the Launcher installs but doesn't run: `installed`.)
-    v.push({ product, name, version: "0.2.0", state: ["vesper-oriel", "vesper-transept", "vesper-cantor"].includes(product) ? "installed" : "running", restarts: 0, ...S.product[product] });
+    v.push({ product, name, version: "0.2.0", state: ["vesper-oriel", "vesper-site-manager", "vesper-transept", "vesper-cantor"].includes(product) ? "installed" : "running", restarts: 0, ...S.product[product] });
   }
   v.push({ product: "vesper-launcher", name: "Vesper Launcher", version: "0.2.0", state: "running", restarts: 0, ...S.product["vesper-launcher"] });
   return v;
@@ -93,12 +97,12 @@ function overview() {
   return {
     status: { machineId: "4f1c2a9e-0000-4000-8000-000000000001", machineName: "Booth PC", launcherVersion: "0.2.0", platform: platform(), roles: [], products: statusProducts(),
       health: { cpus: 8, cpuPercent: 9, memoryTotal: 16e9, memoryAvailable: 9.4e9, diskTotal: 512e9, diskFree: 318e9, gpus: [] } },
-    available: S.available, kinds: { "vesper-oriel": "package", "vesper-transept": "package", "vesper-cantor": "package", vesper: "nsis", "vesper-mosaic-display": "nsis", "vesper-launcher": "self" },
-    hasLog: { "vesper-oriel": false, "vesper-transept": false, "vesper-cantor": false, vesper: true, "vesper-mosaic-display": true, "vesper-launcher": true },
+    available: S.available, kinds: { "vesper-oriel": "package", "vesper-site-manager": "package", "vesper-transept": "package", "vesper-cantor": "package", vesper: "nsis", "vesper-mosaic-display": "nsis", "vesper-launcher": "self" },
+    hasLog: { "vesper-oriel": false, "vesper-site-manager": false, "vesper-transept": false, "vesper-cantor": false, vesper: true, "vesper-mosaic-display": true, "vesper-launcher": true },
     // The site's "Local control of updates"; the installed apps' programs (the tray app opens them); how the last Open went.
     localUpdates: S.local ?? true,
     programs: Object.fromEntries(
-      [["oriel", "vesper-oriel", "Vesper Oriel"], ["transept", "vesper-transept", "Vesper Transept"], ["cantor", "vesper-cantor", "Vesper Cantor"]]
+      [["oriel", "vesper-oriel", "Vesper Oriel"], ["site-manager", "vesper-site-manager", "Vesper Site Manager"], ["transept", "vesper-transept", "Vesper Transept"], ["cantor", "vesper-cantor", "Vesper Cantor"]]
         .filter(([k]) => S.installed[k])
         .map(([, product, folder]) => [product, S.linux ? `/usr/bin/${product}` : `C:\\Program Files\\${folder}\\${product}.exe`]),
     ),
@@ -111,7 +115,7 @@ function overview() {
 }
 function review(c) {
   const want = {}, have = S.installed;
-  const def = ROLE_DEFS.find((r) => r[0] === c.role)[3];
+  const def = roleDefs().find((r) => r[0] === c.role)[3];
   for (const [k] of PRODUCTS) want[k] = c.products?.[k] ?? (k === "codex" ? def.includes("server") && (c.site?.library ?? "here") === "here" : def.includes(k));
   const r = { role: c.role, roleName: NAMES[c.role], wanted: want, kept: [], installed: [], removed: [], warnings: [], needsConfirm: false };
   for (const [k, , name, what, size] of PRODUCTS) {
@@ -363,10 +367,37 @@ try {
   S.join = { state: "waiting", server: "http://127.0.0.1:5559", serverName: "BOOTH-SERVER", expiresInSeconds: 540, checkCode: "305718", offSite: true };
   await tick();
   await shot("14e-join-offsite-approval-lost");
-  S.join = { state: "notJoined", problem: "The site didn't let this PC join (refused by the site's administrator): someone there refused it, the token was taken back, or nobody answered in time. It has stopped asking. Ask the site's administrator for a new one (Oriel › Site › Pairing codes › Off-site join)." };
+  S.join = { state: "notJoined", problem: "The site didn't let this PC join (refused by the site's administrator): someone there refused it, the token was taken back, or nobody answered in time. It has stopped asking. Ask the site's administrator for a new one (Vesper Site Manager › Pairing codes › Off-site join)." };
   await tick();
   await shot("14f-join-offsite-refused");
   S.join = { state: "notJoined" };
+
+  // ---- A new server: Site Manager couldn't be had (done all the same); one without a desktop ----
+  for (const [name, noDesktop] of [["missing", false], ["no-desktop", true]]) {
+    await open({ linux: true, noDesktop }, () => { S.sites = []; });
+    await click('[data-act="op"][data-v="no"]');
+    await shot(`70-server-${name}-role`);
+    await next();
+    await page.fill("#siteName", "Example Church");
+    await page.fill("#pcName", "Booth Server");
+    await next();
+    await page.waitForSelector(".item input");
+    await sleep(300);
+    await shot(`71-server-${name}-ready`);
+    await next();
+    await sleep(800);
+    S.installed = { server: true, codex: true };
+    setRun("done", [progress("server", "done", 100), ...(noDesktop ? [] : [progress("site-manager", "later", 0)])]);
+    if (!noDesktop) S.run.notes = ["Site Manager isn't installed yet: no package of it for this PC was found on your church's server or on the internet. The server runs without it, and the Launcher tries again by itself. Until then its pages are at http://booth-server:5555/admin/ in a web browser."];
+    await tick();
+    await shot(`72-server-${name}-installed`);
+    await next();
+    await page.waitForSelector(".big-ok");
+    await sleep(500);
+    await page.setViewportSize({ width: 760, height: 900 });
+    await shot(`73-server-${name}-done`);
+    await page.setViewportSize({ width: 760, height: 560 });
+  }
 
   // ---- A display box on Linux: finish on the TV, done ----
   await open({ linux: true });
@@ -390,7 +421,7 @@ try {
 
   // ---- The window: a PC doing both jobs, Oriel with an update ----
   fresh();
-  Object.assign(S, { role: "both", roleChosen: true, firstRun: false, installed: { oriel: true, server: true, codex: true }, site: { mode: "new", name: "Example Church" }, library: "here",
+  Object.assign(S, { role: "both", roleChosen: true, firstRun: false, installed: { oriel: true, "site-manager": true, server: true, codex: true }, site: { mode: "new", name: "Example Church" }, library: "here",
     join: JOINED, available: { "vesper-oriel": "0.2.1" }, channel: { server: SITE.url, lastReport: "2026-11-29T10:00:00Z", problem: null, lastReached: before(0.5), github: SITE_GITHUB() } });
   setRun("done", []);
   await page.setViewportSize({ width: 800, height: 600 });
@@ -398,12 +429,12 @@ try {
   await page.waitForSelector(".prod");
   await sleep(400);
   await shot("20-window-products");
-  // Site settings: Oriel at this PC's server (Both); in the tray app's window, through the tray.
+  // Site settings: Vesper Site Manager at this PC's server (Both); in the tray app's window, through the tray.
   const siteHref = () => page.getAttribute('[data-act="site-settings"][data-v="head"]', "href");
-  if ((await siteHref()) !== "vesper-oriel://site?server=127.0.0.1%3A5555") console.error("unexpected Site settings link:", await siteHref());
+  if ((await siteHref()) !== "vesper-site-manager://open?server=127.0.0.1%3A5555") console.error("unexpected Site settings link:", await siteHref());
   await page.goto(BASE + "/?in=tray");
   await page.waitForSelector(".prod");
-  if ((await siteHref()) !== "/tray/do/open-url?u=" + encodeURIComponent("vesper-oriel://site?server=127.0.0.1%3A5555")) console.error("unexpected Site settings link in the tray:", await siteHref());
+  if ((await siteHref()) !== "/tray/do/open-url?u=" + encodeURIComponent("vesper-site-manager://open?server=127.0.0.1%3A5555")) console.error("unexpected Site settings link in the tray:", await siteHref());
   await page.hover('[data-act="site-settings"][data-v="head"]');
   await shot("20b-window-site-settings-tray");
   // The tray window's own size.
@@ -664,7 +695,7 @@ try {
 
   // ---- An Operator station whose site's server can't be reached: leave and join again ----
   fresh();
-  Object.assign(S, { role: "operator", roleChosen: true, firstRun: false, installed: { oriel: true }, join: JOINED,
+  Object.assign(S, { role: "operator", roleChosen: true, firstRun: false, installed: { oriel: true, "site-manager": true }, join: JOINED,
     channel: { server: SITE.url, lastReport: "2026-11-29T06:00:00Z", problem: "can't reach 192.0.2.10:5555: connection refused" } });
   setRun("done", []);
   await page.setViewportSize({ width: 760, height: 560 });
@@ -672,7 +703,7 @@ try {
   await page.waitForSelector(".prod");
   await sleep(400);
   await shot("31b-operator-server-unreachable");
-  if ((await page.getAttribute('[data-act="site-settings"][data-v="head"]', "href")) !== "vesper-oriel://site?server=192.0.2.10%3A5555") console.error("an operator station's Site settings isn't Oriel at the site's server");
+  if ((await page.getAttribute('[data-act="site-settings"][data-v="head"]', "href")) !== "vesper-site-manager://open?server=192.0.2.10%3A5555") console.error("an operator station's Site settings isn't Vesper Site Manager at the site's server");
   await click('.alert.bad [data-act="leave-ask"]');
   await shot("31c-operator-unreachable-leave-dialog");
   await click('[data-act="leave"]');

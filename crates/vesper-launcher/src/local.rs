@@ -3,13 +3,13 @@
 //!
 //! - **Local control of updates.** The site's server says with the answer to every report
 //!   whether a person at a PC may start updates from its Launcher
-//!   (`LauncherActions.localControl`, Oriel's Site ▸ Updates; on by default). The Launcher
+//!   (`LauncherActions.localControl`, Vesper Site Manager ▸ Updates; on by default). The Launcher
 //!   keeps the last word in `site-updates.json` with the server that said it, so a restart
 //!   while the server is out of reach doesn't turn it back on. Off: the window's Update,
 //!   Update everything and Go back are hidden, the "Install updates" setting does nothing, and
 //!   `POST /launcher/v1/actions` refuses an update or a rollback (`403 managedBySite`) unless the
-//!   site's server on this PC passes on an admin's action from Oriel
-//!   ([`crate::api::SITE_ACTION_HEADER`]). Updates queued in Oriel's Site ▸ Updates come with
+//!   site's server on this PC passes on an admin's action from Vesper Site Manager
+//!   ([`crate::api::SITE_ACTION_HEADER`]). Updates queued in Vesper Site Manager ▸ Updates come with
 //!   the report's answer and always run. A PC in no site is always under local control.
 //! - **Open.** The service runs as root or SYSTEM and can't open a window in the person's
 //!   session; the tray app, which runs in it, does: the window's and the flyout's "Open"
@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The sentence a PC shows (and its API answers) when the site manages its updates.
-pub const MANAGED_BY_SITE: &str = "Updates on this PC are managed by the site: an admin starts them in Vesper Oriel ▸ Site ▸ Updates.";
+pub const MANAGED_BY_SITE: &str = "Updates on this PC are managed by the site: an admin starts them in Vesper Site Manager ▸ Updates.";
 
 /// `site-updates.json`: the site's "Local control of updates" as its server last said.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,9 +94,9 @@ impl Launcher {
             tracing::info!(
                 "the site's server says updates on this PC are {}",
                 if on {
-                    "started here or from Oriel"
+                    "started here or from Vesper Site Manager"
                 } else {
-                    "started from Oriel only"
+                    "started from Vesper Site Manager only"
                 }
             );
         }

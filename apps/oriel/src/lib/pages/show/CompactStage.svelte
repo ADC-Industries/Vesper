@@ -2,7 +2,7 @@
   // The right column's Stage tab: switch the theme a stage screen shows (click one; until the
   // next look change, the look sets it again), and the message to the performers (Show, Hide,
   // Flash, presets remembered in this browser). Stage themes are set per look and made and
-  // edited on the Screens & Looks page (Looks, Theme row).
+  // edited on the Screens page (Looks, Theme row).
   import Monitor from "lucide-svelte/icons/monitor";
   import Plus from "lucide-svelte/icons/plus";
   import X from "lucide-svelte/icons/x";

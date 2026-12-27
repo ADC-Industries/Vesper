@@ -39,7 +39,7 @@ pub struct SiteKeys {
     pub role: Option<PcRole>,
     /// The client's own key (a Launcher's machine key).
     pub token: String,
-    /// The key's id in the site (an admin revokes it by this in Site ▸ API keys).
+    /// The key's id in the site (an admin revokes it by this in Vesper Site Manager ▸ Security).
     pub key_id: String,
     /// When it joined (RFC 3339).
     pub joined_at: String,

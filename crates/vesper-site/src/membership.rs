@@ -278,7 +278,7 @@ impl Site {
     }
 
     /// The refusal of a leave on a server that isn't in or joining another server's site: while
-    /// it runs its own site, `409 siteRunHere` (what to do instead is Site ▸ Security's join,
+    /// it runs its own site, `409 siteRunHere` (what to do instead is Vesper Site Manager ▸ Security's join,
     /// which needs the site's other machines gone first; the answer names the site and this
     /// server with [`Site::error_site`]).
     fn not_in_another_site(&self) -> ApiError {

@@ -30,7 +30,7 @@ hides when it is older than 6 h. A server reads it only with Open-Meteo's addres
 config (`ServerConfig::open_meteo`: the `vesper` binary's; tests have none, as with GitHub's).
 
 **Weather on slides (2026-12-05):** a settings switch turns the weather on or off; the temperature
-unit is only what Site ▸ Signage's "Temperature unit" setting says, °F by default (owner, 2026-12-05:
+unit is only what the Signage page's "Temperature unit" setting says, °F by default (owner, 2026-12-05:
 no unit picked from the place). Slides and announcements take
 weather tokens (`{weather.temp}`, `{weather.text}`, `{weather.high}`, `{weather.low}`,
 `{weather.icon}`, `{weather.tomorrow.high}`, … listed in the protocol README and in the
@@ -94,8 +94,8 @@ labels). Server test `signage::a_video_items_sound_plays_when_switched_on`.
 
 ## Oriel
 
-**Site ▸ Signage** (beside Displays, shown with the `signage` capability): it is site
-infrastructure like Displays, and the site's server is the one place it runs. Channels with a live
+**The Signage page** (Ctrl+Alt+G, shown with the `signage` capability; until 2026-12-27 a tab of
+the Site page). The site's server is the one place it runs. Channels with a live
 thumbnail (the channel's screen), now/next and health; a **week calendar** per channel (drag on a
 day to make a slot, recurrence = the days ticked, priority, date range, a "now" line); the
 **playlist editor** (items with duration and transition, add from presentations/media/feeds/text);

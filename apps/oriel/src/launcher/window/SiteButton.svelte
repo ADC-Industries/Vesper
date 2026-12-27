@@ -1,5 +1,5 @@
 <script lang="ts">
-  // "Site settings": the site's settings in Oriel (installed here) or the server's web control,
+  // "Site settings": the site's settings in Vesper Site Manager (installed here) or in the browser,
   // at this PC's server or the site's; nothing without a site. In the tray app's window the
   // link goes through the tray app, which opens it on the desktop.
   import * as L from "../logic";
@@ -13,8 +13,8 @@
   <a
     class="btn sm"
     href={s.open}
-    target={!st.inTray && !s.oriel ? "_blank" : undefined}
-    rel={!st.inTray && !s.oriel ? "noopener" : undefined}
+    target={!st.inTray && !s.app ? "_blank" : undefined}
+    rel={!st.inTray && !s.app ? "noopener" : undefined}
     data-act="site-settings"
     data-v={where}
     title="{s.where}: {s.server}"

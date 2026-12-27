@@ -5,7 +5,7 @@
 //! [`package`]), rolls an update back automatically when the new version doesn't come up
 //! healthy ([`launcher`], [`health`]), restarts what it runs after a crash ([`install`]),
 //! answers a local API for the tray app ([`api`]) and reports to the site's update channel on
-//! the site's Vesper server, where Oriel's Site ▸ Updates shows every machine ([`channel`]).
+//! the site's Vesper server, where Vesper Site Manager ▸ Updates shows every machine ([`channel`]).
 //!
 //! - [`config`]: the configuration file (products, install kind, keys, channel).
 //! - [`sign`]: Ed25519 signatures in minisign's format; the compiled-in release keys.
@@ -21,6 +21,7 @@
 //!   products they tick, the review of a change, plain words for a failed install.
 //! - [`products`]: the choice saved and acted on: products installed and removed with their
 //!   progress (resumed downloads, cancel), the server's backup, a server's site.
+//! - [`restore`]: setting the PC up from a lost server's backup.
 //! - [`roles`]: acting on the machine's roles (the Vesper server, Vesper Mosaic Display).
 //! - [`diagnostics`]: IDN's network checks (its doctor library) in plain language, and a report
 //!   for support.
@@ -37,6 +38,22 @@
 //!   headless server's new site and its first PC's code), `admin-password reset`.
 
 #![warn(missing_docs)]
+
+/// Writes a program a test then runs. Another process writes it: were it open for writing
+/// here, a program started by another test at that moment would hold it open too until its
+/// `exec`, and running it then fails ("Text file busy").
+#[cfg(all(test, unix))]
+pub(crate) fn test_program(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    let mut sh = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    sh.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success());
+}
 
 pub mod api;
 pub mod channel;
@@ -55,6 +72,7 @@ pub mod mosaic_display;
 pub mod offsite;
 pub mod own_log;
 pub mod products;
+pub mod restore;
 pub mod roles;
 pub mod selfupdate;
 pub mod settings;

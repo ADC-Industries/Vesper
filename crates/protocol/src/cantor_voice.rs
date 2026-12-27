@@ -364,6 +364,10 @@ pub struct CantorVoiceDesk {
     pub site_ca: String,
     /// The site CA's fingerprint (64 hex digits, as the site shows it), to compare.
     pub site_ca_fingerprint: String,
+    /// The fingerprint of the desk's own certificate in the site (64 hex digits): the receiver
+    /// takes this machine alone (`machine` in its configuration), not any other of the site
+    /// that answers in its place.
+    pub machine: String,
     /// The desk's UDP port for the in-ear audio (unicast; the receiver reads it from the
     /// desk too).
     pub udp_port: Option<u16>,

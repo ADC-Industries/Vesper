@@ -378,7 +378,7 @@ pub fn box_section(f: &BoxFacts) -> DiagSection {
             format!("In the site (fingerprint {}…).", short_fp(fp)),
         ),
         None => DiagCheck::new("box.enrolled", DiagMark::Fail, "Not in a site yet: the site's server can't manage this box.")
-            .hint("On the box, run `vesper-mosaic-display join CODE` with a join code from Site ▸ Join (or use the Vesper Launcher's Join)."),
+            .hint("On the box, run `vesper-mosaic-display join CODE` with a join code from Vesper Site Manager ▸ Join requests (or use the Vesper Launcher's Join)."),
     });
     if let Some(w) = &f.identity_warning
         && enrolled
@@ -449,13 +449,13 @@ pub fn box_section(f: &BoxFacts) -> DiagSection {
                 DiagMark::Warn,
                 format!("The site's server last called {}.", ago(now, at)),
             )
-            .hint("Check the site's server runs and reaches the box (its address in Site ▸ Displays, a firewall on port 5557)."),
+            .hint("Check the site's server runs and reaches the box (its address in Vesper Site Manager ▸ Devices, a firewall on port 5557)."),
             None => DiagCheck::new(
                 "box.contact",
                 DiagMark::Warn,
                 "The site's server hasn't called this box since it started.",
             )
-            .hint("Check the box appears in Site ▸ Displays and the network between them (port 5557)."),
+            .hint("Check the box appears in Vesper Site Manager ▸ Devices and the network between them (port 5557)."),
         }
     });
 
@@ -514,7 +514,7 @@ pub fn box_section(f: &BoxFacts) -> DiagSection {
             DiagMark::Warn,
             "The site's logo isn't on the box: screens whose feed goes show black.",
         )
-        .hint("Set a logo in Site ▸ Displays ▸ Site logo; the site's server sends it to the box."),
+        .hint("Set the site logo in Oriel ▸ Screens ▸ Displays; the site's server sends it to the box."),
         Some(false) => DiagCheck::new(
             "box.logo",
             DiagMark::Ok,

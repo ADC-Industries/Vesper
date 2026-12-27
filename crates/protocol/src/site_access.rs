@@ -35,7 +35,7 @@ pub const UNLOCK_IDLE_SECONDS: u64 = 30 * 60;
 pub const SESSION_HEADER: &str = "x-vesper-session";
 
 /// How the site decides who may do its admin actions (the site setting `access`, chosen in the
-/// setup wizard's second step and on Site ▸ Security). Replaces the access levels `open`,
+/// setup wizard's second step and on Vesper Site Manager ▸ Security). Replaces the access levels `open`,
 /// `pin` and `users` of `SiteAccess`.
 ///
 /// The server machine itself (a trusted local request) is always the site's administrator.
@@ -105,15 +105,18 @@ pub struct PcKey {
     pub last_used: Option<String>,
 }
 
-/// A Vesper app that holds a key of its own on each PC (`Oriel – <PC>`, `Transept – <PC>`,
-/// `Cantor – <PC>`): made with the PC's Launcher pairing, held by the Launcher and handed to the
-/// app on that PC (`GET /launcher/v1/app-key/{app}`). Spelled `oriel`, `transept`, `cantor` on
-/// the wire and in paths.
+/// A Vesper app that holds a key of its own on each PC (`Oriel – <PC>`, `Site Manager – <PC>`,
+/// `Transept – <PC>`, `Cantor – <PC>`): made with the PC's Launcher pairing, held by the Launcher and handed to the
+/// app on that PC (`GET /launcher/v1/app-key/{app}`). Spelled `oriel`, `site-manager`,
+/// `transept`, `cantor` on the wire and in paths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum PcApp {
     /// Vesper Oriel, the control app.
     Oriel,
+    /// Vesper Site Manager, which looks after the site.
+    #[serde(rename = "site-manager")]
+    SiteManager,
     /// Vesper Transept, the livestream switcher's app.
     Transept,
     /// Cantor | Live, the sound desk's app (of the Vesper Cantor family).
@@ -122,12 +125,18 @@ pub enum PcApp {
 
 impl PcApp {
     /// Every app, in the order they are listed.
-    pub const ALL: [PcApp; 3] = [PcApp::Oriel, PcApp::Transept, PcApp::Cantor];
+    pub const ALL: [PcApp; 4] = [
+        PcApp::Oriel,
+        PcApp::SiteManager,
+        PcApp::Transept,
+        PcApp::Cantor,
+    ];
 
     /// Its id, as on the wire and in paths (`oriel`).
     pub fn as_str(self) -> &'static str {
         match self {
             PcApp::Oriel => "oriel",
+            PcApp::SiteManager => "site-manager",
             PcApp::Transept => "transept",
             PcApp::Cantor => "cantor",
         }
@@ -137,6 +146,7 @@ impl PcApp {
     pub fn name(self) -> &'static str {
         match self {
             PcApp::Oriel => "Oriel",
+            PcApp::SiteManager => "Site Manager",
             PcApp::Transept => "Transept",
             PcApp::Cantor => "Cantor | Live",
         }
@@ -414,7 +424,7 @@ pub struct AdminUnlock {
 }
 
 /// `GET /api/v1/server-machine`: the products and services of the Vesper Launcher on the site
-/// server's own machine, for a web admin panel (admins).
+/// server's own machine, for Vesper Site Manager (admins).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerMachineStatus {
@@ -483,6 +493,7 @@ mod tests {
             assert_eq!(PcApp::parse(a.as_str()), Some(a));
         }
         assert_eq!(PcApp::parse("cantor"), Some(PcApp::Cantor));
+        assert_eq!(PcApp::parse("site-manager"), Some(PcApp::SiteManager));
         assert_eq!(PcApp::parse("mosaic"), None);
         let keys: std::collections::BTreeMap<PcApp, u8> = [(PcApp::Transept, 2)].into();
         assert_eq!(s(&keys), r#"{"transept":2}"#, "an app is a map key too");

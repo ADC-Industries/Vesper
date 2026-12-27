@@ -1,5 +1,5 @@
-//! `/server-machine/…`: the site server's own machine's Vesper Launcher, for admins (a web
-//! admin panel). The server passes each request on to the Launcher's local API over loopback
+//! `/server-machine/…`: the site server's own machine's Vesper Launcher, for admins (for Vesper
+//! Site Manager). The server passes each request on to the Launcher's local API over loopback
 //! ([`crate::ServerConfig::launcher_api`], `127.0.0.1:5556`), which answers programs on its PC
 //! only (README, "Site access and pairing").
 //!

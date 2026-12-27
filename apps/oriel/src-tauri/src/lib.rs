@@ -2,7 +2,7 @@
 //! adds what a browser can't do: finding servers on the LAN over mDNS, and the SongSelect
 //! Downloads watcher's look at the user's Downloads folder (listing it, and reading a file to
 //! tell whether it is a SongSelect song, by its content). It also takes `vesper-oriel://` links
-//! (`vesper-oriel://site` opens the Site page, `vesper-oriel://open` only brings Oriel to the
+//! (`vesper-oriel://library` opens the Library, `vesper-oriel://open` only brings Oriel to the
 //! front): the installers register the scheme (`plugins.deep-link` in tauri.conf.json), the
 //! system starts Oriel with the link as its argument, and a second start hands its arguments to
 //! the running Oriel (single instance), which comes to the front and passes the link on to the

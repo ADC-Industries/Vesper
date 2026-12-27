@@ -2,7 +2,7 @@
 
 /**
  * A Vesper box of the site and the Codex it shows (`GET /api/v1/codex/box-codex`, on the
- * site's server: Site ▸ Devices' Codex picker). A box is listed once it asked the site's
+ * site's server: Vesper Site Manager ▸ Devices' Codex picker). A box is listed once it asked the site's
  * Codex over its link.
  */
 export type BoxCodex = { 

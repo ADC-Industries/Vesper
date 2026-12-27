@@ -61,7 +61,7 @@
   let list = $derived(recorder.list);
   let channels = $derived(session.deskView?.channels ?? []);
   let chosen = $derived(recorder.chosen);
-  let elapsed = $derived(rec ? clockNow(rec.seconds, session.deskReadAt, recorder.now) : 0);
+  let elapsed = $derived(rec ? clockNow(rec.position, session.deskReadAt, recorder.now) : 0);
   let scRec = $derived(sc ? (list?.recordings.find((r) => r.name === sc.name) ?? null) : null);
   let scAt = $derived(sc ? soundcheckAt(sc, session.deskReadAt, recorder.now) : 0);
   let recNow = $derived(rec ? (list?.recordings.find((r) => r.name === rec.name) ?? null) : null);

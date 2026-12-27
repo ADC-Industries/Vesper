@@ -3,7 +3,7 @@ import type { LauncherReport } from "./LauncherReport";
 
 /**
  * `GET /api/v1/server-machine`: the products and services of the Vesper Launcher on the site
- * server's own machine, for a web admin panel (admins).
+ * server's own machine, for Vesper Site Manager (admins).
  */
 export type ServerMachineStatus = { 
 /**

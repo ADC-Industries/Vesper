@@ -26,7 +26,7 @@ import {
 
 // The desk's state as IDN's desk gives it (shapes seen on IDN v0.4.32-Beta67; synthetic names).
 const recording = {
-  record: { bytes: 776192, dropped_blocks: 0, error: null, folder: "Rehearsal", format: "float32", markers: [], path: "/x/Recordings/Rehearsal", running_s: 1.01, seconds: 1.0107, start_site_ns: null, tracks: 4 },
+  record: { bytes: 776192, dropped_blocks: 0, error: null, folder: "Rehearsal", format: "float32", markers: [], path: "/x/Recordings/Rehearsal", position_s: 1.25, running_s: 1.01, seconds: 1.0107, start_site_ns: null, tracks: 4 },
   soundcheck: null,
 };
 const checking = {
@@ -49,7 +49,7 @@ const checking = {
 
 describe("the desk's recording and soundcheck", () => {
   it("reads the recording being made and the soundcheck defensively", () => {
-    expect(readRecord(recording)).toEqual({ name: "Rehearsal", seconds: 1.0107, bytes: 776192, tracks: 4, dropped: 0, error: null });
+    expect(readRecord(recording)).toEqual({ name: "Rehearsal", position: 1.25, seconds: 1.0107, bytes: 776192, tracks: 4, dropped: 0, error: null });
     expect(readRecord(checking)).toBeNull();
     expect(readRecord(null)).toBeNull();
     expect(readRecord({ record: { seconds: 3 } })).toBeNull();

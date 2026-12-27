@@ -1,7 +1,7 @@
 <script lang="ts">
   // "Someone else changed this": the operator picks the server's text or their own (Reflow, the
   // Edit view's in-place text editor and the Library's song Edit). A panel over the editor in
-  // the redesign's look (like the Site page's confirmations: dark red border, a bold question,
+  // the redesign's look (like the other confirmations: dark red border, a bold question,
   // the two texts in wells, the buttons on the right).
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import Button from "@vesper/ui/Button.svelte";

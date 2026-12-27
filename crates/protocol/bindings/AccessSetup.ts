@@ -2,7 +2,7 @@
 
 /**
  * How the site decides who may do its admin actions (the site setting `access`, chosen in the
- * setup wizard's second step and on Site ▸ Security). Replaces the access levels `open`,
+ * setup wizard's second step and on Vesper Site Manager ▸ Security). Replaces the access levels `open`,
  * `pin` and `users` of `SiteAccess`.
  *
  * The server machine itself (a trusted local request) is always the site's administrator.

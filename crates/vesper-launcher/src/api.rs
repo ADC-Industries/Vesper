@@ -33,14 +33,17 @@
 //! | `GET  /launcher/v1/site` | `LauncherSiteInfo` `{siteId, siteName, serverName, serverId, server, address, pcId, role?, launcherKey, appKeys: [{app, keyId}], joinedAt, lastReached?}`: the site this machine is in, as the Launcher holds it (key ids only, never the keys); `404 notFound` when it isn't in one |
 //! | `GET  /launcher/v1/link` | `LauncherLink` `{proxy?, enrolled, connected, transport?, address?, error?, site?, serverId?, pairAgain}`: the PC's link to its site over IDN's link and the apps' local proxy (`proxy`: `http://127.0.0.1:5559`, or any free port when taken; the server's API over the link, HTTP and WebSocket); no `proxy` while there is no link; `pairAgain`: paired before the link existed |
 //! | `POST /launcher/v1/leave` | `{}` → `LauncherLeft` `{siteName?, serverTold, problem?, stopped}`: leave the site (`vesper-launcher leave`): the site's server is told with the Launcher key (`DELETE /api/v1/updates/launchers/{machineId}`: the PC's row and its keys go there), the keys are forgotten here (`site.json`: the Launcher key and the app keys held), and what needs a site stops (the display box role's Vesper Mosaic Display, set up again once the machine joins a site); a waiting join is taken back. Not told (the server unreachable), it still leaves here: `problem` says so |
-//! | `GET  /launcher/v1/app-key/{app}` | `AppKeyHandoff` `{app, siteId, siteName, serverId, baseUrl, pcId, key: {token, keyId}}`: the PC's key for `app` (`oriel`, `transept`, `cantor`) the Launcher holds, for that app on this PC. None held yet (the app is newer than the join): made now, as `…/reissue` makes it. `404 notFound` for another app, or when this PC isn't in a site or is a display box; `409`, `503` as `…/reissue` when one had to be made |
+//! | `GET  /launcher/v1/app-key/{app}` | `AppKeyHandoff` `{app, siteId, siteName, serverId, baseUrl, pcId, key: {token, keyId}}`: the PC's key for `app` (`oriel`, `site-manager`, `transept`, `cantor`) the Launcher holds, for that app on this PC. None held yet (the app is newer than the join): made now, as `…/reissue` makes it. `404 notFound` for another app, or when this PC isn't in a site or is a display box; `409`, `503` as `…/reissue` when one had to be made |
 //! | `POST /launcher/v1/app-key/{app}/reissue` | `{}` → `AppKeyHandoff`: a new key for `app` from the site's server (the one before is revoked), stored and handed over; `404` as above, `409 conflict` refused (the PC was removed: join again), `503 unavailable` the site's server can't be reached or can't make one now |
 //! | `POST /launcher/v1/products/{product}/start`, `…/stop` | Launch, Stop (body `{}`) → `204` |
 //! | `POST /launcher/v1/products/{product}/opened` | `{problem?}` → `204`: how the tray app's Open of an app went (programs only, not a web page) |
-//! | `POST /launcher/v1/products/{product}/uninstall` | `{}` → `202 {}`: uninstall it and stop managing it (the Vesper server, Oriel, Vesper Mosaic Display); it runs after the answer, the run's progress shows how it goes. `404` unknown product, `409` not installed or not one the Launcher uninstalls, `403` the Vesper server (`vesper`) from anything but a program on this PC itself |
+//! | `POST /launcher/v1/products/{product}/uninstall` | `{}` → `202 {}`: uninstall it and stop managing it (the Vesper server, Oriel, Vesper Site Manager, Transept, Cantor \| Live, Vesper Mosaic Display); it runs after the answer, the run's progress shows how it goes. `404` unknown product, `409` not installed or not one the Launcher uninstalls, `403` the Vesper server (`vesper`) from anything but a program on this PC itself |
 //! | `GET  /launcher/v1/status` | `LauncherReport`: products, versions, states, health |
 //! | `POST /launcher/v1/actions` | `LauncherAction` (update: from the store, else downloaded from the site's channel, else from GitHub; rollback; install: "Add app") → `UpdateOutcome`; an update or rollback `403 managedBySite` when the site turned "Local control of updates" off, unless the site's server on this PC passes on an admin's action ([`SITE_ACTION_HEADER`]) |
 //! | `GET  /launcher/v1/catalogue` | `Catalogue`: the products this machine can add, from the site's channel and GitHub |
+//! | `POST /launcher/v1/restore?file=NAME` | a lost server's backup as the body, its passphrase base64 in `X-Vesper-Passphrase` → `RestoreFile` `{file, serverName, serverId, createdAt, collections}`: checked and kept for the setup with `site.mode: "restore"` ([`crate::restore`]) |
+//! | `POST /launcher/v1/restore/cloud` | `{place: CloudRestorePlace, passphrase}`: a recovery file (opened here) or a storage's sign-in → `{locations}`: kept in memory for the setup with `site.mode: "restore"` ([`crate::restore`]) |
+//! | `POST /launcher/v1/restore/google` | `{url}`: the address the browser ended on after Google's page, while the run's `google` `{url, busy, problem?}` asks for it → the run |
 //! | `POST /launcher/v1/packages?file=NAME` | a package as the body, its `.minisig` base64 in `X-Vesper-Signature` → stored after verification: `{product, version, platform, keyId}` (a product this machine doesn't manage yet is managed from then on, as "Add app" does, so the setup can install it "from a file") |
 //! | `GET  /launcher/v1/products/{product}/logs?lines=200` | its log, as text |
 //! | `GET  /launcher/v1/log?maxBytes=` | `LogTail` (JSON): the end of the Launcher's own log, 256 KiB (at most 4 MiB): its `--log-file`, else on Linux the journal of `vesper-launcher.service` ([`crate::own_log`]) |
@@ -134,6 +137,12 @@ pub fn router(l: Arc<Launcher>) -> Router {
             "/launcher/v1/packages",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(MAX_PACKAGE)),
         )
+        .route(
+            "/launcher/v1/restore",
+            post(choose_restore).layer(axum::extract::DefaultBodyLimit::max(MAX_PACKAGE)),
+        )
+        .route("/launcher/v1/restore/cloud", post(choose_cloud))
+        .route("/launcher/v1/restore/google", post(google_pasted))
         .route("/launcher/v1/products/{product}/logs", get(logs))
         .route("/launcher/v1/diagnostics", get(diagnostics))
         .merge(crate::own_log::routes())
@@ -633,7 +642,7 @@ fn key_app(headers: &HeaderMap, app: &str) -> Result<protocol::PcApp, Box<Respon
         Box::new(error(
             StatusCode::NOT_FOUND,
             "notFound",
-            &format!("no app {app:?} holds a PC key (oriel, transept, cantor)"),
+            &format!("no app {app:?} holds a PC key (oriel, site-manager, transept, cantor)"),
         ))
     })
 }
@@ -774,7 +783,7 @@ async fn status(State(l): State<Arc<Launcher>>) -> Response {
     }
 }
 
-/// Marks a request to `POST /launcher/v1/actions` as an admin's action from Oriel, passed on by
+/// Marks a request to `POST /launcher/v1/actions` as an admin's action from Vesper Site Manager, passed on by
 /// the site's server on this PC (`/server-machine/actions`): it runs even when the site turned
 /// "Local control of updates" off. Not taken from a web page.
 pub const SITE_ACTION_HEADER: &str = "x-vesper-site-action";
@@ -874,6 +883,75 @@ async fn answer_waiting(
     match l.answer_waiting(&product, b.answer) {
         Ok(w) => axum::Json(w).into_response(),
         Err(e) => launcher_error(e),
+    }
+}
+
+/// The cloud copies a new server is set up from ([`crate::restore`]).
+async fn choose_cloud(
+    State(l): State<Arc<Launcher>>,
+    axum::Json(want): axum::Json<crate::restore::CloudChoice>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || l.choose_cloud(want)).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => launcher_error(e),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            &e.to_string(),
+        ),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GooglePasted {
+    url: String,
+}
+
+/// The address the browser ended on after Google's page ([`crate::restore::GoogleAsk`]).
+async fn google_pasted(
+    State(l): State<Arc<Launcher>>,
+    axum::Json(b): axum::Json<GooglePasted>,
+) -> Response {
+    match l.google_pasted(&b.url) {
+        Ok(()) => axum::Json(l.machine_run()).into_response(),
+        Err(e) => launcher_error(e),
+    }
+}
+
+/// The backup a new server is set up from, with its passphrase ([`crate::restore`]).
+async fn choose_restore(
+    State(l): State<Arc<Launcher>>,
+    Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(pass) = headers
+        .get(crate::restore::PASSPHRASE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            base64::engine::general_purpose::STANDARD
+                .decode(v.trim())
+                .ok()
+        })
+        .and_then(|b| String::from_utf8(b).ok())
+        .filter(|p| !p.is_empty())
+    else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "badRequest",
+            "Type the backup's passphrase.",
+        );
+    };
+    let name = q.get("file").cloned().unwrap_or_else(|| "backup".into());
+    match tokio::task::spawn_blocking(move || l.choose_restore(&name, &body, pass)).await {
+        Ok(Ok(v)) => axum::Json(v).into_response(),
+        Ok(Err(e)) => launcher_error(e),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            &e.to_string(),
+        ),
     }
 }
 

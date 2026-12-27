@@ -3,8 +3,8 @@
 // - the connect screen's three groups: the server on this PC (127.0.0.1:5555, answered here by
 //   the browser's request routing), the servers this computer is linked with (a key of its own,
 //   or its site's) and the ones on the network it isn't linked with yet (mDNS, from the stand-in);
-// - a `vesper-oriel://site?server=…` link Oriel was started with: it connects and opens Site;
-// - the browser build's address for Site (`/#/site`).
+// - a `vesper-oriel://library?server=…` link Oriel was started with: it connects and opens the Library;
+// - the browser build's address for the Library (`/#/library`).
 // Every server is made up; nothing connects to them.
 
 const SITE_LINKED = "aaaa000011112222";
@@ -89,25 +89,25 @@ export default async function ({ page, stub, step, shotOf }) {
       await tab.close();
     }
   });
-  await step("link vesper-oriel://site: connects and opens Site", async () => {
-    const tab = await desktopTab(page, `vesper-oriel://site?server=${new URL(stub.url).host}`);
+  await step("link vesper-oriel://library: connects and opens the Library", async () => {
+    const tab = await desktopTab(page, `vesper-oriel://library?server=${new URL(stub.url).host}`);
     try {
       await tab.goto(stub.url + "/");
-      await tab.getByTestId("site-tab-devices").waitFor({ timeout: 15_000 });
+      await tab.getByRole("navigation", { name: "Library" }).waitFor({ timeout: 15_000 });
       await settle(tab, 600);
       await tab.mouse.move(5, 5);
-      await shotOf(tab, "link-site");
+      await shotOf(tab, "link-library");
     } finally {
       await tab.close();
     }
   });
-  await step("browser build: /#/site", async () => {
+  await step("browser build: /#/library", async () => {
     const tab = await page.context().newPage();
     try {
-      await tab.goto(stub.url + "/#/site");
-      await tab.getByTestId("site-tab-devices").waitFor({ timeout: 15_000 });
+      await tab.goto(stub.url + "/#/library");
+      await tab.getByRole("navigation", { name: "Library" }).waitFor({ timeout: 15_000 });
       await settle(tab, 600);
-      await shotOf(tab, "link-site-browser");
+      await shotOf(tab, "link-library-browser");
     } finally {
       await tab.close();
     }

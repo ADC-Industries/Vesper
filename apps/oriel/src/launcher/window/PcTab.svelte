@@ -14,7 +14,7 @@
   let siteWords = $derived(
     !ss
       ? "This PC isn't in a site yet. Set it up or join a site first."
-      : (ss.oriel ? "Opens Oriel on its Site page" : "Opens the server's web control in the browser, on its Site page") + (ss.here ? ", at the server on this PC." : `, at the site's server (${ss.server}).`),
+      : (ss.app ? "Opens Vesper Site Manager" : "Opens Vesper Site Manager in the browser") + (ss.here ? ", at the server on this PC." : `, at the site's server (${ss.server}).`),
   );
   let name = $derived(st.pcEdit ?? ov.setup.machineName);
   let nameBad = $derived(st.pcEdit !== null ? L.pcNameProblem(st.pcEdit) : "");
@@ -199,7 +199,7 @@
         onclick={() => void st.resetAdminPassword()}>{st.reset.busy ? "Resetting…" : "Reset the admin password"}</button
       >
       {#if st.reset.error}<span role="alert" class="c-bad" style="font-size:12px">{st.reset.error}</span>
-      {:else if st.reset.done}<span role="status" class="c-ok" style="font-size:12px">The admin password was reset. Unlock admin in Oriel with the new one.</span>
+      {:else if st.reset.done}<span role="status" class="c-ok" style="font-size:12px">The admin password was reset. Unlock admin in Vesper Site Manager with the new one.</span>
       {:else}<span class="hint">At least {L.ADMIN_PASSWORD_MIN} characters.</span>{/if}
     </div>
   </section>

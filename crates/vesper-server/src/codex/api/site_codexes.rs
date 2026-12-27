@@ -1,5 +1,5 @@
 //! Several Codexes in one site ([`crate::codex::site_codexes`]): the site's Codexes, the Codex
-//! each box shows (Site ▸ Devices), and what Open from can pick in a collection.
+//! each box shows (Vesper Site Manager ▸ Devices), and what Open from can pick in a collection.
 //!
 //! | Route | |
 //! |---|---|

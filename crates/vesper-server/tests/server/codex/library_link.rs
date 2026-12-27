@@ -28,9 +28,8 @@ use std::time::{Duration, Instant};
 use vesper_link_client::node::LinkNode;
 use vesper_server::codex::CodexOptions;
 
-/// A Node for B on A's site's link (a machine token for B, as A's server hands one to a box's
-/// Node), connected.
-async fn link_node_for_b(t: &TwoBoxes) -> Arc<LinkNode> {
+/// A machine token for B on A's site's link, as A's server hands one to a box's Node.
+pub async fn link_token_for_b(t: &TwoBoxes) -> String {
     let fp_b =
         t.b.shared
             .site
@@ -44,11 +43,16 @@ async fn link_node_for_b(t: &TwoBoxes) -> Arc<LinkNode> {
         .expect("A hands B's Node a link token");
     let ra = get_json_auth(t.a.addr, "/api/v1/site/remote-access", Some(&t.key_a)).await;
     let http_port = ra["status"]["httpPort"].as_u64().expect("its port") as u16;
-    let token = vesper_link_client::lan_first(
+    vesper_link_client::lan_first(
         &token,
         &vesper_link_client::lan_urls("127.0.0.1", http_port, 0),
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// A Node for B on A's site's link, connected.
+async fn link_node_for_b(t: &TwoBoxes) -> Arc<LinkNode> {
+    let token = link_token_for_b(t).await;
     let state = t.fb.dir.join("box-link");
     let node = tokio::task::spawn_blocking(move || {
         let n = LinkNode::start(&state)?;
@@ -98,16 +102,16 @@ fn requests_through(t: &TwoBoxes, node: &Arc<LinkNode>) {
     node.serve(
         protocol::LINK_CODEX_SERVICE,
         idn_link::stream::Class::Bulk,
-        move |i| h(i),
+        move |i| h(i.into()),
     )
     .expect("B's side of the link served on its Node");
 }
 
-async fn docs_via(t: &TwoBoxes) -> Value {
+pub async fn docs_via(t: &TwoBoxes) -> Value {
     codex_status(t.b.addr, &t.key_a).await["sync"]["docsVia"].clone()
 }
 
-async fn media_via(t: &TwoBoxes) -> Value {
+pub async fn media_via(t: &TwoBoxes) -> Value {
     codex_status(t.b.addr, &t.key_a).await["sync"]["mediaVia"].clone()
 }
 
@@ -116,7 +120,7 @@ async fn set_up(tag: &str) -> (TwoBoxes, String, String) {
 }
 
 /// [`set_up`] with B asking its Codex every `poll` besides the pushes.
-async fn set_up_polling(tag: &str, poll: Duration) -> (TwoBoxes, String, String) {
+pub async fn set_up_polling(tag: &str, poll: Duration) -> (TwoBoxes, String, String) {
     let bin = MediaBin {
         name: "Backgrounds".into(),
         ..MediaBin::default()

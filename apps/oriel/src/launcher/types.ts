@@ -48,6 +48,8 @@ export interface RunView {
   steps?: RunStep[];
   notes?: string[];
   at?: string | null;
+  /** A restore from Google Drive waits for the person to sign in there. */
+  google?: { url: string; busy: boolean; problem?: string } | null;
 }
 
 export interface Settings {
@@ -111,7 +113,7 @@ export interface Overview {
   settings?: Settings;
   lastCheck?: CheckView | null;
   releaseChannel?: ReleaseChannel;
-  /** A person at this PC may start updates (`false`: the site manages them, from Oriel). Absent: yes. */
+  /** A person at this PC may start updates (`false`: the site manages them, from Vesper Site Manager). Absent: yes. */
   localUpdates?: boolean;
   /** The program of each installed app with a window (Oriel, Transept, Cantor | Live): the tray app opens it. */
   programs?: Record<string, string>;
@@ -177,6 +179,8 @@ export interface MachineView {
   site?: SiteChoice | null;
   source?: string;
   idnSites?: IdnSitesView;
+  /** The site's pages on the Vesper server here, for any web browser (absent: no server here). */
+  adminUrl?: string;
 }
 
 /** A site found on the network (`GET /sites`). */
@@ -224,4 +228,44 @@ export interface Diagnostics {
   launcher: [string, string, boolean?][];
   report: string;
   doctor: { headline: string; problems: number; warnings: number; problem?: string | null; groups: DoctorGroup[] };
+}
+
+/** The cloud copies a new server is set up from (`POST /launcher/v1/restore/cloud`): the storage
+ *  locations in the recovery file (none: a place typed in). */
+export interface RestoreCloud {
+  locations: string[];
+}
+/** A lost server's backup, checked by the Launcher (`POST /launcher/v1/restore`). */
+export interface RestoreFile {
+  file: string;
+  serverName: string;
+  serverId: string;
+  createdAt: string;
+  collections: string[];
+}
+
+/** Where the cloud copies are, as typed: a recovery file, the storage's own sign-in, or Google
+ *  Drive (signed in to during the install, once the server runs). */
+export interface CloudForm {
+  by: "recovery" | "drive" | "s3" | "smb";
+  file: File | null;
+  filePass: string;
+  /** The nightly backups' passphrase ("": the recovery file's). */
+  pass: string;
+  /** The site's own backups' passphrase ("": one of the others). */
+  sitePass: string;
+  /** Which of the recovery file's locations. */
+  location: string;
+  /** The copies' folder ("": as the cloud backup sets it). */
+  folder: string;
+  endpoint: string;
+  region: string;
+  bucket: string;
+  accessKey: string;
+  secretKey: string;
+  host: string;
+  share: string;
+  user: string;
+  password: string;
+  path: string;
 }

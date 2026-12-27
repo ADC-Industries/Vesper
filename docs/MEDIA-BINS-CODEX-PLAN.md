@@ -57,7 +57,7 @@ position (`since`), so the Codex knows how far each box has applied the log.
 - `CollectionSummary` gains `boxes {showing, synced}`: the Vespers showing the collection
   (show boxes online on it, plus the Codex box itself when it is its active one) and how many of
   them are at the head. Oriel: "Synced to 2 of 3 Vespers" in the Library's collection list and
-  the Site ▸ Codex table; Site ▸ Codex lists the boxes (name, collection, "up to date" or
+  the Vesper Site Manager ▸ Codex table; Vesper Site Manager ▸ Codex lists the boxes (name, collection, "up to date" or
   "N changes behind", last seen).
 - `codexChanged {status, collections}` when a box's state changes meaningfully (it starts or
   stops following, or catches up / falls behind), rate-limited to one per 2 s.
@@ -107,7 +107,7 @@ its own library). Oriel offers to upload it:
   boxes' `hello` / `changes` / `index` requests (`codex::link::MirrorBox`); its test
   (`tests/server/codex/box_status.rs`: up to date, one change behind with pushes off, caught up
   after the box's own write). Oriel: "Synced to N of M Vespers" in the Library's collection card
-  and the all-collections list, and Site ▸ Codex's "Vespers showing its collections" table.
+  and the all-collections list, and Vesper Site Manager ▸ Codex's "Vespers showing its collections" table.
   Not rate-limited: each box's move in the change log sends one `codexChanged` (fine for a few
   boxes; coalesce if sites grow).
 

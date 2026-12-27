@@ -1,77 +1,23 @@
 //! Cloud backup (`/api/v1/site/cloud-backup`, admins only): the site's backups, the media
-//! library and recordings copied each night to Google Drive, an S3-compatible store, a plain
-//! folder (a share on site) or any rclone remote. IDN's Site Manager does it (its commands
-//! `cloud_backup`, `cloud_backup_now`, `cloud_backup_verify`, `cloud_drive_start`,
-//! `cloud_drive_finish` and its status's `cloud`), through the rclone shipped beside the server; each machine copies what it
-//! holds into a folder of its own, `<folder>/<job>/<machine>/current`, and files deleted or
-//! replaced go to `…/removed/<date>/<time>` for [`CloudBackupSettings::keep_days`].
+//! library and recordings copied each night to a storage location (`crate::storage`: Google
+//! Drive, S3, a network share, a folder…). IDN's Site Manager does it (its commands
+//! `cloud_backup`, `cloud_backup_now`, `cloud_backup_verify`, `backup_schedule`, `backup_now`
+//! and its status's `cloud`), through the rclone shipped beside the server; each machine copies
+//! what it holds into a folder of its own, `<folder>/<job>/<machine>/current`, and files deleted
+//! or replaced go to `…/removed/<date>/<time>` for [`CloudBackupSettings::keep_days`].
 //!
-//! Sign-ins go in, never come back out: an answer says whether one is set
-//! ([`CloudRemote::sign_in_set`]) and shows an S3 access key only by its last characters, as
-//! IDN masks it. Google Drive is signed in in two steps ([`CloudDriveStart`], then
-//! [`CloudDriveFinish`] with the address the browser ended on).
+//! The site's own backups (its settings, machines and keys, encrypted) are made on a schedule
+//! ([`SiteBackups`]); without them the cloud copy can't bring a lost server back.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// The most days removed files may be kept in the remote.
+/// The most days removed files may be kept in the location.
 pub const CLOUD_KEEP_DAYS_MAX: u32 = 3650;
 /// The most days a copy may go unfinished before it is called late.
 pub const CLOUD_OVERDUE_DAYS_MAX: u32 = 365;
 /// Days after which a copy that hasn't finished is called late, unless set otherwise.
 pub const CLOUD_OVERDUE_DAYS_DEFAULT: u32 = 2;
-
-/// Where copies go.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum CloudRemoteKind {
-    /// Nothing set yet.
-    #[default]
-    None,
-    /// Google Drive (signed in with [`CloudDriveStart`] / [`CloudDriveFinish`]).
-    Drive,
-    /// An S3-compatible store (AWS, Backblaze B2, Wasabi, MinIO…).
-    S3,
-    /// A folder on the server or a share mounted on it.
-    Folder,
-    /// Any rclone remote, as an rclone connection string (`:sftp,host=…:path`).
-    Rclone,
-}
-
-/// The remote as answers show it: never its sign-in.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CloudRemote {
-    /// Which kind it is (`none`: nothing set yet).
-    pub kind: CloudRemoteKind,
-    /// A folder remote's path; an S3 remote's folder in the bucket.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub path: Option<String>,
-    /// S3: rclone's name for the provider (`AWS`, `Wasabi`, `Minio`, `Other`…).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub provider: Option<String>,
-    /// S3: its address (empty: the provider's own).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub endpoint: Option<String>,
-    /// S3: its region.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub region: Option<String>,
-    /// S3: the bucket.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub bucket: Option<String>,
-    /// S3: the access key, masked (`…1a2b`: its last characters, as IDN shows it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub access_key: Option<String>,
-    /// A sign-in is set (S3's secret key, Google Drive's sign-in, an rclone connection string).
-    #[serde(default)]
-    pub sign_in_set: bool,
-}
 
 /// The settings, as answers give them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -79,18 +25,17 @@ pub struct CloudRemote {
 pub struct CloudBackupSettings {
     /// Copies are made (each night in the hours, and on "Back up now").
     pub on: bool,
-    /// Where copies go.
-    pub remote: CloudRemote,
-    /// The folder in the remote everything goes under ("" its top).
+    /// The storage location copies go to ([`StorageLocation::id`](crate::StorageLocation::id));
+    /// "" none yet.
+    pub location: String,
+    /// The folder in the location everything goes under ("" its top).
     pub folder: String,
     /// Local hours it may run (the server's time): from (0–23) to (0–23, not included); the
     /// same: all day.
     pub from_hour: u8,
     /// The hour it must stop by (0–23, not included).
     pub to_hour: u8,
-    /// The most it may send a second, as rclone writes it (`625K`, `5M`); "" no cap.
-    pub limit: String,
-    /// Days files deleted or replaced here are kept in the remote's `removed` folder.
+    /// Days files deleted or replaced here are kept in the location's `removed` folder.
     pub keep_days: u32,
     /// Days a copy may go unfinished before it is called late ([`CloudJob::overdue`]); 0: never.
     pub overdue_days: u32,
@@ -112,49 +57,15 @@ pub struct CloudBackupSettings {
     pub hold_back_percent: u32,
 }
 
-/// A new remote with its sign-in (`PUT`'s `remote`). Google Drive isn't set here: its
-/// sign-in is [`CloudDriveStart`] / [`CloudDriveFinish`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CloudRemoteSet {
-    /// `folder`, `s3` or `rclone`.
-    pub kind: CloudRemoteKind,
-    /// `folder`: its full path; `s3`: a folder in the bucket ("" its top).
-    #[serde(default)]
-    pub path: String,
-    /// `s3`: rclone's provider name (empty: `Other`).
-    #[serde(default)]
-    pub provider: String,
-    /// `s3`: its address (empty: the provider's own).
-    #[serde(default)]
-    pub endpoint: String,
-    /// `s3`: its region.
-    #[serde(default)]
-    pub region: String,
-    /// `s3`: the bucket.
-    #[serde(default)]
-    pub bucket: String,
-    /// `s3`: the access key.
-    #[serde(default)]
-    pub access_key: String,
-    /// `s3`: the secret key (never shown again).
-    #[serde(default)]
-    pub secret_key: String,
-    /// `rclone`: the connection string (it may hold a sign-in: never shown again).
-    #[serde(default)]
-    pub connection: String,
-}
-
 /// `PUT /api/v1/site/cloud-backup` (admins): the whole setting.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudBackupPut {
     /// Copies are made.
     pub on: bool,
-    /// A new remote with its sign-in; absent: the one set stays, sign-in and all.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub remote: Option<CloudRemoteSet>,
+    /// As [`CloudBackupSettings::location`].
+    #[serde(default)]
+    pub location: String,
     /// As [`CloudBackupSettings::folder`].
     #[serde(default)]
     pub folder: String,
@@ -164,9 +75,6 @@ pub struct CloudBackupPut {
     /// As [`CloudBackupSettings::to_hour`].
     #[serde(default)]
     pub to_hour: u8,
-    /// As [`CloudBackupSettings::limit`].
-    #[serde(default)]
-    pub limit: String,
     /// As [`CloudBackupSettings::keep_days`].
     #[serde(default)]
     pub keep_days: u32,
@@ -204,7 +112,7 @@ pub struct CloudHolds {
     /// Daily copies of its programs' settings.
     #[serde(default)]
     pub settings: bool,
-    /// A media library that syncs bins between campuses through the remote.
+    /// A media library that syncs bins between campuses through the location.
     pub sync: bool,
 }
 
@@ -214,11 +122,18 @@ pub struct CloudHolds {
 pub struct CloudJob {
     /// `site`, `library`, `recordings` (or IDN's own name for it, e.g. `recordings-voice`).
     pub name: String,
-    /// Where its copy is in the remote, from the remote's top.
+    /// Where its copy is in the location, from the location's top.
     #[serde(default)]
     pub folder: String,
     /// A copy of it runs now.
     pub running: bool,
+    /// Held back while a restore brings its files.
+    #[serde(default)]
+    pub held: bool,
+    /// Its last run failed because the storage location couldn't be used: the location's own
+    /// state ([`StorageLocation`](crate::StorageLocation)) says why.
+    #[serde(default)]
+    pub location_failed: bool,
     /// The last whole copy (Unix seconds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -298,6 +213,10 @@ pub struct CloudMachine {
 pub struct CloudProgram {
     /// rclone is where IDN runs it, the exact version IDN ships.
     pub installed: bool,
+    /// The setting's location is reached through it. A folder and S3 storage aren't: copies
+    /// there run without it.
+    #[serde(default)]
+    pub needed: bool,
     /// Why not (missing, another version), or why it won't start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -314,12 +233,13 @@ pub struct CloudBackup {
     pub settings: CloudBackupSettings,
     /// The backup program here.
     pub program: CloudProgram,
-    /// The sign-in can't be opened on this server (a site backup restored onto another
-    /// machine): why. Set the remote again; meanwhile "Back up now" and every change but
-    /// turning the backup off are refused.
+    /// The location set can't be used (removed, or its sign-in can't be read here): why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub sign_in_error: Option<String>,
+    pub location_error: Option<String>,
+    /// The site's scheduled backups, which the `site` copy sends on.
+    #[serde(default)]
+    pub site_backups: SiteBackups,
     /// The last "Back up now" (Unix seconds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -332,7 +252,7 @@ pub struct CloudBackup {
     pub verify: CloudVerify,
 }
 
-/// `POST /api/v1/site/cloud-backup/verify` (admins): read the copies in the remote back
+/// `POST /api/v1/site/cloud-backup/verify` (admins): read the copies in the location back
 /// without restoring them, to know they can be restored. Every copy, or only one job's
 /// and/or one machine's. It answers at once; [`CloudBackup::verify`] follows it. Every byte is
 /// read, at the plan's speed cap: on a large library it takes as long as a download.
@@ -343,7 +263,7 @@ pub struct CloudVerifyStart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub job: Option<String>,
-    /// Only this machine's copies: its fingerprint, or its folder's name in the remote.
+    /// Only this machine's copies: its fingerprint, or its folder's name in the location.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub machine: Option<String>,
@@ -373,7 +293,7 @@ pub struct CloudVerifyRunning {
     pub done: u64,
     /// …of this many.
     pub of: u64,
-    /// The copy it reads now (its folder in the remote).
+    /// The copy it reads now (its folder in the location).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub copy: Option<String>,
@@ -410,9 +330,23 @@ pub struct CloudVerifyReport {
     pub mismatched: u64,
     /// Files that can't be read back.
     pub unreadable: u64,
+    /// Files that have no copy: the location takes their name for another file's (they differ
+    /// only in upper and lower case).
+    #[serde(default)]
+    pub not_copied: u64,
     /// Each copy.
     #[serde(default)]
     pub results: Vec<CloudVerifyResult>,
+}
+
+/// A file with no copy ([`CloudVerifyResult::not_copied_files`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudNotCopied {
+    /// The file.
+    pub path: String,
+    /// The other file, or why, as IDN says it.
+    pub reason: String,
 }
 
 /// One copy in a read-back report.
@@ -421,9 +355,9 @@ pub struct CloudVerifyReport {
 pub struct CloudVerifyResult {
     /// The job (`site`, `library`…).
     pub job: String,
-    /// The machine's folder's name in the remote.
+    /// The machine's folder's name in the location.
     pub machine: String,
-    /// The copy's folder, from the remote's top.
+    /// The copy's folder, from the location's top.
     pub folder: String,
     /// The copy is whole.
     pub ok: bool,
@@ -435,6 +369,9 @@ pub struct CloudVerifyResult {
     pub mismatched: u64,
     /// As the report's, for this copy.
     pub unreadable: u64,
+    /// As the report's, for this copy.
+    #[serde(default)]
+    pub not_copied: u64,
     /// The files concerned (at most 50 of each, as IDN lists them).
     #[serde(default)]
     pub missing_paths: Vec<String>,
@@ -444,50 +381,51 @@ pub struct CloudVerifyResult {
     /// Files that can't be read.
     #[serde(default)]
     pub unreadable_paths: Vec<String>,
+    /// Files with no copy, each with the file whose name is taken for the same.
+    #[serde(default)]
+    pub not_copied_files: Vec<CloudNotCopied>,
     /// Why this copy couldn't be checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub error: Option<String>,
 }
 
-/// `POST /api/v1/site/cloud-backup/drive/start` (admins): a Google Drive sign-in begins.
-/// A church's own Google client (better limits) may be given; empty: rclone's.
+/// The site's scheduled backups: its settings, machines and keys in one encrypted file, which a
+/// new server needs to take a lost one's place.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct CloudDriveStart {
-    /// The church's own Google client's id.
+pub struct SiteBackups {
+    /// They are made.
+    pub on: bool,
+    /// Hours between two.
+    pub every_hours: u32,
+    /// How many are kept.
+    pub keep: u32,
+    /// A passphrase is set (never shown; a restore needs it).
+    pub passphrase_set: bool,
+    /// The last one made (Unix seconds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub client_id: Option<String>,
-    /// Its secret (never shown again).
+    pub last_at: Option<u64>,
+    /// Why the last one couldn't be made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub client_secret: Option<String>,
+    pub last_error: Option<String>,
 }
 
-/// The answer to [`CloudDriveStart`]: Google's page, to open in the person's browser. A
-/// sign-in not finished in 15 minutes is let go of.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// `PUT /api/v1/site/cloud-backup/site-backups` (admins) → [`CloudBackup`].
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct CloudDriveUrl {
-    /// Google's consent page.
-    pub url: String,
-}
-
-/// `POST /api/v1/site/cloud-backup/drive/finish` (admins): the address the browser ended on
-/// after agreeing (`http://127.0.0.1:53682/?state=…&code=…`, a page that doesn't open),
-/// pasted back. Google Drive becomes where copies go.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CloudDriveFinish {
-    /// The address pasted back.
-    pub url: String,
-    /// The church's own Google client, as given to [`CloudDriveStart`].
+pub struct SiteBackupsPut {
+    /// They are made; needs a passphrase, given now or set before.
+    pub on: bool,
+    /// As [`SiteBackups::every_hours`].
+    pub every_hours: u32,
+    /// As [`SiteBackups::keep`].
+    pub keep: u32,
+    /// A new passphrase (at least [`BACKUP_PASSPHRASE_MIN`](crate::BACKUP_PASSPHRASE_MIN)
+    /// characters); absent: the one set stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub client_id: Option<String>,
-    /// Its secret.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub client_secret: Option<String>,
+    pub passphrase: Option<String>,
 }

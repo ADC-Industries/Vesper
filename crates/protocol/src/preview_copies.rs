@@ -6,9 +6,8 @@
 //!
 //! - **The setting** ([`UpdatePreviewCopies`], the site's admins): "Make preview copies", the
 //!   library's own (IDN's `previews.on`, default on). Off: no new copies are made.
-//! - **The maker** ([`PreviewCopies::maker`]): working, off, or waiting for a program it needs
-//!   (`error` names it: FFmpeg's `ffmpeg` or `ffprobe`, looked for in IDN's programs folder,
-//!   else on the `PATH`, again every 20 s).
+//! - **The maker** ([`PreviewCopies::maker`]): working, off, or waiting for IDN's media worker
+//!   (`error` says why: `idn-codec`, looked for in IDN's programs folder).
 //! - **A copy**: `GET`/`HEAD /codex/library/{id}/preview` (any paired client; the token may ride
 //!   in the query for a `<video>`), `video/mp4` with byte ranges (`206`, at most 8 MiB an
 //!   answer); `404` while the item has none (not a video, small enough to be its own preview,

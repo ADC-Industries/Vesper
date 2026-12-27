@@ -10,7 +10,7 @@
 
   let rec = $derived(recorder.recording);
   let sc = $derived(recorder.soundcheck);
-  let elapsed = $derived(rec ? clockNow(rec.seconds, session.deskReadAt, recorder.now) : 0);
+  let elapsed = $derived(rec ? clockNow(rec.position, session.deskReadAt, recorder.now) : 0);
   let confirming = $state(false);
   let disarm: ReturnType<typeof setTimeout> | null = null;
 

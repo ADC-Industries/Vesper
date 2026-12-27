@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 /// A product the person can tick: its key in the API, its package's product ID (none for
 /// Codex, a setting of the server), its name and what it is for.
 pub struct ProductDef {
-    /// `oriel`, `transept`, `cantor`, `server`, `codex`, `display`.
+    /// `oriel`, `site-manager`, `transept`, `cantor`, `server`, `codex`, `display`.
     pub key: &'static str,
     /// Its packages' product ID (`""`: Codex, the server's library).
     pub product: &'static str,
@@ -40,6 +40,12 @@ pub const PRODUCTS: &[ProductDef] = &[
         product: "vesper-oriel",
         name: "Oriel",
         what: "The control app volunteers use during services",
+    },
+    ProductDef {
+        key: "site-manager",
+        product: "vesper-site-manager",
+        name: "Site Manager",
+        what: "Looks after the site: machines, PCs, users, backups and updates",
     },
     ProductDef {
         key: "transept",
@@ -96,7 +102,7 @@ pub const ROLES: &[RoleDef] = &[
         id: "both",
         name: "Both on this PC",
         description: "The server and Oriel together. For a church running everything from one computer.",
-        products: &["oriel", "server"],
+        products: &["oriel", "site-manager", "server"],
     },
     RoleDef {
         id: "operator",
@@ -108,7 +114,7 @@ pub const ROLES: &[RoleDef] = &[
         id: "server",
         name: "Server",
         description: "Sends the slides and video to your screens. Can live in a rack or closet with no one at it.",
-        products: &["server"],
+        products: &["site-manager", "server"],
     },
     RoleDef {
         id: "display",
@@ -165,6 +171,8 @@ pub enum SiteMode {
     New,
     /// It joins an existing site as another server.
     Join,
+    /// It takes the place of a lost server, from its backup ([`crate::restore`]).
+    Restore,
 }
 
 /// The site step of the setup (servers only, besides `onTv`).
@@ -193,7 +201,7 @@ impl SiteChoice {
     /// The library chosen, or the mode's default.
     pub fn library(&self) -> Library {
         self.library.unwrap_or(match self.mode {
-            SiteMode::New => Library::Here,
+            SiteMode::New | SiteMode::Restore => Library::Here,
             SiteMode::Join => Library::Site,
         })
     }
@@ -234,6 +242,9 @@ pub struct Choice {
 pub struct Wanted {
     /// Oriel.
     pub oriel: bool,
+    /// Vesper Site Manager.
+    #[serde(rename = "site-manager")]
+    pub site_manager: bool,
     /// Vesper Transept (the livestream switcher app).
     pub transept: bool,
     /// Vesper Cantor (the sound desk app).
@@ -251,6 +262,7 @@ impl Wanted {
     pub fn has(&self, key: &str) -> bool {
         match key {
             "oriel" => self.oriel,
+            "site-manager" => self.site_manager,
             "transept" => self.transept,
             "cantor" => self.cantor,
             "server" => self.server,
@@ -274,35 +286,57 @@ impl Wanted {
     }
 }
 
+/// The products that are apps with a window of their own: a server runs without them, so one
+/// that can't be installed never fails a server's setup ([`crate::roles`]).
+pub const APPS: &[&str] = &["oriel", "site-manager", "transept", "cantor"];
+
 /// Whether `key` is a product a role can default to (by the role's defaults and the library).
-fn default_on(role: &RoleDef, key: &str, library: Library) -> bool {
+/// `desktop`: this PC has a desktop ([`crate::launcher::Launcher::has_desktop`]); without one
+/// a server gets no Vesper Site Manager by itself: its pages are at the server's `/admin/`.
+fn default_on(role: &RoleDef, key: &str, library: Library, desktop: bool) -> bool {
+    if key == "site-manager" && !desktop {
+        return false;
+    }
     if key == "codex" {
         return role.products.contains(&"server") && library.here();
     }
     role.products.contains(&key)
 }
 
-/// The products ticked by default for `role` with `site` (the role's, and Codex by the library).
-pub fn defaults(role: &str, site: &SiteChoice) -> Wanted {
+/// The keys of the products `role` ticks by default on a PC with (`desktop`) or without a
+/// desktop (Codex aside, which follows the library).
+pub fn role_products(role: &RoleDef, desktop: bool) -> Vec<&'static str> {
+    role.products
+        .iter()
+        .copied()
+        .filter(|k| default_on(role, k, Library::None, desktop))
+        .collect()
+}
+
+/// The products ticked by default for `role` with `site` (the role's, and Codex by the
+/// library) on a PC with or without a `desktop`.
+pub fn defaults(role: &str, site: &SiteChoice, desktop: bool) -> Wanted {
     let Some(r) = role_def(role) else {
         return Wanted::default();
     };
     let lib = site.library();
     Wanted {
-        oriel: default_on(r, "oriel", lib),
-        transept: default_on(r, "transept", lib),
-        cantor: default_on(r, "cantor", lib),
-        server: default_on(r, "server", lib),
-        codex: default_on(r, "codex", lib),
-        display: default_on(r, "display", lib),
+        oriel: default_on(r, "oriel", lib, desktop),
+        site_manager: default_on(r, "site-manager", lib, desktop),
+        transept: default_on(r, "transept", lib, desktop),
+        cantor: default_on(r, "cantor", lib, desktop),
+        server: default_on(r, "server", lib, desktop),
+        codex: default_on(r, "codex", lib, desktop),
+        display: default_on(r, "display", lib, desktop),
     }
 }
 
-/// What `c` wants on a machine where the display box can (`display_ok`) or can't be set up:
+/// What `c` wants on a machine where the display box can (`display_ok`) or can't be set up,
+/// with or without a `desktop`:
 /// the role's defaults with the person's ticks. Refused: an unknown role or product, a role
 /// that comes later, a display box (or Mosaic Display) where it can't be set up, the server
 /// and Mosaic Display together (a display box runs no Vesper server), Codex without the server.
-pub fn wanted(c: &Choice, display_ok: bool) -> Result<Wanted, String> {
+pub fn wanted(c: &Choice, display_ok: bool, desktop: bool) -> Result<Wanted, String> {
     if LATER_ROLES.iter().any(|(id, _)| *id == c.role) {
         return Err(format!("{:?} comes in a later release", c.role));
     }
@@ -312,10 +346,11 @@ pub fn wanted(c: &Choice, display_ok: bool) -> Result<Wanted, String> {
     if c.role == "display" && !display_ok {
         return Err(format!("a display box: {DISPLAY_LATER}"));
     }
-    let mut w = defaults(&c.role, &c.site);
+    let mut w = defaults(&c.role, &c.site, desktop);
     for (k, on) in &c.products {
         match k.as_str() {
             "oriel" => w.oriel = *on,
+            "site-manager" => w.site_manager = *on,
             "transept" => w.transept = *on,
             "cantor" => w.cantor = *on,
             "server" => w.server = *on,
@@ -357,8 +392,8 @@ pub fn library_for(c: &Choice, w: &Wanted) -> Option<Library> {
         return None;
     }
     Some(match (c.site.mode, w.codex) {
-        (SiteMode::New, true) => Library::Here,
-        (SiteMode::New, false) => Library::None,
+        (SiteMode::New | SiteMode::Restore, true) => Library::Here,
+        (SiteMode::New | SiteMode::Restore, false) => Library::None,
         (SiteMode::Join, true) => Library::Copy,
         (SiteMode::Join, false) => Library::Site,
     })
@@ -382,6 +417,8 @@ pub fn from_legacy(roles: &[String], oriel_installed: bool) -> Option<&'static s
 pub struct Have {
     /// Oriel is installed.
     pub oriel: bool,
+    /// Vesper Site Manager is installed.
+    pub site_manager: bool,
     /// Vesper Transept is installed.
     pub transept: bool,
     /// Vesper Cantor is installed.
@@ -399,6 +436,7 @@ impl Have {
     pub fn has(&self, key: &str) -> bool {
         match key {
             "oriel" => self.oriel,
+            "site-manager" => self.site_manager,
             "transept" => self.transept,
             "cantor" => self.cantor,
             "server" => self.server,
@@ -459,6 +497,9 @@ fn removed_detail(key: &str) -> &'static str {
     match key {
         "oriel" => {
             "Stopped, then uninstalled. Your songs and playlists live on the server, so nothing is lost."
+        }
+        "site-manager" => {
+            "Stopped, then uninstalled. The site's settings live on the server, so nothing is lost; its pages stay at the server's web address."
         }
         "transept" => {
             "Stopped, then uninstalled. Its cameras and scenes live on the server, so nothing is lost."
@@ -563,7 +604,8 @@ pub struct ProductProgress {
     /// `install`, `remove` or `join`.
     pub action: String,
     /// `waiting`, `downloading`, `installing`, `done`, `failed`, `stopped` (cancelled; carried
-    /// on later), `removing`, `removed`, `joining`, `waitingForApproval`.
+    /// on later), `later` (an app a server's setup couldn't install and went on without: tried
+    /// again by itself), `removing`, `removed`, `joining`, `waitingForApproval`.
     pub phase: String,
     /// Bytes downloaded (with what an earlier try kept).
     pub received: u64,
@@ -635,7 +677,7 @@ pub fn plain_install_error(
                 "{name}: no signed package of it was given to the Launcher. Choose its installer and its .minisig file."
             ),
             Source::Site => format!(
-                "{name}: your church's server has no package of it for this PC. Add one in Oriel (Site ▸ Updates), or install from the internet."
+                "{name}: your church's server has no package of it for this PC. Add one in Vesper Site Manager (Updates), or install from the internet."
             ),
             _ => format!(
                 "{name}: no package of it for this PC was found on your church's server or on the internet."
@@ -683,13 +725,28 @@ mod tests {
     }
 
     #[test]
+    fn a_server_without_a_desktop_ticks_no_site_manager_by_itself() {
+        for role in ["both", "server"] {
+            let site = SiteChoice::default;
+            let w = wanted(&choice(role, &[], site()), true, false).unwrap();
+            assert!(w.server && !w.site_manager, "{role}");
+            let by_hand = choice(role, &[("site-manager", true)], site());
+            assert!(wanted(&by_hand, true, false).unwrap().site_manager);
+            let def = role_def(role).unwrap();
+            assert!(!role_products(def, false).contains(&"site-manager"));
+            assert_eq!(role_products(def, true), def.products);
+        }
+    }
+
+    #[test]
     fn each_role_ticks_its_products_and_codex_follows_the_library() {
         let new = SiteChoice::default();
-        let w = wanted(&choice("both", &[], new.clone()), true).unwrap();
+        let w = wanted(&choice("both", &[], new.clone()), true, true).unwrap();
         assert_eq!(
             w,
             Wanted {
                 oriel: true,
+                site_manager: true,
                 transept: false,
                 cantor: false,
                 server: true,
@@ -701,7 +758,7 @@ mod tests {
             library_for(&choice("both", &[], new.clone()), &w),
             Some(Library::Here)
         );
-        let w = wanted(&choice("operator", &[], new.clone()), true).unwrap();
+        let w = wanted(&choice("operator", &[], new.clone()), true, true).unwrap();
         assert_eq!(
             w,
             Wanted {
@@ -712,32 +769,64 @@ mod tests {
         assert_eq!(library_for(&choice("operator", &[], new.clone()), &w), None);
         // A server joining a site uses the site's library; ticking Codex keeps a copy here.
         let c = choice("server", &[], join("main.local"));
-        let w = wanted(&c, true).unwrap();
+        let w = wanted(&c, true, true).unwrap();
         assert!(w.server && !w.codex && !w.oriel);
         assert_eq!(library_for(&c, &w), Some(Library::Site));
         let c = choice("server", &[("codex", true)], join("main.local"));
-        let w = wanted(&c, true).unwrap();
+        let w = wanted(&c, true, true).unwrap();
         assert_eq!(library_for(&c, &w), Some(Library::Copy));
         // A new site's library elsewhere.
         let c = choice("server", &[("codex", false)], new.clone());
-        let w = wanted(&c, true).unwrap();
+        let w = wanted(&c, true, true).unwrap();
         assert_eq!(library_for(&c, &w), Some(Library::None));
-        let w = wanted(&choice("display", &[], new.clone()), true).unwrap();
+        let w = wanted(&choice("display", &[], new.clone()), true, true).unwrap();
         assert_eq!(w.service_roles(), vec!["display".to_string()]);
         // Any product may be ticked or unticked.
-        let w = wanted(&choice("server", &[("oriel", true)], new.clone()), true).unwrap();
+        let w = wanted(
+            &choice("server", &[("oriel", true)], new.clone()),
+            true,
+            true,
+        )
+        .unwrap();
         assert!(w.oriel && w.server);
         assert_eq!(w.service_roles(), vec!["presentation".to_string()]);
+        // Site Manager comes with a server, and any other role may add it.
+        for (role, on) in [
+            ("both", true),
+            ("server", true),
+            ("operator", false),
+            ("display", false),
+        ] {
+            let w = wanted(&choice(role, &[], new.clone()), true, true).unwrap();
+            assert_eq!(w.has("site-manager"), on, "{role}");
+            let w = wanted(
+                &choice(role, &[("site-manager", !on)], new.clone()),
+                true,
+                true,
+            )
+            .unwrap();
+            assert_eq!(w.site_manager, !on, "{role}");
+        }
+        assert_eq!(
+            serde_json::to_value(Wanted::default()).unwrap()["site-manager"],
+            false
+        );
         // Transept and Cantor: no role ticks them; any role may add them (apps, no service).
         for role in ["both", "operator", "server", "display"] {
-            let w = wanted(&choice(role, &[], new.clone()), true).unwrap();
+            let w = wanted(&choice(role, &[], new.clone()), true, true).unwrap();
             assert!(!w.transept && !w.cantor, "{role}");
         }
-        let w = wanted(&choice("operator", &[("cantor", true)], new.clone()), true).unwrap();
+        let w = wanted(
+            &choice("operator", &[("cantor", true)], new.clone()),
+            true,
+            true,
+        )
+        .unwrap();
         assert!(w.oriel && w.cantor && w.has("cantor") && !w.transept);
         assert!(w.service_roles().is_empty());
         let w = wanted(
             &choice("operator", &[("transept", true)], new.clone()),
+            true,
             true,
         )
         .unwrap();
@@ -748,35 +837,50 @@ mod tests {
     #[test]
     fn what_cant_be_set_up_is_refused() {
         let new = SiteChoice::default();
-        assert!(wanted(&choice("display", &[], new.clone()), false).is_err());
+        assert!(wanted(&choice("display", &[], new.clone()), false, true).is_err());
         assert!(
             wanted(
                 &choice("operator", &[("display", true)], new.clone()),
-                false
+                false,
+                true
             )
             .is_err()
         );
-        assert!(wanted(&choice("display", &[("server", true)], new.clone()), true).is_err());
-        assert!(wanted(&choice("operator", &[("codex", true)], new.clone()), true).is_err());
         assert!(
-            wanted(&choice("mixer", &[], new.clone()), true)
+            wanted(
+                &choice("display", &[("server", true)], new.clone()),
+                true,
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            wanted(
+                &choice("operator", &[("codex", true)], new.clone()),
+                true,
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            wanted(&choice("mixer", &[], new.clone()), true, true)
                 .unwrap_err()
                 .contains("later")
         );
-        assert!(wanted(&choice("nope", &[], new.clone()), true).is_err());
-        assert!(wanted(&choice("both", &[("tray", true)], new.clone()), true).is_err());
+        assert!(wanted(&choice("nope", &[], new.clone()), true, true).is_err());
+        assert!(wanted(&choice("both", &[("tray", true)], new.clone()), true, true).is_err());
         let unnamed = SiteChoice {
             name: Some("  ".into()),
             ..SiteChoice::default()
         };
-        assert!(wanted(&choice("both", &[], unnamed), true).is_err());
+        assert!(wanted(&choice("both", &[], unnamed), true, true).is_err());
         let nowhere = SiteChoice {
             mode: SiteMode::Join,
             ..SiteChoice::default()
         };
-        assert!(wanted(&choice("server", &[], nowhere.clone()), true).is_err());
+        assert!(wanted(&choice("server", &[], nowhere.clone()), true, true).is_err());
         // An operator station joins no site as a server: nothing to name.
-        assert!(wanted(&choice("operator", &[], nowhere), true).is_ok());
+        assert!(wanted(&choice("operator", &[], nowhere), true, true).is_ok());
     }
 
     #[test]
@@ -793,6 +897,7 @@ mod tests {
     fn a_review_says_what_is_kept_installed_and_removed() {
         let have = Have {
             oriel: true,
+            site_manager: false,
             transept: false,
             cantor: false,
             server: true,
@@ -819,6 +924,7 @@ mod tests {
         };
         let want = Wanted {
             oriel: true,
+            site_manager: false,
             transept: false,
             cantor: false,
             server: true,
@@ -937,7 +1043,7 @@ mod tests {
             None,
             Source::Site,
         );
-        assert!(t.contains("Site ▸ Updates"), "{t}");
+        assert!(t.contains("Vesper Site Manager (Updates)"), "{t}");
         let (t, _) = plain_install_error("Oriel", "no package was given", 0, None, Source::File);
         assert!(t.contains(".minisig"), "{t}");
         let (t, _) = plain_install_error(

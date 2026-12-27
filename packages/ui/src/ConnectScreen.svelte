@@ -169,8 +169,8 @@
         {/if}
         <p class="status"><Loader size={16} class="spin" /> Waiting for approval…</p>
         <p class="hint">
-          A site administrator approves this computer on the Site page of {adminApp}. This page goes on by
-          itself once they do.
+          A site administrator approves this computer in {adminApp}, under PCs. This page goes on by itself
+          once they do.
         </p>
         <div class="row">
           <Button type="button" onclick={() => link.cancelPairing()}>Back</Button>

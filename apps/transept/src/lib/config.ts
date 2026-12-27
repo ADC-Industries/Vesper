@@ -11,7 +11,7 @@ export const APP_NAME = "Transept";
 export const APP_FULL_NAME = `${FAMILY_NAME} ${APP_NAME}`;
 
 /** Where a site admin approves computers and the server machine shows its pairing code. */
-export const ADMIN_APP = `${FAMILY_NAME} Oriel`;
+export const ADMIN_APP = `${FAMILY_NAME} Site Manager`;
 
 /** localStorage key prefix (Oriel's is "oriel.": each app keeps its own servers and keys). */
 export const STORAGE_PREFIX = "transept.";

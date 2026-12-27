@@ -40,6 +40,12 @@ export function footerFor(st: LauncherState): Footer {
     case "server": {
       const mode = st.siteMode();
       const target = st.joinTarget();
+      if (mode === "restore") {
+        const several = (wz.cloudInfo?.locations.length ?? 0) > 1 && !wz.cloud.location;
+        f.off = wz.backupFrom === "cloud" ? !wz.cloudInfo || several : !wz.backupInfo;
+        f.note = !f.off ? "Next: install, then the server is brought back" : wz.backupFrom === "file" ? "Choose the backup and check it" : several ? "Choose the storage" : "Say where the backups are";
+        break;
+      }
       f.off = (mode === "new" ? !wz.siteName.trim() : !target) || nameBad;
       f.note = f.off ? (mode === "new" ? "Give the site a name" : "Choose the site, or type its server's name") : "Next: install" + (mode === "join" ? ", then this PC joins the site" : "");
       break;
@@ -82,6 +88,10 @@ export function footerFor(st: LauncherState): Footer {
         f.backLabel = "Cancel";
         f.backAct = "run-cancel";
         f.note = "You can keep using this PC while it installs";
+        if (st.ov?.run?.google) {
+          f.label = "Waiting…";
+          f.note = st.ov.run.google.busy ? "Looking for the backup in Google Drive" : "Sign in to Google above to go on";
+        }
       } else if (phase === "fail" || phase === "stopped") {
         f.label = "Next";
         f.off = true;
@@ -104,7 +114,7 @@ export function footerFor(st: LauncherState): Footer {
         f.back = true;
         f.backLabel = "Cancel request";
         f.backAct = "join-cancel";
-        f.note = "Waiting for approval in Oriel";
+        f.note = "Waiting for approval in Vesper Site Manager";
         break;
       }
       const target = st.joinTarget();

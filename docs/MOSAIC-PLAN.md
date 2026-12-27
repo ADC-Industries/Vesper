@@ -5,7 +5,7 @@
 > migrated by the Launcher, which also removes the Node package. **No IDN Node anywhere in
 > Vesper** (later the same day): the site's server stops using its Node too, so channels on IDN
 > routers become Vesper's own mapping and the logo goes through the box's API. The plan is
-> `docs/MOSAIC-DISPLAY-PLAN.md`. The model, `mosaic.json`, the API, walls and Oriel's Site ▸
+> `docs/MOSAIC-DISPLAY-PLAN.md`. The model, `mosaic.json`, the API, walls and Vesper Site Manager ▸
 > Displays below stay; what this document says about the box's program, its token, the
 > display-service API, routers and the logo's `media_send` describes what is built today
 > (option A) and is kept as history.
@@ -108,7 +108,7 @@ handles both alike.
 - **Identify a wall:** every tile's screen shows the service's identify overlay, which on a wall
   tile shows its place itself ("Wall R1 C2 of 2×3 · group", IDN Beta12), and Oriel's preview shows
   each tile's row and column large while it does.
-- **Oriel** (Site ▸ Displays ▸ Video walls): each wall as a card with its picture (the source's
+- **Oriel** (Screens ▸ Displays ▸ Video walls): each wall as a card with its picture (the source's
   thumbnail cut by the tiles, bezel gaps left out), its state and sync, what it shows, Identify,
   Edit, Delete; the **wall designer** (name, rows × columns, bezels, screen size, feed; screens
   dragged from the Displays grid or the designer's list into the cells, or picked per cell).
@@ -162,7 +162,7 @@ that Node once it has channels (owner question 7).
 isn't the one Vesper set (a replaced or restarted box) is set again, and changes are announced
 with `siteChanged` (`mosaic`).
 
-**Fallback content (batch 15, fixed in 15b).** The site's logo is set in Site ▸ Displays (`PUT
+**Fallback content (batch 15, fixed in 15b).** The site's logo is set in Screens ▸ Displays (`PUT
 /mosaic/logo`, a PNG or JPEG kept as PNG in `<data>/machine/mosaic-logo.png`). The site's server
 puts it at the top of its own Node's media folder and sends it with `media_send replace="true"`
 (lane I, IDN Beta14) to every box online in the site, under **two names in turns**
@@ -195,7 +195,7 @@ the logo, and what the box has that Vesper can't say (a slideshow fallback, `sli
 Vesper sends whole (bug run 6). The box keeps its feeds, settings and logo while the site's
 server is down.
 
-**Setting a box up (batch 15).** Site ▸ Displays lists the site's other machines with an IDN
+**Setting a box up (batch 15).** Screens ▸ Displays lists the site's other machines with an IDN
 Node ("Other machines of the site"); **Use as a display box** switches the machine's display
 service on through its Node's settings (`SiteCommand::Apply`): **headless** from boot on Linux
 (`apps.display` **and** `apps.display_boot` on; IDN Beta12's KMS display service, recommended
@@ -220,12 +220,16 @@ isn't the site's server answers `managed: false` and `409` for changes.
 
 ## Oriel
 
-**Site ▸ Displays** (shown with the `mosaic` capability): the grid of every screen (thumbnail,
+*(2026-12-27: Displays moved from the Site page to the Screens page: one grid with this server's own
+displays, Channels a tab of its own; the boxes' addresses, programs and diagnostics are in Vesper
+Site Manager, and the "Other machines of the site" list went.)*
+
+**Screens ▸ Displays** (shown with the `mosaic` capability): the grid of every screen (thumbnail,
 name, box, source or channel, status), click to assign a source or a channel, per-screen
 settings, identify and test pattern (each, and for all); the **Channels** list (create, rename,
 set source, delete); **this server's own outputs read-only** ("driven by Vesper on this server",
 a link to Configure Screens) and any **conflict** (a Vesper box whose Node also runs the display
-service). Site ▸ Devices shows a display box's Mosaic status (screens, what they show). Batch 15:
+service). Vesper Site Manager ▸ Devices shows a display box's Mosaic status (screens, what they show). Batch 15:
 a box's panel says where its address came from (the field is an override) and switches its
 display service (headless / desktop / off); **Other machines of the site** offers "Use as a
 display box"; the Channels show each one's router; **Site logo** (choose, change, remove; how

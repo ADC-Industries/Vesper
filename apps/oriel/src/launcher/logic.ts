@@ -3,15 +3,15 @@
 // Launcher's local API answered.
 
 import type { ErrorSite, LauncherLink, LauncherProduct, MachineHealth } from "$protocol";
-import { ADMIN_PASSWORD_MIN } from "../lib/pages/site/access";
-import { ago } from "../lib/pages/site/logic";
+import { ADMIN_PASSWORD_MIN, ago } from "@vesper/client/site";
 import { siteRunHereText } from "@vesper/client";
 import { LauncherError } from "./api";
-import type { CheckView, FoundSite, IdnSitesView, MachineProduct, Overview, ProductProgress, ReleaseChannel, RoleOffer, RunView, SiteChoice } from "./types";
+import type { CheckView, CloudForm, FoundSite, IdnSitesView, MachineProduct, Overview, ProductProgress, ReleaseChannel, RoleOffer, RunView, SiteChoice } from "./types";
 
 /** The products' tiles in the window and the flyout: letter and colour, by package ID. */
 export const TILES: Record<string, [string, string]> = {
   "vesper-oriel": ["O", "#6E5CE6"],
+  "vesper-site-manager": ["S", "#2E8C86"],
   "vesper-transept": ["T", "#8B4FD1"],
   "vesper-cantor": ["C", "#B0558F"],
   vesper: ["V", "#4C5BD4"],
@@ -101,6 +101,50 @@ export const suggestedConn = (sitesFound: number): string => (sitesFound > 0 ? "
 export const roleFor = (conn: string, operated: boolean): string => (conn === "remote" ? (operated ? "operator" : "display") : operated ? "both" : "server");
 
 /** The site a server starts with: Both joins the site found; On this PC starts a new one. */
+/** Bytes as base64. */
+export const base64 = (b: Uint8Array): string => {
+  let s = "";
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+
+/** What the page asks about the cloud copies is filled in. */
+export const cloudReady = (c: CloudForm): boolean =>
+  c.by === "recovery"
+    ? !!c.file && !!c.filePass
+    : !!c.pass && (c.by === "drive" || (c.by === "s3" ? !!c.bucket.trim() && !!c.accessKey.trim() && !!c.secretKey : !!c.host.trim() && !!c.share.trim()));
+
+/** `url` looks like the address Google sends the browser to after the person agreed. */
+export const googleAddress = (url: string): boolean => /^https?:\/\/(127\.0\.0\.1|localhost):53682\/\S*[?&]code=/.test(url.trim());
+
+/** A web page's link from the Launcher's own: in the tray's window the tray app opens it in the browser. */
+export const outside = (href: string, inTray: boolean): string => (inTray ? "/tray/do/open-url?u=" + encodeURIComponent(href) : href);
+
+/** The cloud copies as the Launcher takes them (`POST /restore/cloud`). */
+export const cloudChoice = (c: CloudForm, recovery?: string): unknown => {
+  const folder = c.folder.trim() ? { folder: c.folder.trim() } : {};
+  const t = (s: string) => s.trim();
+  const place =
+    c.by === "recovery"
+      ? { recovery, recoveryPassphrase: c.filePass, ...(c.location ? { location: c.location } : {}) }
+      : c.by === "drive"
+        ? { drive: true }
+        : c.by === "s3"
+          ? { remote: { kind: "s3", endpoint: t(c.endpoint), region: t(c.region), bucket: t(c.bucket), path: t(c.path), accessKey: t(c.accessKey), secretKey: c.secretKey } }
+          : { remote: { kind: "smb", host: t(c.host), share: t(c.share), path: t(c.path), user: t(c.user), password: c.password } };
+  return { place: { ...place, ...folder }, passphrase: c.pass, ...(c.sitePass ? { sitePassphrase: c.sitePass } : {}) };
+};
+
+/** When a backup was made, as a person says it. */
+export const backupWhen = (at: string): string => {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? "at an unknown time" : d.toLocaleString(undefined, { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+};
+
+/** The collections a backup holds, in a sentence. */
+export const collectionsLine = (names: string[]): string =>
+  names.length === 0 ? "It holds no collection." : names.length === 1 ? `It holds the collection “${names[0]}”.` : `It holds ${names.length} collections: ${names.join(", ")}.`;
+
 export const siteModeFor = (conn: string): string => (conn === "both" ? "join" : "new");
 
 const DONE_LINES: Record<string, string> = {
@@ -119,6 +163,7 @@ export const codexHere = (lib: string): boolean => lib === "here" || lib === "co
 
 export interface Ticked {
   oriel: boolean;
+  "site-manager": boolean;
   transept: boolean;
   cantor: boolean;
   server: boolean;
@@ -146,7 +191,7 @@ export const ticked = (
   // Codex follows the library choice wherever the server is ticked (also a server added to
   // another role); the API refuses it without the server: it is the server's library.
   const codex = server && (over?.codex ?? codexHere(lib));
-  return { ticked: { oriel: on("oriel"), transept: on("transept"), cantor: on("cantor"), server, codex, display: on("display") }, defaults };
+  return { ticked: { oriel: on("oriel"), "site-manager": on("site-manager"), transept: on("transept"), cantor: on("cantor"), server, codex, display: on("display") }, defaults };
 };
 
 /** The `products` overrides to send: only those that differ from the role's defaults. */
@@ -201,7 +246,7 @@ export const UPDATE_CHOICES: [string, string][] = [
 ];
 
 /** What a PC says when its site manages its updates (the site's "Local control of updates" off). */
-export const MANAGED_WORDS = "Updates on this PC are managed by the site: an admin starts them in Vesper Oriel ▸ Site ▸ Updates.";
+export const MANAGED_WORDS = "Updates on this PC are managed by the site: an admin starts them in Vesper Site Manager ▸ Updates.";
 
 /** Whether a person at this PC may start updates (`ov.localUpdates`; absent: yes). */
 export const localUpdates = (ov: { localUpdates?: boolean } | null | undefined): boolean => ov?.localUpdates !== false;
@@ -249,7 +294,7 @@ export const RELEASE_CHOICES: [string, string][] = [
 export const releaseChannelHint = (rc: ReleaseChannel | null | undefined, site: string | null): string => {
   const out = ["Beta gets new features earlier and may have more bugs. Going back to Stable doesn't downgrade what's installed: you stay on your version until a newer stable one comes out."];
   if (rc?.from === "config" && rc?.channel === "beta") out.push("Beta because this Launcher was installed from a beta release.");
-  if (site) out.push(`In ${site}, updates come from the site's server, which picks its releases in Oriel › Site › Updates. This choice counts when this PC looks on GitHub itself and for Add app.`);
+  if (site) out.push(`In ${site}, updates come from the site's server, which picks its releases in Vesper Site Manager › Updates. This choice counts when this PC looks on GitHub itself and for Add app.`);
   return out.join(" ");
 };
 
@@ -283,10 +328,10 @@ export const updateSource = (
     const gh = ov.channel?.github;
     const server = site ? `${site}'s server` : "the site's server";
     if (gh && !gh.enabled) {
-      from = `Updates come from ${server}; it doesn't check GitHub now (an admin turns that on in Vesper Oriel ▸ Site ▸ Updates).`;
+      from = `Updates come from ${server}; it doesn't check GitHub now (an admin turns that on in Vesper Site Manager ▸ Updates).`;
     } else if (gh) {
       const when = gh.lastCheck ? `it last checked GitHub ${ago(gh.lastCheck, now)}` : "it hasn't checked GitHub yet";
-      from = `Updates come from ${server}; ${when} (every ${gh.intervalHours} h). An admin can check now in Vesper Oriel ▸ Site ▸ Updates.`;
+      from = `Updates come from ${server}; ${when} (every ${gh.intervalHours} h). An admin can check now in Vesper Site Manager ▸ Updates.`;
     } else {
       const heard = ov.channel?.lastReached;
       from = `Updates come from ${server}${heard ? ` (last heard from ${ago(heard, now)})` : ""}.`;
@@ -321,7 +366,7 @@ export const checkWords = (check: CheckView | null | undefined, names: Record<st
     return (
       found.map(([p, v]) => `${names[p] ?? p} ${v}`).join(", ") +
       (found.length === 1 ? " is" : " are") +
-      (managed ? " ready. The site starts updates on this PC from Oriel." : " ready. Open the Launcher to update.")
+      (managed ? " ready. The site starts updates on this PC from Vesper Site Manager." : " ready. Open the Launcher to update.")
     );
   }
   if (check.problem) return "Couldn't check: " + check.problem;
@@ -355,6 +400,8 @@ export const progress = (p: Pick<ProductProgress, "phase" | "percent" | "action"
       return { text: `Installing ${pct}%`, pct, bar: "work", failed: false };
     case "stopped":
       return { text: `Stopped at ${pct}%`, pct, bar: "bad", failed: false };
+    case "later":
+      return { text: "Not installed yet", pct: 0, bar: "quiet", failed: false };
     case "failed":
       return { text: pct > 0 ? `Stopped at ${pct}%` : "Didn't install", pct, bar: "bad", failed: true };
     case "joining":
@@ -545,7 +592,7 @@ export const leaveCard = (ov: (OvJoin & { siteHere?: ErrorSite | null }) | null 
       text:
         "This PC's Vesper server runs the site, so this PC can't leave it: it would join again by itself. " +
         "To stop running the site here, remove the Vesper server from this PC (Add or remove products, on the Products tab), " +
-        "or make it part of another server's site with “Join that site” on Site ▸ Security.",
+        "or make it part of another server's site with “Join that site” in Vesper Site Manager ▸ Security.",
     };
   }
   return { kind: "leave", title: `Leave ${siteName(ov)}`, text: "This PC stops being part of the site. Vesper stays installed." };
@@ -568,7 +615,7 @@ export const linkLine = (ov: (OvJoin & { link?: LauncherLink | null }) | null | 
   }
   if (l.proxy && l.connected) {
     const how = l.transport === "quic" ? "QUIC" : l.transport === "websocket" ? "WebSocket" : "";
-    return { kind: "ok", text: `Connected to ${site}${how ? ` (${how})` : ""}. Oriel, Transept and Cantor | Live reach the server through this connection.` };
+    return { kind: "ok", text: `Connected to ${site}${how ? ` (${how})` : ""}. Oriel, Site Manager, Transept and Cantor | Live reach the server through this connection.` };
   }
   return { kind: "waiting", text: `Connecting to ${site}…${l.error ? ` ${l.error}` : ""} The apps wait for this connection.` };
 };
@@ -597,7 +644,8 @@ export const hostPort = (s: string | null | undefined): string | null => {
 export interface SiteSettingsLink {
   server: string;
   here: boolean;
-  oriel: boolean;
+  /** Vesper Site Manager is installed here and opens it (else the browser). */
+  app: boolean;
   href: string;
   open: string;
   where: string;
@@ -616,8 +664,8 @@ type SiteOv =
  * "Site settings": where the site is managed from this PC (`ov`: the overview; `inTray`: the
  * page is in the tray app's window or flyout). The server: the one on this PC when it has the
  * Vesper server, else the site's server this PC is joined to; none (null) without a site. It
- * opens in Oriel when Oriel is installed here (`vesper-oriel://site?server=…`), else in the
- * browser (the server's web control, `http://<server>/#/site`). In the tray, the page can't
+ * opens in Vesper Site Manager when that is installed here (`vesper-site-manager://open?server=…`),
+ * else in the browser (the same app from the server, `http://<server>/admin/`). In the tray, the page can't
  * open either itself: `open` asks the tray app (`/tray/do/open-url?u=…`), which opens it on
  * the desktop (only these addresses: it checks).
  */
@@ -629,9 +677,9 @@ export const siteSettings = (ov: SiteOv, inTray = false): SiteSettingsLink | nul
   // (Joined only: a channel left behind after leaving the site doesn't count.)
   const server = here ? `127.0.0.1:${SERVER_PORT}` : j?.state === "joined" ? hostPort(ov?.channel?.server || j.server) : null;
   if (!server) return null;
-  const oriel = has("vesper-oriel");
-  const href = oriel ? `vesper-oriel://site?server=${encodeURIComponent(server)}` : `http://${server}/#/site`;
-  return { server, here, oriel, href, open: inTray ? "/tray/do/open-url?u=" + encodeURIComponent(href) : href, where: oriel ? "Opens in Oriel" : "Opens in the browser" };
+  const app = has("vesper-site-manager");
+  const href = app ? `vesper-site-manager://open?server=${encodeURIComponent(server)}` : `http://${server}/admin/`;
+  return { server, here, app, href, open: inTray ? "/tray/do/open-url?u=" + encodeURIComponent(href) : href, where: app ? "Opens in Site Manager" : "Opens in the browser" };
 };
 
 export interface StatusView {
@@ -714,6 +762,8 @@ export const howToOpen = (key: string, { linux, role, site, library }: { linux: 
   switch (key) {
     case "oriel":
       return `In the ${linux ? "app menu" : "Start menu"} under Vesper, or from the tray icon. It connects to ${role === "both" ? "the server on this PC" : (site || "your church") + "'s server"} by itself.`;
+    case "site-manager":
+      return `In the ${linux ? "app menu" : "Start menu"} under Vesper. It looks after ${site || "the site"}: its PCs, screens' machines, backups and updates.`;
     case "transept":
       return `In the ${linux ? "app menu" : "Start menu"} under Vesper. It connects to ${role === "both" ? "the server on this PC" : (site || "your church") + "'s server"} and runs its switcher there.`;
     case "cantor":
@@ -721,7 +771,7 @@ export const howToOpen = (key: string, { linux, role, site, library }: { linux: 
     case "server":
       return "Runs by itself whenever this PC is on. There is nothing to open.";
     case "codex":
-      return library === "copy" ? "Keeps a backup copy of the library, updated by itself." : "Holds the site's library. Runs by itself; manage it in Oriel › Site.";
+      return library === "copy" ? "Keeps a backup copy of the library, updated by itself." : "Holds the site's library. Runs by itself; manage it in Vesper Site Manager.";
     default:
       return linux
         ? "Starts full-screen by itself when this box switches on."

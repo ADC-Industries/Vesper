@@ -1,5 +1,5 @@
 //! Several Codexes in one site (owner, 2026-12-05): every Vesper server keeps its own Codex,
-//! and each box of a site is set, one by one in Site ▸ Devices, to show any Codex of the site:
+//! and each box of a site is set, one by one in Vesper Site Manager ▸ Devices, to show any Codex of the site:
 //! the site server's (the default for a newly joined box), its own (role `host`, its own Codex
 //! awake and offered to the site), or the own Codex of another box (`other`). A box showing
 //! another's copies one collection of it, as a show box ([`super::mirror`]). There is no main

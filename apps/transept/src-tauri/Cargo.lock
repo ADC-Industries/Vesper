@@ -2089,19 +2089,20 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "idn-common"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.56"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.56-Beta91#6aed9d224f6cbd84656d323ae813f2085ce0fbb6"
 dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "tokio",
  "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "idn-open-protocol"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.56"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.56-Beta91#6aed9d224f6cbd84656d323ae813f2085ce0fbb6"
 dependencies = [
  "argon2",
  "bytes",
@@ -2134,8 +2135,8 @@ dependencies = [
 
 [[package]]
 name = "idn-pin"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.56"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.56-Beta91#6aed9d224f6cbd84656d323ae813f2085ce0fbb6"
 dependencies = [
  "ring",
  "rustls",
@@ -2143,8 +2144,8 @@ dependencies = [
 
 [[package]]
 name = "idn-release-file"
-version = "0.4.49"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+version = "0.4.56"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.56-Beta91#6aed9d224f6cbd84656d323ae813f2085ce0fbb6"
 dependencies = [
  "argon2",
  "idn-common",
@@ -3477,8 +3478,7 @@ dependencies = [
 [[package]]
 name = "quinn-proto"
 version = "0.11.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.56-Beta91#6aed9d224f6cbd84656d323ae813f2085ce0fbb6"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
@@ -3737,8 +3737,7 @@ dependencies = [
 [[package]]
 name = "rubato"
 version = "0.16.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5258099699851cfd0082aeb645feb9c084d9a5e1f1b8d5372086b989fc5e56a1"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.56-Beta91#6aed9d224f6cbd84656d323ae813f2085ce0fbb6"
 dependencies = [
  "num-integer",
  "num-traits",
@@ -4271,7 +4270,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 [[package]]
 name = "statime"
 version = "0.4.0"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.49-Beta84#c9245512ac6dd84b9a5548b54ace98b6c2486882"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.56-Beta91#6aed9d224f6cbd84656d323ae813f2085ce0fbb6"
 dependencies = [
  "arrayvec",
  "az",
@@ -5092,7 +5091,7 @@ dependencies = [
 
 [[package]]
 name = "transept"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "idn-open-protocol",
  "protocol",

@@ -348,7 +348,7 @@ async fn the_cors_preflight_allows_every_header_oriel_sends() {
     server.shutdown().await.unwrap();
 }
 
-/// A Launcher's report takes the actions queued for its machine and sets what Site ▸ Updates
+/// A Launcher's report takes the actions queued for its machine and sets what Vesper Site Manager ▸ Updates
 /// offers it: only the server machine or a key that may administer the site may send one
 /// (until the first-run join gives each Launcher its own credential), not any paired client.
 /// What the server keeps for Launchers is bounded.
@@ -753,7 +753,7 @@ async fn a_launcher_joins_the_site_and_reports_only_as_its_own_machine() {
     .await;
     assert_eq!(r.status, 400);
 
-    // Revoked in Site ▸ API keys: Chapel Box's reports stop.
+    // Revoked in Vesper Site Manager ▸ Security: Chapel Box's reports stop.
     let r = http(
         addr,
         "DELETE",
@@ -792,7 +792,7 @@ async fn a_launcher_joins_the_site_and_reports_only_as_its_own_machine() {
     server.shutdown().await.unwrap();
 }
 
-/// K2: a Launcher's pairing brings the PC's app keys (Oriel's, Transept's and Cantor's, named after the
+/// K2: a Launcher's pairing brings the PC's app keys (Oriel's, Site Manager's, Transept's and Cantor's, named after the
 /// PC and the app), which the Launcher holds for each app with the site's server and site, and
 /// has re-issued one app at a time with its own Launcher key: the PC's row then holds the new
 /// key, the other app's untouched.
@@ -813,6 +813,11 @@ async fn a_launcher_holds_its_pcs_app_keys_and_has_them_reissued() {
     assert_ne!(h.key.key_id, t.key.key_id);
     let c = a.handoff(PcApp::Cantor).expect("the PC's Cantor key");
     assert_eq!(c.app, PcApp::Cantor);
+    let m = a
+        .handoff(PcApp::SiteManager)
+        .expect("the PC's Site Manager key");
+    assert_eq!(m.app, PcApp::SiteManager);
+    assert!([&h, &t, &c].iter().all(|k| k.key.key_id != m.key.key_id));
     assert!(c.key.key_id != h.key.key_id && c.key.key_id != t.key.key_id);
     let info = get_json(addr, "/api/v1/server").await;
     assert_eq!(h.server_id, info["id"].as_str().unwrap());
@@ -862,6 +867,10 @@ async fn a_launcher_holds_its_pcs_app_keys_and_has_them_reissued() {
     };
     assert_eq!(name(&h.key.key_id).as_deref(), Some("Oriel – Booth PC"));
     assert_eq!(name(&t.key.key_id).as_deref(), Some("Transept – Booth PC"));
+    assert_eq!(
+        name(&m.key.key_id).as_deref(),
+        Some("Site Manager – Booth PC")
+    );
 
     let again = a.reissue_app_key(PcApp::Transept).await.unwrap();
     assert_ne!(again.key.key_id, t.key.key_id);

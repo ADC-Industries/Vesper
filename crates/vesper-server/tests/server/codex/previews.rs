@@ -3,7 +3,7 @@
 //! the end); the status says the maker works and counts the copy; with the setting off a new
 //! video gets none, and turned on again it does. A show box answers a `HEAD` without fetching
 //! the copy and fetches it for a `GET`. Media are synthetic (FFmpeg's lavfi here; the
-//! library finds `ffmpeg` and `ffprobe` on the `PATH` in tests).
+//! library's media worker is the `vesper` program in tests).
 
 use super::media::upload;
 use super::media_prep::ff;
@@ -96,7 +96,7 @@ async fn a_video_gets_a_preview_copy_served_with_ranges() {
     let status = get_json(addr, "/api/v1/codex").await;
     let main = status["collection"].as_str().unwrap().to_string();
 
-    // IDN's default: on; the maker works (ffmpeg and ffprobe on the PATH).
+    // IDN's default: on; the maker works.
     let p = &status["mediaLibrary"]["previews"];
     assert_eq!(p["on"], true, "{status}");
     assert_eq!(p["maker"], "working", "{status}");

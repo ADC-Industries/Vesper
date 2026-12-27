@@ -320,7 +320,7 @@ class Shell {
       case "pageBible":
       case "pageTimers":
       case "pageScreens":
-      case "pageSite": {
+      case "pageSignage": {
         const page = id.slice(4).toLowerCase() as PageId;
         if (!this.closeDialogs()) return;
         this.go(page);

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The Looks tab of the Screens & Looks page (plan 4.8, docs/LOOKS-MASKS-PLAN.md): the box's
+  // The Looks tab of the Screens page (plan 4.8, docs/LOOKS-MASKS-PLAN.md): the box's
   // looks and "Every layer"; the selected look's matrix, a column per running screen (rows:
   // mask, the layers, theme, second language; a click toggles). An audience screen's theme is a
   // template override; a stage screen's is a stage layout, picked, made ("New theme…") and

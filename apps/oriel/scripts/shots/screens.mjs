@@ -1,4 +1,4 @@
-// Shots of the Screens & Looks page (see scripts/shots.mjs for `ctx`): a test pattern on the
+// Shots of the Screens page (see scripts/shots.mjs for `ctx`): a test pattern on the
 // audience screen (TEST), its name edited but not applied (EDITED, Apply / Revert), the test
 // pattern panel, an output's Alpha Key, Color and Corner Pin tabs, the stage screen sending to an
 // attached display, a new display output on the audience screen, then the Looks tab with the live

@@ -1,5 +1,5 @@
-//! The server and its machine for a web admin panel (README, "The server's machine (for a web
-//! admin panel)"):
+//! The server and its machine for Vesper Site Manager (README, "The server's machine (for Vesper
+//! Site Manager)"):
 //!
 //! | Route | |
 //! |---|---|

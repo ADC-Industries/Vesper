@@ -373,10 +373,17 @@ async fn control_protocol_end_to_end() {
     assert_eq!(t1.header("cache-control"), Some("no-cache"));
     let img = image::load_from_memory(&t1.body).unwrap().to_rgba8();
     assert_eq!((img.width(), img.height()), (320, 180));
-    assert!(
-        count(&img, 0, 20, BLUE, 30) > 500,
-        "thumbnail has the background"
-    );
+    let blue = count(&img, 0, 20, BLUE, 30);
+    if blue <= 500 {
+        // (Seen once, 2026-12-24, on a busy machine: what the server knew of it.)
+        let media = get_json(addr, &format!("/api/v1/media/{}", fx.asset.id.0)).await;
+        let diag = get_json(addr, "/api/v1/diagnostics").await;
+        panic!(
+            "thumbnail has the background: {blue} blue pixels, top left {:?}, middle {:?}; {media}; {diag}",
+            img.get_pixel(0, 0),
+            img.get_pixel(160, 90)
+        );
+    }
     assert!(
         count(&img, 20, 115, WHITE, 60) > 50,
         "thumbnail has the text"

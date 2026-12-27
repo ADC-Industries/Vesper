@@ -6,8 +6,8 @@
 //!   on this machine and prints the pairing code for the first PC with the role it gives
 //!   ([`create_site`]);
 //! - `vesper-launcher leave`: leaves the site, through the running service ([`leave`]);
-//! - `vesper-launcher status`: the site, the machine's role and each product's state and
-//!   version ([`status`]);
+//! - `vesper-launcher status`: the site, the machine's role, each product's state and version,
+//!   on a server the address of the site's pages for a browser ([`status`]);
 //! - `vesper-launcher site info`: the site this machine is in, and with `--all` the other
 //!   sites on the network ([`site_info`]);
 //! - `vesper-launcher admin-password reset`: a new admin password for the site, set on the
@@ -240,6 +240,12 @@ pub struct StatusJson {
     pub launcher_version: String,
     /// Each product the Launcher manages.
     pub products: Vec<ProductStatus>,
+    /// The site's pages on the Vesper server here, for any web browser (`null`: no server).
+    #[serde(default)]
+    pub admin_url: Option<String>,
+    /// What this PC still needs, for people (an app that couldn't be installed yet).
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 /// A product in [`StatusJson`].
@@ -318,6 +324,8 @@ pub fn status(a: &StatusArgs, out: &mut dyn Write) -> anyhow::Result<StatusJson>
                 state: p.state,
             })
             .collect(),
+        admin_url: ov["adminUrl"].as_str().map(str::to_string),
+        notes: serde_json::from_value(ov["run"]["notes"].clone()).unwrap_or_default(),
     };
     if a.json {
         writeln!(out, "{}", serde_json::to_string(&s)?)?;
@@ -349,6 +357,12 @@ pub fn status(a: &StatusArgs, out: &mut dyn Write) -> anyhow::Result<StatusJson>
     };
     writeln!(out, "Role:      {role_line}")?;
     writeln!(out, "Launcher:  {}", s.launcher_version)?;
+    if let Some(u) = &s.admin_url {
+        writeln!(out, "Site page: {u} (Vesper Site Manager in a web browser)")?;
+    }
+    for n in &s.notes {
+        writeln!(out, "Note:      {n}")?;
+    }
     if s.products.is_empty() {
         writeln!(out, "Products:  none")?;
         return Ok(s);
@@ -628,7 +642,7 @@ pub fn join(a: &JoinArgs, out: &mut dyn Write) -> anyhow::Result<()> {
                 if !said {
                     writeln!(
                         out,
-                        "Waiting for an admin to approve \"Vesper Launcher – {}\" in Oriel ▸ Site ▸ Pairings at {}…",
+                        "Waiting for an admin to approve \"Vesper Launcher – {}\" in Vesper Site Manager ▸ PCs at {}…",
                         v["machineName"].as_str().unwrap_or_default(),
                         j["serverName"].as_str().unwrap_or_default()
                     )?;
@@ -824,7 +838,7 @@ pub fn create_site(
     )?;
     writeln!(
         out,
-        "  - later, the admin pages in a web browser: http://{host}:{port}/admin"
+        "  - later, Vesper Site Manager on a PC, or in a web browser: http://{host}:{port}/admin/"
     )?;
     Ok(code)
 }

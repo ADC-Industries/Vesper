@@ -84,7 +84,7 @@ if [[ $build == 1 && -z $only ]]; then
   (cd "$root" && cargo build --release --locked -p vesper-server --bin vesper -p vesper-launcher --bin vesper-launcher)
   # (The tray is its own workspace: built into the same target folder, where it is looked for.)
   (cd "$root/apps/launcher-tray/src-tauri" && cargo build --release --locked --target-dir "$target_dir")
-  { [[ -d "$root/node_modules" ]] || (cd "$root" && npm ci --prefer-offline); } && (cd "$root/apps/oriel" && npm run build)
+  { [[ -d "$root/node_modules" ]] || (cd "$root" && npm ci --prefer-offline); } && (cd "$root/apps/oriel" && npm run build) && (cd "$root/apps/site-manager" && npm run build)
   [[ -n "${VESPER_SCRIPTURE_DIR:-}" ]] || "$root/scripts/fetch-scripture.sh"
 fi
 # IDN's helper programs (idn-codec with FFmpeg's libraries, ffmpeg, ffprobe): built and staged
@@ -98,6 +98,8 @@ bin="$target_dir/release/vesper"
 launcher="$target_dir/release/vesper-launcher"
 tray="$target_dir/release/vesper-launcher-tray"
 ui="$root/apps/oriel/dist"
+# Vesper Site Manager for a browser: the UI's admin folder, served at /admin/.
+site_manager="$root/apps/site-manager/dist"
 scripture="${VESPER_SCRIPTURE_DIR:-$target_dir/scripture}"
 mosaic="$target_dir/release/vesper-mosaic-display"
 # rclone, which IDN's cloud backup runs: rclone's official release, checked against the file IDN
@@ -114,6 +116,7 @@ if [[ -z $only ]]; then
     [[ -x "$f" ]] || { echo "missing $f (build first)" >&2; exit 1; }
   done
   [[ -f "$ui/index.html" && -f "$ui/launcher.html" ]] || { echo "missing $ui (npm run build in apps/oriel)" >&2; exit 1; }
+  [[ -f "$site_manager/index.html" ]] || { echo "missing $site_manager (npm run build in apps/site-manager)" >&2; exit 1; }
   compgen -G "$scripture/*.vbible" > /dev/null \
     || { echo "no Bible translations in $scripture (scripts/fetch-scripture.sh)" >&2; exit 1; }
 fi
@@ -189,7 +192,7 @@ Description: Vesper Mosaic Display (the program on a Mosaic display box)
  Shows the site's sources (IDN Open Protocol, compatible with NDI®) full screen
  on this box's displays with kernel mode setting, without a desktop, and keeps
  showing them while the site's server is away. The site's Vesper server manages
- its screens (Site > Displays) through the box's API on port 5557. The machine's
+ its screens (Oriel > Screens) through the box's API on port 5557. The machine's
  IDN Node runs inside it (the box's site membership).
  .
  Runs as vesper-mosaic-display.service, which the Vesper Launcher's display box
@@ -231,6 +234,7 @@ install -D -m 0644 "$here/vesper.default" "$pkg/etc/default/vesper"
 install -D -m 0644 "$here/launcher.d/vesper.json" "$pkg/etc/vesper/launcher.d/vesper.json"
 mkdir -p "$pkg/usr/share/vesper"
 cp -r "$ui" "$pkg/usr/share/vesper/ui"
+cp -r "$site_manager" "$pkg/usr/share/vesper/ui/admin"
 # The bundled translations: next to the UI, where vesper looks by default (--scripture-dir).
 install -d "$pkg/usr/share/vesper/scripture"
 install -m 0644 "$scripture"/*.vbible "$pkg/usr/share/vesper/scripture/"

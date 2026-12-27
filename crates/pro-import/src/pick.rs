@@ -292,7 +292,7 @@ pub fn catalog(b: &ImportBundle) -> Vec<PickSection> {
         "Masks",
         b.masks.iter().map(|x| item(x, &x.name, None)).collect(),
     ));
-    let per_box = "Not imported: each Vesper sets these up for its own screens (Screens & Looks)";
+    let per_box = "Not imported: each Vesper sets these up for its own screens (Screens)";
     out.push(unavailable(
         "screens",
         "Screens",

@@ -264,20 +264,20 @@ podman run --rm "${debs[@]}" "$image" bash -euc '
   echo "unit OK"
   echo "-- display unit"; systemd-analyze verify /usr/lib/systemd/system/vesper-display.service || fail "systemd rejects vesper-display.service"
   echo "display unit OK"
-  ! grep -q "^RuntimeDirectory" /usr/lib/systemd/system/vesper.service /usr/lib/systemd/system/vesper-display.service || fail "a server unit declares a RuntimeDirectory"
+  ! grep -q "^RuntimeDirectory=.*idn-node" /usr/lib/systemd/system/vesper.service /usr/lib/systemd/system/vesper-display.service || fail "a server unit declares /run/idn-node its own"
   echo "-- /run/idn-node: $(stat -c "%U:%G %a" /run/idn-node)"
   test "$(stat -c "%U:%G %a" /run/idn-node)" = "root:idn 770" || fail "/run/idn-node is not root:idn 0770"
   echo "-- enabled"; ls /etc/systemd/system/multi-user.target.wants/ | grep vesper
   echo "-- libraries"; ldd /usr/bin/vesper | grep -c "=> /"
   ! ldd /usr/bin/vesper | grep "not found" || fail "missing libraries"
-  # IDN's helpers are vesper itself (`vesper --idn-helper NAME`): the plugin host starts and
+  # The IDN helpers are vesper itself (vesper --idn-helper NAME): the plugin host starts and
   # ends with its input; no idn-plugin-host program is left from an earlier package.
   ! test -e /usr/bin/idn-plugin-host || fail "an old /usr/bin/idn-plugin-host is still installed"
   /usr/bin/vesper --idn-helper idn-plugin-host < /dev/null || fail "vesper --idn-helper idn-plugin-host failed"
   rc=0; /usr/bin/vesper --idn-helper no-such-helper 2> /dev/null || rc=$?
   [[ $rc == 2 ]] || fail "vesper --idn-helper no-such-helper exited $rc, not 2"
-  # IDN's helper programs in IDN's programs folder, each with its libraries, FFmpeg from the
-  # package's own lib/ (never the system's), and the FFmpeg notices.
+  # The IDN helper programs in their folder, each with its libraries, FFmpeg from the lib/ of
+  # the package (never of the system), and the FFmpeg notices.
   for p in idn-codec ffmpeg ffprobe; do
     test -x /usr/lib/vesper/idn/bin/$p || fail "no $p in /usr/lib/vesper/idn/bin"
     ! ldd /usr/lib/vesper/idn/bin/$p | grep "not found" || fail "$p misses libraries"
@@ -447,6 +447,14 @@ podman exec "$name" bash -euc '
   test -S /run/idn-node/node.sock || fail "no hosted Node socket"
   test -d /var/lib/vesper/idn-node || fail "no hosted Node state folder"
   echo "-- hosted Node socket: $(stat -c "%U:%G %a %n" /run/idn-node/node.sock)"
+  # The node program killed: the service, the API and the control program go on, and it is back.
+  pid_of() { curl -fsS http://127.0.0.1:5555/api/v1/server/programs | grep -o "\"role\":\"$1\",\"state\":\"running\",\"since\":\"[^\"]*\",\"pid\":[0-9]*" | grep -o "[0-9]*$" || true; }
+  hosted() { curl -fsS http://127.0.0.1:5555/api/v1/site | grep -q "\"idnNode\":{\"mode\":\"hosted\""; }
+  node="$(pid_of node)"; control="$(pid_of control)"; echo "-- programs: node $node, control $control"
+  kill -KILL "$node"
+  new=""; for i in $(seq 30); do new="$(pid_of node)"; [ -n "$new" ] && [ "$new" != "$node" ] && hosted && break; sleep 1; done
+  [ -n "$new" ] && [ "$new" != "$node" ] && hosted || fail "the node program is not back"
+  test "$(pid_of control)" = "$control" || fail "the control program did not go on"
   # The server started (and restarted) without re-owning the machine'"'"'s folder or what a
   # separately installed Node keeps there.
   install -m 0660 -g idn /dev/null /run/idn-node/installed-node.lock

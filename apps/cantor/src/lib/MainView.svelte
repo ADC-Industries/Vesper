@@ -1,7 +1,7 @@
 <script lang="ts">
   // The main view once connected: the header over the page, or over what stands in its way
   // (Cantor off on this server, a role that can't mix, a server without it), with a banner while
-  // the connection is being made again, and the status line at the bottom.
+  // the connection is being made again, the desk's warnings, and the status line at the bottom.
   import Power from "lucide-svelte/icons/power";
   import ShieldX from "lucide-svelte/icons/shield-x";
   import Loader from "lucide-svelte/icons/loader-circle";
@@ -15,7 +15,7 @@
   import ConfigPage from "./config/ConfigPage.svelte";
   import DevicesPage from "./devices/DevicesPage.svelte";
   import RecordingsPage from "./recordings/RecordingsPage.svelte";
-  import TracksPage from "./tracks/TracksPage.svelte";
+  import Alerts from "./alerts/Alerts.svelte";
   import SoundcheckBanner from "./recordings/SoundcheckBanner.svelte";
   import StatusLine from "./StatusLine.svelte";
   import Toasts from "./Toasts.svelte";
@@ -50,6 +50,9 @@
       <span class="hint">The desk keeps mixing on the server; nothing here changes it until the connection is back.</span>
     </div>
   {/if}
+  {#if view.kind === "on" || view.kind === "off"}
+    <Alerts />
+  {/if}
   {#if view.kind === "on"}
     <SoundcheckBanner />
   {/if}
@@ -64,8 +67,6 @@
         <DevicesPage />
       {:else if session.page === "recordings"}
         <RecordingsPage />
-      {:else if session.page === "tracks"}
-        <TracksPage />
       {:else}
         <ConfigPage {readOnly} />
       {/if}
@@ -112,7 +113,7 @@
                 </div>
               </form>
             {:else}
-              <p>This computer can only view the site. A site admin gives it the Operator or Admin role in {ADMIN_APP} (Site ▸ Pairings).</p>
+              <p>This computer can only view the site. A site admin gives it the Operator or Admin role in {ADMIN_APP}, under PCs.</p>
               <div class="row"><Button onclick={() => session.disconnect()}>Choose another server</Button></div>
             {/if}
           {/if}

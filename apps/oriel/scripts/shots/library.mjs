@@ -5,7 +5,7 @@
 // on" prompt (a second stub stands in for the Codex box) and the Codex
 // unreachable line. Round 4: uploads in progress (then the same file again: "Already in this
 // collection"), the Missing filter and the relink dialog, the
-// all-collections view, the collection trash with the "Delete for good" confirmation, and a
+// all-collections view, the status line while the Codex's storage is almost full, and a
 // song in Edit. Linked themes: a theme with its template slides and used-by, deleting one songs
 // follow, a new theme, a song that follows its theme (with an override, in Edit too) and a
 // theme in the slide editor, with its template slides added (roles shown), an object's role and
@@ -247,24 +247,31 @@ export default async function ({ page, stub, openPage, shot, settle, step }) {
 
   await step("all collections", async () => {
     // (The collections card may still be open from an earlier step: a click would close it.)
-    const manage = where.getByRole("button", { name: "Manage collections…" });
-    if (!(await manage.isVisible())) await where.locator(".collection").click();
+    const all = where.getByRole("button", { name: "All collections…" });
+    if (!(await all.isVisible())) await where.locator(".collection").click();
     await settle(200);
-    await manage.click();
+    await all.click();
     await settle(500);
     await page.locator(".what .row", { hasText: "Main Hall" }).first().click();
     await settle(300);
     await shot("page-library-collections-all");
-    await page.locator(".what .row", { hasText: "Summer Camp 2025" }).first().click();
+    if (await page.getByText("Summer Camp 2025").count()) throw new Error("a deleted collection shows in the Library");
+    if (await page.locator(".item").getByRole("button", { name: /Delete|Save/ }).count()) throw new Error("a collection can be changed in the Library");
+  });
+
+  // The status line: the Codex's storage almost full, then full.
+  await step("the Codex's storage almost full", async () => {
+    await node("All songs").click();
+    await ctl(stub.url, { storageLeft: 12_000_000_000 });
+    await openPage("Timers");
+    await openPage("Library");
+    await page.getByTestId("codex-notice").getByText("almost full").waitFor({ timeout: 5000 });
     await settle(300);
-    await shot("page-library-collection-trash");
-    await page.getByRole("button", { name: "Delete for good…" }).click();
-    await settle(200);
-    await dialogButton("Continue").click();
-    await settle(300);
-    await shot("page-library-delete-for-good");
-    await page.keyboard.press("Escape");
-    await settle(200);
+    await shot("page-library-storage-low");
+    await ctl(stub.url, { storageLeft: null });
+    await openPage("Timers");
+    await openPage("Library");
+    await page.getByTestId("codex-notice").waitFor({ state: "detached", timeout: 5000 });
   });
 
   await step("themes (linked)", async () => {
@@ -406,24 +413,9 @@ export default async function ({ page, stub, openPage, shot, settle, step }) {
     await step("Codex unreachable", async () => {
       await ctl(stub.url, { role: "showBox", codexBox, reachable: false });
       stub.push({ type: "codexChanged", parts: ["status"] });
+      await page.getByTestId("codex-notice").getByText("can't be reached").waitFor({ timeout: 5000 });
       await settle(600);
       await shot("page-library-unreachable");
-    });
-    // Off site: the show box reaches its Codex over the site's link (Site ▸ Codex says so).
-    await step("off site, over the site's link", async () => {
-      await ctl(stub.url, { role: "showBox", codexBox, offSite: true });
-      stub.push({ type: "codexChanged", parts: ["status"] });
-      await settle(400);
-      await openPage("Site");
-      await settle(400);
-      await page.getByTestId("site-tab-codex").click();
-      await page.getByTestId("codex-via").waitFor({ timeout: 5000 });
-      await settle(300);
-      await shot("site-codex-off-site");
-      // (The Site page keeps its tab: back on Devices for the pages after this one.)
-      await page.getByTestId("site-tab-devices").click();
-      await openPage("Library");
-      await settle(400);
     });
     // G15: this show box's own collection, offered for upload to the site's Codex.
     await step("upload the dormant collection", async () => {

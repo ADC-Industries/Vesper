@@ -6,16 +6,11 @@
 
 import type {
   AssetLocation,
-  BoxCodex,
   CodexBox,
   CollectionItems,
   CodexStatus,
-  CodexStorage,
   CollectionMedia,
-  CollectionSummary,
-  CreateCollection,
   CreateUpload,
-  DeletedCollection,
   DocumentKind,
   DocumentUse,
   DormantUpload,
@@ -23,7 +18,6 @@ import type {
   LibraryItem,
   LibraryItems,
   LibraryVersions,
-  LinkLibrary,
   MergeDuplicates,
   PreviewCopies,
   MergeReport,
@@ -36,16 +30,15 @@ import type {
   RelinkedAsset,
   SearchResults,
   SetAssignment,
-  SiteCodexes,
   StartDormantUpload,
   TrashItem,
   TrashPurged,
   TrashRestored,
-  UpdateCollection,
   UploadFinished,
   UploadInfo,
 } from "$protocol";
 import { ApiRequestError, type RestClient } from "@vesper/client";
+import { CodexCollections } from "@vesper/client/site";
 
 /** `GET /codex/collections/{id}/media?status=` filters. */
 export type MediaStatusFilter = "online" | "missing" | "unsupported" | "all";
@@ -59,39 +52,9 @@ export interface CodexSearchOptions {
 
 const enc = encodeURIComponent;
 
-export class CodexClient {
-  constructor(readonly rest: RestClient) {}
-
-  /** This box's view of the site's Codex: role, active collection, counts, sync. */
-  status = () => this.rest.get<CodexStatus>("/codex");
-  /** The Codex's collections, by sort key then name. */
-  collections = () => this.rest.get<CollectionSummary[]>("/codex/collections");
-  collection = (id: string) => this.rest.get<CollectionSummary>(`/codex/collections/${enc(id)}`);
-  /** The site's Codexes (several Codexes in one site; outside a site, this server's own). */
-  siteCodexes = () => this.rest.get<SiteCodexes>("/codex/site");
-  /** The site's Vesper boxes and the Codex each shows (on the site's server). */
-  boxCodexes = () => this.rest.get<BoxCodex[]>("/codex/box-codex");
-  /** Whose media library the site offers over its link, and what it can be (on the site's server). */
-  linkLibrary = () => this.rest.get<LinkLibrary>("/codex/link-library");
-  /** Sets it (`null`: the default; the site's admin, on the site's server). */
-  setLinkLibrary = (serverId: string | null) => this.rest.request<LinkLibrary>("PUT", "/codex/link-library", { serverId });
-  /** Sets the Codex a box shows (the site's admin, on the site's server). */
-  setBoxCodex = (fingerprint: string, codex: string) => this.rest.request<BoxCodex[]>("PUT", `/codex/box-codex/${enc(fingerprint)}`, { codex });
+export class CodexClient extends CodexCollections {
   /** What Open from can pick in a collection: its presentations and playlists. */
   items = (collection: string) => this.rest.get<CollectionItems>(`/codex/collections/${enc(collection)}/items`);
-  /** Deleted collections, newest first. */
-  collectionTrash = () => this.rest.get<DeletedCollection[]>("/codex/collection-trash");
-
-  // Collections (admins; on a show box: `409 codexElsewhere`).
-  createCollection = (body: CreateCollection) => this.rest.request<CollectionSummary>("POST", "/codex/collections", body);
-  updateCollection = (id: string, body: UpdateCollection, revision: string) =>
-    this.rest.request<CollectionSummary>("PUT", `/codex/collections/${enc(id)}`, body, undefined, { ifMatch: revision });
-  /** Into the collection trash (not the one this box shows: `409`). */
-  deleteCollection = (id: string, revision: string) => this.rest.request<void>("DELETE", `/codex/collections/${enc(id)}`, undefined, undefined, { ifMatch: revision });
-  restoreCollection = (id: string) => this.rest.request<CollectionSummary>("POST", `/codex/collection-trash/${enc(id)}/restore`);
-  /** Deletes a collection in the collection trash for good. */
-  purgeCollection = (id: string, revision?: string) =>
-    this.rest.request<void>("DELETE", `/codex/collection-trash/${enc(id)}`, undefined, undefined, { ifMatch: revision ?? null });
 
   // Uploads (resumable; the chunks themselves go through `putUploadChunk`).
   createUpload = (body: CreateUpload) => this.rest.request<UploadInfo>("POST", "/codex/uploads", body);
@@ -165,8 +128,6 @@ export class CodexClient {
   /** The documents that use a media asset or a prop ("Used by"). */
   usedBy = (what: "media" | "prop", id: string) => this.rest.get<DocumentUse[]>(`/${what === "media" ? "media" : "props"}/${enc(id)}/used-by`);
 
-  /** Where the Codex's disk space goes. */
-  storage = () => this.rest.get<CodexStorage>("/codex/storage");
 
   /** A media file by SHA-256 (for `<img>` / `<video>`: the token rides in the query). */
   blobUrl(sha256: string, ext: string): string {

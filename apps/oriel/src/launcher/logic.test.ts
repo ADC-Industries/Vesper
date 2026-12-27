@@ -55,7 +55,7 @@ test("Add or remove products changes one product and keeps the others as they ar
   assert.deepEqual(VL.manageOver(undefined, "oriel", true), { oriel: true });
   // The ticks it gives: only the one product changes.
   const { ticked } = VL.ticked(ROLES, "server", VL.siteLibrary({ mode: "new" }), VL.manageOver(products, "server", false));
-  assert.deepEqual(ticked, { oriel: true, transept: false, cantor: false, server: false, codex: false, display: false });
+  assert.deepEqual(ticked, { oriel: true, "site-manager": false, transept: false, cantor: false, server: false, codex: false, display: false });
   // The library this PC's site has: its choice, else its mode's default.
   assert.equal(VL.siteLibrary({ mode: "new" }), "here");
   assert.equal(VL.siteLibrary({ mode: "join" }), "site");
@@ -67,10 +67,10 @@ test("the library follows the site; Codex is ticked with it and never without th
   assert.equal(VL.library("new", true), "here");
   assert.equal(VL.library("join", false), "site");
   let { ticked, defaults } = VL.ticked(ROLES, "both", "here", {});
-  assert.deepEqual(ticked, { oriel: true, transept: false, cantor: false, server: true, codex: true, display: false });
+  assert.deepEqual(ticked, { oriel: true, "site-manager": false, transept: false, cantor: false, server: true, codex: true, display: false });
   assert.ok(defaults.has("codex"));
   ({ ticked } = VL.ticked(ROLES, "server", "site", {}));
-  assert.deepEqual(ticked, { oriel: false, transept: false, cantor: false, server: true, codex: false, display: false });
+  assert.deepEqual(ticked, { oriel: false, "site-manager": false, transept: false, cantor: false, server: true, codex: false, display: false });
   // Unticking the server takes Codex with it; a product not available here is never ticked.
   ({ ticked } = VL.ticked(ROLES, "both", "here", { server: false }));
   assert.equal(ticked.codex, false);
@@ -113,6 +113,7 @@ test("a product's progress in words, with its bar", () => {
   assert.deepEqual(VL.progress({ phase: "downloading", percent: 31 }), { text: "Downloading 31%", pct: 31, bar: "work", failed: false });
   assert.deepEqual(VL.progress({ phase: "failed", percent: 43 }), { text: "Stopped at 43%", pct: 43, bar: "bad", failed: true });
   assert.equal(VL.progress({ phase: "failed", percent: 0 }).text, "Didn't install");
+  assert.deepEqual(VL.progress({ phase: "later", percent: 0 }), { text: "Not installed yet", pct: 0, bar: "quiet", failed: false });
   assert.equal(VL.progress({ phase: "stopped", percent: 12 }).text, "Stopped at 12%");
   assert.equal(VL.progress({ phase: "done", action: "install" }).text, "Installed");
   assert.equal(VL.progress({ phase: "done", action: "join" }).text, "Joined");
@@ -160,7 +161,7 @@ test("how this PC stands, for the flyout and the window", () => {
   assert.equal(s.alert.title, "Oriel stopped by itself");
   assert.match(s.alert.text, /restarted 3 times/);
   assert.equal(VL.status(overview({ channel: { problem: "connection refused" } })).text, "Can't reach Example Church's server");
-  assert.equal(VL.status(overview({ setup: { join: { state: "notJoined", problem: "Removed in Oriel." } } })).text, "Not in a site");
+  assert.equal(VL.status(overview({ setup: { join: { state: "notJoined", problem: "Removed in Vesper Site Manager." } } })).text, "Not in a site");
   const busy = VL.status(overview({ run: { state: "applying", products: [{ name: "Oriel", phase: "downloading", percent: 60 }] } }));
   assert.deepEqual([busy.level, busy.text, busy.pct], ["work", "Downloading Oriel… 60%", 60]);
   assert.equal(VL.status(overview({ available: { "vesper-oriel": "0.2.1" } })).text, "1 update ready · joined Example Church");
@@ -240,12 +241,12 @@ test("the release channel: two choices, a hint that says where it applies", () =
   assert.equal(VL.RELEASE_CHOICES[1][1], "Beta (pre-releases)");
   const plain = VL.releaseChannelHint({ channel: "stable", from: "config" }, null);
   assert.match(plain, /doesn't downgrade/);
-  assert.doesNotMatch(plain, /installed from a beta release|Site › Updates/);
+  assert.doesNotMatch(plain, /installed from a beta release|Vesper Site Manager › Updates/);
   // A beta release's Launcher starts on beta: said so until someone chooses here.
   assert.match(VL.releaseChannelHint({ channel: "beta", from: "config" }, null), /installed from a beta release/);
   assert.doesNotMatch(VL.releaseChannelHint({ channel: "beta", from: "settings" }, null), /installed from a beta release/);
   // In a site, the site's server picks what comes into its channel.
-  assert.match(VL.releaseChannelHint({ channel: "stable", from: "settings" }, "Example Church"), /In Example Church, .*Oriel › Site › Updates/);
+  assert.match(VL.releaseChannelHint({ channel: "stable", from: "settings" }, "Example Church"), /In Example Church, .*Vesper Site Manager › Updates/);
   assert.match(VL.releaseChannelHint(undefined, null), /Beta gets new features earlier/);
 });
 
@@ -333,30 +334,33 @@ test("an app the Launcher installs but doesn't run (Oriel) shows Installed: no S
   assert.deepEqual(VL.status(overview({ status: { ...ov.status, products: [oriel] }, kinds: ov.kinds })), { level: "ok", text: "All good · joined Example Church" });
 });
 
-test("Site settings: this PC's server or the site's, in Oriel or the browser; none without a site", () => {
+test("Site settings: this PC's server or the site's, in Site Manager or the browser; none without a site", () => {
   const oriel = { product: "vesper-oriel", name: "Oriel", state: "installed", version: "0.2.0" };
+  const manager = { product: "vesper-site-manager", name: "Site Manager", state: "installed", version: "0.1.0" };
   const server = { product: "vesper", name: "Vesper server", state: "running", version: "0.2.0" };
   const with_ = (products: any[], over: any = {}) => overview({ status: { ...overview().status, products }, ...over });
-  // An operator station joined to a site, Oriel installed: Oriel, at the site's server.
-  const op = VL.siteSettings(with_([oriel]));
-  assert.deepEqual([op.server, op.here, op.oriel, op.href, op.open], [
-    "192.0.2.10:5555", false, true, "vesper-oriel://site?server=192.0.2.10%3A5555", "vesper-oriel://site?server=192.0.2.10%3A5555",
+  // A PC joined to a site, Site Manager installed: that, at the site's server.
+  const op = VL.siteSettings(with_([oriel, manager]));
+  assert.deepEqual([op.server, op.here, op.app, op.href, op.open], [
+    "192.0.2.10:5555", false, true, "vesper-site-manager://open?server=192.0.2.10%3A5555", "vesper-site-manager://open?server=192.0.2.10%3A5555",
   ]);
-  assert.equal(op.where, "Opens in Oriel");
+  assert.equal(op.where, "Opens in Site Manager");
   // In the tray, the tray app opens it.
-  assert.equal(VL.siteSettings(with_([oriel]), true).open, "/tray/do/open-url?u=" + encodeURIComponent("vesper-oriel://site?server=192.0.2.10%3A5555"));
+  assert.equal(VL.siteSettings(with_([manager]), true).open, "/tray/do/open-url?u=" + encodeURIComponent("vesper-site-manager://open?server=192.0.2.10%3A5555"));
   // Both on this PC: this PC's server, even when the channel names another.
-  const both = VL.siteSettings(with_([oriel, server]));
-  assert.deepEqual([both.server, both.here, both.href], ["127.0.0.1:5555", true, "vesper-oriel://site?server=127.0.0.1%3A5555"]);
-  // A server without Oriel (or not joined: it is its own site): the browser, on this PC.
+  const both = VL.siteSettings(with_([manager, server]));
+  assert.deepEqual([both.server, both.here, both.href], ["127.0.0.1:5555", true, "vesper-site-manager://open?server=127.0.0.1%3A5555"]);
+  // A server without Site Manager (or not joined: it is its own site): the browser, on this PC.
   const srv = VL.siteSettings(with_([server], { channel: { server: null }, setup: { join: { state: "notJoined" } } }));
-  assert.deepEqual([srv.href, srv.open, srv.where], ["http://127.0.0.1:5555/#/site", "http://127.0.0.1:5555/#/site", "Opens in the browser"]);
-  assert.equal(VL.siteSettings(with_([server]), true).open, "/tray/do/open-url?u=" + encodeURIComponent("http://127.0.0.1:5555/#/site"));
-  // A display box joined to a site (no Oriel): the site server's web control.
+  assert.deepEqual([srv.href, srv.open, srv.where], ["http://127.0.0.1:5555/admin/", "http://127.0.0.1:5555/admin/", "Opens in the browser"]);
+  assert.equal(VL.siteSettings(with_([server]), true).open, "/tray/do/open-url?u=" + encodeURIComponent("http://127.0.0.1:5555/admin/"));
+  // A display box joined to a site (no Site Manager): the site's server, in the browser.
   const display = { product: "vesper-mosaic-display", name: "Mosaic Display", state: "running", version: "0.2.0" };
-  assert.equal(VL.siteSettings(with_([display])).href, "http://192.0.2.10:5555/#/site");
-  // Oriel listed but not installed (no version): the browser.
-  assert.equal(VL.siteSettings(with_([{ ...oriel, version: null, state: "stopped" }])).oriel, false);
+  assert.equal(VL.siteSettings(with_([display])).href, "http://192.0.2.10:5555/admin/");
+  // Site Manager listed but not installed (no version): the browser.
+  assert.equal(VL.siteSettings(with_([{ ...manager, version: null, state: "stopped" }])).app, false);
+  // Oriel alone doesn't manage the site: the browser.
+  assert.equal(VL.siteSettings(with_([oriel])).href, "http://192.0.2.10:5555/admin/");
   // Joined but the channel isn't known yet: the join's server; its port when it has one.
   assert.equal(VL.siteSettings(with_([oriel], { channel: { server: null }, setup: { join: { state: "joined", server: "http://booth-server.local:6000" } } })).server, "booth-server.local:6000");
   // No site: not joined (or only waiting for approval) and no server here.
@@ -383,7 +387,7 @@ test("updateSource: where updates come from and when that source last looked; up
   const base = { available: {}, setup: { join: joined }, lastCheck: { at: "2026-03-01T11:59:30Z" } };
   // The site's server, which last checked GitHub two hours ago.
   let s = logic.updateSource({ ...base, channel: { github: { enabled: true, lastCheck: "2026-03-01T10:00:00Z", intervalHours: 6 } } } as any, now)!;
-  assert.equal(s.from, "Updates come from Main Hall's server; it last checked GitHub 2 h ago (every 6 h). An admin can check now in Vesper Oriel ▸ Site ▸ Updates.");
+  assert.equal(s.from, "Updates come from Main Hall's server; it last checked GitHub 2 h ago (every 6 h). An admin can check now in Vesper Site Manager ▸ Updates.");
   assert.match(s.upToDate, /^Up to date as of .+\.$/);
   // Not checked yet; checking turned off there.
   s = logic.updateSource({ ...base, channel: { github: { enabled: true, intervalHours: 6 } } } as any, now)!;
@@ -424,7 +428,7 @@ test("the Leaving card: none outside a site, Leave in one, and on the site's own
   assert.equal(here?.title, "Example Church runs on this PC");
   assert.match(here!.text, /can't leave it: it would join again by itself/);
   assert.match(here!.text, /remove the Vesper server from this PC \(Add or remove products, on the Products tab\)/);
-  assert.match(here!.text, /“Join that site” on Site ▸ Security/);
+  assert.match(here!.text, /“Join that site” in Vesper Site Manager ▸ Security/);
 
   // The PC's link: pair again (paired before the link), connecting, connected; nothing outside a site.
   assert.equal(logic.linkLine({ setup: { join: { state: "notJoined" } }, link: { enrolled: false, connected: false, pairAgain: true } }), null);
@@ -443,7 +447,7 @@ test("the Leaving card: none outside a site, Leave in one, and on the site's own
   const refused = new LauncherError("the Launcher's words", 409, "siteRunHere", { error: { code: "siteRunHere" }, site });
   assert.equal(
     logic.errorWords(refused),
-    "BOOTH-SERVER runs the site “Example Church” itself, so there is no other server's site to leave. To make it part of another server's site, use “Join that site” under This server on Site ▸ Security (this site's other machines leave or are removed first).",
+    "BOOTH-SERVER runs the site “Example Church” itself, so there is no other server's site to leave. To make it part of another server's site, use “Join that site” under This server in Vesper Site Manager ▸ Security (this site's other machines leave or are removed first).",
   );
   assert.equal(logic.errorWords(new LauncherError("the Launcher's words", 409, "siteRunHere", {})), "the Launcher's words");
   assert.equal(logic.errorWords(new LauncherError("something else", 409, "conflict")), "something else");
@@ -456,7 +460,7 @@ test("the site's Local control of updates: on unless the Launcher says off", () 
   assert.equal(logic.localUpdates({ localUpdates: true }), true);
   assert.equal(logic.localUpdates({ localUpdates: false }), false);
   const names = { vesper: "Vesper server" };
-  assert.equal(VL.checkWords({ found: { vesper: "0.4.0" } }, names, true), "Vesper server 0.4.0 is ready. The site starts updates on this PC from Oriel.");
+  assert.equal(VL.checkWords({ found: { vesper: "0.4.0" } }, names, true), "Vesper server 0.4.0 is ready. The site starts updates on this PC from Vesper Site Manager.");
   const p = { product: "vesper", state: "running", version: "0.3.0" };
   assert.equal(VL.card({ available: { vesper: "0.4.0" } }, p).note, "Version 0.4.0 is ready.");
   assert.equal(VL.card({ available: { vesper: "0.4.0" }, localUpdates: false }, p).note, "Version 0.4.0 is ready; the site starts the update.");

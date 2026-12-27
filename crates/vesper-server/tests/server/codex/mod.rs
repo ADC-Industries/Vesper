@@ -18,6 +18,7 @@ mod media_convert;
 mod media_prep;
 mod migration;
 mod multi_codex;
+mod node_program;
 mod originals;
 mod packages;
 mod pptx;

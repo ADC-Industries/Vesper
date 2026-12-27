@@ -1,4 +1,4 @@
-// Site ▸ Remote access in the stub (used by routes/site.mjs: `GET/PUT /site/remote-access`). Presets
+// Remote access in the stub (used by routes/site.mjs: `GET/PUT /site/remote-access`). Presets
 // for the shots, set with the site stub's control `{"remote": "off"|"ddns"|"cgnat"|"tunnel"}`.
 // Names are made up (example.org, duckdns.org test names); addresses are documentation ones
 // (192.0.2.x, 198.51.100.x, 203.0.113.x) and the shared-address range of a carrier (100.64.x).

@@ -264,7 +264,7 @@ fn choose_site<B: Backend>(
         [] => Err(Failure::new(
             exit::NOT_HERE,
             "no site found on the network: give the site's address with --site HOST \
-             (the site's server, as Site ▸ Devices shows it)",
+             (the site's server, as Vesper Site Manager ▸ Devices shows it)",
         )),
         [one] => {
             let s = one.server();
@@ -534,7 +534,7 @@ pub fn follow(
                 return Err(Failure::new(
                     exit::REFUSED,
                     format!(
-                        "the site says the code is wrong ({} tries left): check it in Site ▸ \
+                        "the site says the code is wrong ({} tries left): check it in Vesper Site Manager ▸ \
                          Devices and join again",
                         st.code_left.unwrap_or(0)
                     ),
@@ -550,7 +550,7 @@ pub fn follow(
             "denied" | "revoked" => {
                 return Err(Failure::new(
                     exit::REFUSED,
-                    "the site refused this box (denied): an admin can allow it in Site ▸ Devices",
+                    "the site refused this box (denied): an admin can allow it in Vesper Site Manager ▸ Devices",
                 ));
             }
             "error" => {
@@ -575,7 +575,7 @@ pub fn follow(
             return Err(if st.state == "code_accepted" {
                 Failure::new(
                     exit::WAITING,
-                    "the site took the code and waits for an admin to approve this box (Site ▸ \
+                    "the site took the code and waits for an admin to approve this box (Vesper Site Manager ▸ \
                      Devices); it joins once approved, while the box's service runs",
                 )
             } else {

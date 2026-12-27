@@ -184,17 +184,19 @@ pub fn template(product: &str, platform: &str) -> Option<ProductConfig> {
             "http://127.0.0.1:5555/api/v1/server",
         ),
         // (No `vesper-idn-node`: retired in 0.2.0, never added to a machine any more.)
-        "vesper-oriel" | "vesper-transept" | "vesper-cantor" if linux => {
+        "vesper-oriel" | "vesper-site-manager" | "vesper-transept" | "vesper-cantor" if linux => {
             (InstallKind::Deb { units: Vec::new() }, "")
         }
         // Their installers install for the whole machine (`perMachine`), silently with `/S`.
-        "vesper-oriel" | "vesper-transept" | "vesper-cantor" if windows => (
-            InstallKind::Nsis {
-                args: Vec::new(),
-                task: None,
-            },
-            "",
-        ),
+        "vesper-oriel" | "vesper-site-manager" | "vesper-transept" | "vesper-cantor" if windows => {
+            (
+                InstallKind::Nsis {
+                    args: Vec::new(),
+                    task: None,
+                },
+                "",
+            )
+        }
         // Installed by the display box role (not offered to add: [`offered`]).
         crate::mosaic_display::PRODUCT_ID if linux => (
             InstallKind::Deb {
@@ -552,6 +554,17 @@ mod tests {
         assert!(p.is_app());
         assert!(matches!(
             template("vesper-cantor", "windows-x86_64").unwrap().install,
+            InstallKind::Nsis { task: None, .. }
+        ));
+        // Vesper Site Manager: an app, as Oriel.
+        let p = template("vesper-site-manager", "linux-x86_64").unwrap();
+        assert!(matches!(&p.install, InstallKind::Deb { units } if units.is_empty()));
+        assert_eq!(p.name, "Vesper Site Manager");
+        assert!(p.is_app());
+        assert!(matches!(
+            template("vesper-site-manager", "windows-x86_64")
+                .unwrap()
+                .install,
             InstallKind::Nsis { task: None, .. }
         ));
         // Vesper Transept: an app, as Oriel.

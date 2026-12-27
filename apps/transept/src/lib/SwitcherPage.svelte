@@ -142,6 +142,11 @@
   {#if problem}
     <div class="problem" role="alert"><AlertTriangle size={16} aria-hidden="true" /> The switcher engine isn't running: {problem}</div>
   {/if}
+  {#if t?.waitingForNode}
+    <div class="note" role="status" data-testid="waiting-for-node">
+      <Info size={16} aria-hidden="true" /> The program isn't on the network yet: this server's IDN Node isn't running, and nothing is sent unencrypted instead. It opens by itself once the Node runs. Recordings and streams work.
+    </div>
+  {/if}
   {#if video?.note}
     <div class="note" role="status" data-testid="video-note"><Info size={16} aria-hidden="true" /> {video.note}</div>
   {/if}

@@ -27,7 +27,7 @@
   let ways = $derived<[string, string, string][]>([
     ["ask", "Ask to join", "Someone running Oriel approves this PC. Best when the booth is staffed."],
     // From off site (a join token typed) the PC only asks: a pairing code isn't used there.
-    ...(L.isJoinToken(wz.typed) ? [] : [["code", "I have a pairing code", "Type the 6-digit code shown in Oriel › Site."] as [string, string, string]]),
+    ...(L.isJoinToken(wz.typed) ? [] : [["code", "I have a pairing code", "Type the 6-digit code shown in Vesper Site Manager."] as [string, string, string]]),
     ...(role === "display" ? [["tv", "Finish on the TV", "Skip this for now. Once it's behind the TV, the box shows a join code on screen for someone to approve."] as [string, string, string]] : []),
   ]);
   $effect(() => {
@@ -40,7 +40,7 @@
     <span class="spin" aria-hidden="true"></span>
     <h1 class="h">Asking to join the site: waiting for someone to approve this PC</h1>
     <p class="p" style="max-width:520px">
-      This PC asked to join with its off-site join token. Ask someone at the site to open <strong style="color:var(--text)">Oriel › Site › Pairings</strong>. They should see a request marked with the token's name, asking to join from off site. This PC is not on the site at all until they approve it; then it joins and gets its keys by itself. You can leave this window open.
+      This PC asked to join with its off-site join token. Ask someone at the site to open <strong style="color:var(--text)">Vesper Site Manager › PCs</strong>. They should see a request marked with the token's name, asking to join from off site. This PC is not on the site at all until they approve it; then it joins and gets its keys by itself. You can leave this window open.
     </p>
     {#if j.note}<div role="status" class="alert info"><span class="b">{j.note}</span></div>{/if}
     <span style="color:var(--meta);font-size:12px">{mins > 0 ? `It keeps asking for another ${mins} minute${mins === 1 ? "" : "s"}; then it stops and needs a new token.` : ""}</span>
@@ -55,7 +55,7 @@
       </div>
     {/if}
     <p class="p" style="max-width:520px">
-      {#if code}This PC was let onto the site's link, but the site lost its approval (it may have restarted). Ask someone at the site to open <strong style="color:var(--text)">Oriel › Site › Pairings</strong>{j.serverName ? ` on ${j.serverName}` : ""}. They should see
+      {#if code}This PC was let onto the site's link, but the site lost its approval (it may have restarted). Ask someone at the site to open <strong style="color:var(--text)">Vesper Site Manager › PCs</strong>{j.serverName ? ` on ${j.serverName}` : ""}. They should see
       <strong style="color:var(--text)">Vesper Launcher – {st.ov?.setup.machineName}</strong>, marked “joined off site”, with this same code: approve only if the two match. Until then this PC reaches nothing of the site but this request.{:else}The site let this PC in: it is fetching its keys over the site's link.{/if} You can leave this window open; it carries on by itself.
     </p>
     {#if j.note}<div role="status" class="alert info"><span class="b">{j.note}</span></div>{/if}
@@ -71,7 +71,7 @@
       </div>
     {/if}
     <p class="p" style="max-width:500px">
-      Ask someone at the booth to open <strong style="color:var(--text)">Oriel › Site › Pairings</strong> on {j.serverName || j.server}. They should see
+      Ask someone at the booth to open <strong style="color:var(--text)">Vesper Site Manager › PCs</strong> on {j.serverName || j.server}. They should see
       <strong style="color:var(--text)">Vesper Launcher – {st.ov?.setup.machineName}</strong>{code ? " with this same code, and approve only if the two match" : ""}. You can leave this window open; it carries on by itself.
     </p>
     <span style="color:var(--meta);font-size:12px">{mins > 0 ? `The request lasts another ${mins} minute${mins === 1 ? "" : "s"}.` : ""}</span>
@@ -112,7 +112,7 @@
   {/if}
   {#if wz.way === "code"}
     <label class="lab"
-      >Pairing code from Oriel › Site<input
+      >Pairing code from Vesper Site Manager<input
         class="field code"
         id="code"
         type="text"

@@ -67,14 +67,9 @@ pub const TRANSEPT_KEY: &str = "machine/transept.json";
 /// The kind of [`TRANSEPT_KEY`]'s item.
 pub const TRANSEPT_KIND: &str = "transept";
 
-/// Vesper Cantor's settings file.
-pub const CANTOR_KEY: &str = "machine/cantor.json";
+pub use vesper_core::cantor::{CANTOR_BUNDLE, CANTOR_DESK_DIR, CANTOR_KEY, cantor_desk_file};
 /// The kind of [`CANTOR_KEY`]'s item.
 pub const CANTOR_KIND: &str = "cantor";
-/// The desk's own folder (its engine's files), bundled into [`CANTOR_KEY`]'s item.
-pub const CANTOR_DESK_DIR: &str = "machine/cantor";
-/// The member of [`CANTOR_KEY`]'s item that bundles the desk's files: `{file name: JSON}`.
-pub const CANTOR_BUNDLE: &str = "desk";
 
 /// Secrets in Transept's settings (JSON pointers, e.g. `/stream/key`): **never in a backup**.
 /// Left out of the snapshot's item when it is collected, and on a restore the box's own values
@@ -302,18 +297,6 @@ pub fn cantor_bundle(data: &Path) -> anyhow::Result<Option<Vec<u8>>> {
     }
     doc.insert(CANTOR_BUNDLE.into(), Value::Object(desk));
     Ok(Some(serde_json::to_vec_pretty(&Value::Object(doc))?))
-}
-
-/// Whether `name` is a file of the desk's folder a Cantor bundle holds: a plain `*.json`
-/// name (no folders, not hidden).
-pub fn cantor_desk_file(name: &str) -> bool {
-    name.strip_suffix(".json").is_some_and(|stem| {
-        !stem.is_empty()
-            && !stem.starts_with('.')
-            && stem
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-    })
 }
 
 /// One file a restore writes (`bytes`) or removes (`None`).

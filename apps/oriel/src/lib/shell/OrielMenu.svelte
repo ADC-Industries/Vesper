@@ -18,7 +18,6 @@
   import { importMenuContext } from "./importMenu.svelte";
   import MenuPane from "./MenuPane.svelte";
   import { editTargets } from "./editTargets.svelte";
-  import { sitePage, siteState } from "../state/site.svelte";
 
   const live = useLive();
   const screensEnabled = live.screensEnabled;
@@ -52,7 +51,6 @@
       slideView: showView.slideView,
       mediaVisible: showView.mediaVisible,
       edit: { can: (c) => editTargets.can(c), run: (c) => editTargets.run(c) },
-      updates: siteState.has("updates"),
       act: {
         ...imp.act,
         newPlaylistFolder: () => void session.newPlaylist(true),
@@ -67,10 +65,6 @@
         diagnostics: () => shell.closeDialogs() && (shell.showDiagnostics = true),
         about: () => shell.closeDialogs() && (shell.showAbout = true),
         disconnect: () => session.disconnect(),
-        checkUpdates: () => {
-          sitePage.tab = "updates";
-          shell.go("site");
-        },
         sendTo: () => sendTo.open(),
         openFrom: () => openFrom.open(),
         exportDialog: (k) => shell.closeDialogs() && (shell.exportDialog = k),

@@ -1,4 +1,4 @@
-// The Screens & Looks page's stub routes: while `screensStub.on`, the box has three looks (one
+// The Screens page's stub routes: while `screensStub.on`, the box has three looks (one
 // live), a test pattern on its first screen, and three attached displays (`GET /displays`,
 // `state.displays`): one connected and driven by the stage screen, one unplugged, one free.
 // The looks and masks can be created, edited and deleted (in memory; `start` puts them back).

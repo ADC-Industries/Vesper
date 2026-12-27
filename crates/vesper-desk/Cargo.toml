@@ -1,0 +1,41 @@
+[package]
+name = "vesper-desk"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Vesper Cantor's sound desk: IDN's mixing engine with its settings, recordings, phones and control surfaces, its routes and sockets, and what it needs of the server behind one trait"
+
+# Never `vesper-server`, `render`, `vesper-codex` or `vesper-site`: the desk is made to run as a
+# program of its own (docs/PROGRAMS-PLAN.md).
+[dependencies]
+vesper-core = { path = "../vesper-core" }
+protocol = { path = "../protocol" }
+# The desk's engine, its plugins in IDN's plugin host (a process of its own).
+idn-mixer = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.56-Beta91" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.56-Beta91" }
+idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.56-Beta91" }
+# What a recording's folder holds (`idn_library::recording::facts`).
+idn-library = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.56-Beta91" }
+# The phones' port (`iem_port`).
+idn-web = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.56-Beta91", features = ["http-client"] }
+anyhow = "1.0.104"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "sync", "net", "time", "io-util"] }
+axum = { version = "0.8.9", features = ["ws"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+# The server's side of the desk as a program (`client`): HTTP/1 on a connection it is given.
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+http-body-util = "0.1.5"
+# IDN Voice's administrators' API (`voice`).
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+sha2 = "0.11.1"
+uuid = { version = "1.28.0", features = ["v4"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio-tungstenite = "0.30.0"
+tower = { version = "0.5.3", features = ["util"] }

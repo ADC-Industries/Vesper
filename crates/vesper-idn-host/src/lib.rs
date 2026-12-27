@@ -51,7 +51,7 @@
 //! apps over that link (`GET /streams/{service}`). One Node, one site clock, one listener.
 //!
 //! **IDN's programs folder** ([`programs`]): where IDN looks for the helper programs it runs
-//! (`idn-codec`, `ffmpeg`, `ffprobe`, rclone); a program sets it with [`programs::init`] before
+//! (`idn-codec`, rclone); a program sets it with [`programs::init`] before
 //! anything of IDN starts, and a Node hosted here is given the same folder.
 //!
 //! **IDN's helpers as calls** ([`helpers`]): the helpers IDN starts by name (the desk's plugin
@@ -66,9 +66,6 @@
 /// [`MachineNode::serve_link`].
 pub use idn_link::stream::Class as StreamClass;
 use idn_node::host::{self, Config, Handle, Place};
-/// The membership and site types a [`HostedNode`] speaks (re-exported, so programs need no
-/// `idn-node` of their own).
-pub use idn_node::host::{Notice, SiteStatus};
 /// A stream the site opened to a service the machine's Node offers ([`MachineNode::serve_link`]):
 /// its bytes, and for one relayed from another machine who opened it (`from_machine`).
 pub use idn_node::link::streams::Incoming as LinkIncoming;
@@ -87,6 +84,71 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub mod helpers;
 pub mod programs;
+
+/// The machine's site membership as a [`HostedNode`] tells it (IDN's `host::SiteStatus`, which
+/// only IDN builds: a program's own test Nodes and a box's `GET join` build this one).
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SiteStatus {
+    /// `none` (no site), `pending` (waiting for approval, `code` shown), `enrolled`,
+    /// `code_needed`, `code_accepted`, `wrong_code`, `code_expired`, `denied`, `revoked`,
+    /// `no_authority`, `error`, …
+    pub state: String,
+    /// In the site and connected to its authority now.
+    pub connected: bool,
+    /// The site's address, when set.
+    pub server: Option<String>,
+    /// The code shown while waiting for approval.
+    pub code: Option<String>,
+    /// A typed code's tries left (`wrong_code`).
+    pub code_left: Option<u32>,
+    /// How the site takes machines: `approval`, `code_or_approval`, `code_and_approval`.
+    pub join_mode: Option<String>,
+    /// The site's device count.
+    pub site_devices: Option<u32>,
+    /// Why, for `error`.
+    pub error: Option<String>,
+}
+
+impl From<host::SiteStatus> for SiteStatus {
+    fn from(s: host::SiteStatus) -> SiteStatus {
+        SiteStatus {
+            state: s.state,
+            connected: s.connected,
+            server: s.server,
+            code: s.code,
+            code_left: s.code_left,
+            join_mode: s.join_mode,
+            site_devices: s.site_devices,
+            error: s.error,
+        }
+    }
+}
+
+/// One of the Node's typed events (IDN's `host::Notice`, which only IDN builds; a client's
+/// come over its connection as their parts).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    /// Its name (`site_switched`, `site_revoked`, …).
+    pub event: String,
+    /// Words for people.
+    pub text: String,
+    /// When (seconds since 1970).
+    pub at: u64,
+    /// Everything it carries.
+    pub fields: serde_json::Value,
+}
+
+impl From<host::Notice> for Notice {
+    fn from(n: host::Notice) -> Notice {
+        Notice {
+            event: n.event,
+            text: n.text,
+            at: n.at,
+            fields: n.fields,
+        }
+    }
+}
 
 /// The Node's state folder inside a program's data folder.
 pub const STATE_DIR: &str = "idn-node";
@@ -218,7 +280,12 @@ impl ClientNode for Node {
         let (notices, now, lost) = Node::notices_since(self, after)?;
         let notices = notices
             .into_iter()
-            .map(|n| notice_of(n.event, &n.level, n.text, n.at, n.fields))
+            .map(|n| Notice {
+                event: n.event,
+                text: n.text,
+                at: n.at,
+                fields: n.fields,
+            })
             .collect();
         Ok((notices, now, lost))
     }
@@ -236,6 +303,8 @@ pub fn remembered_of(r: &client_sites::RememberedSite) -> RememberedSite {
         found: r.found,
         locked: r.locked,
         revoked: r.revoked,
+        // (Not told to a client.)
+        damaged: false,
         joined: r.joined,
         last_active: r.last_active,
         via: match r.via.as_str() {
@@ -250,29 +319,6 @@ pub fn remembered_of(r: &client_sites::RememberedSite) -> RememberedSite {
                 LinkConn::Connecting
             }
         }),
-    }
-}
-
-/// A client's notice (its parts; `level`: `error`, `warning`, `info` or `ok`), as a hosted
-/// Node gives it.
-pub fn notice_of(
-    event: String,
-    level: &str,
-    text: String,
-    at: u64,
-    fields: serde_json::Value,
-) -> Notice {
-    Notice {
-        event,
-        level: match level {
-            "error" => host::Level::Error,
-            "warning" => host::Level::Warning,
-            "ok" => host::Level::Ok,
-            _ => host::Level::Info,
-        },
-        text,
-        at,
-        fields,
     }
 }
 
@@ -374,7 +420,7 @@ impl Carrier {
 
 /// Why a hosted Node refuses a release the Site Manager offered.
 pub const HOST_RELEASE_REFUSED: &str = "Vesper installs its own updates (the Vesper Launcher, \
-    or Site ▸ Updates in Vesper Oriel), not releases offered through the IDN Site Manager";
+    or Updates in Vesper Site Manager), not releases offered through the IDN Site Manager";
 
 /// What a hosted Node does with a release of its carrier the Site Manager offered and it
 /// downloaded and checked (`idn_node::host::on_host_release`): logs it and refuses it, so the
@@ -406,15 +452,18 @@ pub struct Idn {
     pub auto_switch: Option<bool>,
     /// The local API's address while hosted here ([`Options::link_api`]).
     pub link_api: Option<SocketAddr>,
+    /// The only endpoint looked at and hosted on ([`Options::endpoint`]).
+    pub endpoint: Option<String>,
 }
 
 impl From<&Options> for Idn {
-    /// The real backend for `opts`: its carrier, auto-switch and local API.
+    /// The real backend for `opts`: its carrier, auto-switch, local API and endpoint.
     fn from(opts: &Options) -> Idn {
         Idn {
             carrier: opts.carrier.clone(),
             auto_switch: opts.auto_switch,
             link_api: opts.link_api,
+            endpoint: opts.endpoint.clone(),
         }
     }
 }
@@ -463,10 +512,16 @@ impl Backend for Idn {
     }
 
     fn running_node(&self) -> Option<String> {
-        host::running_node()
+        match &self.endpoint {
+            Some(ep) => Node::connect_to(ep, "Vesper").ok().map(|_| ep.clone()),
+            None => host::running_node(),
+        }
     }
 
     fn start(&self, place: PlaceKind, state: &Path) -> io::Result<Handle> {
+        if let Some(ep) = &self.endpoint {
+            return self.start_at(state, ep);
+        }
         std::fs::create_dir_all(state)?;
         let place = match place {
             PlaceKind::Machine => Place {
@@ -513,6 +568,9 @@ pub struct Options {
     /// link ([`LINK_API`] by default; a loopback address only, IDN refuses any other; `None`:
     /// none, only this program uses the link).
     pub link_api: Option<SocketAddr>,
+    /// The Node's endpoint instead of the machine's or the user's, which aren't looked at then
+    /// (tests that run beside a machine's real Node).
+    pub endpoint: Option<String>,
 }
 
 impl Options {
@@ -525,6 +583,7 @@ impl Options {
             carrier: None,
             auto_switch: None,
             link_api: Some(LINK_API),
+            endpoint: None,
         }
     }
 
@@ -626,6 +685,11 @@ pub trait HostedNode {
     fn device_spki_hex(&self) -> Option<String> {
         None
     }
+    /// Why the Node's own work ended though nobody stopped it ([`Handle::ended`]; `None`: it
+    /// runs).
+    fn ended(&self) -> Option<String> {
+        None
+    }
     /// The Node's link in-process ([`Handle::link`]; `None`: none).
     fn link(&self) -> Option<idn_node::link::handle::LinkHandle> {
         None
@@ -652,7 +716,7 @@ pub trait HostedNode {
     /// (its folder and its Discovery Server's address; `None`: none).
     fn set_own_site_manager(&self, sm: Option<(&Path, &str)>);
     /// The Node's notices after place `seq`, and the place to ask from next
-    /// ([`host::notices_since`]).
+    /// ([`Handle::notices_since`]).
     fn notices_since(&self, seq: u64) -> (Vec<Notice>, u64);
     fn stop(self) -> io::Result<()>;
 }
@@ -668,13 +732,16 @@ impl HostedNode for Handle {
         Handle::site_address(self)
     }
     fn site_status(&self) -> SiteStatus {
-        Handle::site_status(self)
+        Handle::site_status(self).into()
     }
     fn enrollment(&self) -> Option<Arc<Enrollment>> {
         Handle::enrollment(self)
     }
     fn device_spki_hex(&self) -> Option<String> {
         Some(self.core().device_spki_hex())
+    }
+    fn ended(&self) -> Option<String> {
+        Handle::ended(self)
     }
     fn link(&self) -> Option<idn_node::link::handle::LinkHandle> {
         Handle::link(self).cloned()
@@ -686,10 +753,10 @@ impl HostedNode for Handle {
         Handle::set_site(self, server)
     }
     fn join_with_code(&self, code: &str) -> Result<(), String> {
-        Handle::join_with_code(self, code)
+        Handle::join_with_code(self, code).map_err(|e| e.to_string())
     }
     fn leave_site(&self) -> Result<(), String> {
-        Handle::leave_site(self)
+        Handle::leave_site(self).map_err(|e| e.to_string())
     }
     fn sites_found(&self) -> Vec<SiteInfo> {
         Handle::sites_found(self)
@@ -701,16 +768,17 @@ impl HostedNode for Handle {
         Handle::sites(self)
     }
     fn switch_site(&self, which: &str) -> Result<(), String> {
-        Handle::switch_site(self, which)
+        Handle::switch_site(self, which).map_err(|e| e.to_string())
     }
     fn forget_site(&self, which: &str) -> Result<(), String> {
-        Handle::forget_site(self, which)
+        Handle::forget_site(self, which).map_err(|e| e.to_string())
     }
     fn set_own_site_manager(&self, sm: Option<(&Path, &str)>) {
         Handle::set_own_site_manager(self, sm)
     }
     fn notices_since(&self, seq: u64) -> (Vec<Notice>, u64) {
-        host::notices_since(self.core(), seq)
+        let (notices, next) = Handle::notices_since(self, seq);
+        (notices.into_iter().map(Notice::from).collect(), next)
     }
     fn stop(self) -> io::Result<()> {
         Handle::stop(self)
@@ -799,6 +867,13 @@ impl<B: Backend> MachineNode<B> {
             Inner::Unavailable(why) => Some(why.clone()),
             _ => None,
         }
+    }
+
+    /// Whether this machine is to have an IDN Node, running now or not: everywhere but with
+    /// `IDN_NODE=off` (and once this one was stopped). A program that sends with the Node's
+    /// encryption sends nothing while such a Node isn't there, rather than unencrypted.
+    pub fn awaited(&self) -> bool {
+        !self.backend.node_off() && !matches!(&*lock(&self.inner), Inner::Stopped)
     }
 
     /// The endpoint in use (`Some(Ok)`), `Some(Err)` once stopped, `None` with none yet.
@@ -933,6 +1008,16 @@ impl<B: Backend> MachineNode<B> {
     pub fn host_spki(&self) -> Option<String> {
         match &*lock(&self.inner) {
             Inner::Hosted(h) => h.device_spki_hex(),
+            _ => None,
+        }
+    }
+
+    /// Why the Node hosted here ended though nobody stopped it ([`Handle::ended`]): it answers
+    /// from what it last knew then, and only a new start helps. `None` while it runs, or
+    /// without one hosted here.
+    pub fn ended(&self) -> Option<String> {
+        match &*lock(&self.inner) {
+            Inner::Hosted(h) => h.ended(),
             _ => None,
         }
     }
@@ -1133,7 +1218,7 @@ impl<B: Backend> MachineNode<B> {
 
     /// Forgets a remembered site that isn't active ([`Handle::forget_site`]; `which`: its
     /// slot, id or name). Only on someone's word: `vesper-mosaic-display forget NAME`, and the
-    /// Vesper server for its own site's membership that site revoked (removed in Site ▸
+    /// Vesper server for its own site's membership that site revoked (removed in Vesper Site Manager ▸
     /// Devices); nothing else in Vesper forgets a site.
     pub fn forget_site(&self, which: &str) -> Result<(), String> {
         self.hosted(|h| h.forget_site(which))
@@ -1180,8 +1265,8 @@ impl<B: Backend> MachineNode<B> {
         let mut kept = lock(&self.notices);
         if let Ok((notices, next, sites)) = read {
             kept.0 = next;
-            if let Some(n) = notices.iter().rev().find_map(|n| SiteNotice::of(n, &sites)) {
-                kept.1 = Some(n);
+            for n in &notices {
+                SiteNotice::told(&mut kept.1, n, &sites);
             }
         }
         kept.1.clone()
@@ -1245,6 +1330,23 @@ pub struct SiteNotice {
 }
 
 impl SiteNotice {
+    /// Takes the Node's notice `n` into `kept`, the latest one shown. A `site_revoked` with
+    /// `over` (the site lets this machine in again) isn't one to show: it ends the revocation
+    /// kept for that site.
+    fn told(kept: &mut Option<SiteNotice>, n: &Notice, sites: &[RememberedSite]) {
+        let Some(new) = SiteNotice::of(n, sites) else {
+            return;
+        };
+        if n.fields.get("over").and_then(|v| v.as_bool()) != Some(true) {
+            *kept = Some(new);
+        } else if kept
+            .as_ref()
+            .is_some_and(|k| k.kind == new.kind && k.site == new.site)
+        {
+            *kept = None;
+        }
+    }
+
     /// The site notice `n` is (`None`: another kind of notice), its sites named from `sites`
     /// (the Node's remembered sites, [`Handle::sites`]).
     ///

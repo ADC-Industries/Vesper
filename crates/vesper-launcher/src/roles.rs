@@ -13,11 +13,21 @@
 //! | Product | Installed | Removed |
 //! |---|---|---|
 //! | Oriel | `orielInstall` (from the site's channel, else GitHub, or the packages given) | `orielRemove` (apt remove; Windows: its uninstaller, silent) |
+//! | Site Manager | `siteManagerInstall` (as Oriel, last) | `siteManagerRemove` (as Oriel) |
 //! | Transept | `transeptInstall` (as Oriel) | `transeptRemove` (as Oriel) |
 //! | Cantor | `cantorInstall` (as Oriel) | `cantorRemove` (as Oriel) |
-//! | Vesper server | `serverInstall`, then `serverOn`; for a server joining a site `siteJoin` (the server joins it, `POST /api/v1/site/join` on this PC); `ownJoin` (the Launcher joins its own server's site with that server's code) | `serverOff`, `serverBackup` (its library and settings copied into the Launcher's `backups/`), `serverRemove` |
+//! | Vesper server | `serverInstall`, then `serverOn`; for a server joining a site `siteJoin` (the server joins it, `POST /api/v1/site/join` on this PC); for one set up from a backup `restore` ([`crate::restore`]); `ownJoin` (the Launcher joins its own server's site with that server's code) | `serverOff`, `serverBackup` (its library and settings copied into the Launcher's `backups/`), `serverRemove` |
 //! | Codex | `library`: the server's library here or the site's (recorded; the server keeps a library by itself while it runs its own site) | the same step |
 //! | Mosaic Display | as the display box role above | `mosaicOff`, then `mosaicRemove` |
+//!
+//! **An app never fails a server's setup.** On a PC with the server, an app
+//! ([`crate::machine::APPS`]) that can't be had or installed is left out: its step is `skipped`
+//! with the reason, the run goes on and ends `done`, and a note names what is missing
+//! ([`RolesFile::missing`]). It is tried again by itself every hour ([`APPS_RETRY_AFTER`]),
+//! without a run of its own. An app nobody asked for (a newer Launcher ticks it for a server set
+//! up before) is installed the same quiet way, only when updates install by themselves
+//! ([`Launcher::app_by_itself_due`]). Vesper Site Manager is ticked only on a PC with a desktop
+//! ([`Launcher::has_desktop`]).
 //!
 //! Only roles chosen in the wizard (or with `PUT /launcher/v1/setup`) are acted on, never the
 //! configuration file's default, so an admin's own service setup isn't touched until someone
@@ -44,6 +54,9 @@ use std::time::{Duration, Instant};
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a failed run waits before it is tried again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// How long an app a server goes without waits before it is tried again.
+pub const APPS_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// How often the display box role's join looks again (the box's Node starting, the box in the
 /// site).
@@ -115,6 +128,10 @@ pub struct RolesFile {
     /// again or carries on).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left_site: bool,
+    /// The apps a server here goes without, as they couldn't be installed: the product's key
+    /// and a note for people. Tried again quietly.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub missing: std::collections::BTreeMap<String, String>,
 }
 
 /// A run towards a set of roles.
@@ -151,7 +168,7 @@ pub struct RoleStep {
     /// A failure's technical details (the plain words are in `message`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
-    /// The product it installs or removes (`oriel`, `transept`, `cantor`, `server`, `display`).
+    /// The product it installs or removes (`oriel`, `site-manager`, `transept`, `cantor`, `server`, `display`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product: Option<String>,
 }
@@ -186,6 +203,10 @@ pub enum Step {
     OrielInstall,
     /// Oriel uninstalled.
     OrielRemove,
+    /// Vesper Site Manager installed.
+    SiteManagerInstall,
+    /// Vesper Site Manager uninstalled.
+    SiteManagerRemove,
     /// Vesper Transept installed.
     TranseptInstall,
     /// Vesper Transept uninstalled.
@@ -206,6 +227,8 @@ pub enum Step {
     Library,
     /// The server here joins the chosen site as another of its servers.
     SiteJoin,
+    /// The server here takes a lost server's place from its backup ([`crate::restore`]).
+    Restore,
     /// The Launcher joins the site of the server on this PC (with that server's code).
     OwnJoin,
 }
@@ -221,6 +244,8 @@ impl Step {
             Step::MosaicOff => "mosaicOff",
             Step::OrielInstall => "orielInstall",
             Step::OrielRemove => "orielRemove",
+            Step::SiteManagerInstall => "siteManagerInstall",
+            Step::SiteManagerRemove => "siteManagerRemove",
             Step::TranseptInstall => "transeptInstall",
             Step::TranseptRemove => "transeptRemove",
             Step::CantorInstall => "cantorInstall",
@@ -231,6 +256,7 @@ impl Step {
             Step::MosaicRemove => "mosaicRemove",
             Step::Library => "library",
             Step::SiteJoin => "siteJoin",
+            Step::Restore => "restore",
             Step::OwnJoin => "ownJoin",
         }
     }
@@ -239,6 +265,7 @@ impl Step {
     pub fn product(self) -> Option<&'static str> {
         match self {
             Step::OrielInstall | Step::OrielRemove => Some("oriel"),
+            Step::SiteManagerInstall | Step::SiteManagerRemove => Some("site-manager"),
             Step::TranseptInstall | Step::TranseptRemove => Some("transept"),
             Step::CantorInstall | Step::CantorRemove => Some("cantor"),
             Step::ServerInstall | Step::ServerRemove | Step::ServerBackup => Some("server"),
@@ -260,6 +287,8 @@ impl Step {
             Step::MosaicOff => "Stop Vesper Mosaic Display (it stays installed)",
             Step::OrielInstall => "Install Oriel",
             Step::OrielRemove => "Remove Oriel",
+            Step::SiteManagerInstall => "Install Vesper Site Manager",
+            Step::SiteManagerRemove => "Remove Vesper Site Manager",
             Step::TranseptInstall => "Install Transept",
             Step::TranseptRemove => "Remove Transept",
             Step::CantorInstall => "Install Cantor | Live",
@@ -270,6 +299,7 @@ impl Step {
             Step::MosaicRemove => "Remove Vesper Mosaic Display",
             Step::Library => "Set where the site's library is kept",
             Step::SiteJoin => "Join the server to the site",
+            Step::Restore => "Restore the backup",
             Step::OwnJoin => "Join this PC's Launcher to the site",
         }
     }
@@ -361,6 +391,9 @@ pub fn plan_machine(h: &MachineHave, want: &MachineWant) -> Vec<Step> {
     if w.oriel && !h.have.oriel {
         steps.push(Step::OrielInstall);
     }
+    if !w.site_manager && h.have.site_manager {
+        steps.push(Step::SiteManagerRemove);
+    }
     if !w.transept && h.have.transept {
         steps.push(Step::TranseptRemove);
     }
@@ -387,8 +420,16 @@ pub fn plan_machine(h: &MachineHave, want: &MachineWant) -> Vec<Step> {
             steps.push(Step::SiteJoin);
         }
         if !h.joined {
+            // Before the Launcher joins: the restore replaces the server's site.
+            if want.site.mode == crate::machine::SiteMode::Restore {
+                steps.push(Step::Restore);
+            }
             steps.push(Step::OwnJoin);
         }
+    }
+    // Last: the server runs before the app that looks after its site is fetched.
+    if w.site_manager && !h.have.site_manager {
+        steps.push(Step::SiteManagerInstall);
     }
     steps
 }
@@ -403,6 +444,37 @@ fn new_step(s: Step) -> RoleStep {
         details: None,
         product: s.product().map(str::to_string),
     }
+}
+
+/// The app `s` installs, when it installs one (a server runs without it).
+fn app_installed_by(s: Step) -> Option<&'static str> {
+    match s {
+        Step::OrielInstall
+        | Step::SiteManagerInstall
+        | Step::TranseptInstall
+        | Step::CantorInstall => s.product(),
+        _ => None,
+    }
+}
+
+/// The note for an app a server goes without: `key`'s name, why (`text`, the install's plain
+/// words) and, for Vesper Site Manager, where its pages are meanwhile (`admin`).
+fn missing_note(key: &str, text: &str, admin: Option<&str>) -> String {
+    let name = crate::machine::product_def(key).map_or(key, |d| d.name);
+    let why = text.strip_prefix(&format!("{name}: ")).unwrap_or(text);
+    let mut n = format!("{name} isn't installed yet: {why}");
+    if !n.ends_with('.') {
+        n.push('.');
+    }
+    n.push_str(" The server runs without it, and the Launcher tries again by itself.");
+    if key == "site-manager"
+        && let Some(u) = admin
+    {
+        n.push_str(&format!(
+            " Until then its pages are at {u} in a web browser."
+        ));
+    }
+    n
 }
 
 /// The roles that are acted on (the others are only recorded): sorted.
@@ -593,6 +665,7 @@ impl Launcher {
     /// Roles are to be acted on again now (the machine joined the site, the roles changed).
     pub fn roles_changed(&self) {
         *lock(&self.roles_retry) = None;
+        *lock(&self.apps_retry) = None;
     }
 
     /// The person chose again (or carries on): roles the machine stopped when it left its site
@@ -682,7 +755,7 @@ impl Launcher {
                         "not left: the server this machine joined through isn't the site's \
                          server, and the site's server ({}) didn't take this PC out ({e}). This \
                          machine keeps its keys: run the leave again once that server is on, or \
-                         an admin removes this PC in Oriel ▸ Site ▸ PCs there",
+                         an admin removes this PC in Vesper Site Manager ▸ PCs there",
                         crate::roles::url_host_port(&site_server)
                     )),
                 }
@@ -696,7 +769,7 @@ impl Launcher {
                     "the site's server no longer takes this machine's key (the PC was removed from the site already, or the site was reset)".to_string(),
                 ),
                 Err(e) => problems.push(format!(
-                    "the site's server wasn't told ({}): an admin removes this PC in Oriel ▸ Site ▸ PCs",
+                    "the site's server wasn't told ({}): an admin removes this PC in Vesper Site Manager ▸ PCs",
                     e.message()
                 )),
             }
@@ -766,6 +839,69 @@ impl Launcher {
         while self.act_on_roles_once().await {}
     }
 
+    /// Whether a person asked for the app `key` on this PC: ticked by hand, or wanted when they
+    /// chose what this PC does.
+    fn app_asked(&self, key: &str) -> bool {
+        let s = lock(self.setup_file());
+        s.products.get(key) == Some(&true) || s.asked.iter().any(|k| k == key)
+    }
+
+    /// Notes that the server here goes without the app `key` (`note`), or no longer (`None`).
+    fn set_missing(&self, key: &str, note: Option<String>) {
+        let mut f = lock(&self.roles_file);
+        let same = f.missing.get(key) == note.as_ref();
+        match note {
+            Some(n) => f.missing.insert(key.to_string(), n),
+            None => f.missing.remove(key),
+        };
+        let f2 = f.clone();
+        drop(f);
+        if !same {
+            self.save_roles(&f2);
+        }
+    }
+
+    /// An app that couldn't be installed on a PC with the server: noted, tried again later.
+    /// Its plain words.
+    fn app_left_out(&self, key: &str, error: &str) -> (String, Option<String>) {
+        let (text, details) = match self.progress_failure(key) {
+            Some((t, d)) => (t, Some(d)),
+            None => (error.to_string(), None),
+        };
+        self.progress_later(key);
+        self.set_missing(
+            key,
+            Some(missing_note(key, &text, self.admin_url().as_deref())),
+        );
+        *lock(&self.apps_retry) = Some(Instant::now() + APPS_RETRY_AFTER);
+        (text, details)
+    }
+
+    /// Installs `apps` (steps of a server's plan) without a run of its own: nothing shows but
+    /// the app once it is here. `true`: a new choice stopped it.
+    async fn install_apps_quietly(self: &Arc<Self>, apps: &[(Step, &'static str)]) -> bool {
+        self.cancel_run(false);
+        self.run_applying.store(true, Ordering::SeqCst);
+        let _applying = Applying(self.as_ref());
+        for (s, key) in apps {
+            if self.rechosen.load(Ordering::SeqCst) {
+                return true;
+            }
+            match self.step(*s).await {
+                Ok(_) => {
+                    tracing::info!("roles: {}: done", s.label());
+                    self.set_missing(key, None);
+                }
+                Err(_) if self.rechosen.load(Ordering::SeqCst) => return true,
+                Err(e) => {
+                    tracing::info!("roles: {}: {e}; tried again later", s.label());
+                    self.app_left_out(key, &e);
+                }
+            }
+        }
+        false
+    }
+
     /// One pass of [`Launcher::act_on_roles`]; `true`: a new choice stopped it, to be planned
     /// again.
     async fn act_on_roles_once(self: &Arc<Self>) -> bool {
@@ -797,14 +933,37 @@ impl Launcher {
             return not_now();
         }
         let display = DisplayState { mosaic };
-        let steps = match self.machine_want() {
+        let mut server = false;
+        let mut steps = match self.machine_want() {
             // A role chosen in this Launcher: its products too.
             Some(want) => {
+                server = want.wanted.server;
                 let have = self.machine_have(display).await;
                 plan_machine(&have, &want)
             }
             None => plan(&applied, &target, display),
         };
+        // An app a server goes without waits its hour, one nobody asked for until updates may
+        // be installed by themselves; both are then installed without a run.
+        let missing = lock(&self.roles_file).missing.clone();
+        let planned: Vec<&str> = steps.iter().filter_map(|s| app_installed_by(*s)).collect();
+        for k in missing.keys().filter(|k| !planned.contains(&k.as_str())) {
+            // Here by now, or no longer wanted.
+            self.set_missing(k, None);
+        }
+        let running = run.as_ref().filter(|r| r.state != "done");
+        let quiet = |s: &Step| {
+            app_installed_by(*s).filter(|k| {
+                let running = running.is_some_and(|r| r.steps.iter().any(|x| x.id == s.id()));
+                let waits = !fresh && missing.contains_key(*k);
+                server && (waits || !running && !self.app_asked(k))
+            })
+        };
+        let apps: Vec<(Step, &'static str)> = steps
+            .iter()
+            .filter_map(|s| quiet(s).map(|k| (*s, k)))
+            .collect();
+        steps.retain(|s| quiet(s).is_none());
         if steps.is_empty() {
             // Nothing to do. A run that stopped partway towards other roles is over: what it
             // undid is no longer in `applied` (so going back redoes it), and it isn't retried.
@@ -817,7 +976,18 @@ impl Launcher {
                 self.save_roles(&f2);
             }
             *lock(&self.roles_retry) = None;
-            return false;
+            if apps.is_empty() || lock(&self.apps_retry).is_some_and(|t| Instant::now() < t) {
+                return false;
+            }
+            let by_itself = self.app_by_itself_due();
+            let due: Vec<(Step, &'static str)> = apps
+                .into_iter()
+                .filter(|(_, k)| by_itself || self.app_asked(k))
+                .collect();
+            if by_itself && due.iter().any(|(_, k)| !self.app_asked(k)) {
+                *lock(&self.apps_night) = Some(chrono::Local::now().date_naive());
+            }
+            return self.install_apps_quietly(&due).await;
         }
         if let Some(t) = *lock(&self.roles_retry)
             && Instant::now() < t
@@ -863,6 +1033,7 @@ impl Launcher {
                 let remove = matches!(
                     s,
                     Step::OrielRemove
+                        | Step::SiteManagerRemove
                         | Step::TranseptRemove
                         | Step::CantorRemove
                         | Step::ServerRemove
@@ -920,6 +1091,9 @@ impl Launcher {
                     };
                     r.steps[i].message = note.map(|n| n.trim_start_matches('-').to_string());
                     tracing::info!("roles: {}: done", s.label());
+                    if let Some(k) = app_installed_by(*s) {
+                        self.set_missing(k, None);
+                    }
                     // A role whose undo has begun is no longer made true: a later run (back
                     // to it, or on) plans from what the machine really has.
                     let undone = match s {
@@ -949,6 +1123,12 @@ impl Launcher {
                         // Stopped by the person partway: not a failure, carried on later.
                         r.steps[i].state = "pending".into();
                         cancelled = true;
+                    } else if let Some(k) = app_installed_by(*s).filter(|_| server) {
+                        // The server runs without the app: noted, and tried again later.
+                        let (text, details) = self.app_left_out(k, &e);
+                        r.steps[i].state = "skipped".into();
+                        r.steps[i].message = Some(text);
+                        r.steps[i].details = details;
                     } else {
                         // An install's plain words and its details ([`Launcher::progress_fail`]).
                         let (text, details) =
@@ -1012,17 +1192,19 @@ impl Launcher {
             Step::MosaicJoin => {
                 if lock(self.setup_file()).site.on_tv {
                     return Ok(Some(
-                        "-the box asks to join from the TV: approve it in Oriel ▸ Site when its code shows"
+                        "-the box asks to join from the TV: approve it in Vesper Site Manager ▸ Join requests when its code shows"
                             .into(),
                     ));
                 }
                 self.mosaic_join().await
             }
             Step::OrielInstall
+            | Step::SiteManagerInstall
             | Step::TranseptInstall
             | Step::CantorInstall
             | Step::ServerInstall => self.install_product(s.product().unwrap_or_default()).await,
             Step::OrielRemove
+            | Step::SiteManagerRemove
             | Step::TranseptRemove
             | Step::CantorRemove
             | Step::ServerRemove
@@ -1030,6 +1212,7 @@ impl Launcher {
             Step::ServerBackup => self.backup_server().await,
             Step::Library => self.set_library(),
             Step::SiteJoin => self.server_join_site().await,
+            Step::Restore => self.restore_server().await,
             Step::OwnJoin => self.own_join().await,
 
             Step::MosaicOff => {
@@ -1360,7 +1543,7 @@ impl Launcher {
             }
         }
         Err(format!(
-            "no {name} package for {} was found ({}): add one to the site's update channel (Site ▸ Updates), then the role is tried again",
+            "no {name} package for {} was found ({}): add one to the site's update channel (Vesper Site Manager ▸ Updates), then the role is tried again",
             self.platform(),
             why.join("; ")
         ))
@@ -1487,7 +1670,7 @@ impl Launcher {
             }
             if Instant::now() >= until {
                 return Err(format!(
-                    "the box took the site's code ({}), but it isn't in the site after {} s: if the site asks for approval, approve it in Site ▸ Devices; the role is tried again with a new code",
+                    "the box took the site's code ({}), but it isn't in the site after {} s: if the site asks for approval, approve it in Vesper Site Manager ▸ Devices; the role is tried again with a new code",
                     if said.is_empty() {
                         "no answer"
                     } else {
@@ -1618,7 +1801,7 @@ mod tests {
             products: ticks.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
             site,
         };
-        let wanted = crate::machine::wanted(&c, true).unwrap();
+        let wanted = crate::machine::wanted(&c, true, true).unwrap();
         MachineWant {
             wanted,
             library: crate::machine::library_for(&c, &wanted),
@@ -1626,7 +1809,7 @@ mod tests {
         }
     }
 
-    /// A machine with `products` installed (`oriel`, `transept`, `cantor`, `server`, `display`), the services of
+    /// A machine with `products` installed (`oriel`, `site-manager`, `transept`, `cantor`, `server`, `display`), the services of
     /// `applied` made true, in a site or not.
     fn have(products: &[&str], applied: &[&str], joined: bool) -> MachineHave {
         use crate::machine::Library;
@@ -1638,6 +1821,7 @@ mod tests {
             }),
             have: crate::machine::Have {
                 oriel: products.contains(&"oriel"),
+                site_manager: products.contains(&"site-manager"),
                 transept: products.contains(&"transept"),
                 cantor: products.contains(&"cantor"),
                 server,
@@ -1666,7 +1850,14 @@ mod tests {
         let bare = have(&[], &[], false);
         assert_eq!(
             plan_machine(&bare, &want("both", &[], new.clone())),
-            vec![OrielInstall, ServerInstall, ServerOn, Library, OwnJoin]
+            vec![
+                OrielInstall,
+                ServerInstall,
+                ServerOn,
+                Library,
+                OwnJoin,
+                SiteManagerInstall
+            ]
         );
         // An operator station joins the site from the setup's join step (ask or a code).
         assert_eq!(
@@ -1675,13 +1866,44 @@ mod tests {
         );
         assert_eq!(
             plan_machine(&bare, &want("server", &[], new.clone())),
-            vec![ServerInstall, ServerOn, Library, OwnJoin]
+            vec![
+                ServerInstall,
+                ServerOn,
+                Library,
+                OwnJoin,
+                SiteManagerInstall
+            ]
         );
         // A server joining a site: the server joins it, then the Launcher through it.
         assert_eq!(
             plan_machine(&bare, &want("server", &[], joining("main.local"))),
-            vec![ServerInstall, ServerOn, Library, SiteJoin, OwnJoin]
+            vec![
+                ServerInstall,
+                ServerOn,
+                Library,
+                SiteJoin,
+                OwnJoin,
+                SiteManagerInstall
+            ]
         );
+        // A lost server's place: restored before the Launcher joins, once.
+        let lost = crate::machine::SiteChoice {
+            mode: crate::machine::SiteMode::Restore,
+            ..Default::default()
+        };
+        assert_eq!(
+            plan_machine(&bare, &want("server", &[], lost.clone())),
+            vec![
+                ServerInstall,
+                ServerOn,
+                Library,
+                Restore,
+                OwnJoin,
+                SiteManagerInstall
+            ]
+        );
+        let back = have(&["server"], &["presentation"], true);
+        assert!(!plan_machine(&back, &want("server", &[], lost)).contains(&Restore));
         assert_eq!(
             plan_machine(&bare, &want("display", &[], new.clone())),
             vec![ServerOff, MosaicInstall, MosaicOn, MosaicJoin]
@@ -1689,11 +1911,40 @@ mod tests {
         // Ticks: Oriel added to a server, nothing on an operator station.
         assert_eq!(
             plan_machine(&bare, &want("server", &[("oriel", true)], new.clone())),
-            vec![OrielInstall, ServerInstall, ServerOn, Library, OwnJoin]
+            vec![
+                OrielInstall,
+                ServerInstall,
+                ServerOn,
+                Library,
+                OwnJoin,
+                SiteManagerInstall
+            ]
         );
         assert!(
             plan_machine(&bare, &want("operator", &[("oriel", false)], new.clone())).is_empty()
         );
+        // Site Manager on an operator station, then taken away; a server without it.
+        assert_eq!(
+            plan_machine(
+                &bare,
+                &want("operator", &[("site-manager", true)], new.clone())
+            ),
+            vec![OrielInstall, SiteManagerInstall]
+        );
+        let with = have(&["oriel", "site-manager"], &[], true);
+        assert_eq!(
+            plan_machine(&with, &want("operator", &[], new.clone())),
+            vec![SiteManagerRemove]
+        );
+        assert_eq!(
+            plan_machine(
+                &bare,
+                &want("server", &[("site-manager", false)], new.clone())
+            ),
+            vec![ServerInstall, ServerOn, Library, OwnJoin]
+        );
+        assert_eq!(SiteManagerInstall.product(), Some("site-manager"));
+        assert_eq!(SiteManagerRemove.id(), "siteManagerRemove");
         // Transept ticked: installed after Oriel, as Oriel is; unticked: removed.
         assert_eq!(
             plan_machine(&bare, &want("operator", &[("transept", true)], new.clone())),
@@ -1733,11 +1984,15 @@ mod tests {
     fn a_change_of_role_removes_then_installs() {
         use Step::*;
         let new = crate::machine::SiteChoice::default();
-        let both = have(&["oriel", "server"], &["presentation"], true);
+        let both = have(
+            &["oriel", "site-manager", "server"],
+            &["presentation"],
+            true,
+        );
         assert!(plan_machine(&both, &want("both", &[], new.clone())).is_empty());
         assert_eq!(
             plan_machine(&both, &want("operator", &[], new.clone())),
-            vec![ServerOff, ServerBackup, ServerRemove]
+            vec![ServerOff, ServerBackup, ServerRemove, SiteManagerRemove]
         );
         assert_eq!(
             plan_machine(&both, &want("server", &[], new.clone())),
@@ -1750,6 +2005,7 @@ mod tests {
                 ServerBackup,
                 ServerRemove,
                 OrielRemove,
+                SiteManagerRemove,
                 MosaicInstall,
                 MosaicOn,
                 MosaicJoin
@@ -1758,11 +2014,18 @@ mod tests {
         let operator = have(&["oriel"], &[], true);
         assert_eq!(
             plan_machine(&operator, &want("both", &[], new.clone())),
-            vec![ServerInstall, ServerOn, Library]
+            vec![ServerInstall, ServerOn, Library, SiteManagerInstall]
         );
         assert_eq!(
             plan_machine(&operator, &want("server", &[], joining("main.local"))),
-            vec![OrielRemove, ServerInstall, ServerOn, Library, SiteJoin]
+            vec![
+                OrielRemove,
+                ServerInstall,
+                ServerOn,
+                Library,
+                SiteJoin,
+                SiteManagerInstall
+            ]
         );
         let display = have(&["display"], &["display"], true);
         assert_eq!(
@@ -1771,7 +2034,14 @@ mod tests {
         );
         assert_eq!(
             plan_machine(&display, &want("server", &[], new.clone())),
-            vec![MosaicOff, MosaicRemove, ServerInstall, ServerOn, Library]
+            vec![
+                MosaicOff,
+                MosaicRemove,
+                ServerInstall,
+                ServerOn,
+                Library,
+                SiteManagerInstall
+            ]
         );
         // A server installed but stopped (an earlier Launcher's roles: none): stopped again
         // before it is removed.
@@ -1793,11 +2063,12 @@ mod tests {
         partway.library = Some(crate::machine::Library::Site);
         assert_eq!(
             plan_machine(&partway, &want("server", &[], joining("main.local"))),
-            vec![SiteJoin, OwnJoin]
+            vec![SiteJoin, OwnJoin, SiteManagerInstall]
         );
         let mut joined = partway.clone();
         joined.server_site = Some("main.local".into());
         joined.joined = true;
+        joined.have.site_manager = true;
         assert!(plan_machine(&joined, &want("server", &[], joining("main.local"))).is_empty());
     }
 
@@ -1878,21 +2149,18 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_reload_after_the_drop_in_is_done_again() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let (calls, fail) = (root.join("calls"), root.join("fail"));
         let systemctl = root.join("systemctl");
-        std::fs::write(
+        crate::test_program(
             &systemctl,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\n[ -e '{}' ] && exit 1\nexit 0\n",
                 calls.display(),
                 fail.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let cfg: crate::config::Config = serde_json::from_value(serde_json::json!({
             "stateDir": root.join("state"),
             "keyDir": null,

@@ -29,7 +29,7 @@ import type {
 import { get } from "svelte/store";
 import { ApiRequestError, CommandError, Connection, LauncherKeys, ServerLink, windowSessions, type PairingNeeded, type DocumentChangedMessage, errorText } from "@vesper/client";
 import { followLink } from "../link";
-import { boxName } from "../server/codexBox";
+import { boxName } from "@vesper/client/site";
 import { flattenSlides, type GridSlide } from "../model";
 import { LatestLive } from "../live";
 import { Editor } from "../edit/editor";

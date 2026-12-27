@@ -3,12 +3,12 @@
 //!
 //! Joining pairs the Launcher with the site's server (`POST /api/v1/pair` with
 //! `launcher: <machineId>`, through `vesper-client`): with the server's pairing code the key
-//! comes back at once; without one the pairing waits for an admin's approval in Oriel (Site ▸
-//! Pairings), and the Launcher asks for the answer every two seconds. The key it gets is its
+//! comes back at once; without one the pairing waits for an admin's approval in Vesper Site Manager
+//! (PCs), and the Launcher asks for the answer every two seconds. The key it gets is its
 //! machine's own (audience `app:vesper-launcher`, bound to the machine ID at the site's server):
 //! it reports only as this machine and picks up only this machine's actions; it controls
 //! nothing else. Unless this PC is a display box (`appKeys: false`), the pairing also brings the
-//! PC's **app keys**, one per app (Oriel, Transept, Cantor: `protocol::PcApp`), which the Launcher
+//! PC's **app keys**, one per app (Oriel, Site Manager, Transept, Cantor: `protocol::PcApp`), which the Launcher
 //! holds in `site.json` and hands over to each app on this PC
 //! (`GET /launcher/v1/app-key/{app}`, [`crate::api`]).
 //!
@@ -62,6 +62,11 @@ pub struct SetupFile {
     /// Products ticked or unticked against the role's defaults.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub products: std::collections::BTreeMap<String, bool>,
+    /// The apps ([`crate::machine::APPS`]) the choice wanted when a person made it. An app a
+    /// server's role ticks since then (a newer Launcher's default) isn't here: it is installed
+    /// by itself only when updates are ([`Launcher::app_by_itself_due`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<String>,
     /// The site (servers) and the library.
     #[serde(default)]
     pub site: crate::machine::SiteChoice,
@@ -100,7 +105,7 @@ pub enum JoinState {
         /// Seconds until it ends unanswered (as of the last answer).
         expires_in_seconds: u64,
         /// The check code the site's server made for this request (6 digits): shown while it
-        /// waits, as Oriel's Site ▸ Pairings shows it with the request. `None` from a
+        /// waits, as Vesper Site Manager ▸ PCs shows it with the request. `None` from a
         /// server before 0.3.0, which makes none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         check_code: Option<String>,
@@ -113,7 +118,7 @@ pub enum JoinState {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         off_site: bool,
         /// Off site, asking to join: the site has this PC's request and it is not on the site
-        /// at all until someone there approves it (Oriel › Site › Pairings). No check code:
+        /// at all until someone there approves it (Vesper Site Manager › PCs). No check code:
         /// the request is marked with the token's name.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         asking: bool,

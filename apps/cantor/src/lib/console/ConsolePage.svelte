@@ -60,8 +60,7 @@
   import StartersDialog from "./StartersDialog.svelte";
 
   let desk = $derived(session.deskView);
-  // Cantor Live 2: the auto-mix's switch as shown, the feedback and the switcher from Vesper's
-  // status, and a new desk's starters (offered once a session, until applied or put aside).
+  // Cantor Live 2: the auto-mix's switch as shown, the feedback from Vesper's status, and a new desk's starters (offered once a session, until applied or put aside).
   let automixOn = $derived(desk ? shownOn("desk:automix", desk.automix) : false);
   let amCount = $derived(desk ? desk.channels.filter((c) => c.automix).length : 0);
   let fbList = $derived(session.cantor?.feedback ?? []);
@@ -492,7 +491,6 @@
       {copied}
       {fxBuses}
       {chFx}
-      switcher={session.cantor?.switcher ?? null}
       {automixOn}
       oncopy={() => detail && (copied = { n: detail.n, name: detail.name })}
       onstep={stepWindow}

@@ -25,9 +25,8 @@
   import PpImportDialog from "../components/PpImportDialog.svelte";
   import VersionHistoryDialog from "../components/VersionHistoryDialog.svelte";
   import ExportDialog from "../components/ExportDialog.svelte";
-  import UnlockDialog from "../pages/site/UnlockDialog.svelte";
-  import { siteState, sitePage } from "../state/site.svelte";
-  import SetupDialog from "./SetupDialog.svelte";
+  import UnlockDialog from "@vesper/ui/UnlockDialog.svelte";
+  import { sitePage } from "../state/site.svelte";
   import ContextMenu from "../components/ContextMenu.svelte";
   import ChunkError from "../components/ChunkError.svelte";
   import PromptDialog from "../components/PromptDialog.svelte";
@@ -49,8 +48,8 @@
   import LibraryPage from "../pages/library/LibraryPage.svelte";
   import TimersPage from "../pages/timers/TimersPage.svelte";
   import ScreensPage from "../pages/screens/ScreensPage.svelte";
-  // The Site page (administration) loads on first use, like the Bible page.
-  const sitePageModule = () => import("../pages/site/SitePage.svelte");
+  // The Signage page loads on first use too.
+  const signagePageModule = () => import("../pages/signage/SignagePage.svelte");
   import SettingsPage from "../pages/settings/SettingsPage.svelte";
 
   let { conn }: { conn: Connection } = $props();
@@ -136,9 +135,9 @@
     {:else if shell.page === "timers"}
       <TimersPage {conn} />
     {:else if shell.page === "screens"}
-      <ScreensPage />
-    {:else if shell.page === "site"}
-      {#await sitePageModule() then m}<m.default />{:catch e}<ChunkError error={e} what="The Site page" />{/await}
+      <ScreensPage {conn} />
+    {:else if shell.page === "signage"}
+      {#await signagePageModule() then m}<m.default />{:catch e}<ChunkError error={e} what="The Signage page" />{/await}
     {:else if shell.page === "settings"}
       <SettingsPage />
     {/if}
@@ -158,7 +157,6 @@
   {#if shell.showPpImport}<PpImportDialog />{/if}
   {#if shell.showVersions}<VersionHistoryDialog />{/if}
   {#if shell.exportDialog}{#key shell.exportDialog}<ExportDialog kind={shell.exportDialog} />{/key}{/if}
-  {#if siteState.wizardOpen}<SetupDialog />{/if}
   {#if sitePage.ask}<UnlockDialog ask={sitePage.ask} onreply={(v) => sitePage.reply(v)} />{/if}
   {#if shell.messageEditor}{#key shell.messageEditor}<MessageDialog />{/key}{/if}
   {#if shell.chordPro}{#key shell.chordPro}<ChordProDialog />{/key}{/if}

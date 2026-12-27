@@ -395,26 +395,30 @@ async fn serves_the_control_ui_with_spa_fallback() {
     server.shutdown().await.unwrap();
 }
 
-/// The web admin panel is a second page of the same build: `/admin` and its client routes get
-/// `admin.html`, its assets are the build's, and every other path stays Oriel's.
+/// Vesper Site Manager's browser build is the UI's `admin` folder (or a folder of its own),
+/// served at `/admin/`; every other path stays Oriel's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn serves_the_admin_page_under_admin() {
+async fn serves_vesper_site_manager_under_admin() {
     let fx = fixture("ui-admin");
     let ui = fx.dir.join("ui");
-    std::fs::create_dir_all(ui.join("assets")).unwrap();
+    std::fs::create_dir_all(ui.join("admin/assets")).unwrap();
     std::fs::write(ui.join("index.html"), "<!doctype html><title>Oriel</title>").unwrap();
-    std::fs::write(ui.join("admin.html"), "<!doctype html><title>Admin</title>").unwrap();
-    std::fs::write(ui.join("assets/admin.js"), "console.log(2)").unwrap();
-    let server = start(ServerConfig {
+    std::fs::write(
+        ui.join("admin/index.html"),
+        "<!doctype html><title>Vesper Site Manager</title>",
+    )
+    .unwrap();
+    std::fs::write(ui.join("admin/assets/site.js"), "console.log(2)").unwrap();
+    let config = |site_manager_ui| ServerConfig {
         listen: "127.0.0.1:0".parse().unwrap(),
         trust_localhost: false,
         mdns: false,
         ui_dir: Some(ui.clone()),
+        site_manager_ui,
         site: vesper_server::site::SiteConfig::off(),
         ..ServerConfig::new(&fx.dir)
-    })
-    .await
-    .unwrap();
+    };
+    let server = start(config(None)).await.unwrap();
     let addr = server.addr;
     let title = |r: &Resp| {
         let body = String::from_utf8_lossy(&r.body).into_owned();
@@ -424,29 +428,44 @@ async fn serves_the_admin_page_under_admin() {
             .unwrap_or("")
             .to_owned()
     };
-    for path in [
-        "/admin",
-        "/admin/",
-        "/admin/pcs",
-        "/admin/server-machine/logs",
-    ] {
+    for path in ["/admin/", "/admin/index.html", "/admin/?server=1"] {
         let r = http(addr, "GET", path, &[], None).await;
         assert_eq!(r.status, 200, "{path}");
-        assert_eq!(title(&r), "Admin", "{path} is the admin page");
+        assert_eq!(title(&r), "Vesper Site Manager", "{path}");
+    }
+    // Its files are named relative to the page: the slash is put there.
+    let r = http(addr, "GET", "/admin", &[], None).await;
+    assert_eq!(r.status, 308);
+    assert_eq!(r.header("location"), Some("/admin/"));
+    let r = http(addr, "GET", "/admin/assets/site.js", &[], None).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, b"console.log(2)");
+    // Its pages are in the address's hash: no other path is one, and none leaves its folder.
+    for path in [
+        "/admin/assets/none.js",
+        "/admin/pcs",
+        "/admin/../index.html",
+    ] {
+        let r = http(addr, "GET", path, &[], None).await;
+        assert_eq!(r.status, 404, "{path}");
     }
     for path in ["/", "/administrator", "/show/admin", "/admin.htm"] {
         let r = http(addr, "GET", path, &[], None).await;
         assert_eq!(r.status, 200, "{path}");
         assert_eq!(title(&r), "Oriel", "{path} stays Oriel");
     }
-    let r = http(addr, "GET", "/admin.html", &[], None).await;
-    assert_eq!(title(&r), "Admin");
-    let r = http(addr, "GET", "/assets/admin.js", &[], None).await;
-    assert_eq!(r.status, 200);
-    assert_eq!(r.body, b"console.log(2)");
     // The API never falls back to a page, under /admin's name neither.
     let r = http(addr, "GET", "/api/v1/admin", &[], None).await;
     assert_eq!(r.status, 401);
+    server.shutdown().await.unwrap();
+
+    // A development run gives the app's own build folder.
+    let dist = fx.dir.join("site-manager-dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<!doctype html><title>Dev</title>").unwrap();
+    let server = start(config(Some(dist))).await.unwrap();
+    let r = http(server.addr, "GET", "/admin/", &[], None).await;
+    assert_eq!(title(&r), "Dev");
     server.shutdown().await.unwrap();
 }
 

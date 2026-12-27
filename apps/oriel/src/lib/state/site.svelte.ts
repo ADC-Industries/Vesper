@@ -2,29 +2,24 @@
 // the site's Codex (`GET /codex`: role, active collection, sync), refetched on `codexChanged`.
 // The connection pill shows it.
 //
-// `sitePage` is the Site page's state (site/sitePage.svelte.ts, shared with the web admin
-// panel) over Oriel's main connection (`orielSiteHost`).
+// `sitePage` is the site's status and admin actions (`SiteAdmin` of `@vesper/client/site`, shared
+// with Vesper Site Manager) over Oriel's main connection (`orielSiteHost`).
 
 import { changes } from "./events";
 import { session } from "./session.svelte";
 import { shell } from "./shell.svelte";
 import { creds } from "./prefs";
 import { errorText } from "@vesper/client";
-import { boxName } from "../server/codexBox";
-import { SitePageState } from "../site/sitePage.svelte";
-import type { SiteHost } from "../site/host";
-import { setupView } from "../site/setup.svelte";
+import { SiteAdmin, boxName, setupView, type SiteHost } from "@vesper/client/site";
 import { PREFS_SCHEMA, PrefsWatcher, collectPrefs, mergePrefs, prefsFromBackup, type Prefs } from "../pages/settings/prefsBackup";
 import type { CodexStatus, OrielPreferencesBackup } from "$protocol";
 
 class SiteState {
   codex = $state.raw<CodexStatus | null>(null);
-  /** The setup wizard was left for later ("Finish later") on this connection. */
-  setupLater = $state(false);
 
-  /** The setup wizard shows: the site isn't set up and this window holds its setup. */
-  get wizardOpen(): boolean {
-    return !this.setupLater && setupView(sitePage.status?.setup) === "wizard";
+  /** The site isn't set up yet: Oriel says so, Vesper Site Manager sets it up. */
+  get notSetUp(): boolean {
+    return setupView(sitePage.status?.setup) !== "none";
   }
 
   /** True when the server announces `cap` in `GET /server`'s capabilities. */
@@ -52,27 +47,21 @@ class SiteState {
     this.codex = null;
     void this.loadCodex();
     sitePage.reset();
-    this.setupLater = false;
-    // The site's status, for the setup wizard (shown while this PC holds a new site's setup).
+    // The site's status: whether it is set up, and who this window acts as.
     if (this.has("site")) void sitePage.loadStatus();
     const offCodex = changes.on("codexChanged", (e) => {
       if (e.parts.includes("status") || e.parts.includes("collections")) void this.loadCodex();
-      sitePage.codexChanged(e.parts);
     });
     const offSite = changes.on("siteChanged", (e) => sitePage.siteChanged(e.parts));
-    const offEvent = changes.on("siteEvent", (e) => sitePage.siteEvent(e.event));
-    // Events sent while the socket was down are missed: read "Recently" again after a reconnect.
+    // Changes told while the socket was down are missed: read the status again.
     const offSynced = session.conn?.onSynced((reconnect) => {
       if (!reconnect) return;
-      sitePage.reconnected();
-      // (The setup may have changed meanwhile: the wizard.)
       if (this.has("site")) void sitePage.loadStatus();
     });
     const offPrefs = orielPrefs.start();
     return () => {
       offCodex();
       offSite();
-      offEvent();
       offSynced?.();
       offPrefs();
     };
@@ -81,9 +70,7 @@ class SiteState {
 
 export const siteState = new SiteState();
 
-export type { SiteAnswer, SiteAsk } from "../site/sitePage.svelte";
-
-/** The Site pages' host in Oriel: the main connection, its notices and the shell's dialogs.
+/** The site state's host in Oriel: the main connection, its notices and the shell's dialogs.
  *  On a show box the Codex box's questions offer to pair with it or connect Oriel to it. */
 export const orielSiteHost: SiteHost = {
   rest: () => session.conn?.rest ?? null,
@@ -118,7 +105,7 @@ export const orielSiteHost: SiteHost = {
   }),
 };
 
-export const sitePage = new SitePageState(orielSiteHost);
+export const sitePage = new SiteAdmin(orielSiteHost);
 
 /**
  * Oriel's preferences backup (plan 4.10): saved to the Codex (`PUT /codex/backups/oriel`) a

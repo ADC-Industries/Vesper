@@ -147,7 +147,7 @@ class VesperInstance extends InstanceBase {
 	}
 
 	/**
-	 * Not paired and no code: asks for a site admin's approval (Oriel ▸ Site ▸ Join requests)
+	 * Not paired and no code: asks for a site admin's approval (Vesper Site Manager ▸ Join requests)
 	 * and waits for it, then starts again with the key.
 	 */
 	async awaitApproval(client, host) {
@@ -157,7 +157,7 @@ class VesperInstance extends InstanceBase {
 		if (r.token) return this.paired(r.token)
 		this.updateStatus(
 			InstanceStatus.AuthenticationFailure,
-			`Waiting for approval: approve "${name}" in Oriel ▸ Site ▸ Join requests, or type the pairing code${where}`,
+			`Waiting for approval: approve "${name}" in Vesper Site Manager ▸ Join requests, or type the pairing code${where}`,
 		)
 		this.pairingId = r.pairingId
 		const poll = async () => {

@@ -763,9 +763,6 @@ pub fn check_action(a: &model::SlideAction) -> Result<(), String> {
         } if t.is_empty() || t.len() > 128 => {
             return Err("a stream target ID is 1–128 characters".into());
         }
-        ActionKind::CantorTrack { track, .. } if !track.is_empty() => {
-            crate::cantor::tracks::check_folder(track).map_err(|e| e.message)?;
-        }
         _ => {}
     }
     Ok(())

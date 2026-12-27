@@ -26,7 +26,7 @@
   import PresenceBadge from "../../components/PresenceBadge.svelte";
   import type { DocumentKind } from "$protocol";
   import { insertDataLink, insertImage, insertScrollingText, insertShape, insertText, insertToken } from "./inserts";
-  import { WEATHER_TOKENS } from "../site/weather";
+  import { WEATHER_TOKENS } from "../signage/weather";
 
   let {
     conn,
