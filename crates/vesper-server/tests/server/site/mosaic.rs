@@ -554,7 +554,7 @@ async fn display_boxes_screens_and_channels() {
         mdns: false,
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -925,7 +925,7 @@ async fn a_box_keeps_what_vesper_never_set_and_gets_what_it_missed() {
         mdns: false,
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -1085,7 +1085,7 @@ async fn video_walls_across_display_boxes() {
         mdns: false,
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -1738,7 +1738,7 @@ async fn with_a_box(
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(nodes),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -2050,7 +2050,7 @@ async fn routers_keep_the_current_source_across_a_restart() {
             site: SiteConfig::loopback(),
             mosaic_poll: Duration::from_millis(200),
             mosaic_nodes: Some(nodes.clone()),
-            ..ServerConfig::new(&dir)
+            ..crate::common::config(&dir)
         })
     };
     let n = nodes.applied.lock().unwrap().len();
@@ -2564,7 +2564,7 @@ async fn a_vesper_mosaic_display_box_is_found_and_driven() {
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(nodes),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -2952,7 +2952,7 @@ async fn a_launcher_without_the_display_role_no_longer_claims_its_box() {
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(Arc::new(FakeNodes::default())),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -3064,7 +3064,7 @@ async fn a_launcher_cant_claim_another_machines_box() {
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(Arc::new(FakeNodes::default())),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -3229,7 +3229,7 @@ async fn an_address_set_before_its_launcher_reported_is_used() {
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(Arc::new(FakeNodes::default())),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -3345,7 +3345,7 @@ async fn the_site_server_approves_its_own_hosted_node() {
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(Arc::new(OwnNode(own_fp.clone()))),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -3450,7 +3450,7 @@ async fn the_site_server_lets_its_own_node_in_without_an_admin() {
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(Arc::new(OwnNode(own_fp.clone()))),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -3621,7 +3621,7 @@ async fn the_site_server_gives_its_own_node_a_code_on_a_code_site() {
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(Arc::new(CodeNode(OwnNode(own_fp.clone()), codes.clone()))),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -3724,7 +3724,7 @@ async fn the_site_server_lets_its_own_node_in_again_after_it_was_removed() {
         },
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(Arc::new(CodeNode(OwnNode(own_fp.clone()), codes.clone()))),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -3861,7 +3861,7 @@ async fn the_site_server_switches_its_own_node_back_only_while_it_is_a_device() 
             CodeNode(OwnNode(own_fp.clone()), codes.clone()),
             backs.clone(),
         ))),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -3953,7 +3953,7 @@ async fn the_site_server_never_closes_a_window_it_did_not_open() {
         },
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(Arc::new(OwnNode(own_fp.clone()))),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -4025,7 +4025,7 @@ async fn the_site_server_stops_opening_windows_for_a_node_that_never_asks() {
         },
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(Arc::new(OwnNode(own_fp.clone()))),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -4116,7 +4116,7 @@ async fn a_vesper_boxs_diagnostics_are_fetched_on_demand() {
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(nodes),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -4206,7 +4206,7 @@ async fn a_vesper_boxs_sound_cards_are_fetched_on_demand() {
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(nodes),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -4305,7 +4305,7 @@ async fn a_signage_screen_gets_its_fallback_slideshow() {
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(nodes),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -4576,7 +4576,7 @@ async fn a_wall_drives_two_vesper_boxes_and_reads_their_sync() {
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(nodes),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -4782,7 +4782,7 @@ async fn a_vesper_boxs_displays_follow_power_commands_and_the_schedule() {
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
         mosaic_nodes: Some(nodes),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -5304,7 +5304,7 @@ async fn a_display_box_is_enrolled_on_the_sites_link_and_revoked_when_removed() 
             ..SiteConfig::loopback()
         },
         mosaic_poll: Duration::from_millis(200),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -5537,7 +5537,7 @@ async fn link_test_server(fx: &Fixture) -> (RunningServer, SocketAddr, u16) {
         mdns: false,
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -5733,7 +5733,7 @@ async fn a_box_that_hangs_holds_up_only_its_own_read() {
         mdns: false,
         site: SiteConfig::loopback(),
         mosaic_poll: Duration::from_millis(200),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

@@ -36,8 +36,8 @@
 //!   the desk's channels' and the stream as taken; the monitor is the stream (solos are the
 //!   desk's).
 
-use crate::cantor::Cantor;
-use crate::cantor::stream::{BusTap, STREAM_BUS};
+use crate::cantor::stream::STREAM_BUS;
+use crate::desk_link::{DeskLink, DeskTap};
 use crate::lock;
 use crate::transept::{SoundPlan, SoundRoute, SoundTap, Transept};
 use audio::TapReceiver;
@@ -65,6 +65,9 @@ const MONITOR_QUEUE: usize = 16;
 const PRIME: usize = RATE / 50;
 /// More than this queued beyond a frame is dropped (down to [`PRIME`]).
 const MAX_AHEAD: usize = RATE * 3 / 20;
+/// How long after a refusal the desk's buses are asked for again.
+const TAP_AGAIN: Duration = Duration::from_secs(5);
+
 /// How long the crossfade between Transept's own mix and Cantor's takes.
 pub const CANTOR_FADE: Duration = Duration::from_millis(100);
 
@@ -211,12 +214,13 @@ pub struct TranseptSound {
     stop: Arc<AtomicBool>,
     started: OnceLock<()>,
     /// Vesper Cantor on this server ([`TranseptSound::set_cantor`]).
-    cantor: OnceLock<Weak<Cantor>>,
+    cantor: OnceLock<Weak<DeskLink>>,
     /// The desk's buses tapped while the stream is mixed in Cantor.
-    bus_tap: Mutex<Option<BusTap>>,
+    bus_tap: Mutex<Option<DeskTap>>,
     /// What Cantor's side was last made from: the desk's version, the vertical version's
-    /// bus, and whether the last tap was refused (not tried again until one changes).
-    cantor_seen: Mutex<Option<(u64, String, bool)>>,
+    /// bus, and when the last tap was refused (tried again when one changes, or after
+    /// [`TAP_AGAIN`]).
+    cantor_seen: Mutex<Option<(u64, String, Option<Instant>)>>,
 }
 
 /// dB → gain (0 at or under the floor).
@@ -251,13 +255,13 @@ impl TranseptSound {
 
     /// Lends the mix Vesper Cantor (the server's start; once): while its desk runs, the stream
     /// is mixed there.
-    pub fn set_cantor(&self, cantor: &Arc<Cantor>) {
+    pub fn set_cantor(&self, cantor: &Arc<DeskLink>) {
         let _ = self.cantor.set(Arc::downgrade(cantor));
     }
 
     /// The stream is mixed in Cantor now (its desk tapped).
     pub fn in_cantor(&self) -> bool {
-        lock(&self.bus_tap).as_ref().is_some_and(BusTap::alive)
+        lock(&self.bus_tap).as_ref().is_some_and(DeskTap::alive)
     }
 
     /// Follows Cantor (watcher thread, and after a strip move with `force`): taps the desk's
@@ -291,15 +295,16 @@ impl TranseptSound {
         let changed = seen
             .as_ref()
             .is_none_or(|(v, b, _)| *v != version || *b != vbus);
-        let refused_before = seen.as_ref().is_some_and(|(_, _, r)| *r) && !changed;
+        let refused_before = seen.as_ref().and_then(|(_, _, r)| *r).filter(|_| !changed);
+        let wait = refused_before.is_some_and(|t| t.elapsed() < TAP_AGAIN);
         let retap = {
             let t = lock(&self.bus_tap);
             match t.as_ref() {
-                None => !refused_before,
+                None => !wait,
                 Some(t) => {
                     !t.alive()
-                        || t.buses != buses
-                        || (changed && cantor.bus_outputs(&buses).as_ref() != Some(&t.outputs))
+                        || t.buses() != buses
+                        || (changed && cantor.bus_outputs(&buses).as_ref() != Some(t.outputs()))
                 }
             }
         };
@@ -318,18 +323,18 @@ impl TranseptSound {
             let core = self.core.clone();
             match cantor.tap_buses(&buses, move |pairs, rate| desk_block(&core, pairs, rate)) {
                 Ok(t) => {
-                    tracing::info!(buses = ?t.buses, outputs = ?t.outputs, "Transept sound: the stream is mixed in Cantor");
+                    tracing::info!(buses = ?t.buses(), outputs = ?t.outputs(), "Transept sound: the stream is mixed in Cantor");
                     *lock(&self.bus_tap) = Some(t);
-                    refused = false;
+                    refused = None;
                 }
                 Err(e) => {
-                    if !refused_before {
+                    if refused_before.is_none() {
                         tracing::warn!(
                             "Transept sound: Cantor's desk can't be taken for the stream: {}",
                             e.message
                         );
                     }
-                    refused = true;
+                    refused = Some(Instant::now());
                 }
             }
         }

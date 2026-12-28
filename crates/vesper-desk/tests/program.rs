@@ -17,12 +17,34 @@ use tokio::sync::watch;
 use vesper_desk::api::{Api, CALLER_HEADER, CLOSE_UNAUTHORIZED, Caller};
 use vesper_desk::client::Client;
 use vesper_desk::markers::ShowCue;
-use vesper_desk::{Alone, Cantor, Discovery, Host, access};
+use vesper_desk::{Alone, Cantor, Discovery, Host, ProgramSound, SoundBlock, access};
 
 /// A server with nothing to give but an ear for the status.
 #[derive(Default)]
 struct Ear {
     told: Mutex<Vec<CantorStatus>>,
+}
+
+/// Vesper's program sound, in every test: a tone of 1 kHz at half scale, 10 ms a block.
+struct Tone {
+    due: Instant,
+}
+
+impl ProgramSound for Tone {
+    fn next(&mut self, timeout: Duration, block: &mut SoundBlock) -> bool {
+        let wait = self.due.saturating_duration_since(Instant::now());
+        if wait > timeout {
+            std::thread::sleep(timeout);
+            return false;
+        }
+        std::thread::sleep(wait);
+        self.due += Duration::from_millis(10);
+        let step = 2.0 * std::f32::consts::PI / 48.0;
+        block.rate = 48_000;
+        block.left = (0..480).map(|i| 0.5 * (i as f32 * step).sin()).collect();
+        block.right = block.left.clone();
+        true
+    }
 }
 
 /// Everything the server hasn't is as [`Alone`] says it.
@@ -36,9 +58,13 @@ impl Host for Ear {
     fn status_changed(&self, status: CantorStatus) {
         self.told.lock().unwrap().push(status);
     }
+    fn program_sound(&self) -> Option<Box<dyn ProgramSound>> {
+        Some(Box::new(Tone {
+            due: Instant::now(),
+        }))
+    }
     as_alone! {
         fn discovery(&self) -> Discovery;
-        fn program_sound(&self) -> Option<Box<dyn vesper_desk::ProgramSound>>;
         fn notice(&self, m: Option<String>);
         fn follow_membership(&self, on: bool);
         fn leave_membership(&self);
@@ -285,6 +311,64 @@ async fn the_buses_come_across() {
     }
     let e = c.tap_buses(&buses, None, |_, _| {}).await.err().unwrap();
     assert_eq!(e.code, ErrorCode::Conflict, "{e:?}");
+    d.end().await;
+}
+
+/// Each bus is itself, not whatever is on the desk's first outputs: Vesper's sound on the
+/// stream bus only, a matrix mix of nothing silent beside it, in either order.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_bus_carries_its_own_sound() {
+    let d = Running::new().await;
+    let c = d.client();
+    turned_on(&c).await;
+    let up =
+        json!({"commands": [{"cmd": "channel", "body": {"n": 31, "fader": 0.0, "mute": false}}]});
+    let (status, body) = answer(&c, request("PATCH", "/api/v1/cantor", Some(up))).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    for buses in [["stream", "matrix:8"], ["matrix:8", "stream"]] {
+        let buses = buses.map(str::to_owned);
+        let peaks = Arc::new(Mutex::new([0f32; 2]));
+        let p = peaks.clone();
+        let tap = c.tap_buses(&buses, None, move |got, _| {
+            let mut p = p.lock().unwrap();
+            for (p, bus) in p.iter_mut().zip(got) {
+                *p = bus
+                    .iter()
+                    .copied()
+                    .flatten()
+                    .fold(*p, |m, v| m.max(v.abs()));
+            }
+        });
+        let tap = tap.await.unwrap();
+        // (The same, taken in the desk's own process: said beside the other when that fails.)
+        let here = Arc::new(Mutex::new([0f32; 2]));
+        let h = here.clone();
+        let _here = d.cantor.tap_buses(&buses, move |got, _| {
+            let mut h = h.lock().unwrap();
+            for (p, bus) in h.iter_mut().zip(got) {
+                *p = bus
+                    .iter()
+                    .copied()
+                    .flatten()
+                    .fold(*p, |m, v| m.max(v.abs()));
+            }
+        });
+        let on = buses.iter().position(|b| b == "stream").unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while peaks.lock().unwrap()[on] < 0.1 {
+            let now = *peaks.lock().unwrap();
+            let here = *here.lock().unwrap();
+            assert!(
+                Instant::now() < until,
+                "{buses:?}: peaks {now:?}, in the desk's process {here:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now = *peaks.lock().unwrap();
+        assert!(now[1 - on] < 0.001, "{buses:?}: peaks {now:?}");
+        tap.release().await.unwrap();
+    }
     d.end().await;
 }
 

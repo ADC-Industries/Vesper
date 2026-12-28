@@ -10,8 +10,8 @@ use idn_open_protocol::channel::{Handler, Peer, Reply};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
+use vesper_server::codex::Server as _;
 use vesper_server::codex::write_through::{self, WriteAnswer};
-use vesper_server::codex::{CodexOptions, Server as _};
 
 fn write(collection: &str, library: &str, name: &str, id: &str, valid_ms: u64) -> Vec<u8> {
     serde_json::to_vec(&json!({
@@ -46,8 +46,8 @@ async fn named(addr: std::net::SocketAddr, key: &str, name: &str) -> usize {
 async fn a_retried_write_is_applied_once_and_a_late_one_not_at_all() {
     let t = two_boxes_with(
         "write-once",
-        CodexOptions::default(),
-        CodexOptions::default(),
+        crate::common::codex_options(),
+        crate::common::codex_options(),
         |_| {},
     )
     .await;

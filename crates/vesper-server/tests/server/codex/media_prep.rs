@@ -36,9 +36,9 @@ async fn start_prep_with(fx: &Fixture, test: TestHook) -> RunningServer {
                 program: Some(vesper()),
                 test,
             },
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")

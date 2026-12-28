@@ -373,7 +373,7 @@ fn library_path(name: &str) -> String {
     format!("{}/{name}", idn_library::recording::FOLDER)
 }
 
-fn tracks_of(facts: &Value) -> Vec<CantorRecordingTrack> {
+pub(super) fn tracks_of(facts: &Value) -> Vec<CantorRecordingTrack> {
     facts["tracks"]
         .as_array()
         .map(|a| {

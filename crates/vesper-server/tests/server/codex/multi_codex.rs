@@ -89,10 +89,10 @@ async fn b_shows_its_own(t: &TwoBoxes) {
 fn two_boxes_fast(tag: &str) -> impl std::future::Future<Output = TwoBoxes> + '_ {
     two_boxes_with(
         tag,
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(2),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |_| {},
     )
@@ -504,7 +504,7 @@ async fn a_box_shows_another_boxs_codex_and_keeps_its_copy_while_that_one_is_awa
         "cx-any",
         CodexOptions {
             mirror_poll: Duration::from_secs(2),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
     )
     .await;

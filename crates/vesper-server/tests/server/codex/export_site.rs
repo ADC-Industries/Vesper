@@ -206,7 +206,7 @@ async fn a_scheduled_export_on_the_sites_server_holds_the_site() {
                 every: Some(Duration::from_secs(1)),
                 ..ExportOptions::default()
             },
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
     )
     .await;

@@ -61,6 +61,8 @@ export function cantorControl() {
     behind: null,
     /** A recording that stopped by itself (`CantorRecordingStopped`; null: none). */
     recordingStopped: null,
+    /** The desk's program ended by itself and was started again (`CantorRestarted`; null: no). */
+    restarted: null,
     /** What is wrong on the desk now (`CantorProblem[]`). */
     problems: [],
     /** Who is on the OSC port while it listens (`CantorOscClient`s, `CantorOscRefused`s). */
@@ -382,6 +384,7 @@ export function cantorState(c) {
         : {}),
       ...(running && c.behind ? { behind: c.behind } : {}),
       ...(c.recordingStopped ? { recordingStopped: c.recordingStopped } : {}),
+      ...(c.restarted ? { restarted: c.restarted } : {}),
       problems: running ? c.problems : [],
     },
     desk: running ? deskState(c) : null,

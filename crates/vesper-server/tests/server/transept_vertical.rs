@@ -393,7 +393,7 @@ async fn operators_switch_the_vertical_version_and_admins_set_it_up() {
         trust_localhost: false,
         mdns: false,
         site: SiteConfig::loopback(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

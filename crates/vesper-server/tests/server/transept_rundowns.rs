@@ -372,7 +372,7 @@ async fn operators_step_and_admins_write_rundowns() {
         trust_localhost: false,
         mdns: false,
         site: SiteConfig::loopback(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

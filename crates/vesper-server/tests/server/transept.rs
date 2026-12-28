@@ -805,7 +805,7 @@ async fn operators_move_cameras_and_admins_set_them_up() {
         trust_localhost: false,
         mdns: false,
         site: SiteConfig::loopback(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -1406,7 +1406,7 @@ async fn operators_switch_and_admins_set_the_format() {
         trust_localhost: false,
         mdns: false,
         site: SiteConfig::loopback(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

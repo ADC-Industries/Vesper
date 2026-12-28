@@ -25,7 +25,7 @@ async fn start_with_png(fx: &Fixture) -> RunningServer {
             ..DevOutputs::default()
         },
         site: vesper_server::site::SiteConfig::off(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")

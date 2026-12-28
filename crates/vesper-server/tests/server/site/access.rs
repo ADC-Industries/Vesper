@@ -729,7 +729,7 @@ async fn the_server_machines_launcher_for_admins_and_uninstalling_the_server_onl
         mdns: false,
         site: SiteConfig::loopback(),
         launcher_api: format!("http://{launcher_addr}"),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

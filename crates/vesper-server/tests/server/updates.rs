@@ -23,7 +23,7 @@ async fn start_with_key(fx: &Fixture, key: &str) -> RunningServer {
         mdns: false,
         site: vesper_server::site::SiteConfig::off(),
         update_keys: vec![key.to_string()],
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")

@@ -3,10 +3,14 @@
 //! desk's own table of what it needs (`vesper_desk::access`), a refusal and every admin's
 //! change audited (`cantor.*`), then passed on with who asks. A socket's caller is checked again
 //! every [`ws::RECHECK`] while it is open: a key revoked or the role lost ends it (`4003`).
+//! The desk is in this process or a program of its own ([`crate::desk_link`]); while that one is
+//! away, the state says so and everything else is `503`.
 
 use super::*;
 use crate::cantor::access::{self, Need};
 use crate::cantor::api::{Api, CALLER_HEADER, Caller as Asker};
+use crate::desk_link::{DeskLink, RemoteDesk};
+use axum::Json;
 use axum::extract::{FromRequest, RawPathParams};
 use axum::http::HeaderMap;
 use axum::routing::{MethodFilter, on};
@@ -15,8 +19,73 @@ use hyper::upgrade::OnUpgrade;
 /// The largest answer looked into for the audit (an error's is far smaller).
 const ANSWER: usize = 64 << 10;
 
+/// Where the desk answers.
+#[derive(Clone)]
+enum Desk {
+    Here(Api),
+    There(Arc<RemoteDesk>),
+}
+
+impl Desk {
+    /// `req`'s path is without the API's prefix.
+    async fn answer(&self, mut req: Request) -> Response {
+        let d = match self {
+            Desk::Here(api) => {
+                let Ok(r) = api.router().oneshot(req).await;
+                return r;
+            }
+            Desk::There(d) => d,
+        };
+        let state = req.uri().path() == "/cantor" && req.method() == Method::GET;
+        match format!("{}{}", protocol::API_PREFIX, req.uri()).parse() {
+            Ok(uri) => *req.uri_mut() = uri,
+            Err(e) => return err(ErrorCode::BadRequest, format!("the path: {e}")).into_response(),
+        }
+        let answer = d.client().forward(req).await;
+        if state && answer.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE {
+            // An app that opens now shows why there is no desk, and goes on when it is back.
+            return Json(protocol::CantorState {
+                status: d.away_status(),
+                desk: serde_json::Value::Null,
+                bus_sources: crate::cantor::routing::bus_sources(),
+                desk_frames: 0,
+            })
+            .into_response();
+        }
+        answer
+    }
+
+    /// Whether socket `id` is open (one of a desk that is away isn't).
+    async fn socket_open(&self, id: &str) -> bool {
+        match self {
+            Desk::Here(api) => api.socket_open(id),
+            // (One that doesn't answer in time may still have it: asked again.)
+            Desk::There(d) => match d.client().socket_open(id).await {
+                Ok(open) => open,
+                Err(_) => d.is_there(),
+            },
+        }
+    }
+
+    async fn end_socket(&self, id: &str) {
+        match self {
+            Desk::Here(api) => {
+                api.end_socket(id);
+            }
+            Desk::There(d) => {
+                if let Err(e) = d.client().end_socket(id).await {
+                    tracing::warn!("a socket of the desk's couldn't be closed: {}", e.message);
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn routes(app: &AppState) -> Router<AppState> {
-    let desk = Api::new(app.shared.cantor.clone(), app.shutdown.clone(), app.ws_ping);
+    let desk = match &*app.shared.cantor {
+        DeskLink::Here(c) => Desk::Here(Api::new(c.clone(), app.shutdown.clone(), app.ws_ping)),
+        DeskLink::There(d) => Desk::There(d.clone()),
+    };
     let mut all = Router::new();
     for (route, methods) in access::ROUTES {
         let route: &'static str = route;
@@ -64,7 +133,7 @@ fn server_address(headers: &HeaderMap, app: &AppState) -> String {
 /// Checks a request and passes it on to the desk, naming who asks.
 async fn pass(
     app: AppState,
-    desk: Api,
+    desk: Desk,
     route: &'static str,
     mut access: Access,
     peer: SocketAddr,
@@ -141,7 +210,7 @@ async fn pass(
     if let Some(u) = upgrade.filter(|_| socket) {
         to.extensions_mut().insert(u);
     }
-    let Ok(answer) = desk.router().oneshot(to).await;
+    let answer = desk.answer(to).await;
 
     if let Some(id) = asker.socket
         && answer.status() == axum::http::StatusCode::SWITCHING_PROTOCOLS
@@ -188,7 +257,7 @@ fn desk_uri(uri: &axum::http::Uri) -> Result<axum::http::Uri, Error> {
 /// While socket `id` is open: ends it once its caller may no longer have it.
 async fn check_again(
     app: AppState,
-    desk: Api,
+    desk: Desk,
     id: String,
     access: Access,
     peer: SocketAddr,
@@ -198,12 +267,14 @@ async fn check_again(
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;
-        if !desk.socket_open(&id) {
+        if !desk.socket_open(&id).await {
             return;
         }
         if !super::transept_video::still_allowed(&app, &access, peer, token.as_deref()).await {
-            desk.end_socket(&id);
-            return;
+            desk.end_socket(&id).await;
+            if !desk.socket_open(&id).await {
+                return;
+            }
         }
     }
 }

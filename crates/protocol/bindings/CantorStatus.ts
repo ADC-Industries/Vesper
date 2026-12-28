@@ -6,6 +6,7 @@ import type { CantorOscCount } from "./CantorOscCount";
 import type { CantorProblem } from "./CantorProblem";
 import type { CantorRecallScope } from "./CantorRecallScope";
 import type { CantorRecordingStopped } from "./CantorRecordingStopped";
+import type { CantorRestarted } from "./CantorRestarted";
 
 /**
  * Vesper's side of the desk: the setting, the engine, the snapshots' fades.
@@ -107,4 +108,9 @@ recordingStopped?: CantorRecordingStopped,
 /**
  * What is wrong on the desk now that a person should know of, as long as it lasts.
  */
-problems: Array<CantorProblem>, };
+problems: Array<CantorProblem>, 
+/**
+ * The desk ended by itself while it recorded or played something, and was started again
+ * (until a person puts it aside).
+ */
+restarted?: CantorRestarted, };

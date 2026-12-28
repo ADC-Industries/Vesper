@@ -59,7 +59,7 @@ async fn idn_checks_for_operators_problems_first() {
             counted.fetch_add(1, Ordering::SeqCst);
             synthetic()
         }))),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

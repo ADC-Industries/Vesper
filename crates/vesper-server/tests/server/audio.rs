@@ -692,7 +692,7 @@ async fn idn_embedded_audio_matches_the_video() {
             mdns: false,
             audio_device: Some(dev),
             site: vesper_server::site::SiteConfig::off(),
-            ..vesper_server::ServerConfig::new(&fx.dir)
+            ..crate::common::config(&fx.dir)
         })
         .await
         .expect("server starts"),

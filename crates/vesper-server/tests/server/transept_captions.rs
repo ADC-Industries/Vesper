@@ -254,7 +254,7 @@ async fn operators_turn_captions_on_and_type_admins_set_them_up() {
         trust_localhost: false,
         mdns: false,
         site: SiteConfig::loopback(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

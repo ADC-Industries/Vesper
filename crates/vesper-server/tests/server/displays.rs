@@ -29,7 +29,7 @@ async fn start_with(fx: &Fixture, displays: Arc<FakeDisplays>) -> RunningServer 
         mdns: false,
         site: vesper_server::site::SiteConfig::off(),
         displays: Some(displays),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")
@@ -488,7 +488,7 @@ async fn an_empty_data_folder_becomes_a_data_directory() {
         mdns: false,
         site: vesper_server::site::SiteConfig::off(),
         displays: Some(Arc::new(FakeDisplays::default())),
-        ..ServerConfig::new(&empty)
+        ..crate::common::config(&empty)
     })
     .await
     .expect("an empty folder is accepted");
@@ -500,7 +500,7 @@ async fn an_empty_data_folder_becomes_a_data_directory() {
         listen: "127.0.0.1:0".parse().unwrap(),
         mdns: false,
         site: vesper_server::site::SiteConfig::off(),
-        ..ServerConfig::new(&missing)
+        ..crate::common::config(&missing)
     })
     .await
     .err()

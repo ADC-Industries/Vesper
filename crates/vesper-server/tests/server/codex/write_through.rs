@@ -42,7 +42,7 @@ async fn show_box_edits_go_through_to_the_codex() {
     // boxes yet).
     let t = two_boxes_with(
         "cx-write-through",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(600),
             backups: BackupOptions {
@@ -50,7 +50,7 @@ async fn show_box_edits_go_through_to_the_codex() {
                 change_delay: Duration::from_secs(3600),
                 ..BackupOptions::default()
             },
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |_| {},
     )
@@ -387,10 +387,10 @@ async fn show_box_edits_go_through_to_the_codex() {
 async fn a_write_the_show_box_gave_up_on_is_never_applied() {
     let t = two_boxes_with(
         "cx-write-busy",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(600),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |_| {},
     )
@@ -469,10 +469,10 @@ async fn a_write_the_show_box_gave_up_on_is_never_applied() {
 async fn a_long_job_queued_behind_a_forwarded_write_doesnt_jump_ahead() {
     let t = two_boxes_with(
         "cx-write-queue",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(600),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |_| {},
     )
@@ -549,10 +549,10 @@ async fn a_long_job_queued_behind_a_forwarded_write_doesnt_jump_ahead() {
 async fn a_show_box_imports_looks_by_the_codex_boxs_package_settings() {
     let t = two_boxes_with(
         "cx-write-package-roles",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(600),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |_| {},
     )

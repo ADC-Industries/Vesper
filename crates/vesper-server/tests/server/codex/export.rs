@@ -35,7 +35,7 @@ fn options(export: ExportOptions) -> CodexOptions {
             ..BackupOptions::default()
         },
         export,
-        ..CodexOptions::default()
+        ..crate::common::codex_options()
     }
 }
 
@@ -46,7 +46,7 @@ async fn start_with(fx: &Fixture, codex: CodexOptions) -> RunningServer {
         mdns: false,
         site: SiteConfig::off(),
         codex,
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")

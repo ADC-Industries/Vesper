@@ -26,7 +26,7 @@ fn backups(poll: Duration, change_delay: Duration, retention: Retention) -> Code
             retention,
             ..BackupOptions::default()
         },
-        ..CodexOptions::default()
+        ..crate::common::codex_options()
     }
 }
 
@@ -46,7 +46,7 @@ async fn start_with(fx: &Fixture, codex: CodexOptions, site: SiteConfig) -> Runn
         mdns: false,
         site,
         codex,
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")

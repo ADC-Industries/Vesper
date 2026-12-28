@@ -101,7 +101,7 @@ async fn what_started_before_the_node_waits_for_it_and_then_goes_out() {
         site: vesper_server::site::SiteConfig::loopback(),
         mosaic_nodes: Some(nodes.clone()),
         cantor_phone_port: 0,
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

@@ -94,10 +94,10 @@ async fn take_over(addr: SocketAddr, key: &str, pid: &str, client: &str) -> Resp
 async fn locks_are_site_wide_across_a_show_box_and_the_codex_box() {
     let t = two_boxes_with(
         "cx-presence",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(2),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |_| {},
     )

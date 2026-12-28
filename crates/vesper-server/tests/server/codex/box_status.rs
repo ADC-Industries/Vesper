@@ -31,11 +31,11 @@ async fn the_codex_knows_which_boxes_show_which_collection_and_how_far_behind() 
         "cx-boxes",
         CodexOptions {
             push_changes: false,
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         CodexOptions {
             mirror_poll: Duration::from_secs(300),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |_| {},
     )

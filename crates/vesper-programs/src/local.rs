@@ -16,7 +16,7 @@ use crate::talk::{Key, Place};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{Method, Response, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, Response, StatusCode, header};
 use axum::response::IntoResponse;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
@@ -292,6 +292,22 @@ impl Client {
             })
     }
 
+    /// A connection to where the program answers now, for a caller that speaks HTTP on it
+    /// itself: each of its requests carries [`Client::key`].
+    pub async fn connect(&self) -> Result<Connection, CallError> {
+        let away = |e: &dyn std::fmt::Display| CallError::Away(format!("it can't be reached: {e}"));
+        let at = (self.at)().ok_or_else(|| CallError::Away("it isn't running now".into()))?;
+        let connected = tokio::time::timeout(CONNECT, connect(&at)).await;
+        connected.map_err(|e| away(&e))?.map_err(|e| away(&e))
+    }
+
+    /// The header every request carries ([`Client::connect`]).
+    pub fn key(&self) -> (HeaderName, HeaderValue) {
+        let mut key = HeaderValue::from_str(self.key.as_str()).expect("a key is plain letters");
+        key.set_sensitive(true);
+        (HeaderName::from_static(KEY), key)
+    }
+
     async fn send(
         &self,
         path: &str,
@@ -299,9 +315,7 @@ impl Client {
         upgrade: bool,
     ) -> Result<Response<hyper::body::Incoming>, CallError> {
         let away = |e: &dyn std::fmt::Display| CallError::Away(format!("it can't be reached: {e}"));
-        let at = (self.at)().ok_or_else(|| CallError::Away("it isn't running now".into()))?;
-        let connected = tokio::time::timeout(CONNECT, connect(&at)).await;
-        let io = connected.map_err(|e| away(&e))?.map_err(|e| away(&e))?;
+        let io = self.connect().await?;
         let (mut to, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io))
             .await
             .map_err(|e| away(&e))?;
@@ -386,10 +400,14 @@ fn refusal(status: StatusCode, body: &[u8]) -> Refusal {
     })
 }
 
-trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}
+/// Bytes both ways.
+pub trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Duplex for T {}
 
-async fn connect(at: &Address) -> io::Result<Box<dyn Duplex>> {
+/// A connection to a program ([`Client::connect`]).
+pub type Connection = Box<dyn Duplex>;
+
+async fn connect(at: &Address) -> io::Result<Connection> {
     match at {
         #[cfg(unix)]
         Address::Unix(p) => Ok(Box::new(tokio::net::UnixStream::connect(p).await?)),

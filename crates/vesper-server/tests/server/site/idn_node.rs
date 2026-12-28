@@ -59,7 +59,7 @@ async fn start_reporting(fx: &Fixture, status: protocol::IdnNodeStatus) -> Runni
         mdns: false,
         site: SiteConfig::loopback(),
         mosaic_nodes: Some(Arc::new(ReportingNodes(status))),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")
@@ -284,7 +284,7 @@ async fn the_hosted_node_is_told_the_site_manager_beside_it_is_its_own() {
         mdns: false,
         site: SiteConfig::loopback(),
         mosaic_nodes: Some(nodes.clone()),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

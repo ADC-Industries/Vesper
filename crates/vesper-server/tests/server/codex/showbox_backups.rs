@@ -30,7 +30,7 @@ fn quiet() -> CodexOptions {
             change_delay: Duration::from_secs(3600),
             ..BackupOptions::default()
         },
-        ..CodexOptions::default()
+        ..crate::common::codex_options()
     }
 }
 
@@ -44,7 +44,7 @@ fn show_box() -> CodexOptions {
             change_delay: Duration::from_secs(3600),
             ..BackupOptions::default()
         },
-        ..CodexOptions::default()
+        ..crate::common::codex_options()
     }
 }
 

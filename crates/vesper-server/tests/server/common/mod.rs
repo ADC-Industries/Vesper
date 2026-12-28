@@ -100,6 +100,24 @@ fn slide(text: &str) -> Slide {
 /// everywhere), a blue background image, a 4-slide song (slide 2 disabled) and a 2-slide song in
 /// one library, a folder with a "Sunday" playlist [header, song, placeholder, second song], a
 /// "Clear Slide" clear group, plus one broken and one too-new document.
+/// A server's settings for a test: the defaults, without the free space a library keeps on its
+/// disk (how full the machine running the tests is isn't what they test).
+pub fn config(dir: &Path) -> ServerConfig {
+    ServerConfig {
+        codex: codex_options(),
+        ..ServerConfig::new(dir)
+    }
+}
+
+/// [`config`]'s library settings.
+pub fn codex_options() -> vesper_server::codex::CodexOptions {
+    vesper_server::codex::CodexOptions {
+        keep_free_percent: 0.0,
+        keep_free_bytes: 0,
+        ..Default::default()
+    }
+}
+
 pub fn fixture(tag: &str) -> Fixture {
     // FFmpeg is probed once for the whole test binary, before this test's server renders
     // (M-4: a probe while another server renders can crash it in the Vulkan loader).
@@ -380,7 +398,7 @@ pub async fn start_server_with(
         trust_localhost: true,
         mdns: false,
         site: vesper_server::site::SiteConfig::off(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     };
     change(&mut config);
     start(config).await.expect("server starts")
@@ -398,7 +416,7 @@ pub async fn start_with_site(
         trust_localhost,
         mdns: false,
         site,
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")

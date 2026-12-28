@@ -24,7 +24,7 @@ async fn start_with(fx: &Fixture, fake: &FakeGitHub) -> RunningServer {
         update_keys: vec![fake.public_key()],
         github_api: Some(fake.api()),
         github_tick: std::time::Duration::from_millis(50),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

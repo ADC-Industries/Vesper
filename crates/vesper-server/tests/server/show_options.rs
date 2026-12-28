@@ -372,7 +372,7 @@ async fn serves_the_control_ui_with_spa_fallback() {
         mdns: false,
         ui_dir: Some(ui.clone()),
         site: vesper_server::site::SiteConfig::off(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .unwrap();
@@ -416,7 +416,7 @@ async fn serves_vesper_site_manager_under_admin() {
         ui_dir: Some(ui.clone()),
         site_manager_ui,
         site: vesper_server::site::SiteConfig::off(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     };
     let server = start(config(None)).await.unwrap();
     let addr = server.addr;

@@ -13,10 +13,10 @@ use vesper_server::codex::CodexOptions;
 async fn a_theme_edited_through_a_show_box_resplits_its_collections_passages() {
     let t = two_boxes_prepared(
         "cx-scripture",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(600),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |f| crate::scripture::write_translation(&f.dir),
         |f| crate::scripture::write_translation(&f.dir),

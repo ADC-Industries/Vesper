@@ -11,15 +11,18 @@ use ts_rs::TS;
 pub enum ProgramRole {
     /// The machine's IDN Node: its key, its site membership, the link, the site clock.
     Node,
+    /// Vesper Cantor's sound desk.
+    Desk,
     /// Everything else for now: the API every app talks to, what is live, the Codex, the site.
     Control,
 }
 
 impl ProgramRole {
-    /// `node`, `control`: as on the command line and in the log.
+    /// `node`, `desk`, `control`: as on the command line and in the log.
     pub fn as_str(self) -> &'static str {
         match self {
             ProgramRole::Node => "node",
+            ProgramRole::Desk => "desk",
             ProgramRole::Control => "control",
         }
     }
@@ -36,8 +39,9 @@ impl std::str::FromStr for ProgramRole {
     fn from_str(s: &str) -> Result<Self, String> {
         match s {
             "node" => Ok(ProgramRole::Node),
+            "desk" => Ok(ProgramRole::Desk),
             "control" => Ok(ProgramRole::Control),
-            _ => Err(format!("`{s}`: expected `node` or `control`")),
+            _ => Err(format!("`{s}`: expected `node`, `desk` or `control`")),
         }
     }
 }

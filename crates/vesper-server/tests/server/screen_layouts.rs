@@ -27,7 +27,7 @@ async fn start_with(fx: &Fixture, displays: Arc<FakeDisplays>) -> RunningServer 
         mdns: false,
         site: vesper_server::site::SiteConfig::off(),
         displays: Some(displays),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")

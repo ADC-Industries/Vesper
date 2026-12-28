@@ -263,7 +263,7 @@ async fn operators_see_thumbnails_and_admins_choose_the_layout() {
         trust_localhost: false,
         mdns: false,
         site: SiteConfig::loopback(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

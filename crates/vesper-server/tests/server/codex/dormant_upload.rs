@@ -63,10 +63,10 @@ async fn a_show_box_uploads_its_dormant_collection_to_the_sites_codex() {
     let (g, ga) = (green.clone(), green_asset.clone());
     let t = two_boxes_prepared(
         "cx-adopt",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(2),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |_| {},
         move |fb| {

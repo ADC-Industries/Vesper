@@ -11,8 +11,8 @@
 //!
 //! The server is several programs (`docs/PROGRAMS-PLAN.md`, crate `vesper_programs`), all of
 //! this binary: `vesper` starts them, starts one that crashed again, and stops them in order.
-//! `--role node` hosts the machine's IDN Node; `--role control` is everything else. Only
-//! `vesper` starts those. `--one-process` does it all in one, for a debugger.
+//! `--role node` hosts the machine's IDN Node; `--role desk` is Vesper Cantor's sound desk;
+//! `--role control` is everything else. Only `vesper` starts those. `--one-process` does it all in one, for a debugger.
 //!
 //! The control API (REST + WebSocket under `/api/v1/`) is documented in
 //! `crates/protocol/README.md`. Remote clients pair with the 6-digit code the server logs.
@@ -40,6 +40,7 @@ use std::time::Duration;
 use vesper_idn_host::MachineNode;
 use vesper_programs::{Duty, Role, starter};
 use vesper_server::outputs::DevOutputs;
+use vesper_server::programs::desk::{DeskService, RemoteHost};
 use vesper_server::programs::{self, OwnNode, RemoteNode};
 use vesper_server::{ServerConfig, start};
 
@@ -49,6 +50,10 @@ const NODE_WAIT: Duration = Duration::from_secs(10);
 /// How long each program may take to stop.
 const CONTROL_STOPS: Duration = Duration::from_secs(20);
 const NODE_STOPS: Duration = Duration::from_secs(8);
+/// (A recording is finished in it, on a slow disk too.)
+const DESK_STOPS: Duration = Duration::from_secs(15);
+/// How often an app's WebSocket is pinged.
+const WS_PING: Duration = Duration::from_secs(20);
 
 /// `--displays`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -316,10 +321,11 @@ fn start_programs(a: &Args) -> anyhow::Result<()> {
     };
     let s = starter::Starter::new(starter::Options {
         program: None,
-        // Control stops first, while the Node it uses is still there.
+        // The desk stops first, then control, while the Node they use is still there.
         plans: vec![
-            plan(Role::Node, 1, NODE_STOPS, false),
-            plan(Role::Control, 0, CONTROL_STOPS, true),
+            plan(Role::Node, 2, NODE_STOPS, false),
+            plan(Role::Desk, 0, DESK_STOPS, false),
+            plan(Role::Control, 1, CONTROL_STOPS, true),
         ],
         version: vesper_server::VERSION.into(),
         waits: starter::Waits::default(),
@@ -390,6 +396,7 @@ async fn run(a: Args) -> anyhow::Result<()> {
     }
     match (duty, a.role) {
         (Some(duty), Some(Role::Node)) => node(a, duty).await,
+        (Some(duty), Some(Role::Desk)) => desk(a, duty).await,
         (duty, _) => control(a, duty).await,
     }
 }
@@ -447,6 +454,34 @@ async fn node(a: Args, duty: Duty) -> anyhow::Result<()> {
         _ = stopped(Some(&duty)) => Ok(()),
     };
     stop_node(node).await?;
+    done
+}
+
+/// The desk program: Vesper Cantor's sound desk and nothing else.
+async fn desk(a: Args, duty: Duty) -> anyhow::Result<()> {
+    vesper_idn_host::programs::init(a.idn_programs.clone());
+    media_worker_stands_in();
+    let data = a.data.clone().unwrap_or_else(default_data_dir);
+    let host = RemoteHost::follow(
+        duty.client(Role::Control),
+        duty.client(Role::Node),
+        &data,
+        !a.no_mdns,
+    );
+    let service = DeskService::new(host, &data, protocol::CANTOR_PHONE_PORT, WS_PING);
+    let listener = duty.listen()?;
+    #[cfg(feature = "mimalloc")]
+    vesper_server::heap::rust_on_mimalloc();
+    vesper_server::heap::start_trimmer();
+    duty.ready(Some(listener.address()));
+    let done = tokio::select! {
+        r = listener.serve(service.routes(), std::future::pending()) => {
+            Err(anyhow::anyhow!("the private connection ended: {r:?}"))
+        }
+        _ = service.run() => Err(anyhow::anyhow!("the desk is no longer looked after")),
+        _ = stopped(Some(&duty)) => Ok(()),
+    };
+    service.stop().await;
     done
 }
 
@@ -538,6 +573,7 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
         (None, Some(n)) => n.clone(),
         (None, None) => unreachable!("one or the other"),
     };
+    let data = data_dir.clone();
     let config = ServerConfig {
         update_keys,
         // Vesper's releases on GitHub for the site's update channel (off in Vesper Site Manager ▸ Updates).
@@ -568,7 +604,7 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
         },
         ui_dir: ui_dir.clone(),
         site_manager_ui,
-        ws_ping: std::time::Duration::from_secs(20),
+        ws_ping: WS_PING,
         mosaic_poll: vesper_server::mosaic::DEFAULT_POLL,
         // Machine translation: OPUS-MT from its publisher, the real engine.
         translation: Default::default(),
@@ -588,6 +624,7 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
             vesper_server::mosaic::IdnNodes::hosting(own_node),
         )),
         programs: duty.as_ref().map(|d| d.programs()),
+        desk: duty.as_ref().map(|d| d.client(Role::Desk)),
         audio_device: a.audio_device,
         scripture_dir,
         // YouVersion Platform: the project's app key, when the release build compiled one in
@@ -637,10 +674,22 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
     if let Some(n) = &remote {
         n.started();
     }
-    if let Some(d) = &duty {
-        d.ready(None);
+    match &duty {
+        Some(d) => {
+            let listener = d.listen()?;
+            d.ready(Some(listener.address()));
+            let routes = programs::control::routes(&server.shared, &data);
+            tokio::select! {
+                r = listener.serve(routes, std::future::pending()) => {
+                    // (Everything but the desk program goes on without it.)
+                    tracing::error!("the private connection ended: {r:?}");
+                    stopped(Some(d)).await;
+                }
+                _ = stopped(Some(d)) => {}
+            }
+        }
+        None => stopped(None).await,
     }
-    stopped(duty.as_ref()).await;
     server.shutdown().await?;
     // A Node hosted here last (its routers and the site link go with it); a client's is left.
     if let Some(n) = hosted {
@@ -664,6 +713,8 @@ mod tests {
         };
         let a = args(&["--log-file", "x.log", "--role", "node"]).unwrap();
         assert_eq!(a.role, Some(Role::Node));
+        let a = args(&["--role", "desk"]).unwrap();
+        assert_eq!(a.role, Some(Role::Desk));
         assert!(args(&["--role", "desktop"]).is_err());
         assert!(args(&["--role", "node", "--one-process"]).is_err());
         let help = Args::command().render_long_help().to_string();

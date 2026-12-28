@@ -6,7 +6,6 @@ use crate::site::keys::{TwoBoxes, two_boxes_with};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use vesper_link_client::node::LinkNode;
-use vesper_server::codex::CodexOptions;
 use vesper_server::codex::link_stream::{Answer, Head, read_frame, write_frame};
 
 /// A Node joined to A's link with `token`, connected; `served`: what streams to its
@@ -100,8 +99,8 @@ fn box_machine(t: &TwoBoxes, fp: &str) -> Option<String> {
 async fn a_machine_on_another_boxs_word_gets_nothing_of_the_boxs() {
     let t = two_boxes_with(
         "x2-push",
-        CodexOptions::default(),
-        CodexOptions::default(),
+        crate::common::codex_options(),
+        crate::common::codex_options(),
         |_| {},
     )
     .await;

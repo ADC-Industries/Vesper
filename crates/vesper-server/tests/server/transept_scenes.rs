@@ -530,7 +530,7 @@ async fn operators_make_scenes_and_titles_and_admins_set_up_the_rest() {
         trust_localhost: false,
         mdns: false,
         site: SiteConfig::loopback(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

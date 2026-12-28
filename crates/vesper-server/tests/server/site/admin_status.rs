@@ -39,7 +39,7 @@ async fn outputs_machine_details_and_logs_for_admins() {
             png_every: 100_000,
             ..Default::default()
         },
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -185,7 +185,7 @@ async fn the_launchers_log_unavailable_is_a_503() {
         mdns: false,
         site: SiteConfig::loopback(),
         launcher_api: format!("http://{nowhere}"),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

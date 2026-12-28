@@ -333,10 +333,10 @@ async fn the_report_names_a_show_box_lacking_a_font() {
     let mut pid = None;
     let t = two_boxes_with(
         "fonts-boxes",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(2),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |fa| {
             pid = Some(
@@ -421,10 +421,10 @@ async fn a_library_font_reaches_a_show_boxs_renderer() {
     }
     let t = two_boxes_with(
         "fonts-showbox",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(2),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |_| {},
     )

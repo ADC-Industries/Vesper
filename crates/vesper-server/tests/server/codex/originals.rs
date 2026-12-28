@@ -21,7 +21,7 @@ async fn start_plain(fx: &Fixture) -> RunningServer {
         mdns: false,
         site: vesper_server::site::SiteConfig::off(),
         slide_pictures: pptx_import::render::Renderer::Off,
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")

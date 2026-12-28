@@ -128,10 +128,10 @@ pub async fn set_up_polling(tag: &str, poll: Duration) -> (TwoBoxes, String, Str
     let bin_id = bin.id.0.to_string();
     let t = two_boxes_with(
         tag,
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: poll,
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         move |fx| write_doc(&fx.dir, "portable", "mediaBin", &bin.id.0.to_string(), &bin),
     )
