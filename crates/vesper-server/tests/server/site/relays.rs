@@ -69,27 +69,6 @@ async fn relay_is(addr: SocketAddr, fingerprint: &str, on: bool, what: &str) {
     }
 }
 
-/// The audit once it has at least `want` marks made by the server machine (or as it is after
-/// 10 s), and how many it has.
-async fn relay_marks(addr: SocketAddr, want: usize) -> (Value, usize) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let audit = get_json(addr, "/api/v1/site/audit?n=100").await;
-        let marks = audit
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|e| {
-                e["action"] == "relay" && e["client"] == "server machine" && e["ok"] == true
-            })
-            .count();
-        if marks >= want || Instant::now() >= deadline {
-            return (audit, marks);
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 async fn set_relay(addr: SocketAddr, fingerprint: &str, on: bool) -> u16 {
     call(
         addr,
@@ -186,8 +165,14 @@ async fn a_joined_vesper_box_is_marked_a_relay_and_no_other_machine() {
         }
     }
 
-    // In the Site Manager's audit, by the server machine (written just after the mark shows).
-    let (audit, marks) = relay_marks(addr, 2).await;
+    // In the Site Manager's audit, by the server machine.
+    let audit = get_json(addr, "/api/v1/site/audit?n=100").await;
+    let marks = audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "relay" && e["client"] == "server machine" && e["ok"] == true)
+        .count();
     assert_eq!(marks, 2, "LOBBY and Booth, once each: {audit:#}");
 
     // Only a Vesper box is marked by an admin (M-6): another program's app, an output box
@@ -285,8 +270,12 @@ async fn an_existing_unmarked_vesper_box_is_marked_at_the_start() {
     let addr = server.addr;
     relay_is(addr, &old.fingerprint(), true, "marked at the start").await;
     relay_is(addr, &other.fingerprint(), false, "not a Vesper box").await;
-    let (audit, marks) = relay_marks(addr, 1).await;
-    assert!(marks >= 1, "{audit:#}");
+    let audit = get_json(addr, "/api/v1/site/audit?n=100").await;
+    assert!(
+        audit_has(&audit, "relay", |e| e["client"] == "server machine"
+            && e["ok"] == true),
+        "{audit:#}"
+    );
     server.shutdown().await.unwrap();
     std::fs::remove_dir_all(&fx.dir).ok();
 }

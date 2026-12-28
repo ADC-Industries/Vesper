@@ -87,6 +87,7 @@
 //!   here, the machine's IDN Node's membership stands in.
 
 pub mod access;
+pub mod again;
 pub mod alerts;
 pub mod api;
 pub mod behind;
@@ -277,6 +278,8 @@ struct Inner {
     again: Again,
     /// The recording that stopped by itself or didn't start ([`alerts`]).
     stopped: Option<protocol::CantorRecordingStopped>,
+    /// What became of what ran when the desk before ended by itself ([`again`]).
+    restarted: Option<protocol::CantorRestarted>,
     /// What is wrong on the running desk now, as last looked at ([`Cantor::look_at_problems`]).
     problems: Vec<protocol::CantorProblem>,
     /// Vesper's own settings' version ([`CantorStatus::config_version`]): grows with every
@@ -348,6 +351,8 @@ pub struct Cantor {
     /// Held while a recording is started, stopped, or closed after it stopped by itself, so
     /// closing one never ends the next ([`alerts`]). Taken before `inner`.
     recording: Mutex<()>,
+    /// The mark of what runs on the desk ([`again::RUNNING_FILE`]). Taken before `inner`.
+    running: Mutex<again::Kept>,
     /// The file of `Inner::stopped` as it stands ([`alerts::STOPPED_FILE`]).
     stopped_file: Mutex<alerts::StoppedFile>,
 }
@@ -409,6 +414,7 @@ impl Cantor {
             library_rescan: Mutex::new(None),
             last_cue: Mutex::new(markers::LastCue::default()),
             recording: Mutex::new(()),
+            running: Mutex::new(again::Kept::default()),
             stopped_file: Mutex::new(alerts::StoppedFile::default()),
         }
     }
@@ -478,6 +484,10 @@ impl Cantor {
 
     /// Starts the desk if the setting is on (the server's start; blocking).
     pub fn start_saved(self: &Arc<Self>) {
+        // A restore put its settings there while the desk wasn't running to take them.
+        if read_doc(&self.root.join(SETTINGS_FILE)).1.is_some() {
+            return self.reload_restored();
+        }
         let discovery = self.host().discovery();
         let turn = lock(&self.turn);
         if lock(&self.inner).doc.enabled {
@@ -493,7 +503,7 @@ impl Cantor {
         turn.stopped = true;
         self.stopped.store(true, Ordering::SeqCst);
         let desk = lock(&self.inner).desk.take();
-        shut(desk);
+        self.shut(desk);
         drop(lock(&self.phones_port).take());
         self.host().leave_membership();
     }
@@ -629,7 +639,7 @@ impl Cantor {
         if enabled {
             if new_block && self.running() {
                 let desk = lock(&self.inner).desk.take();
-                shut(desk);
+                self.shut(desk);
                 tracing::info!(
                     block = block.unwrap_or_default(),
                     "Cantor: the desk restarts with another block size"
@@ -645,7 +655,7 @@ impl Cantor {
                 inner.again = Again::No;
                 inner.desk.take()
             };
-            shut(desk);
+            self.shut(desk);
         }
         drop(turn);
         self.publish();
@@ -701,7 +711,7 @@ impl Cantor {
                     "Cantor: this machine's IDN Node is there: the desk starts again with it (nobody uses it)"
                 );
                 let old = lock(&self.inner).desk.take();
-                shut(old);
+                self.shut(old);
                 self.start_desk(&turn, &discovery);
             }
             Some(node) if desk.console.waits_for_node() => {
@@ -769,7 +779,7 @@ impl Cantor {
             inner.again = Again::No;
             inner.desk.take()
         };
-        let gone = shut(desk);
+        let gone = self.shut(desk);
         if bundle.is_some() && !(gone && lock(&self.last).strong_count() == 0) {
             // The old desk saves itself as it ends: the restored files come after that, from
             // the settings file as the restore wrote it.
@@ -814,7 +824,7 @@ impl Cantor {
         if let [c] = cmds
             && c.cmd == commands::RECORDING_STOPPED_DISMISS
         {
-            self.dismiss_stopped(commands::stopped_id(&c.body)?);
+            self.dismiss(commands::stopped_id(&c.body)?);
             return Ok(self.state());
         }
         let desk = self.desk()?;
@@ -897,7 +907,7 @@ impl Cantor {
                 return Ok(());
             }
             commands::RECORDING_STOPPED_DISMISS => {
-                self.dismiss_stopped(commands::stopped_id(&c.body)?);
+                self.dismiss(commands::stopped_id(&c.body)?);
                 return Ok(());
             }
             commands::WEDGES => {
@@ -1227,11 +1237,11 @@ impl Cantor {
         plugins_go_on(&desk.console);
         self.voice_protect(&desk.console);
         live::keep_unoffered_off(&desk.console, &desk.console.settings());
-        // Talk never comes back with a desk: one saved talking (a stop while a PC talked) would
-        // keep the PA dimmed and the talkback channel open with no one talking.
-        if !lock(&self.inner).talker {
-            talk_off(&desk.console);
-        }
+        // Talk and solo never come back with a desk: one saved talking (it ended while a PC
+        // talked) would keep the PA dimmed and the talkback channel open with no one talking.
+        let talker = lock(&self.inner).talker;
+        again::talk_and_solo_off(&desk.console, talker);
+        self.take_up_again(&desk);
         self.phones.follow(&desk.console.settings());
         let phones = self.phones.clone();
         *lock(&desk.phones_tap) = Some(desk.console.output().tap(move |f| phones.frame(f)));
@@ -1443,6 +1453,7 @@ fn status_of(inner: &Inner) -> CantorStatus {
             .and_then(|d| surfaces::osc_count(&d.console)),
         behind: inner.desk.as_ref().and_then(|d| lock(&d.behind).clone()),
         recording_stopped: inner.stopped.clone(),
+        restarted: inner.restarted.clone(),
         problems: match inner.desk {
             Some(_) => inner.problems.clone(),
             None => Vec::new(),
@@ -1525,6 +1536,21 @@ fn patch_headphones(console: &Console, s: &idn_mixer::Settings) -> Result<(), St
     console.command("output", &json!({"out": r + 1, "source": sr}))
 }
 
+impl Cantor {
+    /// [`shut`]; nothing of what ran on the desk is to go on by itself.
+    fn shut(&self, desk: Option<Arc<Desk>>) -> bool {
+        let gone = shut(desk);
+        self.nothing_running();
+        gone
+    }
+
+    /// Puts the warning, or the word about a restart, numbered `id` aside.
+    fn dismiss(&self, id: i64) {
+        self.dismiss_stopped(id);
+        self.dismiss_restarted(id);
+    }
+}
+
 /// Turns talk off on a desk, the PA's dim with it (a refusal is logged).
 fn talk_off(console: &Console) {
     if let Err(e) = console.talkback(&json!({"on": false, "dim_main": 0.0})) {
@@ -1540,6 +1566,11 @@ fn shut(desk: Option<Arc<Desk>>) -> bool {
     let Some(desk) = desk else { return true };
     // Not saved talking: the talker's socket may outlive this desk (a stop, Cantor off).
     talk_off(&desk.console);
+    if recordings::is_recording(&desk.console.state())
+        && let Err(e) = desk.console.record_stop()
+    {
+        tracing::warn!("Cantor: the recording couldn't be ended with the desk: {e}");
+    }
     desk.stop.store(true, Ordering::SeqCst);
     surfaces::stop_surfaces(&desk);
     drop(lock(&desk.phones_tap).take());
@@ -1576,6 +1607,7 @@ fn watch(me: &Weak<Cantor>, desk: &Weak<Desk>, phones: &Phones) {
             // have.
             let Some(me) = me.upgrade() else { return };
             me.look_at_problems(&d, &mut looked);
+            me.keep_running(&d);
             drop(d);
             me.publish();
             continue;
@@ -1587,6 +1619,7 @@ fn watch(me: &Weak<Cantor>, desk: &Weak<Desk>, phones: &Phones) {
         after = v;
         let Some(me) = me.upgrade() else { return };
         me.look_at_problems(&d, &mut looked);
+        me.keep_running(&d);
         drop(d);
         me.publish();
         drop(me);
@@ -1654,6 +1687,9 @@ fn refused(e: String) -> ApiError {
 /// A strip goes on with its other plugins while one of them can't be loaded (IDN's default is
 /// the whole strip without its plugins).
 fn plugins_go_on(console: &Console) {
+    if console.settings().plugins_run_without_failed {
+        return;
+    }
     if let Err(e) = console.command("desk", &json!({"plugins_run_without_failed": true})) {
         tracing::warn!("Cantor: a strip's other plugins may not go on without a failed one: {e}");
     }

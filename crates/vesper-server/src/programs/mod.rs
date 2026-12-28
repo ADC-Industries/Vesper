@@ -2,12 +2,18 @@
 //! each of them is made of, and what the control program says about the others.
 //!
 //! - [`node`]: the node program, which hosts the machine's IDN Node.
+//! - [`desk`]: the desk program, Vesper Cantor's sound desk; [`control`] answers it, and
+//!   [`crate::desk_link`] is that desk for the control program.
 //! - [`RemoteNode`]: that Node, for the control program.
 //! - [`OwnNode`]: the Node wherever it is hosted.
 
+pub mod control;
+pub mod desk;
 pub mod node;
 mod own;
-mod remote;
+pub(crate) mod remote;
+mod sound;
+pub(crate) mod told;
 
 pub use own::{NodeState, OwnNode};
 pub use remote::RemoteNode;
@@ -98,6 +104,7 @@ fn said_of(p: &ProgramStatus, down: bool) -> Option<Said> {
         }
         (_, ProgramState::Running) if down => Some(Said::Back(match p.role {
             ProgramRole::Node => "This server's IDN connection is running again.".into(),
+            ProgramRole::Desk => "This server's sound desk is running again.".into(),
             ProgramRole::Control => "The server's control is running again.".into(),
         })),
         _ => None,

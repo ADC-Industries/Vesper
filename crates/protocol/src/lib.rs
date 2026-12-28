@@ -105,10 +105,11 @@ pub use cantor::{
     CantorFeedback, CantorHeadphonesMessage, CantorLayer, CantorLayerStrip, CantorMackie,
     CantorMarker, CantorMarkerChange, CantorMetersRequest, CantorNotch, CantorOsc, CantorOscClient,
     CantorOscCount, CantorOscRefused, CantorPeaks, CantorProblem, CantorRecallScope,
-    CantorRecording, CantorRecordingPlace, CantorRecordingStopped, CantorRecordingTrack,
-    CantorRecordings, CantorRoute, CantorSource, CantorSources, CantorState, CantorStatus,
-    CantorSurfaces, CantorTalkReply, PatchCantor, PatchCantorRecording, PostCantorMarker,
-    PutCantor, PutCantorOsc, PutCantorSurfaces,
+    CantorRecording, CantorRecordingAgain, CantorRecordingPlace, CantorRecordingStopped,
+    CantorRecordingTrack, CantorRecordings, CantorRestarted, CantorRoute, CantorSource,
+    CantorSources, CantorState, CantorStatus, CantorStoppedPart, CantorSurfaces, CantorTalkReply,
+    PatchCantor, PatchCantorRecording, PostCantorMarker, PutCantor, PutCantorOsc,
+    PutCantorSurfaces,
 };
 pub use cantor_voice::*;
 pub use cloud_backup::*;

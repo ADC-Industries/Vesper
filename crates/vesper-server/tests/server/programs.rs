@@ -1,7 +1,7 @@
 //! The server as several programs (`docs/PROGRAMS-PLAN.md`): the real `vesper`, its node or its
-//! control program killed, stopped in order, and its starter killed. Each has its own data,
-//! ports and Node endpoint, so a machine's real Node and server are never touched. The times
-//! are printed (`PROGRAMS …`).
+//! control program killed (its desk: `programs_desk`), stopped in order, and its starter killed.
+//! Each has its own data, ports and Node endpoint, so a machine's real Node and server are never
+//! touched. The times are printed (`PROGRAMS …`).
 //!
 //! ```text
 //! cargo test -p vesper-server --test server programs:: -- --nocapture
@@ -19,17 +19,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const PROGRAMS: &str = "/api/v1/server/programs";
+pub(crate) const PROGRAMS: &str = "/api/v1/server/programs";
 
 /// A `vesper` with its programs, killed when dropped.
-struct Vesper {
-    starter: Child,
-    addr: SocketAddr,
-    endpoint: String,
-    log: PathBuf,
-    fx: Fixture,
+pub(crate) struct Vesper {
+    pub(crate) starter: Child,
+    pub(crate) addr: SocketAddr,
+    pub(crate) endpoint: String,
+    pub(crate) log: PathBuf,
+    pub(crate) fx: Fixture,
     /// How long until the API answered with every program running.
-    took: Duration,
+    pub(crate) took: Duration,
 }
 
 impl Drop for Vesper {
@@ -46,7 +46,12 @@ impl Drop for Vesper {
 }
 
 impl Vesper {
-    async fn start(tag: &str) -> Vesper {
+    pub(crate) async fn start(tag: &str) -> Vesper {
+        Vesper::start_with(tag, &[]).await
+    }
+
+    /// With more arguments.
+    pub(crate) async fn start_with(tag: &str, more: &[&str]) -> Vesper {
         let fx = fixture(tag);
         // Joins only what it is told to.
         let node = fx.dir.join(vesper_idn_host::STATE_DIR);
@@ -73,6 +78,7 @@ impl Vesper {
             .args(["--no-mdns", "--no-displays", "--no-site-manager"])
             .args(["--software", "--software-decode"])
             .args(["--idn-node-endpoint", &endpoint])
+            .args(more)
             .env("IDN_NODE", &endpoint)
             // (Not asking the internet for releases.)
             .env("HTTPS_PROXY", "http://127.0.0.1:9")
@@ -89,24 +95,38 @@ impl Vesper {
             fx,
             took: Duration::ZERO,
         };
-        v.until("every program runs", 60, |p| {
-            p.iter().all(|p| p["state"] == "running")
-        })
-        .await;
+        if more.contains(&"--no-trust-localhost") {
+            // (Nobody may ask for the programs: the site's server answers, that is all.)
+            let end = Instant::now() + Duration::from_secs(60);
+            while ask(addr, "/api/v1/server").await.is_none() {
+                assert!(Instant::now() < end, "the server answers");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        } else {
+            v.until("every program runs", 60, |p| {
+                p.iter().all(|p| p["state"] == "running")
+            })
+            .await;
+        }
         v.took = t0.elapsed();
         eprintln!("PROGRAMS {tag}: every program runs after {:.2?}", v.took);
         v
     }
 
     /// The programs, or nothing while control doesn't answer.
-    async fn programs(&self) -> Vec<Value> {
+    pub(crate) async fn programs(&self) -> Vec<Value> {
         match ask(self.addr, PROGRAMS).await {
             Some(Value::Array(l)) => l,
             _ => Vec::new(),
         }
     }
 
-    async fn until(&self, what: &str, secs: u64, ok: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    pub(crate) async fn until(
+        &self,
+        what: &str,
+        secs: u64,
+        ok: impl Fn(&[Value]) -> bool,
+    ) -> Vec<Value> {
         let end = Instant::now() + Duration::from_secs(secs);
         loop {
             let now = self.programs().await;
@@ -118,17 +138,17 @@ impl Vesper {
         }
     }
 
-    async fn pid(&self, role: &str) -> i32 {
+    pub(crate) async fn pid(&self, role: &str) -> i32 {
         pid_of(&self.programs().await, role).unwrap_or_else(|| panic!("{role} runs"))
     }
 
-    fn log(&self) -> String {
+    pub(crate) fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap()
     }
 }
 
 /// `GET path`, or nothing when nobody answers.
-async fn ask(addr: SocketAddr, path: &str) -> Option<Value> {
+pub(crate) async fn ask(addr: SocketAddr, path: &str) -> Option<Value> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let asked = async {
         let mut s = tokio::net::TcpStream::connect(addr).await.ok()?;
@@ -146,21 +166,21 @@ async fn ask(addr: SocketAddr, path: &str) -> Option<Value> {
         .ok()?
 }
 
-fn of<'a>(programs: &'a [Value], role: &str) -> &'a Value {
+pub(crate) fn of<'a>(programs: &'a [Value], role: &str) -> &'a Value {
     (programs.iter().find(|p| p["role"] == role)).unwrap_or_else(|| panic!("{role}: {programs:?}"))
 }
 
-fn pid_of(programs: &[Value], role: &str) -> Option<i32> {
+pub(crate) fn pid_of(programs: &[Value], role: &str) -> Option<i32> {
     of(programs, role)["pid"].as_i64().map(|p| p as i32)
 }
 
-fn signal(pid: i32, signal: i32) {
+pub(crate) fn signal(pid: i32, signal: i32) {
     // SAFETY: a plain call; `pid` is a program this test started.
     assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "process {pid}");
 }
 
 /// Whether process `pid` runs (a zombie doesn't).
-fn runs(pid: i32) -> bool {
+pub(crate) fn runs(pid: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .is_ok_and(|s| !s.rsplit(") ").next().unwrap_or("").starts_with('Z'))
 }
@@ -402,15 +422,20 @@ async fn the_control_program_killed_the_node_goes_on_and_is_taken_up_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stop_ends_control_then_the_node_and_the_log_names_them() {
+async fn a_stop_ends_the_desk_then_control_then_the_node_and_the_log_names_them() {
     let mut v = Vesper::start("prog-stop").await;
     let starter = v.starter.id() as i32;
     let all = below(starter);
-    assert!(all.contains(&v.pid("node").await) && all.contains(&v.pid("control").await));
+    let programs = v.programs().await;
+    assert!(
+        ["node", "desk", "control"]
+            .iter()
+            .all(|r| pid_of(&programs, r).is_some_and(|p| all.contains(&p)))
+    );
     // The log the API gives has every program's lines.
     let log = get_json(v.addr, "/api/v1/server/log").await["text"].clone();
     let log = log.as_str().unwrap();
-    for from in ["[starter] ", "[node] ", "[control] "] {
+    for from in ["[starter] ", "[node] ", "[desk] ", "[control] "] {
         assert!(log.lines().any(|l| l.starts_with(from)), "{from}: {log}");
     }
 
@@ -436,10 +461,8 @@ async fn a_stop_ends_control_then_the_node_and_the_log_names_them() {
         log.find(what)
             .unwrap_or_else(|| panic!("no `{what}`: {log}"))
     };
-    assert!(
-        at("control ended with exit code 0") < at("node ended with exit code 0"),
-        "{log}"
-    );
+    let ended = ["desk", "control", "node"].map(|r| at(&format!("{r} ended with exit code 0")));
+    assert!(ended.is_sorted(), "{log}");
     assert!(!log.contains("killed"), "nobody had to be killed: {log}");
     assert!(log.lines().all(|l| l.starts_with('[')), "{log}");
 }
@@ -448,7 +471,7 @@ async fn a_stop_ends_control_then_the_node_and_the_log_names_them() {
 async fn nothing_is_left_when_the_starter_is_killed() {
     let mut v = Vesper::start("prog-orphans").await;
     let all = below(v.starter.id() as i32);
-    assert!(all.len() >= 2, "{all:?}");
+    assert!(all.len() >= 3, "{all:?}");
     let t0 = Instant::now();
     v.starter.kill().unwrap();
     v.starter.wait().unwrap();

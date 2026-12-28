@@ -62,7 +62,9 @@ pub struct Client {
 fn away(why: impl std::fmt::Display) -> ApiError {
     ApiError::new(
         ErrorCode::Unavailable,
-        format!("Cantor's desk can't be reached now: {why}"),
+        format!(
+            "Cantor's desk can't be reached now ({why}); if it stopped, it is started again by itself"
+        ),
     )
 }
 

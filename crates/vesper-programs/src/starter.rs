@@ -683,6 +683,10 @@ fn meaning(role: Role) -> &'static str {
             "This server's IDN connection stopped and is starting again. Sound, stream and \
              screens go on; new IDN connections wait until it is back."
         }
+        Role::Desk => {
+            "This server's sound desk stopped and is starting again. The sound mixed in Cantor | Live \
+             is silent until it is back, in a few seconds."
+        }
         Role::Control => "The server's control stopped and is starting again.",
     }
 }

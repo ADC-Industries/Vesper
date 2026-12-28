@@ -72,6 +72,7 @@ mod pairing;
 mod pp_import;
 mod presence;
 mod programs;
+mod programs_desk;
 mod releases;
 mod remote_compat;
 mod reports;

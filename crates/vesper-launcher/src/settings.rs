@@ -326,25 +326,14 @@ impl Launcher {
 
     /// Whether an app nobody asked for on this PC (a newer Launcher ticks it for a server) may
     /// be installed by itself now: by the same rule as updates, so never while they are held.
-    pub(crate) fn app_by_itself_due(&self, now: chrono::NaiveDateTime) -> bool {
+    pub(crate) fn app_by_itself_due(&self) -> bool {
         use chrono::Timelike;
         let when = lock(&self.settings).updates;
         if when == UpdateWhen::Ask || !self.local_updates() {
             return false;
         }
+        let now = chrono::Local::now().naive_local();
         auto_update_due(when, now.hour(), now.date(), *lock(&self.apps_night))
-    }
-
-    /// Whether an app a server goes without may be installed by itself now, not in the middle
-    /// of a service: at night, as `nightly` updates are, whatever the setting says.
-    pub(crate) fn app_night_due(&self, now: chrono::NaiveDateTime) -> bool {
-        use chrono::Timelike;
-        auto_update_due(
-            UpdateWhen::Nightly,
-            now.hour(),
-            now.date(),
-            *lock(&self.apps_night),
-        )
     }
 
     /// Installs the updates found by themselves when the setting says so and it is time

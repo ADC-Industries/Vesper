@@ -33,7 +33,7 @@
       .filter(([, on]) => on)
       .map(([k]) => {
         const p = st.machine?.products?.find((x) => x.key === k);
-        if (later.has(k)) return [p?.name ?? k, "Not installed yet. The Launcher installs it by itself at night, and the server runs without it.", null, "work"];
+        if (later.has(k)) return [p?.name ?? k, "Not installed yet. The Launcher tries again by itself, and the server runs without it.", null, "work"];
         return [p?.name ?? k, L.howToOpen(k, { linux, role, site, library: st.library() }), k === "oriel" ? ["Open Oriel", () => void st.act(() => st.openOriel())] : null, "ok"];
       });
     // No Site Manager app here (a server without a desktop, or not yet): its pages in a browser.

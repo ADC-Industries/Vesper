@@ -456,6 +456,7 @@ export function applyCommands(c, commands) {
       }
       case "recording_stopped_dismiss":
         if (c.recordingStopped?.id === b.id) c.recordingStopped = null;
+        if (c.restarted?.id === b.id) c.restarted = null;
         break;
       case "record_stop": {
         const r = c.record;
