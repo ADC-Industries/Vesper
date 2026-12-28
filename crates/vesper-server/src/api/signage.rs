@@ -107,12 +107,8 @@ async fn change<T: Send + 'static>(
         let sh = app.shared.clone();
         let _ = tokio::task::spawn_blocking(move || {
             let data = sh.data();
-            if sh
-                .signage
-                .tick(&data, chrono::Local::now(), std::time::Instant::now())
-            {
-                sh.wake_render();
-            }
+            (sh.signage).tick(&data, chrono::Local::now(), std::time::Instant::now());
+            sh.display.set_programme(sh.signage.programme());
             sh.signage.announce(&sh.site);
         })
         .await;

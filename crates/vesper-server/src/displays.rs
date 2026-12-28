@@ -4,36 +4,16 @@
 //! identify check's API errors. The `--displays` choice is made in `main`.
 
 pub use ::displays::*;
+pub use vesper_display::displays::identify_check;
 
-use crate::Shared;
 use model::OutputBinding;
-use std::sync::Arc;
 
-impl Host for Shared {
-    fn displays(&self) -> &Displays {
-        &self.displays
-    }
-
-    fn used_by_output(&self, connector: &str) -> bool {
-        self.displays.used_by(&self.data().outputs, connector)
-    }
-
-    fn displays_changed(self: Arc<Self>) {
-        crate::engine::apply_config(&self, &self.data());
-    }
-
-    fn status_changed(&self) {
-        self.status_changed.notify_one();
-    }
-
-    fn identify_ended(self: Arc<Self>) {
-        crate::engine::retry_unavailable_displays(&self);
-    }
-}
-
-/// The API / state list of `displays`, with the bindings that use each display.
-pub fn infos(displays: &Displays, bindings: &[OutputBinding]) -> Vec<protocol::DisplayInfo> {
-    let list = displays.list();
+/// The API / state list of the displays `status` tells, with the bindings that use each.
+pub fn infos(
+    status: &crate::wire::Status,
+    bindings: &[OutputBinding],
+) -> Vec<protocol::DisplayInfo> {
+    let list = &status.displays;
     list.iter()
         .map(|d| protocol::DisplayInfo {
             id: d.connector.clone(),
@@ -43,24 +23,12 @@ pub fn infos(displays: &Displays, bindings: &[OutputBinding]) -> Vec<protocol::D
             connected: d.connected,
             modes: d.modes.clone(),
             preferred: d.preferred,
-            source: Some(displays.backend().to_string()),
+            source: Some(status.display_backend.clone()),
             position: d.position.map(|(x, y)| protocol::DisplayPosition { x, y }),
             primary: d.primary,
-            bound_to: bound_to(&list, bindings, &d.connector),
+            bound_to: bound_to(list, bindings, &d.connector),
         })
         .collect()
-}
-
-/// [`can_identify`] with its refusal as an API error (404 for no such display, else 409).
-pub fn identify_check(
-    displays: &Displays,
-    bindings: &[OutputBinding],
-    id: &str,
-) -> Result<Display, (protocol::ErrorCode, String)> {
-    can_identify(displays, bindings, id).map_err(|r| match r {
-        IdentifyRefused::NotFound(m) => (protocol::ErrorCode::NotFound, m),
-        IdentifyRefused::Conflict(m) => (protocol::ErrorCode::Conflict, m),
-    })
 }
 
 #[cfg(test)]

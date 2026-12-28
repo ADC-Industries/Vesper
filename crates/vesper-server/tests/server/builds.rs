@@ -14,7 +14,7 @@ async fn record(server: &RunningServer, dur: Duration) -> Vec<(Instant, image::R
     let mut last = None;
     let end = Instant::now() + dur;
     while Instant::now() < end {
-        let f = server.shared.screens()[0].latest.lock().unwrap().clone();
+        let f = server.display.screens()[0].latest.lock().unwrap().clone();
         if let Some(f) = f
             && Some(f.sequence) != last
         {
@@ -284,7 +284,7 @@ async fn a_slide_on_the_other_layer_keeps_the_build_progress() {
     })
     .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let img = server.shared.screens()[0]
+    let img = server.display.screens()[0]
         .latest
         .lock()
         .unwrap()

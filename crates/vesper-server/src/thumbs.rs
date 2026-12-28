@@ -16,8 +16,7 @@
 //! - **Prefetch** (`POST /api/v1/presentations/{id}/thumbnails` or the `prefetchThumbnails`
 //!   command) queues every slide of a presentation behind interactive requests.
 
-use crate::engine::{Cmd, ThumbJob};
-use crate::preview::encode_jpeg;
+use crate::pictures::encode_jpeg;
 use crate::show::{background_for, doc_slides};
 use crate::{Shared, lock};
 use axum::body::Bytes;
@@ -28,6 +27,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{oneshot, watch};
+use vesper_display::drawing::ThumbJob;
 
 /// Memory cache budget, bytes.
 pub const MEMORY_BUDGET: usize = 64 << 20;
@@ -342,10 +342,9 @@ impl Thumbnails {
             height: spec.height,
             interactive,
             transparent: false,
-            export: false,
             reply,
         };
-        if !self.shared.send_render(Cmd::Thumbnail(Box::new(job))) {
+        if !self.shared.drawer.draw(job) {
             return Err(ApiError::new(
                 ErrorCode::Unavailable,
                 "the renderer is not running",
@@ -426,10 +425,9 @@ impl Thumbnails {
             height,
             interactive: true,
             transparent: true,
-            export: false,
             reply,
         };
-        if !self.shared.send_render(Cmd::Thumbnail(Box::new(job))) {
+        if !self.shared.drawer.draw(job) {
             return Err(ApiError::new(
                 ErrorCode::Unavailable,
                 "the renderer is not running",

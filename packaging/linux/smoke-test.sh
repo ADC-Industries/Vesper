@@ -471,6 +471,12 @@ podman exec "$name" bash -euc '
   again=""; for i in $(seq 30); do again="$(pid_of desk)"; [ -n "$again" ] && [ "$again" != "$desk" ] && break; sleep 1; done
   [ -n "$again" ] && [ "$again" != "$desk" ] || fail "the desk program is not back"
   test "$(pid_of control)" = "$control" && test "$(pid_of node)" = "$new" || fail "the other programs did not go on"
+  # The display program killed: the others go on, and it is back.
+  display="$(pid_of display)"; [ -n "$display" ] || fail "no display program"
+  kill -KILL "$display"
+  shown=""; for i in $(seq 30); do shown="$(pid_of display)"; [ -n "$shown" ] && [ "$shown" != "$display" ] && break; sleep 1; done
+  [ -n "$shown" ] && [ "$shown" != "$display" ] || fail "the display program is not back"
+  test "$(pid_of control)" = "$control" && test "$(pid_of desk)" = "$again" || fail "the other programs did not go on"
   # The server started (and restarted) without re-owning the machine'"'"'s folder or what a
   # separately installed Node keeps there.
   install -m 0660 -g idn /dev/null /run/idn-node/installed-node.lock

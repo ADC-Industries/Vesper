@@ -409,7 +409,7 @@ fn bad_field(field: &str, msg: impl Into<String>) -> ConfigError {
 }
 
 /// Longest timer duration / start value, seconds (99 hours).
-pub const MAX_TIMER_SECONDS: f64 = 99.0 * 3600.0;
+pub const MAX_TIMER_SECONDS: f64 = crate::timers::MAX_VALUE;
 
 fn validate_timer(t: &Timer) -> Result<(), ConfigError> {
     check_name(&t.name, "timer")?;

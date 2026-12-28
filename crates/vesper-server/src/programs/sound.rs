@@ -1,124 +1,104 @@
-//! Vesper's program sound for the desk program: an IDN source on this machine only, announced
-//! nowhere, which the desk receives through IDN's same-machine path. Nothing here holds sound
-//! back: a block goes out as the sound engine mixed it, and into the desk as it came.
+//! What the display program lends ([`vesper_display::lent`]) as the others take it: Vesper's
+//! program sound for the desk and the stream's mix, and where a screen's pictures are. All of
+//! it goes over IDN on this machine. Nothing here holds sound back.
 
-use super::told::Facts;
 use crate::cantor::{ProgramSound, SoundBlock};
-use crate::lock;
-use idn_open_protocol::api::{
-    AudioBlock, AudioOptions, Output, OutputConfig, Publisher, PublisherConfig,
-};
 use idn_open_protocol::input::{Input, InputConfig, InputEvent};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::runtime::Handle;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use vesper_display::lent::{self, Place};
+use vesper_programs::local::{Client, Heard};
 
-/// A source or a receiver that couldn't be opened is tried again after this.
+/// A receiver that couldn't be opened is tried again after this.
 const AGAIN: Duration = Duration::from_secs(1);
 
-/// The control program's end: the source, made when the desk first runs.
-#[derive(Default)]
-pub struct Source {
-    port: Arc<Mutex<Option<u16>>>,
-    stop: Arc<AtomicBool>,
+/// The way to what the display lends.
+#[derive(Clone)]
+pub struct Lender {
+    display: Client,
+    rt: Handle,
 }
 
-impl Source {
-    /// Sends what `tap` gives, while `wanted` (the desk runs).
-    pub fn start(
-        tap: impl Fn() -> Option<audio::TapReceiver> + Send + 'static,
-        wanted: impl Fn() -> bool + Send + 'static,
-    ) -> Source {
-        let s = Source::default();
-        let (port, stop) = (s.port.clone(), s.stop.clone());
-        let run = move || {
-            let mut out: Option<(Publisher, Output)> = None;
-            let mut said = false;
-            while !stop.load(Ordering::Relaxed) {
-                if !wanted() {
-                    std::thread::sleep(Duration::from_millis(100));
-                    continue;
-                }
-                if out.is_none() {
-                    match open() {
-                        Ok(o) => {
-                            *lock(&port) = Some(o.1.port());
-                            out = Some(o);
-                        }
-                        Err(e) => {
-                            if !std::mem::replace(&mut said, true) {
-                                tracing::warn!("Vesper's sound can't be given to the desk: {e}");
-                            }
-                            std::thread::sleep(AGAIN);
-                            continue;
-                        }
-                    }
-                }
-                let (Some((_, o)), Some(tap)) = (&out, tap()) else {
-                    std::thread::sleep(AGAIN);
-                    continue;
-                };
-                while !stop.load(Ordering::Relaxed) && wanted() {
-                    if let Some(b) = tap.recv_timeout(Duration::from_millis(100)) {
-                        send(o, &b, &mut said);
-                        tap.recycle(b);
-                    }
-                }
-            }
-        };
-        if let Err(e) = std::thread::Builder::new()
-            .name("desk-program-sound".into())
-            .spawn(run)
-        {
-            tracing::warn!("Vesper's sound can't be given to the desk: {e}");
+impl Lender {
+    /// `display`: its listener. (In a Tokio runtime.)
+    pub fn new(display: Client) -> Lender {
+        Lender {
+            display,
+            rt: Handle::current(),
         }
-        s
     }
 
-    /// Where it is on this machine, once it is there.
-    pub fn port(&self) -> Option<u16> {
-        *lock(&self.port)
+    /// Vesper's program sound.
+    pub fn sound(&self) -> Received {
+        Received::new(self.follow(lent::SOUND.into()))
+    }
+
+    /// A screen's pictures.
+    pub fn screen(&self, id: model::ScreenId) -> Loan {
+        self.follow(lent::screen_path(id))
+    }
+
+    fn follow(&self, path: String) -> Loan {
+        let (tx, at) = watch::channel(At::default());
+        let display = self.display.clone();
+        let task = self.rt.spawn(async move {
+            loop {
+                // (At the same place again after the display started again, if it can be.)
+                let before = tx.borrow().port.unwrap_or(0);
+                let hear = |h| match h {
+                    Heard::Event(v) => {
+                        if let Ok(Place { port }) = serde_json::from_value(v) {
+                            tx.send_modify(|a| {
+                                a.port = Some(port);
+                                a.source += 1;
+                            });
+                        }
+                        true
+                    }
+                    Heard::Lost(_) => false,
+                };
+                (display.clone())
+                    .follow(&format!("{path}?port={before}"), hear)
+                    .await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        Loan { at, task }
     }
 }
 
-impl Drop for Source {
+/// Where a source is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct At {
+    port: Option<u16>,
+    /// Counts the sources: another one may be at the same port.
+    source: u64,
+}
+
+/// One thing the display lends, for as long as this is held.
+pub struct Loan {
+    at: watch::Receiver<At>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Loan {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.task.abort();
     }
 }
 
-fn open() -> std::io::Result<(Publisher, Output)> {
-    let publisher = Publisher::new(PublisherConfig {
-        mdns: Some(false),
-        monitoring: false,
-        listing: false,
-        link: None,
-        unlisted: true,
-        local_only: true,
-        ..PublisherConfig::default()
-    })?;
-    let out = Output::new(&publisher, OutputConfig::new("Vesper program sound"))?;
-    Ok((publisher, out))
+impl Loan {
+    /// The port on this machine where it is, or was last while the display is away.
+    pub fn port(&self) -> Option<u16> {
+        self.at.borrow().port
+    }
 }
 
-fn send(out: &Output, b: &audio::TapBlock, said: &mut bool) {
-    if b.channels == 0 {
-        return;
-    }
-    let (mut left, mut right) = (Vec::new(), Vec::new());
-    for frame in b.data.chunks_exact(b.channels) {
-        left.push(frame[0]);
-        right.push(*frame.get(1).unwrap_or(&frame[0]));
-    }
-    if left.is_empty() {
-        return;
-    }
-    let block = AudioBlock::new(media::AUDIO_RATE, vec![left, right]);
-    if let Err(e) = out.send_audio(block, AudioOptions::default())
-        && !std::mem::replace(said, true)
-    {
-        tracing::warn!("Vesper's sound isn't taken for the desk: {e}");
+impl crate::transept::ScreenPlace for Loan {
+    fn port(&self) -> Option<u16> {
+        Loan::port(self)
     }
 }
 
@@ -128,11 +108,11 @@ fn since(timestamp: i64) -> Duration {
     now.saturating_sub(Duration::from_micros(timestamp.max(0) as u64 / 10))
 }
 
-/// The desk program's end: the source at the port the control program last told. Another port
-/// (that program started again) is opened as soon as it is known.
+/// Vesper's program sound as it comes. A new source (the display started again) is opened as
+/// soon as it is known.
 pub struct Received {
-    facts: watch::Receiver<Facts>,
-    input: Option<(u16, Input)>,
+    loan: Loan,
+    input: Option<(u64, Input)>,
     failed: Option<Instant>,
     /// How long each of this source's first blocks took from the other program, until said.
     took: Option<Vec<Duration>>,
@@ -142,9 +122,9 @@ pub struct Received {
 const TELLING: usize = 200;
 
 impl Received {
-    pub fn new(facts: watch::Receiver<Facts>) -> Received {
+    fn new(loan: Loan) -> Received {
         Received {
-            facts,
+            loan,
             input: None,
             failed: None,
             took: None,
@@ -154,12 +134,12 @@ impl Received {
 
 impl ProgramSound for Received {
     fn next(&mut self, timeout: Duration, block: &mut SoundBlock) -> bool {
-        let port = self.facts.borrow().sound;
-        if self.input.as_ref().map(|(p, _)| *p) != port {
+        let at = *self.loan.at.borrow();
+        if self.input.as_ref().map(|(s, _)| *s) != at.port.map(|_| at.source) {
             self.input = None;
-            let Some(port) = port.filter(|_| self.failed.is_none_or(|t| t.elapsed() >= AGAIN))
+            let Some(port) = (at.port).filter(|_| self.failed.is_none_or(|t| t.elapsed() >= AGAIN))
             else {
-                std::thread::sleep(timeout);
+                std::thread::sleep(timeout.min(Duration::from_millis(10)));
                 return false;
             };
             let opened = Input::open(InputConfig {
@@ -169,7 +149,7 @@ impl ProgramSound for Received {
             });
             match opened {
                 Ok(i) => {
-                    self.input = Some((port, i));
+                    self.input = Some((at.source, i));
                     self.took = Some(Vec::new());
                     self.failed = None;
                 }
@@ -196,11 +176,7 @@ impl ProgramSound for Received {
             if took.len() == TELLING {
                 took.sort();
                 let (median, most) = (took[TELLING / 2], took[TELLING - 1]);
-                tracing::info!(
-                    ?median,
-                    ?most,
-                    "Vesper's sound comes from the control program"
-                );
+                tracing::info!(?median, ?most, "Vesper's sound comes from the display");
                 self.took = None;
             }
         }
@@ -219,18 +195,22 @@ impl ProgramSound for Received {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lock;
+    use std::sync::{Arc, Mutex};
 
     /// The sound on its way from one program to the other: every sample, in order, and nothing
     /// that holds it back (`docs/PROGRAMS-PLAN.md`: at most 30 ms).
     #[test]
     fn the_program_sound_reaches_the_desk_whole_and_at_once() {
         const BLOCK: usize = 480;
-        let (_publisher, out) = open().unwrap();
-        let (_tell, facts) = watch::channel(Facts {
-            sound: Some(out.port()),
-            ..Facts::default()
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let out = lent::open_sound(0).unwrap();
+        let (_tell, at) = watch::channel(At {
+            port: Some(out.port()),
+            source: 1,
         });
-        let mut desk = Received::new(facts);
+        let task = rt.spawn(async {});
+        let mut desk = Received::new(Loan { at, task });
         // (Connected once the first block came.)
         let warm = |n: i32| audio::TapBlock {
             channels: 2,
@@ -244,14 +224,14 @@ mod tests {
         let end = Instant::now() + Duration::from_secs(20);
         while !desk.next(Duration::from_millis(5), &mut got) {
             assert!(Instant::now() < end, "connected");
-            send(&out, &warm(0), &mut false);
+            lent::send_sound(&out, &warm(0)).unwrap();
         }
         let sent = Arc::new(Mutex::new(Vec::new()));
         let (s, n) = (sent.clone(), 300);
         let sender = std::thread::spawn(move || {
             for i in 1..=n {
                 lock(&s).push(Instant::now());
-                send(&out, &warm(i), &mut false);
+                lent::send_sound(&out, &warm(i)).unwrap();
                 std::thread::sleep(Duration::from_millis(10));
             }
             out

@@ -2,12 +2,12 @@
 //! needs of it ([`Host`]), and the show's cues for its automatic markers. Its routes, and who
 //! may use them, are in `api/cantor.rs`.
 
+use crate::Shared;
 use crate::cantor::markers::ShowCue;
 use crate::cantor::{
     Discovery, Host, LibraryItem, MEMBER_DIR, MEMBER_NAME, PhoneSite, ProgramSound, SiteToken,
-    SoundBlock, VoiceAdmin, alerts,
+    VoiceAdmin, alerts,
 };
-use crate::{Shared, live_sources};
 use idn_library::server::LibraryServer;
 use idn_open_protocol::trust::Enrollment;
 use idn_site_manager::typed::TokenAud;
@@ -53,28 +53,6 @@ impl DeskHost {
     }
 }
 
-/// A tap of Vesper's program audio bus.
-struct Tap(audio::TapReceiver);
-
-impl ProgramSound for Tap {
-    fn next(&mut self, timeout: Duration, block: &mut SoundBlock) -> bool {
-        let Some(b) = self.0.recv_timeout(timeout) else {
-            return false;
-        };
-        block.rate = media::AUDIO_RATE;
-        block.left.clear();
-        block.right.clear();
-        if b.channels > 0 {
-            for frame in b.data.chunks_exact(b.channels) {
-                block.left.push(frame[0]);
-                block.right.push(*frame.get(1).unwrap_or(&frame[0]));
-            }
-        }
-        self.0.recycle(b);
-        !block.left.is_empty()
-    }
-}
-
 impl Host for DeskHost {
     fn discovery(&self) -> Discovery {
         let Some(sh) = self.server.upgrade() else {
@@ -82,7 +60,7 @@ impl Host for DeskHost {
         };
         Discovery {
             mdns: sh.mdns_on.load(Ordering::Relaxed),
-            server: live_sources::discovery_server(&sh),
+            server: crate::display_link::discovery_server(&sh),
             node: sh.mosaic.machine_node(),
             node_awaited: sh.mosaic.node_awaited(),
         }
@@ -90,7 +68,7 @@ impl Host for DeskHost {
 
     fn program_sound(&self) -> Option<Box<dyn ProgramSound>> {
         let sh = self.server.upgrade()?;
-        Some(Box::new(Tap(sh.sound.engine.tap())))
+        Some(Box::new(sh.lender.get()?.sound()))
     }
 
     fn status_changed(&self, cantor: CantorStatus) {

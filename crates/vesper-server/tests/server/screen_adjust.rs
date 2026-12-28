@@ -45,7 +45,7 @@ async fn wait_screen(
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let f = server
-            .shared
+            .display
             .screen(screen)
             .and_then(|rt| rt.latest.lock().unwrap().clone());
         if let Some(f) = f
@@ -67,7 +67,7 @@ async fn color_and_corner_pin_apply_live_and_persist() {
     let fx = fixture("screen-adjust");
     let server = start_with_png(&fx).await;
     let addr = server.addr;
-    let sh = server.shared.clone();
+    let sh = server.display.clone();
     let id = fx.audience.id;
     let path = format!("/api/v1/screens/{}", id.0);
     let rt = sh.screen(id).expect("audience runs");

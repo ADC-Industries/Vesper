@@ -8,14 +8,21 @@
 //!     │ REST /api/v1/*   WebSocket /api/v1/ws        (auth: site API key or same machine)
 //!     ▼
 //!  api / ws ──commands (in order)──► show actor ──state + revision──► every WebSocket
-//!     │                                  │ publishes ShowState
-//!     │ thumbnails (low priority)        ▼
-//!     └──────────────────────────► render thread (Renderer, wgpu) ◄── wake
-//!                                        │ renders changed screens first, then thumbnails
+//!     │ thumbnails                       │ ▲
+//!     ▼             states with the      │ │ done, what plays, status, answers
+//!   drawer          documents they name  ▼ │
+//!  ══════════════ one connection (wire, display_link) ═══════════════════════════════════
+//!  display: follower ──► players, mixer, captions, recording, screens and outputs
+//!              │
+//!              └─state─► render thread (Renderer, wgpu)
+//!                              │
 //!        preview JPEGs ◄── latest frame per screen ──► one clock thread per screen
 //!                                                       │ offers the latest frame, never waits
 //!                                        one worker thread per output (IDN, PNG, ffplay)
 //! ```
+//!
+//! Everything below the line is [`display`]; it can't reach what is above it, and what is
+//! above reaches it through the connection only.
 //!
 //! - [`data`] (from `vesper-codex`): loads a `pro-import`-style data directory, migrating every
 //!   document: this box's documents ([`ShowData`]) and the collection content it shows
@@ -24,9 +31,11 @@
 //!   clear groups, looks), and how a screen turns the state into layers.
 //! - [`actor`]: the single owner of the show state. Applies commands one at a time and
 //!   broadcasts the full [`protocol::ShowState`] with a monotonic revision after every change
-//!   (no locks are held across awaits; the render thread gets a copy).
-//! - [`engine`]: the render thread (live screens first, then queued thumbnails) and one clock
-//!   thread per screen (re-sends the latest frame at the screen's frame rate).
+//!   (no locks are held across awaits; the display gets a copy).
+//! - [`display`]: everything seen and heard; [`follow`] makes it match the states that
+//!   [`display_link`] sends, in the words of [`wire`], with the documents [`bundle`] picks.
+//! - [`engine`]: the render thread and one clock thread per screen (re-sends the latest frame
+//!   at the screen's frame rate). [`drawer`]: thumbnails and other pictures nobody sees live.
 //! - [`outputs`]: sink worker threads built from the machine's output bindings and CLI flags
 //!   (mode / alpha overrides, video delay).
 //! - [`config`] / [`store`]: editing screens and output bindings (validation, revisions,
@@ -94,7 +103,6 @@
 pub mod actor;
 pub mod api;
 pub mod audio_inputs;
-pub mod captions;
 pub mod ccli;
 pub mod cloud_restore;
 pub mod codex;
@@ -103,44 +111,35 @@ pub mod config;
 pub mod content;
 pub mod desk;
 pub mod desk_link;
+pub mod display_link;
 pub mod displays;
 pub mod doc_times;
+pub mod drawer;
 pub mod edit;
-pub mod element_video;
-pub mod engine;
 pub mod exports;
 pub mod fonts_missing;
-pub mod gateways;
+pub mod gate;
 pub mod heap;
 pub mod idn_doctor;
 pub mod inputs;
 pub mod last_used;
 pub mod link_api;
-pub mod live;
-pub mod live_sound;
-pub mod live_sources;
 pub mod log_tail;
 pub mod look_import;
 pub mod machine;
 pub mod media_worker;
 pub mod mosaic;
-pub mod outputs;
 pub mod own_address;
-pub mod playback;
 pub mod presence;
 pub mod preview;
 pub mod programs;
 pub mod releases;
 pub mod remote_compat;
 pub mod service_on;
-pub mod show;
 pub mod showdocs;
 pub mod signage;
-pub mod sound;
-pub mod stage;
 pub mod themes;
 pub mod thumbs;
-pub mod timers;
 pub mod transept;
 pub mod transept_sound;
 pub mod transept_streams;
@@ -156,24 +155,29 @@ pub use vesper_site as site;
 pub use vesper_site::auth;
 // Vesper Cantor's desk has its own crate (`crates/vesper-desk`); this server's side is [`desk`].
 pub use vesper_desk as cantor;
+// What control and the display both know has its own crate (`crates/vesper-show`), and so has
+// everything seen and heard (`crates/vesper-display`), which can't reach this one.
+pub use vesper_display::{
+    captions, display, element_video, engine, follow, gateways, live_sound, live_sources, outputs,
+    pictures, playback, sound,
+};
+pub use vesper_show::{bundle, live, playout, shadow, show, stage, timers, wire};
 // The Codex's crate (`crates/vesper-codex`) holds the documents' loading and atomic writes too.
 pub use vesper_codex::{data, store};
 
 use data::ShowData;
-use engine::{Cmd, Engine, ScreenStats};
-use model::Screen;
+pub use display::ScreenRuntime;
 use outputs::DevOutputs;
 use protocol::{
     DiagnosticsReport, DiagnosticsSummary, FontIssueInfo, IssueCount, LoadIssueInfo, NoticeLevel,
     ServerMessage,
 };
-use render::{RenderReport, RenderedFrame, RendererOptions};
+use render::RendererOptions;
 use show::ShowState;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 use tokio::sync::{Notify, broadcast};
@@ -194,6 +198,8 @@ pub struct ServerConfig {
     /// worker pool, see [`engine`]). `font_substitutions` is replaced by the data directory's
     /// table and `<data>/fonts` is added to `font_dirs` when it exists.
     pub renderer: RendererOptions,
+    /// Check that every plan comes out the same from the bundle ([`shadow`]); in debug builds.
+    pub shadow_check: bool,
     /// Requests from 127.0.0.1 / ::1 need no token (the same-machine control app).
     pub trust_localhost: bool,
     /// Advertise the server over mDNS.
@@ -264,6 +270,9 @@ pub struct ServerConfig {
     pub cantor_phone_port: u16,
     /// The way to the desk program, which runs Cantor's desk (`None`: this process does).
     pub desk: Option<vesper_programs::local::Client>,
+    /// The display program, which has the screens, the outputs and the sound (`None`: this
+    /// process does).
+    pub display: Option<display_link::Program>,
 }
 
 impl ServerConfig {
@@ -274,6 +283,7 @@ impl ServerConfig {
             listen: SocketAddr::from(([0, 0, 0, 0], protocol::DEFAULT_PORT)),
             dev: DevOutputs::default(),
             renderer: RendererOptions::default(),
+            shadow_check: cfg!(debug_assertions),
             trust_localhost: true,
             mdns: true,
             ui_dir: None,
@@ -300,6 +310,7 @@ impl ServerConfig {
             launcher_api: format!("http://{}", vesper_launcher::config::DEFAULT_LISTEN),
             cantor_phone_port: protocol::CANTOR_PHONE_PORT,
             desk: None,
+            display: None,
         }
     }
 }
@@ -393,11 +404,10 @@ fn docs_path(kind: showdocs::DocKind) -> &'static str {
 }
 
 impl transept::Host for TranseptHost {
-    fn screen_frame(&self, screen: &str) -> Option<Arc<RenderedFrame>> {
+    fn screen(&self, screen: &str) -> Option<Box<dyn transept::ScreenPlace>> {
         let sh = self.0.upgrade()?;
         let id: model::ScreenId = screen.parse().ok()?;
-        let rt = sh.screen(id)?;
-        lock(&rt.latest).clone()
+        Some(Box::new(sh.lender.get()?.screen(id)))
     }
 
     fn has_screen(&self, screen: &str) -> bool {
@@ -494,75 +504,13 @@ impl transept::Host for TranseptHost {
     }
 }
 
-/// Per-screen runtime shared between the render thread, the screen's clock thread and the
-/// API. Lives as long as the screen exists and is enabled; its configuration can change
-/// underneath (see [`engine::apply_config`]).
-pub struct ScreenRuntime {
-    /// The screen's ID.
-    pub id: model::ScreenId,
-    config: RwLock<Screen>,
-    /// Latest rendered frame.
-    pub latest: Mutex<Option<Arc<RenderedFrame>>>,
-    /// Live numbers.
-    pub stats: Mutex<ScreenStats>,
-    /// Its outputs (the clock offers frames to each one that has no clock of its own).
-    pub outputs: Mutex<Vec<Arc<outputs::OutputRuntime>>>,
-    /// Tells the clock thread to stop.
-    pub(crate) stop: std::sync::atomic::AtomicBool,
-    /// The clock thread.
-    pub(crate) clock: Mutex<Option<std::thread::JoinHandle<()>>>,
-    /// The screen shows an animated test pattern: its clock asks for a render every tick.
-    pub(crate) animated: std::sync::atomic::AtomicBool,
-}
-
-impl ScreenRuntime {
-    /// A runtime for `screen` (no clock, no outputs yet).
-    pub fn new(screen: Screen) -> Self {
-        ScreenRuntime {
-            id: screen.id,
-            config: RwLock::new(screen),
-            latest: Mutex::new(None),
-            stats: Mutex::new(ScreenStats::default()),
-            outputs: Mutex::new(Vec::new()),
-            stop: std::sync::atomic::AtomicBool::new(false),
-            clock: Mutex::new(None),
-            animated: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    /// The screen's current configuration.
-    pub fn screen(&self) -> Screen {
-        self.config
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    /// The screen's frame rate.
-    pub fn frame_rate(&self) -> model::FrameRate {
-        self.config
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .frame_rate
-    }
-
-    pub(crate) fn set_screen(&self, screen: Screen) {
-        *self.config.write().unwrap_or_else(|e| e.into_inner()) = screen;
-    }
-
-    /// Snapshot of the outputs.
-    pub fn outputs(&self) -> Vec<Arc<outputs::OutputRuntime>> {
-        lock(&self.outputs).clone()
-    }
-}
-
 /// How often what waits for the machine's IDN Node is looked at ([`Shared::look_for_node`]).
 const NODE_LOOK: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Notices kept for clients that connect later.
 const RECENT_NOTICES: usize = 20;
 
-/// State shared by the API, the show actor and the render thread.
+/// State shared by the API and the show actor: the control side.
 pub struct Shared {
     /// How the server's programs do (see [`programs`]).
     pub programs: programs::Programs,
@@ -597,21 +545,13 @@ pub struct Shared {
     /// The address the API listens on (set once it is bound).
     pub listening: std::sync::OnceLock<SocketAddr>,
     show: Mutex<ShowState>,
-    version: AtomicU64,
-    /// Running screens in sort order (replaced as a whole when the configuration changes).
-    screens: RwLock<Arc<Vec<Arc<ScreenRuntime>>>>,
-    /// Command-line development outputs (added to every screen, including new ones).
-    pub dev: DevOutputs,
-    /// Serializes configuration changes of the engine.
-    pub(crate) config_lock: Mutex<()>,
+    /// The way to the display: screens, players, sound ([`display_link`]).
+    pub display: display_link::DisplayLink,
+    /// Its program sound and its screens' pictures, for the desk and the switcher.
+    pub lender: std::sync::OnceLock<programs::sound::Lender>,
     /// Deduplicated render diagnostics.
     pub diagnostics: Mutex<Diagnostics>,
-    /// The GPU adapter the renderer uses (set once the renderer is up).
-    pub adapter: Mutex<Option<render::AdapterSummary>>,
-    /// The renderer's cache sizes, published by the render thread every few seconds
-    /// (`/server/stats`).
-    pub render_caches: Mutex<Vec<render::CacheSize>>,
-    /// Installed font families and the fallback family (set once the renderer is up, again
+    /// Installed font families and the fallback family (set once the drawer is up, again
     /// whenever the media library's fonts it takes in change).
     pub fonts: Mutex<(Vec<render::FontFamily>, String)>,
     /// Up with every change of [`Shared::fonts`].
@@ -626,14 +566,10 @@ pub struct Shared {
     pub print_fonts: exports::PrintFonts,
     /// Slide exports: their spool folder, one at a time.
     pub slide_exports: exports::SlideExports,
-    /// The renderer's image decoder (set once the renderer is up; counters for diagnostics
-    /// and tests).
-    pub decoder: std::sync::OnceLock<Arc<render::ImageDecoder>>,
     /// The renderer's font options (fonts, fallback, substitutions), for [`Shared::measurer`].
     font_options: RendererOptions,
     /// Text layout off the render thread (scripture splits), built on first use.
     measurer: std::sync::OnceLock<Mutex<render::TextMeasurer>>,
-    wake: Mutex<Sender<Cmd>>,
     /// Server start time.
     pub started: Instant,
     /// Events for every WebSocket (notices, document changes).
@@ -647,35 +583,16 @@ pub struct Shared {
     pub auth: auth::Auth,
     /// The site (the Site Manager module).
     pub site: Arc<site::Site>,
-    /// Video players by play ID (see [`playback`]); kept in step with the show state by the
-    /// show actor.
-    pub videos: Mutex<std::collections::HashMap<u64, Arc<playback::LiveVideo>>>,
-    /// Video elements of the live slide playing with sound (see [`element_video`]); kept in
-    /// step with the show state by the show actor.
-    pub element_plays: element_video::ElementPlays,
-    /// The video-input layer's live source whose sound plays (see [`live_sound`]); kept in
-    /// step with the show state by the show actor.
-    pub live_sound: Mutex<Option<live_sound::Playing>>,
+    /// Thumbnails, the editor's pictures and exports ([`drawer`]).
+    pub drawer: drawer::Drawer,
+    /// What the bundle draws against what the documents draw ([`shadow`]).
+    pub shadow: shadow::Shadow,
     /// Video thumbnails (JPEG) by file, size, modification time and width.
     pub video_thumbs: Mutex<thumbs::BytesLru>,
     /// Durations of video files without a probe in their asset, by path.
     pub video_durations: Mutex<std::collections::HashMap<PathBuf, Option<f64>>>,
-    /// The audio bus.
-    pub sound: sound::Hub,
-    /// Live network video sources and their receivers (see [`live_sources`]).
-    pub live_sources: live_sources::LiveSources,
-    /// The box's physical displays (see [`displays`]).
-    pub displays: displays::Displays,
-    /// The "Keep in step" groups of IDN outputs and their senders (see [`outputs::StepGroups`]).
-    pub step_groups: Arc<outputs::StepGroups>,
-    /// Plays of the audio layer by play ID (kept in step with the show state by the actor).
-    pub audios: Mutex<std::collections::HashMap<u64, Arc<sound::LiveAudio>>>,
     /// Who has what open, and the edit locks (see [`presence`]).
     pub presence: presence::Presence,
-    /// Live captions (see [`captions`]).
-    pub captions: captions::Hub,
-    /// Recording and streaming screens (see [`gateways`]).
-    pub gateways: gateways::Gateways,
     /// CCLI song usage (see [`ccli`]).
     pub ccli: ccli::CcliLog,
     /// When this server last showed each presentation and playlist live (see [`last_used`]).
@@ -738,7 +655,7 @@ impl Shared {
     pub fn transept_discovery(&self) -> transept::Discovery {
         transept::Discovery {
             mdns: self.mdns_on.load(Ordering::Relaxed),
-            server: live_sources::discovery_server(self),
+            server: display_link::discovery_server(self),
             // The renderer's device, when it is a hardware GPU (a software adapter composites
             // slower than the engine's CPU path).
             gpu: render::process_device()
@@ -846,33 +763,24 @@ impl Shared {
         self.transept_follows(&old, &data);
     }
 
-    /// Render-side version of the show state (bumped on every publish).
-    pub fn version(&self) -> u64 {
-        self.version.load(Ordering::Acquire)
-    }
-
-    /// The render-side copy of the show state.
+    /// The show state (as the show actor has it).
     pub fn state(&self) -> ShowState {
         lock(&self.show).clone()
     }
 
-    /// Hands a new show state to the render thread (called by the show actor only).
-    pub fn publish(&self, state: ShowState) {
-        *lock(&self.show) = state;
-        self.version.fetch_add(1, Ordering::AcqRel);
-        self.send_render(Cmd::Wake);
+    /// Puts a show state on the screens (the show actor only); the display's number for it.
+    pub(crate) fn publish(&self, state: ShowState) -> u64 {
+        *lock(&self.show) = state.clone();
+        let data = self.data();
+        if self.shadow.on() {
+            (self.shadow).planned(&data, &state, self.signage.programme());
+        }
+        self.display.show(data, state)
     }
 
-    /// Asks the render thread to plan every screen again without a show state change (signage
-    /// channels' new pictures).
-    pub fn wake_render(&self) {
-        self.version.fetch_add(1, Ordering::AcqRel);
-        self.send_render(Cmd::Wake);
-    }
-
-    /// Sends a message to the render thread (false when it is gone).
-    pub fn send_render(&self, cmd: Cmd) -> bool {
-        lock(&self.wake).send(cmd).is_ok()
+    /// The show state is as the display told; it knows.
+    pub(crate) fn keep_state(&self, state: &ShowState) {
+        *lock(&self.show) = state.clone();
     }
 
     /// Logs a notice and sends it to every client (and to clients that connect soon after).
@@ -970,39 +878,6 @@ impl Shared {
     pub fn reset_announced(&self) {
         lock(&self.announced).clear();
     }
-
-    /// The running screens, in sort order.
-    pub fn screens(&self) -> Arc<Vec<Arc<ScreenRuntime>>> {
-        self.screens
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    pub(crate) fn set_screens(&self, list: Vec<Arc<ScreenRuntime>>) {
-        *self.screens.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(list);
-    }
-
-    /// Screen runtime by ID.
-    pub fn screen(&self, id: model::ScreenId) -> Option<Arc<ScreenRuntime>> {
-        self.screens().iter().find(|s| s.id == id).cloned()
-    }
-
-    /// The live audio of a play.
-    pub fn live_audio(&self, play: u64) -> Option<Arc<sound::LiveAudio>> {
-        lock(&self.audios).get(&play).cloned()
-    }
-
-    /// The live video of a play.
-    pub fn video(&self, play: u64) -> Option<Arc<playback::LiveVideo>> {
-        lock(&self.videos).get(&play).cloned()
-    }
-
-    /// Asks the render thread to re-render (screens were added or reconfigured).
-    pub fn rerender(&self) {
-        self.version.fetch_add(1, Ordering::AcqRel);
-        self.send_render(Cmd::Wake);
-    }
 }
 
 /// A font that did not resolve exactly, with its use count.
@@ -1031,19 +906,17 @@ pub struct Diagnostics {
 }
 
 impl Diagnostics {
-    /// Adds a renderer report.
-    pub fn merge(&mut self, r: &RenderReport) {
-        for f in &r.fonts {
-            let matched = format!("{:?}", f.matched);
-            let matched = matched[..1].to_lowercase() + &matched[1..];
+    /// Adds a renderer's report.
+    pub fn merge(&mut self, r: wire::Report) {
+        for (postscript, f) in r.fonts {
             let key = format!(
                 "{}|{}|{}|{:?}|{}|{}|{}|{}",
-                f.requested.family,
-                f.requested.weight,
-                f.requested.italic,
-                f.requested.postscript_name,
+                f.family,
+                f.weight,
+                f.italic,
+                postscript,
                 f.used_family,
-                matched,
+                f.matched,
                 f.synthetic_bold,
                 f.synthetic_italic
             );
@@ -1051,31 +924,24 @@ impl Diagnostics {
                 Some(e) => e.info.uses += f.uses,
                 None => {
                     self.fonts_changed = true;
-                    self.fonts.insert(
-                        key,
-                        FontDiag {
-                            info: FontIssueInfo {
-                                family: f.requested.family.clone(),
-                                weight: f.requested.weight as u32,
-                                italic: f.requested.italic,
-                                used_family: f.used_family.clone(),
-                                matched,
-                                synthetic_bold: f.synthetic_bold,
-                                synthetic_italic: f.synthetic_italic,
-                                uses: f.uses,
-                            },
-                        },
-                    );
+                    self.fonts.insert(key, FontDiag { info: f });
                 }
             }
         }
-        for m in &r.media {
-            self.media_issue(&m.source, &m.problem, m.uses);
+        for (source, problem, uses) in &r.media {
+            self.media_issue(source, problem, *uses);
         }
-        for (u, n) in &r.unsupported {
-            let e = self.unsupported.entry(u.clone()).or_default();
+        for (u, n) in r.unsupported {
+            let e = self.unsupported.entry(u).or_default();
             if *e == 0 {
                 self.unsupported_changed = true;
+            }
+            *e += n;
+        }
+        for (text, n) in r.notes {
+            let e = self.notes.entry(text.clone()).or_default();
+            if *e == 0 {
+                self.new_note = Some(text);
             }
             *e += n;
         }
@@ -1092,20 +958,6 @@ impl Diagnostics {
     /// it shows in the diagnostics list with no uses yet.
     pub fn known_missing(&mut self, why: &str) {
         self.media_issue(why, "not located", 0);
-    }
-
-    /// Records a server-side issue: `kind` `media` = a background that could not be located,
-    /// anything else = a note.
-    pub fn note(&mut self, kind: &str, text: &str) {
-        if kind == "media" {
-            self.media_issue(text, "not located", 1);
-            return;
-        }
-        let e = self.notes.entry(text.to_string()).or_default();
-        if *e == 0 {
-            self.new_note = Some(text.to_string());
-        }
-        *e += 1;
     }
 
     /// The rolling notices that changed since the last call: `(level, message, key)`.
@@ -1217,7 +1069,7 @@ impl Diagnostics {
         };
         let data = shared.data();
         DiagnosticsReport {
-            adapter: lock(&shared.adapter).as_ref().map(|a| a.to_string()),
+            adapter: (shared.display.status().adapter.as_ref()).map(|a| a.to_string()),
             uptime_seconds: shared.started.elapsed().as_secs(),
             fonts: self.fonts_sorted(),
             missing_media: self
@@ -1248,12 +1100,38 @@ impl Diagnostics {
     }
 }
 
-/// A running server (API + show actor + render thread + outputs + mDNS).
+/// How long the start waits for the display program. (The first start of one may have to wait
+/// for the GPU's driver.)
+const DISPLAY_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The display side where it runs in this process: tests look into it, nothing else does.
+#[derive(Clone)]
+pub struct OwnDisplay(Option<Arc<display::DisplaySide>>);
+
+impl std::ops::Deref for OwnDisplay {
+    type Target = Arc<display::DisplaySide>;
+
+    fn deref(&self) -> &Self::Target {
+        (self.0.as_ref()).expect("the display is a program of its own")
+    }
+}
+
+impl OwnDisplay {
+    fn finish(&self) {
+        if let Some(d) = &self.0 {
+            display::Display::finish(d);
+        }
+    }
+}
+
+/// A running server (API + show actor + display + mDNS).
 pub struct RunningServer {
     /// The address the API listens on.
     pub addr: SocketAddr,
     /// Shared state (tests inspect it).
     pub shared: Arc<Shared>,
+    /// The display side.
+    pub display: OwnDisplay,
     shutdown: Option<tokio::sync::watch::Sender<bool>>,
     /// Stops the media jobs (probes and media preparation) first thing in a shutdown, before
     /// anything else stops: a conversion cut off by the stop is kept for the next start, never
@@ -1271,18 +1149,16 @@ impl RunningServer {
         if let Some(ad) = self.mdns.take() {
             tokio::task::spawn_blocking(move || ad.stop()).await?;
         }
-        let sh = self.shared.clone();
+        let (sh, side) = (self.shared.clone(), self.display.clone());
         tokio::task::spawn_blocking(move || {
             // First, while the render thread still runs: recordings are finished (trailer
             // written) and streams closed (X3-1).
-            sh.gateways.shutdown();
+            side.finish();
             sh.mirror.stop();
             sh.codex_link.stop();
             sh.site.shutdown();
             sh.codex_member.stop();
             sh.library.stop();
-            sh.live_sources.shutdown();
-            sh.captions.stop();
             sh.transept_streams.shutdown();
             sh.transept_sound.shutdown();
             sh.transept.stop();
@@ -1292,10 +1168,16 @@ impl RunningServer {
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(true);
         }
-        match self.task.take() {
+        let done = match self.task.take() {
             Some(task) => task.await?,
             None => Ok(()),
+        };
+        let sh = self.shared.clone();
+        let check = tokio::task::spawn_blocking(move || sh.shadow.stop()).await;
+        if let Err(e) = check {
+            std::panic::resume_unwind(e.into_panic());
         }
+        done
     }
 
     /// The current pairing code (what the server log shows; empty at a relay that has no code
@@ -1322,8 +1204,9 @@ impl Drop for RunningServer {
         let _ = self.media_stop.send(true);
         let _ = tx.send(true);
         let (sh, mdns) = (self.shared.clone(), self.mdns.take());
+        let side = self.display.clone();
         let stop = move || {
-            sh.gateways.shutdown();
+            side.finish();
             sh.mirror.stop();
             sh.codex_link.stop();
             sh.library.stop();
@@ -1332,8 +1215,6 @@ impl Drop for RunningServer {
             }
             sh.site.shutdown();
             sh.codex_member.stop();
-            sh.live_sources.shutdown();
-            sh.captions.stop();
             sh.transept_streams.shutdown();
             sh.transept_sound.shutdown();
             sh.transept.stop();
@@ -1345,6 +1226,8 @@ impl Drop for RunningServer {
         {
             tracing::warn!("stopping the dropped server's site: {e}");
         }
+        // (Debug builds only, where it may wait a moment.)
+        self.shared.shadow.stop();
     }
 }
 
@@ -1509,17 +1392,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     // whenever they change.
     let library_fonts = render::LibraryFonts::new();
     ropts.library_fonts = Some(library_fonts.clone());
-    {
-        let lf = library_fonts.clone();
-        library.set_font_sink(Box::new(move |files| {
-            if lf.set(files) {
-                tracing::info!("the media library's fonts on this box changed");
-            }
-        }));
-    }
 
-    let (tx, rx) = std::sync::mpsc::channel();
-    let initial = ShowState::initial(&data, show::load_live_look(&data.root));
+    let mut initial = ShowState::initial(&data, show::load_live_look(&data.root));
     let transept = Arc::new(transept::Transept::load(&config.data_dir, events.clone()));
     let transept_sound = Arc::new(transept_sound::TranseptSound::new(
         transept.clone(),
@@ -1533,7 +1407,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     ));
     let shared = Arc::new(Shared {
         programs: config.programs.clone(),
-        decoder: std::sync::OnceLock::new(),
         show: Mutex::new(initial.clone()),
         data: RwLock::new(data.clone()),
         codex: RwLock::new(Arc::new(codex)),
@@ -1549,22 +1422,17 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         adopt: codex::adopt::Adopter::new(),
         mdns_on: std::sync::atomic::AtomicBool::new(false),
         listening: std::sync::OnceLock::new(),
-        version: AtomicU64::new(0),
-        screens: RwLock::new(Arc::new(Vec::new())),
-        dev: config.dev.clone(),
-        config_lock: Mutex::new(()),
+        display: Default::default(),
+        lender: Default::default(),
         diagnostics: Mutex::new(Diagnostics::default()),
-        adapter: Mutex::new(None),
-        render_caches: Mutex::new(Vec::new()),
         fonts: Mutex::new((Vec::new(), String::new())),
         fonts_generation: AtomicU64::new(0),
-        library_fonts,
+        library_fonts: library_fonts.clone(),
         fonts_missing_memo: Mutex::new(None),
         print_fonts: exports::PrintFonts::new(ropts.font_dirs.clone(), ropts.system_fonts),
         slide_exports: exports::SlideExports::new(config.data_dir.join("export-spool")),
         font_options: ropts.clone(),
         measurer: std::sync::OnceLock::new(),
-        wake: Mutex::new(tx.clone()),
         started: Instant::now(),
         presence: presence::Presence::new(events.clone()),
         updates: updates::Updates::open(&config.data_dir, &config.update_keys)?,
@@ -1596,23 +1464,10 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         status_changed: Notify::new(),
         auth,
         site,
-        videos: Mutex::new(Default::default()),
-        element_plays: Default::default(),
-        live_sound: Mutex::new(None),
+        drawer: Default::default(),
+        shadow: Default::default(),
         video_thumbs: Mutex::new(thumbs::BytesLru::new(32 << 20)),
         video_durations: Mutex::new(Default::default()),
-        sound: sound::Hub::start(&data.audio_device, config.audio_device.clone()),
-        live_sources: live_sources::LiveSources::default(),
-        step_groups: Arc::default(),
-        displays: displays::Displays::new(
-            config
-                .displays
-                .clone()
-                .unwrap_or_else(displays::platform_source),
-        ),
-        audios: Mutex::new(Default::default()),
-        captions: captions::Hub::with_options(&data.root, config.captions.clone()),
-        gateways: gateways::Gateways::load(&config.data_dir),
         ccli: ccli::CcliLog::new(&config.data_dir),
         last_used: last_used::LastUsed::new(&config.data_dir),
         cues: service_on::Cues::default(),
@@ -1639,9 +1494,18 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             },
         ),
     });
-    shared.live_sources.bind(Arc::downgrade(&shared));
+    {
+        let (lf, sh) = (library_fonts, Arc::downgrade(&shared));
+        library.set_font_sink(Box::new(move |files| {
+            if let Some(sh) = sh.upgrade() {
+                sh.display.set_fonts(files.clone());
+            }
+            if lf.set(files) {
+                tracing::info!("the media library's fonts on this box changed");
+            }
+        }));
+    }
     programs::watch(&shared);
-    shared.captions.bind(Arc::downgrade(&shared));
     // (Before anything asks the desk: it asks this server for the site and the library.)
     match &*shared.cantor {
         desk_link::DeskLink::Here(c) => {
@@ -1665,18 +1529,69 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         );
     }
 
-    // FFmpeg is probed (once per process) before the render thread makes its GPU device:
-    // the probe stands up FFmpeg's own Vulkan instance and device, and creating an instance
-    // while another thread renders through the Vulkan loader can crash it (see the `render`
-    // crate docs, "One GPU device per process"; M-4).
+    if config.shadow_check {
+        shared.shadow.start();
+    }
+    // FFmpeg is probed before any renderer makes the GPU device ([`display::Display::start`]
+    // says why).
     tokio::task::spawn_blocking(media::warm_up).await?;
-    let sh = shared.clone();
-    let engine = tokio::task::spawn_blocking(move || Engine::start(sh, ropts, tx, rx)).await??;
-    let sh = shared.clone();
-    let d = data.clone();
-    tokio::task::spawn_blocking(move || engine::apply_config(&sh, &d)).await?;
+    // Thumbnails and the like, by a renderer of their own.
+    let (sh, options) = (shared.clone(), ropts.clone());
+    let drawer = tokio::task::spawn_blocking(move || drawer::Drawer::start(sh, options)).await??;
+    (shared.display).set_discovery(display_link::discovery_server(&shared));
+    // The display, spoken with in the same way wherever it runs.
+    let mut own_display = None;
+    let program = match &config.display {
+        Some(p) => p.clone(),
+        None => {
+            let options = display::Options {
+                data_dir: data.root.clone(),
+                dev: config.dev.clone(),
+                renderer: ropts,
+                audio_device: config.audio_device.clone(),
+                sound: data.audio_device.clone(),
+                displays: config.displays.clone(),
+                captions: config.captions.clone(),
+                keep: None,
+            };
+            let mut display =
+                tokio::task::spawn_blocking(move || display::Display::start(options)).await??;
+            let sockets = vesper_programs::talk::SocketFolder::make()?;
+            let key = vesper_programs::talk::Key::random();
+            let at = display.serve(&sockets.place("display"), key.clone())?;
+            own_display = Some((display, sockets));
+            display_link::Program {
+                client: vesper_programs::local::Client::new(key, move || Some(at.clone())),
+                hangs: Arc::new(|| {}),
+            }
+        }
+    };
+    let side = OwnDisplay(own_display.as_ref().map(|(d, _)| d.side.clone()));
+    let _ = (shared.lender).set(programs::sound::Lender::new(program.client.clone()));
+    let (display_stops, stops) = tokio::sync::watch::channel(false);
+    let kept = match display_link::connect(&shared, program, stops, DISPLAY_WAIT).await {
+        Ok(kept) => kept,
+        Err(e) if side.0.is_some() => anyhow::bail!("the display: {e}"),
+        Err(e) => {
+            // (It gets the state when it is there.)
+            tracing::error!("starting without the display: {e}");
+            None
+        }
+    };
+    // Started again beside a display that went on: what it shows stays.
+    let goes_on = kept.is_some();
+    if let Some(mut s) = kept {
+        tracing::info!("the display went on: its state is taken over");
+        s.sent = None;
+        s.effects.clear();
+        s.captions = Default::default();
+        shared.keep_state(&s);
+        initial = s;
+    }
 
-    let show = actor::spawn(shared.clone(), initial);
+    let show = actor::spawn(shared.clone(), initial, goes_on);
+    // The screens and outputs run before the API answers.
+    show.settled().await?;
     let signage_show = show.clone();
     let mirror_show = show.clone();
     let transept_show = show.clone();
@@ -1698,7 +1613,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         codex: shared.codex_server(),
         show,
         thumbs,
-        previews: Arc::new(preview::PreviewHub::default()),
         shutdown: srx.clone(),
         ui_dir: config
             .ui_dir
@@ -1807,8 +1721,16 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             let _ = srx_serve.wait_for(|stop| *stop).await;
         })
         .await;
-        tracing::info!("API stopped; stopping the render thread");
-        tokio::task::spawn_blocking(move || engine.stop()).await?;
+        tracing::info!("API stopped; stopping the display");
+        tokio::task::spawn_blocking(move || {
+            drawer.stop();
+            let _ = display_stops.send(true);
+            if let Some((display, sockets)) = own_display {
+                display.stop();
+                drop(sockets);
+            }
+        })
+        .await?;
         tracing::info!("server stopped");
         served.map_err(anyhow::Error::from)
     });
@@ -1847,38 +1769,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     } else {
         None
     };
-
-    // Hot-plug of the attached displays.
-    displays::watch(shared.clone(), stx.subscribe());
-
-    // Live meters (the master bus, the audio inputs): at most 10 a second, only while a level
-    // changes.
-    let sh = shared.clone();
-    let mut stop_levels = stx.subscribe();
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last = (Vec::new(), 0, Vec::new());
-        loop {
-            tokio::select! {
-                _ = tick.tick() => {}
-                _ = stop_levels.wait_for(|s| *s) => break,
-            }
-            let now = (
-                sh.sound.engine.levels(),
-                sh.sound.engine.xruns(),
-                sh.sound.inputs.levels(),
-            );
-            if now != last {
-                last = now.clone();
-                let _ = sh.events.send(Arc::new(ServerMessage::AudioLevels {
-                    levels: now.0,
-                    xruns: now.1,
-                    inputs: now.2,
-                }));
-            }
-        }
-    });
 
     // The site: start the Site Manager on the designated server (its events come on a thread
     // of its own), then look at what isn't an event (the approval window, PIN unlocks).
@@ -1970,7 +1860,9 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             &shared.transept,
         )));
     shared.transept_streams.start();
-    shared.transept_sound.start(shared.sound.engine.tap());
+    if let Some(l) = shared.lender.get() {
+        shared.transept_sound.start(l.clone());
+    }
     shared.transept_sound.set_cantor(&shared.cantor);
     shared.transept.set_host(Arc::new(TranseptHost(
         Arc::downgrade(&shared),
@@ -2173,6 +2065,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     Ok(RunningServer {
         addr,
         shared,
+        display: side,
         shutdown: Some(stx),
         media_stop,
         task: Some(task),

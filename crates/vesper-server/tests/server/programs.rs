@@ -427,13 +427,13 @@ async fn the_control_program_killed_the_node_goes_on_and_is_taken_up_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stop_ends_the_desk_then_control_then_the_node_and_the_log_names_them() {
+async fn a_stop_ends_the_programs_in_order_and_the_log_names_them() {
     let mut v = Vesper::start("prog-stop").await;
     let starter = v.starter.id() as i32;
     let all = below(starter);
     let programs = v.programs().await;
     assert!(
-        ["node", "desk", "control"]
+        ["node", "desk", "display", "control"]
             .iter()
             .all(|r| pid_of(&programs, r).is_some_and(|p| all.contains(&p)))
     );
@@ -443,9 +443,15 @@ async fn a_stop_ends_the_desk_then_control_then_the_node_and_the_log_names_them(
     loop {
         let log = get_json(v.addr, "/api/v1/server/log").await["text"].clone();
         let log = log.as_str().unwrap();
-        let missing = ["[starter] ", "[node] ", "[desk] ", "[control] "]
-            .into_iter()
-            .find(|from| !log.lines().any(|l| l.starts_with(from)));
+        let missing = [
+            "[starter] ",
+            "[node] ",
+            "[desk] ",
+            "[display] ",
+            "[control] ",
+        ]
+        .into_iter()
+        .find(|from| !log.lines().any(|l| l.starts_with(from)));
         let Some(from) = missing else { break };
         assert!(Instant::now() < end, "{from}: {log}");
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -473,7 +479,8 @@ async fn a_stop_ends_the_desk_then_control_then_the_node_and_the_log_names_them(
         log.find(what)
             .unwrap_or_else(|| panic!("no `{what}`: {log}"))
     };
-    let ended = ["desk", "control", "node"].map(|r| at(&format!("{r} ended with exit code 0")));
+    let ended =
+        ["desk", "display", "control", "node"].map(|r| at(&format!("{r} ended with exit code 0")));
     assert!(ended.is_sorted(), "{log}");
     assert!(!log.contains("killed"), "nobody had to be killed: {log}");
     assert!(log.lines().all(|l| l.starts_with('[')), "{log}");

@@ -133,7 +133,6 @@ use crate::auth::Access;
 use crate::config::{ConfigOp, ConfigResult};
 use crate::content::{ContentOp, ContentResult};
 use crate::data::ShowData;
-use crate::preview::PreviewHub;
 use crate::showdocs::{DocKind, DocOp, DocResult};
 use crate::thumbs::Thumbnails;
 use crate::{Shared, lock, ws};
@@ -170,8 +169,6 @@ pub struct AppState {
     pub show: ShowHandle,
     /// Thumbnails.
     pub thumbs: Arc<Thumbnails>,
-    /// Preview encoder.
-    pub previews: Arc<PreviewHub>,
     /// Becomes `true` when the server shuts down (WebSockets close).
     pub shutdown: tokio::sync::watch::Receiver<bool>,
     /// Built control UI served at `/` (`None` = not served).

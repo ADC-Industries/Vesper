@@ -305,7 +305,7 @@ async fn record(server: &RunningServer, dur: Duration) -> Vec<image::RgbaImage> 
     let mut last = None;
     let end = Instant::now() + dur;
     while Instant::now() < end {
-        let f = server.shared.screens()[0].latest.lock().unwrap().clone();
+        let f = server.display.screens()[0].latest.lock().unwrap().clone();
         if let Some(f) = f
             && Some(f.sequence) != last
         {

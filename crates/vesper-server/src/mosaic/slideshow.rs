@@ -36,7 +36,7 @@ use sha2::Digest;
 
 /// A failed render or push is tried again after this.
 pub const RETRY: Duration = Duration::from_secs(60);
-/// The largest still rendered (the render thread's export frames).
+/// The largest still rendered (the drawer's own frames).
 const MAX_SIDE: u32 = 3840;
 
 /// A SHA-256 as lowercase hex.
@@ -319,7 +319,7 @@ impl Mosaic {
     }
 }
 
-/// Renders a channel's stills at `size` (through the render thread), or the ones rendered
+/// Renders a channel's stills at `size` (through the drawer), or the ones rendered
 /// before when the slides are the same (`pngs`: and their PNGs are still here, else they are
 /// rendered again).
 async fn render(
@@ -358,7 +358,7 @@ async fn render(
     let mut by_sha = HashMap::new();
     for (slide, canvas, secs) in slides {
         let (reply, rx) = tokio::sync::oneshot::channel();
-        let job = crate::engine::ThumbJob {
+        let job = vesper_display::drawing::ThumbJob {
             slide,
             canvas,
             background: None,
@@ -366,10 +366,9 @@ async fn render(
             height: size.1,
             interactive: false,
             transparent: false,
-            export: true,
             reply,
         };
-        if !shared.send_render(crate::engine::Cmd::Thumbnail(Box::new(job))) {
+        if !shared.drawer.draw(job) {
             return Err("the renderer is not running".into());
         }
         let frame = rx

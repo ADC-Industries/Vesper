@@ -171,7 +171,7 @@ async fn record_seq(
     let mut last = None;
     let end = Instant::now() + dur;
     while Instant::now() < end {
-        let f = server.shared.screens()[0].latest.lock().unwrap().clone();
+        let f = server.display.screens()[0].latest.lock().unwrap().clone();
         if let Some(f) = f
             && Some(f.sequence) != last
         {
@@ -257,8 +257,11 @@ async fn transport_commands_update_state_and_picture() {
         a.absorb(&m);
     }
     let n = (a.revision - start_rev) as usize;
-    assert!((5..=10).contains(&n), "{n} states in 2 s: {positions:?}");
-    assert!(positions.windows(2).all(|w| w[1] > w[0]), "{positions:?}");
+    // (9 at that pace, and the screens' status beside them: once after the first new picture and
+    // once a second, which can fall together with a position.)
+    assert!((5..=13).contains(&n), "{n} states in 2 s: {positions:?}");
+    assert!(positions.windows(2).all(|w| w[1] >= w[0]), "{positions:?}");
+    assert!(positions.last() > positions.first(), "{positions:?}");
 
     // Restart: back near the in point, playing.
     a.ok(json!({"type": "mediaRestart"})).await;
@@ -277,7 +280,7 @@ async fn transport_commands_update_state_and_picture() {
     assert_eq!(r["error"]["code"], "conflict");
     // Players are released once nothing shows them.
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert!(server.shared.videos.lock().unwrap().is_empty());
+    assert!(server.display.videos.lock().unwrap().is_empty());
     server.shutdown().await.unwrap();
 }
 
@@ -365,7 +368,7 @@ async fn fades_in_and_out() {
     a.ok(json!({"type": "triggerMedia", "asset": clip.asset.id.0.to_string()}))
         .await;
     let v = server
-        .shared
+        .display
         .videos
         .lock()
         .unwrap()
@@ -576,7 +579,7 @@ async fn video_frames_are_paced_on_the_screen_clock() {
         .await;
     wait_frame(&server, 0, "video", |img| read_counter(img).is_some()).await;
     let late = || {
-        let st = server.shared.screens()[0].stats.lock().unwrap().clone();
+        let st = server.display.screens()[0].stats.lock().unwrap().clone();
         st.late_renders + st.late_ticks
     };
     let late_before = late();
@@ -610,6 +613,36 @@ async fn video_frames_are_paced_on_the_screen_clock() {
         skips as u64 <= 2 + late,
         "{skips} source frames skipped ({late} late): {counters:?}"
     );
+    server.shutdown().await.unwrap();
+}
+
+/// Something else changes while a video plays (a click, a message): the screens are drawn again
+/// between two ticks of their clock, and the video doesn't step back for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_while_a_video_plays_never_steps_it_back() {
+    let fx = fixture("video-between-ticks");
+    let (clip, item) = add_clip(&fx, "between", 30, 300, Playback::default());
+    write_bin(&fx, vec![item]);
+    let server = start_server(&fx, true, false).await;
+    let mut a = Client::connect(server.addr, "").await;
+    a.ok(json!({"type": "setLook", "look": fx.plain_look.id.0.to_string()}))
+        .await;
+    a.ok(json!({"type": "triggerMedia", "asset": clip.asset.id.0.to_string()}))
+        .await;
+    wait_frame(&server, 0, "video", |img| read_counter(img).is_some()).await;
+    let changes = async {
+        for _ in 0..200 {
+            server.display.rerender();
+            tokio::time::sleep(Duration::from_millis(11)).await;
+        }
+    };
+    let (frames, ()) = tokio::join!(record(&server, Duration::from_millis(2200)), changes);
+    let counters: Vec<u32> = (frames.iter())
+        .filter_map(|(_, f)| read_counter(f))
+        .collect();
+    assert!(counters.len() >= 20, "{counters:?}");
+    let back: Vec<_> = counters.windows(2).filter(|w| w[1] < w[0]).collect();
+    assert!(back.is_empty(), "back {} times: {back:?}", back.len());
     server.shutdown().await.unwrap();
 }
 
@@ -650,7 +683,7 @@ async fn video_element_plays_on_its_slide() {
     // starts at the slide's time, see `video_element_starts_at_the_slides_time`).
     let deadline = Instant::now() + Duration::from_secs(10);
     while !server
-        .shared
+        .display
         .element_plays
         .lock()
         .unwrap()
@@ -778,11 +811,11 @@ async fn video_element_starts_at_the_slides_time() {
         }
     };
     let open_play = |slide: model::SlideId| {
-        let shared = server.shared.clone();
+        let display = server.display.clone();
         async move {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
-                let p = shared
+                let p = display
                     .element_plays
                     .lock()
                     .unwrap()

@@ -1,7 +1,7 @@
 //! Video playback runtime: one [`LiveVideo`] (a `media` player plus its media clock) per play
-//! of a video, kept in the player registry ([`crate::Shared::videos`]) under its play ID.
+//! of a video, kept in the player registry ([`crate::display::DisplaySide::videos`]) under its play ID.
 //!
-//! - **Opening.** The show actor opens a player for every play ID the show state references
+//! - **Opening.** The follower ([`crate::follow`]) opens a player for every play ID the show state references
 //!   (off the async threads), waits up to [`FIRST_FRAME_WAIT`] for its first frame so the
 //!   layer never shows an empty frame, then starts its clock and publishes the state. Players
 //!   no longer referenced leave the registry; the render thread may still hold one for the

@@ -17,7 +17,7 @@
 //! error, standard output, standard input and end. The loop never waits on a program.
 
 use crate::local::Address;
-use crate::talk::{Entry, FromProgram, Hello, Key, Place, ToProgram};
+use crate::talk::{Entry, FromProgram, Hello, Key, SocketFolder, ToProgram};
 use crate::{Role, lock, now, os};
 use protocol::{ProgramEnd, ProgramState, ProgramStatus};
 use std::collections::VecDeque;
@@ -82,6 +82,9 @@ pub struct Options {
     pub waits: Waits,
     /// Where the log goes.
     pub log: Box<dyn Write + Send>,
+    /// The option that makes this program the black windows over the places given after it,
+    /// where a desktop would show through ([`FromProgram::Covers`]).
+    pub cover: Option<&'static str>,
 }
 
 /// Tells a running starter from other threads.
@@ -311,10 +314,70 @@ pub struct Starter {
     log: Arc<Log>,
     slots: Vec<Slot>,
     runs: u64,
+    /// This starter's start: the zero of every program's timecodes.
+    epoch: u64,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     seen: Arc<Mutex<Vec<Entry>>>,
     stopping: bool,
+    /// What the programs' next runs get back.
+    #[cfg(unix)]
+    _held: Option<crate::held::Held>,
+    cover: Cover,
+    cover_flag: Option<&'static str>,
+}
+
+/// Black windows where a program that crashed had its pictures ([`FromProgram::Covers`]).
+#[derive(Default)]
+struct Cover {
+    places: Vec<[i32; 4]>,
+    /// (On the desktop until its next run has them all, or `until`.)
+    child: Option<std::process::Child>,
+    until: Option<Instant>,
+}
+
+impl Cover {
+    /// The longest they stay once the program runs again: a monitor may be gone.
+    const LONGEST: Duration = Duration::from_secs(20);
+
+    fn put(&mut self, program: &std::path::Path, flag: Option<&str>) -> std::io::Result<()> {
+        self.until = None;
+        let Some(flag) = flag.filter(|_| !self.places.is_empty() && self.child.is_none()) else {
+            return Ok(());
+        };
+        let places = self.places.iter();
+        let mut cmd = Command::new(program);
+        cmd.arg(flag)
+            .args(places.map(|p| p.map(|n| n.to_string()).join(",")))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        os::prepare(&mut cmd, "vesper-cover");
+        self.child = Some(cmd.spawn()?);
+        Ok(())
+    }
+
+    /// The program has its pictures at `places`.
+    fn at(&mut self, places: Vec<[i32; 4]>) {
+        if self.child.is_none() || self.places.iter().all(|p| places.contains(p)) {
+            self.places = places;
+            self.end();
+        }
+    }
+
+    fn end(&mut self) {
+        self.until = None;
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Drop for Cover {
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 impl Starter {
@@ -331,6 +394,11 @@ impl Starter {
         };
         let (tx, rx) = channel();
         let since = now();
+        let folder = SocketFolder::make()?;
+        #[cfg(unix)]
+        let _held = crate::held::Held::serve(folder.path())
+            .inspect_err(|e| eprintln!("nothing can be held for the programs: {e}"))
+            .ok();
         let slots: Vec<Slot> = (o.plans.into_iter())
             .map(|plan| Slot {
                 entry: Entry {
@@ -355,9 +423,14 @@ impl Starter {
         Ok(Starter {
             program,
             version: o.version,
+            epoch: vesper_clock::now_ns(),
             waits: o.waits,
             key: Key::random(),
-            folder: SocketFolder::make()?,
+            folder,
+            #[cfg(unix)]
+            _held,
+            cover: Cover::default(),
+            cover_flag: o.cover,
             log: Arc::new(Log {
                 out: Mutex::new(o.log),
                 hears: Mutex::new(Hears {
@@ -402,8 +475,12 @@ impl Starter {
                     return;
                 }
             }
+            if self.cover.until.is_some_and(|t| t <= now) {
+                self.cover.end();
+            }
             let next = (self.slots.iter())
                 .flat_map(|s| [s.due, s.run.as_ref().and_then(|r| r.kill_at)])
+                .chain([self.cover.until])
                 .flatten()
                 .min();
             let event = match next {
@@ -472,8 +549,10 @@ impl Starter {
         out.change(|w| {
             w.hello = Some(Hello {
                 key: self.key.clone(),
-                place: self.folder.place(role),
+                place: self.folder.place(role.as_str()),
                 version: self.version.clone(),
+                epoch: self.epoch,
+                folder: self.folder.path().to_owned(),
             });
         });
         if plan.hears_log {
@@ -545,7 +624,14 @@ impl Starter {
         let Some(i) = self.of(role, number) else {
             return;
         };
-        let FromProgram::Ready { address } = said;
+        let address = match said {
+            FromProgram::Ready { address } => address,
+            FromProgram::Hangs { role: which, pid } => return self.hangs(role, which, pid),
+            FromProgram::Covers { places } => return self.cover.at(places),
+        };
+        if role == Role::Display && self.cover.child.is_some() {
+            self.cover.until = Some(Instant::now() + Cover::LONGEST);
+        }
         self.slots[i].entry.address = address;
         self.slots[i].entry.status.text = None;
         if !self.stopping {
@@ -559,6 +645,21 @@ impl Starter {
         self.tell();
     }
 
+    /// `by` says that run `pid` of `role` hangs.
+    fn hangs(&mut self, by: Role, role: Role, pid: u32) {
+        let run = (self.slots.iter())
+            .find(|s| s.plan.role == role && s.entry.status.pid == Some(pid))
+            .and_then(|s| s.run.as_ref());
+        // (Gone meanwhile, or already told to stop.)
+        let Some(run) = run.filter(|_| !self.stopping) else {
+            return;
+        };
+        let text = format!("{role} (process {pid}) doesn't answer {by} any more: killed");
+        self.log.say("ERROR", &text);
+        lock(&run.error).text = Some("it didn't answer any more".into());
+        run.family.kill();
+    }
+
     fn ended(&mut self, role: Role, number: u64, why: String) {
         let Some(i) = self.of(role, number) else {
             return;
@@ -569,6 +670,12 @@ impl Starter {
         if self.stopping {
             self.log.say("INFO", &format!("{role} {why}"));
         } else {
+            if role == Role::Display
+                && let Err(e) = self.cover.put(&self.program, self.cover_flag)
+            {
+                self.log
+                    .say("WARN", &format!("no black windows over the desktop: {e}"));
+            }
             let error = lock(&run.error).text.clone();
             self.down(i, run.started.elapsed(), why, error);
         }
@@ -687,6 +794,10 @@ fn meaning(role: Role) -> &'static str {
             "This server's sound desk stopped and is starting again. The sound mixed in Cantor | Live \
              is silent until it is back, in a few seconds."
         }
+        Role::Display => {
+            "The screens stopped and are starting again. Pictures and sound come back by \
+             themselves in a few seconds; a recording goes on in a new file."
+        }
         Role::Control => "The server's control stopped and is starting again.",
     }
 }
@@ -724,69 +835,6 @@ fn lines(from: impl Read, mut each: impl FnMut(&str)) {
             Ok(_) => each(String::from_utf8_lossy(&buf).trim_end_matches(['\n', '\r'])),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return,
-        }
-    }
-}
-
-/// The folder of the programs' sockets, open to this account only. Windows has none: the
-/// programs listen on loopback there.
-struct SocketFolder {
-    path: PathBuf,
-}
-
-impl SocketFolder {
-    /// A new one of this process's own, in the service's runtime folder (`RUNTIME_DIRECTORY`,
-    /// systemd's), else in the user's, else among the temporary files.
-    #[cfg(unix)]
-    fn make() -> std::io::Result<SocketFolder> {
-        use std::os::unix::fs::DirBuilderExt;
-        let name = format!(
-            "vesper-{}-{}",
-            std::process::id(),
-            &Key::random().as_str()[..8]
-        );
-        let mut last = None;
-        // (A socket's path has room for about 100 characters.)
-        for base in [
-            std::env::var_os("RUNTIME_DIRECTORY").and_then(|v| std::env::split_paths(&v).next()),
-            std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
-            Some(std::env::temp_dir()),
-            Some(PathBuf::from("/tmp")),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|b| b.is_absolute() && b.as_os_str().len() < 60)
-        {
-            let path = base.join(&name);
-            // Refused when it is there already: nobody else's folder is ever taken.
-            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Ok(SocketFolder { path }),
-                Err(e) => last = Some(e),
-            }
-        }
-        Err(last.unwrap_or_else(|| std::io::Error::other("no folder for the programs' sockets")))
-    }
-
-    #[cfg(not(unix))]
-    fn make() -> std::io::Result<SocketFolder> {
-        Ok(SocketFolder {
-            path: PathBuf::new(),
-        })
-    }
-
-    fn place(&self, role: Role) -> Place {
-        if cfg!(unix) {
-            Place::Unix(self.path.join(format!("{role}.sock")))
-        } else {
-            Place::Loopback
-        }
-    }
-}
-
-impl Drop for SocketFolder {
-    fn drop(&mut self) {
-        if cfg!(unix) {
-            let _ = std::fs::remove_dir_all(&self.path);
         }
     }
 }
@@ -856,6 +904,40 @@ pub fn open_log_file(path: &Path) -> std::io::Result<std::fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Black windows from the crash until the next run has its pictures in the same places.
+    #[cfg(unix)]
+    #[test]
+    fn the_cover_is_there_until_every_picture_is_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (program, args) = (dir.path().join("cover"), dir.path().join("args"));
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" > {}\nexec sleep 60\n",
+            args.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (a, b) = ([0, 0, 10, 10], [-10, 0, 10, 10]);
+        let mut c = Cover::default();
+        c.put(&program, Some("--cover")).unwrap();
+        assert!(c.child.is_none(), "no pictures on the desktop");
+        c.at(vec![a, b]);
+        c.put(&program, None).unwrap();
+        assert!(c.child.is_none(), "not on this system");
+        c.put(&program, Some("--cover")).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&args).is_ok_and(|s| s.ends_with('\n')) {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let given = std::fs::read_to_string(&args).unwrap();
+        assert_eq!(given, "--cover 0,0,10,10 -10,0,10,10\n");
+        c.at(vec![a]);
+        assert!(c.child.is_some(), "one is missing");
+        c.at(vec![b, a]);
+        assert!(c.child.is_none());
+    }
 
     #[test]
     fn the_waits_grow_and_start_again_after_a_minute() {

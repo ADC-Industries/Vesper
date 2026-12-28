@@ -43,6 +43,36 @@ fn a_submit_that_fails_queues_no_frame_for_readback() {
     assert_eq!(f.pixel(4, 4), [0, 0, 255, 255], "the frame just submitted");
 }
 
+/// A thread that keeps its own GPU errors: they fail its own submit and nobody else's, and
+/// the others' errors don't fail its.
+#[test]
+fn errors_of_a_renderer_beside_the_live_one_stay_with_it() {
+    let _g = serial();
+    let mut live = Renderer::new(RendererOptions::default()).expect("renderer");
+    let mut screen = live.create_screen(ScreenConfig::opaque(32, 18));
+    let (to_live, from_other) = std::sync::mpsc::channel();
+    let (to_other, from_live) = std::sync::mpsc::channel();
+    let other = std::thread::spawn(move || {
+        render::keep_own_errors();
+        let mut r = Renderer::new(RendererOptions::default()).expect("renderer");
+        r.raise_gpu_error_for_tests("the other's (simulated)");
+        to_live.send(()).unwrap();
+        from_live.recv().unwrap();
+        let e = r.render_layers((16, 16), &fill(RED)).unwrap_err();
+        assert!(format!("{e:#}").contains("the other's"), "{e:#}");
+        assert!(!format!("{e:#}").contains("the live one's"), "{e:#}");
+        r.render_layers((16, 16), &fill(RED)).unwrap();
+    });
+    from_other.recv().unwrap();
+    live.submit(&mut screen, &fill(RED)).expect("not its error");
+    live.wait(&mut screen).unwrap().unwrap();
+    live.raise_gpu_error_for_tests("the live one's (simulated)");
+    to_other.send(()).unwrap();
+    other.join().unwrap();
+    let e = live.submit(&mut screen, &fill(RED)).unwrap_err();
+    assert!(format!("{e:#}").contains("the live one's"), "{e:#}");
+}
+
 /// After the device is lost, the renderer moves to a new device and its screens render
 /// again (A02-2).
 #[test]

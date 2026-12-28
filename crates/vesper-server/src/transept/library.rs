@@ -19,10 +19,11 @@
 //!   layer's fade) names the same layer across restarts. A scene's layers are sent with a
 //!   copy of each global layer on top (`global: Some(id)`, numbered
 //!   [`GLOBAL_LAYER_BASE`] + the global layer's number), so a scene sent again keeps them.
-//! - **Screens as inputs** (`Source::Feed`): a thread per screen input hands the engine the
-//!   screen's newest rendered picture (Vesper's renderer, through [`Host`]) whenever it
-//!   changes, at most at the program's rate, converted to the engine's Y′CbCr 4:2:2 with its
-//!   alpha (un-premultiplied). It ends with its engine or its input.
+//! - **Screens as inputs**: the display lends the screen's pictures, with their alpha, as an
+//!   IDN source of this machine ([`Host::screen`]); the engine has it as a network input, kept
+//!   connected. A thread per screen input gives the engine a new input in the old one's places
+//!   when the source is somewhere else (the display started again). It ends with its engine or
+//!   its input.
 //! - **Stills** are read from the media library once, at attach (fitted within the
 //!   program's size), and handed over as pictures (`Source::Still`): no encode or decode.
 //! - **Titles** are drawn by the engine (`Source::Title`, `set_title`) from a text, a
@@ -47,11 +48,17 @@ use protocol::{
 /// scene's own layers stay below it).
 pub const GLOBAL_LAYER_BASE: u32 = 0x1_0000;
 
+/// Where a screen's pictures are.
+pub trait ScreenPlace: Send {
+    /// The port of the IDN source on this machine (`None`: not there yet).
+    fn port(&self) -> Option<u16>;
+}
+
 /// What the server lends Transept's library: Vesper's screens and media library.
 pub trait Host: Send + Sync {
-    /// The newest rendered picture of Vesper screen `screen` (`None`: no such screen on, or
-    /// nothing rendered yet).
-    fn screen_frame(&self, screen: &str) -> Option<Arc<render::RenderedFrame>>;
+    /// The pictures of Vesper screen `screen`, for as long as this is held (`None`: there are
+    /// none to have).
+    fn screen(&self, screen: &str) -> Option<Box<dyn ScreenPlace>>;
     /// `screen` is one of this server's screens.
     fn has_screen(&self, screen: &str) -> bool;
     /// The file of media asset `media`, an image (`Err`: why not).
@@ -734,13 +741,24 @@ impl Transept {
     /// Adds an input to the engine; what went wrong is its problem.
     pub(super) fn attach_input(&self, engine: &Engine, i: &TranseptInput) {
         let (w, h) = engine.format.resolution.size();
+        let mut lent = None;
         let source = match &i.source {
             TranseptInputSource::Network { source } => Ok(Source::Network(source.clone())),
             TranseptInputSource::Colour { colour } => {
                 Ok(Source::Colour(ycc(colour).unwrap_or(Ycc::BLACK)))
             }
             TranseptInputSource::Still { media } => self.still(media, w, h),
-            TranseptInputSource::Screen { .. } => Ok(Source::Feed),
+            TranseptInputSource::Screen { screen } => {
+                match self.host.get().and_then(|h| h.screen(screen)) {
+                    Some(place) => {
+                        let port = first_port(&*place);
+                        lent = Some((place, port));
+                        // (Not there yet: nothing, until it is.)
+                        Ok(port.map_or(Source::Feed, at_port))
+                    }
+                    None => Err("Vesper's screens aren't available here".to_string()),
+                }
+            }
             TranseptInputSource::Title { .. } => Ok(Source::Title),
             TranseptInputSource::Preset { camera, preset } => {
                 let input = lock(&engine.inputs).get(camera).copied();
@@ -766,8 +784,8 @@ impl Transept {
                     TranseptInputSource::Title { title } => {
                         engine.sw.set_title(n, title_of(title)).err()
                     }
-                    TranseptInputSource::Screen { screen } => {
-                        self.start_feed(engine, &i.id, n, screen)
+                    TranseptInputSource::Screen { .. } => {
+                        lent.and_then(|(place, port)| self.follow_screen(engine, i, n, place, port))
                     }
                     _ => None,
                 }
@@ -834,61 +852,86 @@ impl Transept {
         })
     }
 
-    /// Feeds screen `screen`'s newest picture to input `n` of `engine` whenever it changes,
-    /// at most at the program's rate. The engine is held only while a picture is handed
-    /// over; the thread ends with its stop flag ([`shut`], [`Transept::detach_input`]) or
-    /// when another engine runs.
-    /// Its problem when it can't feed.
-    fn start_feed(&self, engine: &Engine, id: &str, n: u32, screen: &str) -> Option<String> {
-        let Some(host) = self.host.get().cloned() else {
-            return Some("Vesper's screens aren't available here".into());
-        };
+    /// Keeps input `i` of `engine`, now its input `n`, on the screen's pictures wherever they
+    /// are. The engine is held only while it is given another input; the thread ends with its
+    /// stop flag ([`shut`], [`Transept::detach_input`]) or when another engine runs.
+    /// Its problem when it can't.
+    fn follow_screen(
+        &self,
+        engine: &Engine,
+        i: &TranseptInput,
+        n: u32,
+        place: Box<dyn ScreenPlace>,
+        mut port: Option<u16>,
+    ) -> Option<String> {
+        if port.is_some()
+            && let Err(e) = engine.sw.keep_active(n, true)
+        {
+            tracing::debug!(input = %i.name, "Transept: keeping the screen connected: {e}");
+        }
         let stop = Arc::new(AtomicBool::new(false));
-        let (num, den) = engine.format.fps.fraction();
-        let every = Duration::from_secs_f64(f64::from(den) / f64::from(num.max(1)));
         let generation = engine.generation;
         let me = self.weak.get().cloned().unwrap_or_default();
-        let (feed_id, screen, flag) = (id.to_string(), screen.to_string(), stop.clone());
+        let (id, flag) = (i.id.clone(), stop.clone());
         let spawned = std::thread::Builder::new()
-            .name("transept-feed".into())
+            .name("transept-screen".into())
             .spawn(move || {
-                let mut last: Option<Arc<render::RenderedFrame>> = None;
                 while !flag.load(Ordering::Relaxed) {
-                    std::thread::sleep(every);
-                    let Some(f) = host.screen_frame(&screen) else {
-                        continue;
-                    };
-                    if last.as_ref().is_some_and(|l| Arc::ptr_eq(l, &f)) {
+                    std::thread::sleep(Duration::from_millis(20));
+                    let now = place.port();
+                    if now.is_none() || now == port {
                         continue;
                     }
-                    let pic = Arc::new(frame_from_rgba(
-                        f.width as usize,
-                        f.height as usize,
-                        &f.data,
-                        true,
-                    ));
-                    last = Some(f);
                     let Some(t) = me.upgrade() else { return };
-                    let engine = lock(&t.inner).engine.clone();
-                    drop(t);
+                    // (Never waited for: whoever holds it may be waiting for this thread.)
+                    let Ok(_c) = t.config.try_lock() else {
+                        continue;
+                    };
+                    let (engine, input) = {
+                        let inner = lock(&t.inner);
+                        let input = inner.doc.inputs.iter().find(|i| i.id == id);
+                        (inner.engine.clone(), input.cloned())
+                    };
                     let Some(engine) = engine.filter(|e| e.generation == generation) else {
                         return;
                     };
-                    if flag.load(Ordering::Relaxed) {
+                    let (Some(input), Some(p)) = (input, now) else {
                         return;
-                    }
-                    if let Err(e) = engine.sw.feed(n, pic) {
-                        tracing::debug!(input = %feed_id, "Transept: feeding the screen: {e}");
-                    }
+                    };
+                    t.move_input(&engine, &input, at_port(p));
+                    port = now;
                 }
             });
         match spawned {
             Ok(handle) => {
-                lock(&engine.feeds).insert(id.to_string(), FeedThread { stop, handle });
+                lock(&engine.feeds).insert(i.id.clone(), FeedThread { stop, handle });
                 None
             }
             Err(e) => Some(format!("no thread for the screen: {e}")),
         }
+    }
+
+    /// Gives `i` another source on the engine: a new input takes the places of the one before.
+    fn move_input(&self, engine: &Engine, i: &TranseptInput, source: Source) {
+        let sw = &engine.sw;
+        let new = match sw.add_input(&i.name, source) {
+            Ok(n) => n,
+            Err(e) => {
+                let e = format!("the engine didn't take it: {e}");
+                tracing::warn!(input = %i.name, "Transept: {e}");
+                return self.set_problem(&i.id, Some(e));
+            }
+        };
+        let old = lock(&engine.extra).insert(i.id.clone(), new);
+        let done = sw.keep_active(new, true).and_then(|()| match old {
+            Some(old) => (sw.remove_input(old)).and_then(|()| sw.remap_input(old, new)),
+            None => Ok(()),
+        });
+        if let Err(e) = &done {
+            tracing::warn!(input = %i.name, "Transept: the screen's new source: {e}");
+        }
+        self.set_problem(&i.id, done.err());
+        self.refresh_multiview();
     }
 
     /// An input from a request, checked (`400` with the field, `409` a name taken).
@@ -1031,14 +1074,31 @@ fn number(layers: &mut [SceneLayer], old: &[SceneLayer]) -> bool {
     changed
 }
 
-/// A screen input's feeding thread ([`Transept::start_feed`]).
+/// The source at `port` on this machine.
+fn at_port(port: u16) -> Source {
+    Source::Network(format!("127.0.0.1:{port}"))
+}
+
+/// Where a screen's pictures are, waited for a moment.
+fn first_port(place: &dyn ScreenPlace) -> Option<u16> {
+    let end = Instant::now() + Duration::from_millis(500);
+    loop {
+        let port = place.port();
+        if port.is_some() || Instant::now() >= end {
+            return port;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A screen input's thread ([`Transept::follow_screen`]).
 pub(super) struct FeedThread {
     stop: Arc<AtomicBool>,
     handle: std::thread::JoinHandle<()>,
 }
 
 impl FeedThread {
-    /// Stops it and waits for it (a frame at most): it no longer holds the engine.
+    /// Stops it and waits for it (a moment): it no longer holds the engine.
     pub(super) fn end(self) {
         self.stop.store(true, Ordering::Relaxed);
         let _ = self.handle.join();
@@ -2051,16 +2111,63 @@ mod tests {
         assert_eq!(one.layers.len(), 2);
     }
 
-    /// A fake host: one screen, its picture solid red; one still (a PNG written here).
+    /// A fake host: one screen; one still (a PNG written here).
     struct FakeHost {
         screen: String,
-        frame: Arc<render::RenderedFrame>,
+        port: Arc<std::sync::atomic::AtomicU16>,
         still: PathBuf,
     }
 
+    struct FakePlace(Arc<std::sync::atomic::AtomicU16>);
+
+    impl ScreenPlace for FakePlace {
+        fn port(&self) -> Option<u16> {
+            Some(self.0.load(Ordering::Relaxed)).filter(|p| *p != 0)
+        }
+    }
+
+    /// A source of this machine showing one colour, until dropped.
+    struct Shown(Arc<AtomicBool>, u16);
+
+    impl Shown {
+        fn new(rgba: [u8; 4]) -> Shown {
+            use output::{Frame, FrameSink, IdnSenderConfig, IdnSink};
+            let mut sink = IdnSink::new(IdnSenderConfig {
+                private: true,
+                ..IdnSenderConfig::new("Test screen")
+            })
+            .unwrap();
+            let (stop, port) = (Arc::new(AtomicBool::new(false)), sink.port());
+            let s = stop.clone();
+            std::thread::spawn(move || {
+                let (width, height) = (64, 36);
+                let pixels = rgba.repeat((width * height) as usize);
+                while !s.load(Ordering::Relaxed) {
+                    let _ = sink.send(&Frame {
+                        width,
+                        height,
+                        pixels: &pixels,
+                        alpha: model::AlphaMode::Opaque,
+                        frame_rate: model::FrameRate::FPS30,
+                        timecode: 0,
+                    });
+                    std::thread::sleep(Duration::from_millis(33));
+                }
+            });
+            Shown(stop, port)
+        }
+    }
+
+    impl Drop for Shown {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
     impl Host for FakeHost {
-        fn screen_frame(&self, screen: &str) -> Option<Arc<render::RenderedFrame>> {
-            (screen == self.screen).then(|| self.frame.clone())
+        fn screen(&self, screen: &str) -> Option<Box<dyn ScreenPlace>> {
+            let place = Box::new(FakePlace(self.port.clone()));
+            (screen == self.screen).then_some(place as Box<dyn ScreenPlace>)
         }
         fn has_screen(&self, screen: &str) -> bool {
             screen == self.screen
@@ -2098,8 +2205,8 @@ mod tests {
         last
     }
 
-    /// Inputs of every kind on a running engine (CPU): a colour, a still, a screen fed in
-    /// process, a title, a network source; scenes of them placed, a global layer, the
+    /// Inputs of every kind on a running engine (CPU): a colour, a still, a screen as
+    /// a source of this machine, a title, a network source; scenes of them placed, a global layer, the
     /// multiview's tiles naming them; kept and put back by a restart.
     #[test]
     fn inputs_scenes_and_global_layers_reach_the_engine() {
@@ -2131,19 +2238,13 @@ mod tests {
             .save(&still)
             .unwrap();
         let screen = uuid::Uuid::new_v4().to_string();
-        let (w, h) = (64u32, 36u32);
-        let frame = Arc::new(render::RenderedFrame {
-            width: w,
-            height: h,
-            data: [255u8, 0, 0, 255].repeat((w * h) as usize),
-            alpha: model::AlphaMode::Opaque,
-            sequence: 1,
-        });
+        // (Not there yet when the input is made.)
+        let port = Arc::new(std::sync::atomic::AtomicU16::new(0));
         let (tx, _) = broadcast::channel(64);
         let t = Arc::new(Transept::load(&dir, tx.clone()));
         t.set_host(Arc::new(FakeHost {
             screen: screen.clone(),
-            frame,
+            port: port.clone(),
             still: still.clone(),
         }));
         t.start_saved(&Discovery::default());
@@ -2272,8 +2373,16 @@ mod tests {
         assert!(near(g, y((0, 255, 0))), "green scene: Y {g}");
         let b = middle_luma(&t, &s_blue.id, y((0, 0, 255)));
         assert!(near(b, y((0, 0, 255))), "still scene: Y {b}");
+        let shown = Shown::new([255, 0, 0, 255]);
+        port.store(shown.1, Ordering::Relaxed);
         let r = middle_luma(&t, &s_red.id, y((255, 0, 0)));
         assert!(near(r, y((255, 0, 0))), "screen scene: Y {r}");
+        // The display started again: the screen's source is somewhere else.
+        let again = Shown::new([255, 255, 0, 255]);
+        port.store(again.1, Ordering::Relaxed);
+        drop(shown);
+        let r = middle_luma(&t, &s_red.id, y((255, 255, 0)));
+        assert!(near(r, y((255, 255, 0))), "the screen's new source: Y {r}");
 
         // Nested, with the title as a lower third over it.
         let mut over = full(&name);
@@ -2343,13 +2452,7 @@ mod tests {
         let t2 = Arc::new(Transept::load(&dir, tx));
         t2.set_host(Arc::new(FakeHost {
             screen,
-            frame: Arc::new(render::RenderedFrame {
-                width: 2,
-                height: 2,
-                data: [255u8, 0, 0, 255].repeat(4),
-                alpha: model::AlphaMode::Opaque,
-                sequence: 1,
-            }),
+            port: port.clone(),
             still,
         }));
         t2.start_saved(&Discovery::default());

@@ -108,7 +108,7 @@ async fn machine(
     let remote_compat = app.remote_compat.status().await;
     let sh = app.shared.clone();
     let d = tokio::task::spawn_blocking(move || {
-        let adapter = crate::lock(&sh.adapter).clone();
+        let adapter = sh.display.status().adapter.clone();
         let mdns = sh.mdns_on.load(std::sync::atomic::Ordering::Acquire);
         let mut ports = Vec::new();
         if let Some(a) = sh.listening.get() {

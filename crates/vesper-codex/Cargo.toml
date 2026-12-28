@@ -9,6 +9,7 @@ description = "Vesper Codex, the site's content store: collections and their doc
 vesper-core = { path = "../vesper-core" }
 vesper-site = { path = "../vesper-site" }
 model = { path = "../model" }
+vesper-clock = { path = "../vesper-clock" }
 protocol = { path = "../protocol" }
 # Probing uploaded media and their thumbnails (the media worker).
 media = { path = "../media" }

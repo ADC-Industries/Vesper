@@ -7,8 +7,8 @@
 //! `GET /server/programs`: the server's programs and how they do ([`crate::programs`]).
 
 use super::*;
-use protocol::{CacheSize, ProcessStats, ScreenPacing, ServerDetails, ServerStats, VideoStats};
-use std::sync::atomic::Ordering;
+use crate::wire::{Ask, Numbers};
+use protocol::{CacheSize, ProcessStats, ServerDetails, ServerStats};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -24,50 +24,16 @@ async fn programs(State(app): State<AppState>) -> ApiResult<Vec<protocol::Progra
 async fn stats(State(app): State<AppState>) -> ApiResult<ServerStats> {
     let sh = app.shared.clone();
     let thumbs = app.thumbs.clone();
+    let display: Numbers = sh.display.ask(Ask::Numbers).await?;
     let s = tokio::task::spawn_blocking(move || {
-        let screens = sh
-            .screens()
-            .iter()
-            .map(|rt| {
-                let st = crate::lock(&rt.stats).clone();
-                let frames_dropped = crate::lock(&rt.outputs)
-                    .iter()
-                    .map(|o| o.stats.dropped.load(Ordering::Relaxed))
-                    .sum();
-                ScreenPacing {
-                    id: rt.id,
-                    name: rt.screen().name.clone(),
-                    ticks: st.ticks,
-                    late_ticks: st.late_ticks,
-                    late_renders: st.late_renders,
-                    renders: st.renders,
-                    max_render_ms: st.max_render_ms,
-                    p95_render_ms: st.percentiles().map(|p| p.1),
-                    frames_dropped,
-                }
-            })
-            .collect();
-        let videos = crate::lock(&sh.videos)
-            .values()
-            .map(|v| {
-                let p = v.player.stats();
-                VideoStats {
-                    name: v.name.clone(),
-                    shown: p.shown,
-                    skipped: p.skipped,
-                    late: p.late,
-                    errors: p.errors,
-                }
-            })
-            .collect();
-        let mut caches: Vec<CacheSize> = crate::lock(&sh.render_caches)
-            .iter()
-            .map(|c| CacheSize {
-                name: c.name.to_string(),
-                entries: c.entries,
-                bytes: c.bytes,
-            })
-            .collect();
+        let mut caches = display.caches;
+        // (Its caches for live screens stay empty.)
+        let drawer = (sh.drawer.cache_sizes().into_iter()).filter(|c| c.entries > 0);
+        caches.extend(drawer.map(|c| CacheSize {
+            name: format!("drawer: {}", c.name),
+            entries: c.entries,
+            bytes: c.bytes,
+        }));
         for (name, (entries, bytes)) in [
             ("slide thumbnails (CPU)", thumbs.mem_size()),
             (
@@ -85,9 +51,9 @@ async fn stats(State(app): State<AppState>) -> ApiResult<ServerStats> {
             uptime_seconds: sh.started.elapsed().as_secs_f64(),
             process: process_stats(),
             ws_clients: sh.events.receiver_count() as u32,
-            screens,
-            videos,
-            audio_xruns: sh.sound.engine.xruns(),
+            screens: display.screens,
+            videos: display.videos,
+            audio_xruns: display.xruns,
             caches,
         }
     })
@@ -144,7 +110,7 @@ async fn details(State(app): State<AppState>) -> ApiResult<ServerDetails> {
             cpus: std::thread::available_parallelism()
                 .map(|n| n.get() as u32)
                 .unwrap_or(1),
-            gpu: crate::lock(&sh.adapter).as_ref().map(|a| a.to_string()),
+            gpu: (sh.display.status().adapter.as_ref()).map(|a| a.to_string()),
             uptime_seconds: sh.started.elapsed().as_secs(),
             products,
         }

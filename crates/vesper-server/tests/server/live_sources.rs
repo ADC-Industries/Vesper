@@ -308,14 +308,14 @@ async fn a_live_source_comes_back_live_after_a_test_pattern() {
 async fn shutdown_stops_the_live_receivers() {
     let fx = fixture("live-sources-shutdown");
     let server = start_server(&fx, true, false).await;
-    let rx = server.shared.live_sources.receiver("192.0.2.1:5961", None);
+    let rx = server.display.live_sources.receiver("192.0.2.1:5961", None);
     assert!(rx.frame().is_none());
-    let shared = server.shared.clone();
+    let display = server.display.clone();
     server.shutdown().await.unwrap();
     assert!(rx.is_stopped(), "the receiver still runs after shutdown");
     // A screen still planning gets a closed receiver, not a new one.
     assert!(
-        shared
+        display
             .live_sources
             .receiver("192.0.2.1:5961", None)
             .is_stopped()

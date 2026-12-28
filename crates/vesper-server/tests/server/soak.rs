@@ -142,7 +142,7 @@ async fn soak_server_under_churn() {
         tokio::time::sleep(Duration::from_millis(40 + (i as u64 * 13) % 160)).await;
         if Instant::now() >= next_check {
             // The audience screen keeps publishing frames.
-            let seq = server.shared.screens()[0]
+            let seq = server.display.screens()[0]
                 .latest
                 .lock()
                 .unwrap()

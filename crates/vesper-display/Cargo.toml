@@ -1,0 +1,48 @@
+[package]
+name = "vesper-display"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The display side of the Vesper server: players, the mixer, the screens' renderer and outputs, captions, recording and streaming, following the show states control sends"
+
+# Never `vesper-server`: what is seen and heard can't reach the server's state (the compiler
+# keeps it so), only answer over the connection (`vesper_show::wire`).
+[dependencies]
+vesper-core = { path = "../vesper-core" }
+vesper-codex = { path = "../vesper-codex" }
+vesper-show = { path = "../vesper-show" }
+# The connection with control (`serve`).
+vesper-programs = { path = "../vesper-programs" }
+vesper-clock = { path = "../vesper-clock" }
+model = { path = "../model" }
+protocol = { path = "../protocol" }
+render = { path = "../render" }
+output = { path = "../output" }
+displays = { path = "../displays" }
+media = { path = "../media" }
+audio = { path = "../audio" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
+# Live captions (docs/CAPTIONS-PLAN.md); its `gpu` feature as in vesper-server's Cargo.toml.
+idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false }
+# Recording and streaming (`gateways`): IDN's FFmpeg gateway.
+idn-ffmpeg = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+anyhow = "1.0.104"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1.44"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+uuid = { version = "1.28.0", features = ["serde", "v4", "v5"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false, features = ["gpu"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[features]
+# whisper (captions) on the GPU through Vulkan where it isn't already (vesper-server's feature
+# of the same name).
+gpu-captions = ["idn-captions/gpu"]

@@ -48,8 +48,6 @@ pub struct Facts {
     pub server: Option<String>,
     pub site: Option<OwnSite>,
     pub library_root: Option<PathBuf>,
-    /// The port of Vesper's program sound as an IDN source on this machine.
-    pub sound: Option<u16>,
     pub voice: Option<VoiceAdmin>,
     pub phones: Option<PhoneSite>,
 }

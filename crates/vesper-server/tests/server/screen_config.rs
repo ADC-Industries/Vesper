@@ -476,7 +476,7 @@ async fn live_reconfiguration_leaves_untouched_screens_running() {
     let fx = fixture("screencfg-hot");
     let server = start_with_png(&fx).await;
     let addr = server.addr;
-    let sh = server.shared.clone();
+    let sh = server.display.clone();
     let audience = sh.screen(fx.audience.id).expect("audience runs");
     let png = audience.outputs()[0].clone();
     assert_eq!(png.kind, "png");
@@ -672,7 +672,7 @@ async fn identify_overlay_and_test_patterns() {
     ws.ok(json!({"type": "setTestPattern", "screen": audience, "pattern": {"type": "motion"}}))
         .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let rt = server.shared.screen(fx.audience.id).unwrap();
+    let rt = server.display.screen(fx.audience.id).unwrap();
     let seq = |rt: &vesper_server::ScreenRuntime| {
         rt.latest.lock().unwrap().as_ref().map_or(0, |f| f.sequence)
     };

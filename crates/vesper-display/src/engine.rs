@@ -12,19 +12,10 @@
 //!   `render_live` for what is shown meanwhile. Decodes for live screens run first, then
 //!   prefetches of the next slide's images (queued on every live change), then thumbnails.
 //!   Every finished decode sends [`Cmd::ImagesReady`].
-//! - **Thumbnails** ([`ThumbJob`]) queue on the same thread at lower priority: interactive
-//!   requests before prefetches, and the thread checks for a live change before every
-//!   thumbnail, so a burst of thumbnail work delays a live change by at most one thumbnail
-//!   render (a GPU render of an already decoded, thumbnail-sized image). A thumbnail whose
-//!   images are still decoding is parked and retried after the next finished decode, so it
-//!   never blocks the queue. Thumbnails use the renderer's separate scratch caches (slide
-//!   layers, uploaded images), so they cannot evict the live screens' cached textures. JPEG
-//!   encoding happens elsewhere (the frame is handed back).
-//! - **Export frames** ([`ThumbJob::export`], up to 3840 px wide) are prefetch-priority jobs
-//!   that never block the thread: one at a time is submitted to the GPU and its readback
-//!   polled between live passes ([`render::Renderer::submit_offscreen`]), so a tick that
-//!   arrives meanwhile is rendered at once instead of waiting for a 4K render and readback.
-//!   Other prefetch jobs wait while an export frame is in flight.
+//! - **Thumbnails, the editor's pictures and export frames** are drawn elsewhere, by a renderer
+//!   and a thread of their own (the server's drawer); this one tells it when it works
+//!   ([`crate::drawing::Gate`]), so they use the GPU between two live passes. Only a picture
+//!   that is part of a display (its identify label, [`Cmd::Picture`]) is drawn here.
 //! - **One clock thread per screen** runs at the screen's portable frame rate and offers the
 //!   screen's latest frame to each of its outputs on every tick, re-sending the same frame
 //!   while nothing changes (network video receivers expect a continuous stream). Outputs are offered the
@@ -72,14 +63,17 @@
 //! screen's clock asks the render thread for a new frame on every tick ([`Cmd::Tick`]).
 
 use crate::data::ShowData;
+use crate::display::{DisplaySide, ScreenRuntime};
+use crate::drawing::{ThumbJob, draw_now};
+use crate::lock;
 use crate::outputs::{self, OutputRuntime};
 use crate::playback::LiveVideo;
 use crate::show::{PlannedMedia, ScreenPlan, ShowState, plan_screen, screen_role};
-use crate::{ScreenRuntime, Shared, lock};
+use crate::wire::Report;
 use model::{MediaDisplay, Screen, Size, Slide};
 use render::{
     DecodePriority, ImageSource, LayerContent, LayerMix, LayerSource, MediaResolver, MixInput,
-    RenderedFrame, Renderer, RendererOptions, ScreenConfig,
+    Renderer, RendererOptions, ScreenConfig,
 };
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -94,10 +88,10 @@ use std::time::{Duration, Instant};
 pub enum Cmd {
     /// The show state changed.
     Wake,
-    /// An image decode finished (re-render screens waiting for one, retry parked thumbnails).
+    /// An image decode finished (re-render screens waiting for one).
     ImagesReady,
-    /// Render a thumbnail (after any pending live change).
-    Thumbnail(Box<ThumbJob>),
+    /// Draw a picture that is part of a display (after any pending live change).
+    Picture(Box<ThumbJob>),
     /// A clock tick of a screen that changes every frame (video, transition, animated test
     /// pattern): render the frame presented at `at`.
     Tick {
@@ -110,30 +104,6 @@ pub enum Cmd {
     },
     /// Stop rendering.
     Stop,
-}
-
-/// A thumbnail render: one slide over its background, opaque, at a small size.
-pub struct ThumbJob {
-    /// The slide.
-    pub slide: Slide,
-    /// Canvas size of its presentation.
-    pub canvas: Size,
-    /// Background image file and how it is drawn.
-    pub background: Option<(PathBuf, MediaDisplay)>,
-    /// Output width, px.
-    pub width: u32,
-    /// Output height, px.
-    pub height: u32,
-    /// Someone is waiting for it (rendered before prefetches).
-    pub interactive: bool,
-    /// Keep alpha (transparent where the slide draws nothing) instead of flattening on black.
-    pub transparent: bool,
-    /// An export frame (large): submitted without waiting for its readback and collected
-    /// between live passes, one at a time, so live screens never wait for it (see
-    /// [`render_loop`]).
-    pub export: bool,
-    /// Where the frame goes.
-    pub reply: tokio::sync::oneshot::Sender<anyhow::Result<RenderedFrame>>,
 }
 
 /// Live numbers of one screen.
@@ -186,18 +156,31 @@ impl ScreenStats {
     }
 }
 
+/// So many pictures are drawn for nobody first: on a GPU under load a program that has just
+/// started was seen to get a wrong one among its first few, about once in 2,000 starts.
+const THROWN_AWAY: usize = 6;
+
+fn warmed_up(mut r: Renderer) -> anyhow::Result<Renderer> {
+    let started = Instant::now();
+    for _ in 0..THROWN_AWAY {
+        r.render_layers(ScreenConfig::opaque(1920, 1080), &[])?;
+    }
+    tracing::debug!(took = ?started.elapsed(), "drew {THROWN_AWAY} pictures for nobody");
+    Ok(r)
+}
+
 /// Handle to the render thread (screen clocks belong to their [`ScreenRuntime`]s).
 pub struct Engine {
     tx: Sender<Cmd>,
     render: Option<JoinHandle<()>>,
-    shared: Arc<Shared>,
+    shared: Arc<DisplaySide>,
 }
 
 impl Engine {
     /// Starts the render thread. Returns once the renderer is initialised (or failed to).
     /// Screens, their clocks and outputs are started by [`apply_config`].
     pub fn start(
-        shared: Arc<Shared>,
+        shared: Arc<DisplaySide>,
         options: RendererOptions,
         tx: Sender<Cmd>,
         rx: Receiver<Cmd>,
@@ -207,7 +190,7 @@ impl Engine {
         let render = std::thread::Builder::new()
             .name("render".into())
             .spawn(move || {
-                let renderer = match Renderer::new(options) {
+                let renderer = match Renderer::new(options).and_then(warmed_up) {
                     Ok(r) => r,
                     Err(e) => {
                         let _ = init_tx.send(Err(e));
@@ -222,7 +205,6 @@ impl Engine {
                     );
                 }
                 *lock(&sh.adapter) = Some(adapter);
-                publish_fonts(&renderer, &sh);
                 let _ = sh.decoder.set(renderer.decoder().clone());
                 let _ = init_tx.send(Ok(()));
                 render_loop(renderer, &sh, rx);
@@ -270,7 +252,7 @@ impl Drop for Engine {
     }
 }
 
-pub(crate) fn period_of(fr: model::FrameRate) -> Duration {
+pub fn period_of(fr: model::FrameRate) -> Duration {
     let (num, den) = (fr.num.max(1) as u64, fr.den.max(1) as u64);
     Duration::from_nanos(1_000_000_000 * den / num)
 }
@@ -279,7 +261,7 @@ pub(crate) fn period_of(fr: model::FrameRate) -> Duration {
 /// [`audio::epoch`]). Every clock (a screen's, an output's own) ticks on it, so two clocks at
 /// one rate tick at the same instants and stamp equal timecodes: the two halves of a
 /// Fill/Key pair with frame rate overrides flip together (E03-4).
-pub(crate) fn on_grid(t: Instant, period: Duration) -> Instant {
+pub fn on_grid(t: Instant, period: Duration) -> Instant {
     let epoch = audio::epoch();
     let p = period.as_nanos().max(1);
     let Some(since) = t.checked_duration_since(epoch) else {
@@ -302,7 +284,7 @@ fn stop_screen(rt: &ScreenRuntime) {
 
 /// Paces one screen: offers its latest frame to its outputs at the screen's frame rate (read
 /// on every tick, so a rate change applies at once).
-fn clock_loop(shared: &Shared, rt: &ScreenRuntime) {
+fn clock_loop(shared: &DisplaySide, rt: &ScreenRuntime) {
     let mut fr = rt.frame_rate();
     let mut period = period_of(fr);
     let mut next_due = on_grid(Instant::now(), period);
@@ -332,7 +314,7 @@ fn clock_loop(shared: &Shared, rt: &ScreenRuntime) {
                 at: next_due + period,
             });
         }
-        let frame = lock(&rt.latest).clone();
+        let frame = rt.outgoing();
         if let Some(f) = &frame {
             // The instant this tick presents (the frame was rendered for it), on the scale
             // the program audio is stamped with: equal timecodes are presented together.
@@ -378,7 +360,7 @@ fn output_clock(rt: Arc<ScreenRuntime>, out: Arc<OutputRuntime>, stop: Arc<Atomi
             std::thread::sleep((next_due - now).min(Duration::from_millis(50)));
             continue;
         }
-        if let Some(f) = lock(&rt.latest).clone() {
+        if let Some(f) = rt.outgoing() {
             out.offer(&f, audio::timecode(next_due), fr);
         }
         next_due += period;
@@ -390,7 +372,7 @@ fn output_clock(rt: Arc<ScreenRuntime>, out: Arc<OutputRuntime>, stop: Arc<Atomi
 
 /// Starts what sends a new output's frames when the screen's clock doesn't: its "Keep in
 /// step" group's sender (it joins the group), or a clock of its own (frame rate override).
-fn start_output_clock(shared: &Shared, rt: &Arc<ScreenRuntime>, out: &Arc<OutputRuntime>) {
+fn start_output_clock(shared: &DisplaySide, rt: &Arc<ScreenRuntime>, out: &Arc<OutputRuntime>) {
     if out.in_step() {
         out.join_step(&shared.step_groups, rt);
         return;
@@ -413,7 +395,7 @@ fn start_output_clock(shared: &Shared, rt: &Arc<ScreenRuntime>, out: &Arc<Output
 /// in place: when a display's identify label is taken down, an output that found no free
 /// display controller meanwhile gets it now (R1-2). Nothing else changes; a stopped engine
 /// (no screens) does nothing.
-pub fn retry_unavailable_displays(shared: &Arc<Shared>) {
+pub fn retry_unavailable_displays(shared: &Arc<DisplaySide>) {
     let _g = lock(&shared.config_lock);
     for rt in shared.screens().iter() {
         let retry = |o: &OutputRuntime| {
@@ -456,12 +438,15 @@ pub fn retry_unavailable_displays(shared: &Arc<Shared>) {
     }
 }
 
-/// Brings the running screens and outputs in line with `data` (start-up, reloads, edits).
+/// Brings the running screens and outputs in line with the documents
+/// ([`DisplaySide::configuration`]: start-up, reloads, edits, a display plugged in).
 /// Unchanged screens and outputs keep running untouched; see the module docs. Blocks while
 /// outputs are closed and created (call it off the async threads). Outputs that cannot run
 /// are kept as `unavailable` entries and announced as notices.
-pub fn apply_config(shared: &Arc<Shared>, data: &ShowData) {
+pub fn apply_config(shared: &Arc<DisplaySide>) {
     let _g = lock(&shared.config_lock);
+    // (Read under the lock: the last one to come here applies the newest.)
+    let data = &*shared.configuration();
     let old = shared.screens();
     let dev = shared.dev.clone();
     let wanted: Vec<&Screen> = data.screens.iter().filter(|s| s.enabled).collect();
@@ -505,7 +490,11 @@ pub fn apply_config(shared: &Arc<Shared>, data: &ShowData) {
     for s in wanted {
         let (rt, fresh) = match old.iter().find(|r| r.id == s.id) {
             Some(rt) => (rt.clone(), false),
-            None => (Arc::new(ScreenRuntime::new(s.clone())), true),
+            None => {
+                let rt = ScreenRuntime::new(s.clone());
+                *lock(&rt.waits) = *lock(&shared.returning);
+                (Arc::new(rt), true)
+            }
         };
         if !fresh && rt.screen() != *s {
             tracing::info!(screen = %s.name, "screen reconfigured");
@@ -594,6 +583,8 @@ struct LiveScreen {
     frame: u64,
     /// Presentation time of the frame the screen's clock asked for (a tick).
     present: Option<Instant>,
+    /// Presentation time of the last frame it asked for.
+    due: Option<Instant>,
     /// What each layer shows, and its transition (see [`Track`]).
     tracks: Vec<Track>,
     /// The tracks follow the show state (false: a fresh screen, or one that was blank; its
@@ -925,58 +916,33 @@ impl Track {
     }
 }
 
-/// Renders changed screens whenever the show state changes; renders thumbnails when idle.
-/// The renderer's font families as the server lists them ([`Shared::fonts`]).
-fn publish_fonts(renderer: &Renderer, shared: &Shared) {
-    *lock(&shared.fonts) = (
-        renderer.font_families(),
-        renderer.fallback_family().to_string(),
-    );
-    shared.fonts_generation.fetch_add(1, Ordering::Relaxed);
-}
-
-fn render_loop(mut renderer: Renderer, shared: &Shared, rx: Receiver<Cmd>) {
+fn render_loop(mut renderer: Renderer, shared: &DisplaySide, rx: Receiver<Cmd>) {
     let mut screens: HashMap<model::ScreenId, LiveScreen> = HashMap::new();
     // Slide pictures of stage layouts (rendered slides, by content).
     let pictures = Pictures::default();
     // Players of video elements on live slides.
     let mut element_videos = crate::element_video::ElementVideos::default();
-    // Finished decodes wake this loop (live screens waiting for an image re-render, parked
-    // thumbnails are retried).
+    // Finished decodes wake this loop (live screens waiting for an image re-render).
     let wake = lock(&shared.wake).clone();
     renderer.decoder().set_notify(move || {
         let _ = wake.send(Cmd::ImagesReady);
     });
     let mut rendered_version = u64::MAX;
     let mut live_pending = true; // render the initial frames right away
-    let mut interactive: VecDeque<Box<ThumbJob>> = VecDeque::new();
-    let mut prefetch: VecDeque<Box<ThumbJob>> = VecDeque::new();
-    // Thumbnails waiting for image decodes.
-    let mut parked: Vec<Box<ThumbJob>> = Vec::new();
+    let mut asked: VecDeque<Box<ThumbJob>> = VecDeque::new();
     let mut last_summary = Instant::now();
     let mut last_caches: Option<Instant> = None;
     // When live data on a screen (a clock, a running timer) shows a new value next.
     let mut data_deadline: Option<Instant> = None;
     // The renderer's device generation the screens were last drawn on.
     let mut device_generation = renderer.device_generation();
-    // The export frame on the GPU (at most one), and the target export frames are drawn on.
-    let mut export: Option<ExportInFlight> = None;
-    let mut export_target: Option<render::ScreenTarget> = None;
 
     'run: loop {
-        // Prefetch jobs wait while an export frame is in flight.
-        let idle =
-            !live_pending && interactive.is_empty() && (prefetch.is_empty() || export.is_some());
         let mut incoming = Vec::new();
-        if idle {
+        if !live_pending && asked.is_empty() {
             // Wake up now and then even without messages (a dropped Tick must not freeze
-            // an animated pattern), and when live data changes; soon while an export frame
-            // is being read back.
-            let most = if export.is_some() {
-                EXPORT_POLL
-            } else {
-                Duration::from_millis(500)
-            };
+            // an animated pattern), and when live data changes.
+            let most = Duration::from_millis(500);
             let wait = data_deadline
                 .map(|d| d.saturating_duration_since(Instant::now()))
                 .unwrap_or(most)
@@ -1002,25 +968,17 @@ fn render_loop(mut renderer: Renderer, shared: &Shared, rx: Receiver<Cmd>) {
                     if let Some(ls) = screens.get_mut(&screen) {
                         ls.frame = ls.frame.max(frame);
                         ls.present = Some(at);
+                        ls.due = Some(at);
                         ticked = true;
                     }
                 }
-                Cmd::Thumbnail(j) if j.interactive => interactive.push_back(j),
-                Cmd::Thumbnail(j) => prefetch.push_back(j),
+                Cmd::Picture(j) => asked.push_back(j),
             }
         }
         let mut retry_incomplete = false;
         if images_ready {
             retry_incomplete = screens.values().any(|s| s.incomplete);
             live_pending |= retry_incomplete;
-            // Parked thumbnails go back to the front of their queues (oldest first).
-            for j in parked.drain(..).rev() {
-                if j.interactive {
-                    interactive.push_front(j);
-                } else {
-                    prefetch.push_front(j);
-                }
-            }
         }
         live_pending |= ticked;
         let refresh = data_deadline.is_some_and(|d| Instant::now() >= d);
@@ -1047,9 +1005,8 @@ fn render_loop(mut renderer: Renderer, shared: &Shared, rx: Receiver<Cmd>) {
             live_pending = true;
         }
         // The media library's fonts changed and are taken in (built off this thread): every
-        // screen is drawn again with them, and the font list follows.
+        // screen is drawn again with them.
         if renderer.poll_fonts() {
-            publish_fonts(&renderer, shared);
             screens.values_mut().for_each(|ls| ls.fingerprint = None);
             rendered_version = u64::MAX;
             live_pending = true;
@@ -1060,6 +1017,7 @@ fn render_loop(mut renderer: Renderer, shared: &Shared, rx: Receiver<Cmd>) {
             if version != rendered_version || retry_incomplete || ticked || refresh {
                 let changed = version != rendered_version;
                 rendered_version = version;
+                *lock(&shared.pass_began) = Some(Instant::now());
                 data_deadline = render_live(
                     &mut renderer,
                     shared,
@@ -1069,66 +1027,63 @@ fn render_loop(mut renderer: Renderer, shared: &Shared, rx: Receiver<Cmd>) {
                     changed,
                     refresh,
                 );
+                tell_pass(shared, next_pass(shared, &screens));
                 // Replaced during the pass: draw again now, not at the next change.
                 live_pending = renderer.device_generation() != device_generation;
             }
             continue;
         }
-        if let Some(e) = export.take() {
-            match poll_export(&mut renderer, export_target.as_mut(), e, device_generation) {
-                ExportPoll::Pending(e) => export = Some(e),
-                ExportPoll::Done(job, res) => {
-                    merge_report(&mut renderer, shared, Vec::new());
-                    let _ = job.reply.send(res);
-                }
-                // Drawn without an image still decoding, or on a replaced device: again
-                // (first in line; parked by `start_export` while its images still decode).
-                ExportPoll::Again(job) => prefetch.push_front(job),
-            }
-        }
-        let next = interactive.pop_front().or_else(|| {
-            if export.is_none() {
-                prefetch.pop_front()
-            } else {
-                None
-            }
-        });
-        if let Some(job) = next {
-            if job.reply.is_closed() {
-                continue;
-            }
-            if job.export {
-                match start_export(&mut renderer, shared, &mut export_target, job) {
-                    ExportStart::Submitted(e) => export = Some(e),
-                    ExportStart::Failed(job, e) => {
-                        let _ = job.reply.send(Err(e));
-                    }
-                    ExportStart::Decoding(job) => parked.push(job),
-                }
-                continue;
-            }
-            match render_thumbnail(&mut renderer, shared, &job) {
+        if let Some(job) = asked.pop_front()
+            && !job.reply.is_closed()
+        {
+            match draw_now(&mut renderer, &shared.data(), &job) {
                 Some(res) => {
                     merge_report(&mut renderer, shared, Vec::new());
                     let _ = job.reply.send(res);
                 }
-                None => parked.push(job),
+                // One of its images is still decoding.
+                None => {
+                    std::thread::sleep(Duration::from_millis(2));
+                    asked.push_back(job);
+                }
             }
         }
     }
-    // Pending thumbnail requests get a clear error instead of a dropped channel.
-    let in_flight = export.map(|e| e.job);
-    for j in interactive
-        .into_iter()
-        .chain(prefetch)
-        .chain(parked)
-        .chain(in_flight)
-    {
+    // (The drawer must not wait for a pass that never comes.)
+    tell_pass(shared, None);
+    // Pending requests get a clear error instead of a dropped channel.
+    for j in asked {
         let _ = j
             .reply
             .send(Err(anyhow::anyhow!("the renderer is stopping")));
     }
     tracing::info!("render thread stopped");
+}
+
+/// A pass is done: keeps when the next is due, and says it if control wants to know.
+fn tell_pass(shared: &DisplaySide, next: Option<Instant>) {
+    *lock(&shared.pass_began) = None;
+    *lock(&shared.next_pass) = next;
+    if shared.tell_passes.load(Ordering::Relaxed) {
+        shared.tell(crate::wire::FromDisplay::Pass { next });
+    }
+}
+
+/// When a moving screen needs the next pass (`None`: nothing moves).
+fn next_pass(
+    shared: &DisplaySide,
+    screens: &HashMap<model::ScreenId, LiveScreen>,
+) -> Option<Instant> {
+    let now = Instant::now();
+    (shared.screens().iter())
+        .filter(|rt| rt.animated.load(Ordering::Relaxed))
+        // The clock asks for the frame after this one when this one goes out. (Not asked
+        // yet, or overdue: any moment.)
+        .map(|rt| {
+            let due = screens.get(&rt.id).and_then(|ls| ls.due);
+            due.filter(|d| *d > now).unwrap_or(now)
+        })
+        .min()
 }
 
 /// How often (at most) the render thread publishes its caches' sizes (`/server/stats`).
@@ -1139,7 +1094,7 @@ const SUMMARY_EVERY: Duration = Duration::from_secs(10);
 
 /// Logs per-screen render times (p50 / p95 / max of the recent renders), late ticks and late
 /// renders, and every live video's decoder counters, at `debug` level.
-fn log_summary(shared: &Shared) {
+fn log_summary(shared: &DisplaySide) {
     if !tracing::enabled!(tracing::Level::DEBUG) {
         return;
     }
@@ -1240,7 +1195,8 @@ fn display_hash(d: &MediaDisplay, h: &mut impl Hasher) {
 /// track does not show them already. Props come one per prop (by its UUID), plus an empty
 /// entry for each prop track the plan no longer has (it dissolves out).
 fn plan_contents(
-    shared: &Shared,
+    shared: &DisplaySide,
+    data: &ShowData,
     plan: &ScreenPlan<'_>,
     tracks: &[Track],
 ) -> Vec<(model::Layer, uuid::Uuid, Option<Content>, u64)> {
@@ -1251,7 +1207,6 @@ fn plan_contents(
             .and_then(|t| t.current.clone())
     };
     let nil = uuid::Uuid::nil();
-    let data = shared.data();
     let media_content = |m: &(PlannedMedia, MediaDisplay), layer: model::Layer| {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (layer as u8).hash(&mut h);
@@ -1353,7 +1308,7 @@ fn plan_contents(
                 Arc::new(ps.slide.clone().into_owned()),
                 ps.canvas,
                 ps.layer,
-                &data,
+                data,
             ))
         });
         if let Some(Content::Slide { build, .. }) = &mut content {
@@ -1383,7 +1338,7 @@ fn plan_contents(
                 Arc::new(ps.slide.clone().into_owned()),
                 ps.canvas,
                 ps.layer,
-                &data,
+                data,
             ))
         });
         (content, key)
@@ -1784,20 +1739,21 @@ struct LayerView {
 /// shows a new value (`None` = nothing live), so the loop wakes up then.
 fn render_live(
     renderer: &mut Renderer,
-    shared: &Shared,
+    shared: &DisplaySide,
     screens: &mut HashMap<model::ScreenId, LiveScreen>,
     pictures: &Pictures,
     element_videos: &mut crate::element_video::ElementVideos,
     changed: bool,
     refresh: bool,
 ) -> Option<Instant> {
-    let data = shared.data();
+    // (Asked before the state is read, which is then the one with everything in it.)
+    let returned = shared.returned.load(Ordering::Acquire);
+    let (data, state) = shared.now();
     let resolver = |id: model::MediaAssetId| {
         pictures
             .image(id)
             .or_else(|| data.content.asset_path(id).ok().map(ImageSource::Path))
     };
-    let state: ShowState = shared.state();
     let runtimes = shared.screens();
     let now = Instant::now();
     let clock = crate::timers::Clock {
@@ -1825,6 +1781,7 @@ fn render_live(
             incomplete: false,
             frame: 0,
             present: None,
+            due: None,
             tracks: Vec::new(),
             planned: false,
             live: render::live::LiveUse::default(),
@@ -1854,7 +1811,9 @@ fn render_live(
         if refresh && !changed && present.is_none() && !ls.incomplete && !ls.live.any() {
             continue;
         }
-        let at = present.unwrap_or(now);
+        // (Drawn between two ticks, because something changed: for the instant the last tick was
+        // drawn for, which is still ahead. For now, a playing video would step back a frame.)
+        let at = present.unwrap_or_else(|| ls.due.map_or(now, |due| due.max(now)));
         let size = (ls.config.width, ls.config.height);
         let pattern = state.test_patterns.get(&rt.id);
         let label = state
@@ -1884,7 +1843,7 @@ fn render_live(
                 ls.tracks.clear();
                 ls.planned = false;
             } else {
-                let contents = plan_contents(shared, &plan, &ls.tracks);
+                let contents = plan_contents(shared, &data, &plan, &ls.tracks);
                 let own_changes = plan.changes.clone();
                 let cut = !ls.planned;
                 ls.planned = true;
@@ -2113,6 +2072,9 @@ fn render_live(
         label.hash(&mut h);
         let fingerprint = h.finish();
         if ls.fingerprint == Some(fingerprint) && !ls.incomplete {
+            if returned {
+                *lock(&rt.waits) = None;
+            }
             continue;
         }
 
@@ -2211,6 +2173,10 @@ fn render_live(
                 let done = Instant::now();
                 let ms = (done - t).as_secs_f64() * 1000.0;
                 *lock(&rt.latest) = Some(Arc::new(f));
+                if returned && !ls.incomplete {
+                    *lock(&rt.waits) = None;
+                }
+                rt.drawn.notify_all();
                 let mut st = lock(&rt.stats);
                 st.last_render_ms = Some(ms);
                 st.max_render_ms = st.max_render_ms.max(ms);
@@ -2528,13 +2494,40 @@ fn draw_pictures(
 /// The data context of one render pass: timers, clock, slide texts, messages (see
 /// [`crate::live::data_context`]) plus the remaining time and states of the live videos and
 /// audio (the video element sounds use it too: [`crate::element_video`]).
-pub(crate) fn live_context(
-    shared: &Shared,
+pub fn live_context(
+    shared: &DisplaySide,
     data: &ShowData,
     state: &ShowState,
     clock: crate::timers::Clock,
 ) -> render::live::DataContext {
     let mut ctx = crate::live::data_context(data, state, clock);
+    media_now(shared, state, clock).into(&mut ctx);
+    ctx
+}
+
+/// What the players say at an instant: the part of the live data that isn't in the documents
+/// or the state.
+#[derive(Clone, Debug, Default)]
+pub struct MediaNow {
+    video_remaining: Option<f64>,
+    audio_remaining: Option<f64>,
+    video: Option<render::live::MediaStatus>,
+    audio: Option<render::live::MediaStatus>,
+}
+
+impl MediaNow {
+    /// Fills it in.
+    pub fn into(self, ctx: &mut render::live::DataContext) {
+        ctx.video_remaining = self.video_remaining;
+        ctx.audio_remaining = self.audio_remaining;
+        ctx.video = self.video;
+        ctx.audio = self.audio;
+    }
+}
+
+/// The remaining time and the state of `state`'s video and audio.
+pub fn media_now(shared: &DisplaySide, state: &ShowState, clock: crate::timers::Clock) -> MediaNow {
+    let mut ctx = MediaNow::default();
     let remaining = |play: Option<u64>| -> Option<f64> {
         let v = shared.video(play?)?;
         Some((v.duration()? - v.position_at(clock.now)).max(0.0))
@@ -2664,158 +2657,9 @@ fn prefetch_next(
     }
 }
 
-/// How often the render thread polls an export frame's readback while it has nothing else
-/// to do.
-const EXPORT_POLL: Duration = Duration::from_millis(2);
-
-/// An export frame submitted to the GPU ([`ThumbJob::export`]).
-struct ExportInFlight {
-    job: Box<ThumbJob>,
-    /// The renderer's device generation it was submitted on.
-    generation: u64,
-    /// It was drawn while one of its images was still decoding: drawn again when it is.
-    incomplete: bool,
-}
-
-enum ExportStart {
-    Submitted(ExportInFlight),
-    /// An image is still decoding: park the job.
-    Decoding(Box<ThumbJob>),
-    Failed(Box<ThumbJob>, anyhow::Error),
-}
-
-enum ExportPoll {
-    Pending(ExportInFlight),
-    Done(Box<ThumbJob>, anyhow::Result<RenderedFrame>),
-    /// Draw it again (after its images are decoded, or on the new device).
-    Again(Box<ThumbJob>),
-}
-
-/// A thumbnail job's layers (its background picture, then the slide).
-fn thumb_layers<'a>(
-    job: &'a ThumbJob,
-    resolver: &'a dyn render::MediaResolver,
-) -> Vec<LayerContent<'a>> {
-    let mut layers = Vec::new();
-    if let Some((path, display)) = &job.background {
-        layers.push(LayerContent::media(
-            ImageSource::Path(path.clone()),
-            display.clone(),
-        ));
-    }
-    layers.push(LayerContent::slide_with_media(
-        &job.slide, job.canvas, resolver,
-    ));
-    layers
-}
-
-fn thumb_config(job: &ThumbJob) -> ScreenConfig {
-    if job.transparent {
-        ScreenConfig::transparent(job.width, job.height)
-    } else {
-        ScreenConfig::opaque(job.width, job.height)
-    }
-}
-
-/// Submits an export frame without waiting for it (on `target`, made again when the size
-/// changes).
-fn start_export(
-    renderer: &mut Renderer,
-    shared: &Shared,
-    target: &mut Option<render::ScreenTarget>,
-    job: Box<ThumbJob>,
-) -> ExportStart {
-    let res = {
-        let data = shared.data();
-        let resolver =
-            |id: model::MediaAssetId| data.content.asset_path(id).ok().map(ImageSource::Path);
-        let layers = thumb_layers(&job, &resolver);
-        if renderer.request_images(&layers, (job.width, job.height), DecodePriority::Thumbnail) > 0
-        {
-            None
-        } else {
-            let config = thumb_config(&job);
-            let t = match target {
-                Some(t) if t.config() == config => t,
-                _ => target.insert(renderer.create_screen(config)),
-            };
-            Some(renderer.submit_offscreen(t, &layers))
-        }
-    };
-    match res {
-        None => ExportStart::Decoding(job),
-        Some(Err(e)) => ExportStart::Failed(job, e),
-        Some(Ok(_)) => ExportStart::Submitted(ExportInFlight {
-            job,
-            generation: renderer.device_generation(),
-            incomplete: renderer.missing_images() > 0,
-        }),
-    }
-}
-
-/// The export frame, if its readback has finished.
-fn poll_export(
-    renderer: &mut Renderer,
-    target: Option<&mut render::ScreenTarget>,
-    e: ExportInFlight,
-    generation: u64,
-) -> ExportPoll {
-    let Some(target) = target else {
-        return ExportPoll::Again(e.job);
-    };
-    // Frames in flight on a replaced device are dropped with it.
-    if e.generation != generation || renderer.device_generation() != e.generation {
-        let _ = renderer.poll(target);
-        return ExportPoll::Again(e.job);
-    }
-    match renderer.poll(target) {
-        Ok(None) => ExportPoll::Pending(e),
-        Ok(Some(_)) if e.incomplete => ExportPoll::Again(e.job),
-        Ok(Some(frame)) => ExportPoll::Done(e.job, Ok(frame)),
-        Err(err) => ExportPoll::Done(e.job, Err(err)),
-    }
-}
-
-/// Renders a thumbnail, or `None` when one of its images is still decoding (the decode is
-/// queued at thumbnail priority; retry after the decoder's next notification).
-fn render_thumbnail(
-    renderer: &mut Renderer,
-    shared: &Shared,
-    job: &ThumbJob,
-) -> Option<anyhow::Result<RenderedFrame>> {
-    let data = shared.data();
-    let resolver =
-        |id: model::MediaAssetId| data.content.asset_path(id).ok().map(ImageSource::Path);
-    let layers = thumb_layers(job, &resolver);
-    let size = (job.width, job.height);
-    if renderer.request_images(&layers, size, DecodePriority::Thumbnail) > 0 {
-        return None;
-    }
-    let res = renderer.render_layers(thumb_config(job), &layers);
-    // An image evicted between the check and the render: wait for it again.
-    if res.is_ok() && renderer.missing_images() > 0 {
-        return None;
-    }
-    Some(res)
-}
-
-/// Merges the renderer's report into the diagnostics and announces new issues.
-fn merge_report(renderer: &mut Renderer, shared: &Shared, notes: Vec<(&str, String)>) {
-    let report = renderer.take_report();
-    let new = {
-        let mut d = lock(&shared.diagnostics);
-        d.merge(&report);
-        for (kind, n) in notes {
-            d.note(kind, &n);
-        }
-        d.take_new()
-    };
-    if !new.is_empty() {
-        for (level, msg, key) in new {
-            shared.notice_keyed(level, msg, Some(key));
-        }
-        shared.status_changed.notify_one();
-    }
+/// What the renderer noted, for the diagnostics.
+fn merge_report(renderer: &mut Renderer, shared: &DisplaySide, notes: Vec<(&str, String)>) {
+    shared.report(Report::of(renderer, notes));
 }
 
 /// The image layers of a screen plan (for prefetching): the background image (when it is

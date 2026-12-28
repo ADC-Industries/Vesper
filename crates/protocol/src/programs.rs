@@ -13,16 +13,20 @@ pub enum ProgramRole {
     Node,
     /// Vesper Cantor's sound desk.
     Desk,
+    /// Everything seen and heard: the screens and their outputs, the players, the show's sound,
+    /// captions, the recording and the streams of a screen.
+    Display,
     /// Everything else for now: the API every app talks to, what is live, the Codex, the site.
     Control,
 }
 
 impl ProgramRole {
-    /// `node`, `desk`, `control`: as on the command line and in the log.
+    /// `node`, `desk`, `display`, `control`: as on the command line and in the log.
     pub fn as_str(self) -> &'static str {
         match self {
             ProgramRole::Node => "node",
             ProgramRole::Desk => "desk",
+            ProgramRole::Display => "display",
             ProgramRole::Control => "control",
         }
     }
@@ -40,8 +44,11 @@ impl std::str::FromStr for ProgramRole {
         match s {
             "node" => Ok(ProgramRole::Node),
             "desk" => Ok(ProgramRole::Desk),
+            "display" => Ok(ProgramRole::Display),
             "control" => Ok(ProgramRole::Control),
-            _ => Err(format!("`{s}`: expected `node`, `desk` or `control`")),
+            _ => Err(format!(
+                "`{s}`: expected `node`, `desk`, `display` or `control`"
+            )),
         }
     }
 }

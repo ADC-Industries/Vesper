@@ -15,7 +15,7 @@
 
 use super::node::Numbered;
 use super::remote::wait;
-use super::sound::Received;
+use super::sound::Lender;
 use super::told::{CONTROL_FACTS, DESK_EVENTS, DeskTold, Facts, Item, OwnSite, Token, ask, tell};
 use crate::cantor::api::Api;
 use crate::cantor::serve::{self, DeskStatus};
@@ -65,6 +65,7 @@ const AWAY: &str = "the server's control isn't running now; it is started again 
 /// The server, as the desk program sees it.
 pub struct RemoteHost {
     control: Client,
+    lender: Lender,
     node: Client,
     rt: Handle,
     data: PathBuf,
@@ -95,7 +96,14 @@ struct Member {
 
 impl RemoteHost {
     /// Follows the control program at `control` from now on.
-    pub fn follow(control: Client, node: Client, data: &Path, mdns: bool) -> Arc<RemoteHost> {
+    /// `display`: where Vesper's sound is lent.
+    pub fn follow(
+        control: Client,
+        node: Client,
+        display: Client,
+        data: &Path,
+        mdns: bool,
+    ) -> Arc<RemoteHost> {
         let kept = std::fs::read(data.join(KEPT))
             .ok()
             .and_then(|b| serde_json::from_slice::<Facts>(&b).ok())
@@ -105,6 +113,7 @@ impl RemoteHost {
             });
         let me = Arc::new(RemoteHost {
             control: control.clone(),
+            lender: Lender::new(display),
             node,
             rt: Handle::current(),
             data: data.to_path_buf(),
@@ -282,7 +291,7 @@ impl Host for RemoteHost {
     }
 
     fn program_sound(&self) -> Option<Box<dyn ProgramSound>> {
-        Some(Box::new(Received::new(self.facts.subscribe())))
+        Some(Box::new(self.lender.sound()))
     }
 
     fn status_changed(&self, _: CantorStatus) {

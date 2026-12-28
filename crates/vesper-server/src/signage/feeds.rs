@@ -12,15 +12,12 @@
 //! against the addresses of the one name lookup it connects to, so a name can't answer one
 //! address to a check and another to the read (DNS rebinding).
 
-use protocol::{SignageFeed, SignageMapping};
-use std::collections::BTreeMap;
+use protocol::SignageFeed;
 use std::path::{Component, Path};
+pub use vesper_show::signage::feeds::*;
 
 /// The folder in the data directory feed files are read from.
 pub const FOLDER: &str = "signage-feeds";
-
-/// A row: its values by column name.
-pub type Row = BTreeMap<String, String>;
 
 /// Rows kept per feed (and answered).
 pub const KEPT_ROWS: usize = 50;
@@ -141,30 +138,10 @@ pub fn read(feed: &SignageFeed, files: &Path) -> Result<(Vec<Row>, Vec<String>),
     Ok((rows, columns))
 }
 
-/// One row through the mapping: (when, title, body). A mapping left empty takes the first
-/// column for the title.
-pub fn mapped(row: &Row, m: &SignageMapping, columns: &[String]) -> (String, String, String) {
-    let get = |c: &str| {
-        if c.is_empty() {
-            String::new()
-        } else {
-            row.get(c).cloned().unwrap_or_default()
-        }
-    };
-    let mut title = get(&m.title);
-    if m.title.is_empty() && m.body.is_empty() {
-        title = columns
-            .first()
-            .and_then(|c| row.get(c))
-            .cloned()
-            .unwrap_or_default();
-    }
-    (get(&m.when), title, get(&m.body))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::SignageMapping;
 
     fn parse(text: &str, name: &str) -> (Vec<Row>, Vec<String>) {
         idn_feeds::parse_table(text, idn_feeds::Format::Auto, name).unwrap()

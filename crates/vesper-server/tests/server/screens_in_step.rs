@@ -93,7 +93,7 @@ async fn idn_outputs_kept_in_step_go_out_from_their_groups_sender() {
     assert_eq!(o["stepGroup"], "Front", "{o}");
     assert_eq!(o["status"], "ok", "{o}");
     assert_eq!(output_state(addr, &r_id).await["stepGroup"], "Front");
-    let groups = server.shared.step_groups.list();
+    let groups = server.display.step_groups.list();
     assert_eq!(groups.len(), 1, "{groups:?}");
     assert_eq!(groups[0].0, "Front");
     assert_eq!(
@@ -138,7 +138,7 @@ async fn idn_outputs_kept_in_step_go_out_from_their_groups_sender() {
     .await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     assert_eq!(output_state(addr, &l_id).await.get("stepGroup"), None);
-    let groups = server.shared.step_groups.list();
+    let groups = server.display.step_groups.list();
     assert_eq!(groups[0].1, [format!("IDN: {right}")], "{groups:?}");
 
     // The group's last output gone: the group's sender stops.
@@ -151,6 +151,6 @@ async fn idn_outputs_kept_in_step_go_out_from_their_groups_sender() {
     )
     .await;
     assert!(r.status == 200 || r.status == 204, "{}", r.status);
-    assert!(server.shared.step_groups.list().is_empty());
+    assert!(server.display.step_groups.list().is_empty());
     drop(server);
 }

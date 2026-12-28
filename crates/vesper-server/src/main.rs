@@ -12,7 +12,9 @@
 //! The server is several programs (`docs/PROGRAMS-PLAN.md`, crate `vesper_programs`), all of
 //! this binary: `vesper` starts them, starts one that crashed again, and stops them in order.
 //! `--role node` hosts the machine's IDN Node; `--role desk` is Vesper Cantor's sound desk;
-//! `--role control` is everything else. Only `vesper` starts those. `--one-process` does it all in one, for a debugger.
+//! `--role display` is everything seen and heard: screens, outputs, sound, captions, recording
+//! (`docs/DISPLAY-PROGRAM-DESIGN.md`); `--role control` is everything else. Only `vesper` starts
+//! those. `--one-process` does it all in one, for a debugger.
 //!
 //! The control API (REST + WebSocket under `/api/v1/`) is documented in
 //! `crates/protocol/README.md`. Remote clients pair with the 6-digit code the server logs.
@@ -52,6 +54,10 @@ const CONTROL_STOPS: Duration = Duration::from_secs(20);
 const NODE_STOPS: Duration = Duration::from_secs(8);
 /// (A recording is finished in it, on a slow disk too.)
 const DESK_STOPS: Duration = Duration::from_secs(15);
+/// (So is the display's recording.)
+const DISPLAY_STOPS: Duration = Duration::from_secs(15);
+/// A pass over the screens that takes this long never ends: the GPU's driver hangs.
+const DISPLAY_HANGS: Duration = Duration::from_secs(30);
 /// How often an app's WebSocket is pinged.
 const WS_PING: Duration = Duration::from_secs(20);
 
@@ -279,6 +285,10 @@ fn main() -> std::process::ExitCode {
     {
         std::process::exit(vesper_server::codex::prep::child::main(args.collect()));
     }
+    // `vesper --black-cover …` (hidden): black windows until the screens are back.
+    if let Some(code) = vesper_server::displays::cover::run_if_asked() {
+        return code;
+    }
     // Before any thread exists (setting the environment is unsafe once threads run).
     vesper_server::vulkan_encode_off();
     let a = Args::parse();
@@ -321,14 +331,18 @@ fn start_programs(a: &Args) -> anyhow::Result<()> {
     };
     let s = starter::Starter::new(starter::Options {
         program: None,
-        // The desk stops first, then control, while the Node they use is still there.
+        // The desk stops first, then the display whose sound it takes, then control, while the
+        // Node they all use is still there.
         plans: vec![
-            plan(Role::Node, 2, NODE_STOPS, false),
+            plan(Role::Node, 3, NODE_STOPS, false),
             plan(Role::Desk, 0, DESK_STOPS, false),
-            plan(Role::Control, 1, CONTROL_STOPS, true),
+            plan(Role::Display, 1, DISPLAY_STOPS, false),
+            plan(Role::Control, 2, CONTROL_STOPS, true),
         ],
         version: vesper_server::VERSION.into(),
         waits: starter::Waits::default(),
+        // (Linux keeps the last picture itself where it drives the displays.)
+        cover: cfg!(windows).then_some(vesper_server::displays::cover::FLAG),
         log,
     })
     .context("starting the server's programs")?;
@@ -361,6 +375,10 @@ async fn run(a: Args) -> anyhow::Result<()> {
         })?),
         None => None,
     };
+    if let Some(d) = &duty {
+        // (Nothing asked for it yet.)
+        audio::set_epoch(d.epoch());
+    }
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,wgpu_core=warn,wgpu_hal=warn,naga=warn".into());
     match (a.role, &a.log_file) {
@@ -397,6 +415,7 @@ async fn run(a: Args) -> anyhow::Result<()> {
     match (duty, a.role) {
         (Some(duty), Some(Role::Node)) => node(a, duty).await,
         (Some(duty), Some(Role::Desk)) => desk(a, duty).await,
+        (Some(duty), Some(Role::Display)) => display(a, duty).await,
         (duty, _) => control(a, duty).await,
     }
 }
@@ -465,6 +484,7 @@ async fn desk(a: Args, duty: Duty) -> anyhow::Result<()> {
     let host = RemoteHost::follow(
         duty.client(Role::Control),
         duty.client(Role::Node),
+        duty.client(Role::Display),
         &data,
         !a.no_mdns,
     );
@@ -485,6 +505,150 @@ async fn desk(a: Args, duty: Duty) -> anyhow::Result<()> {
     done
 }
 
+/// What the renderer, the decoder and the outputs are told by the command line.
+fn renderer_options(a: &Args) -> render::RendererOptions {
+    if a.software_decode {
+        media::set_decode_mode(media::DecodeMode::Software);
+    }
+    let mut renderer = render::RendererOptions {
+        font_dirs: a.fonts.clone(),
+        ..render::RendererOptions::default()
+    };
+    if a.software {
+        renderer.adapter = render::AdapterPreference::Software;
+    }
+    renderer
+}
+
+fn dev_outputs(a: &Args) -> DevOutputs {
+    DevOutputs {
+        png_dir: a.png_dir.clone(),
+        png_every: a.png_every,
+        preview: a.preview.clone(),
+        idn_prefix: a.idn_prefix.clone(),
+        no_bindings: a.no_bindings,
+    }
+}
+
+fn displays_source(a: &Args) -> Option<Arc<dyn vesper_server::displays::DisplaySource>> {
+    use vesper_server::displays::{Choice, source};
+    match (a.no_displays, a.displays) {
+        (true, _) | (_, DisplaysArg::None) => Some(source(Choice::None)),
+        (_, DisplaysArg::Kms) => Some(source(Choice::Kms)),
+        (_, DisplaysArg::Window) => Some(source(Choice::Window)),
+        (_, DisplaysArg::Auto) => None,
+    }
+}
+
+fn log_decoding() {
+    tracing::info!(
+        ffmpeg = %media::ffmpeg_version(),
+        decode = ?media::decode_mode(),
+        gpu = ?media::hardware_decoder(),
+        "video decoding (IDN media, system FFmpeg)"
+    );
+}
+
+/// The starter keeps each graphics card's file open for the next run ([`vesper_programs::held`]).
+#[cfg(target_os = "linux")]
+struct CardsHeld(vesper_programs::held::Holder);
+
+#[cfg(target_os = "linux")]
+impl vesper_server::displays::HoldsCards for CardsHeld {
+    fn take(&self, card: &std::path::Path) -> Option<std::fs::File> {
+        let held = self.0.take(&card.to_string_lossy());
+        held.unwrap_or_else(|e| {
+            tracing::warn!("{}: no word of the run before: {e}", card.display());
+            None
+        })
+        .map(Into::into)
+    }
+
+    fn hold(&self, card: &std::path::Path, file: &std::fs::File) {
+        use std::os::fd::AsFd;
+        if let Err(e) = self.0.hold(&card.to_string_lossy(), file.as_fd()) {
+            tracing::warn!(
+                "{}: the last picture won't stay on after a crash: {e}",
+                card.display()
+            );
+        }
+    }
+
+    fn let_go(&self, card: &std::path::Path) {
+        let _ = self.0.let_go(&card.to_string_lossy());
+    }
+}
+
+/// The display program: everything seen and heard, and nothing else.
+async fn display(a: Args, duty: Duty) -> anyhow::Result<()> {
+    use vesper_display::display::{Display, Options};
+    vesper_idn_host::programs::init(a.idn_programs.clone());
+    media_worker_stands_in();
+    let data = a.data.clone().unwrap_or_else(default_data_dir);
+    // (A server started for the first time makes the folder in control, meanwhile.)
+    let machine = data.join("machine");
+    std::fs::create_dir_all(&machine)?;
+    output::idn::remember_ports(machine.join("display-ports.json"));
+    let mut renderer = renderer_options(&a);
+    let fonts = data.join("fonts");
+    if fonts.is_dir() {
+        renderer.font_dirs.push(fonts);
+    }
+    log_decoding();
+    let options = Options {
+        data_dir: data,
+        dev: dev_outputs(&a),
+        renderer,
+        audio_device: a.audio_device.clone(),
+        // (The first state, or what the run before this one had on, says which.)
+        sound: Default::default(),
+        displays: displays_source(&a),
+        captions: vesper_server::captions::CaptionsOptions::this_program(),
+        keep: Some(duty.folder().to_owned()),
+    };
+    #[cfg(target_os = "linux")]
+    vesper_server::displays::held_by(Box::new(CardsHeld(
+        vesper_programs::held::Holder::in_folder(duty.folder()),
+    )));
+    #[cfg(windows)]
+    vesper_server::displays::cover::told_to(Box::new(Duty::covers));
+    let start = tokio::task::spawn_blocking(move || Display::start(options));
+    let mut display = tokio::select! {
+        d = start => d??,
+        _ = stopped(Some(&duty)) => std::process::exit(0),
+    };
+    let listener = duty.listen()?;
+    #[cfg(feature = "mimalloc")]
+    vesper_server::heap::rust_on_mimalloc();
+    vesper_server::heap::start_trimmer();
+    let at = display.serve_on(listener)?;
+    duty.ready(Some(at));
+    let mut look = tokio::time::interval(Duration::from_secs(1));
+    let hangs = async {
+        loop {
+            look.tick().await;
+            if display.hangs(DISPLAY_HANGS) {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        _ = stopped(Some(&duty)) => {}
+        _ = hangs => {
+            tracing::error!(
+                "the renderer hasn't come back for {} s: this program ends, to be started again",
+                DISPLAY_HANGS.as_secs()
+            );
+            // (Nothing here can be stopped in order any more.)
+            std::process::abort();
+        }
+    }
+    // Its receivers wait for the next start instead of giving the source up.
+    output::idn::back_soon();
+    tokio::task::spawn_blocking(move || display.stop()).await?;
+    Ok(())
+}
+
 /// The control program (or the whole server, without a `duty`).
 async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
     if let Some(port) = &a.site_discovery_port {
@@ -501,22 +665,8 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
             "IDN's media worker is this program (no idn-codec in IDN's programs folder)"
         );
     }
-    let mut renderer = render::RendererOptions {
-        font_dirs: a.fonts.clone(),
-        ..render::RendererOptions::default()
-    };
-    if a.software_decode {
-        media::set_decode_mode(media::DecodeMode::Software);
-    }
-    tracing::info!(
-        ffmpeg = %media::ffmpeg_version(),
-        decode = ?media::decode_mode(),
-        gpu = ?media::hardware_decoder(),
-        "video decoding (IDN media, system FFmpeg)"
-    );
-    if a.software {
-        renderer.adapter = render::AdapterPreference::Software;
-    }
+    let renderer = renderer_options(&a);
+    log_decoding();
     let ui_dir = a.ui_dir.clone().or_else(|| {
         let d = PathBuf::from("apps/oriel/dist");
         d.join("index.html").is_file().then_some(d)
@@ -583,25 +733,12 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
         open_meteo: Some(vesper_server::signage::weather::OpenMeteo::default()),
         data_dir,
         listen: a.listen,
-        dev: DevOutputs {
-            png_dir: a.png_dir,
-            png_every: a.png_every,
-            preview: a.preview,
-            idn_prefix: a.idn_prefix,
-            no_bindings: a.no_bindings,
-        },
+        dev: dev_outputs(&a),
         renderer,
+        shadow_check: cfg!(debug_assertions),
         trust_localhost: !a.no_trust_localhost,
         mdns: !a.no_mdns,
-        displays: {
-            use vesper_server::displays::{Choice, source};
-            match (a.no_displays, a.displays) {
-                (true, _) | (_, DisplaysArg::None) => Some(source(Choice::None)),
-                (_, DisplaysArg::Kms) => Some(source(Choice::Kms)),
-                (_, DisplaysArg::Window) => Some(source(Choice::Window)),
-                (_, DisplaysArg::Auto) => None,
-            }
-        },
+        displays: displays_source(&a),
         ui_dir: ui_dir.clone(),
         site_manager_ui,
         ws_ping: WS_PING,
@@ -625,6 +762,10 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
         )),
         programs: duty.as_ref().map(|d| d.programs()),
         desk: duty.as_ref().map(|d| d.client(Role::Desk)),
+        display: duty.as_ref().map(|d| vesper_server::display_link::Program {
+            client: d.client(Role::Display),
+            hangs: Arc::new(d.hangs(Role::Display)),
+        }),
         audio_device: a.audio_device,
         scripture_dir,
         // YouVersion Platform: the project's app key, when the release build compiled one in
@@ -713,6 +854,8 @@ mod tests {
         };
         let a = args(&["--log-file", "x.log", "--role", "node"]).unwrap();
         assert_eq!(a.role, Some(Role::Node));
+        let a = args(&["--role", "display"]).unwrap();
+        assert_eq!(a.role, Some(Role::Display));
         let a = args(&["--role", "desk"]).unwrap();
         assert_eq!(a.role, Some(Role::Desk));
         assert!(args(&["--role", "desktop"]).is_err());

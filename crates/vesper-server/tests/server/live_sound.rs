@@ -77,7 +77,7 @@ async fn command(addr: std::net::SocketAddr, body: serde_json::Value) {
 /// screen's newest frame turned white, plus one 30 fps tick: frames are rendered a tick ahead)
 /// over `dur`.
 async fn onsets(server: &RunningServer, dur: Duration) -> (Vec<Instant>, Vec<Instant>) {
-    let tap = server.shared.sound.engine.tap();
+    let tap = server.display.sound.engine.tap();
     let stop = Arc::new(AtomicBool::new(false));
     let st = stop.clone();
     let heard = std::thread::spawn(move || {
@@ -105,7 +105,7 @@ async fn onsets(server: &RunningServer, dur: Duration) -> (Vec<Instant>, Vec<Ins
     let mut seq = None;
     let end = Instant::now() + dur;
     while Instant::now() < end {
-        let f = server.shared.screens()[0].latest.lock().unwrap().clone();
+        let f = server.display.screens()[0].latest.lock().unwrap().clone();
         if let Some(f) = f
             && Some(f.sequence) != seq
         {
@@ -126,7 +126,7 @@ async fn onsets(server: &RunningServer, dur: Duration) -> (Vec<Instant>, Vec<Ins
 }
 
 async fn heard_for(server: &RunningServer, ms: u64) -> usize {
-    let tap = server.shared.sound.engine.tap();
+    let tap = server.display.sound.engine.tap();
     tokio::task::spawn_blocking(move || {
         let end = Instant::now() + Duration::from_millis(ms);
         let mut loud = 0;
@@ -178,7 +178,7 @@ async fn a_live_source_plays_its_sound_with_its_picture() {
         })
         .collect();
     let stats = server
-        .shared
+        .display
         .live_sound
         .lock()
         .unwrap()
@@ -222,7 +222,7 @@ async fn a_live_source_plays_its_sound_with_its_picture() {
     assert!(heard_for(&server, 1300).await > 0, "unmuted");
     // Cleared: silence, no lane.
     command(addr, json!({"type": "clearLayer", "layer": "videoInput"})).await;
-    assert!(server.shared.live_sound.lock().unwrap().is_none());
+    assert!(server.display.live_sound.lock().unwrap().is_none());
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(heard_for(&server, 1300).await, 0, "cleared");
     stop.store(true, Ordering::Relaxed);

@@ -1,6 +1,6 @@
 [package]
 name = "vesper-server"
-version = "0.5.20"
+version = "0.5.21"
 edition.workspace = true
 license.workspace = true
 description = "Vesper, the headless render/playout server: show state, render loops, outputs, control API (REST + WebSocket), pairing, mDNS"
@@ -17,6 +17,10 @@ path = "src/main.rs"
 vesper-core = { path = "../vesper-core" }
 vesper-site = { path = "../vesper-site" }
 vesper-codex = { path = "../vesper-codex" }
+# What control and the display both know, and the display itself: players, sound, screens and
+# outputs (`docs/DISPLAY-PROGRAM-DESIGN.md`).
+vesper-show = { path = "../vesper-show" }
+vesper-display = { path = "../vesper-display" }
 # The server as several programs: the starter and their private connection (`programs`).
 vesper-programs = { path = "../vesper-programs" }
 # Vesper Cantor's sound desk, in this process (`cantor`; `desk` is this server's side of it).
@@ -34,6 +38,8 @@ vesper-releases = { path = "../vesper-releases" }
 # Communication actions' HTTP requests (as vesper-releases).
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 base64 = "0.22.1"
+# Instants another program reads the same (`playout`, `bundle`).
+vesper-clock = { path = "../vesper-clock" }
 model = { path = "../model" }
 protocol = { path = "../protocol", features = ["discover", "idn-doctor"] }
 render = { path = "../render" }
@@ -157,6 +163,6 @@ mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
 glibc-tuning = []
 # whisper (captions) on the GPU through Vulkan where it isn't already (on Linux it always is):
 # Windows needs the Vulkan SDK's headers and glslc for the build (docs/PACKAGING.md).
-gpu-captions = ["idn-captions/gpu"]
+gpu-captions = ["idn-captions/gpu", "vesper-display/gpu-captions"]
 # Hooks only the server's tests use (`communication::allow_test_target`); never in a build.
 test-hooks = []

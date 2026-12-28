@@ -20,8 +20,7 @@
 pub mod pdf;
 
 use crate::data::ShowData;
-use crate::engine::{Cmd, ThumbJob};
-use crate::preview::encode_jpeg;
+use crate::pictures::encode_jpeg;
 use crate::show::{background_for, doc_slides};
 use crate::thumbs::encode_png;
 use model::{PlaylistId, PlaylistItemKind, PlaylistNodeKind, PresentationId};
@@ -33,6 +32,7 @@ use protocol::{
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::oneshot;
+use vesper_display::drawing::ThumbJob;
 
 /// JPEG quality of exported slides (files and PDF pages).
 pub const JPEG_QUALITY: u8 = 90;
@@ -218,10 +218,9 @@ pub async fn presentation(
             height,
             interactive: false,
             transparent: false,
-            export: true,
             reply,
         };
-        if !shared.send_render(Cmd::Thumbnail(Box::new(job))) {
+        if !shared.drawer.draw(job) {
             return Err(ApiError::new(
                 ErrorCode::Unavailable,
                 "the renderer is not running",

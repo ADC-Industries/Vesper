@@ -436,7 +436,7 @@ pub struct OutputRuntime {
     line: Mutex<DelayLine<Arc<RenderedFrame>>>,
     worker: Mutex<Option<SinkWorker>>,
     /// Own clock thread (frame rate override): stop flag and handle.
-    pub(crate) own_clock: Mutex<Option<(Arc<AtomicBool>, JoinHandle<()>)>>,
+    pub own_clock: Mutex<Option<(Arc<AtomicBool>, JoinHandle<()>)>>,
     /// A display output: what its display looked like when it was built
     /// ([`crate::displays::Displays::signature`]); a change rebuilds it.
     pub display_signature: Option<String>,
@@ -697,7 +697,7 @@ struct ScreenSource(Arc<crate::ScreenRuntime>);
 
 impl FrameSource for ScreenSource {
     fn latest(&self) -> Option<Arc<RenderedFrame>> {
-        crate::lock(&self.0.latest).clone()
+        self.0.outgoing()
     }
     fn rate(&self) -> FrameRate {
         self.0.frame_rate()

@@ -1646,6 +1646,7 @@ dependencies = [
  "model",
  "output",
  "render",
+ "serde",
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
@@ -4771,6 +4772,7 @@ dependencies = [
  "log",
  "model",
  "png",
+ "serde_json",
 ]
 
 [[package]]
@@ -7395,6 +7397,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vesper-clock"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "vesper-codex"
 version = "0.1.0"
 dependencies = [
@@ -7420,6 +7432,7 @@ dependencies = [
  "tower",
  "tracing",
  "uuid",
+ "vesper-clock",
  "vesper-core",
  "vesper-package",
  "vesper-site",
@@ -7484,6 +7497,37 @@ dependencies = [
  "ureq",
  "uuid",
  "vesper-core",
+]
+
+[[package]]
+name = "vesper-display"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "audio",
+ "axum",
+ "chrono",
+ "displays",
+ "idn-captions",
+ "idn-ffmpeg",
+ "idn-open-protocol",
+ "image",
+ "media",
+ "model",
+ "output",
+ "protocol",
+ "render",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "vesper-clock",
+ "vesper-codex",
+ "vesper-core",
+ "vesper-programs",
+ "vesper-show",
 ]
 
 [[package]]
@@ -7621,6 +7665,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "vesper-clock",
  "windows-sys 0.61.2",
 ]
 
@@ -7662,7 +7707,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-server"
-version = "0.5.20"
+version = "0.5.21"
 dependencies = [
  "anyhow",
  "audio",
@@ -7718,9 +7763,11 @@ dependencies = [
  "ttf-parser",
  "ureq",
  "uuid",
+ "vesper-clock",
  "vesper-codex",
  "vesper-core",
  "vesper-desk",
+ "vesper-display",
  "vesper-idn-host",
  "vesper-launcher",
  "vesper-link-client",
@@ -7728,10 +7775,34 @@ dependencies = [
  "vesper-releases",
  "vesper-scripture",
  "vesper-server",
+ "vesper-show",
  "vesper-site",
  "vesper-translate",
  "wgpu",
  "zip",
+]
+
+[[package]]
+name = "vesper-show"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "audio",
+ "base64 0.22.1",
+ "chrono",
+ "displays",
+ "model",
+ "output",
+ "protocol",
+ "render",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "uuid",
+ "vesper-clock",
+ "vesper-codex",
+ "vesper-core",
 ]
 
 [[package]]

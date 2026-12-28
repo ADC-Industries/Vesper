@@ -65,22 +65,28 @@ pub(crate) async fn transept_on(addr: SocketAddr) -> String {
     cam["id"].as_str().unwrap().to_string()
 }
 
-/// The newest `transeptSoundLevels` meter of `id` once `pred` holds for it.
-async fn meter_until(ws: &mut Client, id: &str, what: &str, pred: impl Fn(&Value) -> bool) {
+/// Until the meters show what `pred` wants of their peaks (by ID), all in one message: levels
+/// that stay the same aren't sent again.
+async fn meters_until(ws: &mut Client, what: &str, pred: impl Fn(&dyn Fn(&str) -> f64) -> bool) {
     let end = Instant::now() + Duration::from_secs(15);
+    let mut last = Value::Null;
     loop {
         let m = tokio::time::timeout(Duration::from_secs(1), ws.next_any())
             .await
             .unwrap_or(Value::Null);
-        if m["type"] == "transeptSoundLevels"
-            && let Some(l) = m["levels"]
-                .as_array()
-                .and_then(|a| a.iter().find(|l| l["id"] == id))
-            && pred(l)
-        {
-            return;
+        if m["type"] == "transeptSoundLevels" {
+            let peak = |id: &str| {
+                (m["levels"].as_array().into_iter().flatten())
+                    .find(|l| l["id"] == id)
+                    .and_then(|l| l["peak"].as_f64())
+                    .unwrap_or(f64::NAN)
+            };
+            if pred(&peak) {
+                return;
+            }
+            last = m;
         }
-        assert!(Instant::now() < end, "{what}: never");
+        assert!(Instant::now() < end, "{what}: never, last {last}");
     }
 }
 
@@ -166,15 +172,11 @@ async fn the_stream_mix_is_what_a_recording_carries() {
     assert_eq!(mix["sources"][0]["id"], "vesper", "{mix}");
     assert_eq!(mix["masterDb"], 0.0);
     // The meters: Vesper's source and the master show the sine.
-    meter_until(&mut ws, "vesper", "Vesper's sine on its meter", |l| {
-        l["peak"]
-            .as_f64()
-            .is_some_and(|p| (-9.0..=-3.0).contains(&p))
-    })
-    .await;
-    meter_until(&mut ws, "master", "the sine on the master", |l| {
-        l["peak"].as_f64().is_some_and(|p| p > -12.0)
-    })
+    meters_until(
+        &mut ws,
+        "Vesper's sine on its meter and the master",
+        |peak| (-9.0..=-3.0).contains(&peak("vesper")) && peak("master") > -12.0,
+    )
     .await;
 
     // Admins add the camera's sound; an unknown camera is refused with its field.
@@ -220,12 +222,9 @@ async fn the_stream_mix_is_what_a_recording_carries() {
     assert_eq!(st["streamMix"]["sources"][1]["solo"], true, "{st}");
     // The solo is for the monitor only: the camera is silent, so the monitor is too, while
     // the master still carries the sine.
-    meter_until(
-        &mut ws,
-        "monitor",
-        "the silent soloed camera on the monitor",
-        |l| l["peak"] == -60.0,
-    )
+    meters_until(&mut ws, "the silent soloed camera on the monitor", |peak| {
+        peak("monitor") == -60.0
+    })
     .await;
     assert_eq!(
         call(

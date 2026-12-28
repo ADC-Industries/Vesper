@@ -29,10 +29,11 @@
 //!   with these timecodes and video frames carry their tick's timecode, one timeline for
 //!   both (see `output::idn`).
 
+use crate::playout::Levels;
 use audio::{AudioEngine, BlockCtx, EngineConfig, Group, Route, Source, SourceParams};
 use media::{AUDIO_RATE, AudioDecoder, AudioTap, MediaClock};
 use model::{AudioDeviceConfig, AudioSettings, Layer, MediaAssetId, OutputId, Playback, Repeat};
-use protocol::{AudioLayerVolumes, AudioOutputState, PlaybackState, PlaylistContext, VolumeState};
+use protocol::{AudioLayerVolumes, AudioOutputState, PlaybackState, VolumeState};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -55,10 +56,7 @@ pub const GROUP_INPUTS: Group = 6;
 /// Source ID of the test tone (play IDs start at 1).
 const TONE_ID: u64 = u64::MAX - 1;
 
-/// Levels are clamped to this range, dB.
-pub const MIN_DB: f64 = -96.0;
-/// Highest level, dB.
-pub const MAX_DB: f64 = 12.0;
+pub use crate::playout::{MAX_DB, MIN_DB};
 
 /// The mixing group of a layer.
 pub fn group_of(layer: Layer) -> Group {
@@ -764,6 +762,17 @@ impl Hub {
             .clone()
     }
 
+    /// The outputs given a level so far, with it.
+    pub fn output_levels(&self) -> std::collections::BTreeMap<OutputId, VolumeState> {
+        lock(&self.outputs)
+            .iter()
+            .map(|(id, o)| {
+                let (db, muted) = o.get();
+                (*id, VolumeState { db, muted })
+            })
+            .collect()
+    }
+
     /// Sets an output's embedded-audio level and / or mute.
     pub fn set_output(&self, id: OutputId, db: Option<f64>, muted: Option<bool>) {
         let o = self.output(id);
@@ -789,33 +798,48 @@ impl Hub {
         );
     }
 
-    /// The protocol view.
-    pub fn state(
-        &self,
-        playlist: Option<PlaylistContext>,
-        shuffle: bool,
-        repeat: bool,
-        inputs: Vec<protocol::AudioInputState>,
-    ) -> protocol::AudioState {
+    /// The sound card as it is.
+    pub fn now(&self) -> crate::wire::SoundNow {
         let st = self.engine.status();
-        let (master_db, muted) = self.engine.master();
-        protocol::AudioState {
+        crate::wire::SoundNow {
             device: self.device(),
-            output_state: match st.state {
+            state: match st.state {
                 audio::OutputState::Ok => AudioOutputState::Ok,
                 audio::OutputState::Null => AudioOutputState::Null,
                 audio::OutputState::Error => AudioOutputState::Error,
             },
             detail: st.detail,
-            master_db: (master_db * 10.0).round() / 10.0,
-            muted,
             levels: self.engine.levels(),
             xruns: self.engine.xruns(),
+        }
+    }
+
+    /// Every level as it is.
+    pub fn levels(&self) -> Levels {
+        let (db, muted) = self.engine.master();
+        Levels {
+            master: VolumeState { db, muted },
             layers: self.layers(),
-            shuffle,
-            repeat,
-            playlist,
-            inputs,
+            outputs: self.output_levels(),
+        }
+    }
+
+    /// Sets every level as `l` has it.
+    pub fn set_levels(&self, l: &Levels) {
+        self.engine.set_master(l.master.db.clamp(MIN_DB, MAX_DB));
+        self.engine.set_mute(l.master.muted);
+        let v = &l.layers;
+        for (layer, v) in [
+            (Layer::Audio, v.audio),
+            (Layer::Media, v.media),
+            (Layer::Slide, v.slide),
+            (Layer::VideoInput, v.video_input),
+        ] {
+            self.set_layer(layer, Some(v.db), Some(v.muted));
+        }
+        self.set_inputs_level(Some(v.audio_inputs.db), Some(v.audio_inputs.muted));
+        for (id, v) in &l.outputs {
+            self.set_output(*id, Some(v.db), Some(v.muted));
         }
     }
 }
@@ -961,5 +985,26 @@ mod tests {
             (back - 0.190).abs() < 0.001,
             "a play that keeps every sample steps back by the stall: {back:.4} s"
         );
+    }
+
+    #[test]
+    fn every_level_there_and_back() {
+        let cfg = model::AudioDeviceConfig::default();
+        let a = Hub::start(&cfg, Some(String::new()));
+        let v = |db, muted| VolumeState { db, muted };
+        let l = Levels {
+            master: v(-3.5, true),
+            layers: AudioLayerVolumes {
+                audio: v(-1.0, false),
+                media: v(-2.0, true),
+                slide: v(1.0, false),
+                video_input: v(-4.0, true),
+                audio_inputs: v(-5.0, false),
+            },
+            outputs: [(OutputId::new(), v(-6.0, true))].into(),
+        };
+        assert_ne!(a.levels(), l);
+        a.set_levels(&l);
+        assert_eq!(a.levels(), l);
     }
 }

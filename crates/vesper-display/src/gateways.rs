@@ -26,7 +26,8 @@
 //!   on Unix; not in settings backups) and never logged or sent back: status and logs use
 //!   the target's name and the gateway's redacted description.
 
-use crate::{Shared, lock};
+use crate::display::DisplaySide;
+use crate::lock;
 use idn_ffmpeg::Ffmpeg;
 use idn_ffmpeg::gateway::{
     Container, Destination, DestinationStatus, Gateway, State, StreamSettings,
@@ -47,6 +48,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Longest name of a stream target.
+const MAX_NAME: usize = 64;
 /// Where the settings are kept, under the data folder.
 pub const SETTINGS_FILE: &str = "machine/streaming.json";
 /// The default recordings folder, under the data folder.
@@ -198,7 +201,7 @@ fn stream_codec(c: Codec) -> StreamCodec {
 
 /// The machine's FFmpeg encoding `codec`: its GPU's encoder, else its CPU's; `None` when
 /// neither takes it. With the encoder's name for people.
-pub(crate) fn encoder_for(codec: Codec) -> Option<(Arc<Ffmpeg>, String)> {
+pub fn encoder_for(codec: Codec) -> Option<(Arc<Ffmpeg>, String)> {
     let ff = media::machine_ffmpeg();
     if let Some((_, b)) = ff.encoders().iter().find(|e| e.0 == codec) {
         return Some((
@@ -217,12 +220,12 @@ pub(crate) fn encoder_for(codec: Codec) -> Option<(Arc<Ffmpeg>, String)> {
 /// The file a recording asked for at `asked` is really written to, as its gateway says
 /// (`status`): IDN never writes over a file, so a name taken since it was picked becomes the
 /// next free one ("NAME (2).mp4") with the first picture.
-pub(crate) fn written_to(asked: &Path, status: Option<&DestinationStatus>) -> PathBuf {
+pub fn written_to(asked: &Path, status: Option<&DestinationStatus>) -> PathBuf {
     status.map_or_else(|| asked.to_path_buf(), |s| PathBuf::from(&s.target))
 }
 
 /// A file's name, for people.
-pub(crate) fn name_of(file: &Path) -> String {
+pub fn name_of(file: &Path) -> String {
     file.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -259,7 +262,7 @@ pub fn redact_srt(url: &str) -> String {
 }
 
 /// An SRT URL with a query value that is the hidden marker `***` (see [`redact_srt`]).
-pub(crate) fn srt_has_hidden_value(url: &str) -> bool {
+pub fn srt_has_hidden_value(url: &str) -> bool {
     url.split_once('?').is_some_and(|(_, q)| {
         q.split('&')
             .any(|kv| kv.split_once('=').is_some_and(|(_, v)| v == "***"))
@@ -270,7 +273,7 @@ pub(crate) fn srt_has_hidden_value(url: &str) -> bool {
 const HIDDEN: &str = "***";
 
 /// `url` with its hidden query values (`k=***`) taken from `saved`'s (where `saved` has `k`).
-pub(crate) fn unredact_srt(url: &str, saved: &str) -> String {
+pub fn unredact_srt(url: &str, saved: &str) -> String {
     let Some((base, q)) = url.split_once('?') else {
         return url.to_string();
     };
@@ -294,7 +297,7 @@ pub(crate) fn unredact_srt(url: &str, saved: &str) -> String {
 
 /// The server a URL names: its scheme, host and port (lowercase), without user info, path or
 /// query. A saved secret is kept only for the same server.
-pub(crate) fn server_of(url: &str) -> String {
+pub fn server_of(url: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
@@ -355,7 +358,7 @@ fn check_recording(r: &RecordingSettings) -> Result<(), GwError> {
 
 fn check_target(t: &StreamTarget) -> Result<(), GwError> {
     let name = t.name.trim();
-    if name.is_empty() || name.chars().count() > crate::config::MAX_NAME {
+    if name.is_empty() || name.chars().count() > MAX_NAME {
         return Err(bad("name must be 1–64 characters"));
     }
     let url = t.url.trim();
@@ -396,7 +399,7 @@ fn map_state(s: &State) -> (GatewayState, Option<String>) {
 }
 
 /// A file name part made of the screen's name (letters, digits, spaces, `-`, `_`).
-pub(crate) fn file_safe(name: &str) -> String {
+pub fn file_safe(name: &str) -> String {
     let s: String = name
         .chars()
         .map(|c| {
@@ -413,11 +416,64 @@ pub(crate) fn file_safe(name: &str) -> String {
 
 /// Local date and time for file names (`2026-11-25 14-03-07`), UTC where the offset is
 /// unknown.
-pub(crate) fn stamp() -> String {
+pub fn stamp() -> String {
     chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string()
 }
 
 impl Gateways {
+    /// Runs a capture action's operation (Record / Stream).
+    pub fn run(&self, d: &Arc<DisplaySide>, op: &model::CaptureOperation) -> Result<(), String> {
+        use model::CaptureOperation as Op;
+        let targets = |target: &Option<String>| -> Vec<String> {
+            match target {
+                Some(t) => vec![t.clone()],
+                None => self.settings().targets.into_iter().map(|t| t.id).collect(),
+            }
+        };
+        let mut why = Vec::new();
+        match op {
+            Op::StartRecording => {
+                if let Err((_, e)) = self.start_recording(d, None) {
+                    why.push(e);
+                }
+            }
+            Op::StopRecording => {
+                if let Err((_, e)) = self.stop_recording() {
+                    why.push(e);
+                }
+            }
+            Op::StartStream { target } => {
+                for t in targets(target) {
+                    if let Err((_, e)) = self.start_stream(d, &t, None) {
+                        why.push(e);
+                    }
+                }
+            }
+            Op::StopStream { target } => {
+                for t in targets(target) {
+                    // Stopping every stream: a target that isn't streaming is fine.
+                    if let Err((_, e)) = self.stop_stream(&t)
+                        && target.is_some()
+                    {
+                        why.push(e);
+                    }
+                }
+            }
+            Op::StopAll => {
+                let _ = self.stop_recording();
+                for t in targets(&None) {
+                    let _ = self.stop_stream(&t);
+                }
+            }
+            Op::Unknown => why.push("unknown operation".into()),
+        }
+        if why.is_empty() {
+            Ok(())
+        } else {
+            Err(why.join("; "))
+        }
+    }
+
     /// The gateways of a data folder, with its saved settings.
     pub fn load(data_dir: &Path) -> Gateways {
         let path = data_dir.join(SETTINGS_FILE);
@@ -586,7 +642,7 @@ impl Gateways {
     /// The screen to use: `asked`, else the setting's, else the first enabled screen; it must
     /// be running.
     fn pick_screen(
-        shared: &Shared,
+        shared: &DisplaySide,
         asked: Option<ScreenId>,
         setting: Option<ScreenId>,
     ) -> Result<(ScreenId, String), GwError> {
@@ -607,7 +663,7 @@ impl Gateways {
     }
 
     /// Adds `gw` to `screen`'s feed, starting it when it's the first job there.
-    fn attach(inner: &mut Inner, shared: &Arc<Shared>, screen: ScreenId, gw: &Arc<Gateway>) {
+    fn attach(inner: &mut Inner, shared: &Arc<DisplaySide>, screen: ScreenId, gw: &Arc<Gateway>) {
         if let Some(f) = inner.feeds.get(&screen) {
             lock(&f.sinks).push(gw.clone());
             return;
@@ -695,7 +751,7 @@ impl Gateways {
     /// `POST /recording/start`.
     pub fn start_recording(
         &self,
-        shared: &Arc<Shared>,
+        shared: &Arc<DisplaySide>,
         screen: Option<ScreenId>,
     ) -> Result<StreamingStatus, GwError> {
         let busy = || (ErrorCode::Conflict, "already recording".to_string());
@@ -810,7 +866,7 @@ impl Gateways {
     }
 
     /// `POST /recording/split`: closes the file and goes on in a new one.
-    pub fn split_recording(&self, shared: &Arc<Shared>) -> Result<StreamingStatus, GwError> {
+    pub fn split_recording(&self, shared: &Arc<DisplaySide>) -> Result<StreamingStatus, GwError> {
         self.split_with(|screen| {
             shared
                 .screens()
@@ -905,7 +961,7 @@ impl Gateways {
     /// `POST /streaming/targets/{id}/start`.
     pub fn start_stream(
         &self,
-        shared: &Arc<Shared>,
+        shared: &Arc<DisplaySide>,
         id: &str,
         screen: Option<ScreenId>,
     ) -> Result<StreamingStatus, GwError> {
@@ -980,6 +1036,19 @@ impl Gateways {
         g.recording.is_some() || !g.streams.is_empty()
     }
 
+    /// What is recorded and streamed, from which screens.
+    pub fn captures(&self) -> crate::kept::Captures {
+        let g = lock(&self.inner);
+        let mut streams: Vec<_> = (g.streams.iter())
+            .map(|(id, s)| (id.clone(), s.screen))
+            .collect();
+        streams.sort();
+        crate::kept::Captures {
+            recording: g.recording.as_ref().map(|r| r.screen),
+            streams,
+        }
+    }
+
     /// The recording is running.
     pub fn recording(&self) -> bool {
         lock(&self.inner).recording.is_some()
@@ -991,7 +1060,7 @@ impl Gateways {
     }
 
     /// `GET /streaming/status`.
-    pub fn status(&self, shared: &Shared) -> StreamingStatus {
+    pub fn status(&self, shared: &DisplaySide) -> StreamingStatus {
         let g = lock(&self.inner);
         let screen_name = |id: ScreenId| {
             shared
@@ -1099,7 +1168,7 @@ impl Drop for Gateways {
 /// Stops a recording on `screen` whose disk is running out (under half its minimum). The
 /// disk is measured without the gateways' lock and without holding the server's state (a
 /// stalled network folder blocks only this thread).
-fn check_disk(shared: &Weak<Shared>, screen: ScreenId) {
+fn check_disk(shared: &Weak<DisplaySide>, screen: ScreenId) {
     let Some((folder, min_free, free_now, gw)) = shared
         .upgrade()
         .and_then(|sh| sh.gateways.disk_watch(screen))
@@ -1218,9 +1287,9 @@ type Converted = (usize, u64, Arc<Vec<Plane>>, usize, usize);
 /// A feed's picture thread: the screen's latest frame on its frame grid, converted once per
 /// new frame, to every gateway of the feed. Checks the recordings disk every 5 s (one check
 /// at a time). Holds the server's state only to look up the screen, never across its work:
-/// the last `Arc<Shared>` must not be dropped here (X3-1).
+/// the last `Arc<DisplaySide>` must not be dropped here (X3-1).
 fn feed_video(
-    shared: Weak<Shared>,
+    shared: Weak<DisplaySide>,
     screen: ScreenId,
     sinks: Arc<Mutex<Vec<Arc<Gateway>>>>,
     stop: Arc<AtomicBool>,
@@ -1249,7 +1318,7 @@ fn feed_video(
                 fr = cur;
                 period = crate::engine::period_of(fr);
             }
-            let frame = lock(&rt.latest).clone();
+            let frame = rt.outgoing();
             if let Some(f) = frame {
                 let key = (Arc::as_ptr(&f) as usize, f.sequence);
                 if last.as_ref().is_none_or(|l| (l.0, l.1) != key) {
@@ -1319,7 +1388,7 @@ mod tests {
     static STALLED: Mutex<Option<std::sync::mpsc::Receiver<()>>> = Mutex::new(None);
 
     /// Called where a recording's folder is first used.
-    pub(super) fn in_folder() {
+    pub fn in_folder() {
         let stalled = lock(&STALLED).take();
         if let Some(rx) = stalled {
             let _ = rx.recv();

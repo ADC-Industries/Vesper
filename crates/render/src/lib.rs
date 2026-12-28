@@ -132,7 +132,7 @@ pub use decode::{
 };
 pub use fonts::{FontIssue, FontMatch, LibraryFonts};
 pub use geom::RectF;
-pub use gpu::{AdapterPreference, AdapterSummary};
+pub use gpu::{AdapterPreference, AdapterSummary, keep_own_errors};
 
 /// The wgpu device and queue the process renders with, and its adapter, for another library
 /// that composites on the GPU in this process (Vesper Transept's switcher engine) so the
@@ -631,6 +631,12 @@ impl Renderer {
         true
     }
 
+    /// Whether it draws with the media library's fonts as they are now (not while a change of
+    /// them is still being taken in: [`Renderer::poll_fonts`]).
+    pub fn fonts_current(&self) -> bool {
+        self.library_fonts.current()
+    }
+
     /// Up with every change of the fonts taken in by [`Renderer::poll_fonts`].
     pub fn font_generation(&self) -> u64 {
         self.font_generation
@@ -977,13 +983,13 @@ impl Renderer {
             });
         gpu.encode(&mut enc, &passes);
         screen.encode_copy(&mut enc, slot);
-        gpu.queue.submit([enc.finish()]);
+        let submission = gpu.queue.submit([enc.finish()]);
         drop(passes);
         drop(keep);
         // All or nothing: a frame whose submission raised an error is not queued for
         // readback (it would be handed out by the next `wait`, one change late).
         gpu.take_errors()?;
-        Ok(screen.start_map(slot))
+        Ok(screen.start_map(slot, submission))
     }
 
     /// The oldest finished frame of `screen`, without blocking.

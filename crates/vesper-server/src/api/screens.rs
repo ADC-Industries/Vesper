@@ -1,6 +1,7 @@
 //! Screen configuration: screens, output bindings, output transports, audio devices.
 
 use super::*;
+use crate::wire::Ask;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -246,25 +247,12 @@ async fn delete_output(
 
 /// `GET /audio-devices`: the playback devices of this machine (probing each takes a moment).
 async fn audio_devices(State(app): State<AppState>) -> ApiResult<Vec<protocol::AudioDeviceInfo>> {
-    let open = app.shared.sound.engine.status().open;
-    let list = tokio::task::spawn_blocking(move || audio::device::list(Some(&open)))
-        .await
-        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
-    ok(list
-        .into_iter()
-        .map(|d| protocol::AudioDeviceInfo {
-            name: d.name,
-            description: d.description,
-            available: d.available,
-            problem: d.problem,
-            channels: d.channels,
-        })
-        .collect())
+    ok(app.shared.display.ask(Ask::AudioDevices).await?)
 }
 
 /// `GET /audio-device`: the machine's audio device configuration.
 async fn audio_device(State(app): State<AppState>) -> ApiResult<model::AudioDeviceConfig> {
-    ok(app.shared.sound.config())
+    ok(app.shared.data().audio_device.clone())
 }
 
 /// `PUT /audio-device`: stores and applies the audio device configuration (the device is
@@ -297,22 +285,14 @@ async fn put_audio_device(
     }
     cfg.device = cfg.device.trim().to_string();
     cfg.schema_version = model::SCHEMA_VERSION;
-    let root = app.shared.data().root.clone();
-    let write =
-        crate::store::DocWrite::put(&cfg).map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
-    tokio::task::spawn_blocking(move || crate::store::apply(&root, &[write]))
-        .await
-        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
-        .map_err(|e| err(ErrorCode::Internal, format!("saving failed: {e}")))?;
-    app.shared.sound.apply_config(&cfg);
-    app.shared.status_changed.notify_one();
+    app.show.audio_device(cfg.clone()).await?;
     ok(cfg)
 }
 
 /// `GET /displays`: the monitors and projectors attached to this box (also in the state).
 async fn displays(State(app): State<AppState>) -> ApiResult<Vec<protocol::DisplayInfo>> {
     ok(crate::displays::infos(
-        &app.shared.displays,
+        &app.shared.display.status(),
         &app.shared.data().outputs,
     ))
 }
@@ -324,51 +304,19 @@ async fn identify_display(
     State(app): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Error> {
-    let shared = app.shared.clone();
-    let d = crate::displays::identify_check(&shared.displays, &shared.data().outputs, &id)
-        .map_err(|(code, msg)| err(code, msg))?;
-    let mode = d.resolve_mode(None).ok_or_else(|| {
-        err(
-            ErrorCode::Conflict,
-            format!("{} reports no modes", d.connector),
-        )
-    })?;
-    let (w, h) = (mode.width, mode.height);
-    let lines = crate::displays::identify_lines(&d, mode);
-    let (reply, rx) = tokio::sync::oneshot::channel();
-    let job = crate::engine::ThumbJob {
-        slide: render::patterns::identify_overlay(&lines, (w, h)).slide,
-        canvas: model::Size::new(w as f64, h as f64),
-        background: None,
-        width: w,
-        height: h,
-        interactive: true,
-        transparent: false,
-        export: false,
-        reply,
-    };
-    if !shared.send_render(crate::engine::Cmd::Thumbnail(Box::new(job))) {
-        return Err(err(ErrorCode::Unavailable, "the renderer is not running"));
-    }
-    let frame = rx
-        .await
-        .map_err(|_| err(ErrorCode::Unavailable, "the renderer stopped"))?
-        .map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
-    tokio::task::spawn_blocking(move || crate::displays::identify_show(shared, d, mode, frame))
-        .await
-        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
-        .map_err(|e| err(ErrorCode::Conflict, format!("{e:#}")))?;
+    let ask = Ask::IdentifyDisplay(id);
+    app.shared.display.ask::<()>(ask).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn output_transports(
     State(app): State<AppState>,
 ) -> ApiResult<Vec<protocol::OutputTransportInfo>> {
-    let backend = app.shared.displays.backend();
-    let problem = app.shared.displays.problem();
-    let list =
-        tokio::task::spawn_blocking(move || crate::config::transports(backend, problem.as_deref()))
-            .await
-            .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+    let display = app.shared.display.status();
+    let list = tokio::task::spawn_blocking(move || {
+        crate::config::transports(&display.display_backend, display.display_problem.as_deref())
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
     ok(list)
 }

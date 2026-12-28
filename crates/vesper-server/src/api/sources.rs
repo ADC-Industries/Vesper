@@ -1,6 +1,7 @@
 //! Live network video sources (see [`crate::live_sources`]): the list and bin thumbnails.
 
 use super::*;
+use crate::wire::{Ask, Jpeg};
 use protocol::LiveSourceList;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -10,10 +11,7 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 async fn sources(State(app): State<AppState>) -> ApiResult<LiveSourceList> {
-    let sh = app.shared.clone();
-    let sources = tokio::task::spawn_blocking(move || sh.live_sources.list())
-        .await
-        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+    let sources = app.shared.display.ask(Ask::Sources).await?;
     ok(LiveSourceList { sources })
 }
 
@@ -34,27 +32,18 @@ async fn source_thumbnail(
         return Err(err(ErrorCode::BadRequest, "give `source`"));
     }
     let width = q.w.unwrap_or(320).clamp(16, 640);
-    let sh = app.shared.clone();
-    let jpeg = tokio::task::spawn_blocking(move || -> Result<Option<Vec<u8>>, Error> {
-        let Some(f) = sh.live_sources.thumbnail(q.source.trim()) else {
-            return Ok(None);
-        };
-        let rgb = f.to_rgb(width);
-        let mut out = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, crate::thumbs::QUALITY)
-            .encode_image(&rgb)
-            .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
-        Ok(Some(out))
-    })
-    .await
-    .map_err(|e| err(ErrorCode::Internal, e.to_string()))??;
+    let ask = Ask::SourcePicture {
+        source: q.source.trim().to_string(),
+        width,
+    };
+    let jpeg: Option<Jpeg> = app.shared.display.ask(ask).await?;
     Ok(match jpeg {
         Some(j) => (
             [
                 (header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
                 (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
             ],
-            Body::from(j),
+            Body::from(j.0),
         )
             .into_response(),
         None => StatusCode::NO_CONTENT.into_response(),

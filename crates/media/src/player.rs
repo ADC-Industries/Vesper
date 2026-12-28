@@ -6,6 +6,7 @@ use crate::frame::{Matrix, PlaneFormat, VideoFrame};
 use crate::probe::{VideoInfo, probe_file};
 use anyhow::anyhow;
 use idn_ffmpeg::media as idn;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -88,6 +89,10 @@ pub struct PlayerStats {
 struct State {
     /// The frame handed out last.
     last: Option<Arc<VideoFrame>>,
+    /// The latest time asked of the reader, and the frames handed out around it, oldest first
+    /// ([`State::again`]).
+    asked: Duration,
+    recent: VecDeque<Arc<VideoFrame>>,
     seq: u64,
     generation: u64,
     stats: PlayerStats,
@@ -96,6 +101,29 @@ struct State {
     learned_len: Option<f64>,
     /// The first picture set the stream's colour facts.
     colour_known: bool,
+}
+
+/// So many frames handed out are kept for a screen that is a little behind another one.
+const RECENT: usize = 4;
+
+/// Asking for a time this much before the latest one is a real step back (a seek), not another
+/// screen's clock.
+const BEHIND: Duration = Duration::from_millis(250);
+
+impl State {
+    /// The frame for `q`, when that is a little before the latest time asked for. One player
+    /// serves every screen, and their clocks are a part of a frame apart (more with different
+    /// frame rates). The reader lets go of what is before the time asked for last and seeks for
+    /// an earlier one, which costs time and gave out an older picture meanwhile.
+    fn again(&self, q: Duration) -> Option<Arc<VideoFrame>> {
+        if q >= self.asked || self.asked - q > BEHIND {
+            return None;
+        }
+        let q = q.as_secs_f64();
+        (self.recent.iter().rev().find(|f| f.t <= q))
+            .or(self.recent.front())
+            .cloned()
+    }
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -223,6 +251,8 @@ impl Player {
                 stats,
                 info,
                 learned_len: None,
+                asked: Duration::ZERO,
+                recent: VecDeque::new(),
                 colour_known: false,
             }),
             audio: Mutex::new(audio),
@@ -319,7 +349,12 @@ impl Player {
     /// new position is decoded, [`Player::frame_for`] keeps returning the last frame it
     /// returned.
     pub fn seek(&self, t: f64) {
-        self.lock().generation += 1;
+        {
+            let mut st = self.lock();
+            st.generation += 1;
+            st.asked = secs(t);
+            st.recent.clear();
+        }
         // Asking for a time before the pictures held (or well past them) seeks.
         let _ = self.reader.frame_at(secs(t));
     }
@@ -333,7 +368,15 @@ impl Player {
     /// The frame whose timeline time is nearest to `t` (ties: the earlier one), without
     /// waiting. `None` before the first frame is decoded.
     pub fn frame_for(&self, t: f64) -> Option<Arc<VideoFrame>> {
-        let pic = self.reader.frame_at(self.nearest(t));
+        let q = self.nearest(t);
+        {
+            let mut st = self.lock();
+            if let Some(f) = st.again(q) {
+                return Some(f);
+            }
+            st.asked = q;
+        }
+        let pic = self.reader.frame_at(q);
         self.hand_out(pic, t, true)
     }
 
@@ -341,7 +384,9 @@ impl Player {
     /// frame for `t` (or the end), so the choice is exact. For tests, tools and the first
     /// frame of a play; never for live output.
     pub fn wait_frame_for(&self, t: f64, timeout: Duration) -> Option<Arc<VideoFrame>> {
-        let pic = self.reader.frame_at_wait(self.nearest(t), timeout);
+        let q = self.nearest(t);
+        self.lock().asked = q;
+        let pic = self.reader.frame_at_wait(q, timeout);
         self.hand_out(pic, t, false)
     }
 
@@ -428,6 +473,13 @@ impl Player {
             pic,
         });
         st.last = Some(f.clone());
+        if st.recent.back().is_some_and(|b| b.t >= f.t) {
+            st.recent.clear();
+        }
+        st.recent.push_back(f.clone());
+        if st.recent.len() > RECENT {
+            st.recent.pop_front();
+        }
         Some(f)
     }
 }

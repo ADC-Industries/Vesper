@@ -147,6 +147,8 @@ struct Slot {
     state: Arc<AtomicU8>,
     sequence: u64,
     busy: bool,
+    /// The submission that fills it (`None`: the backend doesn't number them).
+    submission: Option<wgpu::SubmissionIndex>,
 }
 
 /// GPU resources of one screen (see the module docs). Create with
@@ -203,6 +205,7 @@ impl ScreenTarget {
                 state: Arc::new(AtomicU8::new(PENDING)),
                 sequence: 0,
                 busy: false,
+                submission: None,
             })
             .collect();
         ScreenTarget {
@@ -325,13 +328,18 @@ impl ScreenTarget {
         );
     }
 
-    /// After submission: start mapping `slot` asynchronously.
-    pub(crate) fn start_map(&mut self, slot: usize) -> u64 {
+    /// After `submission`: start mapping `slot` asynchronously.
+    pub(crate) fn start_map(
+        &mut self,
+        slot: usize,
+        submission: Option<wgpu::SubmissionIndex>,
+    ) -> u64 {
         let seq = self.next_sequence;
         self.next_sequence += 1;
         let s = &mut self.slots[slot];
         s.busy = true;
         s.sequence = seq;
+        s.submission = submission;
         s.state.store(PENDING, Ordering::Release);
         let state = s.state.clone();
         s.buffer.map_async(wgpu::MapMode::Read, .., move |r| {
@@ -371,8 +379,13 @@ impl ScreenTarget {
             return Ok(None);
         };
         while self.slots[slot].state.load(Ordering::Acquire) == PENDING {
+            // For its own submission only: another renderer on the device (thumbnails, on a
+            // thread of its own) may have sent more work after it.
             gpu.device
-                .poll(wgpu::PollType::wait_indefinitely())
+                .poll(wgpu::PollType::Wait {
+                    submission_index: self.slots[slot].submission.clone(),
+                    timeout: None,
+                })
                 .map_err(|e| anyhow::anyhow!("GPU poll failed: {e}"))?;
         }
         self.take(slot).map(Some)

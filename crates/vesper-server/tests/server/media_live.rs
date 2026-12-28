@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use vesper_server::RunningServer;
 
 fn audios(server: &RunningServer) -> usize {
-    server.shared.audios.lock().unwrap().len()
+    server.display.audios.lock().unwrap().len()
 }
 
 /// Waits (up to 5 s) for `pred`.
@@ -41,22 +41,22 @@ async fn a_replaced_video_stays_registered_until_the_new_state_is_published() {
     a.ok(json!({"type": "triggerMedia", "asset": first.id.0.to_string()}))
         .await;
     let old = server.shared.state().media.and_then(|m| m.play).unwrap();
-    assert!(server.shared.video(old).is_some());
+    assert!(server.display.video(old).is_some());
 
-    // While the second video opens, the render thread still draws the published state: its
+    // While the second video opens, the render thread still draws the state before: its
     // play must stay in the registry (it used to be dropped first: a cut to black).
     let body = json!({"type": "triggerMedia", "asset": second.id.0.to_string()});
     let trigger =
         tokio::spawn(async move { http(addr, "POST", "/api/v1/commands", &[], Some(body)).await });
     let mut samples = 0;
     while !trigger.is_finished() {
-        let s1 = server.shared.state().media.and_then(|m| m.play);
-        let registered = s1.is_none_or(|p| server.shared.video(p).is_some());
-        let s2 = server.shared.state().media.and_then(|m| m.play);
+        let s1 = server.display.state().media.and_then(|m| m.play);
+        let registered = s1.is_none_or(|p| server.display.video(p).is_some());
+        let s2 = server.display.state().media.and_then(|m| m.play);
         if s1 == s2 {
             assert!(
                 registered,
-                "the published state's video {s1:?} left the registry"
+                "the drawn state's video {s1:?} left the registry"
             );
         }
         samples += 1;
@@ -67,12 +67,12 @@ async fn a_replaced_video_stays_registered_until_the_new_state_is_published() {
     assert!(samples > 0);
     let new = server.shared.state().media.and_then(|m| m.play).unwrap();
     assert_ne!(new, old);
-    assert!(server.shared.video(new).is_some());
+    assert!(server.display.video(new).is_some());
     assert!(
-        server.shared.video(old).is_none(),
+        server.display.video(old).is_none(),
         "the replaced video goes once the new state is out"
     );
-    assert_eq!(server.shared.videos.lock().unwrap().len(), 1);
+    assert_eq!(server.display.videos.lock().unwrap().len(), 1);
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
 
@@ -217,7 +217,7 @@ async fn embedded_audio_follows_a_change_of_the_screen_frame_rate() {
         &binding,
     );
     let server = start_server(&fx, true, false).await;
-    let rt = server.shared.screen(fx.audience.id).unwrap();
+    let rt = server.display.screen(fx.audience.id).unwrap();
     let out = rt.outputs()[0].clone();
     assert!(out.active, "{:?}", out.detail);
     assert!(out.audio.is_some(), "embeds audio");
@@ -239,7 +239,7 @@ async fn embedded_audio_follows_a_change_of_the_screen_frame_rate() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
-    let rt = server.shared.screen(fx.audience.id).unwrap();
+    let rt = server.display.screen(fx.audience.id).unwrap();
     let now = rt.outputs()[0].clone();
     assert!(std::sync::Arc::ptr_eq(&now, &out), "the output is kept");
     assert!(now.frame_period().abs_diff(at(60.0)) < Duration::from_micros(1));

@@ -148,11 +148,11 @@ after a crash, and stops cleanly on SIGTERM. Logs: `journalctl -u vesper` (the p
 it).
 
 **Its programs** (`docs/PROGRAMS-PLAN.md`): the `vesper` the unit starts runs the server's programs
-(`vesper --role node`, `vesper --role desk`, `vesper --role control`), starts one that crashed again
+(`vesper --role node`, `--role desk`, `--role display`, `--role control`), starts one that crashed again
 within a second, and does nothing else. Each line of the log begins with its program's name (`[control] …`). At a stop
 only that first process gets SIGTERM (`KillMode=mixed`) and it stops the others in order, at most
-15 s for the desk (its recording is finished), 20 s for control and 8 s for the node, within
-`TimeoutStopSec=50`. `OOMPolicy=continue`: one program
+15 s for the desk and 15 s for the display (their recordings are finished), 20 s for control and
+8 s for the node, within `TimeoutStopSec=65`. `OOMPolicy=continue`: one program
 ended by the kernel for memory doesn't take the service down. Their private sockets are in
 `/run/vesper` (`RuntimeDirectory=`, mode 0700). `vesper --one-process …` runs it all in one process,
 for a debugger. On Windows the scheduled task starts that first `vesper.exe`; its programs are in a

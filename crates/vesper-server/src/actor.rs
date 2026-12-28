@@ -2,22 +2,30 @@
 //!
 //! Commands arrive over a channel from every WebSocket and REST request and are applied one at
 //! a time, in arrival order. After each change the actor
-//! 1. hands a copy of the state to the render thread ([`Shared::publish`]),
-//! 2. bumps the revision and publishes the full [`protocol::ShowState`] on a `watch` channel
-//!    (every WebSocket forwards the newest value; a slow client skips revisions, never sees
-//!    stale ones),
-//! 3. answers the command with that revision.
+//! 1. sends the state to the display ([`crate::display_link`]), which numbers it,
+//! 2. once the display says that state is on ([`Event::Done`]), or after [`TELL`], bumps the
+//!    revision and publishes the full [`protocol::ShowState`] on a `watch` channel (every
+//!    WebSocket forwards the newest value; a slow client skips revisions, never sees stale
+//!    ones),
+//! 3. answers the command with that revision when its state is on.
+//!
+//! It never waits for the display: while a video opens, or a screen is set up, the next
+//! commands are applied. What plays is the display's; the actor hears of it
+//! ([`Event::Plays`]) and does what follows from it: end behaviours, the audio playlist's next
+//! item.
 //!
 //! Screen / output / diagnostics status lives in the same `ShowState`: the actor rebuilds it
-//! when the render thread signals a change (and once a second) and broadcasts a new revision
+//! when the display tells a change (and once a second) and broadcasts a new revision
 //! when something an operator would notice changed (a render time, an output's health, an fps
 //! change of more than 1, a new diagnostic). Frame counters alone trigger a broadcast at most
 //! every 10 s, so an idle server with running outputs sends one small state per 10 s.
 
 use crate::config::{ConfigError, ConfigOp, ConfigResult};
 use crate::data::ShowData;
+use crate::display_link::{self, Event};
 use crate::show::{HeldSlide, LiveSlide, ShowError, ShowState, TimerOp};
 use crate::timers::Clock;
+use crate::wire::{Ask, Capture, PlayNow, TransportOp};
 use crate::{Shared, lock};
 use model::{DocumentKind, Layer, LookId, MediaKind};
 use protocol::{
@@ -25,6 +33,7 @@ use protocol::{
     OutputStatus, PlaybackState, ScreenState, ServerMessage, SlidePosition, StateSnapshot,
     TimerRunState, VolumeTarget,
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -56,6 +65,13 @@ enum Request {
     },
     Settings {
         settings: Box<model::ShowSettings>,
+        reply: oneshot::Sender<Result<(), ApiError>>,
+    },
+    AudioDevice {
+        device: Box<model::AudioDeviceConfig>,
+        reply: oneshot::Sender<Result<(), ApiError>>,
+    },
+    Settled {
         reply: oneshot::Sender<Result<(), ApiError>>,
     },
 }
@@ -102,9 +118,37 @@ impl ShowHandle {
 
     /// Applies a show command; returns the revision of the state that includes its effect.
     pub async fn apply(&self, command: Command) -> Result<u64, ApiError> {
+        self.submit(command).await?.result().await
+    }
+
+    /// Hands a command over: it is applied after those handed over before it. Its result comes
+    /// later ([`Submitted::result`]), when its effect is on the screens.
+    pub async fn submit(&self, command: Command) -> Result<Submitted, ApiError> {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Request::Command { command, reply })
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "the server is shutting down"))?;
+        Ok(Submitted(rx))
+    }
+
+    /// Waits until everything asked so far is on the screens.
+    pub async fn settled(&self) -> Result<(), ApiError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Request::Settled { reply })
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "the server is shutting down"))?;
+        rx.await
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "the show actor stopped"))?
+    }
+
+    /// Saves and applies the audio device's settings. Runs in order with the show commands.
+    pub async fn audio_device(&self, device: model::AudioDeviceConfig) -> Result<(), ApiError> {
+        let (reply, rx) = oneshot::channel();
+        let device = Box::new(device);
+        self.tx
+            .send(Request::AudioDevice { device, reply })
             .await
             .map_err(|_| ApiError::new(ErrorCode::Unavailable, "the server is shutting down"))?;
         rx.await
@@ -194,9 +238,24 @@ impl ShowHandle {
     }
 }
 
+/// A command handed over ([`ShowHandle::submit`]).
+pub struct Submitted(oneshot::Receiver<Result<u64, ApiError>>);
+
+impl Submitted {
+    /// The revision of the state that includes its effect.
+    pub async fn result(self) -> Result<u64, ApiError> {
+        (self.0.await).map_err(|_| ApiError::new(ErrorCode::Internal, "the show actor stopped"))?
+    }
+}
+
 /// Starts the actor.
-pub fn spawn(shared: Arc<Shared>, initial: ShowState) -> ShowHandle {
+///
+/// `goes_on`: `initial` is what the display has on already, as this control was started again.
+pub fn spawn(shared: Arc<Shared>, mut initial: ShowState, goes_on: bool) -> ShowHandle {
     let (tx, rx) = mpsc::channel(256);
+    // (A state from before a restart has the levels as the operator left them.)
+    let device = &shared.data().audio_device;
+    (initial.playout.levels).get_or_insert_with(|| crate::playout::Levels::of(device));
     let mut actor = Actor {
         status: StatusKey::default(),
         shared,
@@ -205,17 +264,21 @@ pub fn spawn(shared: Arc<Shared>, initial: ShowState) -> ShowHandle {
         counters: Vec::new(),
         last_broadcast: Instant::now(),
         identify_until: None,
-        transport_changed: false,
+        seq: 0,
+        brought: BTreeMap::new(),
+        plays: Vec::new(),
+        waiting: Vec::new(),
+        untold: None,
+        skipped: 0,
+        looked: Instant::now(),
         last_position: None,
         timer_key: Vec::new(),
         last_tick: Instant::now(),
         saved_look: initial.look,
         state: initial,
-        retired_videos: Vec::new(),
         captions_key: Default::default(),
-        sound_recheck: None,
-        step0: Default::default(),
         inputs_mode_on: Default::default(),
+        goes_on,
     };
     let first = Arc::new(StateSnapshot {
         revision: actor.revision,
@@ -305,8 +368,20 @@ struct Actor {
     last_broadcast: Instant,
     /// When `identify` turns itself off.
     identify_until: Option<Instant>,
-    /// A transport command changed a player (not the show state): publish anyway.
-    transport_changed: bool,
+    /// The state last sent to the display.
+    seq: u64,
+    /// The state each play came with first.
+    brought: BTreeMap<u64, u64>,
+    /// What plays, as the display last said.
+    plays: Vec<PlayNow>,
+    /// Requests whose effect isn't on yet.
+    waiting: Vec<Waiting>,
+    /// The state changed and the clients don't know yet: since when.
+    untold: Option<Instant>,
+    /// Items of the audio playlist skipped in a row because they can't be opened.
+    skipped: usize,
+    /// When the shown media's files were last looked at.
+    looked: Instant,
     /// The transport target's (state, position) in the last broadcast.
     last_position: Option<(u64, PlaybackState, i64)>,
     /// Each timer's run state in the last broadcast (a change broadcasts at once).
@@ -315,22 +390,18 @@ struct Actor {
     last_tick: Instant,
     /// The live look as last saved for the next start (see [`crate::show::LIVE_LOOK_FILE`]).
     saved_look: Option<LookId>,
-    /// Video plays the state no longer references: they stay in the registry until a state
-    /// without them is published ([`Actor::retire_videos`]), so the render thread, still
-    /// drawing the previous state while a new video opens, never finds its play missing.
-    retired_videos: Vec<u64>,
     /// The captions state in the last broadcast.
     captions_key: protocol::CaptionsState,
-    /// When a timed build of the live slide starts or ends: element sounds are checked again
-    /// then (see [`crate::element_video::sounding`]).
-    sound_recheck: Option<Instant>,
-    /// When the screens started the live slide's first build step (H04-2).
-    step0: crate::element_video::Step0,
-    /// The audio inputs whose mode was On at the last [`Actor::sync_audio_inputs`]: an input
+    /// The audio inputs whose mode was On at the last [`Actor::turn_on_inputs`]: an input
     /// that is On now and was not (the server started, its document was loaded or changed to
     /// On) is turned on.
     inputs_mode_on: std::collections::HashSet<model::AudioInputId>,
+    /// This control was started again and goes on with what the display has on.
+    goes_on: bool,
 }
+
+/// A delayed action overdue by this much when control is back isn't run any more.
+const TOO_LATE: Duration = Duration::from_secs(5);
 
 /// How often timer states are checked (a timer expiring is broadcast within this).
 const TIMER_CHECK: Duration = Duration::from_millis(200);
@@ -341,8 +412,49 @@ const TIMER_TICK: Duration = Duration::from_secs(1);
 /// How often positions of playing videos are refreshed (at most 4 broadcasts a second).
 const POSITION_REFRESH: Duration = Duration::from_millis(250);
 
-/// Cross-fade of the sound when a play continues another one (`mediaSetLoop`), s.
-const CONTINUE_FADE: f64 = 0.05;
+/// The clients are told of a change after this at the latest, though a video of it still opens.
+const TELL: Duration = Duration::from_millis(400);
+
+/// A request is answered after this at the latest.
+const ANSWER: Duration = Duration::from_secs(30);
+
+/// How often the files of the shown media are looked at while all are there (while one is
+/// missing: every [`POSITION_REFRESH`]).
+const FILES: Duration = Duration::from_secs(1);
+
+/// What a request waits for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum On {
+    /// This state to be on ([`Event::Done`]).
+    Show(u64),
+    /// This answer ([`Event::Answer`]).
+    Answer(u64),
+}
+
+/// A document that changed.
+type Changed = (DocumentKind, uuid::Uuid, DocumentChange);
+
+/// What came of a change of documents: when it is on, what changed, what the API says of it.
+type Applied<T> = (Option<On>, Vec<Changed>, T);
+
+type Then = Box<dyn FnOnce(&mut Actor, Result<(), ApiError>) + Send>;
+
+/// A request whose effect isn't on yet; then the clients are told, and it is answered.
+struct Waiting {
+    on: On,
+    since: Instant,
+    then: Then,
+}
+
+/// The answer to a request that gets `r` once its effect is on.
+fn answer<T: Send + 'static, E: From<ApiError> + Send + 'static>(
+    reply: oneshot::Sender<Result<T, E>>,
+    r: T,
+) -> Then {
+    Box::new(move |_, done| {
+        let _ = reply.send(done.map(|()| r).map_err(E::from));
+    })
+}
 
 /// Frame counters and measured fps change every frame: they are refreshed with every
 /// broadcast, and on their own at most this often (only while they change).
@@ -361,60 +473,6 @@ fn counters(s: &protocol::ShowState) -> Vec<u64> {
         .iter()
         .flat_map(|sc| sc.outputs.iter().map(|o| o.frames_sent + o.frames_dropped))
         .collect()
-}
-
-/// Runs a capture action's operation (Record / Stream, [`crate::gateways`]).
-fn capture(sh: &Arc<Shared>, op: &model::CaptureOperation) -> Result<(), String> {
-    use model::CaptureOperation as Op;
-    let gw = &sh.gateways;
-    let targets = |target: &Option<String>| -> Vec<String> {
-        match target {
-            Some(t) => vec![t.clone()],
-            None => gw.settings().targets.into_iter().map(|t| t.id).collect(),
-        }
-    };
-    let mut why = Vec::new();
-    match op {
-        Op::StartRecording => {
-            if let Err((_, e)) = gw.start_recording(sh, None) {
-                why.push(e);
-            }
-        }
-        Op::StopRecording => {
-            if let Err((_, e)) = gw.stop_recording() {
-                why.push(e);
-            }
-        }
-        Op::StartStream { target } => {
-            for t in targets(target) {
-                if let Err((_, e)) = gw.start_stream(sh, &t, None) {
-                    why.push(e);
-                }
-            }
-        }
-        Op::StopStream { target } => {
-            for t in targets(target) {
-                // Stopping every stream: a target that isn't streaming is fine.
-                if let Err((_, e)) = gw.stop_stream(&t)
-                    && target.is_some()
-                {
-                    why.push(e);
-                }
-            }
-        }
-        Op::StopAll => {
-            let _ = gw.stop_recording();
-            for t in targets(&None) {
-                let _ = gw.stop_stream(&t);
-            }
-        }
-        Op::Unknown => why.push("unknown operation".into()),
-    }
-    if why.is_empty() {
-        Ok(())
-    } else {
-        Err(why.join("; "))
-    }
 }
 
 /// Where this server's startup-macros setting is kept, under the data folder (machine-local).
@@ -450,14 +508,13 @@ impl Actor {
         media_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut timer_tick = tokio::time::interval(TIMER_CHECK);
         timer_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // The audio inputs' devices open now (their meters show before anyone turns one on),
-        // and the inputs whose mode is On start.
-        let before = self.state.clone();
-        self.sync_audio_inputs();
-        if self.state != before {
-            self.shared.publish(self.state.clone());
-            self.broadcast();
+        let mut events = self.shared.display.events();
+        if self.goes_on {
+            self.go_on();
         }
+        // The inputs whose mode is On start; everything goes to the display.
+        self.turn_on_inputs();
+        self.publish();
         // Macros that run when the server starts, in their list order (as `GET /macros`): only
         // on a server whose own setting says so (macros are the site's, on every server of it).
         let run_here = load_startup_macros(&self.shared.data().root).run_here;
@@ -467,7 +524,7 @@ impl Actor {
                 .content
                 .macros
                 .iter()
-                .filter(|m| run_here && m.run_on_startup)
+                .filter(|m| run_here && m.run_on_startup && !self.goes_on)
                 .collect();
             crate::showdocs::macro_order(&mut on);
             on.into_iter().map(|m| m.id).collect()
@@ -479,77 +536,276 @@ impl Actor {
             self.save_look().await;
         }
         loop {
+            let late = self.next_late();
             tokio::select! {
                 req = rx.recv() => {
                     match req {
                         None => break,
-                        Some(Request::Command { command, reply }) => {
-                            let name = command.name();
-                            self.shared.cues.note(&command);
-                            let res = self.apply(command).await;
-                            if let Err(e) = &res {
-                                tracing::debug!(command = %name, "refused: {e}");
-                            }
-                            self.save_look().await;
-                            let _ = reply.send(res);
-                        }
-                        Some(Request::Collection { update, reply }) => {
-                            let res = self.collection(*update).await;
-                            if let Err(e) = &res {
-                                tracing::warn!("collection change not applied: {e}");
-                            }
-                            let _ = reply.send(res);
-                        }
-                        Some(Request::Config { op, reply }) => {
-                            let res = self.configure(op).await;
-                            if let Err(e) = &res {
-                                tracing::info!("configuration change refused: {}", e.error);
-                            }
-                            let _ = reply.send(res);
-                        }
-                        Some(Request::Inputs { op, reply }) => {
-                            let res = self.change_inputs(op).await;
-                            if let Err(e) = &res {
-                                tracing::info!("video input change refused: {}", e.error);
-                            }
-                            let _ = reply.send(res);
-                        }
-                        Some(Request::AudioInputs { op, reply }) => {
-                            let res = self.change_audio_inputs(op).await;
-                            if let Err(e) = &res {
-                                tracing::info!("audio input change refused: {}", e.error);
-                            }
-                            let _ = reply.send(res);
-                        }
-                        Some(Request::Settings { settings, reply }) => {
-                            let _ = reply.send(self.change_settings(*settings).await);
-                        }
+                        Some(r) => self.request(r).await,
                     }
                 }
+                Some(e) = events.recv() => self.heard(e),
                 _ = self.shared.status_changed.notified() => self.refresh_status(),
-                _ = self.shared.captions.changed.notified() => self.sync_captions(),
                 _ = tick.tick() => {
                     self.expire_identify();
-                    self.sync_captions();
                     self.refresh_status();
+                    let server = crate::display_link::discovery_server(&self.shared);
+                    self.shared.display.set_discovery(server);
                 }
-                _ = media_tick.tick() => self.media_tick().await,
+                _ = media_tick.tick() => self.media_tick(),
                 _ = timer_tick.tick() => self.timer_tick(),
                 _ = sleep_until(self.state.next_due()), if !self.state.pending.is_empty() => {
                     self.run_due().await;
                 }
-                _ = sleep_until(self.sound_recheck), if self.sound_recheck.is_some() => {
-                    self.sound_recheck = None;
-                    self.sync_element_sounds();
-                }
+                _ = sleep_until(late), if late.is_some() => self.late(),
             }
         }
         tracing::debug!("show actor stopped");
     }
 
-    async fn apply(&mut self, command: Command) -> Result<u64, ApiError> {
+    /// What was on goes on: no input is turned on anew, and delayed actions whose time went by
+    /// while nobody was here run only if that is not long ago.
+    fn go_on(&mut self) {
+        self.inputs_mode_on = crate::audio_inputs::mode_on(&self.shared.data());
+        let now = Instant::now();
+        let before = self.state.pending.len();
+        (self.state.pending).retain(|p| now.saturating_duration_since(p.due) < TOO_LATE);
+        let late = before - self.state.pending.len();
+        if late > 0 {
+            let actions = match late {
+                1 => "A delayed action was".to_owned(),
+                n => format!("{n} delayed actions were"),
+            };
+            self.shared.notice(
+                NoticeLevel::Warning,
+                format!(
+                    "{actions} left out: the time for it passed while the server's control was \
+                     starting again."
+                ),
+            );
+        }
+    }
+
+    async fn request(&mut self, r: Request) {
+        match r {
+            Request::Command { command, reply } => {
+                let name = command.name();
+                self.shared.cues.note(&command);
+                let res = self.apply(command).await;
+                self.save_look().await;
+                match res {
+                    Ok(on) => self.after(
+                        on,
+                        Box::new(move |me, done| {
+                            let _ = reply.send(done.map(|()| me.revision));
+                        }),
+                    ),
+                    Err(e) => {
+                        tracing::debug!(command = %name, "refused: {e}");
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+            Request::Collection { update, reply } => match self.collection(*update) {
+                Ok(on) => self.after(on, answer(reply, ())),
+                Err(e) => {
+                    tracing::warn!("collection change not applied: {e}");
+                    let _ = reply.send(Err(e));
+                }
+            },
+            Request::Config { op, reply } => match self.configure(op).await {
+                Ok((on, changes, r)) => self.changed(on, changes, answer(reply, r)),
+                Err(e) => {
+                    tracing::info!("configuration change refused: {}", e.error);
+                    let _ = reply.send(Err(e));
+                }
+            },
+            Request::Inputs { op, reply } => match self.change_inputs(op).await {
+                Ok((on, changes, r)) => self.changed(on, changes, answer(reply, r)),
+                Err(e) => {
+                    tracing::info!("video input change refused: {}", e.error);
+                    let _ = reply.send(Err(e));
+                }
+            },
+            Request::AudioInputs { op, reply } => match self.change_audio_inputs(op).await {
+                Ok((on, changes, r)) => self.changed(on, changes, answer(reply, r)),
+                Err(e) => {
+                    tracing::info!("audio input change refused: {}", e.error);
+                    let _ = reply.send(Err(e));
+                }
+            },
+            Request::Settings { settings, reply } => match self.change_settings(*settings).await {
+                Ok(on) => {
+                    let nil = uuid::Uuid::nil();
+                    let change = (DocumentKind::ShowSettings, nil, DocumentChange::Changed);
+                    self.changed(Some(on), vec![change], answer(reply, ()));
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(e));
+                }
+            },
+            Request::AudioDevice { device, reply } => {
+                match self.change_audio_device(*device).await {
+                    Ok(on) => self.after(Some(on), answer(reply, ())),
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+            Request::Settled { reply } => {
+                self.after(Some(On::Show(self.seq)), answer(reply, ()));
+            }
+        }
+    }
+
+    /// Does `then` once `on` has come (`None`: at once), after telling the clients.
+    fn after(&mut self, on: Option<On>, then: Then) {
+        match on {
+            None => then(self, Ok(())),
+            Some(on) => self.waiting.push(Waiting {
+                on,
+                since: Instant::now(),
+                then,
+            }),
+        }
+    }
+
+    /// As [`Actor::after`]; the clients hear of the documents that changed too.
+    fn changed(&mut self, on: Option<On>, changes: Vec<Changed>, then: Then) {
+        self.after(
+            on,
+            Box::new(move |me, done| {
+                for (kind, id, change) in changes {
+                    me.document_changed(kind, id, change, None);
+                }
+                then(me, done);
+            }),
+        );
+    }
+
+    fn document_changed(
+        &self,
+        kind: DocumentKind,
+        id: uuid::Uuid,
+        change: DocumentChange,
+        collection: Option<model::CollectionId>,
+    ) {
+        let _ = (self.shared.events).send(Arc::new(ServerMessage::DocumentChanged {
+            kind,
+            id: id.to_string(),
+            change,
+            revision: None,
+            client_id: None,
+            ops: None,
+            collection,
+        }));
+    }
+
+    /// What the display says.
+    fn heard(&mut self, e: Event) {
+        match e {
+            Event::Done(seq) => self.came(On::Show(seq), Ok(())),
+            Event::Answer(id, r) => self.came(On::Answer(id), r.map(|_| ())),
+            Event::Again { from, to } => {
+                self.seq = self.seq.max(to);
+                for w in &mut self.waiting {
+                    if matches!(w.on, On::Show(s) if s >= from) {
+                        w.on = On::Show(to);
+                    }
+                }
+            }
+            Event::Opened {
+                play,
+                layer,
+                change,
+                at,
+            } => {
+                self.state.continues.remove(&play);
+                // The layer's transition started when its video could show frames, not when the
+                // trigger arrived. A continued play is no change of the layer.
+                if let Some(c) = self.state.changes.get_mut(&layer)
+                    && Some(c.seq) == change
+                    && layer != Layer::Audio
+                {
+                    c.at = at;
+                }
+                if layer == Layer::Audio {
+                    self.skipped = 0;
+                }
+                self.shared.keep_state(&self.state);
+            }
+            Event::Failed(play) => self.failed(play),
+            Event::Plays(p) => {
+                self.plays = p;
+                self.state.playout.transports =
+                    self.plays.iter().map(|p| (p.play, p.line)).collect();
+                self.follow_plays();
+                self.shared.keep_state(&self.state);
+            }
+            Event::Status => self.refresh_status(),
+            Event::Gone => {
+                // The state goes to it when it is back; what else was asked is lost.
+                for w in std::mem::take(&mut self.waiting) {
+                    let r = match w.on {
+                        On::Show(_) => Ok(()),
+                        On::Answer(_) => Err(display_link::away()),
+                    };
+                    (w.then)(self, r);
+                }
+                if self.untold.is_some() {
+                    self.broadcast();
+                }
+            }
+        }
+    }
+
+    /// Whoever waits for `on` is answered, after the clients were told.
+    fn came(&mut self, on: On, r: Result<(), ApiError>) {
+        let (now, rest) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition::<Vec<_>, _>(|w| w.on == on);
+        self.waiting = rest;
+        let newest = on == On::Show(self.seq);
+        if (r.is_ok() && !now.is_empty()) || (newest && self.untold.is_some()) {
+            self.broadcast();
+        }
+        for w in now {
+            (w.then)(self, r.clone());
+        }
+    }
+
+    /// When something is overdue.
+    fn next_late(&self) -> Option<Instant> {
+        let told = self.untold.map(|t| t + TELL);
+        told.into_iter()
+            .chain(self.waiting.first().map(|w| w.since + ANSWER))
+            .min()
+    }
+
+    /// Something is overdue: the clients are told of what is asked for so far; whoever waits
+    /// for the display too long is answered.
+    fn late(&mut self) {
+        let now = Instant::now();
+        if self.untold.is_some_and(|t| now >= t + TELL) {
+            self.broadcast();
+        }
+        while self
+            .waiting
+            .first()
+            .is_some_and(|w| now >= w.since + ANSWER)
+        {
+            let w = self.waiting.remove(0);
+            tracing::warn!("the display took too long for {:?}", w.on);
+            (w.then)(self, Ok(()));
+        }
+    }
+
+    /// Applies a command; its effect is on when what is returned has come.
+    async fn apply(&mut self, command: Command) -> Result<Option<On>, ApiError> {
         let data = self.shared.data();
         let before = self.state.clone();
+        // What was asked of the display besides the state.
+        let mut asked: Option<On> = None;
         let d: &ShowData = &data;
         let r: Result<(), ShowError> = match command.clone() {
             Command::TriggerSlide {
@@ -575,7 +831,7 @@ impl Actor {
             }
             Command::ClearLayer { layer } => {
                 if layer == Layer::Captions {
-                    self.shared.captions.clear();
+                    asked = self.ask(Ask::ClearCaptions);
                 }
                 self.state.clear_layer(d, layer)
             }
@@ -768,22 +1024,19 @@ impl Actor {
             | Command::MediaSeek { layer, .. }
             | Command::MediaSkip { layer, .. }
             | Command::MediaRestart { layer }
-            | Command::MediaStop { layer } => self.transport(d, &command, layer),
+            | Command::MediaStop { layer } => {
+                self.transport(d, &command, layer).map(|on| asked = on)
+            }
             Command::MediaSetLoop { looping, layer } => self.set_loop(layer, looping),
             Command::AudioNext => self.state.audio_step(d, 1).map(|_| ()),
             Command::AudioPrev => {
                 let now = Instant::now();
-                let restart = self
-                    .state
-                    .audio
-                    .as_ref()
-                    .and_then(|m| m.play)
-                    .and_then(|p| self.shared.live_audio(p))
+                let restart = (self.state.audio.as_ref())
+                    .and_then(|m| self.play_now(m.play?))
                     .filter(|a| a.position_at(now) > 3.0);
                 match restart {
                     Some(a) => {
-                        a.restart(now);
-                        self.transport_changed = true;
+                        asked = self.tell_play(a.play, TransportOp::Restart);
                         Ok(())
                     }
                     None => self.state.audio_step(d, -1).map(|_| ()),
@@ -830,7 +1083,7 @@ impl Actor {
                         "seconds must be 0 – 30",
                     ));
                 }
-                self.shared.sound.test_tone(f, secs);
+                asked = self.ask(Ask::Tone(f, secs));
                 Ok(())
             }
             Command::TriggerVideoInput { input } => {
@@ -884,8 +1137,15 @@ impl Actor {
         let effects = std::mem::take(&mut self.state.effects);
         self.perform(effects);
         r?;
-        self.settle(&before).await;
-        Ok(self.revision)
+        Ok(self.settle(&before).or(asked))
+    }
+
+    fn ask(&self, ask: Ask) -> Option<On> {
+        self.shared.display.ask_for_actor(ask).map(On::Answer)
+    }
+
+    fn tell_play(&self, play: u64, op: TransportOp) -> Option<On> {
+        self.shared.display.transport(play, op).map(On::Answer)
     }
 
     /// Runs the delayed actions that are due (see [`crate::show`]'s module docs), as a command
@@ -897,27 +1157,26 @@ impl Actor {
         drop(data);
         let effects = std::mem::take(&mut self.state.effects);
         self.perform(effects);
-        self.settle(&before).await;
+        self.settle(&before);
         self.save_look().await;
     }
 
-    /// After a change of the state from `before`: media, sound, publishing and broadcasting.
-    async fn settle(&mut self, before: &ShowState) {
+    /// After a change of the state from `before`: the display gets it. `None`: nothing changed
+    /// that isn't on already.
+    fn settle(&mut self, before: &ShowState) -> Option<On> {
         self.want_media(before);
-        self.sync_videos().await;
-        self.sync_audio().await;
-        self.sync_element_sounds();
-        self.sync_live_sound();
-        self.sync_audio_inputs();
-        if self.state != *before || self.transport_changed {
-            self.transport_changed = false;
-            self.shared.publish(self.state.clone());
-            self.broadcast();
-        } else if self.position_key(Instant::now()) != self.last_position {
-            // A command answers with a fresh transport position.
-            self.broadcast();
-        }
-        self.retire_videos();
+        self.turn_on_inputs();
+        let on = if self.state != *before {
+            self.publish()
+        } else if self.untold.is_some() {
+            On::Show(self.seq)
+        } else {
+            if self.position_key(Instant::now()) != self.last_position {
+                // A command answers with a fresh transport position.
+                self.broadcast();
+            }
+            return None;
+        };
         // A presentation that just became the navigation position: tell the operator about
         // its missing media (once per presentation; file checks off the actor).
         if let Some(id) = self.state.position.map(|p| p.presentation)
@@ -945,6 +1204,7 @@ impl Actor {
                 tokio::task::spawn_blocking(move || sh.cantor.show_cue(&cue, at));
             }
         }
+        Some(on)
     }
 
     /// Performs a command's capture and communication actions (see [`crate::show`]'s module
@@ -970,9 +1230,11 @@ impl Actor {
                             let to = crate::communication::shown(*protocol, address);
                             format!("Sending to {to} failed: {why}")
                         }),
-                    model::ActionKind::Capture { operation } => capture(&sh, operation)
-                        .err()
-                        .map(|why| format!("The capture action failed: {why}")),
+                    model::ActionKind::Capture { operation } => {
+                        let ask = Ask::Capture(Capture::Run(operation.clone()));
+                        (sh.display.ask_blocking::<()>(ask).err())
+                            .map(|e| format!("The capture action failed: {}", e.message))
+                    }
                     _ => None,
                 };
                 if let Some(msg) = failed {
@@ -1012,214 +1274,47 @@ impl Actor {
         }
     }
 
-    /// Opens players for the plays the state references and drops the others (see
-    /// [`crate::playback`]). A video that cannot be opened is announced and its layer treated
-    /// as missing media.
-    async fn sync_videos(&mut self) {
-        let data = self.shared.data();
-        let mut wanted: Vec<(Layer, crate::show::LiveMedia)> = Vec::new();
-        for layer in [Layer::Media, Layer::Slide] {
-            if let Some(m) = self.state.layer_media(layer)
-                && m.play.is_some()
-            {
-                wanted.push((layer, m.clone()));
-            }
-        }
-        // The others go once the state without them is published (see `retired_videos`).
-        let keep = self.kept_videos();
-        {
-            let reg = lock(&self.shared.videos);
-            for k in reg.keys() {
-                if !keep.contains(k) && !self.retired_videos.contains(k) {
-                    self.retired_videos.push(*k);
-                }
-            }
-        }
-        for (layer, m) in wanted {
-            let Some(play) = m.play else { continue };
-            let cont = self.state.continues.get(&play).copied();
-            if cont.is_none() && self.shared.video(play).is_some() {
-                continue;
-            }
-            let start = cont.map_or(0.0, |c| c.at);
-            let name = data.content.asset_name(m.asset);
-            let opened = match data.content.asset_path(m.asset) {
-                Ok(path) => {
-                    // The asset's trim is the use's default range (media preparation).
-                    let pb = match data.content.assets.get(&m.asset) {
-                        Some(a) => a.trimmed(&m.playback),
-                        None => m.playback.clone(),
-                    };
-                    let (asset, fade) = (m.asset, data.settings.default_media_fade);
-                    let n = name.clone();
-                    let ch = self.shared.sound.channels();
-                    tokio::task::spawn_blocking(move || {
-                        crate::playback::LiveVideo::open(
-                            play,
-                            asset,
-                            n,
-                            layer,
-                            &path,
-                            &pb,
-                            fade,
-                            Some(ch),
-                            start,
-                        )
-                    })
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{e}"))
-                    .and_then(|r| r)
-                }
-                Err(why) => Err(anyhow::anyhow!(why)),
-            };
-            // The play it continues (still in the registry under both IDs) goes now.
-            let old = cont.and_then(|c| {
-                self.state.continues.remove(&play);
-                lock(&self.shared.videos).remove(&c.from)
-            });
-            if let Some(o) = &old {
-                lock(&self.shared.videos).remove(&play);
-                self.shared
-                    .sound
-                    .engine
-                    .remove_source(o.play, CONTINUE_FADE);
-            }
-            if let Some(o) = old {
-                tokio::task::spawn_blocking(move || drop(o));
-            }
-            match opened {
-                Ok(v) => {
-                    let now = Instant::now();
-                    match v.take_audio() {
-                        Some((tap, sync)) => {
-                            // Starts when its first sound is heard (the output's latency
-                            // from now), so the sound starts at its first sample.
-                            v.start_at(now + self.shared.sound.latency(), start);
-                            let src = crate::sound::PlaySource::new(
-                                tap,
-                                sync,
-                                v.sound_fade_in(),
-                                v.sound_fade_out(),
-                            );
-                            self.shared.sound.engine.add_source(
-                                play,
-                                Box::new(src),
-                                crate::sound::params_of(layer, &levelled(&data, &m)),
-                                if cont.is_some() {
-                                    CONTINUE_FADE
-                                } else {
-                                    self.layer_fade(layer)
-                                },
-                            );
-                        }
-                        None => v.start_at(now, start),
-                    }
-                    if cont.is_some_and(|c| c.paused) {
-                        v.pause(now);
-                    }
-                    lock(&self.shared.videos).insert(play, Arc::new(v));
-                    // The layer's transition starts when its video can show frames, not when
-                    // the trigger arrived (opening took a moment). A continued play is no
-                    // change of the layer.
-                    if cont.is_none()
-                        && let Some(c) = self.state.changes.get_mut(&layer)
-                    {
-                        c.at = now;
-                    }
-                }
-                Err(e) => {
-                    self.shared.notice_keyed(
-                        NoticeLevel::Warning,
-                        format!("cannot play {name}: {e:#}"),
-                        Some(format!("video:{}", m.asset.0)),
-                    );
-                    if let Some(slot) = self.state.layer_media_mut(layer) {
-                        slot.play = None;
-                    }
-                }
-            }
-        }
-    }
-
-    /// The plays the state references: its layers' videos, and plays being continued (they
-    /// keep playing until their successor is open).
-    fn kept_videos(&mut self) -> Vec<u64> {
-        self.state.prune_continues();
-        let mut keep: Vec<u64> = [Layer::Media, Layer::Slide]
-            .into_iter()
-            .filter_map(|l| self.state.layer_media(l).and_then(|m| m.play))
-            .collect();
-        keep.extend(self.state.continues.values().map(|c| c.from));
-        keep
-    }
-
-    /// Drops the video plays [`sync_videos`](Self::sync_videos) retired, once the state
-    /// without them is published (call after `publish`, or when nothing was published).
-    fn retire_videos(&mut self) {
-        if self.retired_videos.is_empty() {
+    /// A play can't be opened: its layer is treated as missing media; an audio playlist goes on
+    /// with its next item (at most one round of it).
+    fn failed(&mut self, play: u64) {
+        self.state.continues.remove(&play);
+        let slots = [
+            &mut self.state.media,
+            &mut self.state.slide_media,
+            &mut self.state.audio,
+        ];
+        let Some(m) = (slots.into_iter().flatten()).find(|m| m.play == Some(play)) else {
             return;
-        }
-        let keep = self.kept_videos();
-        let dropped: Vec<Arc<crate::playback::LiveVideo>> = {
-            let mut reg = lock(&self.shared.videos);
-            std::mem::take(&mut self.retired_videos)
-                .into_iter()
-                .filter(|k| !keep.contains(k))
-                .filter_map(|k| reg.remove(&k))
-                .collect()
         };
-        // Their sound fades out with the layer's change (a cut: a short de-click ramp).
-        for v in &dropped {
-            let fade = self.layer_fade(v.layer);
-            self.shared.sound.engine.remove_source(v.play, fade);
+        m.play = None;
+        if self.state.audio.as_ref().is_some_and(|m| m.play.is_none())
+            && self.state.audio_playlist.is_some()
+        {
+            let data = self.shared.data();
+            if self.skipped < self.state.audio_items(&data).len()
+                && matches!(self.state.audio_step(&data, 1), Ok(true))
+            {
+                self.skipped += 1;
+            }
         }
-        // Stopping a decode thread joins it: off the async threads.
-        if !dropped.is_empty() {
-            tokio::task::spawn_blocking(move || drop(dropped));
+        // Whoever waits for this play waits for what took its place.
+        let with = self.brought.get(&play).copied();
+        let on = self.publish();
+        for w in &mut self.waiting {
+            if with.is_some_and(|s| w.on == On::Show(s)) {
+                w.on = on;
+            }
         }
     }
 
-    /// Keeps the live slide's video elements with sound in step with the state (see
-    /// [`crate::element_video`]); before the state is published, so the render thread finds
-    /// their plays.
-    fn sync_element_sounds(&mut self) {
-        let data = self.shared.data();
-        let step0 = self.step0.follow(&data, &self.state);
-        let (wanted, recheck) =
-            crate::element_video::sounding(&self.shared, &data, &self.state, step0, Instant::now());
-        self.sound_recheck = recheck;
-        let fade = self.layer_fade(Layer::Slide);
-        let change = self.state.changes.get(&Layer::Slide);
-        let run = change.map_or(0, |c| c.seq);
-        let since = change.map(|c| c.at);
-        crate::element_video::sync_plays(&self.shared, wanted, fade, run, since);
-    }
-
-    /// Keeps the video-input layer's live sound in step with the state (see
-    /// [`crate::live_sound`]).
-    fn sync_live_sound(&mut self) {
-        let want = self
-            .state
-            .video_input
-            .as_ref()
-            .map(|v| (v.source.clone(), v.audio.clone()));
-        crate::live_sound::sync(&self.shared, want, self.layer_fade(Layer::VideoInput));
-    }
-
-    /// Keeps the audio inputs' devices open and the inputs that are on in the mix (see
-    /// [`crate::audio_inputs`]); an input whose mode became On is turned on (Off, and the
-    /// Auto modes, not supported yet, do nothing).
-    fn sync_audio_inputs(&mut self) {
-        let data = self.shared.data();
-        let mode_on = crate::audio_inputs::mode_on(&data);
+    /// Turns on the audio inputs whose mode became On (Off, and the Auto modes, not supported
+    /// yet, do nothing).
+    fn turn_on_inputs(&mut self) {
+        let mode_on = crate::audio_inputs::mode_on(&self.shared.data());
         for id in mode_on.difference(&self.inputs_mode_on) {
             self.state.audio_inputs.entry(*id).or_default().on = true;
         }
         self.inputs_mode_on = mode_on;
-        let hub = &self.shared.sound;
-        hub.inputs.configure(&hub.engine, &data);
-        hub.inputs
-            .sync(&hub.engine, &data, &self.state.audio_inputs);
     }
 
     /// Validates, persists and applies a change of the audio inputs (see
@@ -1228,11 +1323,11 @@ impl Actor {
     async fn change_audio_inputs(
         &mut self,
         op: crate::audio_inputs::AudioInputOp,
-    ) -> Result<crate::audio_inputs::AudioInputResult, ConfigError> {
+    ) -> Result<Applied<crate::audio_inputs::AudioInputResult>, ConfigError> {
         let data = self.shared.data();
         let plan = crate::audio_inputs::plan(&data, op)?;
         if plan.writes.is_empty() {
-            return Ok(plan.result);
+            return Ok((None, Vec::new(), plan.result));
         }
         let root = data.root.clone();
         let writes = plan.writes.clone();
@@ -1249,162 +1344,9 @@ impl Actor {
         let new = Arc::new(data.with_audio_inputs(plan.audio_inputs, plan.bindings));
         self.state.follow_inputs(&new);
         self.shared.set_data(new);
-        self.sync_audio_inputs();
-        self.shared.publish(self.state.clone());
-        self.broadcast();
-        for (kind, id, change) in &plan.changes {
-            let _ = self
-                .shared
-                .events
-                .send(Arc::new(ServerMessage::DocumentChanged {
-                    kind: *kind,
-                    id: id.to_string(),
-                    change: *change,
-                    revision: None,
-                    client_id: None,
-                    ops: None,
-                    collection: None,
-                }));
-        }
-        Ok(plan.result)
-    }
-
-    /// The fade of a layer's sound for its last change: the dissolve's length (0 for cuts).
-    fn layer_fade(&self, layer: Layer) -> f64 {
-        self.state
-            .changes
-            .get(&layer)
-            .map(|c| c.transition.renderable())
-            .filter(|t| t.kind != model::TransitionKind::Cut)
-            .map(|t| t.duration)
-            .unwrap_or(0.0)
-    }
-
-    /// Opens the audio layer's play and drops the others (see [`crate::sound`]): the new
-    /// file cross-fades with the old one (its fade-in, else the show's default media fade);
-    /// a cleared layer fades out (the play's fade-out, else the default).
-    async fn sync_audio(&mut self) {
-        let mut skipped = 0;
-        while self.sync_audio_once(skipped).await {
-            skipped += 1;
-        }
-    }
-
-    /// One pass of [`sync_audio`](Self::sync_audio). `true` when the audio playlist's item
-    /// could not be opened and the playlist moved on to its next item (after `skipped` such
-    /// skips, at most one round of the playlist): that one is opened next.
-    async fn sync_audio_once(&mut self, skipped: usize) -> bool {
-        let data = self.shared.data();
-        let default = data.settings.default_media_fade;
-        let want = self.state.audio.clone().filter(|m| m.play.is_some());
-        let keep = want.as_ref().and_then(|m| m.play);
-        // A play being continued (`mediaSetLoop`) keeps playing until its successor is open.
-        self.state.prune_continues();
-        let cont = keep.and_then(|p| self.state.continues.get(&p).copied());
-        let dropped: Vec<Arc<crate::sound::LiveAudio>> = {
-            let mut reg = lock(&self.shared.audios);
-            let gone: Vec<u64> = reg
-                .keys()
-                .filter(|k| Some(**k) != keep && Some(**k) != cont.map(|c| c.from))
-                .copied()
-                .collect();
-            gone.iter().filter_map(|k| reg.remove(k)).collect()
-        };
-        let replacing =
-            !dropped.is_empty() && keep.is_some_and(|p| self.shared.live_audio(p).is_none());
-        let cross = want
-            .as_ref()
-            .map(|m| m.playback.fade_in.effective(default).unwrap_or(default))
-            .unwrap_or(default);
-        for a in &dropped {
-            let fade = if replacing {
-                cross
-            } else {
-                a.playback.fade_out.effective(default).unwrap_or(default)
-            };
-            self.shared.sound.engine.remove_source(a.play, fade);
-        }
-        if !dropped.is_empty() {
-            tokio::task::spawn_blocking(move || drop(dropped));
-        }
-        let Some(m) = want else { return false };
-        let Some(play) = m.play else { return false };
-        if cont.is_none() && self.shared.live_audio(play).is_some() {
-            return false;
-        }
-        let start = cont.map_or(0.0, |c| c.at);
-        let name = data.content.asset_name(m.asset);
-        let opened = match data.content.asset_path(m.asset) {
-            Ok(path) => {
-                let pb = match data.content.assets.get(&m.asset) {
-                    Some(a) => a.trimmed(&m.playback),
-                    None => m.playback.clone(),
-                };
-                let (asset, au, n) = (m.asset, levelled(&data, &m), name.clone());
-                let ch = self.shared.sound.channels();
-                tokio::task::spawn_blocking(move || {
-                    crate::sound::LiveAudio::open(play, asset, n, &path, &pb, &au, ch, start)
-                })
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))
-                .and_then(|r| r)
-            }
-            Err(why) => Err(anyhow::anyhow!(why)),
-        };
-        if let Some(c) = cont {
-            self.state.continues.remove(&play);
-            let old = {
-                let mut reg = lock(&self.shared.audios);
-                reg.remove(&play);
-                reg.remove(&c.from)
-            };
-            if let Some(o) = old {
-                self.shared
-                    .sound
-                    .engine
-                    .remove_source(o.play, CONTINUE_FADE);
-                tokio::task::spawn_blocking(move || drop(o));
-            }
-        }
-        match opened {
-            Ok((a, tap)) => {
-                let now = Instant::now();
-                a.start_at(now + self.shared.sound.latency(), start);
-                if cont.is_some_and(|c| c.paused) {
-                    a.pause(now);
-                }
-                let fade_in = if cont.is_some() {
-                    CONTINUE_FADE
-                } else if replacing {
-                    cross
-                } else {
-                    m.playback.fade_in.effective(default).unwrap_or(0.0)
-                };
-                let src = crate::sound::PlaySource::new(tap, a.sync(), 0.0, None);
-                self.shared.sound.engine.add_source(
-                    play,
-                    Box::new(src),
-                    crate::sound::params_of(Layer::Audio, &levelled(&data, &m)),
-                    fade_in,
-                );
-                lock(&self.shared.audios).insert(play, Arc::new(a));
-                false
-            }
-            Err(e) => {
-                self.shared.notice_keyed(
-                    NoticeLevel::Warning,
-                    format!("cannot play {name}: {e:#}"),
-                    Some(format!("audio:{}", m.asset.0)),
-                );
-                if let Some(slot) = &mut self.state.audio {
-                    slot.play = None;
-                }
-                // An audio playlist goes on with its next item.
-                self.state.audio_playlist.is_some()
-                    && skipped < self.state.audio_items(&data).len()
-                    && matches!(self.state.audio_step(&data, 1), Ok(true))
-            }
-        }
+        self.turn_on_inputs();
+        let on = self.publish();
+        Ok((Some(on), plan.changes, plan.result))
     }
 
     /// `setVolume` / `setMute`.
@@ -1416,20 +1358,12 @@ impl Actor {
         db: Option<f64>,
         muted: Option<bool>,
     ) -> Result<(), ShowError> {
-        let hub = &self.shared.sound;
+        let levels = self.state.playout.levels.get_or_insert_default();
         match target {
-            VolumeTarget::Master => {
-                if let Some(d) = db {
-                    hub.engine
-                        .set_master(d.clamp(crate::sound::MIN_DB, crate::sound::MAX_DB));
-                }
-                if let Some(m) = muted {
-                    hub.engine.set_mute(m);
-                }
-            }
+            VolumeTarget::Master => levels.set_master(db, muted),
             VolumeTarget::Layer => {
                 let l = layer.ok_or_else(|| ShowError::BadRequest("give `layer`".into()))?;
-                if !hub.set_layer(l, db, muted) {
+                if !levels.set_layer(l, db, muted) {
                     return Err(ShowError::BadRequest(format!(
                         "the {l:?} layer has no sound (audio, media, slide or videoInput)"
                     )));
@@ -1440,25 +1374,50 @@ impl Actor {
                 if !self.shared.data().outputs.iter().any(|b| b.id == id) {
                     return Err(ShowError::NotFound(format!("output {} not found", id.0)));
                 }
-                hub.set_output(id, db, muted);
+                levels.set_output(id, db, muted);
             }
-            VolumeTarget::AudioInputs => hub.set_inputs_level(db, muted),
+            VolumeTarget::AudioInputs => levels.set_inputs(db, muted),
         }
-        self.transport_changed = true;
         Ok(())
     }
 
-    /// The layer a transport command acts on: the given one, else the transport target.
-    fn transport_target(&self, layer: Option<Layer>) -> Option<Arc<crate::playback::LiveVideo>> {
+    /// Play `id` as the display last said (`None`: it isn't open); one that goes on for
+    /// another and isn't open yet is still that one.
+    fn play_now(&self, id: u64) -> Option<PlayNow> {
+        let of = |id| self.plays.iter().find(|p| p.play == id).copied();
+        of(id).or_else(|| of(self.state.continues.get(&id)?.from))
+    }
+
+    /// The layer a transport command acts on and its play: the given layer, else the transport
+    /// target.
+    fn transport_target(&self, layer: Option<Layer>) -> Option<(Layer, u64)> {
         let layers = match layer {
             Some(l) => vec![l],
-            None => vec![Layer::Slide, Layer::Media],
+            None => vec![Layer::Slide, Layer::Media, Layer::Audio],
         };
         layers.into_iter().find_map(|l| {
-            self.state
-                .layer_media(l)
-                .and_then(|m| m.play)
-                .and_then(|p| self.shared.video(p))
+            let m = match l {
+                Layer::Audio => self.state.audio.as_ref(),
+                l => self.state.layer_media(l),
+            };
+            Some((l, m?.play?))
+        })
+    }
+
+    /// [`Actor::transport_target`], or why there is none.
+    fn target(&self, layer: Option<Layer>) -> Result<(Layer, u64), ShowError> {
+        if let Some(l) = layer
+            && !matches!(l, Layer::Media | Layer::Slide | Layer::Audio)
+        {
+            return Err(ShowError::BadRequest(format!(
+                "no transport on the {l:?} layer (media, slide or audio)"
+            )));
+        }
+        self.transport_target(layer).ok_or_else(|| {
+            ShowError::Conflict(match layer {
+                None | Some(Layer::Audio) => "nothing is playing".into(),
+                _ => "no video is live".into(),
+            })
         })
     }
 
@@ -1468,173 +1427,52 @@ impl Actor {
         data: &ShowData,
         command: &Command,
         layer: Option<Layer>,
-    ) -> Result<(), ShowError> {
-        if let Some(l) = layer
-            && !matches!(l, Layer::Media | Layer::Slide | Layer::Audio)
-        {
-            return Err(ShowError::BadRequest(format!(
-                "no transport on the {l:?} layer (media, slide or audio)"
-            )));
-        }
-        let video = if layer == Some(Layer::Audio) {
-            None
-        } else {
-            self.transport_target(layer)
-        };
-        let Some(video) = video else {
-            if layer.is_none() || layer == Some(Layer::Audio) {
-                return self.audio_transport(data, command);
-            }
-            return Err(ShowError::Conflict("no video is live".into()));
-        };
-        let now = Instant::now();
-        match command {
-            Command::MediaPlay { .. } => video.play(now),
-            Command::MediaPause { .. } => video.pause(now),
-            Command::MediaToggle { .. } => {
-                if video.state_at(now) == PlaybackState::Playing {
-                    video.pause(now)
-                } else {
-                    video.play(now)
-                }
-            }
-            Command::MediaSeek { seconds, .. } => {
-                if !seconds.is_finite() {
-                    return Err(ShowError::BadRequest("seconds must be a number".into()));
-                }
-                video.seek_position(*seconds, now)
-            }
-            Command::MediaSkip { seconds, .. } => {
-                if !seconds.is_finite() {
-                    return Err(ShowError::BadRequest("seconds must be a number".into()));
-                }
-                video.skip(*seconds, now)
-            }
-            Command::MediaRestart { .. } => video.restart(now),
-            Command::MediaStop { .. } => return self.state.clear_layer(data, video.layer),
-            _ => {}
-        }
-        // A play that had ended runs again.
-        for l in [Layer::Media, Layer::Slide] {
-            if let Some(m) = self.state.layer_media_mut(l)
-                && m.play == Some(video.play)
+    ) -> Result<Option<On>, ShowError> {
+        let (layer, play) = self.target(layer)?;
+        let op = match command {
+            Command::MediaPlay { .. } => TransportOp::Play,
+            Command::MediaPause { .. } => TransportOp::Pause,
+            Command::MediaToggle { .. } => TransportOp::Toggle,
+            Command::MediaRestart { .. } => TransportOp::Restart,
+            Command::MediaSeek { seconds, .. } | Command::MediaSkip { seconds, .. }
+                if !seconds.is_finite() =>
             {
-                m.ended = video.state_at(now) == PlaybackState::Stopped;
+                return Err(ShowError::BadRequest("seconds must be a number".into()));
             }
-        }
-        self.transport_changed = true;
-        Ok(())
+            Command::MediaSeek { seconds, .. } => TransportOp::Seek(*seconds),
+            Command::MediaSkip { seconds, .. } => TransportOp::Skip(*seconds),
+            _ => return self.state.clear_layer(data, layer).map(|()| None),
+        };
+        Ok(self.tell_play(play, op))
     }
 
     /// `mediaSetLoop`: the play continues under a new play ID with the new repeat; until that
-    /// one is open, its ID names the old player (see [`crate::playback`]).
+    /// one is open, the old one plays on (see [`crate::follow`]).
     fn set_loop(&mut self, layer: Option<Layer>, looping: bool) -> Result<(), ShowError> {
-        if let Some(l) = layer
-            && !matches!(l, Layer::Media | Layer::Slide | Layer::Audio)
+        let (layer, play) = self.target(layer)?;
+        let now = Instant::now();
+        let p = self.play_now(play);
+        let (at, paused) = p.map_or((0.0, false), |p| {
+            (p.position_at(now), p.state == PlaybackState::Paused)
+        });
+        if let Some((_, new)) = self.state.set_loop(layer, looping, at, paused)?
+            && let Some(p) = p
+            && let Some(c) = self.state.continues.get_mut(&new)
         {
-            return Err(ShowError::BadRequest(format!(
-                "no transport on the {l:?} layer (media, slide or audio)"
-            )));
+            // (Not one that isn't open yet itself.)
+            c.from = p.play;
         }
-        let now = Instant::now();
-        let video = if layer == Some(Layer::Audio) {
-            None
-        } else {
-            self.transport_target(layer)
-        };
-        if let Some(v) = video {
-            let paused = v.state_at(now) == PlaybackState::Paused;
-            if let Some((_, new)) =
-                self.state
-                    .set_loop(v.layer, looping, v.position_at(now), paused)?
-            {
-                lock(&self.shared.videos).insert(new, v);
-            }
-        } else if layer.is_none() || layer == Some(Layer::Audio) {
-            let a = self
-                .state
-                .audio
-                .as_ref()
-                .and_then(|m| m.play)
-                .and_then(|p| self.shared.live_audio(p))
-                .ok_or_else(|| ShowError::Conflict("nothing is playing".into()))?;
-            let paused = a.state_at(now) == PlaybackState::Paused;
-            if let Some((_, new)) =
-                self.state
-                    .set_loop(Layer::Audio, looping, a.position_at(now), paused)?
-            {
-                lock(&self.shared.audios).insert(new, a);
-            }
-        } else {
-            return Err(ShowError::Conflict("no video is live".into()));
-        }
-        self.transport_changed = true;
         Ok(())
     }
 
-    /// A transport command on the audio layer.
-    fn audio_transport(&mut self, data: &ShowData, command: &Command) -> Result<(), ShowError> {
-        let a = self
-            .state
-            .audio
-            .as_ref()
-            .and_then(|m| m.play)
-            .and_then(|p| self.shared.live_audio(p))
-            .ok_or_else(|| ShowError::Conflict("nothing is playing".into()))?;
-        let now = Instant::now();
-        match command {
-            Command::MediaPlay { .. } => a.play(now),
-            Command::MediaPause { .. } => a.pause(now),
-            Command::MediaToggle { .. } => {
-                if a.playing(now) {
-                    a.pause(now)
-                } else {
-                    a.play(now)
-                }
-            }
-            Command::MediaSeek { seconds, .. } => {
-                if !seconds.is_finite() {
-                    return Err(ShowError::BadRequest("seconds must be a number".into()));
-                }
-                a.seek_position(*seconds, now)
-            }
-            Command::MediaSkip { seconds, .. } => {
-                if !seconds.is_finite() {
-                    return Err(ShowError::BadRequest("seconds must be a number".into()));
-                }
-                a.skip(*seconds, now)
-            }
-            Command::MediaRestart { .. } => a.restart(now),
-            Command::MediaStop { .. } => return self.state.clear_layer(data, Layer::Audio),
-            _ => {}
-        }
-        if let Some(m) = &mut self.state.audio {
-            m.ended = a.state_at(now) == PlaybackState::Stopped;
-        }
-        self.transport_changed = true;
-        Ok(())
-    }
-
-    /// While videos are live: applies end behaviours (clear the layer, mark ended) and
-    /// broadcasts the transport position (at most every [`POSITION_REFRESH`]).
-    async fn media_tick(&mut self) {
-        // A video element of the live slide waiting for the media library to list its file
-        // (still copying, just put back) opens once the library does.
-        if crate::element_video::listed_again(&self.shared) {
-            self.sync_element_sounds();
-        }
-        if lock(&self.shared.videos).is_empty() && lock(&self.shared.audios).is_empty() {
-            if self.last_position.take().is_some() {
-                self.broadcast();
-            }
-            return;
-        }
-        let now = Instant::now();
+    /// What follows from what plays: end behaviours (clear the layer, mark ended), the audio
+    /// playlist's next item.
+    fn follow_plays(&mut self) {
         let before = self.state.clone();
+        let of = |play: Option<u64>| self.plays.iter().find(|p| Some(p.play) == play).copied();
         // The audio layer: at the end, the next playlist item (or the layer clears).
-        if let Some(m) = self.state.audio.clone()
-            && let Some(a) = m.play.and_then(|p| self.shared.live_audio(p))
-            && a.state_at(now) == PlaybackState::Stopped
+        if let Some(a) = of(self.state.audio.as_ref().and_then(|m| m.play))
+            && a.state == PlaybackState::Stopped
         {
             let data = self.shared.data();
             let advanced = self.state.audio_playlist.is_some()
@@ -1650,10 +1488,8 @@ impl Actor {
             let Some(m) = self.state.layer_media(layer).cloned() else {
                 continue;
             };
-            let Some(v) = m.play.and_then(|p| self.shared.video(p)) else {
-                continue;
-            };
-            let ended = v.state_at(now) == PlaybackState::Stopped;
+            let Some(v) = of(m.play) else { continue };
+            let ended = v.state == PlaybackState::Stopped;
             if ended && !m.ended {
                 match m.playback.end_behavior {
                     model::EndBehavior::Clear | model::EndBehavior::FadeToClear => {
@@ -1678,49 +1514,39 @@ impl Actor {
             }
         }
         if self.state != before {
-            self.sync_videos().await;
-            self.sync_audio().await;
-            self.sync_element_sounds();
-            self.sync_live_sound();
-            self.shared.publish(self.state.clone());
-            self.broadcast();
-            self.retire_videos();
+            self.publish();
+        }
+    }
+
+    /// While something plays its position is broadcast, at most every [`POSITION_REFRESH`]; the
+    /// files of the shown media are looked at.
+    fn media_tick(&mut self) {
+        let display = &self.shared.display;
+        if self.looked.elapsed() >= FILES || display.files_missing() {
+            self.looked = Instant::now();
+            display.look_at_files();
+        }
+        if self.plays.is_empty() {
+            if self.last_position.take().is_some() {
+                self.broadcast();
+            }
             return;
         }
-        // Video and audio states (playing, ended, looping) show and hide video elements with
-        // media conditions: so are their sounds.
-        if !lock(&self.shared.element_plays).is_empty() {
-            self.sync_element_sounds();
-        }
-        // Position refresh: only while it moves (or its state changed).
-        let key = self.position_key(now);
-        if key != self.last_position {
+        // Only while it moves (or its state changed).
+        if self.position_key(Instant::now()) != self.last_position {
             self.broadcast();
         }
     }
 
     /// (play, state, position in tenths) of the transport target and the audio layer.
     fn position_key(&self, now: Instant) -> Option<(u64, PlaybackState, i64)> {
-        let v = self.transport_target(None).map(|v| {
-            (
-                v.play,
-                v.state_at(now),
-                (v.position_at(now) * 10.0).round() as i64,
-            )
-        });
-        let a = self
-            .state
-            .audio
-            .as_ref()
-            .and_then(|m| m.play)
-            .and_then(|p| self.shared.live_audio(p))
-            .map(|a| {
-                (
-                    a.play,
-                    a.state_at(now),
-                    (a.position_at(now) * 10.0).round() as i64,
-                )
-            });
+        let key = |p: PlayNow| {
+            let position = (p.position_at(now) * 10.0).round() as i64;
+            (p.play, p.state, position)
+        };
+        let of = |m: Option<&crate::show::LiveMedia>| self.play_now(m?.play?).map(key);
+        let v = of(self.state.slide_media.as_ref()).or(of(self.state.media.as_ref()));
+        let a = of(self.state.audio.as_ref());
         match (v, a) {
             (Some(v), Some(a)) => Some((
                 v.0 ^ a.0.rotate_left(32),
@@ -1743,8 +1569,7 @@ impl Actor {
             self.identify_until = None;
             if self.state.identify {
                 self.state.identify = false;
-                self.shared.publish(self.state.clone());
-                self.broadcast();
+                self.publish();
             }
         }
     }
@@ -1768,7 +1593,7 @@ impl Actor {
     }
 
     /// Validates, persists and applies a configuration change (see [`crate::config`]).
-    async fn configure(&mut self, op: ConfigOp) -> Result<ConfigResult, ConfigError> {
+    async fn configure(&mut self, op: ConfigOp) -> Result<Applied<ConfigResult>, ConfigError> {
         let data = self.shared.data();
         if let ConfigOp::DeleteLook { id, .. } = &op
             && self.state.look == Some(*id)
@@ -1779,9 +1604,9 @@ impl Actor {
             )
             .into());
         }
-        let plan = crate::config::plan(&data, &self.shared.displays.list(), op)?;
+        let plan = crate::config::plan(&data, &self.shared.display.status().displays, op)?;
         if plan.writes.is_empty() {
-            return Ok(plan.result);
+            return Ok((None, Vec::new(), plan.result));
         }
         let root = data.root.clone();
         let writes = plan.writes.clone();
@@ -1807,9 +1632,9 @@ impl Actor {
             self.state.follow_inputs(&new);
         }
         // A saved edit of the live look plays the look's transition, like making it live. The
-        // state carrying it goes out with the new data (before the engine reconfigures, which
-        // wakes the render thread), so the render that shows the edit plays it.
-        let look_edited = if let Some(live) = self.state.look
+        // state carrying it goes out with the new data, so the render that shows the edit plays
+        // it.
+        if let Some(live) = self.state.look
             && plan
                 .changes
                 .iter()
@@ -1822,40 +1647,13 @@ impl Actor {
                 .and_then(|l| l.transition.clone())
                 .unwrap_or(model::Transition::CUT);
             self.state.record_look_change(t);
-            true
-        } else {
-            false
-        };
-        self.shared.set_data(new.clone());
-        // R2-1: the looks and screens decide which element videos the screens draw.
-        self.sync_element_sounds();
+        }
+        self.shared.set_data(new);
         if audio_inputs {
-            self.sync_audio_inputs();
+            self.turn_on_inputs();
         }
-        if look_edited {
-            self.shared.publish(self.state.clone());
-        }
-        let (sh, d) = (self.shared.clone(), new.clone());
-        tokio::task::spawn_blocking(move || crate::engine::apply_config(&sh, &d))
-            .await
-            .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
-        self.shared.publish(self.state.clone());
-        self.broadcast();
-        for (kind, id, change) in &plan.changes {
-            let _ = self
-                .shared
-                .events
-                .send(Arc::new(ServerMessage::DocumentChanged {
-                    kind: *kind,
-                    id: id.to_string(),
-                    change: *change,
-                    revision: None,
-                    client_id: None,
-                    ops: None,
-                    collection: None,
-                }));
-        }
-        Ok(plan.result)
+        let on = self.publish();
+        Ok((Some(on), plan.changes, plan.result))
     }
 
     /// Validates, persists and applies a change of the video inputs (see [`crate::inputs`]):
@@ -1863,11 +1661,11 @@ impl Actor {
     async fn change_inputs(
         &mut self,
         op: crate::inputs::InputOp,
-    ) -> Result<crate::inputs::InputResult, ConfigError> {
+    ) -> Result<Applied<crate::inputs::InputResult>, ConfigError> {
         let data = self.shared.data();
         let plan = crate::inputs::plan(&data, op)?;
         if plan.writes.is_empty() {
-            return Ok(plan.result);
+            return Ok((None, Vec::new(), plan.result));
         }
         let root = data.root.clone();
         let writes = plan.writes.clone();
@@ -1884,30 +1682,12 @@ impl Actor {
         let new = Arc::new(data.with_inputs(plan.video_inputs, plan.input_bindings));
         self.state.follow_inputs(&new);
         self.shared.set_data(new);
-        self.sync_live_sound();
-        // F01-3: a binding can flip a slide element's video-input condition.
-        self.sync_element_sounds();
-        self.shared.publish(self.state.clone());
-        self.broadcast();
-        for (kind, id, change) in &plan.changes {
-            let _ = self
-                .shared
-                .events
-                .send(Arc::new(ServerMessage::DocumentChanged {
-                    kind: *kind,
-                    id: id.to_string(),
-                    change: *change,
-                    revision: None,
-                    client_id: None,
-                    ops: None,
-                    collection: None,
-                }));
-        }
-        Ok(plan.result)
+        let on = self.publish();
+        Ok((Some(on), plan.changes, plan.result))
     }
 
     /// Saves the show settings (this box's document) and swaps them in.
-    async fn change_settings(&mut self, mut settings: model::ShowSettings) -> Result<(), ApiError> {
+    async fn change_settings(&mut self, mut settings: model::ShowSettings) -> Result<On, ApiError> {
         let data = self.shared.data();
         settings.schema_version = model::SCHEMA_VERSION;
         let write = crate::store::DocWrite::put(&settings)
@@ -1924,26 +1704,39 @@ impl Actor {
                 ),
             })?;
         self.shared.set_data(Arc::new(data.with_settings(settings)));
-        self.shared.publish(self.state.clone());
-        self.broadcast();
-        let _ = self
-            .shared
-            .events
-            .send(Arc::new(ServerMessage::DocumentChanged {
-                kind: DocumentKind::ShowSettings,
-                id: uuid::Uuid::nil().to_string(),
-                change: DocumentChange::Changed,
-                revision: None,
-                client_id: None,
-                ops: None,
-                collection: None,
-            }));
-        Ok(())
+        Ok(self.publish())
+    }
+
+    /// Saves the audio device's settings; the device is reopened when it changed, a new master
+    /// gain is set.
+    async fn change_audio_device(
+        &mut self,
+        device: model::AudioDeviceConfig,
+    ) -> Result<On, ApiError> {
+        let data = self.shared.data();
+        let write = crate::store::DocWrite::put(&device)
+            .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
+        let root = data.root.clone();
+        tokio::task::spawn_blocking(move || crate::store::apply(&root, &[write]))
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?
+            .map_err(|e| ApiError::new(ErrorCode::Internal, format!("saving failed: {e}")))?;
+        self.follow_device(&data.audio_device, &device);
+        (self.shared).set_data(Arc::new(data.with_audio_device(device)));
+        Ok(self.publish())
+    }
+
+    /// A new master gain in the audio device's settings is the master's level.
+    fn follow_device(&mut self, old: &model::AudioDeviceConfig, new: &model::AudioDeviceConfig) {
+        if old.master_gain_db != new.master_gain_db {
+            let levels = self.state.playout.levels.get_or_insert_default();
+            levels.set_master(Some(new.master_gain_db), None);
+        }
     }
 
     /// Swaps in a change of the active collection (see [`CollectionUpdate`]); the Codex
     /// writer has written it and sends the events.
-    async fn collection(&mut self, update: CollectionUpdate) -> Result<(), ApiError> {
+    fn collection(&mut self, update: CollectionUpdate) -> Result<Option<On>, ApiError> {
         let data = self.shared.data();
         match update {
             CollectionUpdate::Content(change)
@@ -1953,8 +1746,7 @@ impl Actor {
                 // Media nothing live uses (an upload, a probe, a relink): the documents are
                 // swapped in without a new content generation, so no screen re-renders (frame
                 // pacing during a show) and the state, unchanged, isn't sent again.
-                self.shared.set_data(Arc::new(data.with_media(&change)));
-                return Ok(());
+                return Ok(self.swap(data.with_media(&change)));
             }
             CollectionUpdate::Content(change) => {
                 let new = Arc::new(data.with_content(&change));
@@ -1980,15 +1772,11 @@ impl Actor {
                 clear_groups,
             } => {
                 // Nothing on screen depends on them: the state stays as it is.
-                self.shared
-                    .set_data(Arc::new(data.with_actions(macros, clear_groups)));
-                return Ok(());
+                return Ok(self.swap(data.with_actions(macros, clear_groups)));
             }
             CollectionUpdate::Transept { scenes, titles } => {
                 // Transept takes them (`Shared::set_data`); nothing Vesper draws uses them.
-                self.shared
-                    .set_data(Arc::new(data.with_transept(scenes, titles)));
-                return Ok(());
+                return Ok(self.swap(data.with_transept(scenes, titles)));
             }
             CollectionUpdate::Mirror(content) => {
                 let new = Arc::new(data.with_collection(content));
@@ -2010,17 +1798,18 @@ impl Actor {
                 self.state.revalidate(&new);
             }
         }
-        // Media that left the show (its asset is not in the new content) stops playing.
-        self.sync_videos().await;
-        self.sync_audio().await;
-        self.sync_element_sounds();
-        self.sync_live_sound();
         // Re-render: the live slide's content may have changed (its fingerprint includes the
-        // content generation, which every change but the media-only one above renews).
-        self.shared.publish(self.state.clone());
-        self.broadcast();
-        self.retire_videos();
-        Ok(())
+        // content generation, which every change but the media-only one above renews). Media
+        // that left the show stops playing.
+        Ok(Some(self.publish()))
+    }
+
+    /// New documents for a state that stays as it is.
+    fn swap(&self, data: ShowData) -> Option<On> {
+        let data = Arc::new(data);
+        self.shared.set_data(data.clone());
+        self.shared.display.set_data(data);
+        None
     }
 
     /// Timers: a change of any timer's run state (one expired) broadcasts the state at once;
@@ -2033,9 +1822,6 @@ impl Actor {
         let states = self.state.timers.states(&data.content.timers, Clock::now());
         let key: Vec<TimerRunState> = states.iter().map(|t| t.state).collect();
         if key != self.timer_key {
-            // A timer that ran out shows or hides elements with a timer condition: so are
-            // their video elements' sounds (a start or stop came through `apply`).
-            self.sync_element_sounds();
             self.broadcast();
             return;
         }
@@ -2071,22 +1857,29 @@ impl Actor {
             .send(Arc::new(ServerMessage::TimerTick { timers: ticks }));
     }
 
-    /// Caption lines or the captions engine's status changed (or lines went stale): the
-    /// screens get the lines, clients the state.
-    fn sync_captions(&mut self) {
-        let shown = self.shared.captions.shown(Instant::now());
-        let screens = shown != self.state.captions;
-        if screens {
-            self.state.captions = shown;
-            self.shared.publish(self.state.clone());
+    /// Sends the state to the display; the clients are told when it is on.
+    fn publish(&mut self) -> On {
+        self.state.prune_continues();
+        self.seq = self.shared.publish(self.state.clone());
+        let plays: Vec<u64> = [
+            &self.state.media,
+            &self.state.slide_media,
+            &self.state.audio,
+        ]
+        .into_iter()
+        .filter_map(|m| m.as_ref()?.play)
+        .collect();
+        self.brought.retain(|p, _| plays.contains(p));
+        for p in plays {
+            self.brought.entry(p).or_insert(self.seq);
         }
-        if screens || self.shared.captions.state() != self.captions_key {
-            self.broadcast();
-        }
+        self.untold.get_or_insert_with(Instant::now);
+        On::Show(self.seq)
     }
 
     /// Builds and sends a new revision of the full state.
     fn broadcast(&mut self) {
+        self.untold = None;
         self.note_song_use();
         self.note_last_used();
         self.revision += 1;
@@ -2117,14 +1910,14 @@ impl Actor {
             .as_ref()
             .and_then(|c| data.content.playlists.get(&c.playlist))
             .map(|n| n.name.clone());
-        let g = &self.shared.gateways;
+        let display = self.shared.display.status();
         self.shared.ccli.observe(
             Some(crate::ccli::Live {
                 presentation: p,
                 service,
                 projected: self.state.screens_enabled.audience,
-                streamed: g.streaming(),
-                recorded: g.recording(),
+                streamed: display.streaming,
+                recorded: display.recording,
             }),
             chrono::Local::now(),
         );
@@ -2170,12 +1963,12 @@ impl Actor {
         }
         let stale =
             self.last_broadcast.elapsed() >= COUNTER_REFRESH && counters(&state) != self.counters;
-        if self.status.differs(&key) || stale {
+        if self.status.differs(&key) || state.captions != self.captions_key || stale {
             self.broadcast();
         }
     }
 
-    async fn reload(&mut self) -> Result<u64, ApiError> {
+    async fn reload(&mut self) -> Result<Option<On>, ApiError> {
         let old = self.shared.data();
         let root = old.root.clone();
         let name = self.shared.auth.identity().name;
@@ -2203,50 +1996,26 @@ impl Actor {
                 changes.push((key.0, key.1, DocumentChange::Removed));
             }
         }
-        let screens_changed = changes.iter().any(|c| {
-            matches!(
-                c.0,
-                DocumentKind::Screen
-                    | DocumentKind::OutputBinding
-                    | DocumentKind::FontSubstitutionTable
-            )
-        });
         let new = Arc::new(new);
         self.shared.set_both(new.clone(), codex);
         self.shared.reset_announced();
-        if new.audio_device != self.shared.sound.config() {
-            self.shared.sound.apply_config(&new.audio_device);
-        }
+        self.follow_device(&old.audio_device, &new.audio_device);
         self.state.revalidate(&new);
-        // Media that left the show (its asset is gone) stops playing.
-        self.sync_videos().await;
-        self.sync_audio().await;
-        self.sync_element_sounds();
-        self.sync_live_sound();
-        self.sync_audio_inputs();
-        if screens_changed {
-            let (sh, d) = (self.shared.clone(), new.clone());
-            let _ = tokio::task::spawn_blocking(move || crate::engine::apply_config(&sh, &d)).await;
-        }
+        self.turn_on_inputs();
         // Always re-render: documents behind the live slide may have changed.
-        self.shared.publish(self.state.clone());
-        self.broadcast();
-        self.retire_videos();
+        let on = self.publish();
+        self.after(
+            Some(on),
+            Box::new(move |me, _| me.reloaded(changes, active)),
+        );
+        Ok(Some(on))
+    }
+
+    /// Tells what a reload changed.
+    fn reloaded(&self, changes: Vec<Changed>, active: model::CollectionId) {
         for (kind, id, change) in &changes {
-            let _ = self
-                .shared
-                .events
-                .send(Arc::new(ServerMessage::DocumentChanged {
-                    kind: *kind,
-                    id: id.to_string(),
-                    change: *change,
-                    revision: None,
-                    client_id: None,
-                    ops: None,
-                    collection: crate::data::COLLECTION_KINDS
-                        .contains(kind)
-                        .then_some(active),
-                }));
+            let here = crate::data::COLLECTION_KINDS.contains(kind);
+            self.document_changed(*kind, *id, *change, here.then_some(active));
         }
         let _ = self
             .shared
@@ -2271,7 +2040,6 @@ impl Actor {
                 "font substitutions changed: restart the server to apply them",
             );
         }
-        Ok(self.revision)
     }
 
     /// The protocol view of the current state.
@@ -2312,7 +2080,7 @@ impl Actor {
         };
         let now = Instant::now();
         let layer_state = |m: &crate::show::LiveMedia| {
-            let video = m.play.and_then(|p| self.shared.video(p));
+            let video = m.play.and_then(|p| self.play_now(p));
             MediaLayerState {
                 asset: m.asset,
                 name: d.content.asset_name(m.asset),
@@ -2323,22 +2091,23 @@ impl Actor {
                     .map(|a| a.kind)
                     .unwrap_or(MediaKind::Image),
                 online: d.content.asset_path(m.asset).is_ok()
-                    && (m.kind != MediaKind::Video || video.is_some()),
+                    && (m.kind != MediaKind::Video || m.play.is_some()),
                 playback: match &video {
                     Some(v) => MediaPlayback {
-                        state: v.state_at(now),
+                        state: v.state,
                         position: round_ms(v.position_at(now)),
-                        duration: v.duration().map(round_ms),
+                        duration: v.line.length.map(round_ms),
                         // The layer's setting (a play being continued still loops the old way).
                         looping: crate::show::loops(&m.playback),
-                        rate: v.clock().rate(),
-                        hw: v.player.info().hw,
+                        rate: v.line.rate,
+                        hw: v.hw,
                     },
                     None => MediaPlayback {
                         state: PlaybackState::Playing,
                         position: 0.0,
                         duration: None,
-                        looping: false,
+                        // (Being opened.)
+                        looping: m.play.is_some() && crate::show::loops(&m.playback),
                         rate: 1.0,
                         hw: false,
                     },
@@ -2348,26 +2117,30 @@ impl Actor {
         let media = self.state.media.as_ref().map(layer_state);
         let foreground = self.state.slide_media.as_ref().map(layer_state);
         let audio_layer = self.state.audio.as_ref().map(|m| {
-            let a = m.play.and_then(|p| self.shared.live_audio(p));
+            let a = m.play.and_then(|p| self.play_now(p));
             MediaLayerState {
                 asset: m.asset,
                 name: d.content.asset_name(m.asset),
                 kind: MediaKind::Audio,
-                online: a.is_some(),
+                online: m.play.is_some(),
                 playback: match &a {
                     Some(a) => MediaPlayback {
-                        state: a.state_at(now),
+                        state: a.state,
                         position: round_ms(a.position_at(now)),
-                        duration: a.region_len().map(round_ms),
+                        duration: a.line.length.map(round_ms),
                         looping: crate::show::loops(&m.playback),
-                        rate: a.rate(),
+                        rate: a.line.rate,
                         hw: false,
                     },
                     None => MediaPlayback {
-                        state: PlaybackState::Stopped,
+                        state: match m.play {
+                            // Being opened.
+                            Some(_) => PlaybackState::Playing,
+                            None => PlaybackState::Stopped,
+                        },
                         position: 0.0,
                         duration: None,
-                        looping: false,
+                        looping: m.play.is_some() && crate::show::loops(&m.playback),
                         rate: 1.0,
                         hw: false,
                     },
@@ -2484,39 +2257,21 @@ impl Actor {
                     text: m.text.clone(),
                     flash: m.flash,
                 });
-        let screens = self
-            .shared
-            .screens()
-            .iter()
-            .map(|rt| {
-                let st = lock(&rt.stats).clone();
-                let screen = rt.screen();
-                let role = crate::show::screen_role(&screen);
-                ScreenState {
-                    id: screen.id,
-                    name: screen.name.clone(),
-                    role,
-                    enabled: self.state.screens_enabled.get(role),
-                    width: screen.size.width.round().max(1.0) as u32,
-                    height: screen.size.height.round().max(1.0) as u32,
-                    frame_rate: screen.frame_rate,
-                    measured_fps: (st.fps * 10.0).round() / 10.0,
-                    last_render_ms: st.last_render_ms.map(|m| (m * 10.0).round() / 10.0),
-                    test_pattern: self.state.test_patterns.get(&screen.id).cloned(),
-                    outputs: rt.outputs().iter().map(|o| o.state(&screen)).collect(),
-                    signage: match &screen.kind {
-                        model::ScreenKind::Signage { channel } => Some(channel.clone()),
-                        _ => None,
-                    },
-                }
+        let display = self.shared.display.status();
+        let screens = (display.screens.iter())
+            .map(|s| ScreenState {
+                enabled: self.state.screens_enabled.get(s.role),
+                test_pattern: self.state.test_patterns.get(&s.id).cloned(),
+                ..s.clone()
             })
             .collect();
+        let levels = self.state.playout.levels.clone().unwrap_or_default();
         let mut diagnostics = lock(&self.shared.diagnostics).summary(d.report.issues.len());
         diagnostics.skipped_actions = self.state.skipped_actions.min(u32::MAX as u64) as u32;
         protocol::ShowState {
             restorable_layers: self.state.restorable(),
             clock_format: self.state.clock,
-            displays: crate::displays::infos(&self.shared.displays, &d.outputs),
+            displays: crate::displays::infos(&display, &d.outputs),
             layers: protocol::LayerStates {
                 video_input: self.state.video_input.as_ref().map(|v| {
                     protocol::VideoInputLayerState {
@@ -2569,13 +2324,21 @@ impl Actor {
                     step: b.step as u32,
                     steps: steps as u32,
                 }),
-            audio: self.shared.sound.state(
-                self.state.audio_playlist,
-                self.state.audio_shuffle,
-                self.state.audio_repeat,
-                self.shared.sound.inputs.states(d, &self.state.audio_inputs),
-            ),
-            captions: self.shared.captions.state(),
+            audio: protocol::AudioState {
+                device: display.sound.device.clone(),
+                output_state: display.sound.state,
+                detail: display.sound.detail.clone(),
+                master_db: (levels.master.db * 10.0).round() / 10.0,
+                muted: levels.master.muted,
+                levels: display.sound.levels.clone(),
+                xruns: display.sound.xruns,
+                layers: levels.layers,
+                shuffle: self.state.audio_shuffle,
+                repeat: self.state.audio_repeat,
+                playlist: self.state.audio_playlist,
+                inputs: crate::audio_inputs::states(d, &self.state.audio_inputs, &display.inputs),
+            },
+            captions: display.captions.clone(),
         }
     }
 }
@@ -2583,14 +2346,6 @@ impl Actor {
 /// Seconds rounded to milliseconds (keeps the JSON short).
 fn round_ms(s: f64) -> f64 {
     (s * 1000.0).round() / 1000.0
-}
-
-/// A use's level with its asset's loudness gain (media preparation) added.
-fn levelled(data: &ShowData, m: &crate::show::LiveMedia) -> model::AudioSettings {
-    match data.content.assets.get(&m.asset) {
-        Some(a) => a.levelled(&m.audio),
-        None => m.audio.clone(),
-    }
 }
 
 #[cfg(test)]

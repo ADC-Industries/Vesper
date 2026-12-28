@@ -21,36 +21,28 @@
 //!
 //! Only the site's server (the one running the Site Manager) renders signage.
 
-pub mod compose;
 pub mod feeds;
-pub mod icons;
-pub mod schedule;
-pub mod tokens;
 pub mod weather;
+
+pub use vesper_show::signage::{Playing, Programme, TICK, compose, playing, schedule, tokens};
 
 use crate::config::ConfigOp;
 use crate::data::ShowData;
-use crate::show::{LayerChange, PlannedSlide, ScreenPlan};
 use crate::{Shared, lock};
-use chrono::{Datelike, Timelike};
 use feeds::Row;
-use model::{Layer, Screen, ScreenKind, Size, Slide, Transition};
+use model::{Screen, ScreenKind, Size, Slide};
+use playing::{Cache, Stored, fresh_weather, now_ms};
 use protocol::{
     ApiError, ErrorCode, PutSignageChannel, SignageChannel, SignageContent, SignageFeed,
-    SignageHealth, SignageItem, SignageNow, SignageOverride, SignagePlaylist, SignageSettings,
-    SignageSlot, SignageState, SitePart,
+    SignageHealth, SignageItem, SignageOverride, SignagePlaylist, SignageSettings, SignageSlot,
+    SignageState, SitePart,
 };
-use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{Hash, Hasher};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-/// How often channels are looked at.
-pub const TICK: Duration = Duration::from_millis(250);
 /// The longest name, characters.
 pub const MAX_NAME: usize = 48;
 /// The most items in a playlist, slots in a schedule.
@@ -62,83 +54,8 @@ fn api(code: ErrorCode, m: impl Into<String>) -> ApiError {
     ApiError::new(code, m)
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
-
 fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct Stored {
-    channels: Vec<SignageChannel>,
-    playlists: Vec<SignagePlaylist>,
-    feeds: Vec<SignageFeed>,
-    settings: SignageSettings,
-    #[serde(rename = "override", skip_serializing_if = "Option::is_none")]
-    over: Option<SignageOverride>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct FeedCache {
-    columns: Vec<String>,
-    rows: Vec<Row>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    read_at: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    problem: Option<String>,
-    /// When it was last tried (ms; not kept: a restart reads every feed again).
-    #[serde(skip)]
-    tried: u64,
-    /// Counts the feed's changes: a read started before one is dropped (H02-6).
-    #[serde(skip)]
-    generation: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct Cache {
-    feeds: BTreeMap<String, FeedCache>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    weather: Option<protocol::SignageWeather>,
-    #[serde(skip)]
-    weather_tried: u64,
-    /// When the next read is due (ms; 0: at once).
-    #[serde(skip)]
-    weather_next: u64,
-    /// Why the last read failed (`None`: it didn't).
-    #[serde(skip)]
-    weather_problem: Option<String>,
-    /// Counts changes of the place or unit: a read started before one is dropped (H02-6).
-    #[serde(skip)]
-    weather_generation: u64,
-}
-
-/// A channel's playback.
-struct Player {
-    playlist: Option<String>,
-    index: usize,
-    item: Option<String>,
-    started: Instant,
-    change: LayerChange,
-    /// Problems already logged (each once).
-    logged: HashSet<String>,
-    problem: Option<String>,
-}
-
-/// What a channel's screen draws now.
-pub struct Frame {
-    main: Option<(Slide, Size)>,
-    /// The screen's size: the zones' canvas.
-    size: Size,
-    chrome: Slide,
-    change: LayerChange,
-    fingerprint: u64,
 }
 
 /// Signage on this server.
@@ -150,16 +67,12 @@ pub struct Signage {
     managed: AtomicBool,
     store: Mutex<Stored>,
     cache: Mutex<Cache>,
-    players: Mutex<HashMap<String, Player>>,
-    nows: Mutex<HashMap<String, SignageNow>>,
-    /// The video items playing with sound now (the last tick's).
-    sounds: Mutex<crate::element_video::SignageSounds>,
+    /// What the channels do, for what the API says of them (the display draws them).
+    playing: Playing,
     /// Why a channel's screen or output couldn't be made (shown as its problem).
     setup: Mutex<HashMap<String, String>>,
-    frames: Mutex<HashMap<String, Arc<Frame>>>,
     reading: Mutex<HashSet<String>>,
     last: Mutex<Option<SignageState>>,
-    seq: AtomicU64,
     /// The store holds a change `signage.json` doesn't have yet (its save failed): saved
     /// again at the next ticks.
     unsaved: AtomicBool,
@@ -206,14 +119,10 @@ impl Signage {
             managed: AtomicBool::new(false),
             store: Mutex::new(store),
             cache: Mutex::new(cache),
-            players: Mutex::new(HashMap::new()),
-            nows: Mutex::new(HashMap::new()),
-            sounds: Mutex::new(Default::default()),
+            playing: Playing::default(),
             setup: Mutex::new(HashMap::new()),
-            frames: Mutex::new(HashMap::new()),
             reading: Mutex::new(HashSet::new()),
             last: Mutex::new(None),
-            seq: AtomicU64::new(1),
             unsaved: AtomicBool::new(false),
             cache_writing: Mutex::new(()),
             kick: tokio::sync::Notify::new(),
@@ -304,7 +213,7 @@ impl Signage {
     pub fn state(&self) -> SignageState {
         let s = lock(&self.store).clone();
         let cache = lock(&self.cache).clone();
-        let nows = lock(&self.nows).clone();
+        let nows = lock(&self.playing.nows).clone();
         let setup = lock(&self.setup).clone();
         let channels = s
             .channels
@@ -466,9 +375,9 @@ impl Signage {
             }
             Ok(())
         })?;
-        lock(&self.players).remove(id);
-        lock(&self.frames).remove(id);
-        lock(&self.nows).remove(id);
+        lock(&self.playing.players).remove(id);
+        lock(&self.playing.frames).remove(id);
+        lock(&self.playing.nows).remove(id);
         Ok(())
     }
 
@@ -701,36 +610,16 @@ impl Signage {
 
     // ---- playing ------------------------------------------------------------------------
 
-    /// What a signage screen draws (the render thread; see the module docs).
-    pub fn plan(&self, channel: &str) -> ScreenPlan<'static> {
-        let mut plan = ScreenPlan::default();
-        let Some(f) = lock(&self.frames).get(channel).cloned() else {
-            plan.blank = true;
-            plan.fingerprint = 3;
-            return plan;
-        };
-        if let Some((slide, canvas)) = &f.main {
-            plan.slides.push(PlannedSlide {
-                slide: Cow::Owned(slide.clone()),
-                canvas: *canvas,
-                layer: Layer::Slide,
-            });
+    /// What the display draws the channels from.
+    pub fn programme(&self) -> Programme {
+        Programme {
+            managed: self.managed(),
+            stored: lock(&self.store).clone(),
+            cache: lock(&self.cache).clone(),
         }
-        plan.message = Some(PlannedSlide {
-            slide: Cow::Owned(f.chrome.clone()),
-            canvas: f.size,
-            layer: Layer::Messages,
-        });
-        plan.changes = Some(HashMap::from([(Layer::Slide, f.change.clone())]));
-        plan.fingerprint = f.fingerprint;
-        plan
     }
 
-    /// The stills of channel `id`'s playlist at `now` for a display box's fallback slideshow
-    /// (Mosaic, `docs/MOSAIC-DISPLAY-PLAN.md` §5): every item that can show, built for a whole
-    /// screen of `size` without the zones (a clock, countdown or ticker would be stale while
-    /// the box plays them), with its duration in seconds. Videos are left out (loops on the
-    /// box are a later step). `None`: no such channel.
+    /// [`Programme::stills`] as things are now.
     pub fn stills(
         &self,
         id: &str,
@@ -738,45 +627,11 @@ impl Signage {
         size: Size,
         now: chrono::NaiveDateTime,
     ) -> Option<Vec<(Slide, Size, f64)>> {
-        let store = lock(&self.store).clone();
-        let cache = lock(&self.cache).clone();
-        let ch = store.channels.iter().find(|c| c.id == id)?;
-        let picked = schedule::pick(&ch.slots, ch.default_playlist.as_deref(), now);
-        let Some(pl) = picked.and_then(|(p, _)| store.playlists.iter().find(|x| x.id == p)) else {
-            return Some(Vec::new());
-        };
-        let zone = model::Rect::new(0.0, 0.0, size.width, size.height);
-        let wx = wx(&cache, &store.settings, now_ms());
-        let mut out = Vec::new();
-        for it in &pl.items {
-            let feed = match &it.content {
-                SignageContent::Video { .. } => continue,
-                SignageContent::Feed { feed, .. } => {
-                    store.feeds.iter().find(|f| &f.id == feed).map(|f| {
-                        let mut f = f.clone();
-                        let rows = cache.feeds.get(&f.id).map(|c| {
-                            f.columns = c.columns.clone();
-                            c.rows.clone()
-                        });
-                        (f, rows.unwrap_or_default())
-                    })
-                }
-                _ => None,
-            };
-            if let Ok((mut slide, canvas)) =
-                compose::item(&it.content, data, feed.as_ref(), wx.as_ref(), zone, size)
-            {
-                if !matches!(it.content, SignageContent::Slide { .. }) {
-                    compose::stamp(&mut slide, &format!("{id}:{}:still", it.id));
-                }
-                out.push((slide, canvas, it.duration.clamp(1.0, 3600.0)));
-            }
-        }
-        Some(out)
+        self.programme().stills(id, data, size, now)
     }
 
-    /// One look at every channel (see the module docs). True when a screen must be drawn
-    /// again.
+    /// One look at every channel, for what the API says of them; ends an override whose time
+    /// is up.
     pub fn tick(
         &self,
         data: &ShowData,
@@ -784,8 +639,8 @@ impl Signage {
         at: Instant,
     ) -> bool {
         let ms = now_ms();
-        let now = local.naive_local();
-        let store = {
+        let mut p = self.programme();
+        p.stored = {
             let mut s = lock(&self.store);
             // An override whose time is up clears itself, in memory at once; the file follows
             // (a failed save is retried at the next ticks, never a reason to keep it, H02-2).
@@ -801,278 +656,7 @@ impl Signage {
             }
             s.clone()
         };
-        let cache = lock(&self.cache).clone();
-        let feed_rows = |id: &str| -> Option<(SignageFeed, Vec<Row>)> {
-            let f = store.feeds.iter().find(|f| f.id == id)?.clone();
-            let mut f = f;
-            let rows = cache.feeds.get(id).map(|c| {
-                f.columns = c.columns.clone();
-                f.problem = c.problem.clone();
-                c.rows.clone()
-            });
-            Some((f, rows.unwrap_or_default()))
-        };
-        let weather = fresh_weather(&cache, &store.settings, ms);
-        let unit = unit(&store.settings);
-        let wx = wx(&cache, &store.settings, ms);
-        let clock = (
-            format!("{:02}:{:02}", now.hour(), now.minute()),
-            format!("{} {} {}", now.format("%A"), now.day(), now.format("%B")),
-        );
-        let countdown = schedule::next_service(&store.settings.services, now).map(|(t, s)| {
-            let secs = schedule::seconds_until(&local, t);
-            let name = if s.name.is_empty() {
-                "Next service".to_string()
-            } else {
-                s.name.clone()
-            };
-            (name, schedule::countdown(secs))
-        });
-        let mut dirty = false;
-        let mut players = lock(&self.players);
-        players.retain(|id, _| store.channels.iter().any(|c| &c.id == id));
-        let mut nows = HashMap::new();
-        let mut frames = HashMap::new();
-        let mut sounds = crate::element_video::SignageSounds::default();
-        for ch in &store.channels {
-            let size = data
-                .screens
-                .iter()
-                .find(|s| matches!(&s.kind, ScreenKind::Signage { channel } if *channel == ch.id))
-                .map_or(Size::HD, |s| s.size);
-            let zones = compose::zones(ch.layout, size);
-            let picked = schedule::pick(&ch.slots, ch.default_playlist.as_deref(), now);
-            let playlist = picked.and_then(|(p, _)| store.playlists.iter().find(|x| x.id == p));
-            let p = players.entry(ch.id.clone()).or_insert_with(|| Player {
-                playlist: None,
-                index: 0,
-                item: None,
-                started: at,
-                change: LayerChange {
-                    seq: 0,
-                    transition: Transition::CUT,
-                    at,
-                },
-                logged: HashSet::new(),
-                problem: None,
-            });
-            let pid = playlist.map(|p| p.id.clone());
-            let mut advance = false;
-            if p.playlist != pid {
-                p.playlist = pid;
-                p.index = 0;
-                p.item = None;
-                advance = true;
-            } else if let Some(pl) = playlist {
-                let cur = pl.items.iter().position(|i| Some(&i.id) == p.item.as_ref());
-                match cur {
-                    Some(i) => {
-                        p.index = i;
-                        let d = Duration::from_secs_f64(pl.items[i].duration.clamp(1.0, 3600.0));
-                        if at.duration_since(p.started) >= d {
-                            p.index = i + 1;
-                            advance = true;
-                        }
-                    }
-                    // The item was removed (or nothing showed yet): the next one.
-                    None => advance = true,
-                }
-            }
-            let mut main: Option<(Slide, Size)> = None;
-            let mut shown: Option<&SignageItem> = None;
-            if let Some(pl) = playlist.filter(|pl| !pl.items.is_empty()) {
-                let n = pl.items.len();
-                let start = p.index % n;
-                if advance && start == 0 {
-                    // A new round: problems are looked for afresh.
-                    p.problem = None;
-                }
-                for k in 0..n {
-                    let i = (start + k) % n;
-                    let it = &pl.items[i];
-                    let feed = match &it.content {
-                        SignageContent::Feed { feed, .. } => feed_rows(feed),
-                        _ => None,
-                    };
-                    match compose::item(
-                        &it.content,
-                        data,
-                        feed.as_ref(),
-                        wx.as_ref(),
-                        zones.main,
-                        size,
-                    ) {
-                        Ok(mut m) => {
-                            // A presentation's slide keeps its own IDs; built ones get stable
-                            // ones (H02-1).
-                            if !matches!(it.content, SignageContent::Slide { .. }) {
-                                compose::stamp(&mut m.0, &format!("{}:{}", ch.id, it.id));
-                            }
-                            let other = p.item.as_deref() != Some(it.id.as_str());
-                            if other || advance {
-                                p.index = i;
-                                p.item = Some(it.id.clone());
-                                p.started = at;
-                            }
-                            if other {
-                                p.change = LayerChange {
-                                    seq: self.seq.fetch_add(1, Ordering::Relaxed),
-                                    transition: it
-                                        .transition
-                                        .clone()
-                                        .unwrap_or_else(|| Transition::dissolve(1.0)),
-                                    at,
-                                };
-                            }
-                            main = Some(m);
-                            shown = Some(it);
-                            break;
-                        }
-                        Err(why) => {
-                            if p.logged.insert(format!("{}:{why}", it.id)) {
-                                tracing::warn!(channel = %ch.name, "signage: skipped an item: {why}");
-                            }
-                            if p.logged.len() > 200 {
-                                p.logged.clear();
-                            }
-                            p.problem = Some(why);
-                        }
-                    }
-                }
-            }
-            if shown.is_none() {
-                p.item = None;
-            }
-            let over = store
-                .over
-                .as_ref()
-                .filter(|o| o.channels.is_empty() || o.channels.contains(&ch.id));
-            let fade = crate::element_video::signage_fade(&p.change.transition);
-            sounds.fades.insert(ch.id.clone(), fade);
-            // A video item with its sound switched on plays it (see `sync_signage_plays`),
-            // muted while an override covers the channel (its picture is hidden then).
-            if let (Some(SignageContent::Video { sound: true, .. }), Some((slide, _))) =
-                (shown.map(|i| &i.content), &main)
-            {
-                sounds.plays.extend(
-                    crate::element_video::video_elements(slide, &data.content.assets)
-                        .into_iter()
-                        .map(|video| crate::element_video::SignageSound {
-                            slide: slide.id,
-                            video,
-                            since: p.change.at,
-                            fade,
-                            channel: ch.id.clone(),
-                            heard: over.is_none(),
-                        }),
-                );
-            }
-            let mut ticker = ch.ticker.trim().to_string();
-            if let Some((_, rows)) = ch.ticker_feed.as_deref().and_then(feed_rows) {
-                let f = store
-                    .feeds
-                    .iter()
-                    .find(|f| Some(&f.id) == ch.ticker_feed.as_ref());
-                let cols = cache
-                    .feeds
-                    .get(ch.ticker_feed.as_deref().unwrap_or_default())
-                    .map(|c| c.columns.clone())
-                    .unwrap_or_default();
-                for r in rows.iter().take(20) {
-                    let m = f.map(|f| f.mapping.clone()).unwrap_or_default();
-                    let (when, title, _) = feeds::mapped(r, &m, &cols);
-                    let t = if when.is_empty() {
-                        title
-                    } else {
-                        format!("{when} · {title}")
-                    };
-                    if !t.is_empty() {
-                        if !ticker.is_empty() {
-                            ticker.push_str("   •   ");
-                        }
-                        ticker.push_str(&t);
-                    }
-                }
-            }
-            let mut chrome = compose::chrome(
-                &compose::Chrome {
-                    layout: ch.layout,
-                    clock: clock.clone(),
-                    countdown: countdown.clone(),
-                    weather: weather.map(|w| (w, unit)),
-                    ticker,
-                    over,
-                },
-                size,
-            );
-            compose::stamp(&mut chrome, &format!("{}:zones", ch.id));
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            serde_json::to_vec(&main).unwrap_or_default().hash(&mut h);
-            serde_json::to_vec(&chrome).unwrap_or_default().hash(&mut h);
-            size.width.to_bits().hash(&mut h);
-            size.height.to_bits().hash(&mut h);
-            p.change.seq.hash(&mut h);
-            let fingerprint = h.finish();
-            let next = playlist.and_then(|pl| {
-                let n = pl.items.len();
-                (n > 1).then(|| title(&pl.items[(p.index + 1) % n], data, &store))
-            });
-            nows.insert(
-                ch.id.clone(),
-                SignageNow {
-                    playlist: playlist.map(|p| p.id.clone()),
-                    slot: picked.and_then(|(_, s)| s.map(str::to_string)),
-                    item: shown.map(|i| title(i, data, &store)),
-                    next,
-                    health: match (shown, &p.problem) {
-                        (None, None) => SignageHealth::Idle,
-                        (Some(_), None) => SignageHealth::Ok,
-                        _ => SignageHealth::Problem,
-                    },
-                    problem: p.problem.clone(),
-                    overridden: over.is_some(),
-                },
-            );
-            frames.insert(
-                ch.id.clone(),
-                Frame {
-                    main,
-                    size,
-                    chrome,
-                    change: p.change.clone(),
-                    fingerprint,
-                },
-            );
-        }
-        drop(players);
-        *lock(&self.nows) = nows;
-        *lock(&self.sounds) = sounds;
-        let mut current = lock(&self.frames);
-        for (id, f) in frames {
-            let same = current
-                .get(&id)
-                .is_some_and(|o| o.fingerprint == f.fingerprint);
-            if !same {
-                current.insert(id, Arc::new(f));
-                dirty = true;
-            }
-        }
-        let n = current.len();
-        current.retain(|id, _| store.channels.iter().any(|c| &c.id == id));
-        dirty |= current.len() != n;
-        dirty
-    }
-
-    /// Stops drawing the channels (this server is no longer the site's server): true when a
-    /// screen must be drawn again (blank).
-    pub fn stand_down(&self) -> bool {
-        lock(&self.players).clear();
-        lock(&self.nows).clear();
-        *lock(&self.sounds) = Default::default();
-        let mut frames = lock(&self.frames);
-        let had = !frames.is_empty();
-        frames.clear();
-        had
+        self.playing.tick(&p, data, local, at)
     }
 
     /// Feeds and the weather due a read: read each off the async threads.
@@ -1230,63 +814,6 @@ impl Signage {
         c.weather_tried = now_ms();
         c.weather_next = c.weather_tried + weather::REFRESH.as_millis() as u64;
         c.weather_problem = None;
-    }
-}
-
-/// The settings' unit sign.
-fn unit(s: &SignageSettings) -> &'static str {
-    if s.fahrenheit { "°F" } else { "°C" }
-}
-
-/// The weather slides show now (`None`: off, no place, nothing fresh).
-fn wx<'a>(c: &'a Cache, s: &'a SignageSettings, ms: u64) -> Option<tokens::Wx<'a>> {
-    Some(tokens::Wx {
-        weather: fresh_weather(c, s, ms)?,
-        place: s.place.as_ref().map_or("", |p| p.name.as_str()),
-        unit: unit(s),
-    })
-}
-
-/// The forecast when a place is set and it isn't stale.
-fn fresh_weather<'a>(
-    c: &'a Cache,
-    s: &SignageSettings,
-    ms: u64,
-) -> Option<&'a protocol::SignageWeather> {
-    s.place.as_ref()?;
-    if !s.weather {
-        return None;
-    }
-    c.weather
-        .as_ref()
-        .filter(|w| ms.saturating_sub(w.read_at) <= weather::STALE.as_millis() as u64)
-}
-
-/// An item's title for now/next.
-fn title(it: &SignageItem, data: &ShowData, s: &Stored) -> String {
-    match &it.content {
-        SignageContent::Slide {
-            presentation,
-            slide,
-        } => presentation
-            .parse::<uuid::Uuid>()
-            .ok()
-            .and_then(|u| data.content.presentation(model::PresentationId(u)))
-            .map_or_else(
-                || "A missing presentation".into(),
-                |p| format!("{} · slide {}", p.name, slide + 1),
-            ),
-        SignageContent::Image { asset } | SignageContent::Video { asset, .. } => asset
-            .parse::<uuid::Uuid>()
-            .map(|u| data.content.asset_name(model::MediaAssetId(u)))
-            .unwrap_or_else(|_| "A missing media file".into()),
-        SignageContent::Text { title, .. } => title.clone(),
-        SignageContent::Feed { feed, .. } => s
-            .feeds
-            .iter()
-            .find(|f| &f.id == feed)
-            .map_or_else(|| "A deleted feed".into(), |f| format!("Feed: {}", f.name)),
-        SignageContent::Weather => "Weather".into(),
     }
 }
 
@@ -1670,28 +1197,15 @@ pub fn start(
             }
             n += 1;
             if !sh.signage.managed() {
-                // No longer the site's server: the screens go blank rather than freeze on
-                // their last frame (H02-8).
-                if sh.signage.stand_down() {
-                    sh.wake_render();
-                }
-                crate::element_video::sync_signage_plays(&sh, Default::default());
-                continue;
-            }
-            if lock(&sh.signage.store).channels.is_empty() {
-                *lock(&sh.signage.sounds) = Default::default();
-                crate::element_video::sync_signage_plays(&sh, Default::default());
+                sh.signage.playing.stand_down();
+                sh.display.set_programme(sh.signage.programme());
                 continue;
             }
             let s = sh.clone();
             let r = tokio::task::spawn_blocking(move || {
                 let data = s.data();
-                let dirty = s.signage.tick(&data, chrono::Local::now(), Instant::now());
-                if dirty {
-                    s.wake_render();
-                }
-                let sounds = lock(&s.signage.sounds).clone();
-                crate::element_video::sync_signage_plays(&s, sounds);
+                s.signage.tick(&data, chrono::Local::now(), Instant::now());
+                s.display.set_programme(s.signage.programme());
                 if n.is_multiple_of(4) {
                     s.signage.announce(&s.site);
                 }
@@ -1758,8 +1272,8 @@ mod tests {
             .unwrap()
     }
 
-    fn frame(sg: &Signage, ch: &str) -> Arc<Frame> {
-        lock(&sg.frames).get(ch).cloned().expect("a frame")
+    fn frame(sg: &Signage, ch: &str) -> Arc<playing::Frame> {
+        lock(&sg.playing.frames).get(ch).cloned().expect("a frame")
     }
 
     fn local(s: &str) -> chrono::DateTime<chrono::Local> {
@@ -1903,10 +1417,10 @@ mod tests {
         let f = fx();
         let ch = channel(&f.sg, "Lobby");
         f.sg.tick(&f.data, chrono::Local::now(), Instant::now());
-        assert!(!f.sg.plan(&ch.id).blank);
-        assert!(f.sg.stand_down());
-        assert!(f.sg.plan(&ch.id).blank);
-        assert!(!f.sg.stand_down(), "once");
+        assert!(!f.sg.playing.plan(&ch.id).blank);
+        assert!(f.sg.playing.stand_down());
+        assert!(f.sg.playing.plan(&ch.id).blank);
+        assert!(!f.sg.playing.stand_down(), "once");
     }
 
     fn forecast(temperature: f64, read_at: u64) -> protocol::SignageWeather {
@@ -2013,7 +1527,7 @@ mod tests {
             f.sg.create_channel(of(json!({"name": "Lobby", "defaultPlaylist": p.id})))
                 .unwrap();
         let texts = |sg: &Signage| -> Vec<String> {
-            let frames = lock(&sg.frames);
+            let frames = lock(&sg.playing.frames);
             let Some((slide, _)) = &frames[&ch.id].main else {
                 return Vec::new();
             };
@@ -2044,7 +1558,7 @@ mod tests {
         ))
         .unwrap();
         f.sg.set_weather(forecast(47.4, now_ms()));
-        lock(&f.sg.players).clear();
+        lock(&f.sg.playing.players).clear();
         f.sg.tick(&f.data, chrono::Local::now(), Instant::now());
         let t = texts(&f.sg);
         for want in ["Springfield", "47°F", "Light rain", "Thursday", "49° / 36°"] {

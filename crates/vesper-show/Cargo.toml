@@ -1,0 +1,29 @@
+[package]
+name = "vesper-show"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The show of the Vesper server as control and the display both know it: the show state and what a screen plans from it, timers, stage, signage playback, the documents a display needs, and the words of their connection"
+
+# Never `vesper-server` or `vesper-display`: both are built on this.
+[dependencies]
+vesper-core = { path = "../vesper-core" }
+# Loading documents (`ShowData`) and the atomic writes.
+vesper-codex = { path = "../vesper-codex" }
+vesper-clock = { path = "../vesper-clock" }
+model = { path = "../model" }
+protocol = { path = "../protocol" }
+render = { path = "../render" }
+output = { path = "../output" }
+displays = { path = "../displays" }
+audio = { path = "../audio" }
+anyhow = "1.0.104"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+base64 = "0.22.1"
+tracing = "0.1.44"
+uuid = { version = "1.28.0", features = ["serde", "v4", "v5"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

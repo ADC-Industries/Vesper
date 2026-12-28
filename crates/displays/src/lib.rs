@@ -47,7 +47,7 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// One display output of the box.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Display {
     /// Connector name (`"HDMI-A-1"`).
     pub connector: String,
@@ -1094,6 +1094,10 @@ pub use kms::Kms;
 
 #[cfg(any(windows, target_os = "linux"))]
 mod window;
+
+pub mod cover;
+#[cfg(target_os = "linux")]
+pub use kms::{HoldsCards, held_by};
 #[cfg(any(windows, target_os = "linux"))]
 pub use window::WindowDisplays;
 
@@ -1382,6 +1386,78 @@ mod kms {
         }
     }
 
+    /// Who keeps a card open for this program's next run, should this one crash: the kernel
+    /// shows a framebuffer for as long as the file it was made with is open.
+    pub trait HoldsCards: Send + Sync {
+        /// The card's file as the run before this one had it open, if that run crashed.
+        fn take(&self, card: &Path) -> Option<std::fs::File>;
+        /// Keeps `file` from now on.
+        fn hold(&self, card: &Path, file: &std::fs::File);
+        /// Needn't be kept any more.
+        fn let_go(&self, card: &Path);
+    }
+
+    static HOLDER: std::sync::OnceLock<Box<dyn HoldsCards>> = std::sync::OnceLock::new();
+
+    /// Has every card driven from now on held by `h`.
+    pub fn held_by(h: Box<dyn HoldsCards>) {
+        let _ = HOLDER.set(h);
+    }
+
+    /// So long after a card was taken over the pictures of the run before are removed; until
+    /// then every output has long had its own.
+    const OLD_PICTURES: Duration = Duration::from_secs(15);
+
+    /// Whether `card` may set modes. Only the DRM master may authenticate a client: a cheap
+    /// check (the legacy auth calls are deprecated for clients, which should use render nodes;
+    /// this is the master, not a client).
+    #[allow(deprecated)]
+    fn is_master(card: &Card) -> bool {
+        use drm::Device;
+        card.generate_auth_token()
+            .and_then(|t| card.authenticate_auth_token(t))
+            .is_ok()
+    }
+
+    /// The card the run before this one drove, with its last pictures still on.
+    fn taken_over(path: &Path) -> Option<Arc<MasterCard>> {
+        use drm::control::Device;
+        let card = Card(HOLDER.get()?.take(path)?);
+        if !is_master(&card) {
+            return None;
+        }
+        let old = card.resource_handles().ok()?.framebuffers().to_vec();
+        // Its buffers' numbers in this file; what is on the screens stays, as a framebuffer
+        // has its buffer by itself. (Numbers are given from 1 up, the lowest free one.)
+        for n in 1..=4096 {
+            if let Some(h) = drm::control::from_u32::<drm::buffer::Handle>(n) {
+                let _ = card.close_buffer(h);
+            }
+        }
+        tracing::info!(
+            card = %path.display(),
+            "taken over from the run before with its last pictures on"
+        );
+        let c = Arc::new(MasterCard {
+            card,
+            path: path.to_path_buf(),
+            crtcs: Mutex::default(),
+            taken_over: true,
+        });
+        let weak = Arc::downgrade(&c);
+        let _ = std::thread::Builder::new()
+            .name("old pictures".into())
+            .spawn(move || {
+                std::thread::sleep(OLD_PICTURES);
+                // (An output nobody drives any more goes dark with it.)
+                if let Some(c) = weak.upgrade() {
+                    old.iter()
+                        .for_each(|f| drop(c.card.destroy_framebuffer(*f)));
+                }
+            });
+        Some(c)
+    }
+
     /// The card's primary node opened by this process: its DRM master while any display
     /// output runs (closed, so the master is released, when the last one stops).
     struct MasterCard {
@@ -1389,6 +1465,19 @@ mod kms {
         path: PathBuf,
         /// CRTCs our outputs use.
         crtcs: Mutex<std::collections::HashSet<u32>>,
+        /// The run before this one had it open, and its last pictures are still on.
+        taken_over: bool,
+    }
+
+    impl Drop for MasterCard {
+        fn drop(&mut self) {
+            use drm::Device;
+            if let Some(h) = HOLDER.get() {
+                h.let_go(&self.path);
+                // (Another program may drive it now, whoever still has the file open.)
+                let _ = self.card.release_master_lock();
+            }
+        }
     }
 
     static CARDS: Mutex<Vec<std::sync::Weak<MasterCard>>> = Mutex::new(Vec::new());
@@ -1521,32 +1610,30 @@ mod kms {
         {
             return Ok(c);
         }
+        if let Some(c) = taken_over(path) {
+            cards.push(Arc::downgrade(&c));
+            return Ok(c);
+        }
         let f = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(path)
             .map_err(|e| anyhow::anyhow!("cannot open {}: {e}", path.display()))?;
         let card = Card(f);
-        // Only the DRM master may authenticate a client: a cheap master check (the legacy
-        // auth calls are deprecated for clients, which should use render nodes; we are the
-        // master, not a client).
-        #[allow(deprecated)]
-        let is_master = {
-            use drm::Device;
-            card.generate_auth_token()
-                .and_then(|t| card.authenticate_auth_token(t))
-                .is_ok()
-        };
-        if !is_master {
+        if !is_master(&card) {
             anyhow::bail!(
                 "another program (a desktop session?) is using the displays of {}",
                 path.display()
             );
         }
+        if let Some(h) = HOLDER.get() {
+            h.hold(path, &card.0);
+        }
         let c = Arc::new(MasterCard {
             card,
             path: path.to_path_buf(),
             crtcs: Mutex::new(Default::default()),
+            taken_over: false,
         });
         cards.push(Arc::downgrade(&c));
         Ok(c)
@@ -1651,16 +1738,26 @@ mod kms {
                 };
                 sink.bufs.push((b, fb));
             }
-            c.set_crtc(
-                crtc,
-                Some(sink.bufs[0].1),
-                (0, 0),
-                &[handle],
-                Some(drm_mode),
-            )
-            .map_err(|e| {
-                anyhow::anyhow!("cannot set {} on {}: {e}", mode_label(mode), d.connector)
-            })?;
+            // The run before this one drove it like this: its last picture stays until the first
+            // of this one is flipped to.
+            let goes_on = card.taken_over
+                && (info.current_encoder())
+                    .and_then(|e| c.get_encoder(e).ok()?.crtc())
+                    .is_some_and(|on| on == crtc)
+                && (c.get_crtc(crtc).ok())
+                    .is_some_and(|i| i.mode() == Some(drm_mode) && i.framebuffer().is_some());
+            if !goes_on {
+                c.set_crtc(
+                    crtc,
+                    Some(sink.bufs[0].1),
+                    (0, 0),
+                    &[handle],
+                    Some(drm_mode),
+                )
+                .map_err(|e| {
+                    anyhow::anyhow!("cannot set {} on {}: {e}", mode_label(mode), d.connector)
+                })?;
+            }
             // Switched off before it opened: off again after the mode set.
             if powered_off(&d.card, d.connector_id)
                 && let Err(e) = set_dpms(&card, d.connector_id, false)
@@ -1756,6 +1853,47 @@ mod kms {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// What holding a card's file rests on, asked of this machine's kernel (skipped where
+        /// there is no card to open): a framebuffer lives on while another copy of its file is
+        /// open, also when its buffer's number is given up. No mode is set, nothing is shown.
+        #[test]
+        fn a_picture_outlives_the_program_while_its_file_is_held() {
+            use drm::control::Device;
+            let Some(file) = (0..8).find_map(|n| {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(format!("/dev/dri/card{n}"))
+                    .ok()
+            }) else {
+                eprintln!("SKIPPED: no graphics card this account may open");
+                return;
+            };
+            let held = file.try_clone().unwrap();
+            let card = Card(file);
+            let made = card
+                .create_dumb_buffer((64, 64), drm::buffer::DrmFourcc::Xrgb8888, 32)
+                .and_then(|b| Ok((card.add_framebuffer(&b, 24, 32)?, b)));
+            let (fb, buffer) = match made {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("SKIPPED: the card makes no picture: {e}");
+                    return;
+                }
+            };
+            card.close_buffer(drm::buffer::Buffer::handle(&buffer))
+                .unwrap();
+            drop(card);
+            let next = Card(held);
+            let there = |c: &Card| {
+                let r = c.resource_handles().unwrap();
+                r.framebuffers().contains(&fb)
+            };
+            assert!(there(&next), "still there for the next run");
+            next.destroy_framebuffer(fb).unwrap();
+            assert!(!there(&next));
+        }
 
         /// E03-3: fill on A, key on B; the operator swaps them one output at a time. A (now
         /// key) finds the role taken and flips alone, but joins as soon as B gives it up.

@@ -57,6 +57,11 @@ pub struct Hello {
     pub place: Place,
     /// The starter's version: all programs come from one binary.
     pub version: String,
+    /// The zero of every program's timecodes ([`vesper_clock`] value): the starter's start, so
+    /// a program started again numbers its frames and sound as before.
+    pub epoch: u64,
+    /// This account's own folder for what outlives a program but not the starter.
+    pub folder: PathBuf,
 }
 
 /// One program as the others see it.
@@ -87,6 +92,11 @@ pub enum ToProgram {
 pub enum FromProgram {
     /// It does its work; the others reach it at `address`.
     Ready { address: Option<Address> },
+    /// Run `pid` of `role` doesn't answer any more though it runs: end it, to be started again.
+    Hangs { role: crate::Role, pid: u32 },
+    /// It has pictures on the desktop at these places now (x, y, width, height in pixels):
+    /// should it crash, black windows are put there until its next run has them again.
+    Covers { places: Vec<[i32; 4]> },
 }
 
 /// Before a [`FromProgram`]: any other line on a program's standard output (a library's
@@ -103,6 +113,77 @@ impl FromProgram {
     /// The message in `line`, when it is one.
     pub fn read(line: &str) -> Option<FromProgram> {
         serde_json::from_str(line.strip_prefix(MARK)?).ok()
+    }
+}
+
+/// The folder of the programs' sockets and of what one keeps for its next run, open to this
+/// account only, removed with this. (On Windows the programs listen on loopback.)
+pub struct SocketFolder {
+    path: PathBuf,
+}
+
+impl SocketFolder {
+    /// A new one of this process's own, in the service's runtime folder (`RUNTIME_DIRECTORY`,
+    /// systemd's), else in the user's, else among the temporary files.
+    #[cfg(unix)]
+    pub fn make() -> std::io::Result<SocketFolder> {
+        use std::os::unix::fs::DirBuilderExt;
+        let name = format!(
+            "vesper-{}-{}",
+            std::process::id(),
+            &Key::random().as_str()[..8]
+        );
+        let mut last = None;
+        // (A socket's path has room for about 100 characters.)
+        for base in [
+            std::env::var_os("RUNTIME_DIRECTORY").and_then(|v| std::env::split_paths(&v).next()),
+            std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+            Some(std::env::temp_dir()),
+            Some(PathBuf::from("/tmp")),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|b| b.is_absolute() && b.as_os_str().len() < 60)
+        {
+            let path = base.join(&name);
+            // Refused when it is there already: nobody else's folder is ever taken.
+            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Ok(SocketFolder { path }),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| std::io::Error::other("no folder for the programs' sockets")))
+    }
+
+    #[cfg(not(unix))]
+    pub fn make() -> std::io::Result<SocketFolder> {
+        // (A user's temporary files are that user's own.)
+        let path = std::env::temp_dir().join(format!(
+            "vesper-{}-{}",
+            std::process::id(),
+            &Key::random().as_str()[..8]
+        ));
+        std::fs::create_dir(&path)?;
+        Ok(SocketFolder { path })
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Where the program called `name` listens.
+    pub fn place(&self, name: &str) -> Place {
+        if cfg!(unix) {
+            Place::Unix(self.path.join(format!("{name}.sock")))
+        } else {
+            Place::Loopback
+        }
+    }
+}
+
+impl Drop for SocketFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 

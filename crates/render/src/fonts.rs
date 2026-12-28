@@ -193,6 +193,12 @@ impl LibraryLoader {
         self.faces.contains(&id)
     }
 
+    /// Whether the font system has the library's fonts as they are now.
+    pub fn current(&self) -> bool {
+        let now = self.source.as_ref().map(|s| s.files().0);
+        now.is_none_or(|g| g == self.applied)
+    }
+
     /// A new font system when the library's fonts changed and it is built (never waits: the
     /// build runs on a thread of its own, started by the first call after a change).
     pub fn poll(&mut self) -> Option<cosmic_text::FontSystem> {

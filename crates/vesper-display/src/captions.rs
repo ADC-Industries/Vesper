@@ -18,9 +18,9 @@
 //!   CPU at once, and a GPU worker that ends is started again on the CPU by IDN; either way
 //!   captions go on, the status's `note` says why, until the engine restarts. The GPU path is
 //!   built on Linux always and elsewhere with the `gpu-captions` feature ([`GPU_BUILT`]).
-//! - **Hub** ([`Hub`], in [`Shared`]): the box's [`CaptionsConfig`], the engine's status and
+//! - **Hub** ([`Hub`], in [`DisplaySide`]): the box's [`CaptionsConfig`], the engine's status and
 //!   the lines. Lines come from the engine's worker or from `POST /captions/lines` (another
-//!   captioner); both go through [`Hub::line`]. Each change wakes the show actor
+//!   captioner); both go through [`Hub::line`]. Each change wakes the follower
 //!   ([`Hub::changed`]), which copies [`Hub::shown`] into the show state: screens re-render
 //!   and clients get the state.
 //! - **Lines.** A draft is replaced by the next draft or made final; final lines are kept,
@@ -43,17 +43,20 @@
 //! - **Network.** With `network` on, each line is sent on an IDN text-only source called
 //!   "Captions" (`text/1`).
 //! - **Transept.** Each final line also goes to Transept's captions
-//!   ([`crate::transept::Transept::vesper_caption`]), which put it in the stream when they
+//!   (`Transept::vesper_caption`), which put it in the stream when they
 //!   are on and take Vesper's lines.
 
-use crate::{Shared, lock};
-use model::{CaptionPosition, CaptionProcessor, CaptionSource, CaptionsConfig};
+use crate::display::{DisplaySide, Knock};
+use crate::lock;
+use crate::wire::FromDisplay;
+use model::{CaptionProcessor, CaptionSource, CaptionsConfig};
 use protocol::{CaptionLineState, CaptionsState, CaptionsStatus};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
+pub use vesper_show::captions::*;
 
 /// Lines leave the screens after this long without a new one.
 pub const HOLD: Duration = Duration::from_secs(8);
@@ -65,8 +68,6 @@ const STEP: Duration = Duration::from_millis(500);
 const BUFFERED: Duration = Duration::from_secs(20);
 /// The name of the IDN text source.
 pub const NETWORK_NAME: &str = "Captions";
-/// The canvas height the style's sizes are given for.
-const STYLE_HEIGHT: f64 = 1080.0;
 /// How long the engine waits before loading its model again after a failed load: these, then
 /// the last one each time (a worker that ended twice or was too slow on a busy box, or too
 /// little memory for the model, can pass).
@@ -81,7 +82,7 @@ pub const RETRY: [Duration; 4] = [
 /// with this crate's `gpu-captions` feature).
 pub const GPU_BUILT: bool = cfg!(any(target_os = "linux", feature = "gpu-captions"));
 
-/// How the speech engine runs (the server's [`crate::ServerConfig::captions`]).
+/// How the speech engine runs (the server's `ServerConfig::captions`).
 #[derive(Clone, Debug, Default)]
 pub struct CaptionsOptions {
     /// The program whisper runs in (IDN's captions worker: one that calls
@@ -109,19 +110,6 @@ impl CaptionsOptions {
             model_file: None,
         }
     }
-}
-
-/// What the screens draw on the captions layer (part of the show state).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Shown {
-    /// On audience screens (per look).
-    pub audience: bool,
-    /// On stage screens.
-    pub stage: bool,
-    /// The box's style.
-    pub style: model::CaptionStyle,
-    /// The lines, oldest first (empty: nothing drawn).
-    pub lines: Vec<String>,
 }
 
 #[derive(Default)]
@@ -173,9 +161,9 @@ pub struct Hub {
     /// Held across a save's write and its apply: two saves never cross.
     saving: Mutex<()>,
     network: Mutex<Option<idn_open_protocol::text::TextSource>>,
-    shared: std::sync::OnceLock<Weak<Shared>>,
-    /// Wakes the show actor when the lines, the status or the configuration changed.
-    pub changed: tokio::sync::Notify,
+    shared: std::sync::OnceLock<Weak<DisplaySide>>,
+    /// Told when the lines, the status or the configuration changed.
+    pub changed: Knock,
 }
 
 /// The stored configuration's file.
@@ -223,12 +211,12 @@ impl Hub {
             saving: Mutex::new(()),
             network: Mutex::new(None),
             shared: std::sync::OnceLock::new(),
-            changed: tokio::sync::Notify::new(),
+            changed: Knock::default(),
         }
     }
 
     /// Ties the hub to its server and starts captions when they are on.
-    pub fn bind(&self, shared: Weak<Shared>) {
+    pub fn bind(&self, shared: Weak<DisplaySide>) {
         let _ = self.shared.set(shared);
         let cfg = self.config();
         self.apply(&cfg);
@@ -475,7 +463,7 @@ impl Hub {
             && !text.is_empty()
             && let Some(sh) = self.shared.get().and_then(Weak::upgrade)
         {
-            sh.transept.vesper_caption(&text);
+            sh.tell(FromDisplay::Caption(text.clone()));
         }
         if let Some(net) = lock(&self.network).as_ref() {
             let lang = lock(&self.config).language.clone();
@@ -611,68 +599,6 @@ impl Hub {
     }
 }
 
-/// The captions layer's slide for `shown` on a screen of `size` (its own canvas, so the
-/// band keeps its proportions on any screen).
-pub fn slide(shown: &Shown, size: model::Size) -> model::Slide {
-    use model::{
-        CharStyle, Element, FitMode, Paragraph, ParagraphStyle, Rect, TextAlign, TextBox,
-        VerticalAlign,
-    };
-    let (w, h) = (size.width.max(1.0), size.height.max(1.0));
-    let k = h / STYLE_HEIGHT;
-    let st = &shown.style;
-    let size_px = st.size * k;
-    let margin = st.margin * k;
-    let pad = size_px * 0.3;
-    let rows = shown.lines.len().max(1) as f64;
-    let band_h = (rows * size_px * 1.25 + 2.0 * pad).min(h);
-    let y = match st.position {
-        CaptionPosition::Bottom => (h - margin - band_h).max(0.0),
-        CaptionPosition::Top => margin.min(h - band_h).max(0.0),
-    };
-    let band_r = Rect::new(margin, y, (w - 2.0 * margin).max(1.0), band_h);
-    let mut s = model::Slide::new();
-    if st.background.a > 0.0 {
-        let mut band = Element::new(band_r);
-        band.name = "Captions Band".into();
-        band.fill = model::Fill::color(st.background);
-        s.elements.push(band);
-    }
-    let text_r = Rect::new(
-        band_r.x + pad,
-        band_r.y + pad * 0.5,
-        (band_r.width - 2.0 * pad).max(1.0),
-        (band_r.height - pad).max(1.0),
-    );
-    let mut t = Element::text(
-        text_r,
-        TextBox {
-            paragraphs: Paragraph::from_lines(&shown.lines.join("\n")),
-            default_style: CharStyle {
-                font_family: Some(if st.font.trim().is_empty() {
-                    "DejaVu Sans".to_string()
-                } else {
-                    st.font.trim().to_string()
-                }),
-                font_weight: Some(600),
-                size: Some(size_px),
-                color: Some(st.color),
-                ..CharStyle::default()
-            },
-            default_paragraph: ParagraphStyle {
-                alignment: Some(TextAlign::Center),
-                ..ParagraphStyle::default()
-            },
-            vertical_align: VerticalAlign::Middle,
-            fit: FitMode::ShrinkToFit,
-            ..TextBox::default()
-        },
-    );
-    t.name = "Captions".into();
-    s.elements.push(t);
-    s
-}
-
 // ---- the worker ----------------------------------------------------------------------------
 
 /// Sound gathered by the reader thread (mono, at `rate`).
@@ -708,7 +634,7 @@ impl Download {
     }
 }
 
-fn hub(shared: &Weak<Shared>) -> Option<Arc<Shared>> {
+fn hub(shared: &Weak<DisplaySide>) -> Option<Arc<DisplaySide>> {
     shared.upgrade()
 }
 
@@ -726,7 +652,7 @@ fn wait_unless_stopped(stop: &AtomicBool, d: Duration) -> bool {
 }
 
 fn worker_main(
-    shared: Weak<Shared>,
+    shared: Weak<DisplaySide>,
     cfg: CaptionsConfig,
     stop: Arc<AtomicBool>,
     dir: PathBuf,
@@ -1046,7 +972,7 @@ fn worker_main(
 
 /// Drains the source into `gathered` (mono) until `stop`.
 fn reader(
-    shared: Weak<Shared>,
+    shared: Weak<DisplaySide>,
     source: CaptionSource,
     stop: Arc<AtomicBool>,
     gathered: Arc<Mutex<Gathered>>,

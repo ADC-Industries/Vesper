@@ -15,7 +15,7 @@ pub(crate) const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8
 const UNIFORM_STRIDE: u64 = 512;
 
 /// What the renderer runs on.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AdapterSummary {
     /// Adapter name ("AMD Radeon 680M (RADV REMBRANDT)", "llvmpipe (LLVM 20.1, 256 bits)").
     pub name: String,
@@ -265,6 +265,32 @@ pub(crate) struct Gpu {
     lost: Arc<AtomicBool>,
 }
 
+/// From now on the GPU errors this thread raises are its own: they fail its next submit and
+/// no other thread's. For a renderer beside the live one on the same device, so a picture that
+/// can't be drawn there doesn't cost a live frame.
+pub fn keep_own_errors() {
+    own::ERRORS.with(|e| *e.borrow_mut() = Some(Vec::new()));
+}
+
+mod own {
+    use std::cell::RefCell;
+
+    thread_local! {
+        pub static ERRORS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    /// Keeps the error when this thread keeps its own.
+    pub fn push(msg: &str) -> bool {
+        let kept = ERRORS.try_with(|e| e.borrow_mut().as_mut().map(|v| v.push(msg.to_string())));
+        matches!(kept, Ok(Some(())))
+    }
+
+    /// This thread's errors, when it keeps its own.
+    pub fn take() -> Option<Vec<String>> {
+        ERRORS.with(|e| e.borrow_mut().as_mut().map(std::mem::take))
+    }
+}
+
 /// The process-wide wgpu instance and devices (see "One GPU device per process" in the crate
 /// docs): every [`Gpu`] is created from one instance, at most once per [`AdapterPreference`],
 /// under this lock, and is never destroyed (a lost device is replaced, not dropped).
@@ -472,6 +498,10 @@ impl Gpu {
         let errs = errors.clone();
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
             log::error!("render: GPU error: {e}");
+            // (wgpu calls this on the thread whose call failed.)
+            if own::push(&e.to_string()) {
+                return;
+            }
             if let Ok(mut v) = errs.lock() {
                 v.push(e.to_string());
             }
@@ -666,6 +696,9 @@ impl Gpu {
 
     /// Queues `msg` as an uncaptured GPU error (tests of the error paths).
     pub(crate) fn push_error(&self, msg: &str) {
+        if own::push(msg) {
+            return;
+        }
         if let Ok(mut v) = self.errors.lock() {
             v.push(msg.to_string());
         }
@@ -678,12 +711,13 @@ impl Gpu {
         self.lost.store(true, Ordering::Release);
     }
 
-    /// GPU errors raised since the last call, as one error.
+    /// GPU errors raised since the last call, as one error (on a thread that keeps its own
+    /// errors: those, [`keep_own_errors`]).
     pub fn take_errors(&self) -> anyhow::Result<()> {
-        let errs = match self.errors.lock() {
+        let errs = own::take().unwrap_or_else(|| match self.errors.lock() {
             Ok(mut v) => std::mem::take(&mut *v),
             Err(_) => Vec::new(),
-        };
+        });
         if errs.is_empty() {
             Ok(())
         } else {

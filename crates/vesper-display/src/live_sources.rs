@@ -8,7 +8,8 @@
 //!   drops off.
 //! - **The registry** ([`LiveSources`]) starts on first use: a thread keeps the source list
 //!   (the library's browser, mDNS, or the site's discovery server while this box is enrolled
-//!   in a site), closes receivers nobody used for [`IDLE_CLOSE`], and sends
+//!   in a site), closes receivers nobody used for [`IDLE_CLOSE`] (none while control is away:
+//!   what was open then stays, as a source might not be found again without it), and sends
 //!   `sourcesChanged` after every change of the list or of a source's status.
 //! - **One receiver per source in use** ([`LiveReceiver`]), shared by every screen. The render
 //!   thread asks for it by name (a map lookup); it opens and reads on a thread of its own and
@@ -29,15 +30,18 @@
 //!   (the source's low-bandwidth stream, one picture in [`PROXY_EVERY`]) that closes after
 //!   [`PROXY_IDLE`] without a request.
 
-use crate::{Shared, lock};
+use crate::display::DisplaySide;
+use crate::lock;
+use crate::wire::FromDisplay;
 use output::{
     ListedSource, LiveEvent, LiveInput, LiveInputConfig, LiveMatrix, OmtInput, SourceChange,
 };
-use protocol::{LiveSource, LiveSourceStatus, ServerMessage};
+use protocol::{LiveSource, LiveSourceStatus};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
+pub use vesper_show::live_sources::*;
 
 /// How long the last picture of a lost source stays up.
 pub const HOLD_LOST: Duration = Duration::from_secs(3);
@@ -428,14 +432,14 @@ pub struct LiveSources {
     /// Sound feeds by source name (kept across receiver restarts).
     feeds: Mutex<HashMap<String, Arc<crate::live_sound::LiveSoundFeed>>>,
     dirty: Arc<AtomicBool>,
-    shared: OnceLock<Weak<Shared>>,
+    shared: OnceLock<Weak<DisplaySide>>,
     started: AtomicBool,
     stopped: AtomicBool,
 }
 
 impl LiveSources {
     /// Ties the registry to its server (once, when the server starts).
-    pub fn bind(&self, shared: Weak<Shared>) {
+    pub fn bind(&self, shared: Weak<DisplaySide>) {
         let _ = self.shared.set(shared);
     }
 
@@ -615,8 +619,9 @@ impl LiveSources {
         changed
     }
 
-    /// Closes receivers and proxies nobody used lately; returns whether any closed.
-    fn reap(&self) -> bool {
+    /// Closes receivers and proxies nobody used lately (`alone`, without control: proxies
+    /// only); returns whether any closed.
+    fn reap(&self, alone: bool) -> bool {
         let mut guard = lock(&self.inner);
         let inner = &mut *guard;
         let mut closed = false;
@@ -625,7 +630,7 @@ impl LiveSources {
             (&mut inner.proxies, PROXY_IDLE),
         ] {
             map.retain(|_, r| {
-                let keep = r.idle_for() < idle;
+                let keep = r.idle_for() < idle || (alone && !r.proxy);
                 if !keep {
                     r.stop.store(true, Ordering::Relaxed);
                     closed = true;
@@ -648,16 +653,7 @@ impl LiveSources {
     }
 }
 
-/// The discovery server to browse with: the site's while this box is enrolled in another
-/// server's site, else none (mDNS).
-pub(crate) fn discovery_server(sh: &Shared) -> Option<String> {
-    let m = sh.site.membership();
-    (m.state == protocol::MembershipState::Enrolled)
-        .then_some(m.server)
-        .flatten()
-}
-
-fn registry_loop(weak: Weak<Shared>) {
+fn registry_loop(weak: Weak<DisplaySide>) {
     let mut watcher: Option<(Option<String>, output::SourceWatcher)> = None;
     let mut checked = Instant::now() - Duration::from_secs(60);
     loop {
@@ -669,7 +665,7 @@ fn registry_loop(weak: Weak<Shared>) {
         // (Re)start the browser when the discovery server to use changes.
         if checked.elapsed() > Duration::from_secs(3) {
             checked = Instant::now();
-            let want = discovery_server(&sh);
+            let want = sh.discovery();
             if watcher.as_ref().is_none_or(|(d, _)| *d != want) {
                 match output::SourceWatcher::start(want.clone()) {
                     Ok(w) => {
@@ -709,14 +705,12 @@ fn registry_loop(weak: Weak<Shared>) {
             }
             reg.dirty.store(true, Ordering::Relaxed);
         }
-        if reg.reap() {
+        if reg.reap(!sh.connected.load(Ordering::Acquire)) {
             reg.dirty.store(true, Ordering::Relaxed);
         }
         if reg.dirty.swap(false, Ordering::AcqRel) {
             let sources = reg.list();
-            let _ = sh
-                .events
-                .send(Arc::new(ServerMessage::SourcesChanged { sources }));
+            sh.tell(FromDisplay::Sources(sources));
         }
         drop(sh);
     }
@@ -724,7 +718,7 @@ fn registry_loop(weak: Weak<Shared>) {
 
 /// Looks up the OMT sources every [`OMT_LOOKUP_EVERY`] until the server stops (mDNS only:
 /// a site's discovery server lists IDN sources).
-fn omt_loop(weak: Weak<Shared>) {
+fn omt_loop(weak: Weak<DisplaySide>) {
     loop {
         let found = output::omt::sources(OMT_LOOKUP_WAIT);
         let Some(sh) = weak.upgrade() else { return };
@@ -747,61 +741,6 @@ fn omt_loop(weak: Weak<Shared>) {
             }
         }
     }
-}
-
-/// A slide element whose fill is a live source (stage 3: a camera box on a slide).
-#[derive(Clone, Debug, PartialEq)]
-pub struct LiveFill {
-    /// The element.
-    pub element: model::ElementId,
-    /// The source to receive (`HOST (name)` or `ip:port`).
-    pub source: String,
-    /// How its alpha is read.
-    pub alpha: model::SourceAlpha,
-}
-
-/// Whether `slide` has a visible element with a live-source fill.
-pub fn has_live_fills(slide: &model::Slide) -> bool {
-    slide.elements.iter().any(|e| {
-        !e.hidden && e.fill.enabled && matches!(e.fill.kind, model::FillKind::LiveSource { .. })
-    })
-}
-
-/// The live-source fills of `slide` with a source to receive: a fill's logical input
-/// resolves through this machine's bindings (`data`), else its `source` is used; fills with
-/// neither are left out (they draw nothing).
-pub fn live_fills(slide: &model::Slide, data: &crate::data::ShowData) -> Vec<LiveFill> {
-    slide
-        .elements
-        .iter()
-        .filter(|e| !e.hidden && e.fill.enabled)
-        .filter_map(|e| {
-            let model::FillKind::LiveSource {
-                source,
-                input,
-                display,
-            } = &e.fill.kind
-            else {
-                return None;
-            };
-            let bound = input.and_then(|i| data.input_source(i).ok());
-            let input_alpha = input
-                .and_then(|i| data.video_inputs.iter().find(|v| v.id == i))
-                .map(|v| v.alpha);
-            let source = bound.or_else(|| {
-                let s = source.trim();
-                (!s.is_empty()).then(|| s.to_string())
-            })?;
-            Some(LiveFill {
-                element: e.id,
-                source,
-                alpha: match (display.alpha, input_alpha) {
-                    (model::SourceAlpha::Auto, Some(a)) => a,
-                    (a, _) => a,
-                },
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]

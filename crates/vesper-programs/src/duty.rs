@@ -87,6 +87,11 @@ impl Duty {
         &self.hello.version
     }
 
+    /// The zero of all programs' timecodes: the same at every start of this one.
+    pub fn epoch(&self) -> std::time::Instant {
+        vesper_clock::from_ns(self.hello.epoch)
+    }
+
     /// Resolves once this program is to stop.
     pub async fn stopped(&self) {
         // (An error: the reading thread is gone, and with it the starter.)
@@ -112,6 +117,30 @@ impl Duty {
         Listener::bind(&self.hello.place, self.hello.key.clone())
     }
 
+    /// The folder for what this program's next run is to find: it goes with the starter.
+    pub fn folder(&self) -> &std::path::Path {
+        &self.hello.folder
+    }
+
+    /// Calling it says that the present run of `role` hangs: the starter ends it and starts it
+    /// again.
+    pub fn hangs(&self, role: Role) -> impl Fn() + Send + Sync + 'static {
+        let programs = self.programs.clone();
+        move || {
+            let pid = (programs.borrow().iter())
+                .find(|e| e.status.role == role)
+                .and_then(|e| e.status.pid);
+            if let Some(pid) = pid {
+                say(&FromProgram::Hangs { role, pid });
+            }
+        }
+    }
+
+    /// Where this program has pictures on the desktop from now on ([`FromProgram::Covers`]).
+    pub fn covers(places: Vec<[i32; 4]>) {
+        say(&FromProgram::Covers { places });
+    }
+
     /// The way to the program `role`, wherever it answers at the time.
     pub fn client(&self, role: Role) -> Client {
         let programs = self.programs.clone();
@@ -122,10 +151,14 @@ impl Duty {
 
     /// Tells the starter that this program does its work, and where the others reach it.
     pub fn ready(&self, address: Option<Address>) {
-        let mut out = std::io::stdout().lock();
-        let _ = out.write_all(FromProgram::Ready { address }.line().as_bytes());
-        let _ = out.flush();
+        say(&FromProgram::Ready { address });
     }
+}
+
+fn say(m: &FromProgram) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(m.line().as_bytes());
+    let _ = out.flush();
 }
 
 impl Drop for Duty {

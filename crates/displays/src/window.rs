@@ -609,6 +609,10 @@ impl DisplaySource for WindowDisplays {
             unpack(opened.size.load(Ordering::Acquire)),
         )
         .map_err(close)?;
+        let place = opened.window.outer_position().ok().map(|p| {
+            let s = opened.window.outer_size();
+            [p.x, p.y, s.width as i32, s.height as i32]
+        });
         let info = presenter.info();
         let connector = &display.connector;
         tracing::info!(
@@ -625,6 +629,8 @@ impl DisplaySource for WindowDisplays {
             window: opened.window,
             target: opened.target,
             size: opened.size,
+            covers: fullscreen.then_some(place).flatten(),
+            shown: false,
         }))
     }
 }
@@ -702,6 +708,9 @@ struct WindowSink {
     /// What a new surface is made from after a GPU reset.
     target: SurfaceWindow,
     size: Arc<AtomicU64>,
+    /// The part of the desktop it hides, and whether it has a picture yet.
+    covers: Option<super::cover::Place>,
+    shown: bool,
 }
 
 impl FrameSink for WindowSink {
@@ -725,12 +734,20 @@ impl FrameSink for WindowSink {
             },
         )?;
         p.present(frame.pixels, frame.width, frame.height, size)?;
+        if !std::mem::replace(&mut self.shown, true)
+            && let Some(p) = self.covers
+        {
+            super::cover::picture(p, true);
+        }
         Ok(())
     }
 }
 
 impl Drop for WindowSink {
     fn drop(&mut self) {
+        if let Some(p) = self.covers.filter(|_| self.shown) {
+            super::cover::picture(p, false);
+        }
         // The surface goes before its window; the loop drops the window on its own thread.
         self.presenter.current = None;
         self.window.set_visible(false);

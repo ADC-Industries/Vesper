@@ -758,7 +758,7 @@ impl Client {
 
 /// The latest rendered frame of screen `i`, straight alpha.
 pub fn latest(server: &RunningServer, i: usize) -> Option<image::RgbaImage> {
-    let f = server.shared.screens()[i].latest.lock().unwrap().clone()?;
+    let f = server.display.screens()[i].latest.lock().unwrap().clone()?;
     Some(f.to_straight_rgba())
 }
 

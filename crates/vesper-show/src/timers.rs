@@ -32,7 +32,7 @@ pub const DAY: f64 = 86_400.0;
 
 /// Largest value a timer can be set or adjusted to, either side of zero: the documents' limit
 /// (99 hours). A value that only grows while a timer runs stays finite for centuries.
-pub const MAX_VALUE: f64 = crate::showdocs::MAX_TIMER_SECONDS;
+pub const MAX_VALUE: f64 = 99.0 * 3600.0;
 
 /// `v` within ±[`MAX_VALUE`] (a non-finite value is 0).
 fn bounded(v: f64) -> f64 {
@@ -93,7 +93,7 @@ pub fn wall_time() -> render::live::WallTime {
 }
 
 /// What a timer is doing.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Run {
     /// Not started: shows `value` (set while stopped), else its configured start.
     Stopped {
@@ -105,6 +105,7 @@ pub enum Run {
         /// Value at `since`.
         base: f64,
         /// When it (re)started.
+        #[serde(with = "vesper_clock::instant")]
         since: Instant,
     },
     /// Paused at `value`.
@@ -114,7 +115,7 @@ pub enum Run {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct TimerRun {
     run: Run,
     /// A time of day set with `timerSet` (countdown-to-time timers).
@@ -181,7 +182,7 @@ fn counts_down(t: &Timer) -> bool {
 }
 
 /// All timers' runtime state.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Timers {
     runs: BTreeMap<TimerId, TimerRun>,
     /// The most recently started timer (data links without a timer show it).

@@ -6,7 +6,7 @@
 //!   and receiver restarts). The library delivers sound and pictures separately and has no
 //!   pairing helper; a sender gives the sound block attached to a picture that picture's
 //!   timecode, so both are paired here by timecode.
-//! - **Lane.** The show actor adds one [`LiveSoundSource`] to the audio engine for the source
+//! - **Lane.** The follower ([`crate::follow`]) adds one [`LiveSoundSource`] to the audio engine for the source
 //!   on the video-input layer (group [`crate::sound::GROUP_LIVE`]: the layer's level and mute;
 //!   the play's `AudioSettings` for level, mute and routing). It keeps the source's samples
 //!   by timecode and, for every block of the bus, plays the source time due when that block is
@@ -490,7 +490,7 @@ impl LiveSoundSource {
 /// and element plays).
 static LANE_ID: AtomicU64 = AtomicU64::new(1 << 60);
 
-/// The live source whose sound plays (see [`crate::Shared::live_sound`]).
+/// The live source whose sound plays (see [`crate::display::DisplaySide::live_sound`]).
 pub struct Playing {
     /// The source.
     pub source: String,
@@ -503,10 +503,14 @@ pub struct Playing {
 }
 
 /// Keeps the live sound in step with the video-input layer (`want`: its source and sound
-/// settings; called by the show actor): another source fades the old lane out and the new
+/// settings; called by the follower): another source fades the old lane out and the new
 /// one in over `fade` s (the layer's transition), new settings apply in place. The source's
 /// receiver is opened if no screen has asked for it yet.
-pub fn sync(shared: &crate::Shared, want: Option<(String, AudioSettings)>, fade: f64) {
+pub fn sync(
+    shared: &crate::display::DisplaySide,
+    want: Option<(String, AudioSettings)>,
+    fade: f64,
+) {
     let mut cur = lock(&shared.live_sound);
     match (&mut *cur, want) {
         (Some(p), Some((source, audio))) if p.source == source => {
@@ -523,7 +527,7 @@ pub fn sync(shared: &crate::Shared, want: Option<(String, AudioSettings)>, fade:
                 shared.sound.engine.remove_source(old.id, fade);
             }
             let Some((source, audio)) = want else { return };
-            let data = shared.data();
+            let data = shared.configuration();
             let max = data.screens.iter().fold((0u32, 0u32), |m, s| {
                 (
                     m.0.max(s.size.width.round() as u32),

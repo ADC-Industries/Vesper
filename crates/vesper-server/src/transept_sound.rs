@@ -6,7 +6,7 @@
 //! - **Sources.** A camera's or input's embedded sound and a sound card come from the engine
 //!   (`Switcher::tap_sound_tracks`: every program frame, the card as the engine's stream
 //!   sound on channels 1–2, then each input's own sound, lined up with the program).
-//!   Vesper's show sound is a tap of the program audio bus ([`audio::AudioEngine::tap`]),
+//!   Vesper's show sound comes from the display over IDN ([`Lender::sound`]), is
 //!   queued here and taken a program frame's worth at a time (kept 20–150 ms ahead, so a
 //!   late bus block never clicks and the queue never grows).
 //! - **Mix.** Per program frame, on the engine's tap thread (it returns at once): each source
@@ -37,10 +37,11 @@
 //!   desk's).
 
 use crate::cantor::stream::STREAM_BUS;
+use crate::cantor::{ProgramSound, SoundBlock};
 use crate::desk_link::{DeskLink, DeskTap};
 use crate::lock;
+use crate::programs::sound::Lender;
 use crate::transept::{SoundPlan, SoundRoute, SoundTap, Transept};
-use audio::TapReceiver;
 use idn_ffmpeg::gateway::Gateway;
 use idn_open_protocol::api::TappedFrame;
 use protocol::{
@@ -389,9 +390,8 @@ impl TranseptSound {
             .unwrap_or_else(|| broadcast::channel(1).1)
     }
 
-    /// Starts the watcher and the reader of Vesper's bus (`vesper`: a tap of the program
-    /// audio bus). Once; later calls do nothing.
-    pub fn start(self: &Arc<Self>, vesper: TapReceiver) {
+    /// Starts the watcher and the reader of Vesper's sound. Once; later calls do nothing.
+    pub fn start(self: &Arc<Self>, vesper: Lender) {
         if self.started.set(()).is_err() {
             return;
         }
@@ -605,29 +605,29 @@ fn watch(me: &Weak<TranseptSound>, stop: &AtomicBool) {
     }
 }
 
-/// Reads Vesper's bus into the queue (only while the mix runs; kept short otherwise).
-fn read_vesper(tap: &TapReceiver, core: &Mutex<Core>, stop: &AtomicBool, running: &AtomicBool) {
+/// Reads Vesper's sound into the queue, while the mix runs.
+fn read_vesper(vesper: &Lender, core: &Mutex<Core>, stop: &AtomicBool, running: &AtomicBool) {
+    let mut sound = None;
+    let mut b = SoundBlock::default();
     while !stop.load(Ordering::Relaxed) {
-        let Some(b) = tap.recv_timeout(Duration::from_millis(100)) else {
-            continue;
-        };
-        {
-            let mut c = lock(core);
-            if running.load(Ordering::Relaxed) && b.channels > 0 {
-                for frame in b.data.chunks_exact(b.channels) {
-                    let l = frame[0];
-                    let r = if b.channels > 1 { frame[1] } else { l };
-                    c.vesper.push_back([l, r]);
-                }
-            } else {
+        if !running.load(Ordering::Relaxed) {
+            if sound.take().is_some() {
+                let mut c = lock(core);
                 c.vesper.clear();
                 c.primed = false;
             }
-            // Never more than a second, whatever happens to the program frames.
-            let over = c.vesper.len().saturating_sub(RATE);
-            c.vesper.drain(..over);
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
         }
-        tap.recycle(b);
+        let from = sound.get_or_insert_with(|| vesper.sound());
+        if !from.next(Duration::from_millis(100), &mut b) {
+            continue;
+        }
+        let mut c = lock(core);
+        (c.vesper).extend(b.left.iter().zip(&b.right).map(|(l, r)| [*l, *r]));
+        // Never more than a second, whatever happens to the program frames.
+        let over = c.vesper.len().saturating_sub(RATE);
+        c.vesper.drain(..over);
     }
 }
 

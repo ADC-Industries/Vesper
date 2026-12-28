@@ -1,7 +1,7 @@
 //! Recording and streaming (see [`crate::gateways`], `docs/RECORD-STREAM-PLAN.md`).
 
 use super::*;
-use crate::gateways::GwError;
+use crate::wire::{Ask, Capture};
 use protocol::{RecordingSettings, StartGateway, StreamTarget, StreamingSettings, StreamingStatus};
 
 pub(super) fn routes() -> Router<AppState> {
@@ -21,18 +21,9 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/recording/split", post(split_recording))
 }
 
-fn gw_err((code, msg): GwError) -> Error {
-    err(code, msg)
-}
-
-/// Runs `f` on a blocking thread (settings files, encoders opening, files closing).
-async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T, GwError> + Send + 'static,
-) -> Result<T, Error> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
-        .map_err(gw_err)
+/// Asks the display, which records and streams.
+async fn capture<T: serde::de::DeserializeOwned>(app: &AppState, c: Capture) -> Result<T, Error> {
+    Ok(app.shared.display.ask(Ask::Capture(c)).await?)
 }
 
 /// An optional JSON body (empty means none).
@@ -45,25 +36,21 @@ fn optional_body<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> Resul
 }
 
 async fn settings(State(app): State<AppState>) -> ApiResult<StreamingSettings> {
-    let sh = app.shared.clone();
-    ok(blocking(move || Ok(sh.gateways.settings())).await?)
+    ok(capture(&app, Capture::Settings).await?)
 }
 
 async fn status(State(app): State<AppState>) -> ApiResult<StreamingStatus> {
-    let sh = app.shared.clone();
-    ok(blocking(move || Ok(sh.gateways.status(&sh))).await?)
+    ok(capture(&app, Capture::Status).await?)
 }
 
 async fn set_recording(State(app): State<AppState>, body: Bytes) -> ApiResult<StreamingSettings> {
     let r: RecordingSettings = parse_body(&body)?;
-    let sh = app.shared.clone();
-    ok(blocking(move || sh.gateways.set_recording(r)).await?)
+    ok(capture(&app, Capture::SetRecording(r)).await?)
 }
 
 async fn add_target(State(app): State<AppState>, body: Bytes) -> ApiResult<StreamTarget> {
     let t: StreamTarget = parse_body(&body)?;
-    let sh = app.shared.clone();
-    ok(blocking(move || sh.gateways.add_target(t)).await?)
+    ok(capture(&app, Capture::AddTarget(t)).await?)
 }
 
 async fn update_target(
@@ -72,16 +59,14 @@ async fn update_target(
     body: Bytes,
 ) -> ApiResult<StreamTarget> {
     let t: StreamTarget = parse_body(&body)?;
-    let sh = app.shared.clone();
-    ok(blocking(move || sh.gateways.update_target(&id, t)).await?)
+    ok(capture(&app, Capture::UpdateTarget(id, t)).await?)
 }
 
 async fn delete_target(
     State(app): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Error> {
-    let sh = app.shared.clone();
-    blocking(move || sh.gateways.delete_target(&id)).await?;
+    capture::<()>(&app, Capture::DeleteTarget(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -91,38 +76,25 @@ async fn start_stream(
     body: Bytes,
 ) -> ApiResult<StreamingStatus> {
     let b: StartGateway = optional_body(&body)?;
-    let sh = app.shared.clone();
-    ok(blocking(move || sh.gateways.start_stream(&sh, &id, b.screen)).await?)
+    ok(capture(&app, Capture::StartStream(id, b.screen)).await?)
 }
 
 async fn stop_stream(
     State(app): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<StreamingStatus> {
-    let sh = app.shared.clone();
-    ok(blocking(move || {
-        sh.gateways.stop_stream(&id)?;
-        Ok(sh.gateways.status(&sh))
-    })
-    .await?)
+    ok(capture(&app, Capture::StopStream(id)).await?)
 }
 
 async fn start_recording(State(app): State<AppState>, body: Bytes) -> ApiResult<StreamingStatus> {
     let b: StartGateway = optional_body(&body)?;
-    let sh = app.shared.clone();
-    ok(blocking(move || sh.gateways.start_recording(&sh, b.screen)).await?)
+    ok(capture(&app, Capture::StartRecording(b.screen)).await?)
 }
 
 async fn stop_recording(State(app): State<AppState>) -> ApiResult<StreamingStatus> {
-    let sh = app.shared.clone();
-    ok(blocking(move || {
-        sh.gateways.stop_recording()?;
-        Ok(sh.gateways.status(&sh))
-    })
-    .await?)
+    ok(capture(&app, Capture::StopRecording).await?)
 }
 
 async fn split_recording(State(app): State<AppState>) -> ApiResult<StreamingStatus> {
-    let sh = app.shared.clone();
-    ok(blocking(move || sh.gateways.split_recording(&sh)).await?)
+    ok(capture(&app, Capture::SplitRecording).await?)
 }

@@ -48,6 +48,8 @@ mod cantor_voice;
 mod captions;
 mod chords;
 mod codex;
+mod display_program;
+mod display_side;
 mod displays;
 mod editing;
 mod exports;

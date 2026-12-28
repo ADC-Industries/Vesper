@@ -1,8 +1,8 @@
 //! Video elements: slide elements whose media fill is a video play it inside their box (G16).
 //!
-//! - **With sound: the slide layer's elements.** The show actor keeps one [`ElementPlay`] per
+//! - **With sound: the slide layer's elements.** The follower keeps one [`ElementPlay`] per
 //!   video element of the live slide on the slide layer ([`ElementPlays`], in
-//!   [`crate::Shared::element_plays`]), opened when the slide goes live (off the actor, on a
+//!   [`crate::display::DisplaySide::element_plays`]), opened when the slide goes live (on a
 //!   thread of its own) as a [`LiveVideo`] with its soundtrack. Its [`crate::sound::SyncedClock`]
 //!   starts when it is open, **at the slide's time**: the seconds since the slide layer's last
 //!   change (when the slide went live, the clock of the render thread's muted players) times
@@ -29,7 +29,7 @@
 //!   operator and opened again when the slide layer changes (the slide triggered again: its
 //!   time counts from that trigger, so it starts near its in point).
 //! - **Muted: everywhere else** (props, messages, announcements, a look's template override, a
-//!   slide the actor has no play for). The render thread keeps one [`ElementVideos`] registry:
+//!   slide the follower has no play for). The render thread keeps one [`ElementVideos`] registry:
 //!   the first frame asked for opens a muted [`media::Player`] on its own thread (opening is
 //!   blocking: file, decoder, first frames), timed by the seconds since the slide went live.
 //!
@@ -41,70 +41,16 @@
 
 use crate::playback::LiveVideo;
 use media::{Loops, Player, PlayerOptions, VideoFrame};
-use model::{
-    AudioSettings, ElementId, FillKind, Layer, MediaAssetId, MediaKind, Playback, Repeat, Slide,
-    SlideId,
-};
+use model::{AudioSettings, ElementId, Layer, Playback, Repeat, SlideId};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+pub use vesper_show::element_video::*;
 
 /// How long a player stays open after its element was last drawn.
 pub const IDLE: Duration = Duration::from_secs(2);
-
-/// One video element of a slide: the element, its asset and how it plays.
-#[derive(Clone, Debug, PartialEq)]
-pub struct VideoElement {
-    /// The element.
-    pub element: ElementId,
-    /// The video.
-    pub asset: MediaAssetId,
-    /// Loop, in / out points.
-    pub playback: Playback,
-    /// Its sound's level, mute and routing.
-    pub audio: AudioSettings,
-}
-
-impl VideoElement {
-    /// Plays the same picture as `o` (another sound level does not reopen a player).
-    pub fn same_video(&self, o: &VideoElement) -> bool {
-        self.element == o.element && self.asset == o.asset && self.playback == o.playback
-    }
-}
-
-/// The video elements of `slide` (visible elements with an enabled media fill whose asset is
-/// a video in `assets`), their playback with the asset's trim (media preparation) as its
-/// default range, for every player: the sounding play and the muted ones (other screens,
-/// signage, held slides).
-pub fn video_elements(
-    slide: &Slide,
-    assets: &HashMap<MediaAssetId, model::MediaAsset>,
-) -> Vec<VideoElement> {
-    slide
-        .elements
-        .iter()
-        .filter(|e| !e.hidden && e.fill.enabled)
-        .filter_map(|e| match &e.fill.kind {
-            FillKind::Media {
-                asset,
-                playback,
-                audio,
-                ..
-            } => {
-                let a = assets.get(asset).filter(|a| a.kind == MediaKind::Video)?;
-                Some(VideoElement {
-                    element: e.id,
-                    asset: *asset,
-                    playback: a.trimmed(playback),
-                    audio: audio.clone(),
-                })
-            }
-            _ => None,
-        })
-        .collect()
-}
 
 type Slot = Arc<Mutex<Option<Result<Player, String>>>>;
 
@@ -112,7 +58,7 @@ type Slot = Arc<Mutex<Option<Result<Player, String>>>>;
 enum Source {
     /// A muted player of the render thread's own.
     Local(Slot),
-    /// The show actor's play with sound (shared by every screen).
+    /// The follower's play with sound (shared by every screen).
     Shared(Arc<ElementPlay>),
 }
 
@@ -198,7 +144,7 @@ pub struct ElementVideos {
 
 impl ElementVideos {
     /// The frame of video element `v` on slide `slide` (an identity: the same slide shown
-    /// keeps its player), with its player's stream ID. `plays` are the show actor's plays
+    /// keeps its player), with its player's stream ID. `plays` are the follower's plays
     /// with sound: one for slide `id`'s element `v` is used (its frame at present time `at`,
     /// on its clock); otherwise a muted player of this registry is opened on first use, and
     /// again when the element's video or playback changed (`path` resolves the asset's file),
@@ -327,9 +273,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-// ---- plays with sound (the show actor's) -----------------------------------------------
+// ---- plays with sound (the follower's) -------------------------------------------------
 
-/// The show actor's element plays with sound, by (slide, element).
+/// The follower's element plays with sound, by (slide, element).
 pub type ElementPlays = Mutex<HashMap<(SlideId, ElementId), Arc<ElementPlay>>>;
 
 /// Audio-engine source IDs of element plays (apart from play IDs and the tone's).
@@ -412,214 +358,23 @@ impl ElementPlay {
     }
 }
 
-/// A video element of the live slide that plays with sound (see [`sounding`]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Sounding {
-    /// Its slide.
-    pub slide: SlideId,
-    /// The element and its video.
-    pub video: VideoElement,
-    /// The screens draw it: its sound is heard. Otherwise it plays on with its sound muted
-    /// (hidden by a build step, a failed visibility condition or the live look).
-    pub heard: bool,
-}
-
 /// The video elements of the live slide that play with sound: the slide layer's slide
 /// (`None` while a foreground video hides it), with their slide's ID and whether the screens
 /// draw them `now` (see the [module docs](self)); and when to check again (a timed build of
 /// the live step starts or ends then, which may show or hide one of them). `step0`: when the
 /// screens started the slide's first build step (see [`Step0`]).
 pub fn sounding(
-    shared: &crate::Shared,
+    shared: &crate::display::DisplaySide,
     data: &crate::data::ShowData,
     state: &crate::show::ShowState,
     step0: Option<Instant>,
     now: Instant,
 ) -> (Vec<Sounding>, Option<Instant>) {
-    if state.slide_media.is_some() {
-        return Default::default();
-    }
-    let Some(live) = state.slide else {
-        return Default::default();
-    };
-    let held;
-    let (slide, canvas) = if live.detached {
-        match state.held(Layer::Slide) {
-            Some(h) => {
-                held = h;
-                (&held.slide, held.canvas)
-            }
-            None => return Default::default(),
-        }
-    } else {
-        match data
-            .content
-            .presentation(live.presentation)
-            .and_then(|p| p.slides().nth(live.index).map(|s| (s, p.canvas_size)))
-        {
-            Some(s) => s,
-            None => return Default::default(),
-        }
-    };
-    let videos = video_elements(slide, &data.content.assets);
-    if videos.is_empty() {
-        return Default::default();
-    }
-    let (drawn, recheck) = drawn_elements(shared, data, state, slide, canvas, step0, now);
-    let wanted = videos
-        .into_iter()
-        .map(|v| Sounding {
-            slide: slide.id,
-            heard: drawn.contains(&v.element),
-            video: v,
-        })
-        .collect();
-    (wanted, recheck)
+    let ctx = || crate::engine::live_context(shared, data, state, crate::timers::Clock::now());
+    sounding_with(ctx, data, state, step0, now)
 }
 
-/// Whether an audience screen draws the slide layer's slide as authored under the live look
-/// (its slide layer shown, without a template override); `true` without a look or without
-/// audience screens (nothing to follow).
-pub fn drawn_as_authored(data: &crate::data::ShowData, state: &crate::show::ShowState) -> bool {
-    let Some(look) = state
-        .look
-        .and_then(|id| data.looks.iter().find(|l| l.id == id))
-    else {
-        return true;
-    };
-    let mut audience = data
-        .screens
-        .iter()
-        // Audience screens only: stage screens and signage channels' screens never draw the
-        // show's slide (H02-3).
-        .filter(|s| {
-            matches!(
-                s.kind,
-                model::ScreenKind::Audience | model::ScreenKind::Unknown
-            )
-        })
-        .peekable();
-    audience.peek().is_none()
-        || audience.any(|s| {
-            let l = look.for_screen(s.id);
-            l.layers.contains(Layer::Slide) && l.template_override.is_none()
-        })
-}
-
-/// When the screens started the slide layer's first build step, as the render thread counts
-/// it (H04-2): from the slide layer's last change (the same slide triggered again included),
-/// or from a later look change that made the screens draw the slide as authored again (its
-/// slide layer was hidden or replaced by a template override everywhere: they start it over).
-/// Kept by the show actor, updated with every state it publishes.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Step0 {
-    /// The look change last seen.
-    look_seq: u64,
-    /// The slide was drawn as authored then.
-    authored: bool,
-    /// When a look change started the slide over.
-    look_at: Option<Instant>,
-}
-
-impl Step0 {
-    /// Follows `state` and returns when step 0 started (`None`: no slide layer change).
-    pub fn follow(
-        &mut self,
-        data: &crate::data::ShowData,
-        state: &crate::show::ShowState,
-    ) -> Option<Instant> {
-        let authored = drawn_as_authored(data, state);
-        if let Some(l) = &state.look_change
-            && l.seq != self.look_seq
-        {
-            self.look_seq = l.seq;
-            if authored && !self.authored {
-                self.look_at = Some(l.at);
-            }
-        }
-        self.authored = authored;
-        let change = state.changes.get(&Layer::Slide).map(|c| c.at);
-        match (change, self.look_at) {
-            (Some(c), Some(l)) => Some(c.max(l)),
-            (c, _) => c,
-        }
-    }
-}
-
-/// The elements of the slide layer's live `slide` that the audience screens draw now, as
-/// [`crate::show::plan_screen`] and the render thread decide it: no audience screen draws the
-/// slide as authored under the live look (its slide layer hidden, or replaced by a template
-/// override) = none; otherwise those visible at `now` in the live build step (its timed builds
-/// played from the step's start, as the render thread plays them: step 0 from `step0`, see
-/// [`Step0`]) with their visibility conditions resolved against the same live data as the
-/// screens' (media states included). With the next instant a timed build of the step starts
-/// or ends (`None`: the step has settled).
-fn drawn_elements(
-    shared: &crate::Shared,
-    data: &crate::data::ShowData,
-    state: &crate::show::ShowState,
-    slide: &Slide,
-    canvas: model::Size,
-    step0: Option<Instant>,
-    now: Instant,
-) -> (std::collections::HashSet<ElementId>, Option<Instant>) {
-    if !drawn_as_authored(data, state) {
-        return Default::default();
-    }
-    let ctx = crate::engine::live_context(shared, data, state, crate::timers::Clock::now());
-    let (resolved, _) = render::live::resolve_slide(slide, &ctx);
-    let mut recheck = None;
-    let shown = if slide.builds.is_empty() {
-        resolved
-    } else {
-        let build = state
-            .layer_build(Layer::Slide)
-            .filter(|b| b.slide == slide.id);
-        let step = build.map_or(0, |b| b.step.min(model::build::step_count(slide)));
-        let back = build.is_some_and(|b| b.back);
-        // When the move to the step started: step 0 with the slide (see `Step0`); a later
-        // step, or one taken back to, when it was taken (`None`: settled).
-        let started = if step == 0 && !back {
-            step0
-        } else {
-            build.and_then(|b| b.at)
-        };
-        let elapsed = started.map(|s| now.saturating_duration_since(s).as_secs_f64());
-        // Settled past the move's end, as on the screens.
-        let length = model::build::move_length(&resolved, step, back);
-        let moving = elapsed.filter(|e| *e < length);
-        if let (Some(s), Some(e)) = (started, moving) {
-            recheck = model::build::move_marks(&resolved, step, back)
-                .into_iter()
-                .filter(|&at| at > e)
-                .min_by(f64::total_cmp)
-                // Just past it: a build-in shows the element once its progress is above 0.
-                // Build times are not bounded above (an edit, an imported file): one too far
-                // away to be an instant is never checked (H04-1).
-                .and_then(|at| recheck_at(s, at));
-        }
-        std::borrow::Cow::Owned(
-            model::build::moving_frame(&resolved, canvas, step, back, moving).into_owned(),
-        )
-    };
-    let drawn = shown
-        .elements
-        .iter()
-        .filter(|e| !e.hidden)
-        .map(|e| e.id)
-        .collect();
-    (drawn, recheck)
-}
-
-/// The instant just past `at` s after `started` (a timed build's start or end), `None` when
-/// it is out of range (a huge or infinite build delay or duration).
-fn recheck_at(started: Instant, at: f64) -> Option<Instant> {
-    Duration::try_from_secs_f64(at + 0.001)
-        .ok()
-        .and_then(|d| started.checked_add(d))
-}
-
-/// Keeps the plays with sound in step with `wanted` (called by the show actor before it
+/// Keeps the plays with sound in step with `wanted` (called by the follower before it
 /// publishes a state; `run`: the slide layer's last change): plays no longer wanted lose
 /// their sound over `fade` s (the slide layer's transition) and leave the registry (the
 /// render thread may still hold one for the outgoing side of a dissolve); new ones are opened
@@ -627,11 +382,12 @@ fn recheck_at(started: Instant, at: f64) -> Option<Instant> {
 /// or an element the screens stopped (or started) drawing, applies in place (its source is
 /// muted, the play keeps going); a play that could not be opened is opened again for a new
 /// `run`, and one whose file the media library didn't list (still copying, just put back) as
-/// soon as the library lists it (the show actor looks every media tick: [`listed_again`]).
+/// soon as the library lists it (control sends its path then).
 /// `since`: when the slide layer last changed (the slide went live); a new play starts at the
 /// time its video has been showing since then (see the [module docs](self)).
 pub fn sync_plays(
-    shared: &Arc<crate::Shared>,
+    shared: &Arc<crate::display::DisplaySide>,
+    data: &Arc<crate::data::ShowData>,
     wanted: Vec<Sounding>,
     fade: f64,
     run: u64,
@@ -639,14 +395,8 @@ pub fn sync_plays(
 ) {
     let mut reg = lock(&shared.element_plays);
     // A play that failed because the media library didn't list its file yet, now listed.
-    let data = std::cell::OnceCell::new();
     let back = |p: &ElementPlay| {
-        p.awaits_library.load(Ordering::Relaxed)
-            && data
-                .get_or_init(|| shared.data())
-                .content
-                .asset_path(p.video.asset)
-                .is_ok()
+        p.awaits_library.load(Ordering::Relaxed) && data.content.asset_path(p.video.asset).is_ok()
     };
     // Signage's plays are not the show's to end (see `sync_signage_plays`).
     let gone: Vec<(SlideId, ElementId)> = reg
@@ -695,64 +445,12 @@ pub fn sync_plays(
             signage: None,
         });
         reg.insert((w.slide, play.video.element), play.clone());
-        start(shared.clone(), w.slide, play, fade, since);
+        start(shared.clone(), data.clone(), w.slide, play, fade, since);
     }
     drop(reg);
     // Stopping a decoder joins it: off the caller's thread.
     if !dropped.is_empty() {
         std::thread::spawn(move || drop(dropped));
-    }
-}
-
-/// Whether a play of the live slide failed because the media library didn't list its file, and
-/// the library lists it now ([`sync_plays`] opens it again).
-pub fn listed_again(shared: &crate::Shared) -> bool {
-    let reg = lock(&shared.element_plays);
-    let mut waiting = reg.values().filter(|p| {
-        p.layer == Layer::Slide && p.failed() && p.awaits_library.load(Ordering::Relaxed)
-    });
-    let Some(first) = waiting.next() else {
-        return false;
-    };
-    let data = shared.data();
-    std::iter::once(first)
-        .chain(waiting)
-        .any(|p| data.content.asset_path(p.video.asset).is_ok())
-}
-
-/// A signage channel's video item that plays with sound (the item's "play sound" switch).
-#[derive(Clone, Debug, PartialEq)]
-pub struct SignageSound {
-    /// The item's slide (its stable ID, see `signage::compose::stamp`).
-    pub slide: SlideId,
-    /// The item's video element.
-    pub video: VideoElement,
-    /// When the item went live on the channel's screen (the render thread's clock for it).
-    pub since: Instant,
-    /// Its sound fades in over this (the item's transition), seconds.
-    pub fade: f64,
-    /// The channel showing it.
-    pub channel: String,
-    /// The item is seen: `false` while an override covers the channel, when it plays on
-    /// muted (heard again, in step, once the override ends).
-    pub heard: bool,
-}
-
-/// What the signage channels play with sound (the last tick's): see [`sync_signage_plays`].
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SignageSounds {
-    /// The video items playing with sound.
-    pub plays: Vec<SignageSound>,
-    /// Each channel's last change's fade, seconds (0 for a cut): a play that ends goes with
-    /// the change that replaced it, as its picture does.
-    pub fades: HashMap<String, f64>,
-}
-
-/// How long a signage item's sound fades over its transition `t`, seconds (0 for a cut).
-pub fn signage_fade(t: &model::Transition) -> f64 {
-    match t.kind {
-        model::TransitionKind::Cut => 0.0,
-        _ => t.duration.max(0.0),
     }
 }
 
@@ -762,7 +460,11 @@ pub fn signage_fade(t: &model::Transition) -> f64 {
 /// layer's group (the media layer's level and mute, the fill's routing), fading in and out
 /// with the item's transition (in) and the change that replaced it (out), muted while an
 /// override hides it; the rest of the registry (the show's) is left alone.
-pub fn sync_signage_plays(shared: &Arc<crate::Shared>, sounds: SignageSounds) {
+pub fn sync_signage_plays(
+    shared: &Arc<crate::display::DisplaySide>,
+    data: &Arc<crate::data::ShowData>,
+    sounds: SignageSounds,
+) {
     let SignageSounds {
         plays: wanted,
         fades,
@@ -817,7 +519,8 @@ pub fn sync_signage_plays(shared: &Arc<crate::Shared>, sounds: SignageSounds) {
             signage: Some((w.channel, w.fade)),
         });
         reg.insert((w.slide, play.video.element), play.clone());
-        start(shared.clone(), w.slide, play, w.fade, Some(w.since));
+        let since = Some(w.since);
+        start(shared.clone(), data.clone(), w.slide, play, w.fade, since);
     }
     drop(reg);
     if !dropped.is_empty() {
@@ -844,7 +547,8 @@ fn slide_time(since: Option<Instant>, playback: &Playback, at: Instant) -> f64 {
 /// matching point; a clip that does not repeat and already ended holds its last frame and is
 /// not heard. Its sound fades in over what is left of the slide layer's transition (`fade`).
 fn start(
-    shared: Arc<crate::Shared>,
+    shared: Arc<crate::display::DisplaySide>,
+    data: Arc<crate::data::ShowData>,
     slide: SlideId,
     play: Arc<ElementPlay>,
     fade: f64,
@@ -853,7 +557,6 @@ fn start(
     let spawned = std::thread::Builder::new()
         .name("element sound".into())
         .spawn(move || {
-            let data = shared.data();
             let v = &play.video;
             let time = |at: Instant| slide_time(since, &v.playback, at);
             // Decoding starts at the slide's time now; opening takes a moment, which the
@@ -880,7 +583,7 @@ fn start(
             let path = match data.content.asset_path(v.asset) {
                 Ok(p) => p,
                 Err(why) => {
-                    if why.contains(crate::codex::library::NOT_IN_LIBRARY) {
+                    if why.contains(vesper_codex::library::NOT_IN_LIBRARY) {
                         play.awaits_library.store(true, Ordering::Relaxed);
                     }
                     return failed(why);
@@ -992,50 +695,7 @@ fn open(path: Option<PathBuf>, playback: &Playback) -> Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// H02-3: a signage channel's screen (or a stage screen) never counts as an audience
-    /// screen drawing the slide: a look hiding the slide layer on every audience screen
-    /// hides it.
-    #[test]
-    fn signage_screens_do_not_draw_the_show_slide() {
-        let dir = std::env::temp_dir().join(format!("drawn-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("portable")).unwrap();
-        let mut data = crate::data::ShowData::load(&dir).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        let screen = |kind| model::Screen {
-            kind,
-            ..model::Screen::default()
-        };
-        let audience = screen(model::ScreenKind::Audience);
-        let mut hidden = model::LayerVisibility::ALL;
-        hidden.set(Layer::Slide, false);
-        let look = model::Look {
-            screens: vec![model::ScreenLook {
-                screen: audience.id,
-                layers: hidden,
-                template_override: None,
-                mask: None,
-                language: Default::default(),
-            }],
-            ..model::Look::default()
-        };
-        let state = crate::show::ShowState {
-            look: Some(look.id),
-            ..Default::default()
-        };
-        data.looks = vec![look];
-        data.screens = vec![
-            audience,
-            screen(model::ScreenKind::Signage {
-                channel: "c1".into(),
-            }),
-            screen(model::ScreenKind::Stage),
-        ];
-        assert!(!drawn_as_authored(&data, &state));
-        // Another audience screen the look doesn't list draws it.
-        data.screens.push(screen(model::ScreenKind::Audience));
-        assert!(drawn_as_authored(&data, &state));
-    }
+    use model::MediaAssetId;
 
     fn video(asset: MediaAssetId, playback: Playback) -> VideoElement {
         VideoElement {
@@ -1044,50 +704,6 @@ mod tests {
             playback,
             audio: AudioSettings::default(),
         }
-    }
-
-    /// D01-5: the same slide and element with another video or other playback settings gets
-    /// a player of its own, not the one opened for what the element had before.
-    /// Every player of a video element (the muted ones too: signage, other screens) plays
-    /// the asset's trim unless the element sets its own range.
-    #[test]
-    fn video_elements_take_the_assets_trim() {
-        let mut a = model::MediaAsset {
-            kind: MediaKind::Video,
-            ..model::MediaAsset::default()
-        };
-        a.prep = Some(model::MediaPrep {
-            trim_in: Some(2.0),
-            trim_out: Some(28.0),
-            ..model::MediaPrep::default()
-        });
-        let fill = |playback: Playback| {
-            let mut e = model::Element::new(model::Rect::new(0.0, 0.0, 10.0, 10.0));
-            e.fill = model::Fill::enabled(FillKind::Media {
-                asset: a.id,
-                display: Default::default(),
-                playback,
-                audio: Default::default(),
-            });
-            e
-        };
-        let mut slide = Slide::new();
-        slide.elements.push(fill(Playback::default()));
-        slide.elements.push(fill(Playback {
-            in_point: 1.0,
-            ..Playback::default()
-        }));
-        let assets: HashMap<_, _> = [(a.id, a.clone())].into();
-        let v = video_elements(&slide, &assets);
-        assert_eq!(v.len(), 2);
-        assert_eq!(
-            (v[0].playback.in_point, v[0].playback.out_point),
-            (2.0, Some(28.0))
-        );
-        assert_eq!(
-            (v[1].playback.in_point, v[1].playback.out_point),
-            (1.0, None)
-        );
     }
 
     #[test]
@@ -1256,17 +872,6 @@ mod tests {
         lock(&plays).insert((slide, v.element), again.clone());
         players.frame(9, slide, &v, &plays, || None, 0.1, now, now);
         assert_eq!(drawn_from(&players, 9, &v), Some(Arc::as_ptr(&again)));
-    }
-
-    /// H04-1: a timed build too far away to be an instant (a huge or infinite delay or
-    /// duration from an edit or an imported file) is never checked; it does not panic.
-    #[test]
-    fn a_huge_build_time_is_never_rechecked() {
-        let s = Instant::now();
-        assert!(recheck_at(s, 2.0).is_some_and(|i| i > s));
-        for at in [1e19, 1e300, f64::INFINITY, f64::MAX, f64::NAN] {
-            assert_eq!(recheck_at(s, at), None, "{at}");
-        }
     }
 
     /// R2-2: the muted player is held at the hand-over only for a play on its timeline; a

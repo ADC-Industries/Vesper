@@ -9,7 +9,7 @@ use model::{
     AssetLocation, MediaAsset, MediaBin, MediaBinItem, MediaBinItemId, MediaBinKind, MediaKind,
     MediaLayer, MediaTrigger, Presentation, Section, SlideAction,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::Path;
 use tokio_tungstenite::tungstenite::Message;
 use vesper_server::{RunningServer, ServerConfig, start};
@@ -279,11 +279,13 @@ async fn screens_options_media_bins_and_notices() {
     a.ok(json!({"type": "triggerSlide", "presentation": broken.id.0.to_string(), "index": 0}))
         .await;
     let key = format!("missingMedia:{}", broken.id.0);
+    // (Before the command's result or after it: the result waits for the screens.)
+    let ours = |m: &Value| m["type"] == "notice" && m["key"] == key.as_str();
     let notice = loop {
-        let m = a.next_any().await;
-        if m["type"] == "notice" && m["key"] == key.as_str() {
-            break m;
+        if let Some(m) = a.events.iter().find(|m| ours(m)) {
+            break m.clone();
         }
+        let m = a.next_any().await;
         a.absorb(&m);
     };
     assert_eq!(

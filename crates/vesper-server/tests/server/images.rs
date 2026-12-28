@@ -102,7 +102,7 @@ async fn trigger(server: &RunningServer, presentation: &str, index: u32) {
 }
 
 fn sequence(server: &RunningServer, i: usize) -> u64 {
-    server.shared.screens()[i]
+    server.display.screens()[i]
         .latest
         .lock()
         .unwrap()
@@ -121,7 +121,7 @@ async fn next_frame(server: &RunningServer, i: usize, after: u64, since: Instant
 }
 
 fn decode_stats(server: &RunningServer) -> render::DecodeStats {
-    server.shared.decoder.get().expect("renderer up").stats()
+    server.display.decoder.get().expect("renderer up").stats()
 }
 
 /// Waits until the decoder has nothing queued or running.
@@ -138,7 +138,7 @@ async fn decodes_idle(server: &RunningServer) {
 }
 
 fn incomplete_renders(server: &RunningServer, i: usize) -> u64 {
-    server.shared.screens()[i]
+    server.display.screens()[i]
         .stats
         .lock()
         .unwrap()
@@ -177,8 +177,12 @@ async fn live_trigger_is_not_blocked_by_a_huge_thumbnail_decode() {
         .await
     });
     // Its decode is running on a worker.
+    let decoding = || {
+        let s = server.shared.drawer.decode_stats();
+        s.is_some_and(|s| s.running > 0)
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
-    while decode_stats(&server).running == 0 {
+    while !decoding() {
         assert!(
             Instant::now() < deadline,
             "the thumbnail decode never started"
@@ -191,7 +195,7 @@ async fn live_trigger_is_not_blocked_by_a_huge_thumbnail_decode() {
     let t = Instant::now();
     trigger(&server, &second, 0).await;
     let took = next_frame(&server, 0, before, t).await;
-    let still_decoding = decode_stats(&server).running > 0 && !thumb.is_finished();
+    let still_decoding = decoding() && !thumb.is_finished();
     eprintln!(
         "live trigger during a huge decode: {took:?} (decode still running: {still_decoding})"
     );
@@ -220,6 +224,50 @@ async fn live_trigger_is_not_blocked_by_a_huge_thumbnail_decode() {
         (0..3).all(|k| (p.0[k] as i32 - [200, 120, 40][k]).abs() <= 12),
         "thumbnail shows the photo: {p:?}"
     );
+    server.shutdown().await.unwrap();
+}
+
+/// Thumbnails are drawn between a moving screen's frames: every one comes, and the screen
+/// goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thumbnails_come_while_a_screen_moves() {
+    let fx = fixture("img-moving");
+    let slides = (0..12).map(|i| slide(&format!("T{i}"), Color::WHITE, None));
+    let song = add_presentation(&fx, &fx.library, "Many", slides.collect());
+    let server = start_server(&fx, true, false).await;
+    let r = http(
+        server.addr,
+        "POST",
+        "/api/v1/commands",
+        &[],
+        Some(json!({ "type": "setTestPattern", "screen": fx.audience.id, "pattern": { "type": "motion" } })),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let renders = || server.display.screens()[0].stats.lock().unwrap().renders;
+    let start = renders();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while renders() < start + 10 {
+        assert!(Instant::now() < deadline, "the pattern doesn't move");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        server.shared.drawer.cache_sizes().is_empty(),
+        "not made yet"
+    );
+
+    let p = get_json(server.addr, &format!("/api/v1/presentations/{song}")).await;
+    let before = renders();
+    for s in p["sections"][0]["slides"].as_array().unwrap() {
+        let path = format!(
+            "/api/v1/presentations/{song}/slides/{}/thumbnail?w=320",
+            s["id"].as_str().unwrap()
+        );
+        let r = http(server.addr, "GET", &path, &[], None).await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        assert_eq!(image::load_from_memory(&r.body).unwrap().width(), 320);
+    }
+    assert!(renders() > before, "the screen goes on");
     server.shutdown().await.unwrap();
 }
 

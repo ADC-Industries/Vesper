@@ -24,8 +24,8 @@ Order of the work: starter and node, desk, display, switcher (its sound from the
 needs IDN Beta92, which fixes small gaps at 24–30 fps). Vesper works after every step; a part not
 split yet runs in control as before.
 
-**Done:** the starter, the node program and the desk program (`crates/vesper-programs`,
-`vesper-server/src/programs/`).
+**Done:** the starter, the node program, the desk program and the display program
+(`crates/vesper-programs`, `vesper-server/src/programs/`, `docs/DISPLAY-PROGRAM-DESIGN.md`).
 
 ## Rules for every program
 
@@ -85,7 +85,7 @@ The Site Manager stays in control.
 
 ## Display, switcher
 
-Planned in detail when their turn comes. Known already: the display program takes control's show
+Display: `docs/DISPLAY-PROGRAM-DESIGN.md` (its steps 1–6 are built: the display is a crate that control reaches over a connection only, still in one process). Switcher: planned in detail when its turn comes. Known already: the display program takes control's show
 state as a stream of whole states (as the render thread does today) and keeps the last one;
 control starts it again with what is live, a video at the place it had reached. The switcher keeps
 every input a show may need connected (`keep_active`): the engine lets go of one unused for about

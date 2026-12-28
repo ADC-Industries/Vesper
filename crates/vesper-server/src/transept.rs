@@ -83,7 +83,7 @@ mod vertical;
 
 pub use captions::CAPTIONS_GLOBAL;
 pub use documents::{DocChange, Documents};
-pub use library::{GLOBAL_LAYER_BASE, Host, check_scene_doc, check_title_doc};
+pub use library::{GLOBAL_LAYER_BASE, Host, ScreenPlace, check_scene_doc, check_title_doc};
 pub use media::{MediaHold, MediaSource};
 pub use sound::{SoundPlan, SoundRoute, SoundTap};
 pub use thumbs::{SceneThumb, THUMB_REFRESH, THUMB_SETTLE, THUMB_WIDTH};

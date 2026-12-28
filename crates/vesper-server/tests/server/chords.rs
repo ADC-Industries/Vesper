@@ -458,7 +458,7 @@ async fn a_chord_renders_above_its_word_on_the_stage() {
         &song,
     );
     let server = start_server(&fx, true, false).await;
-    assert_eq!(server.shared.screens()[STAGE].id, screen.id);
+    assert_eq!(server.display.screens()[STAGE].id, screen.id);
     let mut a = Client::connect(server.addr, "protocolVersion=1").await;
     a.ok(json!({"type": "triggerSlide", "presentation": song.id, "index": 0}))
         .await;

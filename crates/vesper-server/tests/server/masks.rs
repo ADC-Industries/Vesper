@@ -369,7 +369,7 @@ async fn mask_changes_play_the_look_transition() {
     let mut reds: Vec<(f64, f64)> = Vec::new();
     let mut last = None;
     while start.elapsed() < Duration::from_millis(1100) {
-        let f = server.shared.screens()[0].latest.lock().unwrap().clone();
+        let f = server.display.screens()[0].latest.lock().unwrap().clone();
         if let Some(f) = f
             && Some(f.sequence) != last
         {
@@ -428,7 +428,7 @@ async fn stage_masks_and_transparent_keyholes() {
     );
     let server = start_server(&fx, true, false).await;
     let addr = server.addr;
-    assert_eq!(server.shared.screens()[2].id, stage.id);
+    assert_eq!(server.display.screens()[2].id, stage.id);
     let mut a = Client::connect(addr, "").await;
     let sid = stage.id.0.to_string();
 

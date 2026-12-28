@@ -100,18 +100,21 @@ fn wholeness(s: &[f32]) -> Whole {
         }
         last = i;
     }
-    // (A sine's next sample follows from the two before it.)
-    let k = 2.0 * STEP.cos();
-    let breaks = s
-        .windows(3)
-        .filter(|w| (f64::from(w[2]) - k * f64::from(w[1]) + f64::from(w[0])).abs() > 0.002)
-        .count();
     Whole {
         lead: secs(a),
         secs: secs(s.len()),
         silences,
-        breaks,
+        breaks: breaks(s, STEP),
     }
+}
+
+/// Samples that aren't the same sine (`step` a sample) going on: the next one follows from the
+/// two before it.
+fn breaks(s: &[f32], step: f64) -> usize {
+    let k = 2.0 * step.cos();
+    s.windows(3)
+        .filter(|w| (f64::from(w[2]) - k * f64::from(w[1]) + f64::from(w[0])).abs() > 0.002)
+        .count()
 }
 
 /// A source of its own on the network, as a stage box: 1 kHz at half scale until dropped.
@@ -586,7 +589,8 @@ async fn a_stop_finishes_the_recording_first() {
 }
 
 /// Vesper's own sound to the desk and the desk's stream bus to Transept, each from one program
-/// to the other, also after the desk program was killed.
+/// to the other, also after the desk program was killed. (`VESPER_SOUND_SECS=300` listens on the
+/// desk for five minutes instead of three seconds before that.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_sound_goes_between_the_programs_both_ways() {
     let fx = fixture("prog-desk-sound");
@@ -635,6 +639,7 @@ async fn the_sound_goes_between_the_programs_both_ways() {
     assert!(ms < 30.0, "{took}");
     let folder_of = v.fx.dir.join("transept-recordings");
     let h264 = get_json(v.addr, "/api/v1/transept/streams").await["encoder"]["codec"] == "h264";
+    let listens = std::env::var("VESPER_SOUND_SECS").map_or(3, |s| s.parse().unwrap());
     for name in ["First", "After the kill"] {
         mix_until(v.addr, "mixed in Cantor", |m| m["cantor"].is_object()).await;
         let level = Some(json!({"levelDb": 0.0, "muted": false}));
@@ -648,11 +653,17 @@ async fn the_sound_goes_between_the_programs_both_ways() {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let start = json!([{"cmd": "record_start", "body": {"channels": [31], "name": name}}]);
         let dir = folder(&commands(&v, start).await);
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        let secs = if name == "First" { listens } else { 3 };
+        tokio::time::sleep(Duration::from_secs(secs)).await;
         commands(&v, json!([{"cmd": "record_stop", "body": {}}])).await;
-        let got = wholeness(&track(&dir));
+        let heard = track(&dir);
+        let got = wholeness(&heard);
+        // (Without its first and last tenth of a second.)
+        let inner = &heard[RATE / 10..heard.len() - RATE / 10];
+        let breaks = breaks(inner, STEP * 0.74);
         eprintln!(
-            "DESK {name}: Vesper's sound on the desk: {:.2} s, silences {:?}",
+            "DESK {name}: Vesper's sound on the desk: {:.2} s, silences {:?}, {breaks} samples off \
+             the sine",
             got.secs, got.silences
         );
         assert!(got.secs > 2.0, "{}", got.secs);

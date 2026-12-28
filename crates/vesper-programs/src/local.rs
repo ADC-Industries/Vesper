@@ -8,6 +8,7 @@
 //!   a [`Refusal`] with its words; none at all is an error of the connection's.
 //! - **A stream** ([`Client::open`], served with [`stream`]) is a request that becomes bytes
 //!   both ways (HTTP's `Upgrade`).
+//! - **A talk** ([`talk`]) is messages both ways over a stream, in order.
 //! - **Events** ([`Client::follow`], served with [`Events`]) are a stream of JSON lines from
 //!   the program, opened again whenever it is lost; a line at least every [`BEAT`] says it is
 //!   alive.
@@ -481,6 +482,91 @@ impl Events {
     }
 }
 
+/// Why a [`talk`] ended when the other end is there but says nothing.
+pub const WENT_SILENT: &str = "it went silent";
+
+/// Without a word for this long the other end of a [`talk`] is taken for gone.
+const GONE: Duration = Duration::from_secs(15);
+
+/// Talks over `s` until either end stops: what comes from `out` goes across in order, each a
+/// line of JSON, and what comes from the other side is given to `on`, in order (`false` ends
+/// it). A sign of life goes across in between. Returns why it ended.
+///
+/// Nothing is ever left out: a message that can't be written down or read ends the
+/// connection, and the next one starts over.
+pub async fn talk<I, O>(
+    s: Stream,
+    out: &mut tokio::sync::mpsc::UnboundedReceiver<O>,
+    mut on: impl FnMut(I) -> bool,
+) -> String
+where
+    I: serde::de::DeserializeOwned,
+    O: Serialize,
+{
+    let (r, mut w) = tokio::io::split(s);
+    let said = async {
+        let mut beat = tokio::time::interval(BEAT);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            tokio::select! {
+                m = out.recv() => {
+                    let Some(mut m) = m else { return "this end stopped".to_owned() };
+                    // (What waits already goes in one piece, so far as it is small.)
+                    loop {
+                        if let Err(e) = serde_json::to_writer(&mut buf, &m) {
+                            return format!("a message can't be written down: {e}");
+                        }
+                        buf.push(b'\n');
+                        if buf.len() > 64 << 10 {
+                            break;
+                        }
+                        match out.try_recv() {
+                            Ok(next) => m = next,
+                            Err(_) => break,
+                        }
+                    }
+                }
+                _ = beat.tick() => buf.push(b'\n'),
+            }
+            let sent = async {
+                w.write_all(&buf).await?;
+                w.flush().await
+            };
+            match tokio::time::timeout(GONE, sent).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => return format!("it went away: {e}"),
+                Err(_) => return "it takes nothing any more".to_owned(),
+            }
+        }
+    };
+    let heard = async {
+        let mut r = BufReader::with_capacity(64 << 10, r);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match tokio::time::timeout(GONE, r.read_until(b'\n', &mut line)).await {
+                Ok(Ok(_)) if line.last() != Some(&b'\n') => return "it went away".to_owned(),
+                Ok(Ok(1)) => {}
+                Ok(Ok(_)) => match serde_json::from_slice(&line) {
+                    Ok(m) => {
+                        if !on(m) {
+                            return "this end stopped".to_owned();
+                        }
+                    }
+                    Err(e) => return format!("a message can't be read: {e}"),
+                },
+                Ok(Err(e)) => return format!("it went away: {e}"),
+                Err(_) => return WENT_SILENT.to_owned(),
+            }
+        }
+    };
+    tokio::select! {
+        why = said => why,
+        why = heard => why,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,6 +597,16 @@ mod tests {
                         all.make_ascii_uppercase();
                         w.write_all(&all).await.unwrap();
                         w.shutdown().await.unwrap();
+                    })
+                }),
+            )
+            .route(
+                "/talk",
+                get(|req: Request| async {
+                    stream(req, |s| async move {
+                        // Says everything back.
+                        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+                        talk(s, &mut rx, move |v: Value| tx.send(v).is_ok()).await;
                     })
                 }),
             )
@@ -590,6 +686,30 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let e = c.call("/echo", Some(&json!(1)), S).await;
             assert!(matches!(e, Err(CallError::Away(_))), "{e:?}");
+        }
+    }
+
+    /// Both ends say much at once: nothing waits for the other, nothing is lost or swapped.
+    #[tokio::test]
+    async fn a_talk_keeps_the_order_both_ways() {
+        for (_dir, place) in places() {
+            let (c, _, _stop) = served(&place).await;
+            let s = c.open("/talk", S).await.unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let big = "x\n".repeat(200_000);
+            for n in 0..50 {
+                let text = if n % 10 == 0 { big.as_str() } else { "" };
+                tx.send(json!({ "n": n, "text": text })).unwrap();
+            }
+            let mut got = Vec::new();
+            let talked = talk(s, &mut rx, |v: Value| {
+                got.push((v["n"].as_u64().unwrap(), v["text"].as_str().unwrap().len()));
+                got.len() < 50
+            });
+            let why = tokio::time::timeout(S, talked).await.unwrap();
+            assert_eq!(why, "this end stopped");
+            let want = (0..50).map(|n| (n, if n % 10 == 0 { big.len() } else { 0 }));
+            assert!(got.into_iter().eq(want));
         }
     }
 

@@ -6,6 +6,7 @@
 //!
 //! - [`http`]: API errors as HTTP responses and the small request/response helpers of every
 //!   route module (`If-Match`, `ETag`, JSON bodies, query parameters).
+//! - [`address`]: addresses with a host and a port, read one way only.
 //! - [`change`]: document revisions and a refused change ([`change::ConfigError`]).
 //! - [`cantor`]: where Vesper Cantor's files are (its desk writes them, settings backups hold
 //!   them).
@@ -15,6 +16,7 @@
 //! - [`lock`]: locks a mutex, ignoring poisoning.
 //! - [`qr`]: a text as a QR code (SVG).
 
+pub mod address;
 pub mod cantor;
 pub mod change;
 pub mod disk;

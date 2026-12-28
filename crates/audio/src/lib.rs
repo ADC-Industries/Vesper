@@ -72,10 +72,17 @@ pub const DEFAULT_CHANNELS: usize = 2;
 /// Largest supported bus / device channel count.
 pub const MAX_CHANNELS: usize = 16;
 
-/// The process-wide reference instant for timecodes (the first call).
+static EPOCH: OnceLock<Instant> = OnceLock::new();
+
+/// The process-wide reference instant for timecodes: [`set_epoch`]'s, else the first call.
 pub fn epoch() -> Instant {
-    static E: OnceLock<Instant> = OnceLock::new();
-    *E.get_or_init(Instant::now)
+    *EPOCH.get_or_init(Instant::now)
+}
+
+/// Gives [`epoch`] from outside, so several programs, and a program started again, number the
+/// same tick the same. Before anything asks for it: `false` when it was fixed already.
+pub fn set_epoch(at: Instant) -> bool {
+    EPOCH.set(at).is_ok()
 }
 
 /// An instant as a timecode: 100 ns units since [`epoch`] (the network video unit). Video frames and

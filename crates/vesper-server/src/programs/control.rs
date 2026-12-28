@@ -2,11 +2,10 @@
 //! they change, and the calls only the program with the Site Manager and the media library can
 //! do. It is the in-process desk's own host ([`DeskHost`]) behind routes.
 
-use super::sound::Source;
 use super::told::{CONTROL_FACTS, Facts, Item, OwnSite, Token, ask, tell};
+use crate::Shared;
 use crate::cantor::{Host, LibraryItem, SiteToken};
 use crate::desk::DeskHost;
-use crate::{Shared, live_sources};
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -22,7 +21,6 @@ use vesper_programs::local::Refusal;
 struct ForDesk {
     server: Weak<Shared>,
     host: DeskHost,
-    sound: Source,
     changed: watch::Sender<u64>,
 }
 
@@ -32,15 +30,9 @@ type Answer<T> = Result<Json<T>, Refusal>;
 /// The routes for the desk program, for the private connection. `data`: the data folder.
 pub fn routes(server: &Arc<Shared>, data: &Path) -> Router {
     let sh = Arc::downgrade(server);
-    let (engine, runs) = (sh.clone(), sh.clone());
-    let sound = Source::start(
-        move || Some(engine.upgrade()?.sound.engine.tap()),
-        move || runs.upgrade().is_some_and(|s| s.cantor.running()),
-    );
     let me = Arc::new(ForDesk {
         server: sh,
         host: DeskHost::new(server, data),
-        sound,
         changed: watch::Sender::new(0),
     });
     Router::new()
@@ -64,10 +56,9 @@ impl ForDesk {
         });
         Some(Facts {
             mdns: sh.mdns_on.load(Ordering::Relaxed),
-            server: live_sources::discovery_server(&sh),
+            server: crate::display_link::discovery_server(&sh),
             site,
             library_root: self.host.library_root(),
-            sound: self.sound.port(),
             voice: self.host.voice_admin(),
             phones: self.host.phone_site(),
         })

@@ -70,6 +70,10 @@ fn fake_program() {
             tokio::spawn(l.serve(axum::Router::new(), std::future::pending()));
             println!("a word from {name}");
             note(&format!("{name} up {}", std::process::id()));
+            note(&format!(
+                "{name} epoch {}",
+                vesper_clock::to_ns(duty.epoch())
+            ));
             duty.ready(Some(at));
             duty.stopped().await;
             note(&format!("{name} told to stop"));
@@ -135,6 +139,7 @@ fn options(plans: Vec<Plan>, log: Log) -> Options {
             settled: Duration::from_secs(60),
         },
         log: Box::new(log),
+        cover: None,
     }
 }
 
@@ -297,6 +302,15 @@ fn a_killed_program_comes_back_with_what_it_started_gone() {
             .any(|l| l.starts_with("control heard [node] ") && l.ends_with("a word from node"))
             .then_some(())
     });
+    // Each run of each program counts time from the same zero.
+    let zeros = until("every run noted its zero", || {
+        let n = r.notes();
+        let z: Vec<String> = (n.iter())
+            .filter_map(|l| Some(l.split_once(" epoch ")?.1.to_string()))
+            .collect();
+        (z.len() == 3).then_some(z)
+    });
+    assert!(zeros.iter().all(|z| *z == zeros[0]), "{zeros:?}");
     r.end();
 }
 

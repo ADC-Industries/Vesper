@@ -10,10 +10,13 @@
 //! - [`local`]: the private connection between programs: HTTP on a Unix socket (Linux) or on
 //!   loopback (Windows), every request with the key, every call with a limit; a request may
 //!   become a plain two-way byte stream.
+//! - `held` (Unix): open files the starter holds for a program's next run.
 //! - [`talk`]: the lines the starter and a program exchange over the program's standard input
 //!   and output.
 
 pub mod duty;
+#[cfg(unix)]
+pub mod held;
 pub mod local;
 mod os;
 pub mod starter;

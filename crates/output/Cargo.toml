@@ -6,6 +6,7 @@ license.workspace = true
 description = "Frame sinks: pixel conversion, PNG snapshots, ffmpeg/ffplay pipes, IDN Open Protocol (compatible with NDI®), OMT (Open Media Transport)"
 
 [dependencies]
+serde_json = "1.0.154"
 anyhow = "1.0.104"
 log = "0.4.34"
 model = { version = "0.1.0", path = "../model" }

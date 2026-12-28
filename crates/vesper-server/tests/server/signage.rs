@@ -66,7 +66,7 @@ async fn screen_index(server: &RunningServer, screen: &str) -> usize {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(i) = server
-            .shared
+            .display
             .screens()
             .iter()
             .position(|r| r.id.0.to_string() == screen)
@@ -552,7 +552,7 @@ async fn a_video_items_sound_plays_when_switched_on() {
     .await;
     let signage_plays = |server: &RunningServer| {
         server
-            .shared
+            .display
             .element_plays
             .lock()
             .unwrap()
@@ -579,7 +579,7 @@ async fn a_video_items_sound_plays_when_switched_on() {
         assert!(Instant::now() < deadline, "the item's play never opened");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(server.shared.element_plays.lock().unwrap().len(), 1);
+    assert_eq!(server.display.element_plays.lock().unwrap().len(), 1);
     let deadline = Instant::now() + Duration::from_secs(5);
     while beeps(&server, 1100).await == 0 {
         assert!(Instant::now() < deadline, "the item's sound is never heard");
@@ -610,7 +610,7 @@ async fn a_video_items_sound_plays_when_switched_on() {
     );
     let deadline = Instant::now() + Duration::from_secs(5);
     while server
-        .shared
+        .display
         .element_plays
         .lock()
         .unwrap()
@@ -622,7 +622,7 @@ async fn a_video_items_sound_plays_when_switched_on() {
     }
     tokio::time::sleep(Duration::from_millis(1200)).await;
     assert_eq!(beeps(&server, 1300).await, 0, "muted under the override");
-    assert_eq!(server.shared.element_plays.lock().unwrap().len(), 1);
+    assert_eq!(server.display.element_plays.lock().unwrap().len(), 1);
     ok(
         &call(addr, "DELETE", "/api/v1/signage/override", None).await,
         204,
@@ -642,7 +642,7 @@ async fn a_video_items_sound_plays_when_switched_on() {
     .await;
     ok(&r, 200, "sound off");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !server.shared.element_plays.lock().unwrap().is_empty() {
+    while !server.display.element_plays.lock().unwrap().is_empty() {
         assert!(Instant::now() < deadline, "the play never ended");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

@@ -829,6 +829,14 @@ fn async_ring_returns_frames_in_order() {
     let mut got = Vec::new();
     while let Some(f) = r.wait(&mut screen).unwrap() {
         got.push((f.sequence, f.pixel(10, 10)));
+        // (A frame has come out empty on a busy GPU, very rarely: say which, and how much of it.)
+        let empty = f.data.iter().filter(|b| **b == 0).count();
+        eprintln!(
+            "frame {}: {:?}, {empty} of {} bytes are 0",
+            f.sequence,
+            f.pixel(10, 10),
+            f.data.len()
+        );
         screen.recycle(f);
     }
     assert_eq!(got.len(), 5);
@@ -844,6 +852,55 @@ fn async_ring_returns_frames_in_order() {
         assert!(close(*px, want, 1), "frame {i}: {px:?}");
     }
     assert!(r.poll(&mut screen).unwrap().is_none());
+}
+
+/// Every frame of a long run shows its own colour (by hand: `--ignored`, `FRAMES=200000`).
+/// Under heavy load from other programs a real GPU has, very rarely, handed out a frame that
+/// was empty or still the one before.
+#[test]
+#[ignore = "a stress test for real GPUs, minutes long"]
+fn every_frame_of_a_long_run_is_its_own() {
+    let frames: u64 = std::env::var("FRAMES")
+        .ok()
+        .and_then(|f| f.parse().ok())
+        .unwrap_or(20_000);
+    let mut r = shared();
+    let mut screen = r.create_screen(ScreenConfig::opaque(320, 180));
+    // (Neighbours differ in every channel's half.)
+    let color = |i: u64| {
+        let on = |bit: u64| {
+            if (i % 7 + 1) >> bit & 1 == 1 {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        Color::rgb(on(0), on(1), on(2))
+    };
+    let mut wrong = Vec::new();
+    let (mut sent, mut seen) = (0, 0);
+    while seen < frames {
+        while sent < frames && sent < seen + 3 {
+            r.submit(
+                &mut screen,
+                &[LayerContent::color(Layer::Media, color(sent))],
+            )
+            .unwrap();
+            sent += 1;
+        }
+        let f = r.wait(&mut screen).unwrap().unwrap();
+        assert_eq!(f.sequence, seen);
+        let c = color(seen);
+        let want = [c.r, c.g, c.b].map(|v| (v * 255.0) as u8);
+        let px = f.pixel(10, 10);
+        if !close(px, [want[0], want[1], want[2], 255], 1) {
+            eprintln!("frame {seen}: {px:?}, not {want:?}");
+            wrong.push(seen);
+        }
+        screen.recycle(f);
+        seen += 1;
+    }
+    assert!(wrong.is_empty(), "{} of {frames} wrong", wrong.len());
 }
 
 #[test]

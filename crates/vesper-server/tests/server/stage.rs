@@ -183,7 +183,7 @@ fn region(img: &image::RgbaImage, x0: u32, x1: u32, y0: u32, y1: u32) -> Vec<u8>
 }
 
 fn renders(server: &vesper_server::RunningServer, i: usize) -> u64 {
-    server.shared.screens()[i].stats.lock().unwrap().renders
+    server.display.screens()[i].stats.lock().unwrap().renders
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -192,7 +192,7 @@ async fn stage_screens_render_layouts_messages_and_toggles() {
     let st = stage_fixture(&fx);
     let server = start_server(&fx, true, false).await;
     let addr = server.addr;
-    assert_eq!(server.shared.screens()[STAGE].id, st.screen.id);
+    assert_eq!(server.display.screens()[STAGE].id, st.screen.id);
     let mut a = Client::connect(addr, "protocolVersion=1").await;
     assert_eq!(
         a.state["stageScreens"][0]["screen"],

@@ -177,7 +177,7 @@ fn extras(fx: &Fixture) -> Extra {
 }
 
 fn renders(server: &vesper_server::RunningServer) -> u64 {
-    server.shared.screens()[0].stats.lock().unwrap().renders
+    server.display.screens()[0].stats.lock().unwrap().renders
 }
 
 fn timer<'a>(state: &'a serde_json::Value, id: &model::TimerId) -> &'a serde_json::Value {

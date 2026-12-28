@@ -150,7 +150,7 @@ fn collect(
     play: u64,
     dur: Duration,
 ) -> (std::thread::JoinHandle<Onsets>, Arc<AtomicBool>) {
-    let v = server.shared.video(play).expect("video live");
+    let v = server.display.video(play).expect("video live");
     collect_frames(server, Arc::new(move |tick| v.view(tick).frame), dur)
 }
 
@@ -163,10 +163,10 @@ pub(crate) fn collect_frames(
     frame_at: FrameAt,
     dur: Duration,
 ) -> (std::thread::JoinHandle<Onsets>, Arc<AtomicBool>) {
-    let shared = server.shared.clone();
+    let display = server.display.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let st = stop.clone();
-    let tap = shared.sound.engine.tap();
+    let tap = display.sound.engine.tap();
     let h = std::thread::spawn(move || {
         let t0 = Instant::now();
         let end = t0 + dur;
@@ -276,9 +276,9 @@ async fn av_sync_through_the_engine_on_the_null_output() {
         assert!(x.abs() <= FRAME_MS, "A/V offset {x:.1} ms");
     }
     // The clock itself: at the instant each beep is heard, the video's time is the beep's.
-    let v = server.shared.video(play).unwrap();
+    let v = server.display.video(play).unwrap();
     assert_eq!(
-        server.shared.sound.engine.status().state,
+        server.display.sound.engine.status().state,
         audio::OutputState::Null
     );
     drop(v);
@@ -342,7 +342,7 @@ async fn pause_and_resume_do_not_drift_over_a_minute() {
     a.ok(json!({"type": "triggerMedia", "asset": clip.id.0.to_string()}))
         .await;
     let play = play_of(&server);
-    let xruns_before = server.shared.sound.engine.xruns();
+    let xruns_before = server.display.sound.engine.xruns();
     // 60 s of media plus 6 pauses of 0.7 s.
     let (h, _) = collect(&server, play, Duration::from_millis(64_800));
     let t0 = Instant::now();
@@ -364,7 +364,7 @@ async fn pause_and_resume_do_not_drift_over_a_minute() {
     // within 2 s only (beeps are 5 s apart), each output restart excuses at most one paired
     // beep off by more than a frame, and with none every paired beep is within a frame. The
     // drift is measured over the beeps within a frame, across most of the minute.
-    let xruns = server.shared.sound.engine.xruns() - xruns_before;
+    let xruns = server.display.sound.engine.xruns() - xruns_before;
     eprintln!("offsets over 60 s with pauses (ms): {off:.1?}; output restarts: {xruns}");
     assert!(o.audio.len() >= 11, "beeps heard: {}", o.audio.len());
     let paired: Vec<f64> = off.iter().copied().filter(|x| x.abs() < 2000.0).collect();
@@ -430,7 +430,7 @@ pub(crate) fn pitch(x: &[f32], ch: usize) -> f64 {
 
 /// The master bus for `dur` (interleaved).
 pub(crate) fn record(server: &RunningServer, dur: Duration) -> Vec<f32> {
-    let tap = server.shared.sound.engine.tap();
+    let tap = server.display.sound.engine.tap();
     let end = Instant::now() + dur;
     let mut out = Vec::new();
     while Instant::now() < end {
@@ -540,13 +540,13 @@ async fn audio_layer_bins_playlists_levels_and_devices() {
         .await;
     assert_eq!(a.state["audio"]["layers"]["audio"]["db"], -12.0);
     tokio::time::sleep(Duration::from_millis(250)).await;
-    let lv = server.shared.sound.engine.levels();
+    let lv = server.display.sound.engine.levels();
     assert!((lv[0] + 18.0).abs() <= 1.0, "{lv:?}");
     a.ok(json!({"type": "setMute", "target": "master", "muted": true}))
         .await;
     assert_eq!(a.state["audio"]["muted"], true);
     tokio::time::sleep(Duration::from_millis(250)).await;
-    assert_eq!(server.shared.sound.engine.levels(), vec![-60.0, -60.0]);
+    assert_eq!(server.display.sound.engine.levels(), vec![-60.0, -60.0]);
     a.ok(json!({"type": "setMute", "target": "master", "muted": false}))
         .await;
     a.ok(json!({"type": "setVolume", "target": "layer", "layer": "audio", "db": 0}))
@@ -700,7 +700,7 @@ async fn idn_embedded_audio_matches_the_video() {
     };
     // No settling wait on a real card either: idn-audio no longer steps its latency ~2 s
     // after the first start (fixed in idn-audio v0.2.0-Alpha96).
-    eprintln!("audio output: {:?}", server.shared.sound.engine.status());
+    eprintln!("audio output: {:?}", server.display.sound.engine.status());
     let mut a = Client::connect(server.addr, "").await;
     let outs = &a.state["screens"][0]["outputs"];
     assert_eq!(outs[0]["embedAudio"], true, "{outs}");
@@ -861,7 +861,7 @@ async fn a_video_element_plays_its_sound_in_step() {
     let deadline = Instant::now() + Duration::from_secs(10);
     let play = loop {
         let p = server
-            .shared
+            .display
             .element_plays
             .lock()
             .unwrap()
@@ -877,10 +877,10 @@ async fn a_video_element_plays_its_sound_in_step() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    assert_eq!(server.shared.element_plays.lock().unwrap().len(), 1);
+    assert_eq!(server.display.element_plays.lock().unwrap().len(), 1);
     assert!(
         server
-            .shared
+            .display
             .element_plays
             .lock()
             .unwrap()
@@ -920,7 +920,7 @@ async fn a_video_element_plays_its_sound_in_step() {
         .await;
     assert!(
         !server
-            .shared
+            .display
             .element_plays
             .lock()
             .unwrap()
@@ -937,7 +937,7 @@ async fn a_video_element_plays_its_sound_in_step() {
         assert!(Instant::now() < deadline, "no sound after going back");
     }
     a.ok(json!({"type": "clearLayer", "layer": "slide"})).await;
-    assert!(server.shared.element_plays.lock().unwrap().is_empty());
+    assert!(server.display.element_plays.lock().unwrap().is_empty());
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(heard(&server, 1300).await.unwrap(), 0, "cleared");
     server.shutdown().await.unwrap();
@@ -959,7 +959,7 @@ async fn open_play(
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let p = server
-            .shared
+            .display
             .element_plays
             .lock()
             .unwrap()
@@ -1083,7 +1083,7 @@ async fn a_video_element_is_heard_only_while_the_screens_draw_it() {
     assert!(beeps_heard(&server, 1300).await >= 1, "built in");
     assert!(
         server
-            .shared
+            .display
             .element_plays
             .lock()
             .unwrap()
@@ -1233,7 +1233,7 @@ async fn a_video_element_that_failed_to_open_opens_when_triggered_again() {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let failed = server
-            .shared
+            .display
             .element_plays
             .lock()
             .unwrap()
@@ -1262,7 +1262,7 @@ async fn a_video_element_that_failed_to_open_opens_when_triggered_again() {
     a.ok(trigger).await;
     let play = open_play(&server, slide_id).await;
     assert!(!play.failed());
-    assert_eq!(server.shared.element_plays.lock().unwrap().len(), 1);
+    assert_eq!(server.display.element_plays.lock().unwrap().len(), 1);
     server.shutdown().await.unwrap();
 }
 
@@ -1318,7 +1318,7 @@ async fn a_video_element_waiting_for_its_file_opens_when_the_library_lists_it() 
         .await;
     let deadline = Instant::now() + Duration::from_secs(10);
     while !server
-        .shared
+        .display
         .element_plays
         .lock()
         .unwrap()
@@ -1359,7 +1359,7 @@ async fn a_video_element_waiting_for_its_file_opens_when_the_library_lists_it() 
     }
     let play = open_play(&server, slide_id).await;
     assert!(!play.failed());
-    assert_eq!(server.shared.element_plays.lock().unwrap().len(), 1);
+    assert_eq!(server.display.element_plays.lock().unwrap().len(), 1);
     server.shutdown().await.unwrap();
 }
 
@@ -1606,7 +1606,7 @@ struct Sample {
 
 impl Samples {
     fn start(server: &RunningServer, play: Arc<vesper_server::element_video::ElementPlay>) -> Self {
-        let shared = server.shared.clone();
+        let display = server.display.clone();
         let seen: Arc<std::sync::Mutex<Vec<Sample>>> = Arc::default();
         let stop: Arc<AtomicBool> = Arc::default();
         let (into, stopped) = (seen.clone(), stop.clone());
@@ -1614,7 +1614,7 @@ impl Samples {
             while !stopped.load(Ordering::Relaxed) {
                 let before = Instant::now();
                 let heard = play.heard();
-                let frame = shared.screens()[0].latest.lock().unwrap().clone();
+                let frame = display.screens()[0].latest.lock().unwrap().clone();
                 if let Some(f) = frame {
                     // In straight alpha, as `wait_frame` sees it.
                     let [r, g, b, a] = f.pixel(W / 2, H / 2);

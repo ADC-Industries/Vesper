@@ -32,7 +32,7 @@ fn input_state(s: &Value) -> &Value {
 /// The master bus's peak over 300 ms, dBFS (after the fade).
 async fn bus_db(server: &vesper_server::RunningServer) -> f64 {
     tokio::time::sleep(Duration::from_millis(250)).await;
-    server.shared.sound.engine.levels()[0]
+    server.display.sound.engine.levels()[0]
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -148,7 +148,7 @@ async fn audio_inputs_play_from_actions_until_turned_off_or_cleared() {
     assert_eq!(bus_db(&server).await, -60.0, "off: not in the mix");
 
     // On: heard on the bus, the sine at −6 dBFS; the time from the command to hearing it.
-    let tap = server.shared.sound.engine.tap();
+    let tap = server.display.sound.engine.tap();
     let sent = Instant::now();
     a.ok(json!({"type": "audioInput", "input": id.0.to_string(), "on": true}))
         .await;
@@ -324,7 +324,7 @@ async fn an_unplugged_audio_input_comes_back() {
     );
     assert_eq!(input_state(&a.state)["on"], true);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(server.shared.sound.engine.levels()[0], -60.0);
+    assert_eq!(server.display.sound.engine.levels()[0], -60.0);
 
     // Plugged back in: running again on its own, and heard.
     audio::capture::test_unplug(device, false);

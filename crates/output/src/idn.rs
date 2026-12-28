@@ -47,7 +47,7 @@
 //! audio came out about a frame late.)
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -97,6 +97,106 @@ fn publisher(groups: &[String]) -> Result<Publisher> {
     Ok(p)
 }
 
+/// The publisher of sources for other programs of this machine: announced nowhere, listed
+/// nowhere, reached at `127.0.0.1` and the output's port only.
+pub fn private_publisher() -> Result<Publisher> {
+    static PRIVATE: Mutex<Option<Publisher>> = Mutex::new(None);
+    let mut kept = PRIVATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = &*kept {
+        return Ok(p.clone());
+    }
+    let p = Publisher::new(PublisherConfig {
+        mdns: Some(false),
+        monitoring: false,
+        listing: false,
+        link: None,
+        unlisted: true,
+        local_only: true,
+        ..Default::default()
+    })
+    .context("IDN Open Protocol: no source for this machine's programs")?;
+    *kept = Some(p.clone());
+    Ok(p)
+}
+
+/// The ports this process's public sources are at, by name, and those the run before it left
+/// in `file`.
+///
+/// After a planned stop ([`back_soon`]) receivers try the source's last address first and have
+/// pictures again within 0.1 s of its start there, at another port after 0.6 s. **After a crash it
+/// is the other way round**: the receiver's side of the broken connection takes the new
+/// program at the old port for the old one that doesn't answer, and gives up only after 6 s; at
+/// another port it is back after 2 to 2.6 s. So the file is written at a planned stop only.
+struct Ports {
+    file: std::path::PathBuf,
+    before: std::collections::BTreeMap<String, u16>,
+    now: std::collections::BTreeMap<String, u16>,
+}
+
+static PORTS: Mutex<Option<Ports>> = Mutex::new(None);
+
+impl Ports {
+    fn read(file: std::path::PathBuf) -> Ports {
+        let before = (std::fs::read(&file).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        // (Should this run crash, the next one mustn't find it.)
+        let _ = std::fs::remove_file(&file);
+        Ports {
+            file,
+            before,
+            now: Default::default(),
+        }
+    }
+
+    fn write(&self) -> std::io::Result<()> {
+        std::fs::write(&self.file, serde_json::to_vec_pretty(&self.now)?)
+    }
+}
+
+/// Every public source of this process is put at the port the run before had for its name, if
+/// that run stopped as planned ([`back_soon`]), kept them in `file`, and it is free.
+pub fn remember_ports(file: std::path::PathBuf) {
+    *PORTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ports::read(file));
+}
+
+fn port_of(name: &str) -> u16 {
+    let p = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    (p.as_ref().and_then(|p| p.before.get(name).copied())).unwrap_or(0)
+}
+
+fn note_port(name: &str, port: u16) {
+    if let Some(p) = &mut *PORTS.lock().unwrap_or_else(|e| e.into_inner()) {
+        p.now.insert(name.to_owned(), port);
+    }
+}
+
+/// This process stops to be started again: sources closed from now on tell their receivers
+/// that they are back soon, and their ports are kept for the next run ([`remember_ports`]).
+pub fn back_soon() {
+    BACK_SOON.store(true, Ordering::Relaxed);
+    if let Some(p) = &*PORTS.lock().unwrap_or_else(|e| e.into_inner())
+        && let Err(e) = p.write()
+    {
+        log::warn!("{} can't be written: {e}", p.file.display());
+    }
+}
+
+static BACK_SOON: AtomicBool = AtomicBool::new(false);
+
+/// Starts an output at port `wanted` if that is free, else at any (`0`: any).
+pub fn open_output(publisher: &Publisher, cfg: OutputConfig, wanted: u16) -> Result<Output> {
+    if wanted != 0 {
+        let mut same = cfg.clone();
+        same.port = wanted;
+        match Output::new(publisher, same) {
+            Ok(o) => return Ok(o),
+            Err(e) => log::info!("IDN source {:?}: port {wanted} isn't free: {e}", cfg.name),
+        }
+    }
+    Ok(Output::new(publisher, cfg)?)
+}
+
 /// A text-only source called `name` (IDN `text/1`: caption lines or data rows, no picture or
 /// sound), announced by the process's public publisher. Gone when dropped.
 pub fn text_source(name: &str) -> Result<idn_open_protocol::text::TextSource> {
@@ -123,6 +223,11 @@ pub struct IdnSenderConfig {
     pub frame_rate: FrameRate,
     /// Picture quality 1–99 (`None`: the library's default).
     pub quality: Option<u8>,
+    /// The port to be at if it is free (0: any). Receivers of a source that went away try its
+    /// last address first.
+    pub port: u16,
+    /// For other programs of this machine only ([`private_publisher`]).
+    pub private: bool,
 }
 
 impl IdnSenderConfig {
@@ -134,6 +239,8 @@ impl IdnSenderConfig {
             alpha: false,
             frame_rate: FrameRate::FPS30,
             quality: None,
+            port: 0,
+            private: false,
         }
     }
 }
@@ -246,7 +353,11 @@ pub struct IdnSink {
 impl IdnSink {
     /// Creates and announces the source.
     pub fn new(config: IdnSenderConfig) -> Result<Self> {
-        let publisher = publisher(&config.groups)?;
+        let publisher = if config.private {
+            private_publisher()?
+        } else {
+            publisher(&config.groups)?
+        };
         let mut sink = IdnSink {
             label: format!("IDN: {}", config.name),
             publisher,
@@ -282,13 +393,22 @@ impl IdnSink {
         if let Some(q) = self.config.quality {
             cfg.quality = q.clamp(1, 99);
         }
-        let out = Output::new(&self.publisher, cfg)
+        let wanted = match self.config.port {
+            0 if !self.config.private => port_of(&self.config.name),
+            p => p,
+        };
+        let out = open_output(&self.publisher, cfg, wanted)
             .with_context(|| format!("IDN source {:?} could not start", self.config.name))?;
         log::info!(
             "IDN source {:?} started (IDN Open Protocol {LIBRARY_VERSION}, port {})",
             out.name(),
             out.port()
         );
+        // (Started again, it is where it was.)
+        self.config.port = out.port();
+        if !self.config.private {
+            note_port(&self.config.name, out.port());
+        }
         let out = Arc::new(out);
         *self.audio.out.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&out);
         self.out = Some(out);
@@ -314,6 +434,11 @@ impl IdnSink {
         self.stats_base.submitted += s.submitted;
         self.stats_base.replaced += s.replaced;
         self.stats_base.repeated += s.repeated;
+        if BACK_SOON.load(Ordering::Relaxed)
+            && let Some(old) = Arc::into_inner(old)
+        {
+            old.close(idn_open_protocol::ext::Departure::Restart { retry_ms: 500 });
+        }
     }
 
     /// The full name receivers see, `"HOST (name)"`.
@@ -398,6 +523,12 @@ impl IdnSink {
         };
         self.last = Some(buf.clone());
         buf
+    }
+}
+
+impl Drop for IdnSink {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -636,6 +767,20 @@ impl IdnReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ports_are_used_again_after_a_planned_stop_only() {
+        let dir = std::env::temp_dir().join(format!("vesper-ports-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ports.json");
+        let mut p = Ports::read(file.clone());
+        p.now.insert("Main".into(), 29_400);
+        p.write().unwrap();
+        assert_eq!(Ports::read(file.clone()).before.get("Main"), Some(&29_400));
+        // (That run crashed.)
+        assert!(Ports::read(file).before.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn version_is_known() {

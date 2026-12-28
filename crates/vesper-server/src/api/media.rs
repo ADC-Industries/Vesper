@@ -301,10 +301,7 @@ async fn media_thumbnail(
     }
     let decoder = match &path {
         Some(_) if kind == MediaKind::Image => Some(
-            app.shared
-                .decoder
-                .get()
-                .cloned()
+            (app.shared.drawer.decoder())
                 .ok_or_else(|| err(ErrorCode::Unavailable, "the renderer is not running"))?,
         ),
         _ => None,

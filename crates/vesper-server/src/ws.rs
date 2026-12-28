@@ -299,12 +299,26 @@ async fn connection(
                         });
                         Ok(app.show.snapshot().revision)
                     }
-                    other => dispatch(&app, other).await,
+                    // (Those the actor doesn't apply.)
+                    c @ (Command::PrefetchThumbnails { .. } | Command::ReloadData) => {
+                        dispatch(&app, c).await
+                    }
+                    // Its result comes once it is on the screens; the next command isn't kept
+                    // waiting for it.
+                    other => match app.show.submit(other).await {
+                        Ok(s) => {
+                            let out = out_tx.clone();
+                            tokio::spawn(async move {
+                                let r = result_of(id, s.result().await);
+                                let _ =
+                                    out.send(Out::Msg(Box::new(ServerMessage::Result(r)))).await;
+                            });
+                            continue;
+                        }
+                        Err(e) => Err(e),
+                    },
                 };
-                let r = match result {
-                    Ok(rev) => CommandResult::ok(id, rev),
-                    Err(e) => CommandResult::err(id, e),
-                };
+                let r = result_of(id, result);
                 if out_tx
                     .send(Out::Msg(Box::new(ServerMessage::Result(r))))
                     .await
@@ -330,6 +344,13 @@ async fn connection(
         writer.abort();
     }
     tracing::debug!("WebSocket closed");
+}
+
+fn result_of(id: u32, r: Result<u64, ApiError>) -> CommandResult {
+    match r {
+        Ok(rev) => CommandResult::ok(id, rev),
+        Err(e) => CommandResult::err(id, e),
+    }
 }
 
 /// A `command` message that did not parse: its id and the error to answer it with
@@ -369,7 +390,7 @@ fn subscribe(
     fps: f64,
     width: u32,
 ) -> Result<u64, ApiError> {
-    if app.shared.screen(screen).is_none() {
+    if !app.shared.display.has_screen(screen) {
         return Err(ApiError::new(
             ErrorCode::NotFound,
             format!("screen {} not found", screen.0),
@@ -386,7 +407,6 @@ fn subscribe(
         screen,
         tokio::spawn(run_subscription(
             app.shared.clone(),
-            app.previews.clone(),
             screen,
             fps,
             width,

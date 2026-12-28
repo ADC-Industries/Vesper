@@ -266,6 +266,32 @@ fn seek_lands_within_one_frame() {
     }
 }
 
+/// Two screens show one player, and one's clock is a part of a frame behind the other's: each
+/// sees its frames in order, and the reader isn't sent back for the one behind.
+#[test]
+fn a_screen_a_little_behind_another_gets_its_frames_in_order() {
+    let dir = TempDir::new("two-clocks");
+    let path = counter_video(dir.path(), "c.mp4", 640, 360, (30, 1), 120, Codec::H264, 60);
+    let p = Player::open(&path, PlayerOptions::default()).unwrap();
+    p.wait_frame_for(0.0, WAIT).unwrap();
+    let start = std::time::Instant::now();
+    let (mut ahead, mut behind) = (Vec::new(), Vec::new());
+    for i in 1..90u32 {
+        let t = f64::from(i) / 30.0 + 0.014;
+        let next = start + Duration::from_secs_f64(t);
+        std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
+        ahead.push(read_counter(&p.frame_for(t + 0.007).unwrap()));
+        behind.push(read_counter(&p.frame_for(t).unwrap()));
+        ahead.push(read_counter(&p.frame_for(t + 0.007).unwrap()));
+    }
+    for seen in [&ahead, &behind] {
+        assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
+        assert!(*seen.last().unwrap() >= 87, "{seen:?}");
+    }
+    let right = (behind.iter().zip(1u32..)).filter(|(c, i)| *c == i).count();
+    assert!(right >= 80, "{right} of {}: {behind:?}", behind.len());
+}
+
 #[test]
 fn frame_for_never_blocks_and_counts_late() {
     let dir = TempDir::new("late");
